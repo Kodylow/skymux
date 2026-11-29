@@ -3,10 +3,8 @@ name: Build Android APK
 on:
   push:
     branches: [main]
-    paths:
-      - "crates/**"
-      - "mobile/android/**"
-      - ".github/workflows/android-apk.yml"
+    tags:
+      - "v*"
   pull_request:
     paths:
       - "crates/**"
@@ -17,6 +15,8 @@ on:
 jobs:
   android-apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -140,3 +140,42 @@ jobs:
           path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/release-assets"
+          mkdir -p "$STAGE"
+
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk \
+            "$STAGE/skymux-${TAG}-android-debug.apk"
+          cp mobile/android/app/build/outputs/mapping/release/mapping.txt \
+            "$STAGE/skymux-${TAG}-r8-mapping.txt"
+
+          if [ "$SIGNED" = "true" ]; then
+            cp mobile/android/app/build/outputs/apk/release/app-release.apk \
+              "$STAGE/skymux-${TAG}-android-release.apk"
+            INSTALL_NOTE="Download **skymux-${TAG}-android-release.apk** (signed release build, R8-minified) directly on your Android device."
+          else
+            cp mobile/android/app/build/outputs/apk/debug/app-debug.apk \
+              "$STAGE/skymux-${TAG}-android-sideload.apk"
+            INSTALL_NOTE="Download **skymux-${TAG}-android-sideload.apk** directly on your Android device (signed with the Android debug key for immediate sideloading; configure ANDROID_KEYSTORE_* repo secrets to publish a Play-signed release APK)."
+          fi
+
+          (cd "$STAGE" && sha256sum skymux-* > SHA256SUMS.txt)
+
+          NOTES="$(printf '## SkyMux %s (Android)\n\n%s\n\nIncludes `arm64-v8a` and `x86_64` `libskymux_ffi.so` with verified JNI symbols and `SHA256SUMS.txt`.\n' "$TAG" "$INSTALL_NOTE")"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$STAGE"/* --clobber
+            gh release edit "$TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" "$STAGE"/* \
+              --title "SkyMux ${TAG}" \
+              --notes "$NOTES"
+          fi
