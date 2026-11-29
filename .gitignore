@@ -6,3 +6,5 @@ generated-artifacts/
 /.cache/
 /pki/
 __pycache__/
+.build/
+.swiftpm/
