@@ -1,3 +1,5 @@
+pub mod billing;
+
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -794,9 +796,23 @@ async fn write_http_json(tcp: &mut TcpStream, status: &str, body: &str) {
     let _ = tcp.write_all(resp.as_bytes()).await;
 }
 
+async fn write_http_bytes(
+    tcp: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = tcp.write_all(head.as_bytes()).await;
+    let _ = tcp.write_all(body).await;
+}
+
 async fn read_bounded_http_request(
     tcp: &mut TcpStream,
-) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
+) -> Option<(String, String, String, Vec<(String, String)>, Vec<u8>)> {
     let mut buf = Vec::with_capacity(1024);
     let mut tmp = [0u8; 1024];
     let header_end = loop {
@@ -822,11 +838,10 @@ async fn read_bounded_http_request(
     let mut parts = req_line.split_whitespace();
     let method = parts.next()?.to_ascii_uppercase();
     let raw_target = parts.next()?;
-    let path = raw_target
-        .split('?')
-        .next()
-        .unwrap_or(raw_target)
-        .to_string();
+    let (path, query) = match raw_target.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (raw_target.to_string(), String::new()),
+    };
 
     let mut headers = Vec::new();
     let mut content_len: usize = 0;
@@ -861,7 +876,13 @@ async fn read_bounded_http_request(
         }
     }
     let body_end = (header_end + content_len).min(buf.len());
-    Some((method, path, headers, buf[header_end..body_end].to_vec()))
+    Some((
+        method,
+        path,
+        query,
+        headers,
+        buf[header_end..body_end].to_vec(),
+    ))
 }
 
 async fn handle_ws_relay_http(
@@ -872,8 +893,9 @@ async fn handle_ws_relay_http(
     auth_limiter: &IpAuthRateLimiter,
     pair_store: &PairingCodeStore,
     debug_store: &DebugReportStore,
+    billing: &billing::BillingService,
 ) {
-    let Some((method, path, headers, body)) = read_bounded_http_request(tcp).await else {
+    let Some((method, path, query, headers, body)) = read_bounded_http_request(tcp).await else {
         write_http_json(
             tcp,
             "400 Bad Request",
@@ -882,6 +904,28 @@ async fn handle_ws_relay_http(
         .await;
         return;
     };
+
+    if billing::is_billing_path(&path) {
+        let (status, content_type, resp_body) =
+            billing::handle_billing_request(billing, &method, &path, &query, &headers, &body).await;
+        write_http_bytes(tcp, status, content_type, &resp_body).await;
+        return;
+    }
+
+    if method == "GET" && path == "/" {
+        let accepts_html = headers
+            .iter()
+            .find(|(k, _)| k == "accept")
+            .map(|(_, v)| v.to_ascii_lowercase().contains("text/html"))
+            .unwrap_or(false);
+        if accepts_html {
+            let (status, content_type, resp_body) =
+                billing::handle_billing_request(billing, "GET", "/pricing", &query, &headers, &[])
+                    .await;
+            write_http_bytes(tcp, status, content_type, &resp_body).await;
+            return;
+        }
+    }
 
     if method == "POST" && path == "/debug/report" {
         let mut parsed: serde_json::Value = match serde_json::from_slice::<serde_json::Value>(&body)
@@ -1077,6 +1121,10 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
     let auth_limiter = Arc::new(IpAuthRateLimiter::from_config(&config));
     let pair_store = Arc::new(PairingCodeStore::new());
     let debug_store = Arc::new(DebugReportStore::new());
+    let billing = billing::BillingService::new_from_env();
+    if let Err(e) = billing.ensure_schema().await {
+        warn!(error = %e, "could not initialize anon_accounts PostgreSQL schema (using fallback)");
+    }
     let config = Arc::new(config);
     let auth_token = Arc::new(auth_token);
     let active_interactive = Arc::new(AtomicUsize::new(0));
@@ -1118,18 +1166,20 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
         let auth_limiter = auth_limiter.clone();
         let pair_store = pair_store.clone();
         let debug_store = debug_store.clone();
+        let billing = billing.clone();
         let active_interactive = active_interactive.clone();
 
         tokio::spawn(async move {
             let _conn_permit = conn_permit;
             let _ = tune_tcp_stream(&tcp, config.mss);
-            let mut peek_buf = [0u8; 512];
+            let mut peek_buf = [0u8; 2048];
             let Ok(Ok(n)) =
                 tokio::time::timeout(Duration::from_secs(5), tcp.peek(&mut peek_buf)).await
             else {
                 return;
             };
-            let head = String::from_utf8_lossy(&peek_buf[..n]).to_ascii_lowercase();
+            let head_raw = String::from_utf8_lossy(&peek_buf[..n]);
+            let head = head_raw.to_ascii_lowercase();
             if !head.contains("upgrade: websocket") {
                 handle_ws_relay_http(
                     &mut tcp,
@@ -1139,9 +1189,31 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                     &auth_limiter,
                     &pair_store,
                     &debug_store,
+                    &billing,
                 )
                 .await;
                 return;
+            }
+
+            // Pre-validate optional anonymous paid account code (SKYMUX-...) from peeked upgrade headers
+            let mut anon_paid_ok = false;
+            for line in head_raw.split("\r\n").skip(1) {
+                if let Some((k, v)) = line.split_once(':') {
+                    let kl = k.trim().to_ascii_lowercase();
+                    let val = v.trim();
+                    if kl == "x-skymux-account" && billing.is_active_anon_token(val).await {
+                        anon_paid_ok = true;
+                        break;
+                    }
+                    if kl == "authorization" {
+                        if let Some(tok) = val.strip_prefix("Bearer ").or_else(|| val.strip_prefix("bearer ")) {
+                            if billing.is_active_anon_token(tok).await {
+                                anon_paid_ok = true;
+                                break;
+                            }
+                        }
+                    }
+                }
             }
 
             let expected = format!("Bearer {}", auth_token);
@@ -1149,6 +1221,9 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
             let auth_cb = move |req: &Request,
                                 resp: Response|
                   -> std::result::Result<Response, ErrorResponse> {
+                if anon_paid_ok {
+                    return Ok(resp);
+                }
                 let provided = req
                     .headers()
                     .get("authorization")
@@ -1157,7 +1232,9 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                 if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
                     Ok(resp)
                 } else {
-                    let mut err = ErrorResponse::new(Some("Unauthorized".to_string()));
+                    let mut err = ErrorResponse::new(Some(
+                        "Unauthorized — provide operator token or active SKYMUX anonymous plan code (/pricing)".to_string(),
+                    ));
                     *err.status_mut() = StatusCode::UNAUTHORIZED;
                     Err(err)
                 }

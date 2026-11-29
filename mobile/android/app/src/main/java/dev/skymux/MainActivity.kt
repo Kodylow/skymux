@@ -445,9 +445,122 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        settingsCard.addView(sectionLabel("Pair a Relay (8× Speed)"))
+        settingsCard.addView(sectionLabel("Option 1 · SkyMux Default Relay (Paid · Zero-PII)"))
         settingsCard.addView(TextView(this).apply {
-            text = "Self-host `skymux relay-ws` for free or use SkyMux Pro. Run `skymux pair-code` and enter the 6 digits below."
+            text = "Use the managed default relay ($DEFAULT_RELAY_HOST) with zero email or personal data. Get an anonymous pass, then paste your SKYMUX code below."
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 13f
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        val getPassBtn = Button(this).apply {
+            text = "Get Anonymous Flight Pass ($4.99) →"
+            isAllCaps = false
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = pillBg("#2563EB", 12)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(48)
+            ).apply { bottomMargin = dp(10) }
+            setOnClickListener {
+                try {
+                    val uri = android.net.Uri.parse("https://$DEFAULT_RELAY_HOST/pricing")
+                    startActivity(Intent(Intent.ACTION_VIEW, uri))
+                } catch (t: Throwable) {
+                    Toast.makeText(this@MainActivity, "Open https://$DEFAULT_RELAY_HOST/pricing", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        settingsCard.addView(getPassBtn)
+
+        val anonCodeInput = EditText(this).apply {
+            hint = "SKYMUX-XXXX-XXXX-XXXX-..."
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#475569"))
+            background = pillBg("#090D16", 12, "#2A3954")
+            typeface = Typeface.MONOSPACE
+            textSize = 13f
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            isSingleLine = true
+        }
+        settingsCard.addView(anonCodeInput)
+
+        val activatePassBtn = Button(this).apply {
+            text = "Activate Default Relay with Anonymous Code"
+            isAllCaps = false
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = pillBg("#059669", 12)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(46)
+            ).apply { topMargin = dp(8); bottomMargin = dp(18) }
+            setOnClickListener {
+                val code = anonCodeInput.text?.toString().orEmpty().trim()
+                if (!code.uppercase().startsWith("SKYMUX-") || code.length < 16) {
+                    Toast.makeText(this@MainActivity, "Enter a valid SKYMUX-... anonymous code", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                Toast.makeText(this@MainActivity, "Checking anonymous pass...", Toast.LENGTH_SHORT).show()
+                io.execute {
+                    try {
+                        val url = URL("https://$DEFAULT_RELAY_HOST/api/billing/status")
+                        val conn = (url.openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 10_000
+                            readTimeout = 10_000
+                            setRequestProperty("X-SkyMux-Account", code)
+                        }
+                        val respCode = conn.responseCode
+                        val body = (if (respCode in 200..299) conn.inputStream else conn.errorStream)
+                            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                        conn.disconnect()
+                        val json = JSONObject(body)
+                        val active = json.optBoolean("active", false)
+                        val tier = json.optString("plan_tier", "free")
+                        if (!active) {
+                            runOnUiThread {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "Code recognized ($tier) — complete payment on /pricing to activate",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                            return@execute
+                        }
+                        val cfg = RelayConfig(
+                            relay = "wss://$DEFAULT_RELAY_HOST/mux",
+                            authToken = code,
+                            carriers = 8,
+                            zeroKnowledge = true,
+                        )
+                        store.saveConfig(cfg)
+                        store.saveMode(CredentialStore.MODE_RELAY)
+                        runOnUiThread {
+                            Toast.makeText(this@MainActivity, "Default Relay activated ($tier)!", Toast.LENGTH_SHORT).show()
+                            settingsBtn.text = "● Default Relay"
+                            settingsBtn.setTextColor(Color.parseColor("#34D399"))
+                            settingsVisible = false
+                            settingsCard.visibility = View.GONE
+                            selectMode(CredentialStore.MODE_RELAY)
+                        }
+                    } catch (t: Throwable) {
+                        AppLogBuffer.log("BILLING", "activatePass error: ${t.message}")
+                        runOnUiThread {
+                            Toast.makeText(this@MainActivity, "Check failed: ${t.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+        }
+        settingsCard.addView(activatePassBtn)
+
+        settingsCard.addView(sectionLabel("Option 2 · Bring Your Own Relay (Free Forever)"))
+        settingsCard.addView(TextView(this).apply {
+            text = "Self-host `skymux relay-ws` on your own VPS or server for free. Run `skymux pair-code` and enter the 6 digits below."
             setTextColor(Color.parseColor("#94A3B8"))
             textSize = 13f
             setPadding(0, 0, 0, dp(12))

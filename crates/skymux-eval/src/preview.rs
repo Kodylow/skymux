@@ -552,6 +552,7 @@ struct PreviewGatewayState {
     auth_token: Option<Arc<String>>,
     config: PreviewGatewayConfig,
     rate_limiter: PerIpRateLimiter,
+    billing: Arc<skymux_relay::billing::BillingService>,
 }
 
 pub async fn run_preview_gateway(
@@ -592,12 +593,15 @@ pub async fn run_preview_gateway_with_config(
     let reject_sem = Arc::new(Semaphore::new(16));
     let rate_limiter =
         PerIpRateLimiter::new(config.rate_limit_max_requests, config.rate_limit_window);
+    let billing = skymux_relay::billing::BillingService::new_from_env();
+    let _ = billing.ensure_schema().await;
     let state = Arc::new(PreviewGatewayState {
         control_port,
         exposure,
         auth_token,
         config,
         rate_limiter,
+        billing,
     });
     loop {
         tokio::select! {
@@ -645,7 +649,7 @@ pub async fn run_preview_gateway_with_config(
 async fn read_preview_http_request(
     client: &mut TcpStream,
     timeout: Duration,
-) -> Result<Option<(String, String, Vec<(String, String)>)>> {
+) -> Result<Option<(String, String, Vec<(String, String)>, Vec<u8>)>> {
     let deadline = Instant::now() + timeout;
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
@@ -666,10 +670,9 @@ async fn read_preview_http_request(
     if buf.is_empty() {
         return Ok(None);
     }
-    let header_end = buf
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .unwrap_or(buf.len());
+    let header_end_pos = buf.windows(4).position(|w| w == b"\r\n\r\n");
+    let header_end = header_end_pos.unwrap_or(buf.len());
+    let body_start = header_end_pos.map(|p| p + 4).unwrap_or(buf.len());
     let req_head = String::from_utf8_lossy(&buf[..header_end]);
     let mut lines = req_head.lines();
     let Some(req_line) = lines.next() else {
@@ -679,12 +682,31 @@ async fn read_preview_http_request(
     let method = parts.next().unwrap_or("").to_string();
     let raw_target = parts.next().unwrap_or("").to_string();
     let mut headers = Vec::new();
+    let mut content_len: usize = 0;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
-            headers.push((k.trim().to_string(), v.trim().to_string()));
+            let key = k.trim().to_string();
+            let val = v.trim().to_string();
+            if key.eq_ignore_ascii_case("content-length") {
+                content_len = val.parse::<usize>().unwrap_or(0).min(64 * 1024);
+            }
+            headers.push((key, val));
         }
     }
-    Ok(Some((method, raw_target, headers)))
+    while buf.len() < body_start + content_len {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let n = tokio::time::timeout(remaining, client.read(&mut chunk)).await??;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let body_end = (body_start + content_len).min(buf.len());
+    let body = buf[body_start..body_end].to_vec();
+    Ok(Some((method, raw_target, headers, body)))
 }
 
 async fn write_preview_response(
@@ -785,7 +807,7 @@ async fn handle_preview_conn(
 ) -> Result<()> {
     let write_timeout = state.config.write_timeout;
 
-    let Some((method, raw_target, headers)) =
+    let Some((method, raw_target, headers, body)) =
         read_preview_http_request(&mut client, state.config.read_timeout).await?
     else {
         return Ok(());
@@ -819,6 +841,31 @@ async fn handle_preview_conn(
         let _ = client.shutdown().await;
         return Ok(());
     };
+
+    let (req_path, req_query) = match raw_target.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (raw_target.as_str(), ""),
+    };
+    if skymux_relay::billing::is_billing_path(req_path) {
+        let lower_headers: Vec<(String, String)> = headers
+            .iter()
+            .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
+            .collect();
+        let (status, content_type, resp_body) = skymux_relay::billing::handle_billing_request(
+            &state.billing,
+            &method.to_ascii_uppercase(),
+            req_path,
+            req_query,
+            &lower_headers,
+            &body,
+        )
+        .await;
+        let body_str = String::from_utf8_lossy(&resp_body);
+        write_preview_response(&mut client, status, content_type, &[], &body_str, write_timeout)
+            .await?;
+        let _ = client.shutdown().await;
+        return Ok(());
+    }
 
     if is_sensitive_preview_route(&method, &raw_target)
         && !is_preview_csrf_safe(&headers, &validated_host)

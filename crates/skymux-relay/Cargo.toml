@@ -14,6 +14,8 @@ rustls-pki-types.workspace = true
 serde_json.workspace = true
 skymux-proto = { path = "../skymux-proto" }
 tokio.workspace = true
+tokio-postgres.workspace = true
+tokio-postgres-rustls.workspace = true
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true
