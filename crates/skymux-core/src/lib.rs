@@ -575,12 +575,25 @@ impl CarrierPool {
 
     /// Start a carrier pool targeting a WebSocket (`ws://` or `wss://`) relay such as a Replit Reserved VM.
     pub fn start_ws(config: PoolConfig) -> Result<Arc<Self>> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let is_wss = config.relay_addr.to_ascii_lowercase().starts_with("wss://");
         let tls_cfg = match config.relay_spki_pin_sha256.as_deref() {
             Some(pin) => {
-                if !config.relay_addr.to_ascii_lowercase().starts_with("wss://") {
+                if !is_wss {
                     return Err(anyhow!("relay_spki_pin_sha256 requires a wss:// relay URL"));
                 }
                 Some(spki::build_wss_pinned_tls_config(pin)?)
+            }
+            None if is_wss => {
+                let mut roots = rustls::RootCertStore::empty();
+                roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+                let provider = Arc::new(rustls::crypto::ring::default_provider());
+                let cfg = ClientConfig::builder_with_provider(provider)
+                    .with_safe_default_protocol_versions()
+                    .map_err(|e| anyhow!("rustls protocol versions error: {e}"))?
+                    .with_root_certificates(roots)
+                    .with_no_client_auth();
+                Some(Arc::new(cfg))
             }
             None => None,
         };

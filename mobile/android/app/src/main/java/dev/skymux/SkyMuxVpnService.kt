@@ -12,6 +12,8 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Zero-root Android VpnService that runs the embedded Rust SkyMux engine in-process
@@ -20,25 +22,56 @@ import java.io.File
  * without needing a user-space TCP/IP stack (tun2socks).
  */
 class SkyMuxVpnService : VpnService() {
+    enum class State {
+        DISCONNECTED,
+        CONNECTING,
+        CONNECTED,
+        ERROR,
+    }
+
+    private val worker = Executors.newSingleThreadExecutor()
+    private val stopping = AtomicBoolean(false)
+
+    @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            stopSkyMux()
+            stopSkyMux(clearError = true)
             return START_NOT_STICKY
         }
 
-        startForegroundNotification()
+        stopping.set(false)
+        currentState = State.CONNECTING
+        lastServiceError = null
+
+        try {
+            startForegroundNotification()
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to start foreground notification", t)
+            failAndStop("Notification startup failed: ${t.message ?: t.javaClass.simpleName}")
+            return START_NOT_STICKY
+        }
+
+        worker.execute {
+            startTunnelOnWorker()
+        }
+
+        return START_STICKY
+    }
+
+    private fun startTunnelOnWorker() {
+        if (stopping.get()) return
 
         val config = try {
             val loaded = CredentialStore(this).loadConfig()
-                ?: throw IllegalStateException("No SkyMux pairing configuration saved")
+                ?: throw IllegalStateException("No relay saved yet. Open Settings to save your relay URL and token.")
             CredentialStore.validateForVpnStart(loaded)
             loaded
-        } catch (e: Exception) {
-            Log.e(TAG, "Invalid SkyMux configuration; refusing to start VPN", e)
-            stopSkyMux()
-            return START_NOT_STICKY
+        } catch (t: Throwable) {
+            Log.e(TAG, "Invalid SkyMux configuration; refusing to start VPN", t)
+            failAndStop(t.message ?: "Invalid SkyMux configuration")
+            return
         }
 
         val cfg = JSONObject().apply {
@@ -62,64 +95,114 @@ class SkyMuxVpnService : VpnService() {
             }
         }
 
-        tunInterface?.close()
+        try {
+            tunInterface?.close()
+        } catch (_: Throwable) {
+        }
         tunInterface = null
 
-        val rc = SkyMuxBridge.start(cfg.toString())
+        val rc = try {
+            SkyMuxBridge.start(cfg.toString())
+        } catch (t: Throwable) {
+            Log.e(TAG, "Native SkyMux engine failed to load or start", t)
+            failAndStop("Native engine error: ${t.message ?: t.javaClass.simpleName}")
+            return
+        }
         if (rc != 0) {
-            Log.e(TAG, "SkyMux native engine failed to start (rc=$rc)")
-            stopSkyMux()
-            return START_NOT_STICKY
+            val nativeErr = try {
+                SkyMuxBridge.lastError()
+            } catch (_: Throwable) {
+                null
+            }
+            Log.e(TAG, "SkyMux native engine failed to start (rc=$rc): $nativeErr")
+            failAndStop(nativeErr?.takeIf { it.isNotBlank() } ?: "Engine failed to start (code $rc)")
+            return
         }
 
-        val builder = Builder()
-            .setSession("SkyMux Flight Accelerator")
-            .setMtu(1280)
-            .addAddress("10.88.0.2", 32)
-            // Exclude our own app so SkyMux's 8 mTLS 1.3 carriers go straight over cabin Wi-Fi
-            .addDisallowedApplication(packageName)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val bypass = listOf(
-                "localhost",
-                "127.0.0.1",
-                "*.gogoinflight.com",
-                "*.viasat.com",
-                "*.panasonic.aero",
-                "connectivitycheck.gstatic.com"
-            )
-            builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", 8080, bypass))
+        if (stopping.get()) {
+            stopSkyMux(clearError = true)
+            return
         }
 
-        val established = builder.establish()
+        val established = try {
+            val builder = Builder()
+                .setSession("SkyMux")
+                .setMtu(1280)
+                .addAddress("10.88.0.2", 32)
+            try {
+                // Exclude our own app so SkyMux's 8 carriers go straight over cabin Wi-Fi
+                builder.addDisallowedApplication(packageName)
+            } catch (t: Throwable) {
+                Log.w(TAG, "addDisallowedApplication failed; continuing", t)
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val bypass = listOf(
+                    "localhost",
+                    "127.0.0.1",
+                    "*.gogoinflight.com",
+                    "*.viasat.com",
+                    "*.panasonic.aero",
+                    "connectivitycheck.gstatic.com"
+                )
+                builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", 8080, bypass))
+            }
+
+            builder.establish()
+        } catch (t: Throwable) {
+            Log.e(TAG, "VpnService.Builder.establish() threw", t)
+            failAndStop("VPN interface error: ${t.message ?: t.javaClass.simpleName}")
+            return
+        }
+
         if (established == null) {
             Log.e(TAG, "VpnService.Builder.establish() returned null; stopping native engine")
-            stopSkyMux()
-            return START_NOT_STICKY
+            failAndStop("Android declined to establish VPN interface (check VPN permission or active VPN).")
+            return
         }
+
         tunInterface = established
-        return START_STICKY
+        currentState = State.CONNECTED
+        lastServiceError = null
     }
 
-    private fun stopSkyMux() {
+    private fun failAndStop(reason: String) {
+        lastServiceError = reason
+        currentState = State.ERROR
+        stopSkyMux(clearError = false)
+    }
+
+    private fun stopSkyMux(clearError: Boolean) {
+        stopping.set(true)
         try {
             SkyMuxBridge.stop()
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to stop native SkyMux engine cleanly", t)
         }
-        tunInterface?.close()
+        try {
+            tunInterface?.close()
+        } catch (_: Throwable) {
+        }
         tunInterface = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        if (clearError) {
+            currentState = State.DISCONNECTED
+            lastServiceError = null
+        }
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Throwable) {
+        }
         stopSelf()
     }
 
     override fun onRevoke() {
-        stopSkyMux()
+        stopSkyMux(clearError = true)
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        stopSkyMux()
+        stopSkyMux(clearError = currentState != State.ERROR)
+        worker.shutdownNow()
         super.onDestroy()
     }
 
@@ -127,15 +210,20 @@ class SkyMuxVpnService : VpnService() {
         val channelId = "skymux_vpn"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(channelId, "SkyMux Accelerator", NotificationManager.IMPORTANCE_LOW)
-            getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+            getSystemService(NotificationManager::class.java)?.createNotificationChannel(ch)
         }
         val notif = Notification.Builder(this, channelId)
             .setContentTitle("SkyMux Active")
-            .setContentText("mTLS 1.3 dual-carrier racing enabled")
+            .setContentText("8-carrier satellite Wi-Fi acceleration")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            try {
+                startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } catch (t: Throwable) {
+                Log.w(TAG, "SPECIAL_USE foreground type rejected; falling back", t)
+                startForeground(1, notif)
+            }
         } else {
             startForeground(1, notif)
         }
@@ -145,5 +233,11 @@ class SkyMuxVpnService : VpnService() {
         private const val TAG = "SkyMuxVpnService"
         const val ACTION_START = "dev.skymux.START"
         const val ACTION_STOP = "dev.skymux.STOP"
+
+        @Volatile
+        var currentState: State = State.DISCONNECTED
+
+        @Volatile
+        var lastServiceError: String? = null
     }
 }
