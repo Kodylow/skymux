@@ -12,7 +12,7 @@ import asyncio
 import random
 import time
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import List, Optional, Set, Tuple
 
 
 @dataclass
@@ -71,6 +71,8 @@ class GeoLinkSimulator:
         self._active_conns: List[dict] = []
         self._recent_opens: List[float] = []
         self._tasks: List[asyncio.Task] = []
+        self._conn_tasks: Set[asyncio.Task] = set()
+        self._stopping = False
         self.total_bytes_up = 0
         self.total_bytes_down = 0
         self.blackholed_count = 0
@@ -78,6 +80,7 @@ class GeoLinkSimulator:
         self._conn_seq = 0
 
     async def start(self) -> int:
+        self._stopping = False
         self._server = await asyncio.start_server(self._handle_conn, self.listen_host, self.listen_port)
         port = self._server.sockets[0].getsockname()[1]
         self.listen_port = port
@@ -86,25 +89,50 @@ class GeoLinkSimulator:
         return port
 
     async def stop(self):
+        self._stopping = True
+        if self._server:
+            self._server.close()
         for t in self._tasks:
             t.cancel()
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+            self._tasks.clear()
+        pipe_tasks: List[asyncio.Task] = []
         for c in list(self._active_conns):
+            c["blackholed"] = False
+            for pt in c.get("tasks", ()):
+                if not pt.done():
+                    pt.cancel()
+                pipe_tasks.append(pt)
             for w in (c.get("c_writer"), c.get("u_writer")):
                 if w:
                     try:
                         w.close()
                     except Exception:
                         pass
+        conn_tasks = list(self._conn_tasks)
+        for ct in conn_tasks:
+            if not ct.done():
+                ct.cancel()
+        if pipe_tasks:
+            await asyncio.gather(*pipe_tasks, return_exceptions=True)
+        if conn_tasks:
+            await asyncio.gather(*conn_tasks, return_exceptions=True)
         if self._server:
-            self._server.close()
+            if hasattr(self._server, "close_clients"):
+                self._server.close_clients()
             await self._server.wait_closed()
 
     async def _blackhole_scheduler(self):
         t0 = time.monotonic()
         for target_sec in sorted(self.profile.blackhole_at_secs):
+            if self._stopping:
+                return
             wait = target_sec - (time.monotonic() - t0)
             if wait > 0:
                 await asyncio.sleep(wait)
+            if self._stopping:
+                return
             # Pick the most active non-blackholed connection and freeze it silently!
             candidates = [c for c in self._active_conns if not c["blackholed"] and c["alive"]]
             if candidates:
@@ -114,105 +142,142 @@ class GeoLinkSimulator:
                 self.blackholed_count += 1
 
     async def _handle_conn(self, c_reader: asyncio.StreamReader, c_writer: asyncio.StreamWriter):
-        now = time.monotonic()
-        self._conn_seq += 1
-        cid = self._conn_seq
-
-        # Simulate cabin :443 PEP burst-reset middlebox (mutate shared list in place)
-        self._recent_opens[:] = [t for t in self._recent_opens if now - t < 1.5]
-        self._recent_opens.append(now)
-        if (
-            self.profile.pep_reset_threshold > 0
-            and len(self._recent_opens) > self.profile.pep_reset_threshold
-            and self.rng.random() < self.profile.pep_reset_prob
-        ):
-            self.pep_resets += 1
-            # Cabin PEP often hangs for 1 RTT before resetting
-            await asyncio.sleep(self.profile.one_way_ms / 1000.0)
+        if self._stopping:
             c_writer.close()
             return
-
-        # Simulate TCP SYN+SYN/ACK 1-RTT delay on new connection
-        syn_delay = max(0.001, (self.profile.one_way_ms * 2.0 + self.rng.uniform(-self.profile.jitter_ms, self.profile.jitter_ms)) / 1000.0)
-        await asyncio.sleep(syn_delay)
-
+        task = asyncio.current_task()
+        if task is not None:
+            self._conn_tasks.add(task)
+        u_writer: Optional[asyncio.StreamWriter] = None
+        conn_state: Optional[dict] = None
+        pipe_tasks: List[asyncio.Task] = []
         try:
-            u_reader, u_writer = await asyncio.open_connection(self.upstream_host, self.upstream_port)
-        except Exception:
-            c_writer.close()
-            return
+            now = time.monotonic()
+            self._conn_seq += 1
+            cid = self._conn_seq
 
-        conn_state = {
-            "id": cid,
-            "alive": True,
-            "blackholed": False,
-            "bytes": 0,
-            "c_writer": c_writer,
-            "u_writer": u_writer,
-        }
-        self._active_conns.append(conn_state)
+            # Simulate cabin :443 PEP burst-reset middlebox (mutate shared list in place)
+            self._recent_opens[:] = [t for t in self._recent_opens if now - t < 1.5]
+            self._recent_opens.append(now)
+            if (
+                self.profile.pep_reset_threshold > 0
+                and len(self._recent_opens) > self.profile.pep_reset_threshold
+                and self.rng.random() < self.profile.pep_reset_prob
+            ):
+                self.pep_resets += 1
+                # Cabin PEP often hangs for 1 RTT before resetting
+                await asyncio.sleep(self.profile.one_way_ms / 1000.0)
+                return
 
-        async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, bucket: TokenBucket, is_up: bool):
-            queue: asyncio.Queue = asyncio.Queue(maxsize=256)
+            # Simulate TCP SYN+SYN/ACK 1-RTT delay on new connection
+            syn_delay = max(0.001, (self.profile.one_way_ms * 2.0 + self.rng.uniform(-self.profile.jitter_ms, self.profile.jitter_ms)) / 1000.0)
+            await asyncio.sleep(syn_delay)
 
-            async def reader_loop():
-                try:
-                    while True:
-                        chunk = await reader.read(16384)
-                        if not chunk:
-                            await queue.put((time.monotonic() + self.profile.one_way_ms / 1000.0, None))
-                            return
-                        conn_state["bytes"] += len(chunk)
-                        if is_up:
-                            self.total_bytes_up += len(chunk)
-                        else:
-                            self.total_bytes_down += len(chunk)
-                        await bucket.consume(len(chunk))
-                        jitter = self.rng.uniform(-self.profile.jitter_ms, self.profile.jitter_ms)
-                        deliver_at = time.monotonic() + max(0.001, (self.profile.one_way_ms + jitter) / 1000.0)
-                        await queue.put((deliver_at, chunk))
-                except Exception:
+            if self._stopping:
+                return
+
+            try:
+                u_reader, u_writer = await asyncio.open_connection(self.upstream_host, self.upstream_port)
+            except Exception:
+                return
+
+            if self._stopping:
+                return
+
+            conn_state = {
+                "id": cid,
+                "alive": True,
+                "blackholed": False,
+                "bytes": 0,
+                "c_writer": c_writer,
+                "u_writer": u_writer,
+                "tasks": pipe_tasks,
+            }
+            self._active_conns.append(conn_state)
+
+            async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, bucket: TokenBucket, is_up: bool):
+                queue: asyncio.Queue = asyncio.Queue(maxsize=256)
+
+                async def reader_loop():
                     try:
-                        await queue.put((time.monotonic(), None))
+                        while not self._stopping:
+                            chunk = await reader.read(16384)
+                            if not chunk:
+                                await queue.put((time.monotonic() + self.profile.one_way_ms / 1000.0, None))
+                                return
+                            conn_state["bytes"] += len(chunk)
+                            if is_up:
+                                self.total_bytes_up += len(chunk)
+                            else:
+                                self.total_bytes_down += len(chunk)
+                            await bucket.consume(len(chunk))
+                            jitter = self.rng.uniform(-self.profile.jitter_ms, self.profile.jitter_ms)
+                            deliver_at = time.monotonic() + max(0.001, (self.profile.one_way_ms + jitter) / 1000.0)
+                            await queue.put((deliver_at, chunk))
+                    except Exception:
+                        try:
+                            await queue.put((time.monotonic(), None))
+                        except Exception:
+                            pass
+
+                async def writer_loop():
+                    try:
+                        while not self._stopping:
+                            deliver_at, chunk = await queue.get()
+                            wait = deliver_at - time.monotonic()
+                            if wait > 0:
+                                await asyncio.sleep(wait)
+                            # If blackholed, silently stall forever until peer gives up or simulator stops!
+                            while conn_state["blackholed"] and not self._stopping:
+                                await asyncio.sleep(0.5)
+                            if self._stopping:
+                                return
+                            if chunk is None:
+                                try:
+                                    if writer.can_write_eof():
+                                        writer.write_eof()
+                                except Exception:
+                                    pass
+                                return
+                            writer.write(chunk)
+                            await writer.drain()
                     except Exception:
                         pass
 
-            async def writer_loop():
+                r_task = asyncio.create_task(reader_loop())
+                w_task = asyncio.create_task(writer_loop())
                 try:
-                    while True:
-                        deliver_at, chunk = await queue.get()
-                        wait = deliver_at - time.monotonic()
-                        if wait > 0:
-                            await asyncio.sleep(wait)
-                        # If blackholed, silently stall forever until peer gives up!
-                        while conn_state["blackholed"]:
-                            await asyncio.sleep(0.5)
-                        if chunk is None:
-                            try:
-                                if writer.can_write_eof():
-                                    writer.write_eof()
-                            except Exception:
-                                pass
-                            return
-                        writer.write(chunk)
-                        await writer.drain()
-                except Exception:
-                    pass
+                    await asyncio.gather(r_task, w_task, return_exceptions=True)
+                finally:
+                    for sub_task in (r_task, w_task):
+                        if not sub_task.done():
+                            sub_task.cancel()
+                    await asyncio.gather(r_task, w_task, return_exceptions=True)
 
-            r_task = asyncio.create_task(reader_loop())
-            w_task = asyncio.create_task(writer_loop())
-            await asyncio.gather(r_task, w_task, return_exceptions=True)
-
-        t1 = asyncio.create_task(pipe(c_reader, u_writer, self.up_bucket, True))
-        t2 = asyncio.create_task(pipe(u_reader, c_writer, self.down_bucket, False))
-        await asyncio.gather(t1, t2, return_exceptions=True)
-        conn_state["alive"] = False
-        try:
-            self._active_conns.remove(conn_state)
-        except ValueError:
+            t1 = asyncio.create_task(pipe(c_reader, u_writer, self.up_bucket, True))
+            t2 = asyncio.create_task(pipe(u_reader, c_writer, self.down_bucket, False))
+            pipe_tasks.extend((t1, t2))
+            await asyncio.gather(t1, t2, return_exceptions=True)
+        except asyncio.CancelledError:
             pass
-        for w in (c_writer, u_writer):
-            try:
-                w.close()
-            except Exception:
-                pass
+        finally:
+            for pt in pipe_tasks:
+                if not pt.done():
+                    pt.cancel()
+            if pipe_tasks:
+                await asyncio.gather(*pipe_tasks, return_exceptions=True)
+            if conn_state is not None:
+                conn_state["alive"] = False
+                conn_state["blackholed"] = False
+                try:
+                    self._active_conns.remove(conn_state)
+                except ValueError:
+                    pass
+            if task is not None:
+                self._conn_tasks.discard(task)
+            for w in (c_writer, u_writer):
+                if w is not None:
+                    try:
+                        w.close()
+                    except Exception:
+                        pass

@@ -522,8 +522,6 @@ def run_geo_demo(config=None, stop=None, binary=BIN):
                         process.kill()
                         process.wait()
                 if sim is not None:
-                    for conn in list(sim._active_conns):
-                        conn["blackholed"] = False
                     try:
                         await asyncio.wait_for(sim.stop(), timeout=config.shutdown_timeout)
                     except asyncio.TimeoutError:
