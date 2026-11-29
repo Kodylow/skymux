@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer slipstream signal arcs (representing parallel multiplexed carriers) -->
+    <path
+        android:pathData="M29,63 C35,47 44,37 54,32 C64,37 73,47 79,63"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:strokeColor="#38BDF8"
+        android:strokeAlpha="0.45"
+        android:fillColor="#00000000" />
+
+    <path
+        android:pathData="M35,68 C40,54 47,45 54,41 C61,45 68,54 73,68"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:strokeColor="#2DD4BF"
+        android:strokeAlpha="0.65"
+        android:fillColor="#00000000" />
+
+    <!-- Main SkyMux swept delta wing mark -->
+    <path android:pathData="M54,24 L76,72 L58,63 L54,75 L50,63 L32,72 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="32"
+                android:startY="24"
+                android:endX="76"
+                android:endY="75"
+                android:startColor="#38BDF8"
+                android:centerColor="#14B8A6"
+                android:endColor="#10B981" />
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp white inner fuselage highlight -->
+    <path
+        android:pathData="M54,31 L61,60 L54,56 L47,60 Z"
+        android:fillColor="#F8FAFC"
+        android:fillAlpha="0.92" />
+</vector>

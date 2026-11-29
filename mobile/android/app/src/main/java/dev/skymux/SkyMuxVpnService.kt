@@ -242,7 +242,7 @@ class SkyMuxVpnService : VpnService() {
         val notif = Notification.Builder(this, channelId)
             .setContentTitle("SkyMux Active")
             .setContentText(notifText)
-            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setSmallIcon(R.drawable.ic_stat_skymux)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             try {
