@@ -851,7 +851,10 @@ class ReplitGatewayStubTests(unittest.TestCase):
             text=True,
             timeout=10,
         )
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("keygen", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("CalledProcessError", result.stderr)
         self._assert_clean_after_exit(ports)
 
     def test_relay_startup_failure_exits_and_cleans_up(self):
@@ -2736,6 +2739,184 @@ class ReplitRelayWsModeTests(unittest.TestCase):
                     1,
                     f"Expected a single-line error, got: {err_text!r}",
                 )
+
+    def test_main_catches_called_process_error_and_os_error_from_mode_runners(self):
+        cases = (
+            (
+                "demo_keygen_exit",
+                {},
+                "run",
+                subprocess.CalledProcessError(2, [str(self.fake_bin), "keygen", "--out-dir", "/tmp/pki"]),
+                "keygen",
+                "exit code 2",
+                "CalledProcessError",
+            ),
+            (
+                "geo_demo_keygen_signal",
+                {"SKYMUX_MODE": "geo-demo"},
+                "run_geo_demo",
+                subprocess.CalledProcessError(-9, [str(self.fake_bin), "keygen"]),
+                "keygen",
+                "signal 9",
+                "CalledProcessError",
+            ),
+            (
+                "demo_permission_error",
+                {},
+                "run",
+                PermissionError(13, "Permission denied", "/tmp/locked-state"),
+                "Permission denied",
+                "/tmp/locked-state",
+                "PermissionError",
+            ),
+            (
+                "geo_demo_socket_bind_error",
+                {"SKYMUX_MODE": "geo-demo"},
+                "run_geo_demo",
+                OSError(98, "Address already in use"),
+                "Address already in use",
+                "SkyMux startup failed",
+                "OSError",
+            ),
+            (
+                "relay_ws_exec_os_error",
+                {"SKYMUX_MODE": "relay-ws", "SKYMUX_AUTH_TOKEN": "tok-err"},
+                "run_relay_ws",
+                OSError(8, "Exec format error", str(self.fake_bin)),
+                "Exec format error",
+                str(self.fake_bin),
+                "OSError",
+            ),
+        )
+        for label, mode_env, runner_name, exc, expected_a, expected_b, forbidden_cls in cases:
+            with self.subTest(case=label):
+                stderr = io.StringIO()
+                with mock.patch.dict(os.environ, mode_env, clear=True):
+                    with mock.patch.object(
+                        self.mod,
+                        runner_name,
+                        side_effect=exc,
+                    ):
+                        with contextlib.redirect_stderr(stderr):
+                            with self.assertRaises(SystemExit) as ctx:
+                                self.mod.main(["--bin", str(self.fake_bin)])
+                self.assertEqual(ctx.exception.code, 1)
+                err_text = stderr.getvalue()
+                self.assertIn(expected_a, err_text)
+                self.assertIn(expected_b, err_text)
+                self.assertNotIn("Traceback", err_text)
+                self.assertNotIn(forbidden_cls, err_text)
+                self.assertEqual(
+                    len(err_text.strip().splitlines()),
+                    1,
+                    f"Expected a single-line error, got: {err_text!r}",
+                )
+
+    def test_subprocess_keygen_failure_exits_nonzero_without_traceback(self):
+        failing_keygen_bin = self.base / "failing-keygen-skymux"
+        failing_keygen_bin.write_text(
+            "#!/bin/sh\nif [ \"$1\" = \"keygen\" ]; then exit 7; fi\nexit 0\n",
+            encoding="utf-8",
+        )
+        os.chmod(failing_keygen_bin, 0o755)
+        state_dir = self.base / "keygen-fail-state"
+
+        for mode_label, extra_env in (("demo", {}), ("geo-demo", {"SKYMUX_MODE": "geo-demo"})):
+            with self.subTest(mode=mode_label):
+                ports = allocate_ephemeral_ports(5)
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT),
+                        "--bin",
+                        str(failing_keygen_bin),
+                        "--preview-host",
+                        "127.0.0.1",
+                        "--preview-port",
+                        str(ports[0]),
+                        "--relay-port",
+                        str(ports[1]),
+                        "--socks-port",
+                        str(ports[2]),
+                        "--http-port",
+                        str(ports[3]),
+                        "--control-port",
+                        str(ports[4]),
+                        "--state-dir",
+                        str(state_dir),
+                    ],
+                    env=self._clean_env(**extra_env),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("keygen", result.stderr)
+                self.assertIn("7", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn("CalledProcessError", result.stderr)
+                self.assertEqual(
+                    len(result.stderr.strip().splitlines()),
+                    1,
+                    f"Expected a single-line error, got: {result.stderr!r}",
+                )
+
+    def test_subprocess_unwritable_state_dir_exits_nonzero_without_traceback(self):
+        file_as_dir = self.base / "state-dir-is-file"
+        file_as_dir.write_text("not a directory\n", encoding="utf-8")
+
+        cases = [("file_path", file_as_dir)]
+        readonly_dir = None
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
+            readonly_dir = self.base / "readonly-state-dir"
+            readonly_dir.mkdir()
+            os.chmod(readonly_dir, 0o555)
+            cases.append(("readonly_dir", readonly_dir))
+
+        try:
+            for case_label, bad_state_dir in cases:
+                for mode_label, extra_env in (("demo", {}), ("geo-demo", {"SKYMUX_MODE": "geo-demo"})):
+                    with self.subTest(case=case_label, mode=mode_label):
+                        ports = allocate_ephemeral_ports(5)
+                        result = subprocess.run(
+                            [
+                                sys.executable,
+                                str(SCRIPT),
+                                "--bin",
+                                str(self.fake_bin),
+                                "--preview-host",
+                                "127.0.0.1",
+                                "--preview-port",
+                                str(ports[0]),
+                                "--relay-port",
+                                str(ports[1]),
+                                "--socks-port",
+                                str(ports[2]),
+                                "--http-port",
+                                str(ports[3]),
+                                "--control-port",
+                                str(ports[4]),
+                                "--state-dir",
+                                str(bad_state_dir),
+                            ],
+                            env=self._clean_env(**extra_env),
+                            capture_output=True,
+                            text=True,
+                            timeout=10,
+                        )
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn("SkyMux startup failed", result.stderr)
+                        self.assertNotIn("Traceback", result.stderr)
+                        self.assertNotIn("PermissionError", result.stderr)
+                        self.assertNotIn("FileExistsError", result.stderr)
+                        self.assertEqual(
+                            len(result.stderr.strip().splitlines()),
+                            1,
+                            f"Expected a single-line error, got: {result.stderr!r}",
+                        )
+        finally:
+            if readonly_dir is not None and readonly_dir.exists():
+                os.chmod(readonly_dir, 0o755)
 
 
 class TestPythonPreviewDisclosureHardening(unittest.TestCase):

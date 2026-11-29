@@ -816,6 +816,35 @@ def run_demo(port, stop):
     run(RunConfig(preview_port=port), stop=stop)
 
 
+def _format_startup_error(exc: Exception) -> str:
+    if isinstance(exc, subprocess.CalledProcessError):
+        cmd = exc.cmd if isinstance(exc.cmd, (list, tuple)) else [str(exc.cmd)]
+        cmd_parts = [str(part) for part in cmd]
+        if "keygen" in cmd_parts:
+            label = "SkyMux certificate generation (keygen)"
+        elif cmd_parts and os.path.basename(cmd_parts[0]) == "openssl":
+            label = "Origin certificate generation (openssl)"
+        elif cmd_parts:
+            label = f"Startup command ({os.path.basename(cmd_parts[0])})"
+        else:
+            label = "Startup command"
+        if exc.returncode < 0:
+            raw = f"{label} terminated by signal {-exc.returncode}"
+        else:
+            raw = f"{label} failed with exit code {exc.returncode}"
+    elif isinstance(exc, OSError):
+        detail = exc.strerror or str(exc) or exc.__class__.__name__
+        if exc.filename and exc.filename2:
+            raw = f"SkyMux startup failed: {detail}: {exc.filename} -> {exc.filename2}"
+        elif exc.filename:
+            raw = f"SkyMux startup failed: {detail}: {exc.filename}"
+        else:
+            raw = f"SkyMux startup failed: {detail}"
+    else:
+        raw = str(exc)
+    return " ".join(raw.splitlines()).strip() or "SkyMux failed to start"
+
+
 def main(argv=None):
     mode = resolve_mode()
     config = parse_args(argv, mode=mode)
@@ -841,11 +870,15 @@ def main(argv=None):
         )
         sys.exit(1)
     if mode == "relay-ws":
-        run_relay_ws(
-            config.preview_port,
-            binary=config.binary,
-            host=config.preview_host,
-        )
+        try:
+            run_relay_ws(
+                config.preview_port,
+                binary=config.binary,
+                host=config.preview_host,
+            )
+        except OSError as exc:
+            print(_format_startup_error(exc), file=sys.stderr, flush=True)
+            sys.exit(1)
         return
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
@@ -862,9 +895,8 @@ def main(argv=None):
                 flush=True,
             )
             sys.exit(2)
-    except RuntimeError as exc:
-        message = " ".join(str(exc).splitlines()).strip() or "SkyMux failed to start"
-        print(message, file=sys.stderr, flush=True)
+    except (RuntimeError, subprocess.CalledProcessError, OSError) as exc:
+        print(_format_startup_error(exc), file=sys.stderr, flush=True)
         sys.exit(1)
 
 
