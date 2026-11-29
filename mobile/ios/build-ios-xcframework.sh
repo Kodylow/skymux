@@ -2,6 +2,8 @@
 set -euo pipefail
 # Run on macOS with Xcode + rustup targets:
 #   rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin
+# To run the iOS validation & Keychain storage unit tests first:
+#   ./mobile/ios/test-ios-validation.sh
 cd "$(dirname "$0")/../.."
 cargo build --release -p skymux-ffi --target aarch64-apple-ios
 cargo build --release -p skymux-ffi --target aarch64-apple-ios-sim

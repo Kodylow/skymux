@@ -428,6 +428,22 @@ public enum SkyMuxValidator {
 
         return payload
     }
+
+    /// Reject any non-empty or non-null plaintext `auth_token` in `providerConfiguration`.
+    ///
+    /// Relay bearer tokens must live exclusively in Keychain and never be passed through
+    /// `NETunnelProviderProtocol.providerConfiguration`.
+    public static func validateProviderConfiguration(_ providerConfiguration: [String: Any]) throws {
+        if let rawToken = providerConfiguration[SkyMuxCredentialStore.keyLegacyAuthToken], !(rawToken is NSNull) {
+            if let tokenStr = rawToken as? String {
+                if !tokenStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    throw SkyMuxConfigError.plaintextAuthTokenForbidden
+                }
+            } else {
+                throw SkyMuxConfigError.plaintextAuthTokenForbidden
+            }
+        }
+    }
 }
 
 /// Keychain-backed credential and pairing configuration store for iOS app and NetworkExtension.
@@ -669,6 +685,41 @@ public final class SkyMuxCredentialStore {
             try ensurePrivatePkiDir(dirURL)
             try enforceOwnerOnlyFilePermissions(dirURL.appendingPathComponent(SkyMuxValidator.fileClientKey))
         }
+    }
+
+    /// Resolve and validate tunnel startup configuration from `providerConfiguration` and Keychain.
+    ///
+    /// - Rejects any plaintext `auth_token` in `providerConfiguration`.
+    /// - Loads bearer tokens exclusively from `SkyMuxTokenStore` (Keychain), never from
+    ///   `providerConfiguration` or `UserDefaults`.
+    /// - Keeps `edgeEnabled` off by default unless explicitly opted in.
+    public func resolveTunnelStartConfig(
+        providerConfiguration: [String: Any]
+    ) throws -> SkyMuxPairingConfig {
+        try SkyMuxValidator.validateProviderConfiguration(providerConfiguration)
+
+        let stored = try loadConfig()
+        let relay = (providerConfiguration[Self.keyRelay] as? String) ?? stored?.relay ?? ""
+        let serverName = (providerConfiguration[Self.keyServerName] as? String) ?? stored?.serverName ?? ""
+        let pkiDir = (providerConfiguration["pki_dir"] as? String) ?? stored?.pkiDir ?? pkiDirURL.path
+        // Edge 1-RTT listener is opt-in and disabled by default unless explicitly enabled.
+        let edgeEnabled = (providerConfiguration[Self.keyEdgeEnabled] as? Bool) ?? isEdgeEnabled()
+        // Auth tokens are loaded exclusively from Keychain, never from providerConfiguration or UserDefaults.
+        let authToken = try stored?.authToken ?? loadAuthTokenFromKeychain()
+
+        guard !relay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw SkyMuxConfigError.missingConfiguration
+        }
+
+        let resolved = SkyMuxPairingConfig(
+            relay: relay,
+            serverName: serverName,
+            authToken: authToken,
+            pkiDir: pkiDir,
+            edgeEnabled: edgeEnabled
+        )
+        try validateForTunnelStart(resolved)
+        return resolved
     }
 
     public func clearAll() throws {

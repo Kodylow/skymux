@@ -1,0 +1,25 @@
+name: iOS Validation Tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "mobile/ios/**"
+      - ".github/workflows/ios-tests.yml"
+  pull_request:
+    paths:
+      - "mobile/ios/**"
+      - ".github/workflows/ios-tests.yml"
+  workflow_dispatch:
+
+jobs:
+  ios-validation-tests:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Swift toolchain version
+        run: swift --version
+
+      - name: Run iOS credential & tunnel validation tests
+        run: ./mobile/ios/test-ios-validation.sh --verbose

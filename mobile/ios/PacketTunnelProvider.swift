@@ -18,16 +18,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let cfg = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration ?? [:]
 
         // Never accept plaintext bearer tokens via providerConfiguration; they must live in Keychain.
-        if let rawToken = cfg["auth_token"], !(rawToken is NSNull) {
-            if let tokenStr = rawToken as? String {
-                if !tokenStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    completionHandler(SkyMuxConfigError.plaintextAuthTokenForbidden.asNSError())
-                    return
-                }
-            } else {
-                completionHandler(SkyMuxConfigError.plaintextAuthTokenForbidden.asNSError())
-                return
-            }
+        do {
+            try SkyMuxValidator.validateProviderConfiguration(cfg)
+        } catch let err as SkyMuxConfigError {
+            completionHandler(err.asNSError())
+            return
+        } catch {
+            completionHandler(error)
+            return
         }
 
         let appGroup = (cfg["app_group"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -39,28 +37,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         let config: SkyMuxPairingConfig
         do {
-            let stored = try store.loadConfig()
-            let relay = (cfg["relay"] as? String) ?? stored?.relay ?? ""
-            let serverName = (cfg["server_name"] as? String) ?? stored?.serverName ?? ""
-            let pkiDir = (cfg["pki_dir"] as? String) ?? stored?.pkiDir ?? store.pkiDirURL.path
-            // Edge 1-RTT listener is opt-in and disabled by default unless explicitly enabled.
-            let edgeEnabled = (cfg["edge_enabled"] as? Bool) ?? store.isEdgeEnabled()
-            // Auth tokens are loaded exclusively from Keychain, never from providerConfiguration or UserDefaults.
-            let authToken = try stored?.authToken ?? store.loadAuthTokenFromKeychain()
-
-            guard !relay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw SkyMuxConfigError.missingConfiguration
-            }
-
-            let resolved = SkyMuxPairingConfig(
-                relay: relay,
-                serverName: serverName,
-                authToken: authToken,
-                pkiDir: pkiDir,
-                edgeEnabled: edgeEnabled
-            )
-            try store.validateForTunnelStart(resolved)
-            config = resolved
+            config = try store.resolveTunnelStartConfig(providerConfiguration: cfg)
         } catch let err as SkyMuxConfigError {
             completionHandler(err.asNSError())
             return
