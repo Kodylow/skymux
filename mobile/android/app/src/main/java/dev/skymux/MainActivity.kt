@@ -6,13 +6,15 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -22,8 +24,6 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
 import java.util.concurrent.Executors
 
@@ -55,10 +55,19 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Block screenshots, screen recording, and recents thumbnails on credential screens.
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE
+        )
+        // Mitigate tapjacking by rejecting touch events when obscured by another window.
+        window.decorView.filterTouchesWhenObscured = true
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(36, 36, 36, 48)
             setBackgroundColor(Color.parseColor("#0B1120"))
+            filterTouchesWhenObscured = true
         }
 
         fun header(text: String) = TextView(this).apply {
@@ -82,6 +91,7 @@ class MainActivity : AppCompatActivity() {
             text = label
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor(bgHex))
+            filterTouchesWhenObscured = true
             setOnClickListener { onClick() }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -105,6 +115,13 @@ class MainActivity : AppCompatActivity() {
             minLines = 3
             maxLines = 5
             setPadding(20, 16, 20, 16)
+            filterTouchesWhenObscured = true
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            }
         }
         root.addView(pairInput)
         root.addView(actionBtn("Save Pairing Bundle", "#1E40AF") { importPairingBundle() })
@@ -113,6 +130,7 @@ class MainActivity : AppCompatActivity() {
         val edgeToggle = CheckBox(this).apply {
             text = "Enable local 1-RTT Edge listener (127.0.0.1:8081, opt-in)"
             setTextColor(Color.parseColor("#CBD5E1"))
+            filterTouchesWhenObscured = true
             isChecked = store.isEdgeEnabled()
             setOnCheckedChangeListener { _, checked ->
                 store.setEdgeEnabled(checked)
@@ -129,13 +147,13 @@ class MainActivity : AppCompatActivity() {
         root.addView(header("4. Baseline vs SkyMux — Dispositive A/B Proof"))
         root.addView(actionBtn("Run Live A/B Proof (3x Interleaved)", "#2563EB") { runLiveAbProbe() })
         root.addView(actionBtn("Share Proof & Redacted Logs", "#0F766E") { shareDiagnosticBundle() })
-        root.addView(actionBtn("Open Flight Deck in Browser", "#334155") {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:19840")))
-        })
         probeView = monoBox("Tap 'Run Live A/B Proof' once connected to measure Direct Baseline vs SkyMux SOCKS5 vs SkyMux 1-RTT Edge on your real network.")
         root.addView(probeView)
 
-        setContentView(ScrollView(this).apply { addView(root) })
+        setContentView(ScrollView(this).apply {
+            filterTouchesWhenObscured = true
+            addView(root)
+        })
     }
 
     override fun onResume() {
@@ -145,7 +163,19 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         mainHandler.removeCallbacks(statusPoller)
+        // Clear any unimported sensitive pairing bundle text when leaving the foreground.
+        if (::pairInput.isInitialized) {
+            pairInput.text?.clear()
+        }
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        if (::pairInput.isInitialized) {
+            pairInput.text?.clear()
+        }
+        io.shutdownNow()
+        super.onDestroy()
     }
 
     private fun importPairingBundle() {
@@ -159,10 +189,14 @@ class MainActivity : AppCompatActivity() {
             val relay = CredentialStore.validateRelay(obj.getString("relay"))
             val serverName = obj.optString("server_name", "localhost")
             val authToken = obj.optString("auth_token", "")
+            val spkiPin = obj.optString("relay_spki_pin_sha256", "")
+                .ifBlank { obj.optString("spki_pin_sha256", "") }
+                .ifBlank { null }
             if (relay.lowercase(Locale.US).startsWith("wss://")) {
-                val saved = store.saveWsPairing(relay, serverName, authToken)
-                pairInput.setText("")
-                statusView.text = "Saved WebSocket relay bundle (${saved.relay}). Tap Connect."
+                val saved = store.saveWsPairing(relay, serverName, authToken, spkiPin)
+                pairInput.text?.clear()
+                val pinNote = if (saved.relaySpkiPinSha256 != null) " [SPKI pinned]" else ""
+                statusView.text = "Saved WebSocket relay bundle (${saved.relay}$pinNote). Tap Connect."
             } else {
                 val saved = store.saveMtlsPairing(
                     relayRaw = relay,
@@ -171,7 +205,7 @@ class MainActivity : AppCompatActivity() {
                     clientCertPemRaw = obj.getString("client_cert_pem"),
                     clientKeyPemRaw = obj.getString("client_key_pem"),
                 )
-                pairInput.setText("")
+                pairInput.text?.clear()
                 statusView.text = "Saved mTLS pairing bundle for relay ${saved.relay} (SNI: ${saved.serverName}). Tap Connect."
             }
         } catch (e: Exception) {
@@ -263,12 +297,13 @@ class MainActivity : AppCompatActivity() {
         probeView.text = "Running 3x interleaved Direct vs SkyMux SOCKS5 vs SkyMux 1-RTT Edge probe..."
         io.execute {
             try {
-                val conn = (URL("http://127.0.0.1:19840/diagnostics/probe?rounds=3").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 10000
-                    readTimeout = 45000
+                val body = SkyMuxBridge.runAbProbe(null, 3)
+                if (body == null) {
+                    val err = try { SkyMuxBridge.lastError() } catch (_: Throwable) { null }
+                    val msg = err?.takeIf { it.isNotBlank() } ?: "native engine not running"
+                    mainHandler.post { probeView.text = "Probe failed (is SkyMux connected?): $msg" }
+                    return@execute
                 }
-                val body = conn.inputStream.bufferedReader().readText()
                 val d = JSONObject(body)
                 val direct = d.getJSONObject("baseline_direct")
                 val socks = d.getJSONObject("skymux_socks_e2e")
@@ -283,7 +318,7 @@ class MainActivity : AppCompatActivity() {
                     appendLine("Saved to Flight Recorder! Tap 'Share Proof & Redacted Logs' to send.")
                 }.trimEnd()
                 mainHandler.post { probeView.text = summary }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 mainHandler.post { probeView.text = "Probe failed (is SkyMux connected?): ${e.message}" }
             }
         }

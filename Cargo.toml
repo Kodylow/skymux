@@ -17,10 +17,12 @@ license = "MIT"
 
 [workspace.dependencies]
 anyhow = "1"
+base64 = "0.22"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 rcgen = "0.13"
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = { version = "1.9", features = ["std"] }
 serde = { version = "1", features = ["derive"] }
@@ -32,4 +34,5 @@ tokio-tungstenite = { version = "0.24", default-features = false, features = ["c
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 webpki-roots = "0.26"
+zeroize = "1"
 zstd = "0.13"

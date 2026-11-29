@@ -33,6 +33,25 @@ Java_dev_skymux_SkyMuxBridge_diagnosticsJson(JNIEnv *env, jobject thiz) {
 }
 
 JNIEXPORT jstring JNICALL
+Java_dev_skymux_SkyMuxBridge_runAbProbe(JNIEnv *env, jobject thiz, jstring target_url, jint rounds) {
+    (void)thiz;
+    const char *url_cstr = NULL;
+    if (target_url != NULL) {
+        url_cstr = (*env)->GetStringUTFChars(env, target_url, NULL);
+        if (!url_cstr) return NULL;
+    }
+    uint32_t safe_rounds = rounds > 0 ? (uint32_t)rounds : 0u;
+    char *json = skymux_run_ab_probe(url_cstr, safe_rounds);
+    if (url_cstr != NULL) {
+        (*env)->ReleaseStringUTFChars(env, target_url, url_cstr);
+    }
+    if (!json) return NULL;
+    jstring out = (*env)->NewStringUTF(env, json);
+    skymux_free_string(json);
+    return out;
+}
+
+JNIEXPORT jstring JNICALL
 Java_dev_skymux_SkyMuxBridge_lastError(JNIEnv *env, jobject thiz) {
     (void)thiz;
     char *err = skymux_last_error();

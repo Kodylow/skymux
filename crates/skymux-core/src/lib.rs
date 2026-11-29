@@ -1,3 +1,7 @@
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+
+pub mod spki;
+
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -6,7 +10,6 @@ use rustls::ClientConfig;
 use serde::{Deserialize, Serialize};
 use skymux_proto::{read_frame, tune_tcp_stream, write_frame, Frame, FrameType, MAX_CHUNK_LEN};
 use std::collections::{HashMap, VecDeque};
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -18,6 +21,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
+use zeroize::Zeroize;
 
 /// Configuration for the carrier pool and scheduler.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +38,16 @@ pub struct PoolConfig {
     /// Explicitly allow sending a bearer auth token over plaintext `ws://` (local testing only).
     #[serde(default)]
     pub allow_insecure_ws: bool,
+    #[serde(default)]
+    pub relay_spki_pin_sha256: Option<String>,
+}
+
+impl Drop for PoolConfig {
+    fn drop(&mut self) {
+        if let Some(ref mut token) = self.auth_token {
+            token.zeroize();
+        }
+    }
 }
 
 impl Default for PoolConfig {
@@ -49,6 +63,7 @@ impl Default for PoolConfig {
             mss: Some(1280),
             auth_token: None,
             allow_insecure_ws: false,
+            relay_spki_pin_sha256: None,
         }
     }
 }
@@ -560,7 +575,16 @@ impl CarrierPool {
 
     /// Start a carrier pool targeting a WebSocket (`ws://` or `wss://`) relay such as a Replit Reserved VM.
     pub fn start_ws(config: PoolConfig) -> Result<Arc<Self>> {
-        Self::start_inner(config, None)
+        let tls_cfg = match config.relay_spki_pin_sha256.as_deref() {
+            Some(pin) => {
+                if !config.relay_addr.to_ascii_lowercase().starts_with("wss://") {
+                    return Err(anyhow!("relay_spki_pin_sha256 requires a wss:// relay URL"));
+                }
+                Some(spki::build_wss_pinned_tls_config(pin)?)
+            }
+            None => None,
+        };
+        Self::start_inner(config, tls_cfg)
     }
 
     fn start_inner(config: PoolConfig, tls_config: Option<Arc<ClientConfig>>) -> Result<Arc<Self>> {
@@ -1021,14 +1045,30 @@ impl CarrierPool {
             validate_ws_transport_security(&self.config)?;
             let mut req = self.config.relay_addr.as_str().into_client_request()?;
             if let Some(ref token) = self.config.auth_token {
-                let hv = HeaderValue::from_str(&format!("Bearer {token}"))?;
-                req.headers_mut().insert("Authorization", hv);
+                let mut bearer = format!("Bearer {token}");
+                let hv = HeaderValue::from_str(&bearer);
+                bearer.zeroize();
+                req.headers_mut().insert("Authorization", hv?);
             }
-            let (ws, _) = tokio::time::timeout(
-                Duration::from_secs(12),
-                tokio_tungstenite::connect_async(req),
-            )
-            .await??;
+            let (ws, _) = if let Some(ref pinned_tls) = self.tls_config {
+                let ws_connector = tokio_tungstenite::Connector::Rustls(pinned_tls.clone());
+                tokio::time::timeout(
+                    Duration::from_secs(12),
+                    tokio_tungstenite::connect_async_tls_with_config(
+                        req,
+                        None,
+                        false,
+                        Some(ws_connector),
+                    ),
+                )
+                .await??
+            } else {
+                tokio::time::timeout(
+                    Duration::from_secs(12),
+                    tokio_tungstenite::connect_async(req),
+                )
+                .await??
+            };
             let initial_rtt = (t0.elapsed().as_secs_f64() * 1000.0 / 2.0).clamp(10.0, 2000.0);
             let (mut ws_tx, mut ws_rx) = ws.split();
             let (client_io, bridge_io) = tokio::io::duplex(512 * 1024);
@@ -1307,49 +1347,39 @@ mod tests {
 
     #[test]
     fn plaintext_ws_with_bearer_token_is_rejected_by_default() {
-        let cfg = PoolConfig {
-            relay_addr: "ws://relay.example.com/mux".to_string(),
-            auth_token: Some("super-secret-token".to_string()),
-            allow_insecure_ws: false,
-            ..PoolConfig::default()
-        };
+        let mut cfg = PoolConfig::default();
+        cfg.relay_addr = "ws://relay.example.com/mux".to_string();
+        cfg.auth_token = Some("super-secret-token".to_string());
+        cfg.allow_insecure_ws = false;
         assert!(validate_ws_transport_security(&cfg).is_err());
         assert!(CarrierPool::start_ws(cfg).is_err());
 
         // Case-insensitive scheme check
-        let upper_cfg = PoolConfig {
-            relay_addr: "WS://relay.example.com/mux".to_string(),
-            auth_token: Some("super-secret-token".to_string()),
-            allow_insecure_ws: false,
-            ..PoolConfig::default()
-        };
+        let mut upper_cfg = PoolConfig::default();
+        upper_cfg.relay_addr = "WS://relay.example.com/mux".to_string();
+        upper_cfg.auth_token = Some("super-secret-token".to_string());
+        upper_cfg.allow_insecure_ws = false;
         assert!(validate_ws_transport_security(&upper_cfg).is_err());
     }
 
     #[test]
     fn ws_transport_security_allows_wss_or_explicit_insecure_opt_in() {
-        let wss_cfg = PoolConfig {
-            relay_addr: "wss://relay.example.com/mux".to_string(),
-            auth_token: Some("super-secret-token".to_string()),
-            allow_insecure_ws: false,
-            ..PoolConfig::default()
-        };
+        let mut wss_cfg = PoolConfig::default();
+        wss_cfg.relay_addr = "wss://relay.example.com/mux".to_string();
+        wss_cfg.auth_token = Some("super-secret-token".to_string());
+        wss_cfg.allow_insecure_ws = false;
         assert!(validate_ws_transport_security(&wss_cfg).is_ok());
 
-        let local_opt_in = PoolConfig {
-            relay_addr: "ws://127.0.0.1:8080/mux".to_string(),
-            auth_token: Some("local-dev-token".to_string()),
-            allow_insecure_ws: true,
-            ..PoolConfig::default()
-        };
+        let mut local_opt_in = PoolConfig::default();
+        local_opt_in.relay_addr = "ws://127.0.0.1:8080/mux".to_string();
+        local_opt_in.auth_token = Some("local-dev-token".to_string());
+        local_opt_in.allow_insecure_ws = true;
         assert!(validate_ws_transport_security(&local_opt_in).is_ok());
 
-        let no_token_ws = PoolConfig {
-            relay_addr: "ws://127.0.0.1:8080/mux".to_string(),
-            auth_token: None,
-            allow_insecure_ws: false,
-            ..PoolConfig::default()
-        };
+        let mut no_token_ws = PoolConfig::default();
+        no_token_ws.relay_addr = "ws://127.0.0.1:8080/mux".to_string();
+        no_token_ws.auth_token = None;
+        no_token_ws.allow_insecure_ws = false;
         assert!(validate_ws_transport_security(&no_token_ws).is_ok());
     }
 

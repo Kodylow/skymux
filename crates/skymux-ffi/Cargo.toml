@@ -16,3 +16,4 @@ skymux-client = { path = "../skymux-client" }
 skymux-core = { path = "../skymux-core" }
 skymux-proto = { path = "../skymux-proto" }
 tokio.workspace = true
+zeroize.workspace = true

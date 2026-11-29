@@ -15,6 +15,7 @@ object SkyMuxBridge {
     external fun start(configJson: String): Int
     external fun statusJson(): String?
     external fun diagnosticsJson(): String?
+    external fun runAbProbe(targetUrl: String?, rounds: Int): String?
     external fun lastError(): String?
     external fun stop()
 }

@@ -46,6 +46,9 @@ class SkyMuxVpnService : VpnService() {
             put("server_name", config.serverName)
             if (config.isWss) {
                 put("auth_token", config.authToken)
+                if (!config.relaySpkiPinSha256.isNullOrBlank()) {
+                    put("relay_spki_pin_sha256", config.relaySpkiPinSha256)
+                }
             } else {
                 put("ca_cert_path", File(config.pkiDir, CredentialStore.FILE_CA_CERT).absolutePath)
                 put("cert_path", File(config.pkiDir, CredentialStore.FILE_CLIENT_CERT).absolutePath)
@@ -57,7 +60,6 @@ class SkyMuxVpnService : VpnService() {
             if (config.edgeEnabled) {
                 put("accel_listen", "127.0.0.1:8081")
             }
-            put("control_listen", "127.0.0.1:19840")
         }
 
         tunInterface?.close()

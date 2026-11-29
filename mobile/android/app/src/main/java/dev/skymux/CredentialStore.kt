@@ -23,6 +23,7 @@ data class PairingConfig(
     val authToken: String?,
     val pkiDir: File,
     val edgeEnabled: Boolean,
+    val relaySpkiPinSha256: String? = null,
 ) {
     val isWss: Boolean
         get() = relay.lowercase(Locale.US).startsWith("wss://")
@@ -51,21 +52,32 @@ class CredentialStore(context: Context) {
         prefs.edit().putBoolean(KEY_EDGE_ENABLED, enabled).apply()
     }
 
-    fun saveWsPairing(relayRaw: String, serverNameRaw: String, authTokenRaw: String): PairingConfig {
+    fun saveWsPairing(
+        relayRaw: String,
+        serverNameRaw: String,
+        authTokenRaw: String,
+        relaySpkiPinSha256Raw: String? = null,
+    ): PairingConfig {
         val relay = validateRelay(relayRaw)
         require(relay.lowercase(Locale.US).startsWith("wss://")) {
             "WebSocket pairing requires a wss:// relay URL"
         }
         val serverName = validateServerName(serverNameRaw)
         val authToken = validateAuthToken(authTokenRaw)
+        val spkiPin = validateSpkiPin(relaySpkiPinSha256Raw)
         val encryptedToken = encryptToken(authToken)
 
-        prefs.edit()
+        val editor = prefs.edit()
             .putString(KEY_RELAY, relay)
             .putString(KEY_SERVER_NAME, serverName)
             .putString(KEY_AUTH_TOKEN_ENC, encryptedToken)
             .remove(KEY_LEGACY_AUTH_TOKEN)
-            .apply()
+        if (spkiPin != null) {
+            editor.putString(KEY_SPKI_PIN, spkiPin)
+        } else {
+            editor.remove(KEY_SPKI_PIN)
+        }
+        editor.apply()
 
         clearMtlsKeyMaterial()
         return PairingConfig(
@@ -74,6 +86,7 @@ class CredentialStore(context: Context) {
             authToken = authToken,
             pkiDir = pkiDir,
             edgeEnabled = isEdgeEnabled(),
+            relaySpkiPinSha256 = spkiPin,
         )
     }
 
@@ -103,6 +116,7 @@ class CredentialStore(context: Context) {
             .putString(KEY_SERVER_NAME, serverName)
             .remove(KEY_AUTH_TOKEN_ENC)
             .remove(KEY_LEGACY_AUTH_TOKEN)
+            .remove(KEY_SPKI_PIN)
             .apply()
 
         return PairingConfig(
@@ -111,6 +125,7 @@ class CredentialStore(context: Context) {
             authToken = null,
             pkiDir = pkiDir,
             edgeEnabled = isEdgeEnabled(),
+            relaySpkiPinSha256 = null,
         )
     }
 
@@ -119,6 +134,7 @@ class CredentialStore(context: Context) {
         if (relay.isNullOrEmpty()) return null
         val serverName = prefs.getString(KEY_SERVER_NAME, DEFAULT_SERVER_NAME)?.trim()
             .takeUnless { it.isNullOrEmpty() } ?: DEFAULT_SERVER_NAME
+        val spkiPin = prefs.getString(KEY_SPKI_PIN, null)?.trim().takeUnless { it.isNullOrEmpty() }
 
         val encrypted = prefs.getString(KEY_AUTH_TOKEN_ENC, null)
         val legacyPlaintext = prefs.getString(KEY_LEGACY_AUTH_TOKEN, null)
@@ -147,6 +163,7 @@ class CredentialStore(context: Context) {
             authToken = authToken,
             pkiDir = pkiDir,
             edgeEnabled = isEdgeEnabled(),
+            relaySpkiPinSha256 = spkiPin,
         )
     }
 
@@ -201,6 +218,7 @@ class CredentialStore(context: Context) {
         private const val KEY_SERVER_NAME = "server_name"
         private const val KEY_AUTH_TOKEN_ENC = "auth_token_enc"
         private const val KEY_LEGACY_AUTH_TOKEN = "auth_token"
+        private const val KEY_SPKI_PIN = "relay_spki_pin_sha256"
         private const val KEY_EDGE_ENABLED = "edge_enabled"
         private const val DEFAULT_SERVER_NAME = "localhost"
 
@@ -330,11 +348,37 @@ class CredentialStore(context: Context) {
             return pem
         }
 
+        fun validateSpkiPin(raw: String?): String? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            require(!containsControlOrWhitespace(trimmed)) {
+                "relay_spki_pin_sha256 contains invalid whitespace or control characters"
+            }
+            val lower = trimmed.lowercase(Locale.US)
+            val b64 = when {
+                lower.startsWith("sha256/") -> trimmed.substring(7)
+                lower.startsWith("sha256:") -> trimmed.substring(7)
+                trimmed.contains("/") && lower.startsWith("sha") ->
+                    throw IllegalArgumentException("Unsupported SPKI pin algorithm; expected sha256/")
+                else -> trimmed
+            }
+            val decoded = try {
+                Base64.decode(b64, Base64.DEFAULT)
+            } catch (e: IllegalArgumentException) {
+                throw IllegalArgumentException("Invalid base64 in relay_spki_pin_sha256", e)
+            }
+            require(decoded.size == 32) {
+                "relay_spki_pin_sha256 must decode to 32 bytes (SHA-256), got ${decoded.size}"
+            }
+            return "sha256/${Base64.encodeToString(decoded, Base64.NO_WRAP)}"
+        }
+
         fun validateForVpnStart(config: PairingConfig) {
             val relay = validateRelay(config.relay)
             validateServerName(config.serverName)
             if (relay.lowercase(Locale.US).startsWith("wss://")) {
                 validateAuthToken(config.authToken.orEmpty())
+                validateSpkiPin(config.relaySpkiPinSha256)
             } else {
                 val caFile = File(config.pkiDir, FILE_CA_CERT)
                 val certFile = File(config.pkiDir, FILE_CLIENT_CERT)

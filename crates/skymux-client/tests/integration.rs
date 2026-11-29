@@ -162,6 +162,7 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
             mss: Some(1280),
             auth_token: None,
             allow_insecure_ws: false,
+            relay_spki_pin_sha256: None,
         },
         cli_tls,
     )
@@ -324,7 +325,8 @@ async fn control_api_enforces_bearer_auth_and_scrubs_diagnostic_bundle() {
             blackhole_watchdog: true,
             mss: Some(1280),
             auth_token: None,
-            ..PoolConfig::default()
+            allow_insecure_ws: false,
+            relay_spki_pin_sha256: None,
         },
         cli_tls,
     )
@@ -483,6 +485,7 @@ async fn start_test_pool(
             mss: Some(1280),
             auth_token: None,
             allow_insecure_ws: false,
+            relay_spki_pin_sha256: None,
         },
         cli_tls,
     )

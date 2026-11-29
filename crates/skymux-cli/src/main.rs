@@ -385,6 +385,7 @@ async fn main() -> Result<()> {
                 mss: Some(1280),
                 auth_token,
                 allow_insecure_ws,
+                relay_spki_pin_sha256: None,
             };
             let pool = if is_ws {
                 CarrierPool::start_ws(pool_cfg)?

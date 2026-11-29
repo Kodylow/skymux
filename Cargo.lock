@@ -746,8 +746,11 @@ name = "skymux-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "bytes",
  "futures-util",
+ "rcgen",
+ "ring",
  "rustls",
  "serde",
  "skymux-proto",
@@ -755,6 +758,8 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tracing",
+ "webpki-roots 0.26.11",
+ "zeroize",
 ]
 
 [[package]]
@@ -783,6 +788,7 @@ dependencies = [
  "skymux-core",
  "skymux-proto",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
