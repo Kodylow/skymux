@@ -1,7 +1,7 @@
 use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
-use skymux_client::{run_client_listeners, ClientListenConfig};
+use skymux_client::{run_client_listeners, ClientListenConfig, ProxyAuth};
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_proto::{
     build_client_tls_config, build_https_server_tls_config, build_server_tls_config,
@@ -14,6 +14,8 @@ use skymux_relay::{
     MAX_ALLOWED_EDGE_RESPONSE_BYTES,
 };
 use std::fs;
+use std::io::Write as _;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -111,6 +113,7 @@ struct RelayLimitsArgs {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum Cmd {
     /// Generate a private mTLS PKI (CA, relay cert/key, client cert/key)
     Keygen {
@@ -157,8 +160,12 @@ enum Cmd {
         /// Listen address (overrides PORT env var; defaults to 0.0.0.0:$PORT or 0.0.0.0:8080)
         #[arg(long, env = "SKYMUX_WS_LISTEN")]
         listen: Option<String>,
+        /// Bearer auth token (prefer SKYMUX_AUTH_TOKEN env var or --auth-token-file to keep secrets out of process args)
         #[arg(long, env = "SKYMUX_AUTH_TOKEN")]
-        auth_token: String,
+        auth_token: Option<String>,
+        /// Read bearer auth token from a file (recommended over passing --auth-token on the command line)
+        #[arg(long, env = "SKYMUX_AUTH_TOKEN_FILE")]
+        auth_token_file: Option<PathBuf>,
         #[arg(long, default_value_t = false)]
         allow_loopback: bool,
         #[arg(long, default_value_t = false)]
@@ -193,8 +200,12 @@ enum Cmd {
         cert: Option<PathBuf>,
         #[arg(long)]
         key: Option<PathBuf>,
+        /// Relay bearer auth token (prefer SKYMUX_AUTH_TOKEN env var or --auth-token-file)
         #[arg(long, env = "SKYMUX_AUTH_TOKEN")]
         auth_token: Option<String>,
+        /// Read relay bearer auth token from a file (keeps secrets out of process args)
+        #[arg(long, env = "SKYMUX_AUTH_TOKEN_FILE")]
+        auth_token_file: Option<PathBuf>,
         /// Allow sending bearer auth token over plaintext ws:// (local testing only)
         #[arg(long, default_value_t = false)]
         allow_insecure_ws: bool,
@@ -208,9 +219,19 @@ enum Cmd {
         accel_listen: Option<String>,
         #[arg(long)]
         control_listen: Option<String>,
+        /// Proxy credentials (`username:password`) for SOCKS5 RFC 1929 and HTTP Proxy-Authorization.
+        /// Auto-generated per session when --lan-share or a non-loopback proxy address is used without explicit credentials.
+        #[arg(long, env = "SKYMUX_PROXY_AUTH")]
+        proxy_auth: Option<String>,
+        /// Read proxy credentials (`username:password`) from a file (keeps secrets out of process args)
+        #[arg(long, env = "SKYMUX_PROXY_AUTH_FILE")]
+        proxy_auth_file: Option<PathBuf>,
         /// Bearer token protecting sensitive Flight Deck / control routes (required for non-loopback control_listen)
         #[arg(long, env = "SKYMUX_CONTROL_TOKEN")]
         control_auth_token: Option<String>,
+        /// Read control server bearer token from a file (keeps secrets out of process args)
+        #[arg(long, env = "SKYMUX_CONTROL_TOKEN_FILE")]
+        control_auth_token_file: Option<PathBuf>,
         /// PEM certificate chain for HTTPS on the control listener (dedicated server cert or existing PKI server cert; requires --control-tls-key)
         #[arg(long, env = "SKYMUX_CONTROL_TLS_CERT")]
         control_tls_cert: Option<PathBuf>,
@@ -220,7 +241,7 @@ enum Cmd {
         /// Allow serving plaintext HTTP on a non-loopback control listener (e.g. behind a TLS reverse proxy)
         #[arg(long, default_value_t = false)]
         allow_insecure_control_http: bool,
-        /// Cabin Hub mode: bind SOCKS5/HTTP/Flight Deck on 0.0.0.0 so Android & iOS phones on the same Wi-Fi/hotspot can pair via /proxy.pac
+        /// Cabin Hub mode: bind SOCKS5/HTTP/Flight Deck on 0.0.0.0 with mandatory proxy authentication
         #[arg(long, default_value_t = false)]
         lan_share: bool,
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
@@ -261,8 +282,14 @@ enum Cmd {
         pki_dir: PathBuf,
         #[arg(long, env = "SKYMUX_AUTH_TOKEN")]
         auth_token: Option<String>,
+        /// Read bearer auth token from a file (keeps secrets out of process args)
+        #[arg(long, env = "SKYMUX_AUTH_TOKEN_FILE")]
+        auth_token_file: Option<PathBuf>,
         #[arg(long, default_value_t = 8)]
         carriers: usize,
+        /// Write the pairing JSON bundle to a file with owner-only (0600) permissions instead of stdout
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
 
     /// High-speed native Rust HTTP/1.1 origin for throughput & concurrency benchmarks
@@ -296,7 +323,7 @@ enum Cmd {
         mode: Option<String>,
     },
 
-    /// Run the 5-part pure-Rust mTLS, SSRF, E2E-TLS, doctor, and /status security gate
+    /// Run the 18-part automated adversarial security judge (mTLS, SSRF, OOM, CSRF, LAN auth, static checks)
     SecurityCheck,
 
     /// Run the compiled C-FFI harness against an ephemeral mTLS relay
@@ -470,18 +497,250 @@ fn build_relay_config(
     }
 }
 
+fn resolve_secret_value(
+    inline: Option<String>,
+    file: Option<PathBuf>,
+    flag_name: &str,
+) -> Result<Option<String>> {
+    if inline.is_some() && file.is_some() {
+        return Err(anyhow!(
+            "cannot specify both --{flag_name} and --{flag_name}-file; choose one"
+        ));
+    }
+    if let Some(path) = file {
+        let raw = fs::read_to_string(&path)
+            .map_err(|e| anyhow!("failed to read --{flag_name}-file {}: {e}", path.display()))?;
+        let trimmed = raw.trim_end_matches(['\r', '\n']).to_string();
+        if trimmed.trim().is_empty() {
+            return Err(anyhow!("--{flag_name}-file {} is empty", path.display()));
+        }
+        return Ok(Some(trimmed));
+    }
+    if let Some(val) = inline {
+        let trimmed = val.trim().to_string();
+        if trimmed.is_empty() {
+            return Err(anyhow!("--{flag_name} must not be empty"));
+        }
+        return Ok(Some(trimmed));
+    }
+    Ok(None)
+}
+
+fn is_loopback_host_str(host: &str) -> bool {
+    let bare = host
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host.trim());
+    if bare.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => v4.is_loopback(),
+            IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            }
+        };
+    }
+    false
+}
+
+fn is_non_loopback_listen_addr(addr: &str) -> bool {
+    let trimmed = addr.trim();
+    if let Ok(sa) = trimmed.parse::<SocketAddr>() {
+        return match sa.ip() {
+            IpAddr::V4(v4) => !v4.is_loopback(),
+            IpAddr::V6(v6) => {
+                !(v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()))
+            }
+        };
+    }
+    if let Some(after_open) = trimmed.strip_prefix('[') {
+        if let Some(close_idx) = after_open.find(']') {
+            return !is_loopback_host_str(&after_open[..close_idx]);
+        }
+    }
+    if let Some((host, _port)) = trimmed.rsplit_once(':') {
+        return !is_loopback_host_str(host);
+    }
+    // Fail closed if address cannot be verified as loopback.
+    true
+}
+
+fn random_temp_suffix() -> Result<String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let rng = SystemRandom::new();
+    let mut bytes = [0u8; 16];
+    rng.fill(&mut bytes)
+        .map_err(|_| anyhow!("failed to generate random temp-file suffix"))?;
+    let mut hex = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
+}
+
+fn write_private_file_with_suffix_gen(
+    path: &Path,
+    contents: &[u8],
+    mut next_suffix: impl FnMut() -> Result<String>,
+) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
+        }
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("skymux");
+
+    const MAX_ATTEMPTS: usize = 16;
+    let mut opened: Option<(PathBuf, fs::File)> = None;
+    for _ in 0..MAX_ATTEMPTS {
+        let suffix = next_suffix()?;
+        let candidate = path.with_file_name(format!(".{file_name}.tmp.{suffix}"));
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&candidate) {
+            Ok(file) => {
+                opened = Some((candidate, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+
+    let (tmp_path, mut file) = opened.ok_or_else(|| {
+        anyhow!(
+            "failed to create exclusive temporary file for {} after {} attempts",
+            path.display(),
+            MAX_ATTEMPTS
+        )
+    })?;
+
+    let write_res: Result<()> = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(contents)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+fn write_private_file(path: &Path, contents: &[u8]) -> Result<()> {
+    write_private_file_with_suffix_gen(path, contents, random_temp_suffix)
+}
+
+fn write_macos_proxy_snapshot(path: &Path, snap: &MacosProxySnapshot) -> Result<()> {
+    let json = serde_json::to_string_pretty(snap)?;
+    write_private_file(path, json.as_bytes())
+}
+
+fn write_pairing_bundle(path: &Path, bundle: &serde_json::Value) -> Result<()> {
+    let json = serde_json::to_string(bundle)?;
+    write_private_file(path, format!("{json}\n").as_bytes())
+}
+
+fn validate_networksetup_service(service: &str) -> Result<()> {
+    if service.is_empty() || service.len() > 128 {
+        return Err(anyhow!(
+            "invalid networksetup service name: must be 1..=128 bytes"
+        ));
+    }
+    if service != service.trim() {
+        return Err(anyhow!(
+            "invalid networksetup service name: must not have leading or trailing whitespace"
+        ));
+    }
+    if service.starts_with('-') {
+        return Err(anyhow!(
+            "invalid networksetup service name {service:?}: must not start with '-'"
+        ));
+    }
+    if service.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(anyhow!(
+            "invalid networksetup service name: must not contain control characters"
+        ));
+    }
+    if !service.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_' | b'.' | b'/' | b'(' | b')')
+    }) {
+        return Err(anyhow!(
+            "invalid networksetup service name {service:?}: contains disallowed characters"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_networksetup_host_or_bypass(value: &str, label: &str) -> Result<()> {
+    if value.is_empty() || value.len() > 255 {
+        return Err(anyhow!(
+            "invalid networksetup {label}: must be 1..=255 bytes"
+        ));
+    }
+    if value.starts_with('-') {
+        return Err(anyhow!(
+            "invalid networksetup {label} {value:?}: must not start with '-'"
+        ));
+    }
+    if value.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err(anyhow!(
+            "invalid networksetup {label}: must not contain whitespace or control characters"
+        ));
+    }
+    if !value.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'/' | b'*' | b'[' | b']')
+    }) {
+        return Err(anyhow!(
+            "invalid networksetup {label} {value:?}: contains disallowed characters"
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_client_listen_config(
     socks_listen: String,
     http_listen: String,
     accel_listen: Option<String>,
     control_listen: Option<String>,
+    proxy_auth: Option<String>,
+    proxy_auth_file: Option<PathBuf>,
     control_auth_token: Option<String>,
+    control_auth_token_file: Option<PathBuf>,
     control_tls_cert: Option<PathBuf>,
     control_tls_key: Option<PathBuf>,
     allow_insecure_control_http: bool,
     lan_share: bool,
-) -> Result<ClientListenConfig> {
+) -> Result<(ClientListenConfig, bool)> {
     let control_tls = match (control_tls_cert, control_tls_key) {
         (Some(cert), Some(key)) => Some(build_https_server_tls_config(&cert, &key)?),
         (Some(_), None) | (None, Some(_)) => {
@@ -491,6 +750,13 @@ fn build_client_listen_config(
         }
         (None, None) => None,
     };
+    let resolved_control_token = resolve_secret_value(
+        control_auth_token,
+        control_auth_token_file,
+        "control-auth-token",
+    )?;
+    let resolved_proxy_auth_raw = resolve_secret_value(proxy_auth, proxy_auth_file, "proxy-auth")?;
+
     let rewrite_lan = |addr: String| -> String {
         if lan_share {
             addr.replacen("127.0.0.1:", "0.0.0.0:", 1)
@@ -498,23 +764,42 @@ fn build_client_listen_config(
             addr
         }
     };
+    let socks_listen = rewrite_lan(socks_listen);
+    let http_listen = rewrite_lan(http_listen);
+    let accel_listen = accel_listen.map(rewrite_lan);
     let ctrl = match control_listen {
         Some(c) => Some(rewrite_lan(c)),
         None if lan_share => Some("0.0.0.0:19840".to_string()),
         None => None,
     };
-    Ok(ClientListenConfig {
-        socks_listen: rewrite_lan(socks_listen),
-        http_listen: rewrite_lan(http_listen),
-        accel_listen: accel_listen.map(rewrite_lan),
-        control_listen: ctrl,
-        control_auth_token: control_auth_token
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty()),
-        control_tls,
-        allow_insecure_control_http,
-        ..ClientListenConfig::default()
-    })
+
+    let requires_proxy_auth = lan_share
+        || is_non_loopback_listen_addr(&socks_listen)
+        || is_non_loopback_listen_addr(&http_listen)
+        || accel_listen
+            .as_deref()
+            .is_some_and(is_non_loopback_listen_addr);
+
+    let (parsed_proxy_auth, generated_session_auth) = match resolved_proxy_auth_raw {
+        Some(raw) => (Some(ProxyAuth::parse_colon_pair(&raw)?), false),
+        None if requires_proxy_auth => (Some(ProxyAuth::generate_session()?), true),
+        None => (None, false),
+    };
+
+    Ok((
+        ClientListenConfig {
+            socks_listen,
+            http_listen,
+            accel_listen,
+            control_listen: ctrl,
+            proxy_auth: parsed_proxy_auth,
+            control_auth_token: resolved_control_token,
+            control_tls,
+            allow_insecure_control_http,
+            ..ClientListenConfig::default()
+        },
+        generated_session_auth,
+    ))
 }
 
 #[tokio::main]
@@ -574,6 +859,7 @@ async fn main() -> Result<()> {
         Cmd::RelayWs {
             listen,
             auth_token,
+            auth_token_file,
             allow_loopback,
             allow_private,
             dns_cache_ttl,
@@ -584,6 +870,14 @@ async fn main() -> Result<()> {
             zero_knowledge,
             limits,
         } => {
+            let resolved_auth_token =
+                resolve_secret_value(auth_token, auth_token_file, "auth-token")?.ok_or_else(
+                    || {
+                        anyhow!(
+                            "missing relay auth token: set SKYMUX_AUTH_TOKEN, --auth-token-file, or --auth-token"
+                        )
+                    },
+                )?;
             let listen_addr = resolve_relay_ws_listen(listen, std::env::var("PORT"))?;
             let relay_cfg = build_relay_config(
                 listen_addr,
@@ -597,7 +891,7 @@ async fn main() -> Result<()> {
                 zero_knowledge,
                 limits,
             );
-            run_ws_relay(relay_cfg, auth_token).await?;
+            run_ws_relay(relay_cfg, resolved_auth_token).await?;
         }
         Cmd::Client {
             relay,
@@ -606,13 +900,17 @@ async fn main() -> Result<()> {
             cert,
             key,
             auth_token,
+            auth_token_file,
             allow_insecure_ws,
             carriers,
             socks_listen,
             http_listen,
             accel_listen,
             control_listen,
+            proxy_auth,
+            proxy_auth_file,
             control_auth_token,
+            control_auth_token_file,
             control_tls_cert,
             control_tls_key,
             allow_insecure_control_http,
@@ -621,6 +919,22 @@ async fn main() -> Result<()> {
             priority_scheduling,
             blackhole_watchdog,
         } => {
+            let resolved_auth_token =
+                resolve_secret_value(auth_token, auth_token_file, "auth-token")?;
+            let (listen_cfg, generated_session_auth) = build_client_listen_config(
+                socks_listen,
+                http_listen,
+                accel_listen,
+                control_listen,
+                proxy_auth,
+                proxy_auth_file,
+                control_auth_token,
+                control_auth_token_file,
+                control_tls_cert,
+                control_tls_key,
+                allow_insecure_control_http,
+                lan_share,
+            )?;
             let is_ws = relay.starts_with("ws://") || relay.starts_with("wss://");
             let pool_cfg = PoolConfig {
                 relay_addr: relay,
@@ -630,7 +944,7 @@ async fn main() -> Result<()> {
                 priority_scheduling,
                 blackhole_watchdog,
                 mss: Some(1280),
-                auth_token,
+                auth_token: resolved_auth_token,
                 allow_insecure_ws,
                 relay_spki_pin_sha256: None,
             };
@@ -643,17 +957,14 @@ async fn main() -> Result<()> {
                 let tls_cfg = build_client_tls_config(&ca, &c, &k)?;
                 CarrierPool::start(pool_cfg, tls_cfg)?
             };
-            let listen_cfg = build_client_listen_config(
-                socks_listen,
-                http_listen,
-                accel_listen,
-                control_listen,
-                control_auth_token,
-                control_tls_cert,
-                control_tls_key,
-                allow_insecure_control_http,
-                lan_share,
-            )?;
+            if generated_session_auth {
+                if let Some(ref auth) = listen_cfg.proxy_auth {
+                    eprintln!(
+                        "SkyMux LAN proxy authentication enabled (generated per-session credentials): username={} password={}",
+                        auth.username, auth.password
+                    );
+                }
+            }
             run_client_listeners(pool, listen_cfg).await?;
         }
         Cmd::Doctor {
@@ -673,11 +984,18 @@ async fn main() -> Result<()> {
             server_name,
             pki_dir,
             auth_token,
+            auth_token_file,
             carriers,
+            out,
         } => {
+            let resolved_auth_token =
+                resolve_secret_value(auth_token, auth_token_file, "auth-token")?;
             let bundle = if relay.starts_with("ws://") || relay.starts_with("wss://") {
-                let tok = auth_token
-                    .ok_or_else(|| anyhow!("--auth-token required for ws:// or wss:// pairing"))?;
+                let tok = resolved_auth_token.ok_or_else(|| {
+                    anyhow!(
+                        "SKYMUX_AUTH_TOKEN, --auth-token-file, or --auth-token required for ws:// or wss:// pairing"
+                    )
+                })?;
                 serde_json::json!({
                     "schema": "skymux-pair-v1",
                     "relay": relay,
@@ -699,7 +1017,15 @@ async fn main() -> Result<()> {
                     "client_key_pem": key_pem,
                 })
             };
-            println!("{}", serde_json::to_string(&bundle)?);
+            if let Some(out_path) = out {
+                write_pairing_bundle(&out_path, &bundle)?;
+                println!(
+                    "Wrote SkyMux pairing bundle to {} (0600)",
+                    out_path.display()
+                );
+            } else {
+                println!("{}", serde_json::to_string(&bundle)?);
+            }
         }
         Cmd::BenchOrigin { listen } => run_bench_origin(&listen).await?,
         Cmd::BenchLoad {
@@ -982,10 +1308,48 @@ fn run_networksetup(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+fn validate_macos_proxy_action(action: &MacosProxyAction) -> Result<()> {
+    match action {
+        MacosProxyAction::On {
+            service,
+            relay_host,
+            ..
+        } => {
+            validate_networksetup_service(service)?;
+            if let Some(ref rh) = relay_host {
+                validate_networksetup_host_or_bypass(rh, "relay_host")?;
+            }
+        }
+        MacosProxyAction::Off { service, .. } | MacosProxyAction::Status { service, .. } => {
+            validate_networksetup_service(service)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_macos_proxy_snapshot(snap: &MacosProxySnapshot) -> Result<()> {
+    validate_networksetup_service(&snap.service)?;
+    if snap.socks.enabled {
+        validate_networksetup_host_or_bypass(&snap.socks.server, "socks.server")?;
+    }
+    if snap.web.enabled {
+        validate_networksetup_host_or_bypass(&snap.web.server, "web.server")?;
+    }
+    if snap.secure_web.enabled {
+        validate_networksetup_host_or_bypass(&snap.secure_web.server, "secure_web.server")?;
+    }
+    for b in &snap.bypass_domains {
+        validate_networksetup_host_or_bypass(b, "bypass_domain")?;
+    }
+    Ok(())
+}
+
 fn handle_macos_proxy(action: MacosProxyAction) -> Result<()> {
+    // Always validate arguments against flag/control-character injection regardless of OS.
+    validate_macos_proxy_action(&action)?;
     if !cfg!(target_os = "macos") {
         return Err(anyhow!(
-            "macos-proxy requires macOS (networksetup); snapshot parser is unit-tested on all platforms"
+            "macos-proxy requires macOS (networksetup); snapshot parser and input validation are unit-tested on all platforms"
         ));
     }
     match action {
@@ -1018,12 +1382,7 @@ fn handle_macos_proxy(action: MacosProxyAction) -> Result<()> {
                     secure_web,
                     bypass_domains,
                 };
-                if let Some(parent) = snap_path.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let tmp = snap_path.with_extension("json.tmp");
-                fs::write(&tmp, serde_json::to_string_pretty(&snap)?)?;
-                fs::rename(&tmp, &snap_path)?;
+                write_macos_proxy_snapshot(&snap_path, &snap)?;
             }
 
             let mut bypass = vec![
@@ -1065,6 +1424,7 @@ fn handle_macos_proxy(action: MacosProxyAction) -> Result<()> {
                 ));
             }
             let snap: MacosProxySnapshot = serde_json::from_str(&fs::read_to_string(&snap_path)?)?;
+            validate_macos_proxy_snapshot(&snap)?;
             let svc = &snap.service;
             if snap.socks.enabled {
                 let p = snap.socks.port.to_string();
@@ -1358,7 +1718,10 @@ mod tests {
                 http_listen,
                 accel_listen,
                 control_listen,
+                proxy_auth,
+                proxy_auth_file,
                 control_auth_token,
+                control_auth_token_file,
                 control_tls_cert,
                 control_tls_key,
                 allow_insecure_control_http,
@@ -1366,18 +1729,27 @@ mod tests {
                 ..
             } => {
                 assert!(!allow_insecure_control_http);
-                let cfg = build_client_listen_config(
+                let (cfg, generated) = build_client_listen_config(
                     socks_listen,
                     http_listen,
                     accel_listen,
                     control_listen,
+                    proxy_auth,
+                    proxy_auth_file,
                     control_auth_token,
+                    control_auth_token_file,
                     control_tls_cert,
                     control_tls_key,
                     allow_insecure_control_http,
                     lan_share,
                 )
                 .unwrap();
+                if std::env::var_os("SKYMUX_PROXY_AUTH").is_none()
+                    && std::env::var_os("SKYMUX_PROXY_AUTH_FILE").is_none()
+                {
+                    assert!(generated);
+                }
+                assert!(cfg.proxy_auth.is_some());
                 assert_eq!(cfg.control_listen.as_deref(), Some("0.0.0.0:19840"));
                 assert_eq!(cfg.control_auth_token.as_deref(), Some("secret-token"));
                 assert!(cfg.control_tls.is_some());
@@ -1392,7 +1764,10 @@ mod tests {
             "127.0.0.1:8080".to_string(),
             None,
             Some("0.0.0.0:19840".to_string()),
+            None,
+            None,
             Some("secret-token".to_string()),
+            None,
             Some(cert_path),
             None,
             false,
@@ -1726,5 +2101,252 @@ mod tests {
                 .unwrap(),
             "0.0.0.0:8080"
         );
+    }
+
+    #[test]
+    fn lan_share_and_non_loopback_proxies_auto_generate_or_load_proxy_auth() {
+        // Loopback-only without --proxy-auth does not require proxy auth.
+        let (cfg, generated) = build_client_listen_config(
+            "127.0.0.1:1080".to_string(),
+            "127.0.0.1:8080".to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(!generated);
+        assert!(cfg.proxy_auth.is_none());
+
+        // --lan-share without --proxy-auth auto-generates a high-entropy per-session credential.
+        let (cfg, generated) = build_client_listen_config(
+            "127.0.0.1:1080".to_string(),
+            "127.0.0.1:8080".to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(generated);
+        let auth = cfg.proxy_auth.expect("expected generated ProxyAuth");
+        assert_eq!(auth.username, "skymux");
+        assert!(auth.password.len() >= 32);
+
+        // Non-loopback SOCKS5 without --lan-share also auto-generates credentials.
+        let (cfg2, generated2) = build_client_listen_config(
+            "0.0.0.0:1080".to_string(),
+            "127.0.0.1:8080".to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(generated2);
+        assert!(cfg2.proxy_auth.is_some());
+
+        // Explicit --proxy-auth-file loads credentials cleanly without argv exposure.
+        let dir = std::env::temp_dir().join(format!("skymux-cli-auth-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let auth_file = dir.join("proxy.auth");
+        fs::write(&auth_file, "pilot:super-secret-cabin-pass\n").unwrap();
+
+        let (cfg3, generated3) = build_client_listen_config(
+            "0.0.0.0:1080".to_string(),
+            "0.0.0.0:8080".to_string(),
+            None,
+            None,
+            None,
+            Some(auth_file.clone()),
+            None,
+            None,
+            None,
+            None,
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(!generated3);
+        let auth3 = cfg3.proxy_auth.unwrap();
+        assert_eq!(auth3.username, "pilot");
+        assert_eq!(auth3.password, "super-secret-cabin-pass");
+
+        // Specifying both inline and file secrets must fail cleanly.
+        let err = resolve_secret_value(Some("inline".to_string()), Some(auth_file), "auth-token")
+            .unwrap_err();
+        assert!(err.to_string().contains("cannot specify both"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_and_pairing_files_enforce_0600_permissions() {
+        let dir = std::env::temp_dir().join(format!("skymux-cli-perms-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let snap_path = dir.join("nested/proxy-snapshot.json");
+        let pair_path = dir.join("nested/pair.json");
+
+        let snap = MacosProxySnapshot {
+            service: "Wi-Fi".to_string(),
+            socks: ProxyEndpointState {
+                enabled: false,
+                server: String::new(),
+                port: 0,
+            },
+            web: ProxyEndpointState {
+                enabled: false,
+                server: String::new(),
+                port: 0,
+            },
+            secure_web: ProxyEndpointState {
+                enabled: false,
+                server: String::new(),
+                port: 0,
+            },
+            bypass_domains: vec!["*.local".to_string()],
+        };
+        write_macos_proxy_snapshot(&snap_path, &snap).unwrap();
+
+        let bundle = serde_json::json!({
+            "schema": "skymux-pair-v1",
+            "relay": "wss://relay.example.com/mux",
+            "auth_token": "secret-token-value",
+        });
+        write_pairing_bundle(&pair_path, &bundle).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let snap_mode = fs::metadata(&snap_path).unwrap().permissions().mode() & 0o777;
+            let pair_mode = fs::metadata(&pair_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(snap_mode, 0o600, "snapshot must be 0600, got {snap_mode:o}");
+            assert_eq!(
+                pair_mode, 0o600,
+                "pairing file must be 0600, got {pair_mode:o}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_private_file_skips_preexisting_temp_symlink_without_truncating_target() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let dir = std::env::temp_dir().join(format!("skymux-cli-symlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let victim = dir.join("victim.txt");
+        fs::write(&victim, b"ORIGINAL-VICTIM-CONTENT").unwrap();
+
+        let dest = dir.join("pair.json");
+        let colliding_tmp = dir.join(".pair.json.tmp.colliding");
+        symlink(&victim, &colliding_tmp).unwrap();
+
+        let mut suffixes = ["colliding", "fresh9999"].into_iter();
+        write_private_file_with_suffix_gen(&dest, b"{\"ok\":true}", || {
+            Ok(suffixes.next().unwrap().to_string())
+        })
+        .unwrap();
+
+        assert_eq!(
+            fs::read(&victim).unwrap(),
+            b"ORIGINAL-VICTIM-CONTENT",
+            "preexisting temp symlink target must never be truncated or modified"
+        );
+        assert_eq!(fs::read(&dest).unwrap(), b"{\"ok\":true}");
+        assert_eq!(
+            fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // If every candidate collides with a symlink, write must fail without touching victim.
+        let err = write_private_file_with_suffix_gen(&dest, b"{\"overwrite\":true}", || {
+            Ok("colliding".to_string())
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("exclusive temporary file"));
+        assert_eq!(fs::read(&victim).unwrap(), b"ORIGINAL-VICTIM-CONTENT");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn networksetup_validators_reject_flag_and_control_char_injection() {
+        // Legitimate macOS network service names and hosts.
+        for ok_svc in [
+            "Wi-Fi",
+            "USB 10/100/1000 LAN",
+            "Thunderbolt Bridge",
+            "iPhone USB (2)",
+        ] {
+            assert!(
+                validate_networksetup_service(ok_svc).is_ok(),
+                "expected valid service {ok_svc:?}"
+            );
+        }
+        for ok_host in [
+            "127.0.0.1",
+            "localhost",
+            "*.local",
+            "169.254/16",
+            "relay.example.com",
+            "[::1]",
+        ] {
+            assert!(
+                validate_networksetup_host_or_bypass(ok_host, "relay_host").is_ok(),
+                "expected valid host {ok_host:?}"
+            );
+        }
+
+        // Flag injection and control characters must be rejected.
+        for bad_svc in [
+            "",
+            "-setwebproxy",
+            "--help",
+            "Wi-Fi\n-setwebproxy",
+            "Wi-Fi\0evil",
+            " Wi-Fi",
+            "Wi-Fi;rm -rf /",
+        ] {
+            assert!(
+                validate_networksetup_service(bad_svc).is_err(),
+                "expected invalid service {bad_svc:?} to be rejected"
+            );
+        }
+        for bad_host in [
+            "",
+            "-setproxybypassdomains",
+            "evil.com\nfoo",
+            "evil.com bar",
+            "evil.com;id",
+            "evil.com\0",
+        ] {
+            assert!(
+                validate_networksetup_host_or_bypass(bad_host, "relay_host").is_err(),
+                "expected invalid host {bad_host:?} to be rejected"
+            );
+        }
     }
 }

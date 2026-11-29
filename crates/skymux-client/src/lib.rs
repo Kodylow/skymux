@@ -1,5 +1,8 @@
 use anyhow::{anyhow, Result};
+use base64::engine::general_purpose::{STANDARD as B64_STANDARD, URL_SAFE_NO_PAD as B64_URL};
+use base64::Engine as _;
 use bytes::Bytes;
+use ring::rand::{SecureRandom, SystemRandom};
 use rustls::ServerConfig;
 use skymux_core::{
     scrub_endpoint_identifiers, AbProbeModeStats, AbProbeRun, CarrierPool, MuxStream, StreamEvent,
@@ -16,6 +19,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{RwLock, Semaphore};
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
+use zeroize::Zeroize;
 
 const FLIGHT_DECK_HTML: &str = include_str!("flight_deck.html");
 pub const DEFAULT_PROBE_URL: &str = "http://1.1.1.1/cdn-cgi/trace";
@@ -130,12 +134,156 @@ fn parse_cacheable_max_age(raw_http: &[u8]) -> Option<u64> {
     max_age
 }
 
+/// Username/password credentials protecting SOCKS5 (RFC 1929), HTTP CONNECT (`Proxy-Authorization: Basic`),
+/// and 1-RTT Edge proxy listeners. Required whenever any proxy listener binds to a non-loopback address.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProxyAuth {
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for ProxyAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyAuth")
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for ProxyAuth {
+    fn drop(&mut self) {
+        self.password.zeroize();
+    }
+}
+
+impl ProxyAuth {
+    /// Construct and validate proxy credentials.
+    ///
+    /// Both username and password must be 1..=255 bytes (RFC 1929 length limit) and free of
+    /// ASCII control characters. Username must not contain `:` (HTTP Basic separator).
+    pub fn new(username: impl Into<String>, password: impl Into<String>) -> Result<Self> {
+        let auth = Self {
+            username: username.into(),
+            password: password.into(),
+        };
+        auth.validate()?;
+        Ok(auth)
+    }
+
+    /// Parse a `username:password` credential string.
+    pub fn parse_colon_pair(raw: &str) -> Result<Self> {
+        let trimmed = raw.trim_end_matches(['\r', '\n']);
+        let (user, pass) = trimmed
+            .split_once(':')
+            .ok_or_else(|| anyhow!("proxy auth must be formatted as username:password"))?;
+        Self::new(user, pass)
+    }
+
+    /// Generate a high-entropy per-session credential (192 bits of OS CSPRNG randomness).
+    pub fn generate_session() -> Result<Self> {
+        let rng = SystemRandom::new();
+        let mut bytes = [0u8; 24];
+        rng.fill(&mut bytes)
+            .map_err(|_| anyhow!("OS CSPRNG failed generating session proxy password"))?;
+        let password = B64_URL.encode(bytes);
+        bytes.zeroize();
+        Self::new("skymux", password)
+    }
+
+    /// Validate credential invariants (RFC 1929 & HTTP Basic compatibility).
+    pub fn validate(&self) -> Result<()> {
+        if self.username.is_empty() || self.username.len() > 255 {
+            return Err(anyhow!(
+                "proxy auth username must be between 1 and 255 bytes"
+            ));
+        }
+        if self.username.contains(':') {
+            return Err(anyhow!("proxy auth username must not contain ':'"));
+        }
+        if self.username.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(anyhow!(
+                "proxy auth username must not contain control characters"
+            ));
+        }
+        if self.password.is_empty() || self.password.len() > 255 {
+            return Err(anyhow!(
+                "proxy auth password must be between 1 and 255 bytes"
+            ));
+        }
+        if self.password.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(anyhow!(
+                "proxy auth password must not contain control characters"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Constant-time check against raw username and password bytes.
+    pub fn verify_bytes(&self, username: &[u8], password: &[u8]) -> bool {
+        let user_ok = constant_time_eq(username, self.username.as_bytes());
+        let pass_ok = constant_time_eq(password, self.password.as_bytes());
+        user_ok & pass_ok
+    }
+
+    /// Verify HTTP `Proxy-Authorization: Basic <base64(user:pass)>` from raw header lines.
+    /// Rejects missing, malformed, non-Basic, or duplicate `Proxy-Authorization` headers.
+    pub fn verify_http_proxy_authorization(&self, raw_headers: &[String]) -> bool {
+        let mut found: Option<&str> = None;
+        for line in raw_headers {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("proxy-authorization") {
+                    if found.is_some() {
+                        // Reject duplicate Proxy-Authorization headers to avoid smuggling ambiguity.
+                        return false;
+                    }
+                    found = Some(v.trim());
+                }
+            }
+        }
+        let Some(val) = found else {
+            return false;
+        };
+        let Some((scheme, encoded)) = val.split_once(|c: char| c.is_ascii_whitespace()) else {
+            return false;
+        };
+        if !scheme.eq_ignore_ascii_case("basic") {
+            return false;
+        }
+        let encoded = encoded.trim();
+        if encoded.is_empty() || encoded.len() > 1024 {
+            return false;
+        }
+        let Ok(mut decoded) = B64_STANDARD.decode(encoded.as_bytes()) else {
+            return false;
+        };
+        let valid = match decoded.iter().position(|&b| b == b':') {
+            Some(idx) => self.verify_bytes(&decoded[..idx], &decoded[idx + 1..]),
+            None => false,
+        };
+        decoded.zeroize();
+        valid
+    }
+
+    /// Encode an HTTP `Basic <base64>` header value for internal loopback probes.
+    fn basic_auth_header_value(&self) -> String {
+        let mut raw = format!("{}:{}", self.username, self.password);
+        let encoded = B64_STANDARD.encode(raw.as_bytes());
+        raw.zeroize();
+        format!("Basic {encoded}")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ClientListenConfig {
     pub socks_listen: String,
     pub http_listen: String,
     pub accel_listen: Option<String>,
     pub control_listen: Option<String>,
+    /// Optional username/password credentials protecting SOCKS5 (RFC 1929), HTTP CONNECT,
+    /// and 1-RTT Edge proxy listeners. Required whenever any proxy listener binds to a
+    /// non-loopback address.
+    pub proxy_auth: Option<ProxyAuth>,
     /// Optional bearer token protecting sensitive control routes (`/status`, `/metrics`,
     /// `/diagnostics/bundle`, `/diagnostics/probe`). Required whenever `control_listen`
     /// binds to a non-loopback address.
@@ -173,6 +321,7 @@ impl Default for ClientListenConfig {
             http_listen: "127.0.0.1:8080".to_string(),
             accel_listen: Some("127.0.0.1:8081".to_string()),
             control_listen: Some("127.0.0.1:19840".to_string()),
+            proxy_auth: None,
             control_auth_token: None,
             control_tls: None,
             allow_insecure_control_http: false,
@@ -267,6 +416,7 @@ struct ControlServerState {
     http_proxy_port: u16,
     socks_addr: String,
     accel_addr: Option<String>,
+    proxy_auth: Option<Arc<ProxyAuth>>,
     auth_token: Option<Arc<String>>,
     probe_egress_policy: Arc<EgressPolicy>,
     probe_semaphore: Arc<Semaphore>,
@@ -300,6 +450,13 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
     if cfg.control_header_timeout.is_zero() {
         return Err(anyhow!("control_header_timeout must be greater than zero"));
     }
+    let proxy_auth = match cfg.proxy_auth {
+        Some(auth) => {
+            auth.validate()?;
+            Some(Arc::new(auth))
+        }
+        None => None,
+    };
     let auth_token = match cfg.control_auth_token {
         Some(tok) => {
             if tok.trim().is_empty() {
@@ -340,9 +497,34 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
         None
     };
     let socks_listener = TcpListener::bind(&cfg.socks_listen).await?;
+    let socks_bound = socks_listener.local_addr()?;
+    if !is_loopback_ip(socks_bound.ip()) && proxy_auth.is_none() {
+        return Err(anyhow!(
+            "refusing to bind SOCKS5 proxy on non-loopback address {socks_bound} without proxy_auth"
+        ));
+    }
     let http_listener = TcpListener::bind(&cfg.http_listen).await?;
-    let socks_bound_addr = socks_listener.local_addr()?.to_string();
-    let http_proxy_port = http_listener.local_addr()?.port();
+    let http_bound = http_listener.local_addr()?;
+    if !is_loopback_ip(http_bound.ip()) && proxy_auth.is_none() {
+        return Err(anyhow!(
+            "refusing to bind HTTP CONNECT proxy on non-loopback address {http_bound} without proxy_auth"
+        ));
+    }
+    let accel_listener = if let Some(ref accel_addr) = cfg.accel_listen {
+        let listener = TcpListener::bind(accel_addr).await?;
+        let bound = listener.local_addr()?;
+        if !is_loopback_ip(bound.ip()) && proxy_auth.is_none() {
+            return Err(anyhow!(
+                "refusing to bind 1-RTT Edge proxy on non-loopback address {bound} without proxy_auth"
+            ));
+        }
+        Some((listener, bound))
+    } else {
+        None
+    };
+
+    let socks_bound_addr = socks_bound.to_string();
+    let http_proxy_port = http_bound.port();
     let edge_cache = Arc::new(EdgeCache::new(512));
 
     info!(
@@ -350,20 +532,23 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
         http = %cfg.http_listen,
         accel = ?cfg.accel_listen,
         control = ?cfg.control_listen,
+        proxy_auth = proxy_auth.is_some(),
         control_auth = auth_token.is_some(),
         control_tls = ctrl_tls_enabled,
         "skymux client listeners ready"
     );
 
     let p_socks = pool.clone();
+    let auth_socks = proxy_auth.clone();
     let socks_task = tokio::spawn(async move {
         loop {
             match socks_listener.accept().await {
                 Ok((stream, _)) => {
                     let _ = stream.set_nodelay(true);
                     let p = p_socks.clone();
+                    let a = auth_socks.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = handle_socks5(stream, p).await {
+                        if let Err(e) = handle_socks5(stream, p, a).await {
                             debug!(error = %e, "socks5 session ended");
                         }
                     });
@@ -374,14 +559,16 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
     });
 
     let p_http = pool.clone();
+    let auth_http = proxy_auth.clone();
     let http_task = tokio::spawn(async move {
         loop {
             match http_listener.accept().await {
                 Ok((stream, _)) => {
                     let _ = stream.set_nodelay(true);
                     let p = p_http.clone();
+                    let a = auth_http.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = handle_http(stream, p).await {
+                        if let Err(e) = handle_http(stream, p, a).await {
                             debug!(error = %e, "http proxy session ended");
                         }
                     });
@@ -391,11 +578,10 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
         }
     });
 
-    let (accel_bound_addr, _accel_task) = if let Some(accel_addr) = cfg.accel_listen {
-        let accel_listener = TcpListener::bind(&accel_addr).await?;
-        let bound = accel_listener.local_addr()?.to_string();
+    let (accel_bound_addr, _accel_task) = if let Some((accel_listener, bound)) = accel_listener {
         let p_accel = pool.clone();
         let c_accel = edge_cache.clone();
+        let auth_accel = proxy_auth.clone();
         let task = tokio::spawn(async move {
             loop {
                 match accel_listener.accept().await {
@@ -403,8 +589,9 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
                         let _ = stream.set_nodelay(true);
                         let p = p_accel.clone();
                         let c = c_accel.clone();
+                        let a = auth_accel.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = handle_accel_edge(stream, p, c).await {
+                            if let Err(e) = handle_accel_edge(stream, p, c, a).await {
                                 debug!(error = %e, "1-RTT edge session ended");
                             }
                         });
@@ -413,7 +600,7 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
                 }
             }
         });
-        (Some(bound), Some(task))
+        (Some(bound.to_string()), Some(task))
     } else {
         (None, None)
     };
@@ -431,6 +618,7 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
             http_proxy_port,
             socks_addr: socks_bound_addr,
             accel_addr: accel_bound_addr,
+            proxy_auth: proxy_auth.clone(),
             auth_token,
             probe_egress_policy: Arc::new(cfg.probe_egress_policy),
             probe_semaphore: Arc::new(Semaphore::new(cfg.max_concurrent_probes)),
@@ -532,18 +720,78 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
     Ok(())
 }
 
-async fn handle_socks5(mut local: TcpStream, pool: Arc<CarrierPool>) -> Result<()> {
+const HTTP_407_PROXY_AUTH_REQUIRED: &[u8] = b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"SkyMux Proxy\"\r\nContent-Length: 30\r\nConnection: close\r\n\r\nProxy authentication required\n";
+
+async fn handle_socks5(
+    mut local: TcpStream,
+    pool: Arc<CarrierPool>,
+    proxy_auth: Option<Arc<ProxyAuth>>,
+) -> Result<()> {
     let mut hdr = [0u8; 2];
-    local.read_exact(&mut hdr).await?;
+    tokio::time::timeout(PROXY_HEADER_LINE_TIMEOUT, local.read_exact(&mut hdr))
+        .await
+        .map_err(|_| anyhow!("socks5 greeting timed out"))??;
     if hdr[0] != 5 {
         return Err(anyhow!("unsupported socks version {}", hdr[0]));
     }
     let mut methods = vec![0u8; hdr[1] as usize];
-    local.read_exact(&mut methods).await?;
-    local.write_all(&[5, 0]).await?;
+    tokio::time::timeout(PROXY_HEADER_LINE_TIMEOUT, local.read_exact(&mut methods))
+        .await
+        .map_err(|_| anyhow!("socks5 method list timed out"))??;
+
+    if let Some(auth) = proxy_auth {
+        // RFC 1929 Username/Password authentication (method 0x02).
+        if !methods.contains(&0x02) {
+            let _ = local.write_all(&[5, 0xFF]).await;
+            return Err(anyhow!(
+                "socks5 client did not offer username/password auth (method 0x02)"
+            ));
+        }
+        local.write_all(&[5, 0x02]).await?;
+
+        let mut sub_hdr = [0u8; 2];
+        tokio::time::timeout(PROXY_HEADER_LINE_TIMEOUT, local.read_exact(&mut sub_hdr))
+            .await
+            .map_err(|_| anyhow!("socks5 RFC 1929 auth header timed out"))??;
+        if sub_hdr[0] != 0x01 {
+            let _ = local.write_all(&[0x01, 0x01]).await;
+            return Err(anyhow!(
+                "unsupported socks5 RFC 1929 auth version {}",
+                sub_hdr[0]
+            ));
+        }
+        let mut user_buf = vec![0u8; sub_hdr[1] as usize];
+        tokio::time::timeout(PROXY_HEADER_LINE_TIMEOUT, local.read_exact(&mut user_buf))
+            .await
+            .map_err(|_| anyhow!("socks5 RFC 1929 username read timed out"))??;
+        let mut plen_buf = [0u8; 1];
+        tokio::time::timeout(PROXY_HEADER_LINE_TIMEOUT, local.read_exact(&mut plen_buf))
+            .await
+            .map_err(|_| anyhow!("socks5 RFC 1929 password length read timed out"))??;
+        let mut pass_buf = vec![0u8; plen_buf[0] as usize];
+        tokio::time::timeout(PROXY_HEADER_LINE_TIMEOUT, local.read_exact(&mut pass_buf))
+            .await
+            .map_err(|_| anyhow!("socks5 RFC 1929 password read timed out"))??;
+
+        let ok = auth.verify_bytes(&user_buf, &pass_buf);
+        pass_buf.zeroize();
+        if !ok {
+            let _ = local.write_all(&[0x01, 0x01]).await;
+            return Err(anyhow!("socks5 RFC 1929 authentication failed"));
+        }
+        local.write_all(&[0x01, 0x00]).await?;
+    } else {
+        if !methods.contains(&0x00) {
+            let _ = local.write_all(&[5, 0xFF]).await;
+            return Err(anyhow!("socks5 client did not offer no-auth method"));
+        }
+        local.write_all(&[5, 0]).await?;
+    }
 
     let mut req = [0u8; 4];
-    local.read_exact(&mut req).await?;
+    tokio::time::timeout(PROXY_HEADER_LINE_TIMEOUT, local.read_exact(&mut req))
+        .await
+        .map_err(|_| anyhow!("socks5 request header timed out"))??;
     if req[0] != 5 || req[1] != 1 {
         local.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
         return Err(anyhow!("unsupported socks command {}", req[1]));
@@ -698,7 +946,11 @@ async fn read_bounded_http_head<R: AsyncBufRead + Unpin>(
     Ok(Some((req_line, headers)))
 }
 
-async fn handle_http(local: TcpStream, pool: Arc<CarrierPool>) -> Result<()> {
+async fn handle_http(
+    local: TcpStream,
+    pool: Arc<CarrierPool>,
+    proxy_auth: Option<Arc<ProxyAuth>>,
+) -> Result<()> {
     let mut br = BufReader::new(local);
     let Some((req_line, headers)) = (match read_bounded_http_head(
         &mut br,
@@ -726,6 +978,12 @@ async fn handle_http(local: TcpStream, pool: Arc<CarrierPool>) -> Result<()> {
     let (method, target, proto) = (parts[0], parts[1], parts[2]);
 
     let mut local = br.into_inner();
+    if let Some(ref auth) = proxy_auth {
+        if !auth.verify_http_proxy_authorization(&headers) {
+            let _ = local.write_all(HTTP_407_PROXY_AUTH_REQUIRED).await;
+            return Err(anyhow!("http proxy authentication failed"));
+        }
+    }
     if method.eq_ignore_ascii_case("CONNECT") {
         let (host, port) = split_host_port(target, 443)?;
         let stream = match pool.open_stream(&host, port).await {
@@ -1027,6 +1285,7 @@ async fn handle_accel_edge(
     local: TcpStream,
     pool: Arc<CarrierPool>,
     cache: Arc<EdgeCache>,
+    proxy_auth: Option<Arc<ProxyAuth>>,
 ) -> Result<()> {
     let mut br = BufReader::new(local);
     let Some((req_line, raw_headers)) = (match read_bounded_http_head(
@@ -1048,6 +1307,13 @@ async fn handle_accel_edge(
     }) else {
         return Ok(());
     };
+    if let Some(ref auth) = proxy_auth {
+        if !auth.verify_http_proxy_authorization(&raw_headers) {
+            let mut local = br.into_inner();
+            let _ = local.write_all(HTTP_407_PROXY_AUTH_REQUIRED).await;
+            return Err(anyhow!("1-RTT edge proxy authentication failed"));
+        }
+    }
     let parts: Vec<&str> = req_line.split_whitespace().collect();
     if parts.len() < 3 {
         return Err(anyhow!("malformed 1-RTT edge request line"));
@@ -1061,6 +1327,9 @@ async fn handle_accel_edge(
         if let Some((k, v)) = hl.split_once(':') {
             let kt = k.trim().to_string();
             let vt = v.trim().to_string();
+            if kt.to_ascii_lowercase().starts_with("proxy-") {
+                continue;
+            }
             if kt.eq_ignore_ascii_case("content-length") {
                 content_len = vt.parse::<usize>().unwrap_or(0).min(1024 * 1024);
             }
@@ -1620,6 +1889,16 @@ pub async fn probe_http_via_socks_with_policy(
     policy: &EgressPolicy,
     deadline: Instant,
 ) -> std::result::Result<usize, ProbeError> {
+    probe_http_via_socks_with_policy_and_auth(socks_addr, initial, policy, deadline, None).await
+}
+
+async fn probe_http_via_socks_with_policy_and_auth(
+    socks_addr: &str,
+    initial: &ParsedProbeUrl,
+    policy: &EgressPolicy,
+    deadline: Instant,
+    proxy_auth: Option<&ProxyAuth>,
+) -> std::result::Result<usize, ProbeError> {
     let connect_addr = socks_addr.replacen("0.0.0.0:", "127.0.0.1:", 1);
     let mut current = initial.clone();
     for hop in 0..=MAX_PROBE_REDIRECTS {
@@ -1634,20 +1913,67 @@ pub async fn probe_http_via_socks_with_policy(
             .map_err(|e| ProbeError::Internal(format!("socks5 connect failed: {e}")))?;
         let _ = s.set_nodelay(true);
 
-        let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
-        tokio::time::timeout(wait, s.write_all(&[0x05, 0x01, 0x00]))
-            .await
-            .map_err(|_| ProbeError::Timeout("socks5 greeting write timed out".to_string()))?
-            .map_err(|e| ProbeError::Internal(format!("socks5 greeting write failed: {e}")))?;
+        if let Some(auth) = proxy_auth {
+            let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+            tokio::time::timeout(wait, s.write_all(&[0x05, 0x01, 0x02]))
+                .await
+                .map_err(|_| ProbeError::Timeout("socks5 greeting write timed out".to_string()))?
+                .map_err(|e| ProbeError::Internal(format!("socks5 greeting write failed: {e}")))?;
 
-        let mut rep = [0u8; 2];
-        let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
-        tokio::time::timeout(wait, s.read_exact(&mut rep))
-            .await
-            .map_err(|_| ProbeError::Timeout("socks5 greeting read timed out".to_string()))?
-            .map_err(|e| ProbeError::Internal(format!("socks5 greeting read failed: {e}")))?;
-        if rep != [0x05, 0x00] {
-            return Err(ProbeError::Internal("socks5 greeting rejected".to_string()));
+            let mut rep = [0u8; 2];
+            let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+            tokio::time::timeout(wait, s.read_exact(&mut rep))
+                .await
+                .map_err(|_| ProbeError::Timeout("socks5 greeting read timed out".to_string()))?
+                .map_err(|e| ProbeError::Internal(format!("socks5 greeting read failed: {e}")))?;
+            if rep != [0x05, 0x02] {
+                return Err(ProbeError::Internal(
+                    "socks5 auth method rejected".to_string(),
+                ));
+            }
+
+            let ubytes = auth.username.as_bytes();
+            let pbytes = auth.password.as_bytes();
+            let mut auth_req = Vec::with_capacity(3 + ubytes.len() + pbytes.len());
+            auth_req.push(0x01);
+            auth_req.push(ubytes.len() as u8);
+            auth_req.extend_from_slice(ubytes);
+            auth_req.push(pbytes.len() as u8);
+            auth_req.extend_from_slice(pbytes);
+            let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+            tokio::time::timeout(wait, s.write_all(&auth_req))
+                .await
+                .map_err(|_| ProbeError::Timeout("socks5 auth write timed out".to_string()))?
+                .map_err(|e| ProbeError::Internal(format!("socks5 auth write failed: {e}")))?;
+            auth_req.zeroize();
+
+            let mut auth_rep = [0u8; 2];
+            let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+            tokio::time::timeout(wait, s.read_exact(&mut auth_rep))
+                .await
+                .map_err(|_| ProbeError::Timeout("socks5 auth read timed out".to_string()))?
+                .map_err(|e| ProbeError::Internal(format!("socks5 auth read failed: {e}")))?;
+            if auth_rep != [0x01, 0x00] {
+                return Err(ProbeError::Internal(
+                    "socks5 authentication rejected".to_string(),
+                ));
+            }
+        } else {
+            let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+            tokio::time::timeout(wait, s.write_all(&[0x05, 0x01, 0x00]))
+                .await
+                .map_err(|_| ProbeError::Timeout("socks5 greeting write timed out".to_string()))?
+                .map_err(|e| ProbeError::Internal(format!("socks5 greeting write failed: {e}")))?;
+
+            let mut rep = [0u8; 2];
+            let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+            tokio::time::timeout(wait, s.read_exact(&mut rep))
+                .await
+                .map_err(|_| ProbeError::Timeout("socks5 greeting read timed out".to_string()))?
+                .map_err(|e| ProbeError::Internal(format!("socks5 greeting read failed: {e}")))?;
+            if rep != [0x05, 0x00] {
+                return Err(ProbeError::Internal("socks5 greeting rejected".to_string()));
+            }
         }
 
         // Send the validated IP address over SOCKS5 to prevent DNS rebinding TOCTOU.
@@ -1751,6 +2077,16 @@ pub async fn probe_http_via_edge_pinned(
     current: &ParsedProbeUrl,
     deadline: Instant,
 ) -> std::result::Result<(usize, Option<u16>, Option<String>), ProbeError> {
+    probe_http_via_edge_pinned_with_auth(accel_addr, target_addr, current, deadline, None).await
+}
+
+async fn probe_http_via_edge_pinned_with_auth(
+    accel_addr: &str,
+    target_addr: SocketAddr,
+    current: &ParsedProbeUrl,
+    deadline: Instant,
+    proxy_auth: Option<&ProxyAuth>,
+) -> std::result::Result<(usize, Option<u16>, Option<String>), ProbeError> {
     let connect_addr = accel_addr.replacen("0.0.0.0:", "127.0.0.1:", 1);
     let pinned_url = build_pinned_edge_url(target_addr, &current.path);
 
@@ -1760,8 +2096,11 @@ pub async fn probe_http_via_edge_pinned(
         .map_err(|_| ProbeError::Timeout("edge connect timed out".to_string()))?
         .map_err(|e| ProbeError::Internal(format!("edge connect failed: {e}")))?;
     let _ = s.set_nodelay(true);
+    let auth_header = proxy_auth
+        .map(|a| format!("Proxy-Authorization: {}\r\n", a.basic_auth_header_value()))
+        .unwrap_or_default();
     let http_req = format!(
-        "GET /fetch?url={pinned_url} HTTP/1.1\r\nHost: {connect_addr}\r\nX-SkyMux-Origin-Host: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "GET /fetch?url={pinned_url} HTTP/1.1\r\nHost: {connect_addr}\r\n{auth_header}X-SkyMux-Origin-Host: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         current.host_header()
     );
     let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
@@ -1784,14 +2123,21 @@ async fn probe_http_via_edge_with_policy(
     initial: &ParsedProbeUrl,
     policy: &EgressPolicy,
     deadline: Instant,
+    proxy_auth: Option<&ProxyAuth>,
 ) -> std::result::Result<usize, ProbeError> {
     let mut current = initial.clone();
     for hop in 0..=MAX_PROBE_REDIRECTS {
         let addrs =
             resolve_and_validate_probe_target_with_deadline(&current, policy, deadline).await?;
         let target_addr = addrs[0];
-        let (total, status, location) =
-            probe_http_via_edge_pinned(accel_addr, target_addr, &current, deadline).await?;
+        let (total, status, location) = probe_http_via_edge_pinned_with_auth(
+            accel_addr,
+            target_addr,
+            &current,
+            deadline,
+            proxy_auth,
+        )
+        .await?;
         if is_redirect_status(status) {
             if let Some(loc) = location {
                 if hop == MAX_PROBE_REDIRECTS {
@@ -1891,6 +2237,23 @@ pub async fn run_ab_probe_with_policy_and_deadline(
     policy: &EgressPolicy,
     deadline: Instant,
 ) -> std::result::Result<AbProbeRun, ProbeError> {
+    run_ab_probe_with_policy_deadline_and_auth(
+        pool, socks_addr, accel_addr, target_url, rounds, policy, deadline, None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_ab_probe_with_policy_deadline_and_auth(
+    pool: &CarrierPool,
+    socks_addr: &str,
+    accel_addr: Option<&str>,
+    target_url: &str,
+    rounds: usize,
+    policy: &EgressPolicy,
+    deadline: Instant,
+    proxy_auth: Option<&ProxyAuth>,
+) -> std::result::Result<AbProbeRun, ProbeError> {
     if rounds == 0 || rounds > MAX_PROBE_ROUNDS {
         return Err(ProbeError::BadRequest(format!(
             "rounds must be between 1 and {MAX_PROBE_ROUNDS}"
@@ -1928,7 +2291,11 @@ pub async fn run_ab_probe_with_policy_and_deadline(
         }
 
         let t1 = Instant::now();
-        match probe_http_via_socks_with_policy(socks_addr, &parsed, policy, deadline).await {
+        match probe_http_via_socks_with_policy_and_auth(
+            socks_addr, &parsed, policy, deadline, proxy_auth,
+        )
+        .await
+        {
             Ok(n) => {
                 socks_ms.push((t1.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0);
                 socks_bytes += n;
@@ -1941,7 +2308,9 @@ pub async fn run_ab_probe_with_policy_and_deadline(
 
         if let Some(a_addr) = accel_addr {
             let t2 = Instant::now();
-            match probe_http_via_edge_with_policy(a_addr, &parsed, policy, deadline).await {
+            match probe_http_via_edge_with_policy(a_addr, &parsed, policy, deadline, proxy_auth)
+                .await
+            {
                 Ok(n) => {
                     edge_ms.push((t2.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0);
                     edge_bytes += n;
@@ -2623,7 +2992,7 @@ where
 
             let probe_result = match tokio::time::timeout(
                 deadline.saturating_duration_since(Instant::now()),
-                run_ab_probe_with_policy_and_deadline(
+                run_ab_probe_with_policy_deadline_and_auth(
                     &state.pool,
                     &state.socks_addr,
                     state.accel_addr.as_deref(),
@@ -2631,6 +3000,7 @@ where
                     rounds,
                     &state.probe_egress_policy,
                     deadline,
+                    state.proxy_auth.as_deref(),
                 ),
             )
             .await

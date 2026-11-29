@@ -712,6 +712,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "ring",
  "serde",
  "serde_json",
  "skymux-client",
@@ -730,7 +731,9 @@ name = "skymux-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "bytes",
+ "ring",
  "rustls",
  "serde",
  "serde_json",
@@ -740,6 +743,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "zeroize",
  "zstd",
 ]
 

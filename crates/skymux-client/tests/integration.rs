@@ -1,6 +1,6 @@
 use skymux_client::{
     probe_http_via_edge_pinned, probe_http_via_socks_with_policy, run_client_listeners,
-    validate_egress_addrs, ClientListenConfig, ParsedProbeUrl, ProbeError,
+    validate_egress_addrs, ClientListenConfig, ParsedProbeUrl, ProbeError, ProxyAuth,
 };
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_proto::{
@@ -1651,4 +1651,263 @@ fn validate_egress_addrs_rejects_mixed_public_and_private_dns_records() {
             "expected mixed [public_v6, {blocked}] to be blocked, got {res_v6:?}"
         );
     }
+}
+
+#[test]
+fn proxy_auth_debug_redacts_password_and_validates_inputs() {
+    let generated = ProxyAuth::generate_session().unwrap();
+    assert_eq!(generated.username, "skymux");
+    assert!(generated.password.len() >= 32);
+    let dbg = format!("{generated:?}");
+    assert!(dbg.contains("REDACTED"));
+    assert!(!dbg.contains(&generated.password));
+
+    assert!(ProxyAuth::new("", "secret").is_err());
+    assert!(ProxyAuth::new("bad:user", "secret").is_err());
+    assert!(ProxyAuth::new("user", "").is_err());
+    assert!(ProxyAuth::new("user\n", "secret").is_err());
+    assert!(ProxyAuth::parse_colon_pair("nocolon").is_err());
+
+    let parsed = ProxyAuth::parse_colon_pair("pilot:p@ss:with:colons\n").unwrap();
+    assert_eq!(parsed.username, "pilot");
+    assert_eq!(parsed.password, "p@ss:with:colons");
+}
+
+#[tokio::test]
+async fn non_loopback_proxy_refuses_without_proxy_auth() {
+    let tmp = std::env::temp_dir().join(format!("skymux-no-proxy-auth-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    generate_mtls_pki(&tmp, &["127.0.0.1".to_string(), "localhost".to_string()]).unwrap();
+    let client_tls = build_client_tls_config(
+        &tmp.join("ca.crt"),
+        &tmp.join("client.crt"),
+        &tmp.join("client.key"),
+    )
+    .unwrap();
+    let mut pool_cfg = PoolConfig::default();
+    pool_cfg.relay_addr = "127.0.0.1:1".to_string();
+    pool_cfg.server_name = "localhost".to_string();
+    pool_cfg.num_carriers = 1;
+    let pool = CarrierPool::start(pool_cfg, client_tls).unwrap();
+
+    let socks_port = free_addr().await.port();
+    let http_port = free_addr().await.port();
+    let err = run_client_listeners(
+        pool.clone(),
+        ClientListenConfig {
+            socks_listen: format!("0.0.0.0:{socks_port}"),
+            http_listen: format!("127.0.0.1:{http_port}"),
+            accel_listen: None,
+            control_listen: None,
+            proxy_auth: None,
+            ..ClientListenConfig::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("without proxy_auth"),
+        "unexpected error: {err}"
+    );
+
+    let socks_port2 = free_addr().await.port();
+    let http_port2 = free_addr().await.port();
+    let err2 = run_client_listeners(
+        pool,
+        ClientListenConfig {
+            socks_listen: format!("127.0.0.1:{socks_port2}"),
+            http_listen: format!("0.0.0.0:{http_port2}"),
+            accel_listen: None,
+            control_listen: None,
+            proxy_auth: None,
+            ..ClientListenConfig::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err2.to_string().contains("without proxy_auth"),
+        "unexpected error: {err2}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn authenticated_socks5_and_http_proxy_enforce_rfc1929_and_407() {
+    let tmp = std::env::temp_dir().join(format!("skymux-proxy-auth-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    generate_mtls_pki(&tmp, &["127.0.0.1".to_string(), "localhost".to_string()]).unwrap();
+    let (origin_addr, _) = start_test_origin().await;
+
+    let relay_addr = free_addr().await;
+    let server_tls = build_server_tls_config(
+        &tmp.join("ca.crt"),
+        &tmp.join("relay.crt"),
+        &tmp.join("relay.key"),
+    )
+    .unwrap();
+    let relay_cfg = RelayConfig {
+        listen_addr: relay_addr.to_string(),
+        egress_policy: EgressPolicy {
+            allow_loopback: true,
+            allow_private: false,
+            allowed_ports: None,
+        },
+        ..RelayConfig::default()
+    };
+    tokio::spawn(async move {
+        let _ = run_relay(relay_cfg, server_tls).await;
+    });
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let client_tls = build_client_tls_config(
+        &tmp.join("ca.crt"),
+        &tmp.join("client.crt"),
+        &tmp.join("client.key"),
+    )
+    .unwrap();
+    let mut pool_cfg = PoolConfig::default();
+    pool_cfg.relay_addr = relay_addr.to_string();
+    pool_cfg.server_name = "localhost".to_string();
+    pool_cfg.num_carriers = 2;
+    let pool = CarrierPool::start(pool_cfg, client_tls).unwrap();
+
+    let socks_port = free_addr().await.port();
+    let http_port = free_addr().await.port();
+    let auth = ProxyAuth::new("cabin", "high-entropy-cabin-secret-99").unwrap();
+    let listen_cfg = ClientListenConfig {
+        socks_listen: format!("0.0.0.0:{socks_port}"),
+        http_listen: format!("0.0.0.0:{http_port}"),
+        accel_listen: None,
+        control_listen: None,
+        proxy_auth: Some(auth),
+        ..ClientListenConfig::default()
+    };
+    tokio::spawn(async move {
+        let _ = run_client_listeners(pool, listen_cfg).await;
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // 1. SOCKS5 without auth method 0x02 must be rejected with [5, 0xFF].
+    {
+        let mut s = TcpStream::connect(format!("127.0.0.1:{socks_port}"))
+            .await
+            .unwrap();
+        s.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+        let mut rep = [0u8; 2];
+        s.read_exact(&mut rep).await.unwrap();
+        assert_eq!(rep, [0x05, 0xFF]);
+    }
+
+    // 2. SOCKS5 with wrong password must be rejected with [0x01, 0x01].
+    {
+        let mut s = TcpStream::connect(format!("127.0.0.1:{socks_port}"))
+            .await
+            .unwrap();
+        s.write_all(&[0x05, 0x01, 0x02]).await.unwrap();
+        let mut rep = [0u8; 2];
+        s.read_exact(&mut rep).await.unwrap();
+        assert_eq!(rep, [0x05, 0x02]);
+        let mut creds = vec![0x01, 5];
+        creds.extend_from_slice(b"cabin");
+        creds.push(5);
+        creds.extend_from_slice(b"wrong");
+        s.write_all(&creds).await.unwrap();
+        let mut auth_rep = [0u8; 2];
+        s.read_exact(&mut auth_rep).await.unwrap();
+        assert_eq!(auth_rep, [0x01, 0x01]);
+    }
+
+    // 3. SOCKS5 with valid RFC 1929 credentials succeeds and reaches origin.
+    {
+        let mut s = TcpStream::connect(format!("127.0.0.1:{socks_port}"))
+            .await
+            .unwrap();
+        s.write_all(&[0x05, 0x02, 0x00, 0x02]).await.unwrap();
+        let mut rep = [0u8; 2];
+        s.read_exact(&mut rep).await.unwrap();
+        assert_eq!(rep, [0x05, 0x02]);
+        let pass = b"high-entropy-cabin-secret-99";
+        let mut creds = vec![0x01, 5];
+        creds.extend_from_slice(b"cabin");
+        creds.push(pass.len() as u8);
+        creds.extend_from_slice(pass);
+        s.write_all(&creds).await.unwrap();
+        let mut auth_rep = [0u8; 2];
+        s.read_exact(&mut auth_rep).await.unwrap();
+        assert_eq!(auth_rep, [0x01, 0x00]);
+
+        let mut req = vec![0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1];
+        req.extend_from_slice(&origin_addr.port().to_be_bytes());
+        s.write_all(&req).await.unwrap();
+        let mut conn_rep = [0u8; 10];
+        s.read_exact(&mut conn_rep).await.unwrap();
+        assert_eq!(conn_rep[1], 0x00);
+
+        let http_req =
+            format!("GET /nostore HTTP/1.1\r\nHost: {origin_addr}\r\nConnection: close\r\n\r\n");
+        s.write_all(http_req.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        s.read_to_end(&mut resp).await.unwrap();
+        let text = String::from_utf8_lossy(&resp);
+        assert!(text.contains("200 OK"), "unexpected socks5 body: {text}");
+    }
+
+    // 4. HTTP CONNECT without Proxy-Authorization returns 407.
+    {
+        let mut s = TcpStream::connect(format!("127.0.0.1:{http_port}"))
+            .await
+            .unwrap();
+        let req = format!("CONNECT {origin_addr} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        s.read_to_end(&mut resp).await.unwrap();
+        let text = String::from_utf8_lossy(&resp);
+        assert!(
+            text.starts_with("HTTP/1.1 407 "),
+            "expected 407, got: {text}"
+        );
+        assert!(text.contains("Proxy-Authenticate: Basic"));
+    }
+
+    // 5. HTTP CONNECT with wrong Proxy-Authorization returns 407.
+    {
+        let mut s = TcpStream::connect(format!("127.0.0.1:{http_port}"))
+            .await
+            .unwrap();
+        // "cabin:wrong" in base64 = "Y2FiaW46d3Jvbmc="
+        let req = format!(
+            "CONNECT {origin_addr} HTTP/1.1\r\nHost: {origin_addr}\r\nProxy-Authorization: Basic Y2FiaW46d3Jvbmc=\r\n\r\n"
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        s.read_to_end(&mut resp).await.unwrap();
+        let text = String::from_utf8_lossy(&resp);
+        assert!(
+            text.starts_with("HTTP/1.1 407 "),
+            "expected 407, got: {text}"
+        );
+    }
+
+    // 6. HTTP CONNECT with valid Proxy-Authorization returns 200 Connection Established.
+    {
+        let mut s = TcpStream::connect(format!("127.0.0.1:{http_port}"))
+            .await
+            .unwrap();
+        // "cabin:high-entropy-cabin-secret-99" in base64
+        let req = format!(
+            "CONNECT {origin_addr} HTTP/1.1\r\nHost: {origin_addr}\r\nProxy-Authorization: Basic Y2FiaW46aGlnaC1lbnRyb3B5LWNhYmluLXNlY3JldC05OQ==\r\n\r\n"
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = [0u8; 128];
+        let n = s.read(&mut buf).await.unwrap();
+        let head = String::from_utf8_lossy(&buf[..n]);
+        assert!(
+            head.starts_with("HTTP/1.1 200 "),
+            "expected 200 Connection Established, got: {head}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }
