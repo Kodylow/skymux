@@ -1072,7 +1072,7 @@ async fn handle_http(
         };
         let mut rebuilt = format!("{method} {path} {proto}\r\n");
         for h in &headers {
-            if !h.to_ascii_lowercase().starts_with("proxy-") {
+            if !h.trim_start().to_ascii_lowercase().starts_with("proxy-") {
                 rebuilt.push_str(h);
             }
         }

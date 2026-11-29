@@ -2471,3 +2471,265 @@ async fn lan_share_status_and_credentials_require_auth_and_scrub_bundle() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// Start an in-process HTTP/1.1 origin server that records every raw request head it receives
+/// so tests can assert that proxy credentials and `Proxy-*` headers never leak upstream.
+async fn start_header_inspecting_origin() -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured_bg = captured.clone();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let log = captured_bg.clone();
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    let Ok(n) = s.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if raw.windows(4).any(|w| w == b"\r\n\r\n") || raw.len() >= 16 * 1024 {
+                        break;
+                    }
+                }
+                if raw.is_empty() {
+                    return;
+                }
+                let text = String::from_utf8_lossy(&raw).into_owned();
+                log.lock().unwrap().push(text);
+                let body = r#"{"ok":true}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+
+    (addr, captured)
+}
+
+#[tokio::test]
+async fn authenticated_http_and_edge_proxies_never_leak_proxy_credentials_to_origin() {
+    let loopback_policy = EgressPolicy {
+        allow_loopback: true,
+        allow_private: false,
+        allowed_ports: None,
+    };
+    let (tmp, pool) = start_test_pool("proxy-cred-no-leak", loopback_policy.clone()).await;
+    let (origin_addr, captured_requests) = start_header_inspecting_origin().await;
+
+    let username = "cabin-pilot-76";
+    let password = "ultra-secret-lan-proxy-password-76";
+    let auth = ProxyAuth::new(username, password).unwrap();
+    let b64_token = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        format!("{username}:{password}"),
+    );
+    let basic_value = format!("Basic {b64_token}");
+
+    let socks_port = free_addr().await.port();
+    let http_port = free_addr().await.port();
+    let accel_port = free_addr().await.port();
+
+    tokio::spawn(async move {
+        let _ = run_client_listeners(
+            pool,
+            ClientListenConfig {
+                socks_listen: format!("0.0.0.0:{socks_port}"),
+                http_listen: format!("0.0.0.0:{http_port}"),
+                accel_listen: Some(format!("0.0.0.0:{accel_port}")),
+                control_listen: None,
+                proxy_auth: Some(auth),
+                probe_egress_policy: loopback_policy,
+                ..ClientListenConfig::default()
+            },
+        )
+        .await;
+    });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    let http_proxy_addr: SocketAddr = format!("127.0.0.1:{http_port}").parse().unwrap();
+    let accel_proxy_addr: SocketAddr = format!("127.0.0.1:{accel_port}").parse().unwrap();
+
+    // 1. Authenticated plain HTTP forward-proxy request (standard and leading-whitespace header).
+    for (path, header_name) in [
+        ("/http-forward-standard", "Proxy-Authorization"),
+        ("/http-forward-mixedcase", " pRoXy-AuThOrIzAtIoN"),
+    ] {
+        let req = format!(
+            "GET http://{origin_addr}{path} HTTP/1.1\r\n\
+             Host: {origin_addr}\r\n\
+             {header_name}: {basic_value}\r\n\
+             Proxy-Connection: keep-alive\r\n\
+             Proxy-Custom-Marker: must-be-stripped\r\n\
+             X-End-To-End: preserved-http\r\n\
+             Connection: close\r\n\r\n"
+        );
+        let resp = http_get_raw(http_proxy_addr, &req).await;
+        let resp_text = String::from_utf8_lossy(&resp);
+        assert!(
+            resp_text.starts_with("HTTP/1.1 200 OK"),
+            "expected 200 OK through authenticated HTTP proxy for {path}, got: {resp_text}"
+        );
+        assert!(
+            resp_text.contains(r#"{"ok":true}"#),
+            "expected origin JSON body for {path}, got: {resp_text}"
+        );
+    }
+
+    // 2. Authenticated HTTP CONNECT tunnel: CONNECT's Proxy-Authorization must not reach origin.
+    {
+        let mut s = TcpStream::connect(http_proxy_addr).await.unwrap();
+        let connect_req = format!(
+            "CONNECT {origin_addr} HTTP/1.1\r\n\
+             Host: {origin_addr}\r\n\
+             Proxy-Authorization: {basic_value}\r\n\
+             Proxy-Connection: keep-alive\r\n\r\n"
+        );
+        s.write_all(connect_req.as_bytes()).await.unwrap();
+        let mut buf = [0u8; 256];
+        let n = s.read(&mut buf).await.unwrap();
+        let head = String::from_utf8_lossy(&buf[..n]);
+        assert!(
+            head.starts_with("HTTP/1.1 200 "),
+            "expected 200 Connection Established, got: {head}"
+        );
+
+        let tunneled_req = format!(
+            "GET /http-connect-tunnel HTTP/1.1\r\n\
+             Host: {origin_addr}\r\n\
+             X-End-To-End: preserved-connect\r\n\
+             Connection: close\r\n\r\n"
+        );
+        s.write_all(tunneled_req.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        s.read_to_end(&mut resp).await.unwrap();
+        let resp_text = String::from_utf8_lossy(&resp);
+        assert!(
+            resp_text.starts_with("HTTP/1.1 200 OK"),
+            "expected 200 OK over authenticated CONNECT tunnel, got: {resp_text}"
+        );
+    }
+
+    // 3. Authenticated 1-RTT Edge accelerator requests (both /fetch?url= and absolute-URI forms).
+    for (req_target, expected_path) in [
+        (
+            format!("/fetch?url=http://{origin_addr}/edge-fetch-form"),
+            "/edge-fetch-form",
+        ),
+        (
+            format!("http://{origin_addr}/edge-absolute-form"),
+            "/edge-absolute-form",
+        ),
+    ] {
+        let req = format!(
+            "GET {req_target} HTTP/1.1\r\n\
+             Host: 127.0.0.1:{accel_port}\r\n\
+             Proxy-Authorization: {basic_value}\r\n\
+             Proxy-Connection: keep-alive\r\n\
+             Proxy-Custom-Marker: must-be-stripped\r\n\
+             X-End-To-End: preserved-edge\r\n\
+             Connection: close\r\n\r\n"
+        );
+        let resp = http_get_raw(accel_proxy_addr, &req).await;
+        let resp_text = String::from_utf8_lossy(&resp);
+        assert!(
+            resp_text.starts_with("HTTP/1.1 200 OK"),
+            "expected 200 OK through authenticated 1-RTT Edge proxy for {expected_path}, got: {resp_text}"
+        );
+        assert!(
+            resp_text.contains(r#"{"ok":true}"#),
+            "expected origin JSON body for {expected_path}, got: {resp_text}"
+        );
+    }
+
+    // Inspect EVERY request received by the origin server (including any hedged Edge legs).
+    let requests = captured_requests.lock().unwrap().clone();
+    for expected_path in [
+        "/http-forward-standard",
+        "/http-forward-mixedcase",
+        "/http-connect-tunnel",
+        "/edge-fetch-form",
+        "/edge-absolute-form",
+    ] {
+        assert!(
+            requests
+                .iter()
+                .any(|r| r.starts_with(&format!("GET {expected_path} HTTP/1.1"))),
+            "expected origin to receive {expected_path}; captured: {requests:?}"
+        );
+    }
+
+    // Verify legitimate end-to-end headers were preserved across both HTTP and Edge proxies.
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.contains("/http-forward-standard")
+                && r.contains("X-End-To-End: preserved-http")),
+        "expected HTTP proxy to forward non-Proxy headers"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.contains("/edge-fetch-form") && r.contains("X-End-To-End: preserved-edge")),
+        "expected 1-RTT Edge proxy to forward non-Proxy headers"
+    );
+
+    // Assert NO Proxy-* header or credential bytes ever reached the origin on ANY request.
+    for req in &requests {
+        let lower = req.to_ascii_lowercase();
+        assert!(
+            !lower.contains("proxy-authorization"),
+            "Proxy-Authorization leaked to origin:\n{req}"
+        );
+        assert!(
+            !lower.contains("proxy-connection"),
+            "Proxy-Connection leaked to origin:\n{req}"
+        );
+        assert!(
+            !lower.contains("proxy-custom-marker"),
+            "Proxy-* header leaked to origin:\n{req}"
+        );
+        assert!(
+            !req.contains(&b64_token),
+            "base64 proxy credential leaked to origin:\n{req}"
+        );
+        assert!(
+            !req.contains(username),
+            "proxy username leaked to origin:\n{req}"
+        );
+        assert!(
+            !req.contains(password),
+            "proxy password leaked to origin:\n{req}"
+        );
+        for line in req.lines().skip(1) {
+            if line.is_empty() {
+                break;
+            }
+            let header_name = line
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            assert!(
+                !header_name.starts_with("proxy-"),
+                "unexpected Proxy-* header `{line}` reached origin:\n{req}"
+            );
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
