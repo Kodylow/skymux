@@ -271,6 +271,149 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+#[tokio::test]
+async fn control_api_enforces_bearer_auth_and_scrubs_diagnostic_bundle() {
+    let tmp = std::env::temp_dir().join(format!("skymux-auth-int-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    generate_mtls_pki(&tmp, &["127.0.0.1".to_string(), "localhost".to_string()]).unwrap();
+
+    let relay_addr = free_addr().await;
+    let socks_addr = free_addr().await;
+    let http_addr = free_addr().await;
+    let ctrl_addr = free_addr().await;
+
+    let srv_tls = build_server_tls_config(
+        &tmp.join("ca.crt"),
+        &tmp.join("relay.crt"),
+        &tmp.join("relay.key"),
+    )
+    .unwrap();
+    let relay_cfg = RelayConfig {
+        listen_addr: relay_addr.to_string(),
+        egress_policy: EgressPolicy {
+            allow_loopback: true,
+            allow_private: false,
+            allowed_ports: None,
+        },
+        mss: Some(1280),
+        dns_cache_ttl_secs: 60,
+        priority_scheduling: true,
+        max_streams_per_carrier: 256,
+        edge_ca_cert: None,
+        zero_knowledge: false,
+        ..RelayConfig::default()
+    };
+    tokio::spawn(async move {
+        let _ = run_relay(relay_cfg, srv_tls).await;
+    });
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let cli_tls = build_client_tls_config(
+        &tmp.join("ca.crt"),
+        &tmp.join("client.crt"),
+        &tmp.join("client.key"),
+    )
+    .unwrap();
+    let pool = CarrierPool::start(
+        PoolConfig {
+            relay_addr: relay_addr.to_string(),
+            server_name: "localhost".to_string(),
+            num_carriers: 2,
+            optimistic_open: true,
+            priority_scheduling: true,
+            blackhole_watchdog: true,
+            mss: Some(1280),
+            auth_token: None,
+            ..PoolConfig::default()
+        },
+        cli_tls,
+    )
+    .unwrap();
+    pool.record_event(
+        "carrier_disconnect",
+        Some(1),
+        "failed to connect to secret-relay.internal:8443 (10.20.30.40)",
+    )
+    .await;
+
+    let pool_l = pool.clone();
+    tokio::spawn(async move {
+        let _ = run_client_listeners(
+            pool_l,
+            ClientListenConfig {
+                socks_listen: socks_addr.to_string(),
+                http_listen: http_addr.to_string(),
+                accel_listen: None,
+                control_listen: Some(ctrl_addr.to_string()),
+                control_auth_token: Some("ctrl-secret-token".to_string()),
+                ..ClientListenConfig::default()
+            },
+        )
+        .await;
+    });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    // Non-sensitive endpoints stay accessible without auth.
+    let health = String::from_utf8_lossy(
+        &http_get_raw(
+            ctrl_addr,
+            "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await,
+    )
+    .into_owned();
+    assert!(health.starts_with("HTTP/1.1 200 OK"));
+
+    // Sensitive endpoints reject missing or wrong Bearer token with 401.
+    for path in ["/status", "/metrics", "/diagnostics/bundle"] {
+        let unauth = String::from_utf8_lossy(
+            &http_get_raw(
+                ctrl_addr,
+                &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+            )
+            .await,
+        )
+        .into_owned();
+        assert!(
+            unauth.starts_with("HTTP/1.1 401 Unauthorized"),
+            "{path} without token should return 401, got: {unauth}"
+        );
+
+        let wrong = String::from_utf8_lossy(
+            &http_get_raw(
+                ctrl_addr,
+                &format!(
+                    "GET {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer wrong\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await,
+        )
+        .into_owned();
+        assert!(
+            wrong.starts_with("HTTP/1.1 401 Unauthorized"),
+            "{path} with wrong token should return 401, got: {wrong}"
+        );
+    }
+
+    // Valid Bearer token succeeds and returns scrubbed diagnostic events + redacted relay_addr.
+    let bundle_resp = String::from_utf8_lossy(
+        &http_get_raw(
+            ctrl_addr,
+            "GET /diagnostics/bundle HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer ctrl-secret-token\r\nConnection: close\r\n\r\n",
+        )
+        .await,
+    )
+    .into_owned();
+    assert!(bundle_resp.starts_with("HTTP/1.1 200 OK"));
+    assert!(!bundle_resp.contains(&relay_addr.to_string()));
+    assert!(!bundle_resp.contains("secret-relay.internal"));
+    assert!(!bundle_resp.contains("10.20.30.40"));
+    assert!(bundle_resp.contains("<redacted-endpoint>"));
+    assert!(bundle_resp.contains("<redacted-ip>"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 fn percent_encode_url(url: &str) -> String {
     let mut out = String::with_capacity(url.len() * 2);
     for b in url.bytes() {

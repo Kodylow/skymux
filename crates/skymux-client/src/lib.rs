@@ -1,6 +1,8 @@
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
-use skymux_core::{AbProbeModeStats, AbProbeRun, CarrierPool, MuxStream, StreamEvent};
+use skymux_core::{
+    scrub_endpoint_identifiers, AbProbeModeStats, AbProbeRun, CarrierPool, MuxStream, StreamEvent,
+};
 use skymux_proto::{EdgeRequest, EgressPolicy, MAX_CHUNK_LEN};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -186,7 +188,7 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
     let ctrl_listener = if let Some(ref ctrl_addr) = cfg.control_listen {
         let listener = TcpListener::bind(ctrl_addr).await?;
         let bound_addr = listener.local_addr()?;
-        if !bound_addr.ip().is_loopback() && auth_token.is_none() {
+        if !is_loopback_ip(bound_addr.ip()) && auth_token.is_none() {
             return Err(anyhow!(
                 "refusing to bind control server on non-loopback address {bound_addr} without control_auth_token"
             ));
@@ -1487,6 +1489,15 @@ pub async fn run_ab_probe(
     .map_err(|e| anyhow!("{e}"))
 }
 
+fn is_loopback_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
 pub async fn run_ab_probe_with_policy(
     pool: &CarrierPool,
     socks_addr: &str,
@@ -1549,7 +1560,7 @@ pub async fn run_ab_probe_with_policy_and_deadline(
             Err(e @ ProbeError::Blocked(_))
             | Err(e @ ProbeError::BadRequest(_))
             | Err(e @ ProbeError::Timeout(_)) => return Err(e),
-            Err(e) => direct_err = Some(e.to_string()),
+            Err(e) => direct_err = Some(scrub_endpoint_identifiers(&e.to_string())),
         }
 
         let t1 = Instant::now();
@@ -1561,7 +1572,7 @@ pub async fn run_ab_probe_with_policy_and_deadline(
             Err(e @ ProbeError::Blocked(_))
             | Err(e @ ProbeError::BadRequest(_))
             | Err(e @ ProbeError::Timeout(_)) => return Err(e),
-            Err(e) => socks_err = Some(e.to_string()),
+            Err(e) => socks_err = Some(scrub_endpoint_identifiers(&e.to_string())),
         }
 
         if let Some(a_addr) = accel_addr {
@@ -1576,7 +1587,7 @@ pub async fn run_ab_probe_with_policy_and_deadline(
                 | Err(e @ ProbeError::Timeout(_)) => {
                     return Err(e);
                 }
-                Err(e) => edge_err = Some(e.to_string()),
+                Err(e) => edge_err = Some(scrub_endpoint_identifiers(&e.to_string())),
             }
         }
     }
@@ -1663,6 +1674,13 @@ fn is_control_authorized(headers: &[(String, String)], expected_token: Option<&s
         }
     }
     false
+}
+
+fn is_sensitive_control_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/status" | "/metrics" | "/diagnostics/bundle" | "/diagnostics/probe"
+    )
 }
 
 fn sanitize_pac_host(raw: &str) -> String {
@@ -1788,11 +1806,7 @@ async fn handle_control_http(mut stream: TcpStream, state: Arc<ControlServerStat
         Some((p, q)) => (p, Some(q)),
         None => (raw_target.as_str(), None),
     };
-
-    let is_sensitive = matches!(
-        path,
-        "/status" | "/metrics" | "/diagnostics/bundle" | "/diagnostics/probe"
-    );
+    let is_sensitive = is_sensitive_control_path(path);
     if is_sensitive
         && !is_control_authorized(&headers, state.auth_token.as_deref().map(String::as_str))
     {
@@ -2015,7 +2029,8 @@ async fn handle_control_http(mut stream: TcpStream, state: Arc<ControlServerStat
                     .await
                 }
                 Err(ProbeError::Internal(msg)) => {
-                    let body = serde_json::json!({ "error": msg }).to_string();
+                    let body = serde_json::json!({ "error": scrub_endpoint_identifiers(&msg) })
+                        .to_string();
                     write_control_response(
                         &mut stream,
                         "500 Internal Server Error",
@@ -2286,5 +2301,23 @@ mod tests {
             base.resolve_redirect("https://1.1.1.1/"),
             Err(ProbeError::Blocked(_))
         ));
+    }
+
+    #[test]
+    fn control_auth_and_loopback_helpers_work() {
+        assert!(is_loopback_ip(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert!(is_loopback_ip(IpAddr::V6(
+            "::ffff:127.0.0.1".parse().unwrap()
+        )));
+        assert!(!is_loopback_ip(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50))));
+
+        let bearer_ok = vec![(
+            "authorization".to_string(),
+            "bearer my-token-123".to_string(),
+        )];
+        assert!(is_control_authorized(&bearer_ok, Some("my-token-123")));
+        assert!(!is_control_authorized(&bearer_ok, Some("wrong")));
+        assert!(!is_control_authorized(&[], Some("my-token-123")));
+        assert!(is_control_authorized(&[], None));
     }
 }

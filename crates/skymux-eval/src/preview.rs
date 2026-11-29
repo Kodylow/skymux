@@ -15,6 +15,7 @@ use crate::origin_fixtures::{generate_test_pki, OriginCluster};
 use crate::{current_exe_path, free_port, wait_port, TempDir};
 use anyhow::{anyhow, Context, Result};
 use skymux_proto::generate_mtls_pki;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -24,14 +25,20 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
-const READ_PATHS: &[&str] = &[
-    "/",
-    "/index.html",
-    "/health",
-    "/status",
-    "/metrics",
-    "/diagnostics/bundle",
-];
+/// Non-sensitive landing and health paths safe to serve in any internet-reachable deployment.
+const PUBLIC_READ_PATHS: &[&str] = &["/", "/index.html", "/health"];
+/// Telemetry paths restricted to loopback peers or Bearer-authenticated callers in dev preview,
+/// and completely disabled in internet-reachable deployments.
+const RESTRICTED_DIAGNOSTIC_PATHS: &[&str] = &["/metrics", "/diagnostics/bundle"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewExposure {
+    /// Internet-reachable deployment (`REPLIT_DEPLOYMENT=1`): only non-sensitive landing/health
+    /// content is exposed.
+    PublicDeployment,
+    /// Local development preview behind Replit dev access controls.
+    DevPreview,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunMode {
@@ -44,7 +51,52 @@ pub enum RunMode {
 pub enum RouteDecision {
     Favicon,
     Forward { method: &'static str, path: String },
+    Unauthorized,
     Forbidden,
+}
+
+fn is_loopback_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn extract_bearer_token(req: &str) -> Option<&str> {
+    let header_block = req.split("\r\n\r\n").next().unwrap_or(req);
+    for line in header_block.lines().skip(1) {
+        if let Some((name, value)) = line.split_once(':') {
+            let key = name.trim();
+            if key.eq_ignore_ascii_case("authorization") {
+                let val = value.trim();
+                let mut parts = val.splitn(2, char::is_whitespace);
+                let scheme = parts.next().unwrap_or("");
+                let token = parts.next().unwrap_or("").trim();
+                if scheme.eq_ignore_ascii_case("bearer") && !token.is_empty() {
+                    return Some(token);
+                }
+            } else if key.eq_ignore_ascii_case("x-skymux-token") {
+                let token = value.trim();
+                if !token.is_empty() {
+                    return Some(token);
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn resolve_mode(
@@ -69,7 +121,26 @@ pub fn resolve_mode(
     }
 }
 
+/// Safe-by-default preview route classification for internet-reachable deployments.
 pub fn classify_preview_request(method: &str, raw_target: &str) -> RouteDecision {
+    classify_preview_request_for(
+        method,
+        raw_target,
+        PreviewExposure::PublicDeployment,
+        IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+        None,
+        None,
+    )
+}
+
+pub fn classify_preview_request_for(
+    method: &str,
+    raw_target: &str,
+    exposure: PreviewExposure,
+    peer_ip: IpAddr,
+    auth_token: Option<&str>,
+    provided_bearer: Option<&str>,
+) -> RouteDecision {
     // Reject absolute-form URLs or protocol-relative targets.
     if !raw_target.starts_with('/') || raw_target.starts_with("//") {
         return RouteDecision::Forbidden;
@@ -81,32 +152,83 @@ pub fn classify_preview_request(method: &str, raw_target: &str) -> RouteDecision
     if method == "GET" && path == "/favicon.ico" && query.is_none() {
         return RouteDecision::Favicon;
     }
-    if method == "POST"
-        && path == "/diagnostics/probe"
-        && matches!(query, None | Some("") | Some("rounds=3"))
-    {
-        return RouteDecision::Forward {
-            method: "POST",
-            path: "/diagnostics/probe?rounds=3".to_string(),
-        };
-    }
-    if method == "GET" && query.is_none() && READ_PATHS.contains(&path) {
+    if method == "GET" && query.is_none() && PUBLIC_READ_PATHS.contains(&path) {
         return RouteDecision::Forward {
             method: "GET",
             path: path.to_string(),
         };
     }
+
+    // In internet-reachable deployments, never expose telemetry, metrics, or diagnostics.
+    if exposure == PreviewExposure::PublicDeployment {
+        return RouteDecision::Forbidden;
+    }
+
+    let token_configured = auth_token.filter(|t| !t.is_empty());
+    let bearer_ok = token_configured.is_some_and(|expected| {
+        provided_bearer.is_some_and(|p| constant_time_eq(p.as_bytes(), expected.as_bytes()))
+    });
+
+    if method == "POST"
+        && path == "/diagnostics/probe"
+        && matches!(query, None | Some("") | Some("rounds=3"))
+    {
+        if token_configured.is_some() && !bearer_ok {
+            return RouteDecision::Unauthorized;
+        }
+        return RouteDecision::Forward {
+            method: "POST",
+            path: "/diagnostics/probe?rounds=3".to_string(),
+        };
+    }
+
+    if method == "GET" && query.is_none() && path == "/status" {
+        if token_configured.is_some() && !bearer_ok {
+            return RouteDecision::Unauthorized;
+        }
+        return RouteDecision::Forward {
+            method: "GET",
+            path: path.to_string(),
+        };
+    }
+
+    if method == "GET" && query.is_none() && RESTRICTED_DIAGNOSTIC_PATHS.contains(&path) {
+        if token_configured.is_some() {
+            return if bearer_ok {
+                RouteDecision::Forward {
+                    method: "GET",
+                    path: path.to_string(),
+                }
+            } else {
+                RouteDecision::Unauthorized
+            };
+        }
+        if is_loopback_ip(peer_ip) {
+            return RouteDecision::Forward {
+                method: "GET",
+                path: path.to_string(),
+            };
+        }
+        return RouteDecision::Forbidden;
+    }
+
     RouteDecision::Forbidden
 }
 
 pub async fn run_preview_gateway(
     listen_addr: &str,
     control_port: u16,
+    exposure: PreviewExposure,
+    control_auth_token: Option<String>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen_addr)
         .await
         .with_context(|| format!("failed to bind Preview gateway on {listen_addr}"))?;
+    let auth_token = control_auth_token
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .map(Arc::new);
     loop {
         tokio::select! {
             _ = shutdown.changed() => {
@@ -115,9 +237,10 @@ pub async fn run_preview_gateway(
                 }
             }
             accepted = listener.accept() => {
-                let (stream, _) = accepted?;
+                let (stream, peer_addr) = accepted?;
+                let auth = auth_token.clone();
                 tokio::spawn(async move {
-                    let _ = handle_preview_conn(stream, control_port).await;
+                    let _ = handle_preview_conn(stream, peer_addr, control_port, exposure, auth).await;
                 });
             }
         }
@@ -125,7 +248,13 @@ pub async fn run_preview_gateway(
     Ok(())
 }
 
-async fn handle_preview_conn(mut client: TcpStream, control_port: u16) -> Result<()> {
+async fn handle_preview_conn(
+    mut client: TcpStream,
+    peer_addr: SocketAddr,
+    control_port: u16,
+    exposure: PreviewExposure,
+    control_auth_token: Option<Arc<String>>,
+) -> Result<()> {
     let mut buf = [0u8; 4096];
     let n = tokio::time::timeout(Duration::from_secs(5), client.read(&mut buf)).await??;
     if n == 0 {
@@ -135,8 +264,16 @@ async fn handle_preview_conn(mut client: TcpStream, control_port: u16) -> Result
     let mut parts = req_head.lines().next().unwrap_or("").split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_target = parts.next().unwrap_or("");
+    let provided_bearer = extract_bearer_token(&req_head);
 
-    match classify_preview_request(method, raw_target) {
+    match classify_preview_request_for(
+        method,
+        raw_target,
+        exposure,
+        peer_addr.ip(),
+        control_auth_token.as_deref().map(String::as_str),
+        provided_bearer,
+    ) {
         RouteDecision::Favicon => {
             client
                 .write_all(
@@ -144,8 +281,16 @@ async fn handle_preview_conn(mut client: TcpStream, control_port: u16) -> Result
                 )
                 .await?;
         }
+        RouteDecision::Unauthorized => {
+            let body = "Authentication required for telemetry endpoints\n";
+            let resp = format!(
+                "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"skymux-preview\"\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            client.write_all(resp.as_bytes()).await?;
+        }
         RouteDecision::Forbidden => {
-            let body = "Only dashboard endpoints are exposed in Preview\n";
+            let body = "Only allowed dashboard endpoints are exposed in Preview\n";
             let resp = format!(
                 "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -153,7 +298,9 @@ async fn handle_preview_conn(mut client: TcpStream, control_port: u16) -> Result
             client.write_all(resp.as_bytes()).await?;
         }
         RouteDecision::Forward { method, path } => {
-            match forward_to_control(control_port, method, &path).await {
+            let upstream_token =
+                provided_bearer.or_else(|| control_auth_token.as_deref().map(String::as_str));
+            match forward_to_control(control_port, method, &path, upstream_token).await {
                 Ok(raw_resp) => {
                     client.write_all(&raw_resp).await?;
                 }
@@ -172,14 +319,23 @@ async fn handle_preview_conn(mut client: TcpStream, control_port: u16) -> Result
     Ok(())
 }
 
-async fn forward_to_control(control_port: u16, method: &str, path: &str) -> Result<Vec<u8>> {
+async fn forward_to_control(
+    control_port: u16,
+    method: &str,
+    path: &str,
+    bearer_token: Option<&str>,
+) -> Result<Vec<u8>> {
     let mut upstream = tokio::time::timeout(
         Duration::from_secs(5),
         TcpStream::connect(("127.0.0.1", control_port)),
     )
     .await??;
+    let auth_hdr = match bearer_token {
+        Some(tok) if !tok.is_empty() => format!("Authorization: Bearer {tok}\r\n"),
+        _ => String::new(),
+    };
     let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{control_port}\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{control_port}\r\n{auth_hdr}Connection: close\r\n\r\n"
     );
     upstream.write_all(req.as_bytes()).await?;
     let mut resp = Vec::new();
@@ -256,6 +412,16 @@ pub async fn run_replit_supervisor(port: u16, mode_override: Option<String>) -> 
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let control_auth_token = std::env::var("SKYMUX_CONTROL_TOKEN")
+        .ok()
+        .or_else(|| std::env::var("SKYMUX_CONTROL_AUTH_TOKEN").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let exposure = if is_deployment {
+        PreviewExposure::PublicDeployment
+    } else {
+        PreviewExposure::DevPreview
+    };
 
     let mode = resolve_mode(mode_env.as_deref(), is_deployment, auth_token.is_some())?;
     let exe = current_exe_path()?;
@@ -281,12 +447,17 @@ pub async fn run_replit_supervisor(port: u16, mode_override: Option<String>) -> 
             }
             Ok(())
         }
-        RunMode::Demo => run_local_demo(&exe, port).await,
-        RunMode::GeoDemo => run_geo_demo(&exe, port).await,
+        RunMode::Demo => run_local_demo(&exe, port, exposure, control_auth_token).await,
+        RunMode::GeoDemo => run_geo_demo(&exe, port, exposure, control_auth_token).await,
     }
 }
 
-async fn run_local_demo(exe: &PathBuf, port: u16) -> Result<()> {
+async fn run_local_demo(
+    exe: &PathBuf,
+    port: u16,
+    exposure: PreviewExposure,
+    control_auth_token: Option<String>,
+) -> Result<()> {
     let cache_dir = PathBuf::from(".cache");
     let pki_dir = TempDir::new("skymux-pki-", Some(&cache_dir))?;
     let sans = vec!["localhost".to_string(), "127.0.0.1".to_string()];
@@ -355,6 +526,8 @@ async fn run_local_demo(exe: &PathBuf, port: u16) -> Result<()> {
     let gw_task = tokio::spawn(run_preview_gateway(
         Box::leak(listen_addr.into_boxed_str()),
         control_port,
+        exposure,
+        control_auth_token,
         rx,
     ));
 
@@ -386,7 +559,12 @@ async fn run_local_demo(exe: &PathBuf, port: u16) -> Result<()> {
     Ok(())
 }
 
-async fn run_geo_demo(exe: &PathBuf, port: u16) -> Result<()> {
+async fn run_geo_demo(
+    exe: &PathBuf,
+    port: u16,
+    exposure: PreviewExposure,
+    control_auth_token: Option<String>,
+) -> Result<()> {
     let cache_dir = PathBuf::from(".cache");
     let work_dir = TempDir::new("skymux-geo-", Some(&cache_dir))?;
     let pki_path = work_dir.path().join("pki");
@@ -487,6 +665,8 @@ async fn run_geo_demo(exe: &PathBuf, port: u16) -> Result<()> {
     let gw_task = tokio::spawn(run_preview_gateway(
         Box::leak(listen_addr.into_boxed_str()),
         control_port,
+        exposure,
+        control_auth_token,
         rx.clone(),
     ));
 
@@ -588,6 +768,10 @@ mod tests {
 
     #[test]
     fn preview_allowlist_and_favicon_rules() {
+        let lan = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 20));
+        let loopback = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+        // PublicDeployment exposes only landing and health endpoints.
         assert_eq!(
             classify_preview_request("GET", "/"),
             RouteDecision::Forward {
@@ -596,38 +780,133 @@ mod tests {
             }
         );
         assert_eq!(
-            classify_preview_request("GET", "/status"),
+            classify_preview_request("GET", "/health"),
             RouteDecision::Forward {
                 method: "GET",
-                path: "/status".to_string()
+                path: "/health".to_string()
             }
         );
         assert_eq!(
             classify_preview_request("GET", "/favicon.ico"),
             RouteDecision::Favicon
         );
+        for blocked in ["/status", "/metrics", "/diagnostics/bundle", "/proxy.pac"] {
+            assert_eq!(
+                classify_preview_request("GET", blocked),
+                RouteDecision::Forbidden,
+                "PublicDeployment must block {blocked}"
+            );
+        }
         assert_eq!(
             classify_preview_request("POST", "/diagnostics/probe?rounds=3"),
-            RouteDecision::Forward {
-                method: "POST",
-                path: "/diagnostics/probe?rounds=3".to_string()
-            }
-        );
-        assert_eq!(
-            classify_preview_request("POST", "/diagnostics/probe?url=http://127.0.0.1"),
-            RouteDecision::Forbidden
-        );
-        assert_eq!(
-            classify_preview_request("GET", "/proxy.pac"),
             RouteDecision::Forbidden
         );
         assert_eq!(
             classify_preview_request("GET", "http://example.com/"),
             RouteDecision::Forbidden
         );
+
+        // DevPreview allows /status and fixed-target probe, but restricts /metrics and
+        // /diagnostics/bundle to loopback or Bearer-authenticated callers.
         assert_eq!(
-            classify_preview_request("POST", "/status"),
+            classify_preview_request_for(
+                "GET",
+                "/status",
+                PreviewExposure::DevPreview,
+                lan,
+                None,
+                None
+            ),
+            RouteDecision::Forward {
+                method: "GET",
+                path: "/status".to_string()
+            }
+        );
+        assert_eq!(
+            classify_preview_request_for(
+                "POST",
+                "/diagnostics/probe?rounds=3",
+                PreviewExposure::DevPreview,
+                lan,
+                None,
+                None
+            ),
+            RouteDecision::Forward {
+                method: "POST",
+                path: "/diagnostics/probe?rounds=3".to_string()
+            }
+        );
+        assert_eq!(
+            classify_preview_request_for(
+                "POST",
+                "/diagnostics/probe?url=http://127.0.0.1",
+                PreviewExposure::DevPreview,
+                lan,
+                None,
+                None
+            ),
             RouteDecision::Forbidden
+        );
+        assert_eq!(
+            classify_preview_request_for(
+                "GET",
+                "/diagnostics/bundle",
+                PreviewExposure::DevPreview,
+                lan,
+                None,
+                None
+            ),
+            RouteDecision::Forbidden
+        );
+        assert_eq!(
+            classify_preview_request_for(
+                "GET",
+                "/metrics",
+                PreviewExposure::DevPreview,
+                lan,
+                None,
+                None
+            ),
+            RouteDecision::Forbidden
+        );
+        assert_eq!(
+            classify_preview_request_for(
+                "GET",
+                "/diagnostics/bundle",
+                PreviewExposure::DevPreview,
+                loopback,
+                None,
+                None
+            ),
+            RouteDecision::Forward {
+                method: "GET",
+                path: "/diagnostics/bundle".to_string()
+            }
+        );
+        assert_eq!(
+            classify_preview_request_for(
+                "GET",
+                "/diagnostics/bundle",
+                PreviewExposure::DevPreview,
+                lan,
+                Some("preview-secret"),
+                None
+            ),
+            RouteDecision::Unauthorized
+        );
+        assert_eq!(
+            classify_preview_request_for(
+                "GET",
+                "/diagnostics/bundle",
+                PreviewExposure::DevPreview,
+                lan,
+                Some("preview-secret"),
+                Some("preview-secret")
+            ),
+            RouteDecision::Forward {
+                method: "GET",
+                path: "/diagnostics/bundle".to_string()
+            }
         );
     }
 
@@ -661,7 +940,9 @@ mod tests {
         let gw_port = free_port().unwrap();
         let (tx, rx) = watch::channel(false);
         let addr = format!("127.0.0.1:{gw_port}");
-        let gw_task = tokio::spawn(async move { run_preview_gateway(&addr, up_port, rx).await });
+        let gw_task = tokio::spawn(async move {
+            run_preview_gateway(&addr, up_port, PreviewExposure::PublicDeployment, None, rx).await
+        });
         assert!(wait_port(gw_port, Duration::from_secs(5)).await);
 
         async fn send_req(port: u16, req: &str) -> String {
@@ -682,6 +963,16 @@ mod tests {
         .await;
         assert!(r_fav.starts_with("HTTP/1.1 204 No Content"));
 
+        let r_status = send_req(gw_port, "GET /status HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+        assert!(r_status.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let r_bundle = send_req(
+            gw_port,
+            "GET /diagnostics/bundle HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .await;
+        assert!(r_bundle.starts_with("HTTP/1.1 403 Forbidden"));
+
         let r_pac = send_req(
             gw_port,
             "GET /proxy.pac HTTP/1.1\r\nHost: localhost\r\n\r\n",
@@ -695,6 +986,97 @@ mod tests {
         )
         .await;
         assert!(r_custom.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let _ = tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(3), gw_task)
+            .await
+            .unwrap();
+        up_task.abort();
+    }
+
+    #[tokio::test]
+    async fn preview_gateway_enforces_and_forwards_control_token_auth() {
+        let expected_token = "supervised-secret-token";
+        let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = up_listener.local_addr().unwrap().port();
+        let up_task = tokio::spawn(async move {
+            while let Ok((mut s, _)) = up_listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let has_auth = req.lines().any(|l| {
+                        l.eq_ignore_ascii_case(&format!("authorization: bearer {expected_token}"))
+                    });
+                    let resp = if has_auth || req.starts_with("GET /health ") {
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
+                    } else {
+                        "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 25\r\nConnection: close\r\n\r\n{\"error\":\"unauthorized\"}\n"
+                    };
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let gw_port = free_port().unwrap();
+        let (tx, rx) = watch::channel(false);
+        let addr = format!("127.0.0.1:{gw_port}");
+        let gw_task = tokio::spawn(async move {
+            run_preview_gateway(
+                &addr,
+                up_port,
+                PreviewExposure::DevPreview,
+                Some(expected_token.to_string()),
+                rx,
+            )
+            .await
+        });
+        assert!(wait_port(gw_port, Duration::from_secs(5)).await);
+
+        async fn send_req(port: u16, req: &str) -> String {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            s.write_all(req.as_bytes()).await.unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).await.unwrap();
+            out
+        }
+
+        let r_health = send_req(gw_port, "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+        assert!(r_health.starts_with("HTTP/1.1 200 OK"));
+
+        for path in ["/status", "/metrics", "/diagnostics/bundle"] {
+            let unauth = send_req(
+                gw_port,
+                &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+            )
+            .await;
+            assert!(
+                unauth.starts_with("HTTP/1.1 401 Unauthorized"),
+                "{path} without token must return 401, got: {unauth}"
+            );
+
+            let wrong = send_req(
+                gw_port,
+                &format!(
+                    "GET {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer wrong\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(
+                wrong.starts_with("HTTP/1.1 401 Unauthorized"),
+                "{path} with wrong token must return 401, got: {wrong}"
+            );
+
+            let authed = send_req(
+                gw_port,
+                &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {expected_token}\r\n\r\n"),
+            )
+            .await;
+            assert!(
+                authed.starts_with("HTTP/1.1 200 OK"),
+                "{path} with valid token must forward and return 200, got: {authed}"
+            );
+        }
 
         let _ = tx.send(true);
         let _ = tokio::time::timeout(Duration::from_secs(3), gw_task)

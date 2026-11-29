@@ -17,8 +17,10 @@ Custom diagnostic targets, proxying, pairing, and arbitrary URLs are not exposed
 import argparse
 import asyncio
 from dataclasses import dataclass
+import hmac
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
 import os
 from pathlib import Path
 import signal
@@ -32,8 +34,41 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target/release/skymux"
-READ_PATHS = {"/", "/index.html", "/health", "/status", "/metrics",
-              "/diagnostics/bundle"}
+PUBLIC_READ_PATHS = {"/", "/index.html", "/health"}
+RESTRICTED_DIAGNOSTIC_PATHS = {"/metrics", "/diagnostics/bundle"}
+READ_PATHS = PUBLIC_READ_PATHS | {"/status"} | RESTRICTED_DIAGNOSTIC_PATHS
+
+
+def _is_loopback_ip(host: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped.is_loopback
+    return False
+
+
+def _resolve_control_token() -> str | None:
+    raw = os.environ.get("SKYMUX_CONTROL_TOKEN") or os.environ.get(
+        "SKYMUX_CONTROL_AUTH_TOKEN", ""
+    )
+    tok = raw.strip()
+    return tok or None
+
+
+def _extract_auth_token(headers) -> str | None:
+    auth = headers.get("Authorization")
+    if auth:
+        parts = auth.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+            return parts[1].strip()
+    alt = headers.get("X-SkyMux-Token")
+    if alt and alt.strip():
+        return alt.strip()
+    return None
 
 
 @dataclass(frozen=True)
@@ -57,8 +92,25 @@ class RunConfig:
 class PreviewServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, server_address, handler_class, control_port=19840):
+    def __init__(
+        self,
+        server_address,
+        handler_class,
+        control_port=19840,
+        is_deployment=None,
+        control_auth_token=None,
+    ):
         self.control_port = control_port
+        self.is_deployment = (
+            os.environ.get("REPLIT_DEPLOYMENT") == "1"
+            if is_deployment is None
+            else bool(is_deployment)
+        )
+        self.control_auth_token = (
+            _resolve_control_token()
+            if control_auth_token is None
+            else (control_auth_token.strip() or None)
+        )
         super().__init__(server_address, handler_class)
 
 
@@ -74,6 +126,16 @@ class Preview(BaseHTTPRequestHandler):
     def do_CONNECT(self):
         self.send_error(403, "Only dashboard endpoints are exposed in Preview")
 
+    def _send_unauthorized(self):
+        body = b"Authentication required for telemetry endpoints\n"
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Bearer realm="skymux-preview"')
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def forward(self):
         target = urlsplit(self.path)
         if (
@@ -88,23 +150,68 @@ class Preview(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        probe = (self.command == "POST"
-                 and target.path == "/diagnostics/probe"
-                 and target.query in ("", "rounds=3"))
-        if target.netloc or target.scheme or not (
-            probe or (self.command == "GET"
-                      and target.path in READ_PATHS and not target.query)
-        ):
+        if target.netloc or target.scheme or not target.path.startswith("/"):
             self.send_error(403, "Only dashboard endpoints are exposed in Preview")
             return
+
+        is_deployment = getattr(self.server, "is_deployment", False)
+        expected_token = getattr(self.server, "control_auth_token", None)
+        submitted_token = _extract_auth_token(self.headers)
+        bearer_ok = bool(
+            expected_token
+            and submitted_token
+            and hmac.compare_digest(submitted_token, expected_token)
+        )
+
+        probe = (
+            self.command == "POST"
+            and target.path == "/diagnostics/probe"
+            and target.query in ("", "rounds=3")
+        )
+        is_public_read = (
+            self.command == "GET"
+            and target.path in PUBLIC_READ_PATHS
+            and not target.query
+        )
+        is_status_read = (
+            self.command == "GET"
+            and target.path == "/status"
+            and not target.query
+        )
+        is_restricted_diag = (
+            self.command == "GET"
+            and target.path in RESTRICTED_DIAGNOSTIC_PATHS
+            and not target.query
+        )
+
+        if not (is_public_read or is_status_read or is_restricted_diag or probe):
+            self.send_error(403, "Only dashboard endpoints are exposed in Preview")
+            return
+
+        if not is_public_read:
+            if is_deployment:
+                self.send_error(403, "Only landing and health endpoints are exposed in deployment")
+                return
+            if expected_token:
+                if not bearer_ok:
+                    self._send_unauthorized()
+                    return
+            elif is_restricted_diag and not _is_loopback_ip(self.client_address[0]):
+                self.send_error(403, "Diagnostics restricted to loopback or authenticated callers")
+                return
+
         # Always use the built-in fixed public diagnostic destination.
         path = "/diagnostics/probe?rounds=3" if probe else target.path
         control_port = getattr(self.server, "control_port", self.control_port)
+        upstream_token = submitted_token or expected_token
+        upstream_headers = (
+            {"Authorization": f"Bearer {upstream_token}"} if upstream_token else {}
+        )
         connection = http.client.HTTPConnection(
             "127.0.0.1", control_port, timeout=60
         )
         try:
-            connection.request(self.command, path)
+            connection.request(self.command, path, headers=upstream_headers)
             response = connection.getresponse()
             body = response.read()
             self.send_response(response.status)

@@ -2571,5 +2571,114 @@ class ReplitRelayWsModeTests(unittest.TestCase):
                 )
 
 
+class TestPythonPreviewDisclosureHardening(unittest.TestCase):
+    """Verify deployment exposure limits and SKYMUX_CONTROL_TOKEN auth on PreviewServer."""
+
+    def _start_stub_control(self, expected_token=None):
+        class ControlHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self._handle()
+
+            def do_POST(self):
+                self._handle()
+
+            def _handle(self):
+                if expected_token and self.path not in ("/", "/index.html", "/health"):
+                    auth = self.headers.get("Authorization", "")
+                    if auth != f"Bearer {expected_token}":
+                        body = b'{"error":"unauthorized"}\n'
+                        self.send_response(401)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                body = json.dumps({"ok": True, "path": self.path}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ControlHandler)
+        t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        t.start()
+        return srv, srv.server_address[1]
+
+    def test_deployment_mode_blocks_telemetry_and_diagnostics(self):
+        mod = load_replit_run_module()
+        ctrl_srv, ctrl_port = self._start_stub_control()
+        gw = mod.PreviewServer(
+            ("127.0.0.1", 0),
+            mod.Preview,
+            control_port=ctrl_port,
+            is_deployment=True,
+            control_auth_token="",
+        )
+        gw_thread = threading.Thread(target=gw.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        gw_thread.start()
+        gw_port = gw.server_address[1]
+        try:
+            for path in ("/", "/index.html", "/health"):
+                conn = http.client.HTTPConnection("127.0.0.1", gw_port, timeout=5)
+                conn.request("GET", path)
+                self.assertEqual(conn.getresponse().status, 200, path)
+                conn.close()
+            for method, path in (
+                ("GET", "/status"),
+                ("GET", "/metrics"),
+                ("GET", "/diagnostics/bundle"),
+                ("POST", "/diagnostics/probe?rounds=3"),
+            ):
+                conn = http.client.HTTPConnection("127.0.0.1", gw_port, timeout=5)
+                conn.request(method, path)
+                self.assertEqual(conn.getresponse().status, 403, f"{method} {path}")
+                conn.close()
+        finally:
+            gw.shutdown()
+            gw.server_close()
+            ctrl_srv.shutdown()
+            ctrl_srv.server_close()
+
+    def test_control_token_enforced_and_forwarded_in_dev_preview(self):
+        mod = load_replit_run_module()
+        token = "py-preview-secret"
+        ctrl_srv, ctrl_port = self._start_stub_control(expected_token=token)
+        gw = mod.PreviewServer(
+            ("127.0.0.1", 0),
+            mod.Preview,
+            control_port=ctrl_port,
+            is_deployment=False,
+            control_auth_token=token,
+        )
+        gw_thread = threading.Thread(target=gw.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        gw_thread.start()
+        gw_port = gw.server_address[1]
+        try:
+            for path in ("/status", "/metrics", "/diagnostics/bundle"):
+                conn = http.client.HTTPConnection("127.0.0.1", gw_port, timeout=5)
+                conn.request("GET", path)
+                self.assertEqual(conn.getresponse().status, 401, f"unauth {path}")
+                conn.close()
+
+                conn = http.client.HTTPConnection("127.0.0.1", gw_port, timeout=5)
+                conn.request("GET", path, headers={"Authorization": "Bearer wrong"})
+                self.assertEqual(conn.getresponse().status, 401, f"wrong {path}")
+                conn.close()
+
+                conn = http.client.HTTPConnection("127.0.0.1", gw_port, timeout=5)
+                conn.request("GET", path, headers={"Authorization": f"Bearer {token}"})
+                self.assertEqual(conn.getresponse().status, 200, f"authed {path}")
+                conn.close()
+        finally:
+            gw.shutdown()
+            gw.server_close()
+            ctrl_srv.shutdown()
+            ctrl_srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

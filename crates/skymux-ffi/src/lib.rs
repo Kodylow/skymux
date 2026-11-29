@@ -118,7 +118,10 @@ fn start_inner(cfg_str: &str) -> anyhow::Result<()> {
         http_listen: cfg.http_listen,
         accel_listen: cfg.accel_listen,
         control_listen: cfg.control_listen,
-        control_auth_token: cfg.control_auth_token,
+        control_auth_token: cfg
+            .control_auth_token
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty()),
         ..ClientListenConfig::default()
     };
 

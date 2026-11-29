@@ -412,7 +412,9 @@ async fn main() -> Result<()> {
                 http_listen: rewrite_lan(http_listen),
                 accel_listen: accel_listen.map(rewrite_lan),
                 control_listen: ctrl,
-                control_auth_token,
+                control_auth_token: control_auth_token
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty()),
                 ..ClientListenConfig::default()
             };
             run_client_listeners(pool, listen_cfg).await?;
