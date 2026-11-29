@@ -240,7 +240,8 @@
     <h2>Cabin Wi-Fi LAN Proxy Sharing <span class="lan-badge" id="lanAuthBadge">Proxy Auth Active</span></h2>
     <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
       <label for="lanHostInput" style="font-size:12px; color:var(--muted);">Cabin Wi-Fi Host / IP:</label>
-      <input id="lanHostInput" type="text" oninput="renderLanShare()" placeholder="192.168.x.x" style="min-width:190px; background:#090f1d; color:#e8eefc; border:1px solid #334155; border-radius:8px; padding:6px 10px; font-family:ui-monospace,monospace; font-size:13px;" />
+      <input id="lanHostInput" type="text" oninput="onLanHostInput()" placeholder="192.168.x.x" style="min-width:190px; background:#090f1d; color:#e8eefc; border:1px solid #334155; border-radius:8px; padding:6px 10px; font-family:ui-monospace,monospace; font-size:13px;" />
+      <div id="lanHostCandidates" style="display:none; gap:6px; flex-wrap:wrap; align-items:center;"></div>
       <span id="lanHostHint" style="font-size:12px; color:var(--amber);"></span>
     </div>
     <div class="stat-row">
@@ -321,6 +322,8 @@ const MAX_PTS = 80;
 let lanShareCreds = null;
 let lanShareLoading = false;
 let lanPassVisible = false;
+let lanDetectedIps = [];
+let lanHostUserEdited = false;
 
 function isLoopbackHost(h) {
   const clean = (h || "").toLowerCase().replace(/^\[|\]$/g, "");
@@ -334,6 +337,33 @@ function formatHostForUrl(h) {
   return clean;
 }
 
+function normalizeLanIps(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list) {
+    if (typeof item === "string") {
+      const trimmed = item.trim();
+      if (trimmed && !out.includes(trimmed)) {
+        out.push(trimmed);
+      }
+    }
+  }
+  return out;
+}
+
+function updateLanDetectedIps(list) {
+  const next = normalizeLanIps(list);
+  const changed = next.length !== lanDetectedIps.length || next.some((v, i) => v !== lanDetectedIps[i]);
+  lanDetectedIps = next;
+  if (!lanHostUserEdited && isLoopbackHost(window.location.hostname)) {
+    const input = document.getElementById("lanHostInput");
+    if (input && next.length > 0 && (!input.value.trim() || changed)) {
+      input.value = next[0];
+    }
+  }
+  return changed;
+}
+
 function initLanHostInput() {
   const input = document.getElementById("lanHostInput");
   if (!input || input.dataset.initialized) return;
@@ -341,7 +371,23 @@ function initLanHostInput() {
   const host = window.location.hostname || "";
   if (host && !isLoopbackHost(host)) {
     input.value = host;
+  } else if (lanDetectedIps.length > 0) {
+    input.value = lanDetectedIps[0];
   }
+}
+
+function onLanHostInput() {
+  lanHostUserEdited = true;
+  renderLanShare();
+}
+
+function selectLanCandidateIp(ip) {
+  const input = document.getElementById("lanHostInput");
+  if (input) {
+    input.value = ip;
+  }
+  lanHostUserEdited = true;
+  renderLanShare();
 }
 
 function currentLanHost() {
@@ -350,6 +396,7 @@ function currentLanHost() {
   if (typed) return typed;
   const host = window.location.hostname || "";
   if (host && !isLoopbackHost(host)) return host;
+  if (!lanHostUserEdited && lanDetectedIps.length > 0) return lanDetectedIps[0];
   return "<this-device-lan-ip>";
 }
 
@@ -367,6 +414,18 @@ function clearLanShareState() {
   lanShareCreds = null;
   lanShareLoading = false;
   lanPassVisible = false;
+  lanDetectedIps = [];
+  lanHostUserEdited = false;
+  const input = document.getElementById("lanHostInput");
+  if (input) {
+    input.value = "";
+    delete input.dataset.initialized;
+  }
+  const candidates = document.getElementById("lanHostCandidates");
+  if (candidates) {
+    candidates.replaceChildren();
+    candidates.style.display = "none";
+  }
   const card = document.getElementById("lanShareCard");
   if (card) card.style.display = "none";
 }
@@ -381,11 +440,35 @@ function renderLanShare() {
   card.style.display = "block";
 
   const host = currentLanHost();
+  const candidates = document.getElementById("lanHostCandidates");
+  if (candidates) {
+    candidates.replaceChildren();
+    if (lanDetectedIps.length > 1) {
+      candidates.style.display = "flex";
+      for (const ip of lanDetectedIps) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = host === ip ? "btn-sm primary" : "btn-sm";
+        btn.textContent = ip;
+        btn.addEventListener("click", () => selectLanCandidateIp(ip));
+        candidates.appendChild(btn);
+      }
+    } else {
+      candidates.style.display = "none";
+    }
+  }
+
   const hint = document.getElementById("lanHostHint");
   if (hint) {
-    hint.textContent = isLoopbackHost(window.location.hostname) && host === "<this-device-lan-ip>"
-      ? "Opened via loopback — enter this device's cabin Wi-Fi IP to copy ready-to-paste peer URLs."
-      : "";
+    if (isLoopbackHost(window.location.hostname) && host === "<this-device-lan-ip>") {
+      hint.style.color = "var(--amber)";
+      hint.textContent = "Opened via loopback — no LAN IPv4 detected; enter this device's cabin Wi-Fi IP to copy ready-to-paste peer URLs.";
+    } else if (isLoopbackHost(window.location.hostname) && !lanHostUserEdited && lanDetectedIps.includes(host)) {
+      hint.style.color = "var(--teal)";
+      hint.textContent = "Auto-detected cabin Wi-Fi IP — edit if your peers use a different interface.";
+    } else {
+      hint.textContent = "";
+    }
   }
 
   const badge = document.getElementById("lanAuthBadge");
@@ -431,6 +514,9 @@ async function fetchLanShareCredentials() {
     }
     if (!r.ok) return;
     lanShareCreds = await r.json();
+    if (Array.isArray(lanShareCreds.lan_ips)) {
+      updateLanDetectedIps(lanShareCreds.lan_ips);
+    }
     renderLanShare();
   } catch (_) {
     // Retry on subsequent status poll if transient network error occurred.
@@ -549,8 +635,13 @@ async function poll() {
     if (card) card.style.display = "none";
     const m = await res.json();
     if (m.lan_share && m.lan_share.enabled) {
+      const ipsChanged = Array.isArray(m.lan_share.lan_ips)
+        ? updateLanDetectedIps(m.lan_share.lan_ips)
+        : false;
       if (!lanShareCreds) {
         fetchLanShareCredentials();
+      } else if (ipsChanged) {
+        renderLanShare();
       }
     } else if (lanShareCreds) {
       clearLanShareState();

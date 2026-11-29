@@ -2376,6 +2376,7 @@ async fn lan_share_status_and_credentials_require_auth_and_scrub_bundle() {
     assert_eq!(status_json["lan_share"]["socks_port"], socks_port);
     assert_eq!(status_json["lan_share"]["http_port"], http_port);
     assert_eq!(status_json["lan_share"]["accel_port"], accel_port);
+    assert!(status_json["lan_share"]["lan_ips"].is_array());
 
     // 4. Authenticated GET /lan-share/credentials returns ready-to-copy settings; POST is 405.
     let post_resp = String::from_utf8_lossy(
@@ -2410,6 +2411,7 @@ async fn lan_share_status_and_credentials_require_auth_and_scrub_bundle() {
     assert_eq!(creds_json["http_port"], http_port);
     assert_eq!(creds_json["username"], proxy_user);
     assert_eq!(creds_json["password"], proxy_pass);
+    assert_eq!(creds_json["lan_ips"], status_json["lan_share"]["lan_ips"]);
 
     // 5. Authenticated /diagnostics/bundle scrubs proxy credentials and control bearer token.
     let bundle_resp = String::from_utf8_lossy(
@@ -2458,6 +2460,10 @@ async fn lan_share_status_and_credentials_require_auth_and_scrub_bundle() {
     let local_status_json: serde_json::Value = serde_json::from_str(local_status_body).unwrap();
     assert_eq!(local_status_json["lan_share"]["enabled"], false);
     assert_eq!(local_status_json["lan_share"]["proxy_auth_enabled"], false);
+    assert_eq!(
+        local_status_json["lan_share"]["lan_ips"],
+        serde_json::json!([])
+    );
 
     let local_creds = String::from_utf8_lossy(
         &http_get_raw(
@@ -2468,6 +2474,210 @@ async fn lan_share_status_and_credentials_require_auth_and_scrub_bundle() {
     )
     .into_owned();
     assert!(local_creds.starts_with("HTTP/1.1 404 Not Found"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn lan_share_ip_detection_and_empty_fallback_require_auth() {
+    use std::net::Ipv4Addr;
+
+    let tmp = std::env::temp_dir().join(format!("skymux-lan-ip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    generate_mtls_pki(&tmp, &["localhost".to_string(), "127.0.0.1".to_string()]).unwrap();
+
+    let server_tls = build_server_tls_config(
+        &tmp.join("ca.crt"),
+        &tmp.join("relay.crt"),
+        &tmp.join("relay.key"),
+    )
+    .unwrap();
+    let client_tls = build_client_tls_config(
+        &tmp.join("ca.crt"),
+        &tmp.join("client.crt"),
+        &tmp.join("client.key"),
+    )
+    .unwrap();
+
+    let relay_addr = free_addr().await.to_string();
+    let mut relay_cfg = RelayConfig {
+        listen_addr: relay_addr.clone(),
+        ..RelayConfig::default()
+    };
+    relay_cfg.egress_policy.allow_loopback = true;
+    tokio::spawn(async move {
+        let _ = run_relay(relay_cfg, server_tls).await;
+    });
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let pool = CarrierPool::start(
+        PoolConfig {
+            relay_addr,
+            server_name: "localhost".to_string(),
+            num_carriers: 1,
+            optimistic_open: true,
+            priority_scheduling: true,
+            blackhole_watchdog: true,
+            mss: Some(1280),
+            auth_token: None,
+            allow_insecure_ws: false,
+            relay_spki_pin_sha256: None,
+        },
+        client_tls,
+    )
+    .unwrap();
+
+    // 1. Authenticated /status and /lan-share/credentials expose detected non-loopback LAN IPv4
+    //    candidates (filtering loopback/link-local), while unauthenticated routes never expose them.
+    let ctrl_addr = free_addr().await;
+    let control_token = "lan-ip-control-token-secret";
+    let auth = ProxyAuth::new("cabin", "lan-ip-proxy-pass-secret").unwrap();
+    let cfg_with_ips = ClientListenConfig {
+        socks_listen: free_addr().await.to_string(),
+        http_listen: free_addr().await.to_string(),
+        accel_listen: None,
+        control_listen: Some(ctrl_addr.to_string()),
+        proxy_auth: Some(auth.clone()),
+        lan_share: true,
+        lan_share_ips_override: Some(vec![
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::new(169, 254, 8, 9),
+            Ipv4Addr::new(192, 168, 42, 10),
+            Ipv4Addr::new(10, 0, 1, 5),
+        ]),
+        control_auth_token: Some(control_token.to_string()),
+        ..ClientListenConfig::default()
+    };
+    let pool_clone = pool.clone();
+    tokio::spawn(async move {
+        let _ = run_client_listeners(pool_clone, cfg_with_ips).await;
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    for path in ["/", "/health", "/proxy.pac"] {
+        let resp = String::from_utf8_lossy(
+            &http_get_raw(
+                ctrl_addr,
+                &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+            )
+            .await,
+        )
+        .into_owned();
+        assert!(
+            resp.starts_with("HTTP/1.1 200 OK"),
+            "{path} returned {resp}"
+        );
+        assert!(
+            !resp.contains("192.168.42.10") && !resp.contains("10.0.1.5"),
+            "unauthenticated {path} must not expose detected LAN IPs"
+        );
+    }
+
+    for path in ["/status", "/lan-share/credentials"] {
+        let unauth = String::from_utf8_lossy(
+            &http_get_raw(
+                ctrl_addr,
+                &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+            )
+            .await,
+        )
+        .into_owned();
+        assert!(unauth.starts_with("HTTP/1.1 401 Unauthorized"));
+        assert!(
+            !unauth.contains("192.168.42.10") && !unauth.contains("10.0.1.5"),
+            "401 on {path} must not leak detected LAN IPs"
+        );
+    }
+
+    let status_resp = String::from_utf8_lossy(
+        &http_get_raw(
+            ctrl_addr,
+            &format!(
+                "GET /status HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {control_token}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await,
+    )
+    .into_owned();
+    assert!(status_resp.starts_with("HTTP/1.1 200 OK"));
+    let (_, status_body) = status_resp.split_once("\r\n\r\n").unwrap();
+    let status_json: serde_json::Value = serde_json::from_str(status_body).unwrap();
+    assert_eq!(
+        status_json["lan_share"]["lan_ips"],
+        serde_json::json!(["192.168.42.10", "10.0.1.5"])
+    );
+
+    let creds_resp = String::from_utf8_lossy(
+        &http_get_raw(
+            ctrl_addr,
+            &format!(
+                "GET /lan-share/credentials HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {control_token}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await,
+    )
+    .into_owned();
+    assert!(creds_resp.starts_with("HTTP/1.1 200 OK"));
+    let (_, creds_body) = creds_resp.split_once("\r\n\r\n").unwrap();
+    let creds_json: serde_json::Value = serde_json::from_str(creds_body).unwrap();
+    assert_eq!(
+        creds_json["lan_ips"],
+        serde_json::json!(["192.168.42.10", "10.0.1.5"])
+    );
+
+    // 2. Fallback behavior when no non-loopback interface is present:
+    //    authenticated /status and /lan-share/credentials return empty `lan_ips: []`.
+    let ctrl_addr_fallback = free_addr().await;
+    let cfg_no_lan = ClientListenConfig {
+        socks_listen: free_addr().await.to_string(),
+        http_listen: free_addr().await.to_string(),
+        accel_listen: None,
+        control_listen: Some(ctrl_addr_fallback.to_string()),
+        proxy_auth: Some(auth),
+        lan_share: true,
+        lan_share_ips_override: Some(vec![Ipv4Addr::LOCALHOST, Ipv4Addr::new(169, 254, 1, 1)]),
+        control_auth_token: Some(control_token.to_string()),
+        ..ClientListenConfig::default()
+    };
+    tokio::spawn(async move {
+        let _ = run_client_listeners(pool, cfg_no_lan).await;
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let fb_status = String::from_utf8_lossy(
+        &http_get_raw(
+            ctrl_addr_fallback,
+            &format!(
+                "GET /status HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {control_token}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await,
+    )
+    .into_owned();
+    assert!(fb_status.starts_with("HTTP/1.1 200 OK"));
+    let (_, fb_status_body) = fb_status.split_once("\r\n\r\n").unwrap();
+    let fb_status_json: serde_json::Value = serde_json::from_str(fb_status_body).unwrap();
+    assert_eq!(fb_status_json["lan_share"]["enabled"], true);
+    assert_eq!(
+        fb_status_json["lan_share"]["lan_ips"],
+        serde_json::json!([])
+    );
+
+    let fb_creds = String::from_utf8_lossy(
+        &http_get_raw(
+            ctrl_addr_fallback,
+            &format!(
+                "GET /lan-share/credentials HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {control_token}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await,
+    )
+    .into_owned();
+    assert!(fb_creds.starts_with("HTTP/1.1 200 OK"));
+    let (_, fb_creds_body) = fb_creds.split_once("\r\n\r\n").unwrap();
+    let fb_creds_json: serde_json::Value = serde_json::from_str(fb_creds_body).unwrap();
+    assert_eq!(fb_creds_json["enabled"], true);
+    assert_eq!(fb_creds_json["lan_ips"], serde_json::json!([]));
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
