@@ -1,0 +1,5 @@
+target/
+generated-artifacts/
+*.psk
+*.key
+*.pem

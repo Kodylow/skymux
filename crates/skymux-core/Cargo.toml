@@ -1,0 +1,15 @@
+[package]
+name = "skymux-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+rustls.workspace = true
+serde.workspace = true
+skymux-proto = { path = "../skymux-proto" }
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true

@@ -1,0 +1,457 @@
+use anyhow::{anyhow, Context, Result};
+use bytes::{BufMut, Bytes, BytesMut};
+use rcgen::{
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
+    KeyPair, KeyUsagePurpose, SanType,
+};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use rustls::server::WebPkiClientVerifier;
+use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::BufReader;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::Path;
+use std::sync::Arc;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+pub const PROTO_MAGIC: &[u8; 4] = b"SKM1";
+pub const HEADER_LEN: usize = 9; // 1B frame_type + 4B stream_id + 4B payload_len
+pub const MAX_FRAME_LEN: usize = 64 * 1024;
+pub const MAX_CHUNK_LEN: usize = 16 * 1024;
+pub const DEFAULT_STREAM_WINDOW: u32 = 512 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FrameType {
+    Open = 1,
+    OpenOk = 2,
+    Data = 3,
+    Fin = 4,
+    Rst = 5,
+    Ping = 6,
+    Pong = 7,
+    WindowUpdate = 8,
+}
+
+impl FrameType {
+    pub fn from_u8(v: u8) -> Result<Self> {
+        match v {
+            1 => Ok(Self::Open),
+            2 => Ok(Self::OpenOk),
+            3 => Ok(Self::Data),
+            4 => Ok(Self::Fin),
+            5 => Ok(Self::Rst),
+            6 => Ok(Self::Ping),
+            7 => Ok(Self::Pong),
+            8 => Ok(Self::WindowUpdate),
+            other => Err(anyhow!("unknown frame type: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Frame {
+    pub frame_type: FrameType,
+    pub stream_id: u32,
+    pub payload: Bytes,
+}
+
+impl Frame {
+    pub fn new(frame_type: FrameType, stream_id: u32, payload: impl Into<Bytes>) -> Self {
+        Self {
+            frame_type,
+            stream_id,
+            payload: payload.into(),
+        }
+    }
+
+    pub fn open(stream_id: u32, host: &str, port: u16) -> Self {
+        let mut buf = BytesMut::with_capacity(host.len() + 3);
+        buf.put_slice(host.as_bytes());
+        buf.put_u8(0);
+        buf.put_u16(port);
+        Self::new(FrameType::Open, stream_id, buf.freeze())
+    }
+
+    pub fn parse_open(payload: &[u8]) -> Result<(String, u16)> {
+        let nul = payload
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or_else(|| anyhow!("malformed OPEN payload: missing NUL"))?;
+        if payload.len() < nul + 3 {
+            return Err(anyhow!("malformed OPEN payload: truncated port"));
+        }
+        let host = std::str::from_utf8(&payload[..nul])
+            .context("invalid UTF-8 host in OPEN")?
+            .to_string();
+        let port = u16::from_be_bytes([payload[nul + 1], payload[nul + 2]]);
+        if host.is_empty() || host.len() > 255 || port == 0 {
+            return Err(anyhow!("invalid target in OPEN: {host}:{port}"));
+        }
+        Ok((host, port))
+    }
+
+    pub fn ping(seq: u64, ts_ms: u64) -> Self {
+        let mut buf = BytesMut::with_capacity(16);
+        buf.put_u64(seq);
+        buf.put_u64(ts_ms);
+        Self::new(FrameType::Ping, 0, buf.freeze())
+    }
+
+    pub fn pong(payload: Bytes) -> Self {
+        Self::new(FrameType::Pong, 0, payload)
+    }
+
+    pub fn window_update(stream_id: u32, delta: u32) -> Self {
+        let mut buf = BytesMut::with_capacity(4);
+        buf.put_u32(delta);
+        Self::new(FrameType::WindowUpdate, stream_id, buf.freeze())
+    }
+
+    pub fn encode(&self) -> Bytes {
+        let mut buf = BytesMut::with_capacity(HEADER_LEN + self.payload.len());
+        buf.put_u8(self.frame_type as u8);
+        buf.put_u32(self.stream_id);
+        buf.put_u32(self.payload.len() as u32);
+        buf.put_slice(&self.payload);
+        buf.freeze()
+    }
+}
+
+pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &Frame) -> Result<()> {
+    let encoded = frame.encode();
+    w.write_all(&encoded).await?;
+    Ok(())
+}
+
+pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Frame> {
+    let mut hdr = [0u8; HEADER_LEN];
+    r.read_exact(&mut hdr).await?;
+    let frame_type = FrameType::from_u8(hdr[0])?;
+    let stream_id = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]);
+    let len = u32::from_be_bytes([hdr[5], hdr[6], hdr[7], hdr[8]]) as usize;
+    if len > MAX_FRAME_LEN {
+        return Err(anyhow!("frame payload too large: {len} > {MAX_FRAME_LEN}"));
+    }
+    let mut payload = vec![0u8; len];
+    if len > 0 {
+        r.read_exact(&mut payload).await?;
+    }
+    Ok(Frame {
+        frame_type,
+        stream_id,
+        payload: Bytes::from(payload),
+    })
+}
+
+/// Destination egress policy to prevent SSRF against private/metadata networks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EgressPolicy {
+    pub allow_loopback: bool,
+    pub allow_private: bool,
+    pub allowed_ports: Option<Vec<u16>>,
+}
+
+impl Default for EgressPolicy {
+    fn default() -> Self {
+        Self {
+            allow_loopback: false,
+            allow_private: false,
+            allowed_ports: None,
+        }
+    }
+}
+
+impl EgressPolicy {
+    pub fn check_addr(&self, addr: SocketAddr) -> Result<()> {
+        if let Some(ref ports) = self.allowed_ports {
+            if !ports.contains(&addr.port()) {
+                return Err(anyhow!("destination port {} blocked by egress policy", addr.port()));
+            }
+        }
+        let ip = addr.ip();
+        if is_loopback(ip) {
+            if self.allow_loopback {
+                return Ok(());
+            }
+            return Err(anyhow!("loopback destination {ip} blocked by egress policy"));
+        }
+        if is_private_or_special(ip) && !self.allow_private {
+            return Err(anyhow!("private/special destination {ip} blocked by egress policy"));
+        }
+        Ok(())
+    }
+}
+
+fn is_loopback(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => v6.is_loopback(),
+    }
+}
+
+fn is_private_or_special(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || is_cgnat(v4)
+        }
+        IpAddr::V6(v6) => {
+            v6.is_unspecified()
+                || v6.is_multicast()
+                || is_ipv6_ula(v6)
+                || is_ipv6_link_local(v6)
+                || v6.to_ipv4_mapped().map(|v4| is_private_or_special(IpAddr::V4(v4)) || v4.is_loopback()).unwrap_or(false)
+        }
+    }
+}
+
+fn is_cgnat(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    o[0] == 100 && (o[1] & 0b1100_0000) == 64
+}
+
+fn is_ipv6_ula(v6: Ipv6Addr) -> bool {
+    (v6.segments()[0] & 0xfe00) == 0xfc00
+}
+
+fn is_ipv6_link_local(v6: Ipv6Addr) -> bool {
+    (v6.segments()[0] & 0xffc0) == 0xfe80
+}
+
+/// Socket tuning report: honestly reports what the OS kernel actually accepted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SocketTuneReport {
+    pub nodelay: bool,
+    pub keepalive: bool,
+    pub congestion_control: String,
+    pub mss_applied: bool,
+}
+
+pub fn tune_tcp_stream(stream: &TcpStream, mss: Option<u32>) -> SocketTuneReport {
+    let nodelay = stream.set_nodelay(true).is_ok();
+    let sock_ref = socket2::SockRef::from(stream);
+    let keepalive = sock_ref.set_keepalive(true).is_ok();
+    let _ = sock_ref.set_recv_buffer_size(2 * 1024 * 1024);
+    let _ = sock_ref.set_send_buffer_size(2 * 1024 * 1024);
+
+    let mut congestion_control = "os-default".to_string();
+    let mut mss_applied = false;
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let fd = stream.as_raw_fd();
+        if let Some(m) = mss {
+            let val = m as LibcCInt;
+            unsafe {
+                let rc = setsockopt_raw(fd, IPPROTO_TCP, TCP_MAXSEG, &val as *const _ as *const _, 4);
+                mss_applied = rc == 0;
+            }
+        }
+        // Try BBR; then query what the kernel actually selected.
+        let bbr = b"bbr\0";
+        unsafe {
+            let _ = setsockopt_raw(fd, IPPROTO_TCP, TCP_CONGESTION, bbr.as_ptr() as *const _, bbr.len() as u32);
+            let mut buf = [0u8; 32];
+            let mut len: u32 = buf.len() as u32;
+            if getsockopt_raw(fd, IPPROTO_TCP, TCP_CONGESTION, buf.as_mut_ptr() as *mut _, &mut len) == 0 {
+                let nul = buf.iter().position(|&b| b == 0).unwrap_or(len as usize);
+                congestion_control = String::from_utf8_lossy(&buf[..nul]).to_string();
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    let _ = mss;
+
+    SocketTuneReport {
+        nodelay,
+        keepalive,
+        congestion_control,
+        mss_applied,
+    }
+}
+
+#[cfg(target_os = "linux")]
+type LibcCInt = i32;
+#[cfg(target_os = "linux")]
+const IPPROTO_TCP: i32 = 6;
+#[cfg(target_os = "linux")]
+const TCP_MAXSEG: i32 = 2;
+#[cfg(target_os = "linux")]
+const TCP_CONGESTION: i32 = 13;
+
+#[cfg(target_os = "linux")]
+extern "C" {
+    #[link_name = "setsockopt"]
+    fn setsockopt_raw(
+        socket: i32,
+        level: i32,
+        name: i32,
+        value: *const std::ffi::c_void,
+        option_len: u32,
+    ) -> i32;
+    #[link_name = "getsockopt"]
+    fn getsockopt_raw(
+        socket: i32,
+        level: i32,
+        name: i32,
+        value: *mut std::ffi::c_void,
+        option_len: *mut u32,
+    ) -> i32;
+}
+
+/// Generate a self-contained mTLS PKI (CA + Relay cert + Client cert) using ECDSA P-256.
+pub fn generate_mtls_pki(out_dir: &Path, sans: &[String]) -> Result<()> {
+    fs::create_dir_all(out_dir)?;
+
+    // 1. CA
+    let mut ca_params = CertificateParams::default();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    let mut ca_dn = DistinguishedName::new();
+    ca_dn.push(DnType::CommonName, "SkyMux Private CA");
+    ca_params.distinguished_name = ca_dn;
+    let ca_key = KeyPair::generate()?;
+    let ca_cert = ca_params.self_signed(&ca_key)?;
+
+    // 2. Relay Server cert
+    let mut srv_params = CertificateParams::new(Vec::<String>::new())?;
+    let mut srv_dn = DistinguishedName::new();
+    srv_dn.push(DnType::CommonName, "SkyMux Relay");
+    srv_params.distinguished_name = srv_dn;
+    srv_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    for san in sans {
+        if let Ok(ip) = san.parse::<IpAddr>() {
+            srv_params.subject_alt_names.push(SanType::IpAddress(ip));
+        } else {
+            srv_params
+                .subject_alt_names
+                .push(SanType::DnsName(san.clone().try_into()?));
+        }
+    }
+    if srv_params.subject_alt_names.is_empty() {
+        srv_params
+            .subject_alt_names
+            .push(SanType::DnsName("localhost".to_string().try_into()?));
+        srv_params
+            .subject_alt_names
+            .push(SanType::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    }
+    let srv_key = KeyPair::generate()?;
+    let srv_cert = srv_params.signed_by(&srv_key, &ca_cert, &ca_key)?;
+
+    // 3. Client cert
+    let mut cli_params = CertificateParams::new(Vec::<String>::new())?;
+    let mut cli_dn = DistinguishedName::new();
+    cli_dn.push(DnType::CommonName, "SkyMux Client");
+    cli_params.distinguished_name = cli_dn;
+    cli_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    let cli_key = KeyPair::generate()?;
+    let cli_cert = cli_params.signed_by(&cli_key, &ca_cert, &ca_key)?;
+
+    write_file_mode(out_dir.join("ca.crt"), ca_cert.pem().as_bytes(), 0o644)?;
+    write_file_mode(out_dir.join("ca.key"), ca_key.serialize_pem().as_bytes(), 0o600)?;
+    write_file_mode(out_dir.join("relay.crt"), srv_cert.pem().as_bytes(), 0o644)?;
+    write_file_mode(out_dir.join("relay.key"), srv_key.serialize_pem().as_bytes(), 0o600)?;
+    write_file_mode(out_dir.join("client.crt"), cli_cert.pem().as_bytes(), 0o644)?;
+    write_file_mode(out_dir.join("client.key"), cli_key.serialize_pem().as_bytes(), 0o600)?;
+    Ok(())
+}
+
+fn write_file_mode(path: impl AsRef<Path>, data: &[u8], mode: u32) -> Result<()> {
+    fs::write(&path, data)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    Ok(())
+}
+
+fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
+    let f = fs::File::open(path).with_context(|| format!("open cert {}", path.display()))?;
+    let mut reader = BufReader::new(f);
+    let certs: Vec<_> = rustls_pemfile::certs(&mut reader)
+        .collect::<std::result::Result<_, _>>()
+        .with_context(|| format!("parse cert {}", path.display()))?;
+    if certs.is_empty() {
+        return Err(anyhow!("no certificates found in {}", path.display()));
+    }
+    Ok(certs)
+}
+
+fn load_key(path: &Path) -> Result<PrivateKeyDer<'static>> {
+    let f = fs::File::open(path).with_context(|| format!("open key {}", path.display()))?;
+    let mut reader = BufReader::new(f);
+    rustls_pemfile::private_key(&mut reader)
+        .with_context(|| format!("parse key {}", path.display()))?
+        .ok_or_else(|| anyhow!("no private key found in {}", path.display()))
+}
+
+pub fn install_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+pub fn build_server_tls_config(ca_cert: &Path, cert: &Path, key: &Path) -> Result<Arc<ServerConfig>> {
+    install_crypto_provider();
+    let mut roots = RootCertStore::empty();
+    for c in load_certs(ca_cert)? {
+        roots.add(c)?;
+    }
+    let verifier = WebPkiClientVerifier::builder(Arc::new(roots))
+        .build()
+        .context("build mTLS client verifier")?;
+    let mut cfg = ServerConfig::builder()
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(load_certs(cert)?, load_key(key)?)?;
+    cfg.alpn_protocols = vec![b"skymux/1".to_vec()];
+    Ok(Arc::new(cfg))
+}
+
+pub fn build_client_tls_config(ca_cert: &Path, cert: &Path, key: &Path) -> Result<Arc<ClientConfig>> {
+    install_crypto_provider();
+    let mut roots = RootCertStore::empty();
+    for c in load_certs(ca_cert)? {
+        roots.add(c)?;
+    }
+    let mut cfg = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_client_auth_cert(load_certs(cert)?, load_key(key)?)?;
+    cfg.alpn_protocols = vec![b"skymux/1".to_vec()];
+    cfg.enable_early_data = false;
+    Ok(Arc::new(cfg))
+}
+
+pub fn parse_server_name(name: &str) -> Result<ServerName<'static>> {
+    ServerName::try_from(name.to_string()).map_err(|_| anyhow!("invalid TLS server name: {name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_roundtrip_and_egress_policy() {
+        let f = Frame::open(42, "example.com", 443);
+        let (h, p) = Frame::parse_open(&f.payload).unwrap();
+        assert_eq!(h, "example.com");
+        assert_eq!(p, 443);
+
+        let policy = EgressPolicy::default();
+        assert!(policy.check_addr("127.0.0.1:443".parse().unwrap()).is_err());
+        assert!(policy.check_addr("10.0.0.1:443".parse().unwrap()).is_err());
+        assert!(policy.check_addr("169.254.169.254:80".parse().unwrap()).is_err());
+        assert!(policy.check_addr("93.184.216.34:443".parse().unwrap()).is_ok());
+    }
+}

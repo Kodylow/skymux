@@ -1,0 +1,773 @@
+use anyhow::{anyhow, Result};
+use bytes::Bytes;
+use rustls::pki_types::ServerName;
+use rustls::ClientConfig;
+use serde::{Deserialize, Serialize};
+use skymux_proto::{read_frame, tune_tcp_stream, write_frame, Frame, FrameType, MAX_CHUNK_LEN};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
+use tokio_rustls::TlsConnector;
+use tracing::{debug, info, warn};
+
+/// Configuration for the carrier pool and scheduler.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PoolConfig {
+    pub relay_addr: String,
+    pub server_name: String,
+    pub num_carriers: usize,
+    pub optimistic_open: bool,
+    pub priority_scheduling: bool,
+    pub blackhole_watchdog: bool,
+    pub mss: Option<u32>,
+}
+
+impl Default for PoolConfig {
+    fn default() -> Self {
+        Self {
+            relay_addr: "127.0.0.1:8444".to_string(),
+            server_name: "localhost".to_string(),
+            num_carriers: 12,
+            // Round 0 baseline defaults:
+            optimistic_open: false,
+            priority_scheduling: false,
+            blackhole_watchdog: false,
+            mss: Some(1280),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CarrierSnapshot {
+    pub id: usize,
+    pub alive: bool,
+    pub healthy: bool,
+    pub active_streams: usize,
+    pub inflight_opens: u32,
+    pub ewma_rtt_ms: f64,
+    pub decayed_load_bytes: f64,
+    pub queued_hi: usize,
+    pub queued_lo: usize,
+    pub congestion_control: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PoolMetrics {
+    pub relay_addr: String,
+    pub target_carriers: usize,
+    pub live_carriers: usize,
+    pub healthy_carriers: usize,
+    pub total_streams_opened: u64,
+    pub blackhole_evictions: u64,
+    pub hedged_failovers: u64,
+    pub bytes_tx: u64,
+    pub bytes_rx: u64,
+    pub avg_rtt_ms: f64,
+    pub optimistic_open: bool,
+    pub priority_scheduling: bool,
+    pub blackhole_watchdog: bool,
+    pub carriers: Vec<CarrierSnapshot>,
+}
+
+#[derive(Debug)]
+pub enum StreamEvent {
+    Data(Bytes),
+    Fin,
+    Rst,
+}
+
+struct StreamEntry {
+    rx_tx: mpsc::Sender<StreamEvent>,
+    open_ok: Option<oneshot::Sender<bool>>,
+    got_first_byte: bool,
+}
+
+struct LoadState {
+    bytes: f64,
+    ts: Instant,
+    ewma_rtt_ms: f64,
+    last_rx: Instant,
+    pending_ping_sent: Option<Instant>,
+    congestion_control: String,
+}
+
+pub struct Carrier {
+    pub id: usize,
+    alive: AtomicBool,
+    healthy: AtomicBool,
+    next_sid: AtomicU32,
+    inflight_opens: AtomicU32,
+    hi_tx: mpsc::Sender<Frame>,
+    lo_tx: mpsc::Sender<Frame>,
+    priority_scheduling: bool,
+    streams: Mutex<HashMap<u32, StreamEntry>>,
+    load: Mutex<LoadState>,
+    bytes_tx: Arc<AtomicU64>,
+    bytes_rx: Arc<AtomicU64>,
+    cancel_tx: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+impl Carrier {
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+
+    pub fn is_healthy(&self) -> bool {
+        self.alive.load(Ordering::Relaxed) && self.healthy.load(Ordering::Relaxed)
+    }
+
+    async fn record_load(&self, n: usize) {
+        let mut st = self.load.lock().await;
+        let now = Instant::now();
+        let dt = now.duration_since(st.ts).as_secs_f64();
+        if dt > 0.0 {
+            st.bytes *= 0.35_f64.powf(dt);
+            st.ts = now;
+        }
+        st.bytes += n as f64;
+    }
+
+    async fn current_load(&self) -> (f64, f64) {
+        let st = self.load.lock().await;
+        let dt = Instant::now().duration_since(st.ts).as_secs_f64();
+        (st.bytes * 0.35_f64.powf(dt), st.ewma_rtt_ms)
+    }
+
+    pub async fn send_frame(&self, frame: Frame, high_priority: bool) -> Result<()> {
+        if !self.is_alive() {
+            return Err(anyhow!("carrier {} is closed", self.id));
+        }
+        let n = frame.payload.len() + skymux_proto::HEADER_LEN;
+        self.record_load(n).await;
+        self.bytes_tx.fetch_add(n as u64, Ordering::Relaxed);
+        let tx = if self.priority_scheduling && high_priority {
+            &self.hi_tx
+        } else {
+            &self.lo_tx
+        };
+        tx.send(frame)
+            .await
+            .map_err(|_| anyhow!("carrier {} write queue closed", self.id))
+    }
+
+    pub async fn mark_dead(&self) {
+        self.alive.store(false, Ordering::Relaxed);
+        self.healthy.store(false, Ordering::Relaxed);
+        if let Some(tx) = self.cancel_tx.lock().await.take() {
+            let _ = tx.send(());
+        }
+        let mut streams = self.streams.lock().await;
+        for (_, mut entry) in streams.drain() {
+            if let Some(ok_tx) = entry.open_ok.take() {
+                let _ = ok_tx.send(false);
+            }
+            let _ = entry.rx_tx.try_send(StreamEvent::Rst);
+        }
+    }
+
+    pub async fn snapshot(&self) -> CarrierSnapshot {
+        let (ld, rtt) = self.current_load().await;
+        let active_streams = self.streams.lock().await.len();
+        let cc = self.load.lock().await.congestion_control.clone();
+        CarrierSnapshot {
+            id: self.id,
+            alive: self.is_alive(),
+            healthy: self.is_healthy(),
+            active_streams,
+            inflight_opens: self.inflight_opens.load(Ordering::Relaxed),
+            ewma_rtt_ms: (rtt * 10.0).round() / 10.0,
+            decayed_load_bytes: ld.round(),
+            queued_hi: self.hi_tx.max_capacity().saturating_sub(self.hi_tx.capacity()),
+            queued_lo: self.lo_tx.max_capacity().saturating_sub(self.lo_tx.capacity()),
+            congestion_control: cc,
+        }
+    }
+}
+
+pub struct MuxStream {
+    carrier: Arc<Carrier>,
+    stream_id: u32,
+    rx: mpsc::Receiver<StreamEvent>,
+    bytes_sent: usize,
+    used_lo: bool,
+    closed: bool,
+}
+
+impl MuxStream {
+    pub fn stream_id(&self) -> u32 {
+        self.stream_id
+    }
+
+    pub fn carrier_id(&self) -> usize {
+        self.carrier.id
+    }
+
+    pub async fn recv(&mut self) -> Option<StreamEvent> {
+        self.rx.recv().await
+    }
+
+    /// Send data; the first 8 KiB of a stream are treated as high-priority
+    /// (TLS ClientHello + HTTP request headers) when priority_scheduling is enabled.
+    /// Once a stream transitions to lo_tx, all subsequent frames (including FIN)
+    /// stay on lo_tx to preserve strict per-stream FIFO ordering.
+    pub async fn send_data(&mut self, data: &[u8]) -> Result<()> {
+        for chunk in data.chunks(MAX_CHUNK_LEN) {
+            let high_prio = !self.used_lo && self.bytes_sent < 8192;
+            if !high_prio {
+                self.used_lo = true;
+            }
+            self.bytes_sent += chunk.len();
+            self.carrier
+                .send_frame(
+                    Frame::new(FrameType::Data, self.stream_id, Bytes::copy_from_slice(chunk)),
+                    high_prio,
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn send_fin(&mut self) {
+        if !self.closed {
+            self.closed = true;
+            let _ = self
+                .carrier
+                .send_frame(
+                    Frame::new(FrameType::Fin, self.stream_id, Bytes::new()),
+                    !self.used_lo,
+                )
+                .await;
+        }
+    }
+
+    pub async fn send_rst(&mut self) {
+        if !self.closed {
+            self.closed = true;
+            self.carrier.streams.lock().await.remove(&self.stream_id);
+            let _ = self
+                .carrier
+                .send_frame(Frame::new(FrameType::Rst, self.stream_id, Bytes::new()), true)
+                .await;
+        }
+    }
+}
+
+impl Drop for MuxStream {
+    fn drop(&mut self) {
+        if !self.closed {
+            let carrier = self.carrier.clone();
+            let sid = self.stream_id;
+            tokio::spawn(async move {
+                carrier.streams.lock().await.remove(&sid);
+                let _ = carrier
+                    .send_frame(Frame::new(FrameType::Rst, sid, Bytes::new()), true)
+                    .await;
+            });
+        }
+    }
+}
+
+pub struct CarrierPool {
+    config: PoolConfig,
+    tls_config: Arc<ClientConfig>,
+    server_name: ServerName<'static>,
+    carriers: Arc<RwLock<HashMap<usize, Arc<Carrier>>>>,
+    rr: AtomicU64,
+    total_streams_opened: AtomicU64,
+    blackhole_evictions: Arc<AtomicU64>,
+    hedged_failovers: Arc<AtomicU64>,
+    bytes_tx: Arc<AtomicU64>,
+    bytes_rx: Arc<AtomicU64>,
+}
+
+impl CarrierPool {
+    pub fn start(config: PoolConfig, tls_config: Arc<ClientConfig>) -> Result<Arc<Self>> {
+        let server_name = skymux_proto::parse_server_name(&config.server_name)?;
+        let pool = Arc::new(Self {
+            config,
+            tls_config,
+            server_name,
+            carriers: Arc::new(RwLock::new(HashMap::new())),
+            rr: AtomicU64::new(0),
+            total_streams_opened: AtomicU64::new(0),
+            blackhole_evictions: Arc::new(AtomicU64::new(0)),
+            hedged_failovers: Arc::new(AtomicU64::new(0)),
+            bytes_tx: Arc::new(AtomicU64::new(0)),
+            bytes_rx: Arc::new(AtomicU64::new(0)),
+        });
+
+        for idx in 1..=pool.config.num_carriers {
+            let p = pool.clone();
+            tokio::spawn(async move {
+                p.maintain_carrier(idx).await;
+            });
+        }
+
+        let p_ka = pool.clone();
+        tokio::spawn(async move {
+            p_ka.keepalive_and_watchdog_loop().await;
+        });
+
+        Ok(pool)
+    }
+
+    pub fn config(&self) -> &PoolConfig {
+        &self.config
+    }
+
+    pub async fn metrics(&self) -> PoolMetrics {
+        let list: Vec<Arc<Carrier>> = self.carriers.read().await.values().cloned().collect();
+        let mut snaps = Vec::with_capacity(list.len());
+        let mut rtt_sum = 0.0;
+        let mut live = 0usize;
+        let mut healthy = 0usize;
+        for c in list {
+            let s = c.snapshot().await;
+            if s.alive {
+                live += 1;
+                rtt_sum += s.ewma_rtt_ms;
+            }
+            if s.healthy {
+                healthy += 1;
+            }
+            snaps.push(s);
+        }
+        snaps.sort_by_key(|s| s.id);
+        PoolMetrics {
+            relay_addr: self.config.relay_addr.clone(),
+            target_carriers: self.config.num_carriers,
+            live_carriers: live,
+            healthy_carriers: healthy,
+            total_streams_opened: self.total_streams_opened.load(Ordering::Relaxed),
+            blackhole_evictions: self.blackhole_evictions.load(Ordering::Relaxed),
+            hedged_failovers: self.hedged_failovers.load(Ordering::Relaxed),
+            bytes_tx: self.bytes_tx.load(Ordering::Relaxed),
+            bytes_rx: self.bytes_rx.load(Ordering::Relaxed),
+            avg_rtt_ms: if live > 0 { (rtt_sum / live as f64 * 10.0).round() / 10.0 } else { 0.0 },
+            optimistic_open: self.config.optimistic_open,
+            priority_scheduling: self.config.priority_scheduling,
+            blackhole_watchdog: self.config.blackhole_watchdog,
+            carriers: snaps,
+        }
+    }
+
+    async fn pick_carrier(&self, exclude_id: Option<usize>) -> Option<Arc<Carrier>> {
+        let all: Vec<Arc<Carrier>> = self
+            .carriers
+            .read()
+            .await
+            .values()
+            .filter(|c| c.is_healthy() && Some(c.id) != exclude_id)
+            .cloned()
+            .collect();
+        if all.is_empty() {
+            return None;
+        }
+        let rr = self.rr.fetch_add(1, Ordering::Relaxed) as usize;
+        let mut scored = Vec::with_capacity(all.len());
+        for c in all {
+            let (ld, rtt) = c.current_load().await;
+            let inflight = c.inflight_opens.load(Ordering::Relaxed);
+            let q_lo = c.lo_tx.max_capacity().saturating_sub(c.lo_tx.capacity());
+            let q_hi = c.hi_tx.max_capacity().saturating_sub(c.hi_tx.capacity());
+            // Separate idle carriers (bucket 0) from active bulk carriers (bucket 2)
+            let busy_bucket: u8 = if ld < 4096.0 && q_lo == 0 {
+                0
+            } else if ld < 65536.0 {
+                1
+            } else {
+                2
+            };
+            let key = (
+                busy_bucket,
+                q_hi,
+                inflight,
+                (ld / 4096.0) as u64,
+                q_lo,
+                (rtt / 50.0) as u64,
+                (c.id + rr) % 97,
+            );
+            scored.push((key, c));
+        }
+        scored.sort_by_key(|(k, _)| *k);
+        scored.into_iter().next().map(|(_, c)| c)
+    }
+
+    pub async fn open_stream(&self, host: &str, port: u16) -> Result<MuxStream> {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let carrier = loop {
+            if let Some(c) = self.pick_carrier(None).await {
+                break c;
+            }
+            if Instant::now() >= deadline {
+                return Err(anyhow!("no healthy carriers available"));
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        };
+
+        let sid = carrier.next_sid.fetch_add(1, Ordering::Relaxed);
+        let (rx_tx, rx) = mpsc::channel(64);
+        let (ok_tx, ok_rx) = oneshot::channel();
+
+        {
+            let mut streams = carrier.streams.lock().await;
+            streams.insert(
+                sid,
+                StreamEntry {
+                    rx_tx,
+                    open_ok: Some(ok_tx),
+                    got_first_byte: false,
+                },
+            );
+        }
+        carrier.inflight_opens.fetch_add(1, Ordering::Relaxed);
+        self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
+
+        if let Err(e) = carrier.send_frame(Frame::open(sid, host, port), true).await {
+            carrier.streams.lock().await.remove(&sid);
+            carrier.inflight_opens.fetch_sub(1, Ordering::Relaxed);
+            return Err(e);
+        }
+
+        if !self.config.optimistic_open {
+            match tokio::time::timeout(Duration::from_secs(10), ok_rx).await {
+                Ok(Ok(true)) => {}
+                _ => {
+                    carrier.streams.lock().await.remove(&sid);
+                    return Err(anyhow!("relay rejected or timed out OPEN for {host}:{port}"));
+                }
+            }
+        }
+
+        Ok(MuxStream {
+            carrier,
+            stream_id: sid,
+            rx,
+            bytes_sent: 0,
+            used_lo: false,
+            closed: false,
+        })
+    }
+
+    pub fn record_hedged_failover(&self) {
+        self.hedged_failovers.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub async fn open_stream_excluding(&self, host: &str, port: u16, exclude_carrier: usize) -> Result<MuxStream> {
+        let carrier = self
+            .pick_carrier(Some(exclude_carrier))
+            .await
+            .ok_or_else(|| anyhow!("no alternate healthy carrier available"))?;
+
+        let sid = carrier.next_sid.fetch_add(1, Ordering::Relaxed);
+        let (rx_tx, rx) = mpsc::channel(64);
+        let (ok_tx, _ok_rx) = oneshot::channel();
+        {
+            let mut streams = carrier.streams.lock().await;
+            streams.insert(
+                sid,
+                StreamEntry {
+                    rx_tx,
+                    open_ok: Some(ok_tx),
+                    got_first_byte: false,
+                },
+            );
+        }
+        carrier.inflight_opens.fetch_add(1, Ordering::Relaxed);
+        self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
+        if let Err(e) = carrier.send_frame(Frame::open(sid, host, port), true).await {
+            carrier.streams.lock().await.remove(&sid);
+            carrier.inflight_opens.fetch_sub(1, Ordering::Relaxed);
+            return Err(e);
+        }
+        Ok(MuxStream {
+            carrier,
+            stream_id: sid,
+            rx,
+            bytes_sent: 0,
+            used_lo: false,
+            closed: false,
+        })
+    }
+
+    pub async fn avg_rtt_ms(&self) -> f64 {
+        let list: Vec<Arc<Carrier>> = self.carriers.read().await.values().cloned().collect();
+        let mut sum = 0.0;
+        let mut n = 0;
+        for c in list {
+            if c.is_healthy() {
+                let (_, rtt) = c.current_load().await;
+                sum += rtt;
+                n += 1;
+            }
+        }
+        if n > 0 { sum / n as f64 } else { 600.0 }
+    }
+
+    async fn keepalive_and_watchdog_loop(&self) {
+        let mut seq: u64 = 0;
+        let interval = if self.config.blackhole_watchdog {
+            Duration::from_millis(750)
+        } else {
+            Duration::from_secs(12)
+        };
+        loop {
+            tokio::time::sleep(interval).await;
+            seq += 1;
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let list: Vec<Arc<Carrier>> = self.carriers.read().await.values().cloned().collect();
+            for c in list {
+                if !c.is_alive() {
+                    continue;
+                }
+                if self.config.blackhole_watchdog {
+                    let should_evict = {
+                        let mut st = c.load.lock().await;
+                        if let Some(sent_at) = st.pending_ping_sent {
+                            let stall_limit = Duration::from_millis(
+                                (st.ewma_rtt_ms * 2.3).max(1600.0) as u64,
+                            );
+                            let now = Instant::now();
+                            if now.duration_since(sent_at) > stall_limit
+                                && now.duration_since(st.last_rx) > stall_limit
+                            {
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            st.pending_ping_sent = Some(Instant::now());
+                            false
+                        }
+                    };
+                    if should_evict {
+                        warn!(carrier = c.id, "blackhole watchdog evicting stalled carrier");
+                        self.blackhole_evictions.fetch_add(1, Ordering::Relaxed);
+                        c.mark_dead().await;
+                        self.carriers.write().await.remove(&c.id);
+                        continue;
+                    }
+                }
+                let _ = c.send_frame(Frame::ping(seq, now_ms), true).await;
+            }
+        }
+    }
+
+    async fn maintain_carrier(&self, idx: usize) {
+        let connector = TlsConnector::from(self.tls_config.clone());
+        let mut backoff = Duration::from_millis(300);
+
+        loop {
+            let res = self.run_single_carrier(idx, &connector).await;
+            if let Err(ref e) = res {
+                debug!(carrier = idx, error = %e, "carrier disconnected");
+            }
+            self.carriers.write().await.remove(&idx);
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 3 / 2).min(Duration::from_secs(5));
+        }
+    }
+
+    async fn run_single_carrier(&self, idx: usize, connector: &TlsConnector) -> Result<()> {
+        let t0 = Instant::now();
+        let tcp = tokio::time::timeout(
+            Duration::from_secs(10),
+            TcpStream::connect(&self.config.relay_addr),
+        )
+        .await??;
+        let tune = tune_tcp_stream(&tcp, self.config.mss);
+        let tls = tokio::time::timeout(
+            Duration::from_secs(10),
+            connector.connect(self.server_name.clone(), tcp),
+        )
+        .await??;
+        // TCP SYN+ACK + TLS 1.3 handshake is ~2 RTTs
+        let initial_rtt = (t0.elapsed().as_secs_f64() * 1000.0 / 2.0).clamp(10.0, 2000.0);
+
+        let (mut rd, mut wr) = tokio::io::split(tls);
+        wr.write_all(skymux_proto::PROTO_MAGIC).await?;
+        wr.flush().await?;
+
+        let (hi_tx, mut hi_rx) = mpsc::channel::<Frame>(256);
+        let (lo_tx, mut lo_rx) = mpsc::channel::<Frame>(256);
+        let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+
+        let carrier = Arc::new(Carrier {
+            id: idx,
+            alive: AtomicBool::new(true),
+            healthy: AtomicBool::new(true),
+            next_sid: AtomicU32::new(1),
+            inflight_opens: AtomicU32::new(0),
+            hi_tx,
+            lo_tx,
+            priority_scheduling: self.config.priority_scheduling,
+            streams: Mutex::new(HashMap::new()),
+            load: Mutex::new(LoadState {
+                bytes: 0.0,
+                ts: Instant::now(),
+                ewma_rtt_ms: initial_rtt,
+                last_rx: Instant::now(),
+                pending_ping_sent: None,
+                congestion_control: tune.congestion_control,
+            }),
+            bytes_tx: self.bytes_tx.clone(),
+            bytes_rx: self.bytes_rx.clone(),
+            cancel_tx: Mutex::new(Some(cancel_tx)),
+        });
+
+        self.carriers.write().await.insert(idx, carrier.clone());
+        info!(carrier = idx, rtt_ms = initial_rtt as u64, "carrier ready");
+
+        let prio = self.config.priority_scheduling;
+        let writer_task = tokio::spawn(async move {
+            loop {
+                let frame = if prio {
+                    // Strict biased priority: hi_rx is bounded to control + first 8 KiB per stream,
+                    // so draining hi_rx before lo_rx never starves bulk and mathematically guarantees
+                    // a one-way hi_tx -> lo_tx transition preserves per-stream FIFO ordering.
+                    tokio::select! {
+                        biased;
+                        Some(f) = hi_rx.recv() => f,
+                        Some(f) = lo_rx.recv() => f,
+                        else => break,
+                    }
+                } else {
+                    tokio::select! {
+                        Some(f) = lo_rx.recv() => f,
+                        Some(f) = hi_rx.recv() => f,
+                        else => break,
+                    }
+                };
+                if write_frame(&mut wr, &frame).await.is_err() {
+                    break;
+                }
+                // Drain any immediately queued frames before flushing to coalesce TCP segments
+                let mut coalesced = 0;
+                while coalesced < 8 {
+                    let next = if prio {
+                        hi_rx.try_recv().ok().or_else(|| lo_rx.try_recv().ok())
+                    } else {
+                        lo_rx.try_recv().ok().or_else(|| hi_rx.try_recv().ok())
+                    };
+                    match next {
+                        Some(nf) => {
+                            if write_frame(&mut wr, &nf).await.is_err() {
+                                return;
+                            }
+                            coalesced += 1;
+                        }
+                        None => break,
+                    }
+                }
+                if wr.flush().await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let c_rd = carrier.clone();
+        let reader_fut = async move {
+            loop {
+                let frame = read_frame(&mut rd).await?;
+                let n = frame.payload.len() + skymux_proto::HEADER_LEN;
+                c_rd.record_load(n).await;
+                c_rd.bytes_rx.fetch_add(n as u64, Ordering::Relaxed);
+                {
+                    let mut st = c_rd.load.lock().await;
+                    st.last_rx = Instant::now();
+                }
+
+                match frame.frame_type {
+                    FrameType::Pong => {
+                        let mut st = c_rd.load.lock().await;
+                        st.pending_ping_sent = None;
+                        if frame.payload.len() == 16 {
+                            let ts_ms = u64::from_be_bytes(frame.payload[8..16].try_into().unwrap());
+                            let now_ms = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis() as u64;
+                            if now_ms >= ts_ms {
+                                let sample = (now_ms - ts_ms) as f64;
+                                st.ewma_rtt_ms = 0.7 * st.ewma_rtt_ms + 0.3 * sample;
+                            }
+                        }
+                    }
+                    FrameType::OpenOk => {
+                        let mut streams = c_rd.streams.lock().await;
+                        if let Some(entry) = streams.get_mut(&frame.stream_id) {
+                            if let Some(ok_tx) = entry.open_ok.take() {
+                                let _ = ok_tx.send(true);
+                            }
+                        }
+                    }
+                    FrameType::Data => {
+                        let rx_tx = {
+                            let mut streams = c_rd.streams.lock().await;
+                            if let Some(entry) = streams.get_mut(&frame.stream_id) {
+                                if !entry.got_first_byte {
+                                    entry.got_first_byte = true;
+                                    let _ = c_rd.inflight_opens.try_update(
+                                        Ordering::Relaxed,
+                                        Ordering::Relaxed,
+                                        |v| Some(v.saturating_sub(1)),
+                                    );
+                                }
+                                Some(entry.rx_tx.clone())
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(tx) = rx_tx {
+                            let _ = tx.send(StreamEvent::Data(frame.payload)).await;
+                        }
+                    }
+                    FrameType::Fin => {
+                        let rx_tx = {
+                            let streams = c_rd.streams.lock().await;
+                            streams.get(&frame.stream_id).map(|e| e.rx_tx.clone())
+                        };
+                        if let Some(tx) = rx_tx {
+                            let _ = tx.send(StreamEvent::Fin).await;
+                        }
+                    }
+                    FrameType::Rst => {
+                        let entry = c_rd.streams.lock().await.remove(&frame.stream_id);
+                        if let Some(mut e) = entry {
+                            if !e.got_first_byte {
+                                let _ = c_rd.inflight_opens.try_update(
+                                    Ordering::Relaxed,
+                                    Ordering::Relaxed,
+                                    |v| Some(v.saturating_sub(1)),
+                                );
+                            }
+                            if let Some(ok_tx) = e.open_ok.take() {
+                                let _ = ok_tx.send(false);
+                            }
+                            let _ = e.rx_tx.try_send(StreamEvent::Rst);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            #[allow(unreachable_code)]
+            Ok::<(), anyhow::Error>(())
+        };
+
+        let result = tokio::select! {
+            r = reader_fut => r,
+            _ = &mut cancel_rx => Err(anyhow!("carrier evicted by watchdog")),
+        };
+
+        writer_task.abort();
+        carrier.mark_dead().await;
+        result
+    }
+}

@@ -1,0 +1,23 @@
+[package]
+name = "skymux-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "skymux"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+skymux-client = { path = "../skymux-client" }
+skymux-core = { path = "../skymux-core" }
+skymux-proto = { path = "../skymux-proto" }
+skymux-relay = { path = "../skymux-relay" }
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
