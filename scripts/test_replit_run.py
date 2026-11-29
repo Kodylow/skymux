@@ -10,6 +10,8 @@ Covers:
 - Temporary PKI creation and cleanup across all exit paths
 - Mid-run failure of either child (relay or client)
 - Strict 127.0.0.1 binding for relay, SOCKS5, HTTP CONNECT, and control ports
+- GEO demo mode configurable ephemeral ports, strict 127.0.0.1 binding
+  (relay, proxy, accelerator, simulator, origin cluster), and SIGTERM cleanup
 - Rejection of non-loopback and proxy-style Preview forwarding
 - End-to-end SOCKS5 and HTTP CONNECT traffic through the supervised mTLS pair
 - No orphan processes or lingering listening sockets after failure or restart
@@ -423,7 +425,7 @@ class LoopbackTestOrigin:
 def build_supervisor_cmd(ports, state_dir, binary=SKYMUX_BIN,
                          startup_timeout=10.0, poll_interval=0.1,
                          shutdown_timeout=3.0, preview_host="127.0.0.1",
-                         allow_loopback=False):
+                         allow_loopback=False, accel_port=None, sim_port=None):
     preview_port, relay_port, socks_port, http_port, control_port = ports
     cmd = [
         sys.executable,
@@ -440,6 +442,10 @@ def build_supervisor_cmd(ports, state_dir, binary=SKYMUX_BIN,
         "--poll-interval", str(poll_interval),
         "--shutdown-timeout", str(shutdown_timeout),
     ]
+    if accel_port is not None:
+        cmd += ["--accel-port", str(accel_port)]
+    if sim_port is not None:
+        cmd += ["--sim-port", str(sim_port)]
     if allow_loopback:
         cmd.append("--allow-loopback")
     return cmd
@@ -588,6 +594,16 @@ def write_fake_skymux(path):
                 )
                 t_socks.start()
                 t_http.start()
+                if "--accel-listen" in args:
+                    accel_host, accel_port_s = get_opt(
+                        args, "--accel-listen"
+                    ).rsplit(":", 1)
+                    t_accel = threading.Thread(
+                        target=run_tcp_listener,
+                        args=(accel_host, int(accel_port_s), stop),
+                        daemon=True,
+                    )
+                    t_accel.start()
                 srv = http.server.ThreadingHTTPServer(
                     (control_host, int(control_port_s)),
                     FakeControlHandler,
@@ -660,10 +676,13 @@ class ReplitGatewayStubTests(unittest.TestCase):
             )
         for port in ports:
             assert_port_free(self, port)
-        pki_dirs = list(self.state_dir.glob("skymux-pki-*"))
+        temp_dirs = (
+            list(self.state_dir.glob("skymux-pki-*"))
+            + list(self.state_dir.glob("skymux-geo-*"))
+        )
         self.assertEqual(
-            pki_dirs, [],
-            f"Temporary PKI directory not cleaned up: {pki_dirs}",
+            temp_dirs, [],
+            f"Temporary directory not cleaned up: {temp_dirs}",
         )
 
     def test_permitted_routes_and_rejected_paths(self):
@@ -1036,6 +1055,220 @@ class ReplitGatewayStubTests(unittest.TestCase):
         self._assert_clean_after_exit(ports)
         assert_port_free(self, origin_port)
 
+    def test_geo_demo_configurable_ports_strict_loopback_and_sigterm_cleanup(self):
+        ports = allocate_ephemeral_ports(7)
+        (
+            preview_port,
+            relay_port,
+            socks_port,
+            http_port,
+            control_port,
+            accel_port,
+            sim_port,
+        ) = ports
+        proc = subprocess.Popen(
+            build_supervisor_cmd(
+                ports[:5],
+                self.state_dir,
+                binary=self.fake_bin,
+                preview_host="0.0.0.0",
+                accel_port=accel_port,
+                sim_port=sim_port,
+            ),
+            env=self._env(SKYMUX_MODE="geo-demo"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        origin_ports = []
+        child_pids = []
+        try:
+            wait_for_ready(proc, preview_port, timeout=15.0)
+
+            geo_dirs = list(self.state_dir.glob("skymux-geo-*"))
+            self.assertEqual(len(geo_dirs), 1)
+
+            pids_by_role = dict(self._logged_pids())
+            relay_listeners = get_process_listening_sockets(
+                pids_by_role["relay"]
+            )
+            client_listeners = get_process_listening_sockets(
+                pids_by_role["client"]
+            )
+            supervisor_listeners = get_process_listening_sockets(proc.pid)
+
+            self.assertEqual(relay_listeners, [("127.0.0.1", relay_port)])
+            self.assertEqual(
+                client_listeners,
+                sorted([
+                    ("127.0.0.1", socks_port),
+                    ("127.0.0.1", http_port),
+                    ("127.0.0.1", accel_port),
+                    ("127.0.0.1", control_port),
+                ]),
+            )
+            self.assertIn(("0.0.0.0", preview_port), supervisor_listeners)
+            self.assertIn(("127.0.0.1", sim_port), supervisor_listeners)
+            non_preview_supervisor = [
+                (ip, p) for ip, p in supervisor_listeners if p != preview_port
+            ]
+            for ip, _p in non_preview_supervisor:
+                self.assertEqual(
+                    ip, "127.0.0.1",
+                    f"Non-loopback listener on supervisor: {non_preview_supervisor}",
+                )
+            origin_ports = [p for _ip, p in non_preview_supervisor if p != sim_port]
+            self.assertEqual(
+                len(origin_ports), 4,
+                f"Expected 4 origin cluster listeners, got {origin_ports}",
+            )
+
+            status, headers, body = raw_http_request(
+                preview_port, "GET", "/health"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(headers.get("cache-control"), "no-store")
+            self.assertEqual(json.loads(body.decode("utf-8")), {"ok": True})
+
+            for method, target in (
+                ("GET", "/proxy.pac"),
+                ("CONNECT", "example.com:443"),
+                ("GET", "http://example.com/status"),
+            ):
+                status, _, _ = raw_http_request(preview_port, method, target)
+                self.assertEqual(status, 403)
+
+            child_pids = [pid for pid, _args in find_child_processes(proc.pid)]
+            proc.send_signal(signal.SIGTERM)
+            proc.communicate(timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=5)
+
+        self.assertEqual(proc.returncode, 0)
+        for pid in child_pids:
+            self.assertFalse(
+                pid_exists(pid),
+                f"Orphan child process {pid} still alive after SIGTERM",
+            )
+        self._assert_clean_after_exit(ports + origin_ports)
+
+    def test_geo_demo_defaults_use_ephemeral_ports_when_19840_occupied(self):
+        preview_port = allocate_ephemeral_ports(1)[0]
+        blocker = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", 19840))
+            sock.listen(4)
+            blocker = sock
+        except OSError:
+            # Port 19840 is already occupied externally, which still exercises
+            # that geo-demo does not require 19840.
+            sock.close()
+
+        cmd = [
+            sys.executable,
+            str(SCRIPT),
+            "--bin", str(self.fake_bin),
+            "--preview-host", "127.0.0.1",
+            "--preview-port", str(preview_port),
+            "--state-dir", str(self.state_dir),
+            "--startup-timeout", "10.0",
+            "--shutdown-timeout", "3.0",
+        ]
+        all_ports = [preview_port]
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                env=self._env(SKYMUX_MODE="geo-demo"),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                wait_for_ready(proc, preview_port, timeout=15.0)
+                pids_by_role = dict(self._logged_pids())
+                client_listeners = get_process_listening_sockets(
+                    pids_by_role["client"]
+                )
+                relay_listeners = get_process_listening_sockets(
+                    pids_by_role["relay"]
+                )
+                supervisor_listeners = get_process_listening_sockets(proc.pid)
+
+                self.assertEqual(len(relay_listeners), 1)
+                self.assertEqual(relay_listeners[0][0], "127.0.0.1")
+                self.assertEqual(len(client_listeners), 4)
+                for ip, port in client_listeners:
+                    self.assertEqual(ip, "127.0.0.1")
+                    self.assertNotEqual(
+                        port, 19840,
+                        "geo-demo must not hardcode control port 19840",
+                    )
+                for ip, port in supervisor_listeners:
+                    self.assertEqual(ip, "127.0.0.1")
+                    all_ports.append(port)
+                all_ports.extend(p for _ip, p in relay_listeners + client_listeners)
+
+                status, _, body = raw_http_request(
+                    preview_port, "GET", "/health"
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body.decode("utf-8")), {"ok": True})
+
+                proc.send_signal(signal.SIGTERM)
+                proc.communicate(timeout=10)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate(timeout=5)
+        finally:
+            if blocker is not None:
+                blocker.close()
+
+        self.assertEqual(proc.returncode, 0)
+        self._assert_clean_after_exit(sorted(set(all_ports)))
+
+    def test_geo_demo_occupied_ports_fail_fast_without_leaking_temp_dir(self):
+        port_names = ("preview", "relay", "socks", "http", "control", "accel", "sim")
+        for idx, name in enumerate(port_names):
+            with self.subTest(occupied=name):
+                ports = allocate_ephemeral_ports(7)
+                blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                blocker.bind(("127.0.0.1", ports[idx]))
+                blocker.listen(4)
+                try:
+                    result = subprocess.run(
+                        build_supervisor_cmd(
+                            ports[:5],
+                            self.state_dir,
+                            binary=self.fake_bin,
+                            startup_timeout=2.0,
+                            accel_port=ports[5],
+                            sim_port=ports[6],
+                        ),
+                        env=self._env(SKYMUX_MODE="geo-demo"),
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
+                    self.assertNotEqual(
+                        result.returncode, 0,
+                        f"Expected non-zero exit when {name} port is occupied",
+                    )
+                    self.assertIn(str(ports[idx]), result.stderr)
+                    for other_idx, other_port in enumerate(ports):
+                        if other_idx != idx:
+                            assert_port_free(self, other_port)
+                    geo_dirs = list(self.state_dir.glob("skymux-geo-*"))
+                    self.assertEqual(geo_dirs, [])
+                finally:
+                    blocker.close()
+                assert_port_free(self, ports[idx])
+
 
 @unittest.skipUnless(
     SKYMUX_BIN.is_file(),
@@ -1096,10 +1329,13 @@ class ReplitRealSkymuxIntegrationTests(unittest.TestCase):
             )
         for port in ports:
             assert_port_free(self, port)
-        pki_dirs = list(self.state_dir.glob("skymux-pki-*"))
+        temp_dirs = (
+            list(self.state_dir.glob("skymux-pki-*"))
+            + list(self.state_dir.glob("skymux-geo-*"))
+        )
         self.assertEqual(
-            pki_dirs, [],
-            f"Temporary PKI directory leaked: {pki_dirs}",
+            temp_dirs, [],
+            f"Temporary directory leaked: {temp_dirs}",
         )
 
     def test_real_dashboard_routes_and_sigterm_shutdown(self):
@@ -1394,6 +1630,142 @@ class ReplitRealSkymuxIntegrationTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self._assert_all_cleaned(ports, [relay_pid, client_pid])
         assert_port_free(self, origin_port)
+
+    def test_real_geo_demo_loopback_bindings_and_sigterm_cleanup(self):
+        ports = allocate_ephemeral_ports(7)
+        (
+            preview_port,
+            relay_port,
+            socks_port,
+            http_port,
+            control_port,
+            accel_port,
+            sim_port,
+        ) = ports
+        env = os.environ.copy()
+        env["SKYMUX_MODE"] = "geo-demo"
+        proc = subprocess.Popen(
+            build_supervisor_cmd(
+                ports[:5],
+                self.state_dir,
+                binary=SKYMUX_BIN,
+                startup_timeout=20.0,
+                poll_interval=0.1,
+                shutdown_timeout=5.0,
+                preview_host="0.0.0.0",
+                accel_port=accel_port,
+                sim_port=sim_port,
+            ),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        relay_pid = None
+        client_pid = None
+        origin_ports = []
+        observed_child_pids = []
+        try:
+            wait_for_ready(proc, preview_port, timeout=20.0)
+            relay_pid, client_pid = self._find_relay_and_client(proc.pid)
+
+            # Temp dir should exist while running
+            geo_dirs = list(self.state_dir.glob("skymux-geo-*"))
+            self.assertEqual(len(geo_dirs), 1)
+
+            # Verify strict 127.0.0.1 binding for relay, proxy, accelerator,
+            # control, simulator, and origin cluster listeners.
+            relay_listeners = get_process_listening_sockets(relay_pid)
+            client_listeners = get_process_listening_sockets(client_pid)
+            supervisor_listeners = get_process_listening_sockets(proc.pid)
+
+            self.assertEqual(
+                relay_listeners,
+                [("127.0.0.1", relay_port)],
+                f"GEO relay bound unexpected sockets: {relay_listeners}",
+            )
+            self.assertEqual(
+                client_listeners,
+                sorted([
+                    ("127.0.0.1", socks_port),
+                    ("127.0.0.1", http_port),
+                    ("127.0.0.1", accel_port),
+                    ("127.0.0.1", control_port),
+                ]),
+                f"GEO client bound unexpected sockets: {client_listeners}",
+            )
+            for ip, _p in relay_listeners + client_listeners:
+                self.assertEqual(ip, "127.0.0.1")
+
+            self.assertIn(("0.0.0.0", preview_port), supervisor_listeners)
+            self.assertIn(("127.0.0.1", sim_port), supervisor_listeners)
+            non_preview_supervisor = [
+                (ip, p) for ip, p in supervisor_listeners if p != preview_port
+            ]
+            for ip, _p in non_preview_supervisor:
+                self.assertEqual(
+                    ip, "127.0.0.1",
+                    f"GEO supervisor bound non-loopback internal socket: {non_preview_supervisor}",
+                )
+            origin_ports = [p for _ip, p in non_preview_supervisor if p != sim_port]
+            self.assertEqual(
+                len(origin_ports), 4,
+                f"Expected 4 GEO origin cluster listeners, got {origin_ports}",
+            )
+
+            # Verify Preview dashboard routes work and proxy paths are rejected
+            status, headers, body = raw_http_request(
+                preview_port, "GET", "/health"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(headers.get("cache-control"), "no-store")
+            self.assertEqual(json.loads(body.decode("utf-8")), {"ok": True})
+
+            for path in ("/status", "/metrics"):
+                status, headers, body = raw_http_request(
+                    preview_port, "GET", path
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(headers.get("cache-control"), "no-store")
+                json.loads(body.decode("utf-8"))
+
+            for method, target in (
+                ("GET", "/proxy.pac"),
+                ("GET", "/pair"),
+                ("CONNECT", "example.com:443"),
+                ("GET", "http://example.com/"),
+            ):
+                status, _, _ = raw_http_request(preview_port, method, target)
+                self.assertEqual(status, 403)
+
+            # Snapshot all children (relay, client, any in-flight curl procs)
+            observed_child_pids = [
+                pid for pid, _args in find_child_processes(proc.pid)
+            ]
+
+            # SIGTERM must cleanly stop relay, client, simulator, origin cluster,
+            # and any background traffic generators.
+            proc.send_signal(signal.SIGTERM)
+            proc.communicate(timeout=15)
+        finally:
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGTERM)
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    for child_pid in filter(None, [relay_pid, client_pid]):
+                        try:
+                            os.kill(child_pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    proc.communicate(timeout=5)
+
+        self.assertEqual(proc.returncode, 0)
+        all_pids = sorted(
+            set(filter(None, [relay_pid, client_pid] + observed_child_pids))
+        )
+        self._assert_all_cleaned(ports + origin_ports, all_pids)
 
 
 def load_replit_run_module():

@@ -45,6 +45,8 @@ class RunConfig:
     socks_port: int = 1080
     http_port: int = 8080
     control_port: int = 19840
+    accel_port: int = 0
+    sim_port: int = 0
     state_dir: Path = ROOT / ".cache"
     startup_timeout: float = 20.0
     poll_interval: float = 1.0
@@ -163,7 +165,59 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def parse_args(argv=None):
+def _allocate_distinct_ports(count, exclude=()):
+    excluded = set(exclude)
+    sockets = []
+    ports = []
+    try:
+        while len(ports) < count:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+            if port in excluded or port in ports:
+                sock.close()
+                continue
+            ports.append(port)
+            sockets.append(sock)
+    finally:
+        for sock in sockets:
+            sock.close()
+    return ports
+
+
+def _resolve_geo_ports(config):
+    ensure_port_available(config.preview_host, config.preview_port, "preview")
+    seen_ports = {config.preview_port}
+    named_internal = [
+        ("relay", config.relay_port),
+        ("sim", config.sim_port),
+        ("socks", config.socks_port),
+        ("http", config.http_port),
+        ("accel", config.accel_port),
+        ("control", config.control_port),
+    ]
+    resolved = {}
+    need_ephemeral = []
+    for name, port in named_internal:
+        if port:
+            if port in seen_ports:
+                raise RuntimeError(f"Duplicate port {port} configured for {name}")
+            seen_ports.add(port)
+            ensure_port_available("127.0.0.1", port, name)
+            resolved[name] = port
+        else:
+            need_ephemeral.append(name)
+    if need_ephemeral:
+        allocated = _allocate_distinct_ports(len(need_ephemeral), exclude=seen_ports)
+        for name, port in zip(need_ephemeral, allocated):
+            resolved[name] = port
+    return resolved
+
+
+def parse_args(argv=None, mode=None):
+    if mode is None:
+        mode = resolve_mode()
+    is_geo = mode == "geo-demo"
     parser = argparse.ArgumentParser(
         description="Supervise a local SkyMux mTLS relay/client and Preview gateway."
     )
@@ -171,10 +225,12 @@ def parse_args(argv=None):
     parser.add_argument("--preview-host", default="0.0.0.0")
     parser.add_argument("--preview-port", type=int,
                         default=int(os.environ.get("PORT", "5000")))
-    parser.add_argument("--relay-port", type=int, default=8444)
-    parser.add_argument("--socks-port", type=int, default=1080)
-    parser.add_argument("--http-port", type=int, default=8080)
-    parser.add_argument("--control-port", type=int, default=19840)
+    parser.add_argument("--relay-port", type=int, default=0 if is_geo else 8444)
+    parser.add_argument("--socks-port", type=int, default=0 if is_geo else 1080)
+    parser.add_argument("--http-port", type=int, default=0 if is_geo else 8080)
+    parser.add_argument("--control-port", type=int, default=0 if is_geo else 19840)
+    parser.add_argument("--accel-port", type=int, default=0)
+    parser.add_argument("--sim-port", type=int, default=0)
     parser.add_argument("--state-dir", type=Path, default=ROOT / ".cache")
     parser.add_argument("--startup-timeout", type=float, default=20.0)
     parser.add_argument("--poll-interval", type=float, default=1.0)
@@ -189,6 +245,8 @@ def parse_args(argv=None):
         socks_port=args.socks_port,
         http_port=args.http_port,
         control_port=args.control_port,
+        accel_port=args.accel_port,
+        sim_port=args.sim_port,
         state_dir=args.state_dir,
         startup_timeout=args.startup_timeout,
         poll_interval=args.poll_interval,
@@ -227,44 +285,83 @@ def run_relay_ws(port, binary=BIN):
     os.execv(str(binary), args)
 
 
-def run_geo_demo(port, stop, binary=BIN):
-    sys.path.insert(0, str(ROOT / "eval"))
+def run_geo_demo(config=None, stop=None, binary=BIN):
+    if config is None:
+        config = RunConfig(
+            relay_port=0,
+            socks_port=0,
+            http_port=0,
+            control_port=0,
+            accel_port=0,
+            sim_port=0,
+            binary=binary,
+        )
+    elif isinstance(config, int):
+        config = RunConfig(
+            preview_port=config,
+            relay_port=0,
+            socks_port=0,
+            http_port=0,
+            control_port=0,
+            accel_port=0,
+            sim_port=0,
+            binary=binary,
+        )
+    if stop is None:
+        stop = threading.Event()
+
+    ports = _resolve_geo_ports(config)
+    relay_port = ports["relay"]
+    sim_port = ports["sim"]
+    socks_port = ports["socks"]
+    http_port = ports["http"]
+    accel_port = ports["accel"]
+    ctrl_port = ports["control"]
+
+    eval_dir = str(ROOT / "eval")
+    if eval_dir not in sys.path:
+        sys.path.insert(0, eval_dir)
     from geo_sim import GeoLinkSimulator, LinkProfile
     from origin_fixtures import OriginCluster, generate_test_pki
 
     async def _run():
         processes = []
-        state_dir = ROOT / ".cache"
-        state_dir.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="skymux-geo-", dir=state_dir) as td:
-            pki = os.path.join(td, "pki")
-            subprocess.run(
-                [str(binary), "keygen", "--out-dir", pki, "--san", "localhost", "--san", "127.0.0.1"],
-                check=True,
-                stdout=subprocess.DEVNULL,
-            )
-            ca_crt, srv_crt, srv_key = generate_test_pki(td)
-            cluster = OriginCluster(srv_crt, srv_key)
-            origin_ports = await cluster.start(count=4)
-            relay_port = free_port()
-            sim_port = free_port()
-            socks_port = free_port()
-            http_port = free_port()
-            accel_port = free_port()
-            ctrl_port = Preview.control_port
-            sim = GeoLinkSimulator(
-                "127.0.0.1",
-                sim_port,
-                "127.0.0.1",
-                relay_port,
-                LinkProfile(one_way_ms=300.0, jitter_ms=20.0, bandwidth_mbps=3.0),
-            )
-            await sim.start()
+        bg_procs = set()
+        config.state_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="skymux-geo-", dir=config.state_dir) as td:
+            cluster = None
+            sim = None
             server = None
             thread = None
             try:
+                if stop.is_set():
+                    return
+                pki = os.path.join(td, "pki")
+                os.makedirs(pki, exist_ok=True)
+                subprocess.run(
+                    [str(config.binary), "keygen", "--out-dir", pki, "--san", "localhost", "--san", "127.0.0.1"],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                )
+                if stop.is_set():
+                    return
+                ca_crt, srv_crt, srv_key = generate_test_pki(td)
+                if stop.is_set():
+                    return
+                cluster = OriginCluster(srv_crt, srv_key)
+                origin_ports = await cluster.start(count=4)
+                sim = GeoLinkSimulator(
+                    "127.0.0.1",
+                    sim_port,
+                    "127.0.0.1",
+                    relay_port,
+                    LinkProfile(one_way_ms=300.0, jitter_ms=20.0, bandwidth_mbps=3.0),
+                )
+                await sim.start()
+                if stop.is_set():
+                    return
                 relay = subprocess.Popen([
-                    str(binary), "relay", "--listen", f"127.0.0.1:{relay_port}",
+                    str(config.binary), "relay", "--listen", f"127.0.0.1:{relay_port}",
                     "--ca-cert", f"{pki}/ca.crt",
                     "--cert", f"{pki}/relay.crt",
                     "--key", f"{pki}/relay.key",
@@ -272,10 +369,10 @@ def run_geo_demo(port, stop, binary=BIN):
                     "--edge-ca-cert", ca_crt,
                 ])
                 processes.append(relay)
-                if not wait_port(relay_port, relay, stop=stop):
+                if not wait_port(relay_port, relay, timeout=config.startup_timeout, stop=stop):
                     return
                 client = subprocess.Popen([
-                    str(binary), "client", "--relay", f"127.0.0.1:{sim_port}",
+                    str(config.binary), "client", "--relay", f"127.0.0.1:{sim_port}",
                     "--server-name", "localhost",
                     "--ca-cert", f"{pki}/ca.crt",
                     "--cert", f"{pki}/client.crt",
@@ -287,10 +384,14 @@ def run_geo_demo(port, stop, binary=BIN):
                     "--control-listen", f"127.0.0.1:{ctrl_port}",
                 ])
                 processes.append(client)
-                if not wait_port(ctrl_port, client, stop=stop):
-                    return
-                server = PreviewServer(("0.0.0.0", port), Preview,
-                                       control_port=ctrl_port)
+                for client_port in (socks_port, http_port, accel_port, ctrl_port):
+                    if not wait_port(client_port, client, timeout=config.startup_timeout, stop=stop):
+                        return
+                server = PreviewServer(
+                    (config.preview_host, config.preview_port),
+                    Preview,
+                    control_port=ctrl_port,
+                )
                 thread = threading.Thread(
                     target=server.serve_forever,
                     kwargs={"poll_interval": 0.1},
@@ -298,12 +399,30 @@ def run_geo_demo(port, stop, binary=BIN):
                 )
                 thread.start()
                 print(
-                    f"SkyMux Preview :{port} — 600 ms GEO satellite simulator demo "
+                    f"SkyMux Preview :{config.preview_port} — 600 ms GEO satellite simulator demo "
                     "(8 carriers, simulated blackholes + race recovery).",
                     flush=True,
                 )
 
+                async def _terminate_async_proc(proc):
+                    if proc.returncode is not None:
+                        return
+                    try:
+                        proc.terminate()
+                    except ProcessLookupError:
+                        return
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=1.0)
+                    except asyncio.TimeoutError:
+                        try:
+                            proc.kill()
+                        except ProcessLookupError:
+                            return
+                        await proc.wait()
+
                 async def curl_bg(url, proxy=None):
+                    if stop.is_set():
+                        return
                     cmd = ["curl", "-sS", "-o", "/dev/null", "--max-time", "8"]
                     if url.startswith("https://"):
                         cmd += ["--cacert", ca_crt]
@@ -315,7 +434,20 @@ def run_geo_demo(port, stop, binary=BIN):
                         stdout=asyncio.subprocess.DEVNULL,
                         stderr=asyncio.subprocess.DEVNULL,
                     )
-                    await proc.communicate()
+                    bg_procs.add(proc)
+                    try:
+                        await proc.communicate()
+                    except asyncio.CancelledError:
+                        await _terminate_async_proc(proc)
+                        raise
+                    finally:
+                        bg_procs.discard(proc)
+
+                async def watch_stop_or_crash():
+                    while not stop.is_set():
+                        if not thread.is_alive() or any(p.poll() is not None for p in processes):
+                            raise RuntimeError("A SkyMux service stopped unexpectedly")
+                        await asyncio.sleep(0.05)
 
                 step = 0
                 while not stop.is_set():
@@ -330,7 +462,18 @@ def run_geo_demo(port, stop, binary=BIN):
                     t2 = asyncio.create_task(
                         curl_bg(f"http://127.0.0.1:{accel_port}/fetch?url=https://127.0.0.1:{oport}{edge_path}")
                     )
-                    await asyncio.gather(t1, t2)
+                    batch = asyncio.gather(t1, t2)
+                    watcher = asyncio.create_task(watch_stop_or_crash())
+                    done, pending = await asyncio.wait(
+                        [batch, watcher],
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for task in pending:
+                        task.cancel()
+                    await asyncio.gather(*pending, return_exceptions=True)
+                    if watcher in done:
+                        watcher.result()
+                        break
                     if step % 6 == 0:
                         candidates = [c for c in sim._active_conns if not c["blackholed"] and c["alive"]]
                         if len(candidates) > 4:
@@ -340,8 +483,25 @@ def run_geo_demo(port, stop, binary=BIN):
                     for _ in range(20):
                         if stop.is_set():
                             break
+                        if not thread.is_alive() or any(p.poll() is not None for p in processes):
+                            raise RuntimeError("A SkyMux service stopped unexpectedly")
                         await asyncio.sleep(0.1)
             finally:
+                for proc in list(bg_procs):
+                    if proc.returncode is None:
+                        try:
+                            proc.terminate()
+                        except ProcessLookupError:
+                            pass
+                        try:
+                            await asyncio.wait_for(proc.wait(), timeout=1.0)
+                        except asyncio.TimeoutError:
+                            try:
+                                proc.kill()
+                            except ProcessLookupError:
+                                pass
+                            await proc.wait()
+                bg_procs.clear()
                 if server is not None:
                     server.shutdown()
                     server.server_close()
@@ -352,12 +512,22 @@ def run_geo_demo(port, stop, binary=BIN):
                         process.terminate()
                 for process in processes:
                     try:
-                        process.wait(timeout=5)
+                        process.wait(timeout=config.shutdown_timeout)
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait()
-                await sim.stop()
-                await cluster.stop()
+                if sim is not None:
+                    for conn in list(sim._active_conns):
+                        conn["blackholed"] = False
+                    try:
+                        await asyncio.wait_for(sim.stop(), timeout=config.shutdown_timeout)
+                    except asyncio.TimeoutError:
+                        pass
+                if cluster is not None:
+                    try:
+                        await asyncio.wait_for(cluster.stop(), timeout=config.shutdown_timeout)
+                    except asyncio.TimeoutError:
+                        pass
 
     asyncio.run(_run())
 
@@ -472,7 +642,8 @@ def run_demo(port, stop):
 
 
 def main(argv=None):
-    config = parse_args(argv)
+    mode = resolve_mode()
+    config = parse_args(argv, mode=mode)
     if not config.binary.exists():
         print(
             f"Missing SkyMux release binary at {config.binary}. Run `bash scripts/replit-start.sh` first.",
@@ -480,7 +651,6 @@ def main(argv=None):
             flush=True,
         )
         sys.exit(1)
-    mode = resolve_mode()
     if mode == "relay-ws":
         run_relay_ws(config.preview_port, binary=config.binary)
         return
@@ -488,7 +658,7 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     if mode == "geo-demo":
-        run_geo_demo(config.preview_port, stop, binary=config.binary)
+        run_geo_demo(config, stop=stop)
     elif mode == "demo":
         run(config, stop=stop)
     else:
