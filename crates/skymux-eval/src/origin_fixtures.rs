@@ -102,11 +102,7 @@ impl Drop for HandlerGuard {
     }
 }
 
-async fn handle_client(
-    tcp: TcpStream,
-    acc: TlsAcceptor,
-    pls: Arc<HashMap<String, Vec<u8>>>,
-) {
+async fn handle_client(tcp: TcpStream, acc: TlsAcceptor, pls: Arc<HashMap<String, Vec<u8>>>) {
     let Ok(tls) = acc.accept(tcp).await else {
         return;
     };
@@ -317,8 +313,8 @@ mod tests {
 
     fn make_client_connector(ca_crt: &Path) -> Result<TlsConnector> {
         let mut rd = BufReader::new(File::open(ca_crt)?);
-        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_reader_iter(&mut rd)
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let certs: Vec<CertificateDer<'static>> =
+            CertificateDer::pem_reader_iter(&mut rd).collect::<std::result::Result<Vec<_>, _>>()?;
         let mut roots = RootCertStore::empty();
         for cert in certs {
             roots.add(cert)?;
@@ -343,10 +339,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_closes_idle_tls_client_promptly() -> Result<()> {
-        let td = std::env::temp_dir().join(format!(
-            "skymux-origin-idle-{}",
-            std::process::id()
-        ));
+        let td = std::env::temp_dir().join(format!("skymux-origin-idle-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&td);
         std::fs::create_dir_all(&td)?;
         let pki = generate_test_pki(&td)?;
@@ -386,10 +379,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_closes_partial_http_headers_client_promptly() -> Result<()> {
-        let td = std::env::temp_dir().join(format!(
-            "skymux-origin-partial-{}",
-            std::process::id()
-        ));
+        let td = std::env::temp_dir().join(format!("skymux-origin-partial-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&td);
         std::fs::create_dir_all(&td)?;
         let pki = generate_test_pki(&td)?;
@@ -431,10 +421,8 @@ mod tests {
 
     #[tokio::test]
     async fn stop_closes_stalled_tls_handshake_promptly() -> Result<()> {
-        let td = std::env::temp_dir().join(format!(
-            "skymux-origin-handshake-{}",
-            std::process::id()
-        ));
+        let td =
+            std::env::temp_dir().join(format!("skymux-origin-handshake-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&td);
         std::fs::create_dir_all(&td)?;
         let pki = generate_test_pki(&td)?;
@@ -470,10 +458,7 @@ mod tests {
 
     #[tokio::test]
     async fn serves_https_request_before_stop() -> Result<()> {
-        let td = std::env::temp_dir().join(format!(
-            "skymux-origin-serve-{}",
-            std::process::id()
-        ));
+        let td = std::env::temp_dir().join(format!("skymux-origin-serve-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&td);
         std::fs::create_dir_all(&td)?;
         let pki = generate_test_pki(&td)?;
@@ -499,7 +484,10 @@ mod tests {
             .expect("HTTP response must include header separator");
         let head = String::from_utf8_lossy(&resp[..split_pos]);
         assert!(head.contains("HTTP/1.1 200 OK"), "unexpected head: {head}");
-        assert_eq!(&resp[split_pos + marker.len()..], make_payload("tiny", 512, true).as_slice());
+        assert_eq!(
+            &resp[split_pos + marker.len()..],
+            make_payload("tiny", 512, true).as_slice()
+        );
 
         cluster.stop();
         let _ = std::fs::remove_dir_all(&td);
