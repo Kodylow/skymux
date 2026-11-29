@@ -1008,7 +1008,7 @@ impl CarrierPool {
                             if let Some(entry) = streams.get_mut(&frame.stream_id) {
                                 if !entry.got_first_byte {
                                     entry.got_first_byte = true;
-                                    let _ = c_rd.inflight_opens.try_update(
+                                    let _ = c_rd.inflight_opens.fetch_update(
                                         Ordering::Relaxed,
                                         Ordering::Relaxed,
                                         |v| Some(v.saturating_sub(1)),
@@ -1036,7 +1036,7 @@ impl CarrierPool {
                         let entry = c_rd.streams.lock().await.remove(&frame.stream_id);
                         if let Some(e) = entry {
                             if !e.got_first_byte {
-                                let _ = c_rd.inflight_opens.try_update(
+                                let _ = c_rd.inflight_opens.fetch_update(
                                     Ordering::Relaxed,
                                     Ordering::Relaxed,
                                     |v| Some(v.saturating_sub(1)),
@@ -1054,7 +1054,7 @@ impl CarrierPool {
                         let entry = c_rd.streams.lock().await.remove(&frame.stream_id);
                         if let Some(mut e) = entry {
                             if !e.got_first_byte {
-                                let _ = c_rd.inflight_opens.try_update(
+                                let _ = c_rd.inflight_opens.fetch_update(
                                     Ordering::Relaxed,
                                     Ordering::Relaxed,
                                     |v| Some(v.saturating_sub(1)),

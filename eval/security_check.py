@@ -36,7 +36,7 @@ async def wait_port(port: int, timeout: float = 8.0) -> bool:
 
 
 async def main():
-    bin_path = "/skymux/target/release/skymux"
+    bin_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "target", "release", "skymux")
     with tempfile.TemporaryDirectory(prefix="skymux-sec-") as td:
         pki_good = os.path.join(td, "pki_good")
         pki_rogue = os.path.join(td, "pki_rogue")

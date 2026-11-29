@@ -3,3 +3,6 @@ generated-artifacts/
 *.psk
 *.key
 *.pem
+/.cache/
+/pki/
+__pycache__/

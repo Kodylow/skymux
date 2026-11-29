@@ -1,0 +1,1 @@
+- [Replit Rust toolchains](replit-rust-toolchains.md) — a downloaded newer Rust may install successfully but fail to execute under the imported Nix runtime.

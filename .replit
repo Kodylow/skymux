@@ -2,6 +2,35 @@ modules = ["rust-stable", "python-3.12", "web", "swift-5.8", "bash"]
 
 [nix]
 channel = "stable-25_05"
+packages = ["rustup"]
 
 [agent]
 expertMode = true
+
+[workflows]
+runButton = "Project"
+
+[[workflows.workflow]]
+name = "Project"
+mode = "parallel"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "Run SkyMux"
+
+[[workflows.workflow]]
+name = "Run SkyMux"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "source scripts/replit-env.sh && cargo gc build --locked --release --bin skymux && python3 scripts/replit-run.py"
+waitForPort = 5000
+
+[workflows.workflow.metadata]
+outputType = "webview"
+
+[[ports]]
+localPort = 5000
+externalPort = 80
