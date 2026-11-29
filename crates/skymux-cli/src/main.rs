@@ -70,8 +70,9 @@ enum Cmd {
 
     /// Run a WebSocket relay (for Replit Reserved VM or behind HTTPS-only airline firewalls)
     RelayWs {
-        #[arg(long, env = "SKYMUX_WS_LISTEN", default_value = "0.0.0.0:8080")]
-        listen: String,
+        /// Listen address (overrides PORT env var; defaults to 0.0.0.0:$PORT or 0.0.0.0:8080)
+        #[arg(long, env = "SKYMUX_WS_LISTEN")]
+        listen: Option<String>,
         #[arg(long, env = "SKYMUX_AUTH_TOKEN")]
         auth_token: String,
         #[arg(long, default_value_t = false)]
@@ -193,8 +194,9 @@ enum Cmd {
 
     /// Run SkyMux on Replit (geo-demo, demo, or relay-ws) with allowlisted Preview gateway
     ReplitRun {
-        #[arg(long, env = "PORT", default_value_t = 5000)]
-        port: u16,
+        /// Preview listen port in 1..=65535 (overrides PORT env var; defaults to 5000)
+        #[arg(long, value_parser = parse_nonzero_port)]
+        port: Option<u16>,
         #[arg(long, env = "SKYMUX_MODE")]
         mode: Option<String>,
     },
@@ -260,6 +262,70 @@ pub struct MacosProxySnapshot {
     pub web: ProxyEndpointState,
     pub secure_web: ProxyEndpointState,
     pub bypass_domains: Vec<String>,
+}
+
+const DEFAULT_REPLIT_RUN_PORT: u16 = 5000;
+const DEFAULT_RELAY_WS_LISTEN: &str = "0.0.0.0:8080";
+
+fn parse_nonzero_port(raw: &str) -> std::result::Result<u16, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("port must not be empty; expected an integer in 1..=65535".to_string());
+    }
+    if !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "invalid port {raw:?}; expected an integer in 1..=65535"
+        ));
+    }
+    let port = trimmed
+        .parse::<u16>()
+        .map_err(|_| format!("invalid port {raw:?}; expected an integer in 1..=65535"))?;
+    if port == 0 {
+        return Err("port 0 is not allowed; expected an integer in 1..=65535".to_string());
+    }
+    Ok(port)
+}
+
+fn parse_port_env_var(
+    env_var: std::result::Result<String, std::env::VarError>,
+) -> Result<Option<u16>> {
+    match env_var {
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(anyhow!(
+            "invalid PORT environment variable: value is not valid UTF-8; expected an integer in 1..=65535"
+        )),
+        Ok(raw) => parse_nonzero_port(&raw)
+            .map(Some)
+            .map_err(|msg| anyhow!("invalid PORT environment variable: {msg}")),
+    }
+}
+
+fn resolve_replit_run_port(
+    port_arg: Option<u16>,
+    port_env: std::result::Result<String, std::env::VarError>,
+) -> Result<u16> {
+    if let Some(port) = port_arg {
+        if port == 0 {
+            return Err(anyhow!(
+                "invalid --port value: port 0 is not allowed; expected an integer in 1..=65535"
+            ));
+        }
+        return Ok(port);
+    }
+    Ok(parse_port_env_var(port_env)?.unwrap_or(DEFAULT_REPLIT_RUN_PORT))
+}
+
+fn resolve_relay_ws_listen(
+    listen_arg: Option<String>,
+    port_env: std::result::Result<String, std::env::VarError>,
+) -> Result<String> {
+    if let Some(listen) = listen_arg {
+        return Ok(listen);
+    }
+    match parse_port_env_var(port_env)? {
+        Some(port) => Ok(format!("0.0.0.0:{port}")),
+        None => Ok(DEFAULT_RELAY_WS_LISTEN.to_string()),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -368,14 +434,7 @@ async fn main() -> Result<()> {
             allow_edge_tls,
             zero_knowledge,
         } => {
-            let listen_addr = if listen == "0.0.0.0:8080" {
-                match std::env::var("PORT") {
-                    Ok(p) if !p.is_empty() => format!("0.0.0.0:{p}"),
-                    _ => listen,
-                }
-            } else {
-                listen
-            };
+            let listen_addr = resolve_relay_ws_listen(listen, std::env::var("PORT"))?;
             let relay_cfg = build_relay_config(
                 listen_addr,
                 allow_loopback,
@@ -519,7 +578,8 @@ async fn main() -> Result<()> {
             .await?
         }
         Cmd::ReplitRun { port, mode } => {
-            skymux_eval::preview::run_replit_supervisor(port, mode).await?;
+            let resolved_port = resolve_replit_run_port(port, std::env::var("PORT"))?;
+            skymux_eval::preview::run_replit_supervisor(resolved_port, mode).await?;
         }
         Cmd::SecurityCheck => {
             skymux_eval::security_check::run_security_check().await?;
@@ -1052,8 +1112,11 @@ mod tests {
                 zero_knowledge,
                 ..
             } => {
+                let listen_addr =
+                    resolve_relay_ws_listen(listen, Err(std::env::VarError::NotPresent)).unwrap();
+                assert_eq!(listen_addr, DEFAULT_RELAY_WS_LISTEN);
                 let cfg = build_relay_config(
-                    listen,
+                    listen_addr,
                     allow_loopback,
                     allow_private,
                     dns_cache_ttl,
@@ -1069,5 +1132,102 @@ mod tests {
             }
             _ => panic!("unexpected command"),
         }
+    }
+
+    #[test]
+    fn replit_run_port_validation_rejects_invalid_and_allows_explicit_override() {
+        // Default when PORT is unset and --port is omitted.
+        assert_eq!(
+            resolve_replit_run_port(None, Err(std::env::VarError::NotPresent)).unwrap(),
+            5000
+        );
+
+        // Valid PORT boundaries.
+        assert_eq!(
+            resolve_replit_run_port(None, Ok("1".to_string())).unwrap(),
+            1
+        );
+        assert_eq!(
+            resolve_replit_run_port(None, Ok("65535".to_string())).unwrap(),
+            65535
+        );
+        assert_eq!(
+            resolve_replit_run_port(None, Ok(" 8081 ".to_string())).unwrap(),
+            8081
+        );
+
+        // Invalid PORT values fail with actionable errors mentioning PORT.
+        for bad in [
+            "", "   ", "0", "000", "-1", "+5000", "abc", "65536", "70000",
+        ] {
+            let err = resolve_replit_run_port(None, Ok(bad.to_string())).unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                msg.contains("PORT") && msg.contains("1..=65535"),
+                "expected clear PORT error for {bad:?}, got: {msg}"
+            );
+        }
+
+        // Explicit valid --port overrides invalid or empty PORT.
+        for bad in ["", "0", "not-a-port", "70000"] {
+            assert_eq!(
+                resolve_replit_run_port(Some(6123), Ok(bad.to_string())).unwrap(),
+                6123
+            );
+        }
+
+        // CLI rejects --port 0 and accepts valid --port.
+        assert!(Cli::try_parse_from(["skymux", "replit-run", "--port", "0"]).is_err());
+        assert!(Cli::try_parse_from(["skymux", "replit-run", "--port", "abc"]).is_err());
+        let parsed = Cli::try_parse_from(["skymux", "replit-run", "--port", "6123"]).unwrap();
+        match parsed.cmd {
+            Cmd::ReplitRun { port, .. } => assert_eq!(port, Some(6123)),
+            _ => panic!("unexpected command"),
+        }
+    }
+
+    #[test]
+    fn relay_ws_listen_validates_port_fallback_and_honors_explicit_listen() {
+        // Default when both --listen and PORT are unset.
+        assert_eq!(
+            resolve_relay_ws_listen(None, Err(std::env::VarError::NotPresent)).unwrap(),
+            "0.0.0.0:8080"
+        );
+
+        // Valid PORT fallback.
+        assert_eq!(
+            resolve_relay_ws_listen(None, Ok("1".to_string())).unwrap(),
+            "0.0.0.0:1"
+        );
+        assert_eq!(
+            resolve_relay_ws_listen(None, Ok("9443".to_string())).unwrap(),
+            "0.0.0.0:9443"
+        );
+        assert_eq!(
+            resolve_relay_ws_listen(None, Ok("65535".to_string())).unwrap(),
+            "0.0.0.0:65535"
+        );
+
+        // Invalid PORT values fail cleanly with clear error when falling back.
+        for bad in ["", "   ", "0", "-5", "+8080", "not-a-port", "65536"] {
+            let err = resolve_relay_ws_listen(None, Ok(bad.to_string())).unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                msg.contains("PORT") && msg.contains("1..=65535"),
+                "expected clear PORT error for {bad:?}, got: {msg}"
+            );
+        }
+
+        // Explicit --listen overrides PORT even if PORT is invalid or listen matches default.
+        assert_eq!(
+            resolve_relay_ws_listen(Some("127.0.0.1:9000".to_string()), Ok("0".to_string()))
+                .unwrap(),
+            "127.0.0.1:9000"
+        );
+        assert_eq!(
+            resolve_relay_ws_listen(Some("0.0.0.0:8080".to_string()), Ok("bad".to_string()))
+                .unwrap(),
+            "0.0.0.0:8080"
+        );
     }
 }
