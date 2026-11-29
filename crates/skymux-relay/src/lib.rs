@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use skymux_proto::{
     parse_server_name, read_frame, tune_tcp_stream, write_frame, EdgeRequest, EgressPolicy, Frame,
@@ -11,10 +12,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{lookup_host, TcpListener, TcpStream};
 use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
 #[derive(Debug, Clone)]
@@ -145,14 +149,149 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
     }
 }
 
-async fn handle_carrier(
-    tls: tokio_rustls::server::TlsStream<TcpStream>,
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Run a WebSocket (`ws://` behind TLS edge proxy like Replit Reserved VM or Cloudflare) relay.
+/// Plain HTTP `GET /health` or `GET /` returns 200 OK JSON for deployment health checks;
+/// WebSocket upgrades require `Authorization: Bearer <auth_token>`.
+pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()> {
+    let listener = TcpListener::bind(&config.listen_addr).await?;
+    let edge_tls = build_edge_tls_config(config.edge_ca_cert.as_ref())?;
+    let config = Arc::new(config);
+    let auth_token = Arc::new(auth_token);
+    let dns_cache = Arc::new(DnsCache::new(config.dns_cache_ttl_secs));
+    let active_interactive = Arc::new(AtomicUsize::new(0));
+    info!(listen = %config.listen_addr, "SkyMux WebSocket relay listening");
+
+    loop {
+        let (mut tcp, peer) = listener.accept().await?;
+        let edge_tls = edge_tls.clone();
+        let config = config.clone();
+        let auth_token = auth_token.clone();
+        let dns_cache = dns_cache.clone();
+        let active_interactive = active_interactive.clone();
+
+        tokio::spawn(async move {
+            let _ = tune_tcp_stream(&tcp, config.mss);
+            let mut peek_buf = [0u8; 512];
+            let Ok(Ok(n)) =
+                tokio::time::timeout(Duration::from_secs(5), tcp.peek(&mut peek_buf)).await
+            else {
+                return;
+            };
+            let head = String::from_utf8_lossy(&peek_buf[..n]).to_ascii_lowercase();
+            if !head.contains("upgrade: websocket") {
+                let mut drain = [0u8; 1024];
+                let _ = tcp.read(&mut drain).await;
+                let body = "{\"ok\":true,\"service\":\"skymux-ws-relay\",\"ws_path\":\"/mux\"}\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = tcp.write_all(resp.as_bytes()).await;
+                return;
+            }
+
+            let expected = format!("Bearer {}", auth_token);
+            #[allow(clippy::result_large_err)]
+            let auth_cb = move |req: &Request,
+                                resp: Response|
+                  -> std::result::Result<Response, ErrorResponse> {
+                let provided = req
+                    .headers()
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+                    Ok(resp)
+                } else {
+                    let mut err = ErrorResponse::new(Some("Unauthorized".to_string()));
+                    *err.status_mut() = StatusCode::UNAUTHORIZED;
+                    Err(err)
+                }
+            };
+            let ws_res = tokio::time::timeout(
+                Duration::from_secs(12),
+                tokio_tungstenite::accept_hdr_async(tcp, auth_cb),
+            )
+            .await;
+
+            match ws_res {
+                Ok(Ok(ws)) => {
+                    let (mut ws_tx, mut ws_rx) = ws.split();
+                    let (relay_io, bridge_io) = tokio::io::duplex(512 * 1024);
+                    let (mut b_rd, mut b_wr) = tokio::io::split(bridge_io);
+                    let pump_out = tokio::spawn(async move {
+                        let mut buf = vec![0u8; 64 * 1024];
+                        while let Ok(n) = b_rd.read(&mut buf).await {
+                            if n == 0 {
+                                let _ = ws_tx.send(Message::Close(None)).await;
+                                break;
+                            }
+                            if ws_tx
+                                .send(Message::Binary(buf[..n].to_vec()))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    });
+                    let pump_in = tokio::spawn(async move {
+                        while let Some(Ok(msg)) = ws_rx.next().await {
+                            match msg {
+                                Message::Binary(data) => {
+                                    if b_wr.write_all(&data).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Message::Close(_) => break,
+                                _ => {}
+                            }
+                        }
+                        let _ = b_wr.shutdown().await;
+                    });
+
+                    if let Err(e) =
+                        handle_carrier(relay_io, edge_tls, config, dns_cache, active_interactive)
+                            .await
+                    {
+                        debug!(%peer, error = %e, "ws carrier ended");
+                    }
+                    pump_out.abort();
+                    pump_in.abort();
+                }
+                Ok(Err(e)) => {
+                    warn!(%peer, error = %e, "ws carrier rejected");
+                }
+                Err(_) => {
+                    warn!(%peer, "ws handshake timed out");
+                }
+            }
+        });
+    }
+}
+
+async fn handle_carrier<S>(
+    stream: S,
     edge_tls: Arc<ClientConfig>,
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
     active_interactive: Arc<AtomicUsize>,
-) -> Result<()> {
-    let (rd, wr) = tokio::io::split(tls);
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (rd, wr) = tokio::io::split(stream);
     let mut rd = tokio::io::BufReader::with_capacity(256 * 1024, rd);
     let mut wr = tokio::io::BufWriter::with_capacity(256 * 1024, wr);
     let mut magic = [0u8; 4];

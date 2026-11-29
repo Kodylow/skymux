@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
 use serde::{Deserialize, Serialize};
@@ -8,10 +9,13 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 use tokio_rustls::TlsConnector;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
 /// Configuration for the carrier pool and scheduler.
@@ -24,6 +28,8 @@ pub struct PoolConfig {
     pub priority_scheduling: bool,
     pub blackhole_watchdog: bool,
     pub mss: Option<u32>,
+    #[serde(default)]
+    pub auth_token: Option<String>,
 }
 
 impl Default for PoolConfig {
@@ -37,6 +43,7 @@ impl Default for PoolConfig {
             priority_scheduling: false,
             blackhole_watchdog: false,
             mss: Some(1280),
+            auth_token: None,
         }
     }
 }
@@ -336,7 +343,7 @@ pub struct DiagnosticBundle {
 
 pub struct CarrierPool {
     config: PoolConfig,
-    tls_config: Arc<ClientConfig>,
+    tls_config: Option<Arc<ClientConfig>>,
     server_name: ServerName<'static>,
     carriers: Arc<RwLock<HashMap<usize, Arc<Carrier>>>>,
     rr: AtomicU64,
@@ -357,7 +364,17 @@ pub struct CarrierPool {
 
 impl CarrierPool {
     pub fn start(config: PoolConfig, tls_config: Arc<ClientConfig>) -> Result<Arc<Self>> {
-        let server_name = skymux_proto::parse_server_name(&config.server_name)?;
+        Self::start_inner(config, Some(tls_config))
+    }
+
+    /// Start a carrier pool targeting a WebSocket (`ws://` or `wss://`) relay such as a Replit Reserved VM.
+    pub fn start_ws(config: PoolConfig) -> Result<Arc<Self>> {
+        Self::start_inner(config, None)
+    }
+
+    fn start_inner(config: PoolConfig, tls_config: Option<Arc<ClientConfig>>) -> Result<Arc<Self>> {
+        let server_name = skymux_proto::parse_server_name(&config.server_name)
+            .unwrap_or_else(|_| ServerName::try_from("localhost").unwrap());
         let started_at_unix_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -761,11 +778,14 @@ impl CarrierPool {
     }
 
     async fn maintain_carrier(&self, idx: usize) {
-        let connector = TlsConnector::from(self.tls_config.clone());
+        let connector = self
+            .tls_config
+            .as_ref()
+            .map(|c| TlsConnector::from(c.clone()));
         let mut backoff = Duration::from_millis(300);
 
         loop {
-            let res = self.run_single_carrier(idx, &connector).await;
+            let res = self.run_single_carrier(idx, connector.as_ref()).await;
             if let Err(ref e) = res {
                 debug!(carrier = idx, error = %e, "carrier disconnected");
                 self.record_event("carrier_disconnect", Some(idx), format!("{e}"))
@@ -777,8 +797,64 @@ impl CarrierPool {
         }
     }
 
-    async fn run_single_carrier(&self, idx: usize, connector: &TlsConnector) -> Result<()> {
+    async fn run_single_carrier(&self, idx: usize, connector: Option<&TlsConnector>) -> Result<()> {
         let t0 = Instant::now();
+        if self.config.relay_addr.starts_with("ws://")
+            || self.config.relay_addr.starts_with("wss://")
+        {
+            let mut req = self.config.relay_addr.as_str().into_client_request()?;
+            if let Some(ref token) = self.config.auth_token {
+                let hv = HeaderValue::from_str(&format!("Bearer {token}"))?;
+                req.headers_mut().insert("Authorization", hv);
+            }
+            let (ws, _) = tokio::time::timeout(
+                Duration::from_secs(12),
+                tokio_tungstenite::connect_async(req),
+            )
+            .await??;
+            let initial_rtt = (t0.elapsed().as_secs_f64() * 1000.0 / 2.0).clamp(10.0, 2000.0);
+            let (mut ws_tx, mut ws_rx) = ws.split();
+            let (client_io, bridge_io) = tokio::io::duplex(512 * 1024);
+            let (mut b_rd, mut b_wr) = tokio::io::split(bridge_io);
+            let pump_out = tokio::spawn(async move {
+                let mut buf = vec![0u8; 64 * 1024];
+                while let Ok(n) = b_rd.read(&mut buf).await {
+                    if n == 0 {
+                        let _ = ws_tx.send(Message::Close(None)).await;
+                        break;
+                    }
+                    if ws_tx
+                        .send(Message::Binary(buf[..n].to_vec()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            let pump_in = tokio::spawn(async move {
+                while let Some(Ok(msg)) = ws_rx.next().await {
+                    match msg {
+                        Message::Binary(data) => {
+                            if b_wr.write_all(&data).await.is_err() {
+                                break;
+                            }
+                        }
+                        Message::Close(_) => break,
+                        _ => {}
+                    }
+                }
+                let _ = b_wr.shutdown().await;
+            });
+            let res = self
+                .run_carrier_io(idx, client_io, initial_rtt, "wss-tls13".to_string())
+                .await;
+            pump_out.abort();
+            pump_in.abort();
+            return res;
+        }
+
+        let connector = connector.ok_or_else(|| anyhow!("missing mTLS client config"))?;
         let tcp = tokio::time::timeout(
             Duration::from_secs(10),
             TcpStream::connect(&self.config.relay_addr),
@@ -792,8 +868,21 @@ impl CarrierPool {
         .await??;
         // TCP SYN+ACK + TLS 1.3 handshake is ~2 RTTs
         let initial_rtt = (t0.elapsed().as_secs_f64() * 1000.0 / 2.0).clamp(10.0, 2000.0);
+        self.run_carrier_io(idx, tls, initial_rtt, tune.congestion_control)
+            .await
+    }
 
-        let (rd, wr) = tokio::io::split(tls);
+    async fn run_carrier_io<S>(
+        &self,
+        idx: usize,
+        stream: S,
+        initial_rtt: f64,
+        congestion_control: String,
+    ) -> Result<()>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let (rd, wr) = tokio::io::split(stream);
         let mut rd = tokio::io::BufReader::with_capacity(256 * 1024, rd);
         let mut wr = tokio::io::BufWriter::with_capacity(256 * 1024, wr);
         wr.write_all(skymux_proto::PROTO_MAGIC).await?;
@@ -819,7 +908,7 @@ impl CarrierPool {
                 ewma_rtt_ms: initial_rtt,
                 last_rx: Instant::now(),
                 pending_ping_sent: None,
-                congestion_control: tune.congestion_control,
+                congestion_control,
             }),
             bytes_tx: self.bytes_tx.clone(),
             bytes_rx: self.bytes_rx.clone(),

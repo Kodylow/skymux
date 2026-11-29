@@ -145,6 +145,7 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
             priority_scheduling: true,
             blackhole_watchdog: true,
             mss: Some(1280),
+            auth_token: None,
         },
         cli_tls,
     )

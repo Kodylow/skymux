@@ -149,16 +149,29 @@ class MainActivity : AppCompatActivity() {
             val obj = JSONObject(raw)
             val relay = obj.getString("relay")
             val serverName = obj.optString("server_name", "localhost")
-            val pkiDir = File(filesDir, "pki").apply { mkdirs() }
-            File(pkiDir, "ca.crt").writeText(obj.getString("ca_cert_pem"))
-            File(pkiDir, "client.crt").writeText(obj.getString("client_cert_pem"))
-            File(pkiDir, "client.key").writeText(obj.getString("client_key_pem"))
-            prefs.edit()
-                .putString("relay", relay)
-                .putString("server_name", serverName)
-                .apply()
-            pairInput.setText("")
-            statusView.text = "Saved pairing bundle for relay $relay (SNI: $serverName). Tap Connect."
+            val authToken = obj.optString("auth_token", "")
+            if (relay.startsWith("ws://") || relay.startsWith("wss://")) {
+                require(authToken.isNotBlank()) { "auth_token is required for wss:// relays" }
+                prefs.edit()
+                    .putString("relay", relay)
+                    .putString("server_name", serverName)
+                    .putString("auth_token", authToken)
+                    .apply()
+                pairInput.setText("")
+                statusView.text = "Saved WebSocket relay bundle ($relay). Tap Connect."
+            } else {
+                val pkiDir = File(filesDir, "pki").apply { mkdirs() }
+                File(pkiDir, "ca.crt").writeText(obj.getString("ca_cert_pem"))
+                File(pkiDir, "client.crt").writeText(obj.getString("client_cert_pem"))
+                File(pkiDir, "client.key").writeText(obj.getString("client_key_pem"))
+                prefs.edit()
+                    .putString("relay", relay)
+                    .putString("server_name", serverName)
+                    .remove("auth_token")
+                    .apply()
+                pairInput.setText("")
+                statusView.text = "Saved mTLS pairing bundle for relay $relay (SNI: $serverName). Tap Connect."
+            }
         } catch (e: Exception) {
             statusView.text = "Invalid pairing JSON: ${e.message}"
         }
@@ -180,11 +193,15 @@ class MainActivity : AppCompatActivity() {
     private fun startVpnServiceNow() {
         val relay = prefs.getString("relay", "") ?: return
         val serverName = prefs.getString("server_name", "localhost") ?: "localhost"
+        val authToken = prefs.getString("auth_token", null)
         val intent = Intent(this, SkyMuxVpnService::class.java).apply {
             action = SkyMuxVpnService.ACTION_START
             putExtra(SkyMuxVpnService.EXTRA_RELAY, relay)
             putExtra(SkyMuxVpnService.EXTRA_SERVER_NAME, serverName)
             putExtra(SkyMuxVpnService.EXTRA_PKI_DIR, File(filesDir, "pki").absolutePath)
+            if (!authToken.isNullOrBlank()) {
+                putExtra(SkyMuxVpnService.EXTRA_AUTH_TOKEN, authToken)
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(intent)

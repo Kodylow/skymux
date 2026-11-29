@@ -14,9 +14,14 @@ struct FfiConfig {
     relay: String,
     #[serde(default = "default_server_name")]
     server_name: String,
-    ca_cert_path: String,
-    cert_path: String,
-    key_path: String,
+    #[serde(default)]
+    ca_cert_path: Option<String>,
+    #[serde(default)]
+    cert_path: Option<String>,
+    #[serde(default)]
+    key_path: Option<String>,
+    #[serde(default)]
+    auth_token: Option<String>,
     #[serde(default = "default_carriers")]
     carriers: usize,
     #[serde(default = "default_socks")]
@@ -64,11 +69,28 @@ fn set_last_error(msg: impl Into<String>) {
 
 fn start_inner(cfg_str: &str) -> anyhow::Result<()> {
     let cfg: FfiConfig = serde_json::from_str(cfg_str)?;
-    let tls_cfg = build_client_tls_config(
-        &PathBuf::from(&cfg.ca_cert_path),
-        &PathBuf::from(&cfg.cert_path),
-        &PathBuf::from(&cfg.key_path),
-    )?;
+    let is_ws = cfg.relay.starts_with("ws://") || cfg.relay.starts_with("wss://");
+    let tls_cfg = if is_ws {
+        None
+    } else {
+        let ca = cfg
+            .ca_cert_path
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("ca_cert_path required for mTLS relay"))?;
+        let cert = cfg
+            .cert_path
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("cert_path required for mTLS relay"))?;
+        let key = cfg
+            .key_path
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("key_path required for mTLS relay"))?;
+        Some(build_client_tls_config(
+            &PathBuf::from(ca),
+            &PathBuf::from(cert),
+            &PathBuf::from(key),
+        )?)
+    };
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -83,6 +105,7 @@ fn start_inner(cfg_str: &str) -> anyhow::Result<()> {
         priority_scheduling: true,
         blackhole_watchdog: true,
         mss: Some(1280),
+        auth_token: cfg.auth_token,
     };
 
     let listen_cfg = ClientListenConfig {
@@ -93,7 +116,10 @@ fn start_inner(cfg_str: &str) -> anyhow::Result<()> {
     };
 
     let (pool, listener_handle) = rt.block_on(async move {
-        let pool = CarrierPool::start(pool_cfg, tls_cfg)?;
+        let pool = match tls_cfg {
+            Some(tls) => CarrierPool::start(pool_cfg, tls)?,
+            None => CarrierPool::start_ws(pool_cfg)?,
+        };
         let p_listen = pool.clone();
         let handle = tokio::spawn(async move {
             let _ = run_client_listeners(p_listen, listen_cfg).await;

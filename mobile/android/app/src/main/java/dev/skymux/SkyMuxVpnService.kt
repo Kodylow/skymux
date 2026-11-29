@@ -29,15 +29,21 @@ class SkyMuxVpnService : VpnService() {
         val relay = intent?.getStringExtra(EXTRA_RELAY) ?: return START_NOT_STICKY
         val serverName = intent.getStringExtra(EXTRA_SERVER_NAME) ?: "localhost"
         val pkiDir = intent.getStringExtra(EXTRA_PKI_DIR) ?: filesDir.absolutePath + "/pki"
+        val authToken = intent.getStringExtra(EXTRA_AUTH_TOKEN)
 
         startForegroundNotification()
 
+        val isWs = relay.startsWith("ws://") || relay.startsWith("wss://")
         val cfg = JSONObject().apply {
             put("relay", relay)
             put("server_name", serverName)
-            put("ca_cert_path", "$pkiDir/ca.crt")
-            put("cert_path", "$pkiDir/client.crt")
-            put("key_path", "$pkiDir/client.key")
+            if (isWs && !authToken.isNullOrBlank()) {
+                put("auth_token", authToken)
+            } else {
+                put("ca_cert_path", "$pkiDir/ca.crt")
+                put("cert_path", "$pkiDir/client.crt")
+                put("key_path", "$pkiDir/client.key")
+            }
             put("carriers", 8)
             put("socks_listen", "127.0.0.1:1080")
             put("http_listen", "127.0.0.1:8080")
@@ -111,5 +117,6 @@ class SkyMuxVpnService : VpnService() {
         const val EXTRA_RELAY = "relay"
         const val EXTRA_SERVER_NAME = "server_name"
         const val EXTRA_PKI_DIR = "pki_dir"
+        const val EXTRA_AUTH_TOKEN = "auth_token"
     }
 }

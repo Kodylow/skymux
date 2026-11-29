@@ -7,7 +7,7 @@ use skymux_proto::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
     tune_tcp_stream, EgressPolicy, PROTO_MAGIC,
 };
-use skymux_relay::{run_relay, RelayConfig};
+use skymux_relay::{run_relay, run_ws_relay, RelayConfig};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -62,6 +62,26 @@ enum Cmd {
         edge_ca_cert: Option<PathBuf>,
     },
 
+    /// Run a WebSocket relay (for Replit Reserved VM or behind HTTPS-only airline firewalls)
+    RelayWs {
+        #[arg(long, env = "SKYMUX_WS_LISTEN", default_value = "0.0.0.0:8080")]
+        listen: String,
+        #[arg(long, env = "SKYMUX_AUTH_TOKEN")]
+        auth_token: String,
+        #[arg(long, default_value_t = false)]
+        allow_loopback: bool,
+        #[arg(long, default_value_t = false)]
+        allow_private: bool,
+        #[arg(long, default_value_t = 60)]
+        dns_cache_ttl: u64,
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        priority_scheduling: bool,
+        #[arg(long, default_value_t = 1280)]
+        mss: u32,
+        #[arg(long)]
+        edge_ca_cert: Option<PathBuf>,
+    },
+
     /// Run the local client (SOCKS5 + HTTP CONNECT + 1-RTT Edge Gateway + Flight Deck UI)
     Client {
         #[arg(long)]
@@ -69,11 +89,13 @@ enum Cmd {
         #[arg(long, default_value = "localhost")]
         server_name: String,
         #[arg(long)]
-        ca_cert: PathBuf,
+        ca_cert: Option<PathBuf>,
         #[arg(long)]
-        cert: PathBuf,
+        cert: Option<PathBuf>,
         #[arg(long)]
-        key: PathBuf,
+        key: Option<PathBuf>,
+        #[arg(long, env = "SKYMUX_AUTH_TOKEN")]
+        auth_token: Option<String>,
         #[arg(long, default_value_t = 12)]
         carriers: usize,
         #[arg(long, default_value = "127.0.0.1:1080")]
@@ -123,6 +145,8 @@ enum Cmd {
         server_name: String,
         #[arg(long, default_value = "./pki")]
         pki_dir: PathBuf,
+        #[arg(long, env = "SKYMUX_AUTH_TOKEN")]
+        auth_token: Option<String>,
         #[arg(long, default_value_t = 8)]
         carriers: usize,
     },
@@ -249,12 +273,46 @@ async fn main() -> Result<()> {
             };
             run_relay(relay_cfg, tls_cfg).await?;
         }
+        Cmd::RelayWs {
+            listen,
+            auth_token,
+            allow_loopback,
+            allow_private,
+            dns_cache_ttl,
+            priority_scheduling,
+            mss,
+            edge_ca_cert,
+        } => {
+            let listen_addr = if listen == "0.0.0.0:8080" {
+                match std::env::var("PORT") {
+                    Ok(p) if !p.is_empty() => format!("0.0.0.0:{p}"),
+                    _ => listen,
+                }
+            } else {
+                listen
+            };
+            let relay_cfg = RelayConfig {
+                listen_addr,
+                egress_policy: EgressPolicy {
+                    allow_loopback,
+                    allow_private,
+                    allowed_ports: None,
+                },
+                mss: Some(mss),
+                dns_cache_ttl_secs: dns_cache_ttl,
+                priority_scheduling,
+                max_streams_per_carrier: 256,
+                edge_ca_cert,
+            };
+            run_ws_relay(relay_cfg, auth_token).await?;
+        }
         Cmd::Client {
             relay,
             server_name,
             ca_cert,
             cert,
             key,
+            auth_token,
             carriers,
             socks_listen,
             http_listen,
@@ -265,7 +323,7 @@ async fn main() -> Result<()> {
             priority_scheduling,
             blackhole_watchdog,
         } => {
-            let tls_cfg = build_client_tls_config(&ca_cert, &cert, &key)?;
+            let is_ws = relay.starts_with("ws://") || relay.starts_with("wss://");
             let pool_cfg = PoolConfig {
                 relay_addr: relay,
                 server_name,
@@ -274,8 +332,17 @@ async fn main() -> Result<()> {
                 priority_scheduling,
                 blackhole_watchdog,
                 mss: Some(1280),
+                auth_token,
             };
-            let pool = CarrierPool::start(pool_cfg, tls_cfg)?;
+            let pool = if is_ws {
+                CarrierPool::start_ws(pool_cfg)?
+            } else {
+                let ca = ca_cert.ok_or_else(|| anyhow!("--ca-cert required for mTLS relay"))?;
+                let c = cert.ok_or_else(|| anyhow!("--cert required for mTLS relay"))?;
+                let k = key.ok_or_else(|| anyhow!("--key required for mTLS relay"))?;
+                let tls_cfg = build_client_tls_config(&ca, &c, &k)?;
+                CarrierPool::start(pool_cfg, tls_cfg)?
+            };
             let rewrite_lan = |addr: String| -> String {
                 if lan_share {
                     addr.replacen("127.0.0.1:", "0.0.0.0:", 1)
@@ -312,20 +379,33 @@ async fn main() -> Result<()> {
             relay,
             server_name,
             pki_dir,
+            auth_token,
             carriers,
         } => {
-            let ca_pem = std::fs::read_to_string(pki_dir.join("ca.crt"))?;
-            let cert_pem = std::fs::read_to_string(pki_dir.join("client.crt"))?;
-            let key_pem = std::fs::read_to_string(pki_dir.join("client.key"))?;
-            let bundle = serde_json::json!({
-                "schema": "skymux-pair-v1",
-                "relay": relay,
-                "server_name": server_name,
-                "carriers": carriers,
-                "ca_cert_pem": ca_pem,
-                "client_cert_pem": cert_pem,
-                "client_key_pem": key_pem,
-            });
+            let bundle = if relay.starts_with("ws://") || relay.starts_with("wss://") {
+                let tok = auth_token
+                    .ok_or_else(|| anyhow!("--auth-token required for ws:// or wss:// pairing"))?;
+                serde_json::json!({
+                    "schema": "skymux-pair-v1",
+                    "relay": relay,
+                    "server_name": server_name,
+                    "carriers": carriers,
+                    "auth_token": tok,
+                })
+            } else {
+                let ca_pem = std::fs::read_to_string(pki_dir.join("ca.crt"))?;
+                let cert_pem = std::fs::read_to_string(pki_dir.join("client.crt"))?;
+                let key_pem = std::fs::read_to_string(pki_dir.join("client.key"))?;
+                serde_json::json!({
+                    "schema": "skymux-pair-v1",
+                    "relay": relay,
+                    "server_name": server_name,
+                    "carriers": carriers,
+                    "ca_cert_pem": ca_pem,
+                    "client_cert_pem": cert_pem,
+                    "client_key_pem": key_pem,
+                })
+            };
             println!("{}", serde_json::to_string(&bundle)?);
         }
         Cmd::BenchOrigin { listen } => run_bench_origin(&listen).await?,
