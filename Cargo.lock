@@ -713,6 +713,8 @@ dependencies = [
  "anyhow",
  "clap",
  "ring",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "skymux-client",
@@ -724,6 +726,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "tracing-subscriber",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -820,6 +823,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "futures-util",
+ "ring",
  "rustls",
  "rustls-pki-types",
  "serde_json",
