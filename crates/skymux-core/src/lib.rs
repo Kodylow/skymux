@@ -65,6 +65,7 @@ pub struct PoolMetrics {
     pub blackhole_evictions: u64,
     pub hedged_failovers: u64,
     pub edge_requests: u64,
+    pub edge_cache_hits: u64,
     pub zstd_raw_bytes: u64,
     pub zstd_wire_bytes: u64,
     pub bytes_tx: u64,
@@ -286,6 +287,7 @@ pub struct CarrierPool {
     blackhole_evictions: Arc<AtomicU64>,
     hedged_failovers: Arc<AtomicU64>,
     edge_requests: AtomicU64,
+    edge_cache_hits: AtomicU64,
     zstd_raw_bytes: AtomicU64,
     zstd_wire_bytes: AtomicU64,
     bytes_tx: Arc<AtomicU64>,
@@ -305,6 +307,7 @@ impl CarrierPool {
             blackhole_evictions: Arc::new(AtomicU64::new(0)),
             hedged_failovers: Arc::new(AtomicU64::new(0)),
             edge_requests: AtomicU64::new(0),
+            edge_cache_hits: AtomicU64::new(0),
             zstd_raw_bytes: AtomicU64::new(0),
             zstd_wire_bytes: AtomicU64::new(0),
             bytes_tx: Arc::new(AtomicU64::new(0)),
@@ -357,6 +360,7 @@ impl CarrierPool {
             blackhole_evictions: self.blackhole_evictions.load(Ordering::Relaxed),
             hedged_failovers: self.hedged_failovers.load(Ordering::Relaxed),
             edge_requests: self.edge_requests.load(Ordering::Relaxed),
+            edge_cache_hits: self.edge_cache_hits.load(Ordering::Relaxed),
             zstd_raw_bytes: self.zstd_raw_bytes.load(Ordering::Relaxed),
             zstd_wire_bytes: self.zstd_wire_bytes.load(Ordering::Relaxed),
             bytes_tx: self.bytes_tx.load(Ordering::Relaxed),
@@ -474,6 +478,10 @@ impl CarrierPool {
     pub fn record_edge_compression(&self, raw_bytes: u64, wire_bytes: u64) {
         self.zstd_raw_bytes.fetch_add(raw_bytes, Ordering::Relaxed);
         self.zstd_wire_bytes.fetch_add(wire_bytes, Ordering::Relaxed);
+    }
+
+    pub fn record_edge_cache_hit(&self) {
+        self.edge_cache_hits.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Send a 1-RTT Ground-Side Edge HTTP/HTTPS request on a carrier and return (carrier_id, rx).

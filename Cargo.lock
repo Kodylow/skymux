@@ -574,6 +574,7 @@ dependencies = [
  "serde_json",
  "skymux-core",
  "skymux-proto",
+ "skymux-relay",
  "tokio",
  "tracing",
  "zstd",
@@ -591,6 +592,19 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+]
+
+[[package]]
+name = "skymux-ffi"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "skymux-client",
+ "skymux-core",
+ "skymux-proto",
+ "tokio",
 ]
 
 [[package]]

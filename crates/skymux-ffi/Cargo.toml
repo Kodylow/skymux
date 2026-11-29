@@ -1,0 +1,18 @@
+[package]
+name = "skymux-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "skymux_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+skymux-client = { path = "../skymux-client" }
+skymux-core = { path = "../skymux-core" }
+skymux-proto = { path = "../skymux-proto" }
+tokio.workspace = true

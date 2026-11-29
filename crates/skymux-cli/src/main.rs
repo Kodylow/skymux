@@ -80,6 +80,9 @@ enum Cmd {
         accel_listen: Option<String>,
         #[arg(long)]
         control_listen: Option<String>,
+        /// Cabin Hub mode: bind SOCKS5/HTTP/Flight Deck on 0.0.0.0 so Android & iOS phones on the same Wi-Fi/hotspot can pair via /proxy.pac
+        #[arg(long, default_value_t = false)]
+        lan_share: bool,
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         optimistic_open: bool,
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
@@ -213,6 +216,7 @@ async fn main() -> Result<()> {
             http_listen,
             accel_listen,
             control_listen,
+            lan_share,
             optimistic_open,
             priority_scheduling,
             blackhole_watchdog,
@@ -228,11 +232,23 @@ async fn main() -> Result<()> {
                 mss: Some(1280),
             };
             let pool = CarrierPool::start(pool_cfg, tls_cfg)?;
+            let rewrite_lan = |addr: String| -> String {
+                if lan_share {
+                    addr.replacen("127.0.0.1:", "0.0.0.0:", 1)
+                } else {
+                    addr
+                }
+            };
+            let ctrl = match control_listen {
+                Some(c) => Some(rewrite_lan(c)),
+                None if lan_share => Some("0.0.0.0:19840".to_string()),
+                None => None,
+            };
             let listen_cfg = ClientListenConfig {
-                socks_listen,
-                http_listen,
-                accel_listen,
-                control_listen,
+                socks_listen: rewrite_lan(socks_listen),
+                http_listen: rewrite_lan(http_listen),
+                accel_listen: accel_listen.map(rewrite_lan),
+                control_listen: ctrl,
             };
             run_client_listeners(pool, listen_cfg).await?;
         }

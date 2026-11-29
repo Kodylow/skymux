@@ -6,6 +6,7 @@ members = [
     "crates/skymux-relay",
     "crates/skymux-client",
     "crates/skymux-cli",
+    "crates/skymux-ffi",
 ]
 
 [workspace.package]

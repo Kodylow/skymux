@@ -455,6 +455,7 @@ pub fn parse_server_name(name: &str) -> Result<ServerName<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncWriteExt;
 
     #[test]
     fn frame_roundtrip_and_egress_policy() {
@@ -464,9 +465,63 @@ mod tests {
         assert_eq!(p, 443);
 
         let policy = EgressPolicy::default();
-        assert!(policy.check_addr("127.0.0.1:443".parse().unwrap()).is_err());
-        assert!(policy.check_addr("10.0.0.1:443".parse().unwrap()).is_err());
-        assert!(policy.check_addr("169.254.169.254:80".parse().unwrap()).is_err());
+        // Loopback, RFC1918, CGNAT, cloud metadata, IPv6 loopback/ULA/link-local, IPv4-mapped IPv6
+        for blocked in [
+            "127.0.0.1:443",
+            "10.0.0.1:443",
+            "172.16.0.5:443",
+            "192.168.1.1:80",
+            "100.64.0.1:443",
+            "169.254.169.254:80",
+            "[::1]:443",
+            "[fc00::1]:443",
+            "[fe80::1]:443",
+            "[::ffff:127.0.0.1]:443",
+            "[::ffff:10.0.0.1]:443",
+            "[::ffff:169.254.169.254]:80",
+        ] {
+            assert!(
+                policy.check_addr(blocked.parse().unwrap()).is_err(),
+                "expected {blocked} to be blocked by default SSRF policy"
+            );
+        }
         assert!(policy.check_addr("93.184.216.34:443".parse().unwrap()).is_ok());
+        assert!(policy.check_addr("1.1.1.1:443".parse().unwrap()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn codec_roundtrip_and_invalid_frames() {
+        let (mut a, mut b) = tokio::io::duplex(64 * 1024);
+        let frames = vec![
+            Frame::open(7, "api.example.com", 443),
+            Frame::new(FrameType::Data, 7, Bytes::from_static(b"hello satellite")),
+            Frame::new(FrameType::EdgeReq, 9, Bytes::from_static(b"{\"method\":\"GET\"}")),
+            Frame::new(FrameType::EdgeRespZstd, 9, Bytes::from_static(b"\x28\xb5\x2f\xfd")),
+            Frame::ping(1, 123456),
+            Frame::new(FrameType::Fin, 7, Bytes::new()),
+        ];
+        for f in &frames {
+            write_frame(&mut a, f).await.unwrap();
+        }
+        drop(a);
+        for expected in &frames {
+            let got = read_frame(&mut b).await.unwrap();
+            assert_eq!(got.frame_type, expected.frame_type);
+            assert_eq!(got.stream_id, expected.stream_id);
+            assert_eq!(got.payload, expected.payload);
+        }
+        assert!(read_frame(&mut b).await.is_err());
+
+        // Invalid frame type must error cleanly
+        let (mut c, mut d) = tokio::io::duplex(64);
+        c.write_all(&[0xFF, 0, 0, 0, 1, 0, 0, 0, 0]).await.unwrap();
+        drop(c);
+        assert!(read_frame(&mut d).await.is_err());
+
+        // Truncated payload must error cleanly
+        let (mut e, mut f) = tokio::io::duplex(64);
+        e.write_all(&[FrameType::Data as u8, 0, 0, 0, 1, 0, 0, 0, 10, 1, 2]).await.unwrap();
+        drop(e);
+        assert!(read_frame(&mut f).await.is_err());
     }
 }

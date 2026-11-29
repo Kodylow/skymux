@@ -2,14 +2,109 @@ use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use skymux_core::{CarrierPool, MuxStream, StreamEvent};
 use skymux_proto::{EdgeRequest, MAX_CHUNK_LEN};
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::RwLock;
 use tracing::{debug, info};
 
 const FLIGHT_DECK_HTML: &str = include_str!("flight_deck.html");
+
+struct CachedResponse {
+    raw_http: Bytes,
+    fresh_until: Instant,
+    stale_until: Instant,
+}
+
+struct EdgeCache {
+    entries: RwLock<HashMap<String, CachedResponse>>,
+    max_entries: usize,
+}
+
+impl EdgeCache {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            entries: RwLock::new(HashMap::new()),
+            max_entries,
+        }
+    }
+
+    async fn get(&self, key: &str) -> Option<(Bytes, bool)> {
+        let now = Instant::now();
+        let map = self.entries.read().await;
+        let entry = map.get(key)?;
+        if now <= entry.fresh_until {
+            Some((entry.raw_http.clone(), false)) // fresh hit
+        } else if now <= entry.stale_until {
+            Some((entry.raw_http.clone(), true)) // stale-while-revalidate hit
+        } else {
+            None
+        }
+    }
+
+    async fn insert(&self, key: String, raw_http: Bytes, max_age_secs: u64) {
+        let now = Instant::now();
+        let fresh = Duration::from_secs(max_age_secs);
+        let stale = Duration::from_secs(max_age_secs.saturating_mul(2).max(30));
+        let mut map = self.entries.write().await;
+        if map.len() >= self.max_entries {
+            map.retain(|_, v| now <= v.stale_until);
+            if map.len() >= self.max_entries {
+                if let Some(first_key) = map.keys().next().cloned() {
+                    map.remove(&first_key);
+                }
+            }
+        }
+        map.insert(
+            key,
+            CachedResponse {
+                raw_http,
+                fresh_until: now + fresh,
+                stale_until: now + stale,
+            },
+        );
+    }
+}
+
+/// Parse RFC 9111 Cache-Control from raw HTTP/1.1 response bytes.
+/// Returns Some(max_age_secs) only for cacheable 200 OK responses without no-store/private.
+fn parse_cacheable_max_age(raw_http: &[u8]) -> Option<u64> {
+    let header_end = raw_http
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(raw_http.len().min(4096));
+    let head = std::str::from_utf8(&raw_http[..header_end]).ok()?;
+    let mut lines = head.lines();
+    let status_line = lines.next()?;
+    if !status_line.contains(" 200 ") {
+        return None;
+    }
+    let mut max_age: Option<u64> = None;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("cache-control") {
+                let lower = v.to_ascii_lowercase();
+                if lower.contains("no-store") || lower.contains("private") || lower.contains("no-cache") {
+                    return None;
+                }
+                for part in lower.split(',') {
+                    let p = part.trim();
+                    if let Some(secs_str) = p.strip_prefix("max-age=") {
+                        if let Ok(secs) = secs_str.trim().parse::<u64>() {
+                            if secs > 0 {
+                                max_age = Some(secs.min(86400));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    max_age
+}
 
 #[derive(Debug, Clone)]
 pub struct ClientListenConfig {
@@ -33,6 +128,8 @@ impl Default for ClientListenConfig {
 pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfig) -> Result<()> {
     let socks_listener = TcpListener::bind(&cfg.socks_listen).await?;
     let http_listener = TcpListener::bind(&cfg.http_listen).await?;
+    let http_proxy_port = http_listener.local_addr()?.port();
+    let edge_cache = Arc::new(EdgeCache::new(512));
 
     info!(
         socks = %cfg.socks_listen,
@@ -81,14 +178,16 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
     let _accel_task = if let Some(accel_addr) = cfg.accel_listen {
         let accel_listener = TcpListener::bind(&accel_addr).await?;
         let p_accel = pool.clone();
+        let c_accel = edge_cache.clone();
         Some(tokio::spawn(async move {
             loop {
                 match accel_listener.accept().await {
                     Ok((stream, _)) => {
                         let _ = stream.set_nodelay(true);
                         let p = p_accel.clone();
+                        let c = c_accel.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = handle_accel_edge(stream, p).await {
+                            if let Err(e) = handle_accel_edge(stream, p, c).await {
                                 debug!(error = %e, "1-RTT edge session ended");
                             }
                         });
@@ -110,7 +209,7 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
                     Ok((stream, _)) => {
                         let p = p_ctrl.clone();
                         tokio::spawn(async move {
-                            let _ = handle_control_http(stream, p).await;
+                            let _ = handle_control_http(stream, p, http_proxy_port).await;
                         });
                     }
                     Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
@@ -438,67 +537,14 @@ async fn bridge_stream(
     Ok(())
 }
 
-async fn handle_accel_edge(local: TcpStream, pool: Arc<CarrierPool>) -> Result<()> {
-    let mut br = BufReader::new(local);
-    let mut req_line = String::new();
-    let n = tokio::time::timeout(Duration::from_secs(10), br.read_line(&mut req_line)).await??;
-    if n == 0 {
-        return Ok(());
-    }
-    let parts: Vec<&str> = req_line.trim().split_whitespace().collect();
-    if parts.len() < 3 {
-        return Err(anyhow!("malformed 1-RTT edge request line"));
-    }
-    let (method, target) = (parts[0].to_string(), parts[1].to_string());
-
-    let mut headers = Vec::new();
-    let mut content_len: usize = 0;
-    loop {
-        let mut hl = String::new();
-        let m = br.read_line(&mut hl).await?;
-        if m == 0 || hl == "\r\n" || hl == "\n" {
-            break;
-        }
-        if let Some((k, v)) = hl.split_once(':') {
-            let kt = k.trim().to_string();
-            let vt = v.trim().to_string();
-            if kt.eq_ignore_ascii_case("content-length") {
-                content_len = vt.parse::<usize>().unwrap_or(0).min(1024 * 1024);
-            }
-            headers.push((kt, vt));
-        }
-    }
-
-    let mut body = vec![0u8; content_len];
-    if content_len > 0 {
-        br.read_exact(&mut body).await?;
-    }
-    let mut local = br.into_inner();
-
-    // Accept either `GET https://host/path` or `GET /fetch?url=https://...`
-    let url = if target.starts_with("http://") || target.starts_with("https://") {
-        target
-    } else if let Some(u) = target.strip_prefix("/?url=").or_else(|| target.strip_prefix("/fetch?url=")) {
-        u.to_string()
-    } else {
-        let _ = local
-            .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 38\r\nConnection: close\r\n\r\nExpected full URL or /fetch?url=<url>\n")
-            .await;
-        return Ok(());
-    };
-
-    let edge_req = EdgeRequest {
-        method: method.clone(),
-        url,
-        headers,
-        body,
-    };
+async fn fetch_edge_over_pool(
+    pool: &Arc<CarrierPool>,
+    edge_req: EdgeRequest,
+    idempotent: bool,
+) -> Result<Option<Bytes>> {
     let payload = Bytes::from(serde_json::to_vec(&edge_req)?);
-    let idempotent = matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS");
-
     let (cid1, mut rx1) = pool.send_edge_request(payload.clone(), None).await?;
     let ev = if idempotent && pool.config().blackhole_watchdog {
-        // Proactive dual-carrier 1-RTT Edge race for idempotent requests!
         if let Ok((_, mut rx2)) = pool.send_edge_request(payload, Some(cid1)).await {
             tokio::select! {
                 r1 = tokio::time::timeout(Duration::from_secs(12), rx1.recv()) => {
@@ -530,13 +576,119 @@ async fn handle_accel_edge(local: TcpStream, pool: Arc<CarrierPool>) -> Result<(
             let raw = zstd::bulk::decompress(&compressed, 8 * 1024 * 1024)
                 .map_err(|e| anyhow!("zstd decompress failed: {e}"))?;
             pool.record_edge_compression(raw.len() as u64, wire_len);
-            local.write_all(&raw).await?;
+            Ok(Some(Bytes::from(raw)))
         }
         Some(StreamEvent::EdgeResp(raw)) => {
             pool.record_edge_compression(raw.len() as u64, raw.len() as u64);
+            Ok(Some(raw))
+        }
+        _ => Ok(None),
+    }
+}
+
+async fn handle_accel_edge(
+    local: TcpStream,
+    pool: Arc<CarrierPool>,
+    cache: Arc<EdgeCache>,
+) -> Result<()> {
+    let mut br = BufReader::new(local);
+    let mut req_line = String::new();
+    let n = tokio::time::timeout(Duration::from_secs(10), br.read_line(&mut req_line)).await??;
+    if n == 0 {
+        return Ok(());
+    }
+    let parts: Vec<&str> = req_line.trim().split_whitespace().collect();
+    if parts.len() < 3 {
+        return Err(anyhow!("malformed 1-RTT edge request line"));
+    }
+    let (method, target) = (parts[0].to_string(), parts[1].to_string());
+
+    let mut headers = Vec::new();
+    let mut content_len: usize = 0;
+    let mut has_auth_or_nocache = false;
+    loop {
+        let mut hl = String::new();
+        let m = br.read_line(&mut hl).await?;
+        if m == 0 || hl == "\r\n" || hl == "\n" {
+            break;
+        }
+        if let Some((k, v)) = hl.split_once(':') {
+            let kt = k.trim().to_string();
+            let vt = v.trim().to_string();
+            if kt.eq_ignore_ascii_case("content-length") {
+                content_len = vt.parse::<usize>().unwrap_or(0).min(1024 * 1024);
+            }
+            if kt.eq_ignore_ascii_case("authorization")
+                || kt.eq_ignore_ascii_case("cookie")
+                || (kt.eq_ignore_ascii_case("cache-control")
+                    && (vt.to_ascii_lowercase().contains("no-cache")
+                        || vt.to_ascii_lowercase().contains("no-store")))
+            {
+                has_auth_or_nocache = true;
+            }
+            headers.push((kt, vt));
+        }
+    }
+
+    let mut body = vec![0u8; content_len];
+    if content_len > 0 {
+        br.read_exact(&mut body).await?;
+    }
+    let mut local = br.into_inner();
+
+    // Accept either `GET https://host/path` or `GET /fetch?url=https://...`
+    let url = if target.starts_with("http://") || target.starts_with("https://") {
+        target
+    } else if let Some(u) = target.strip_prefix("/?url=").or_else(|| target.strip_prefix("/fetch?url=")) {
+        u.to_string()
+    } else {
+        let _ = local
+            .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 38\r\nConnection: close\r\n\r\nExpected full URL or /fetch?url=<url>\n")
+            .await;
+        return Ok(());
+    };
+
+    let cacheable_req = method == "GET" && body.is_empty() && !has_auth_or_nocache;
+    if cacheable_req {
+        if let Some((cached_raw, is_stale)) = cache.get(&url).await {
+            pool.record_edge_cache_hit();
+            local.write_all(&cached_raw).await?;
+            if is_stale {
+                // Stale-while-revalidate: refresh asynchronously over 1-RTT without blocking caller
+                let p_bg = pool.clone();
+                let c_bg = cache.clone();
+                let u_bg = url.clone();
+                let req_bg = EdgeRequest { method, url, headers, body };
+                tokio::spawn(async move {
+                    if let Ok(Some(fresh)) = fetch_edge_over_pool(&p_bg, req_bg, true).await {
+                        if let Some(max_age) = parse_cacheable_max_age(&fresh) {
+                            c_bg.insert(u_bg, fresh, max_age).await;
+                        }
+                    }
+                });
+            }
+            return Ok(());
+        }
+    }
+
+    let idempotent = matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS");
+    let edge_req = EdgeRequest {
+        method,
+        url: url.clone(),
+        headers,
+        body,
+    };
+
+    match fetch_edge_over_pool(&pool, edge_req, idempotent).await? {
+        Some(raw) => {
+            if cacheable_req {
+                if let Some(max_age) = parse_cacheable_max_age(&raw) {
+                    cache.insert(url, raw.clone(), max_age).await;
+                }
+            }
             local.write_all(&raw).await?;
         }
-        _ => {
+        None => {
             let _ = local
                 .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 21\r\nConnection: close\r\n\r\nEdge request failed\r\n")
                 .await;
@@ -545,8 +697,8 @@ async fn handle_accel_edge(local: TcpStream, pool: Arc<CarrierPool>) -> Result<(
     Ok(())
 }
 
-async fn handle_control_http(mut stream: TcpStream, pool: Arc<CarrierPool>) -> Result<()> {
-    let mut buf = [0u8; 1024];
+async fn handle_control_http(mut stream: TcpStream, pool: Arc<CarrierPool>, http_proxy_port: u16) -> Result<()> {
+    let mut buf = [0u8; 2048];
     let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf)).await??;
     if n == 0 {
         return Ok(());
@@ -557,6 +709,12 @@ async fn handle_control_http(mut stream: TcpStream, pool: Arc<CarrierPool>) -> R
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .unwrap_or("/");
+    let host_header = req
+        .lines()
+        .find(|l| l.to_ascii_lowercase().starts_with("host:"))
+        .and_then(|l| l.split_once(':'))
+        .map(|(_, v)| v.trim().split(':').next().unwrap_or("127.0.0.1"))
+        .unwrap_or("127.0.0.1");
 
     let (status, content_type, body) = match path {
         "/" | "/index.html" => ("200 OK", "text/html; charset=utf-8", FLIGHT_DECK_HTML.to_string()),
@@ -564,6 +722,36 @@ async fn handle_control_http(mut stream: TcpStream, pool: Arc<CarrierPool>) -> R
         "/status" | "/metrics" => {
             let m = pool.metrics().await;
             ("200 OK", "application/json", serde_json::to_string_pretty(&m)?)
+        }
+        "/proxy.pac" => {
+            // Universal Android / iOS / macOS / Windows PAC with automatic airline captive-portal bypass!
+            let pac = format!(
+                r#"function FindProxyForURL(url, host) {{
+  if (isPlainHostName(host) ||
+      shExpMatch(host, "localhost") ||
+      shExpMatch(host, "127.*") ||
+      shExpMatch(host, "10.*") ||
+      shExpMatch(host, "192.168.*") ||
+      shExpMatch(host, "172.16.*") ||
+      shExpMatch(host, "*.local") ||
+      dnsDomainIs(host, "captive.apple.com") ||
+      dnsDomainIs(host, "connectivitycheck.gstatic.com") ||
+      dnsDomainIs(host, "clients3.google.com") ||
+      dnsDomainIs(host, "msftconnecttest.com") ||
+      shExpMatch(host, "*.gogoinflight.com") ||
+      shExpMatch(host, "*.viasat.com") ||
+      shExpMatch(host, "*.panasonic.aero") ||
+      shExpMatch(host, "*.inflightinternet.com") ||
+      shExpMatch(host, "*.aainflight.com") ||
+      shExpMatch(host, "*.unitedwifi.com") ||
+      shExpMatch(host, "*.deltawifi.com")) {{
+    return "DIRECT";
+  }}
+  return "PROXY {host_header}:{http_proxy_port}; DIRECT";
+}}
+"#
+            );
+            ("200 OK", "application/x-ns-proxy-autoconfig", pac)
         }
         _ => ("404 Not Found", "application/json", "{\"error\":\"not found\"}\n".to_string()),
     };
