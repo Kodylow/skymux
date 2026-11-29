@@ -1,1 +1,2 @@
 - [Replit Rust toolchains](replit-rust-toolchains.md) — a downloaded newer Rust may install successfully but fail to execute under the imported Nix runtime.
+- [Pure Rust only (no TypeScript)](pure-rust-no-ts.md) — keep the entire SkyMux backend, billing, and tooling in pure Rust; never introduce TypeScript or Node.js.
