@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
-use skymux_core::{CarrierPool, MuxStream, StreamEvent};
+use skymux_core::{AbProbeModeStats, AbProbeRun, CarrierPool, MuxStream, StreamEvent};
 use skymux_proto::{EdgeRequest, MAX_CHUNK_LEN};
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -178,6 +178,8 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
         }
     });
 
+    let socks_addr_for_ctrl = cfg.socks_listen.clone();
+    let accel_addr_for_ctrl = cfg.accel_listen.clone();
     let _accel_task = if let Some(accel_addr) = cfg.accel_listen {
         let accel_listener = TcpListener::bind(&accel_addr).await?;
         let p_accel = pool.clone();
@@ -211,8 +213,11 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
                 match ctrl_listener.accept().await {
                     Ok((stream, _)) => {
                         let p = p_ctrl.clone();
+                        let s_addr = socks_addr_for_ctrl.clone();
+                        let a_addr = accel_addr_for_ctrl.clone();
                         tokio::spawn(async move {
-                            let _ = handle_control_http(stream, p, http_proxy_port).await;
+                            let _ = handle_control_http(stream, p, http_proxy_port, s_addr, a_addr)
+                                .await;
                         });
                     }
                     Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
@@ -731,10 +736,253 @@ async fn handle_accel_edge(
     Ok(())
 }
 
+fn parse_http_url_parts(url: &str) -> Result<(String, u16, String)> {
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| anyhow!("probe url must start with http://"))?;
+    let (hostport, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
+        None => (rest, "/".to_string()),
+    };
+    let (host, port) = match hostport.rsplit_once(':') {
+        Some((h, p)) => (h.to_string(), p.parse::<u16>()?),
+        None => (hostport.to_string(), 80u16),
+    };
+    Ok((host, port, path))
+}
+
+async fn probe_http_direct(host: &str, port: u16, path: &str) -> Result<usize> {
+    let mut s =
+        tokio::time::timeout(Duration::from_secs(8), TcpStream::connect((host, port))).await??;
+    let _ = s.set_nodelay(true);
+    let req = format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
+    s.write_all(req.as_bytes()).await?;
+    let mut buf = vec![0u8; 32 * 1024];
+    let mut total = 0usize;
+    loop {
+        let n = tokio::time::timeout(Duration::from_secs(8), s.read(&mut buf)).await??;
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    Ok(total)
+}
+
+async fn probe_http_via_socks(
+    socks_addr: &str,
+    host: &str,
+    port: u16,
+    path: &str,
+) -> Result<usize> {
+    let connect_addr = socks_addr.replacen("0.0.0.0:", "127.0.0.1:", 1);
+    let mut s =
+        tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(&connect_addr)).await??;
+    let _ = s.set_nodelay(true);
+    s.write_all(&[0x05, 0x01, 0x00]).await?;
+    let mut rep = [0u8; 2];
+    s.read_exact(&mut rep).await?;
+    if rep != [0x05, 0x00] {
+        return Err(anyhow!("socks5 greeting rejected"));
+    }
+    let mut req = Vec::with_capacity(7 + host.len());
+    req.extend_from_slice(&[0x05, 0x01, 0x00, 0x03, host.len() as u8]);
+    req.extend_from_slice(host.as_bytes());
+    req.extend_from_slice(&port.to_be_bytes());
+    s.write_all(&req).await?;
+    let mut hdr = [0u8; 4];
+    s.read_exact(&mut hdr).await?;
+    if hdr[1] != 0x00 {
+        return Err(anyhow!("socks5 connect err {}", hdr[1]));
+    }
+    match hdr[3] {
+        0x01 => {
+            let mut skip = [0u8; 6];
+            s.read_exact(&mut skip).await?;
+        }
+        0x03 => {
+            let mut l = [0u8; 1];
+            s.read_exact(&mut l).await?;
+            let mut skip = vec![0u8; l[0] as usize + 2];
+            s.read_exact(&mut skip).await?;
+        }
+        0x04 => {
+            let mut skip = [0u8; 18];
+            s.read_exact(&mut skip).await?;
+        }
+        _ => return Err(anyhow!("bad socks5 atyp")),
+    }
+    let http_req =
+        format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
+    s.write_all(http_req.as_bytes()).await?;
+    let mut buf = vec![0u8; 32 * 1024];
+    let mut total = 0usize;
+    loop {
+        let n = tokio::time::timeout(Duration::from_secs(8), s.read(&mut buf)).await??;
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    Ok(total)
+}
+
+async fn probe_http_via_edge(accel_addr: &str, full_url: &str) -> Result<usize> {
+    let connect_addr = accel_addr.replacen("0.0.0.0:", "127.0.0.1:", 1);
+    let mut s =
+        tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(&connect_addr)).await??;
+    let _ = s.set_nodelay(true);
+    let http_req = format!(
+        "GET /fetch?url={full_url} HTTP/1.1\r\nHost: {connect_addr}\r\nConnection: close\r\n\r\n"
+    );
+    s.write_all(http_req.as_bytes()).await?;
+    let mut buf = vec![0u8; 32 * 1024];
+    let mut total = 0usize;
+    loop {
+        let n = tokio::time::timeout(Duration::from_secs(8), s.read(&mut buf)).await??;
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    Ok(total)
+}
+
+fn summarize_probe_samples(
+    samples: Vec<f64>,
+    total: usize,
+    bytes: usize,
+    last_error: Option<String>,
+) -> AbProbeModeStats {
+    let mut sorted = samples.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let p50 = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
+    let p95 = sorted
+        .get(((sorted.len().saturating_sub(1)) * 95) / 100)
+        .copied()
+        .unwrap_or(0.0);
+    AbProbeModeStats {
+        ok: samples.len(),
+        total,
+        samples_ms: samples,
+        p50_ms: (p50 * 10.0).round() / 10.0,
+        p95_ms: (p95 * 10.0).round() / 10.0,
+        bytes,
+        last_error,
+    }
+}
+
+pub async fn run_ab_probe(
+    pool: &CarrierPool,
+    socks_addr: &str,
+    accel_addr: Option<&str>,
+    target_url: &str,
+    rounds: usize,
+) -> Result<AbProbeRun> {
+    let rounds = rounds.clamp(1, 10);
+    let (host, port, path) = parse_http_url_parts(target_url)?;
+
+    let mut direct_ms = Vec::new();
+    let mut direct_bytes = 0usize;
+    let mut direct_err = None;
+
+    let mut socks_ms = Vec::new();
+    let mut socks_bytes = 0usize;
+    let mut socks_err = None;
+
+    let mut edge_ms = Vec::new();
+    let mut edge_bytes = 0usize;
+    let mut edge_err = None;
+
+    // Interleaved ABABAB trials so changing satellite/Wi-Fi conditions hit every mode equally
+    for _ in 0..rounds {
+        let t0 = Instant::now();
+        match probe_http_direct(&host, port, &path).await {
+            Ok(n) => {
+                direct_ms.push((t0.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0);
+                direct_bytes += n;
+            }
+            Err(e) => direct_err = Some(e.to_string()),
+        }
+
+        let t1 = Instant::now();
+        match probe_http_via_socks(socks_addr, &host, port, &path).await {
+            Ok(n) => {
+                socks_ms.push((t1.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0);
+                socks_bytes += n;
+            }
+            Err(e) => socks_err = Some(e.to_string()),
+        }
+
+        if let Some(a_addr) = accel_addr {
+            let t2 = Instant::now();
+            match probe_http_via_edge(a_addr, target_url).await {
+                Ok(n) => {
+                    edge_ms.push((t2.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0);
+                    edge_bytes += n;
+                }
+                Err(e) => edge_err = Some(e.to_string()),
+            }
+        }
+    }
+
+    let baseline_direct = summarize_probe_samples(direct_ms, rounds, direct_bytes, direct_err);
+    let skymux_socks_e2e = summarize_probe_samples(socks_ms, rounds, socks_bytes, socks_err);
+    let skymux_edge_1rtt =
+        accel_addr.map(|_| summarize_probe_samples(edge_ms, rounds, edge_bytes, edge_err));
+
+    let socks_vs_direct_speedup = if baseline_direct.p50_ms > 0.0 && skymux_socks_e2e.p50_ms > 0.0 {
+        Some(((baseline_direct.p50_ms / skymux_socks_e2e.p50_ms) * 100.0).round() / 100.0)
+    } else {
+        None
+    };
+    let edge_vs_direct_speedup = skymux_edge_1rtt.as_ref().and_then(|e| {
+        if baseline_direct.p50_ms > 0.0 && e.p50_ms > 0.0 {
+            Some(((baseline_direct.p50_ms / e.p50_ms) * 100.0).round() / 100.0)
+        } else {
+            None
+        }
+    });
+
+    let ts_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+
+    let run = AbProbeRun {
+        ts_unix_ms,
+        target_url: target_url.to_string(),
+        rounds,
+        baseline_direct,
+        skymux_socks_e2e,
+        skymux_edge_1rtt,
+        socks_vs_direct_speedup,
+        edge_vs_direct_speedup,
+    };
+    pool.record_ab_probe(run.clone()).await;
+    pool.record_event(
+        "ab_probe",
+        None,
+        format!(
+            "direct={}ms socks={}ms edge={}ms",
+            run.baseline_direct.p50_ms,
+            run.skymux_socks_e2e.p50_ms,
+            run.skymux_edge_1rtt
+                .as_ref()
+                .map(|e| e.p50_ms)
+                .unwrap_or(0.0)
+        ),
+    )
+    .await;
+    Ok(run)
+}
+
 async fn handle_control_http(
     mut stream: TcpStream,
     pool: Arc<CarrierPool>,
     http_proxy_port: u16,
+    socks_addr: String,
+    accel_addr: Option<String>,
 ) -> Result<()> {
     let mut buf = [0u8; 2048];
     let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf)).await??;
@@ -742,11 +990,15 @@ async fn handle_control_http(
         return Ok(());
     }
     let req = String::from_utf8_lossy(&buf[..n]);
-    let path = req
+    let raw_target = req
         .lines()
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .unwrap_or("/");
+    let (path, query) = match raw_target.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (raw_target, None),
+    };
     let host_header = req
         .lines()
         .find(|l| l.to_ascii_lowercase().starts_with("host:"))
@@ -768,6 +1020,51 @@ async fn handle_control_http(
                 "application/json",
                 serde_json::to_string_pretty(&m)?,
             )
+        }
+        "/diagnostics/bundle" => {
+            let bundle = pool.diagnostic_bundle().await;
+            (
+                "200 OK",
+                "application/json",
+                serde_json::to_string_pretty(&bundle)?,
+            )
+        }
+        "/diagnostics/probe" => {
+            let mut target_url = "http://1.1.1.1/cdn-cgi/trace".to_string();
+            let mut rounds = 3usize;
+            if let Some(q) = query {
+                for pair in q.split('&') {
+                    if let Some((k, v)) = pair.split_once('=') {
+                        if k == "url" && !v.is_empty() {
+                            target_url = v.replace("%3A", ":").replace("%2F", "/");
+                        } else if k == "rounds" {
+                            if let Ok(r) = v.parse::<usize>() {
+                                rounds = r;
+                            }
+                        }
+                    }
+                }
+            }
+            match run_ab_probe(
+                &pool,
+                &socks_addr,
+                accel_addr.as_deref(),
+                &target_url,
+                rounds,
+            )
+            .await
+            {
+                Ok(run) => (
+                    "200 OK",
+                    "application/json",
+                    serde_json::to_string_pretty(&run)?,
+                ),
+                Err(e) => (
+                    "500 Internal Server Error",
+                    "application/json",
+                    serde_json::json!({ "error": e.to_string() }).to_string(),
+                ),
+            }
         }
         "/proxy.pac" => {
             // Universal Android / iOS / macOS / Windows PAC with automatic airline captive-portal bypass!

@@ -4,7 +4,7 @@ use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
 use serde::{Deserialize, Serialize};
 use skymux_proto::{read_frame, tune_tcp_stream, write_frame, Frame, FrameType, MAX_CHUNK_LEN};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -290,6 +290,50 @@ impl Drop for MuxStream {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagnosticEvent {
+    pub ts_unix_ms: u64,
+    pub kind: String,
+    pub carrier_id: Option<usize>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AbProbeModeStats {
+    pub ok: usize,
+    pub total: usize,
+    pub samples_ms: Vec<f64>,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub bytes: usize,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AbProbeRun {
+    pub ts_unix_ms: u64,
+    pub target_url: String,
+    pub rounds: usize,
+    pub baseline_direct: AbProbeModeStats,
+    pub skymux_socks_e2e: AbProbeModeStats,
+    pub skymux_edge_1rtt: Option<AbProbeModeStats>,
+    pub socks_vs_direct_speedup: Option<f64>,
+    pub edge_vs_direct_speedup: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagnosticBundle {
+    pub schema: String,
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    pub started_at_unix_ms: u64,
+    pub uptime_secs: u64,
+    pub metrics: PoolMetrics,
+    pub ab_probes: Vec<AbProbeRun>,
+    pub events: Vec<DiagnosticEvent>,
+}
+
 pub struct CarrierPool {
     config: PoolConfig,
     tls_config: Arc<ClientConfig>,
@@ -305,11 +349,19 @@ pub struct CarrierPool {
     zstd_wire_bytes: AtomicU64,
     bytes_tx: Arc<AtomicU64>,
     bytes_rx: Arc<AtomicU64>,
+    started_at: Instant,
+    started_at_unix_ms: u64,
+    events: Mutex<VecDeque<DiagnosticEvent>>,
+    ab_probes: Mutex<VecDeque<AbProbeRun>>,
 }
 
 impl CarrierPool {
     pub fn start(config: PoolConfig, tls_config: Arc<ClientConfig>) -> Result<Arc<Self>> {
         let server_name = skymux_proto::parse_server_name(&config.server_name)?;
+        let started_at_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
         let pool = Arc::new(Self {
             config,
             tls_config,
@@ -325,6 +377,10 @@ impl CarrierPool {
             zstd_wire_bytes: AtomicU64::new(0),
             bytes_tx: Arc::new(AtomicU64::new(0)),
             bytes_rx: Arc::new(AtomicU64::new(0)),
+            started_at: Instant::now(),
+            started_at_unix_ms,
+            events: Mutex::new(VecDeque::with_capacity(256)),
+            ab_probes: Mutex::new(VecDeque::with_capacity(32)),
         });
 
         for idx in 1..=pool.config.num_carriers {
@@ -344,6 +400,53 @@ impl CarrierPool {
 
     pub fn config(&self) -> &PoolConfig {
         &self.config
+    }
+
+    pub async fn record_event(
+        &self,
+        kind: impl Into<String>,
+        carrier_id: Option<usize>,
+        detail: impl Into<String>,
+    ) {
+        let ts_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let mut evs = self.events.lock().await;
+        if evs.len() >= 256 {
+            evs.pop_front();
+        }
+        evs.push_back(DiagnosticEvent {
+            ts_unix_ms,
+            kind: kind.into(),
+            carrier_id,
+            detail: detail.into(),
+        });
+    }
+
+    pub async fn record_ab_probe(&self, run: AbProbeRun) {
+        let mut probes = self.ab_probes.lock().await;
+        if probes.len() >= 32 {
+            probes.pop_front();
+        }
+        probes.push_back(run);
+    }
+
+    pub async fn diagnostic_bundle(&self) -> DiagnosticBundle {
+        let metrics = self.metrics().await;
+        let events = self.events.lock().await.iter().cloned().collect();
+        let ab_probes = self.ab_probes.lock().await.iter().cloned().collect();
+        DiagnosticBundle {
+            schema: "skymux-diagnostics-v1".to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            started_at_unix_ms: self.started_at_unix_ms,
+            uptime_secs: self.started_at.elapsed().as_secs(),
+            metrics,
+            ab_probes,
+            events,
+        }
     }
 
     pub async fn metrics(&self) -> PoolMetrics {
@@ -641,6 +744,12 @@ impl CarrierPool {
                             "blackhole watchdog evicting stalled carrier"
                         );
                         self.blackhole_evictions.fetch_add(1, Ordering::Relaxed);
+                        self.record_event(
+                            "blackhole_evict",
+                            Some(c.id),
+                            "watchdog evicted stalled carrier",
+                        )
+                        .await;
                         c.mark_dead().await;
                         self.carriers.write().await.remove(&c.id);
                         continue;
@@ -659,6 +768,8 @@ impl CarrierPool {
             let res = self.run_single_carrier(idx, &connector).await;
             if let Err(ref e) = res {
                 debug!(carrier = idx, error = %e, "carrier disconnected");
+                self.record_event("carrier_disconnect", Some(idx), format!("{e}"))
+                    .await;
             }
             self.carriers.write().await.remove(&idx);
             tokio::time::sleep(backoff).await;

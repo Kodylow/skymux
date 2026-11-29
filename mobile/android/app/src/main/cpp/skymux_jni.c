@@ -23,6 +23,16 @@ Java_dev_skymux_SkyMuxBridge_statusJson(JNIEnv *env, jobject thiz) {
 }
 
 JNIEXPORT jstring JNICALL
+Java_dev_skymux_SkyMuxBridge_diagnosticsJson(JNIEnv *env, jobject thiz) {
+    (void)thiz;
+    char *json = skymux_diagnostics_json();
+    if (!json) return NULL;
+    jstring out = (*env)->NewStringUTF(env, json);
+    skymux_free_string(json);
+    return out;
+}
+
+JNIEXPORT jstring JNICALL
 Java_dev_skymux_SkyMuxBridge_lastError(JNIEnv *env, jobject thiz) {
     (void)thiz;
     char *err = skymux_last_error();

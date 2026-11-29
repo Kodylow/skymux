@@ -115,6 +115,18 @@ enum Cmd {
         action: MacosProxyAction,
     },
 
+    /// Generate a single copy-pasteable JSON pairing bundle for the Android/iOS app
+    Pair {
+        #[arg(long)]
+        relay: String,
+        #[arg(long, default_value = "localhost")]
+        server_name: String,
+        #[arg(long, default_value = "./pki")]
+        pki_dir: PathBuf,
+        #[arg(long, default_value_t = 8)]
+        carriers: usize,
+    },
+
     /// High-speed native Rust HTTP/1.1 origin for throughput & concurrency benchmarks
     BenchOrigin {
         #[arg(long, default_value = "127.0.0.1:19999")]
@@ -295,6 +307,26 @@ async fn main() -> Result<()> {
         }
         Cmd::MacosProxy { action } => {
             handle_macos_proxy(action)?;
+        }
+        Cmd::Pair {
+            relay,
+            server_name,
+            pki_dir,
+            carriers,
+        } => {
+            let ca_pem = std::fs::read_to_string(pki_dir.join("ca.crt"))?;
+            let cert_pem = std::fs::read_to_string(pki_dir.join("client.crt"))?;
+            let key_pem = std::fs::read_to_string(pki_dir.join("client.key"))?;
+            let bundle = serde_json::json!({
+                "schema": "skymux-pair-v1",
+                "relay": relay,
+                "server_name": server_name,
+                "carriers": carriers,
+                "ca_cert_pem": ca_pem,
+                "client_cert_pem": cert_pem,
+                "client_key_pem": key_pem,
+            });
+            println!("{}", serde_json::to_string(&bundle)?);
         }
         Cmd::BenchOrigin { listen } => run_bench_origin(&listen).await?,
         Cmd::BenchLoad {

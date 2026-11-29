@@ -179,6 +179,16 @@
     <div class="matrix" id="matrix"></div>
   </div>
 
+  <div class="card" style="margin-bottom: 18px;">
+    <h2>Baseline vs SkyMux — Live A/B Proof &amp; Flight Recorder</h2>
+    <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+      <button id="btnProbe" onclick="runAbProbe()" style="background:#2563eb;color:#fff;border:none;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;">Run Live A/B Proof (3x interleaved)</button>
+      <button id="btnCopyBundle" onclick="copyBundle()" style="background:#0f766e;color:#fff;border:none;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;">Copy Proof &amp; Logs JSON</button>
+      <a href="/diagnostics/bundle" download="skymux-diagnostics.json" style="background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:8px;padding:9px 14px;font-weight:600;text-decoration:none;">Download JSON</a>
+    </div>
+    <div id="probeOut" style="font-family:ui-monospace,monospace;font-size:12px;color:#cbd5e1;background:#090f1d;border:1px solid #1e293b;border-radius:8px;padding:10px;white-space:pre-wrap;">Click "Run Live A/B Proof" to compare Direct Baseline vs SkyMux SOCKS5 vs SkyMux 1-RTT Edge on your current network.</div>
+  </div>
+
   <div class="card">
     <h2>Mobile &amp; Cross-Platform Pairing (Android &middot; iOS &middot; Laptop)</h2>
     <div class="stat-row">
@@ -300,6 +310,42 @@ async function poll() {
     }).join("");
   } catch (e) {
     document.getElementById("relayInfo").textContent = "Reconnecting to SkyMux daemon...";
+  }
+}
+
+async function runAbProbe() {
+  const btn = document.getElementById("btnProbe");
+  const out = document.getElementById("probeOut");
+  btn.disabled = true;
+  out.textContent = "Running 3x interleaved Direct vs SkyMux SOCKS5 vs SkyMux 1-RTT Edge probe...";
+  try {
+    const r = await fetch("/diagnostics/probe?rounds=3", { method: "POST" });
+    const d = await r.json();
+    const lines = [
+      `Target: ${d.target_url} (${d.rounds} interleaved rounds)`,
+      `Baseline Direct : p50=${d.baseline_direct.p50_ms} ms  p95=${d.baseline_direct.p95_ms} ms  (${d.baseline_direct.ok}/${d.baseline_direct.total} ok)  samples=[${d.baseline_direct.samples_ms.join(", ")}]`,
+      `SkyMux SOCKS5   : p50=${d.skymux_socks_e2e.p50_ms} ms  p95=${d.skymux_socks_e2e.p95_ms} ms  (${d.skymux_socks_e2e.ok}/${d.skymux_socks_e2e.total} ok)  speedup=${d.socks_vs_direct_speedup ?? "n/a"}x`,
+    ];
+    if (d.skymux_edge_1rtt) {
+      lines.push(`SkyMux 1-RTT Ed : p50=${d.skymux_edge_1rtt.p50_ms} ms  p95=${d.skymux_edge_1rtt.p95_ms} ms  (${d.skymux_edge_1rtt.ok}/${d.skymux_edge_1rtt.total} ok)  speedup=${d.edge_vs_direct_speedup ?? "n/a"}x`);
+    }
+    out.textContent = lines.join("\n");
+  } catch (e) {
+    out.textContent = "Probe failed: " + e;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function copyBundle() {
+  const out = document.getElementById("probeOut");
+  try {
+    const r = await fetch("/diagnostics/bundle");
+    const txt = await r.text();
+    await navigator.clipboard.writeText(txt);
+    out.textContent = "Copied redacted Flight Recorder bundle (" + txt.length + " bytes) to clipboard! Paste it back to share real proof & logs.";
+  } catch (e) {
+    out.textContent = "Could not copy automatically — click 'Download JSON' instead. (" + e + ")";
   }
 }
 

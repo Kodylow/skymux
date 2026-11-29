@@ -163,6 +163,27 @@ pub extern "C" fn skymux_status_json() -> *mut c_char {
     }
 }
 
+/// Return the redacted Flight Recorder DiagnosticBundle (`skymux-diagnostics-v1`) as a newly
+/// allocated UTF-8 JSON string containing live metrics, paired Baseline-vs-SkyMux A/B probe
+/// history, and recent structured events (free with `skymux_free_string`).
+#[no_mangle]
+pub extern "C" fn skymux_diagnostics_json() -> *mut c_char {
+    let guard = match state_lock().lock() {
+        Ok(g) => g,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let Some(inst) = guard.as_ref() else {
+        return std::ptr::null_mut();
+    };
+    let bundle = inst.rt.block_on(inst.pool.diagnostic_bundle());
+    match serde_json::to_string_pretty(&bundle) {
+        Ok(s) => CString::new(s)
+            .map(|c| c.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
 /// Return last error message (free with `skymux_free_string`).
 #[no_mangle]
 pub extern "C" fn skymux_last_error() -> *mut c_char {

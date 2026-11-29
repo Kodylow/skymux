@@ -35,6 +35,13 @@ int32_t skymux_start(const char *config_json);
 char *skymux_status_json(void);
 
 /**
+ * Returns a newly allocated UTF-8 JSON string containing the redacted
+ * Flight Recorder DiagnosticBundle (metrics + A/B probe history + events),
+ * or NULL if the daemon is not running. Free with skymux_free_string().
+ */
+char *skymux_diagnostics_json(void);
+
+/**
  * Returns the last error message (UTF-8), or NULL if none. Free with skymux_free_string().
  */
 char *skymux_last_error(void);
