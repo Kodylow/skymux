@@ -51,18 +51,92 @@ jobs:
         with:
           gradle-version: 8.9
 
+      - name: Prepare Android release signing (optional)
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          count=0
+          [ -n "$ANDROID_KEYSTORE_BASE64" ] && count=$((count + 1))
+          [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && count=$((count + 1))
+          [ -n "$ANDROID_KEY_ALIAS" ] && count=$((count + 1))
+          [ -n "$ANDROID_KEY_PASSWORD" ] && count=$((count + 1))
+
+          if [ "$count" -eq 0 ]; then
+            echo "Signing secrets not configured; building unsigned release APK."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$count" -ne 4 ]; then
+            echo "::error::Incomplete Android signing secrets configured ($count/4 set). Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD together."
+            exit 1
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/skymux-release.keystore"
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          echo "keystore_path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "Android release signing configured."
+
       - name: Run Android unit tests and assemble release & debug APKs
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           cd mobile/android
           ./gradlew testReleaseUnitTest assembleRelease assembleDebug
+
+      - name: Remove temporary release keystore
+        if: always() && steps.signing.outputs.keystore_path != ''
+        env:
+          KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+        run: rm -f "$KEYSTORE_PATH"
 
       - name: Verify R8 preserved SkyMuxBridge JNI symbols in release APK
         run: |
           ./mobile/android/verify-release-jni.sh
 
-      - name: Upload sideloadable APK artifact
+      - name: Verify signed release APK signature
+        if: steps.signing.outputs.signed == 'true'
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$(ls -1 "$SDK"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in Android SDK build-tools"
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose mobile/android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Upload R8 release mapping artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: skymux-android-release-mapping
+          path: mobile/android/app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload signed release APK artifact
+        if: steps.signing.outputs.signed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: skymux-android-release-apk
+          path: mobile/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload sideloadable debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: skymux-android-debug-apk
           path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
           retention-days: 30
