@@ -153,6 +153,10 @@ class SkyMuxVpnService : VpnService() {
                     "localhost",
                     "127.0.0.1",
                     "*.gogoinflight.com",
+                    "*.inflightinternet.com",
+                    "*.southwestwifi.com",
+                    "*.unitedwifi.com",
+                    "*.aainflight.com",
                     "*.viasat.com",
                     "*.panasonic.aero",
                     "connectivitycheck.gstatic.com"

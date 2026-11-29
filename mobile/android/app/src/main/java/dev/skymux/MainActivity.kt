@@ -59,11 +59,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var directTabBtn: TextView
     private lateinit var relayTabBtn: TextView
 
+    // Flight / satellite auto-detection banner
+    private lateinit var flightBanner: TextView
+    private var detectedFlight: FlightContext? = null
+
     // Live telemetry card (adapts to Direct vs Relay mode)
     private lateinit var telemetryCard: LinearLayout
     private lateinit var carrierDotsRow: LinearLayout
     private val carrierDots = mutableListOf<View>()
     private lateinit var telemetrySummary: TextView
+    private lateinit var quickProbeBtn: TextView
+    private lateinit var quickProbeOutput: TextView
     private lateinit var upgradeHint: TextView
 
     // Collapsible setup / settings card
@@ -188,6 +194,22 @@ class MainActivity : AppCompatActivity() {
         }
         topBar.addView(settingsBtn)
         root.addView(topBar)
+
+        // --- Auto-Detected Flight / Satellite Provider Banner ---
+        flightBanner = TextView(this).apply {
+            text = "Detecting cabin Wi-Fi & satellite provider..."
+            setTextColor(Color.parseColor("#93C5FD"))
+            textSize = 12f
+            gravity = Gravity.CENTER
+            background = pillBg("#0F1A2E", 12, "#1E3A5F")
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+            setOnClickListener { runFlightDetection() }
+        }
+        root.addView(flightBanner)
 
         // --- WARP-Style Center Hero ---
         val heroContainer = LinearLayout(this).apply {
@@ -329,6 +351,34 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
         }
         telemetryCard.addView(telemetrySummary)
+
+        quickProbeBtn = TextView(this).apply {
+            text = "⚡ Run Live A/B Speed Test (Direct vs Relay)"
+            setTextColor(Color.parseColor("#F8FAFC"))
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = pillBg("#1E293B", 10, "#334155")
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+            setOnClickListener { runLiveAbProbe() }
+        }
+        telemetryCard.addView(quickProbeBtn)
+
+        quickProbeOutput = TextView(this).apply {
+            text = ""
+            setTextColor(Color.parseColor("#93C5FD"))
+            typeface = Typeface.MONOSPACE
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, 0)
+            visibility = View.GONE
+        }
+        telemetryCard.addView(quickProbeOutput)
 
         upgradeHint = TextView(this).apply {
             text = "Want 8-carrier satellite racing? Pair a self-hosted or Pro relay →"
@@ -629,6 +679,27 @@ class MainActivity : AppCompatActivity() {
 
         renderModeTabs()
         handleDeepLinkIntent(intent)
+        runFlightDetection()
+    }
+
+    private fun runFlightDetection() {
+        flightBanner.text = "Detecting cabin Wi-Fi & satellite provider..."
+        io.execute {
+            val ctx = try {
+                FlightDetector.detect()
+            } catch (_: Throwable) {
+                FlightContext()
+            }
+            detectedFlight = ctx
+            mainHandler.post {
+                val badge = ctx.summaryBadge()
+                val rec = ctx.recommendation()
+                flightBanner.text = if (rec.isNotEmpty()) "$badge\n$rec" else "$badge  ·  ↻"
+                flightBanner.setTextColor(
+                    Color.parseColor(if (ctx.isGeoSatellite || ctx.airline != null) "#34D399" else "#93C5FD")
+                )
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -1081,6 +1152,7 @@ class MainActivity : AppCompatActivity() {
                 val dnsHits = m.optLong("dns_cache_hits", 0)
                 val streams = m.optLong("total_streams_opened", 0)
                 carrierDotsRow.visibility = View.GONE
+                quickProbeBtn.visibility = View.GONE
                 upgradeHint.visibility = if (store.hasRelay()) View.GONE else View.VISIBLE
                 telemetrySummary.text = String.format(
                     Locale.US,
@@ -1098,6 +1170,7 @@ class MainActivity : AppCompatActivity() {
 
             // Relay Mode (8 multiplexed carriers)
             carrierDotsRow.visibility = View.VISIBLE
+            quickProbeBtn.visibility = View.VISIBLE
             upgradeHint.visibility = View.GONE
             val live = m.optInt("live_carriers", 0)
             val healthy = m.optInt("healthy_carriers", 0)
@@ -1137,27 +1210,41 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runLiveAbProbe() {
+        val runningText = "Running 3x interleaved Direct vs SkyMux probe..."
         probeView.visibility = View.VISIBLE
-        probeView.text = "Running 3x interleaved Direct vs SkyMux probe..."
+        probeView.text = runningText
+        quickProbeOutput.visibility = View.VISIBLE
+        quickProbeOutput.text = runningText
         io.execute {
             try {
                 val body = SkyMuxBridge.runAbProbe(null, 3)
                 if (body == null) {
                     val err = try { SkyMuxBridge.lastError() } catch (_: Throwable) { null }
                     val msg = err?.takeIf { it.isNotBlank() } ?: "Connect in Relay Mode first"
-                    mainHandler.post { probeView.text = "Probe failed: $msg" }
+                    mainHandler.post {
+                        probeView.text = "Probe failed: $msg"
+                        quickProbeOutput.text = "Probe failed: $msg"
+                    }
                     return@execute
                 }
                 val d = JSONObject(body)
                 val direct = d.getJSONObject("baseline_direct")
                 val socks = d.getJSONObject("skymux_socks_e2e")
+                val flightTag = detectedFlight?.summaryBadge()?.takeIf { it.isNotBlank() }
                 val summary = buildString {
+                    if (flightTag != null) appendLine(flightTag)
                     appendLine("Direct : p50=${direct.optDouble("p50_ms")}ms (${direct.optInt("ok")}/${direct.optInt("total")})")
                     appendLine("SkyMux : p50=${socks.optDouble("p50_ms")}ms (${socks.optInt("ok")}/${socks.optInt("total")}) [${d.opt("socks_vs_direct_speedup")}x]")
                 }.trimEnd()
-                mainHandler.post { probeView.text = summary }
+                mainHandler.post {
+                    probeView.text = summary
+                    quickProbeOutput.text = summary
+                }
             } catch (t: Throwable) {
-                mainHandler.post { probeView.text = "Probe error: ${t.message}" }
+                mainHandler.post {
+                    probeView.text = "Probe error: ${t.message}"
+                    quickProbeOutput.text = "Probe error: ${t.message}"
+                }
             }
         }
     }
@@ -1188,6 +1275,7 @@ class MainActivity : AppCompatActivity() {
             put("android_device", "${Build.MANUFACTURER} ${Build.MODEL}")
             put("android_sdk", Build.VERSION.SDK_INT)
             put("network_transport", currentNetworkTransport())
+            put("flight_context", detectedFlight?.toJson() ?: JSONObject.NULL)
             put("skymux_bundle", JSONObject(coreJson))
         }.toString(2)
 
