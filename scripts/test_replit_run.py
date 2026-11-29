@@ -986,6 +986,14 @@ class ReplitGatewayStubTests(unittest.TestCase):
                         f"Expected non-zero exit when {name} port is occupied",
                     )
                     self.assertIn(str(ports[idx]), result.stderr)
+                    self.assertIn("already in use", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertNotIn("RuntimeError", result.stderr)
+                    self.assertEqual(
+                        len(result.stderr.strip().splitlines()),
+                        1,
+                        f"Expected a single-line error, got: {result.stderr!r}",
+                    )
                     # All non-occupied ports must remain free
                     for other_idx, other_port in enumerate(ports):
                         if other_idx != idx:
@@ -1321,6 +1329,14 @@ class ReplitGatewayStubTests(unittest.TestCase):
                         f"Expected non-zero exit when {name} port is occupied",
                     )
                     self.assertIn(str(ports[idx]), result.stderr)
+                    self.assertIn("already in use", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertNotIn("RuntimeError", result.stderr)
+                    self.assertEqual(
+                        len(result.stderr.strip().splitlines()),
+                        1,
+                        f"Expected a single-line error, got: {result.stderr!r}",
+                    )
                     for other_idx, other_port in enumerate(ports):
                         if other_idx != idx:
                             assert_port_free(self, other_port)
@@ -1329,6 +1345,50 @@ class ReplitGatewayStubTests(unittest.TestCase):
                 finally:
                     blocker.close()
                 assert_port_free(self, ports[idx])
+
+    def test_duplicate_ports_exit_nonzero_without_traceback(self):
+        cases = (
+            ("demo", {}, False),
+            ("geo-demo", {"SKYMUX_MODE": "geo-demo"}, True),
+        )
+        for label, extra_env, include_geo_ports in cases:
+            with self.subTest(mode=label):
+                ports = allocate_ephemeral_ports(7 if include_geo_ports else 5)
+                dup_port = ports[0]
+                dup_ports = [dup_port, dup_port, ports[2], ports[3], ports[4]]
+                kwargs = {}
+                if include_geo_ports:
+                    kwargs["accel_port"] = ports[5]
+                    kwargs["sim_port"] = ports[6]
+                result = subprocess.run(
+                    build_supervisor_cmd(
+                        dup_ports,
+                        self.state_dir,
+                        binary=self.fake_bin,
+                        startup_timeout=2.0,
+                        **kwargs,
+                    ),
+                    env=self._env(**extra_env),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(
+                    result.returncode,
+                    1,
+                    f"Expected exit code 1 for duplicate ports in {label}, got {result.returncode}: {result.stderr!r}",
+                )
+                self.assertIn("Duplicate port", result.stderr)
+                self.assertIn(str(dup_port), result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn("RuntimeError", result.stderr)
+                self.assertEqual(
+                    len(result.stderr.strip().splitlines()),
+                    1,
+                    f"Expected a single-line error, got: {result.stderr!r}",
+                )
+                self.assertEqual(list(self.state_dir.glob("skymux-pki-*")), [])
+                self.assertEqual(list(self.state_dir.glob("skymux-geo-*")), [])
 
 
 @unittest.skipUnless(
@@ -2480,6 +2540,34 @@ class ReplitRelayWsModeTests(unittest.TestCase):
                         "--auth-token",
                         expected_token,
                     ],
+                )
+
+    def test_main_catches_runtime_error_from_mode_runners(self):
+        cases = (
+            ("demo", {}, "run", "A SkyMux service stopped unexpectedly"),
+            ("geo-demo", {"SKYMUX_MODE": "geo-demo"}, "run_geo_demo", "SkyMux exited with code 2"),
+        )
+        for label, mode_env, runner_name, error_message in cases:
+            with self.subTest(mode=label):
+                stderr = io.StringIO()
+                with mock.patch.dict(os.environ, mode_env, clear=True):
+                    with mock.patch.object(
+                        self.mod,
+                        runner_name,
+                        side_effect=RuntimeError(error_message),
+                    ):
+                        with contextlib.redirect_stderr(stderr):
+                            with self.assertRaises(SystemExit) as ctx:
+                                self.mod.main(["--bin", str(self.fake_bin)])
+                self.assertEqual(ctx.exception.code, 1)
+                err_text = stderr.getvalue()
+                self.assertIn(error_message, err_text)
+                self.assertNotIn("Traceback", err_text)
+                self.assertNotIn("RuntimeError", err_text)
+                self.assertEqual(
+                    len(err_text.strip().splitlines()),
+                    1,
+                    f"Expected a single-line error, got: {err_text!r}",
                 )
 
 

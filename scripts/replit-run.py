@@ -718,17 +718,22 @@ def main(argv=None):
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
-    if mode == "geo-demo":
-        run_geo_demo(config, stop=stop)
-    elif mode == "demo":
-        run(config, stop=stop)
-    else:
-        print(
-            f"Unknown SKYMUX_MODE={mode!r}. Expected 'demo', 'geo-demo', or 'relay-ws'.",
-            file=sys.stderr,
-            flush=True,
-        )
-        sys.exit(2)
+    try:
+        if mode == "geo-demo":
+            run_geo_demo(config, stop=stop)
+        elif mode == "demo":
+            run(config, stop=stop)
+        else:
+            print(
+                f"Unknown SKYMUX_MODE={mode!r}. Expected 'demo', 'geo-demo', or 'relay-ws'.",
+                file=sys.stderr,
+                flush=True,
+            )
+            sys.exit(2)
+    except RuntimeError as exc:
+        message = " ".join(str(exc).splitlines()).strip() or "SkyMux failed to start"
+        print(message, file=sys.stderr, flush=True)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
