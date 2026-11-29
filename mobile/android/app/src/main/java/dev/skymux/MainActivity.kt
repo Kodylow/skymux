@@ -52,8 +52,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var switchThumb: View
     private lateinit var heroTitle: TextView
     private lateinit var heroSubtitle: TextView
+    private lateinit var errorReportBtn: TextView
     private lateinit var relayPill: TextView
     private lateinit var settingsBtn: TextView
+    private lateinit var shakeReporter: ShakeBugReporter
 
     // 2-tab mode switcher: Direct (Free) vs Relay (8x Speed)
     private lateinit var directTabBtn: TextView
@@ -135,6 +137,8 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         supportActionBar?.hide()
+        AppLogBuffer.installCrashHandler(this)
+        AppLogBuffer.log("UI", "MainActivity.onCreate sdk=${Build.VERSION.SDK_INT} model=${Build.MODEL}")
 
         window.statusBarColor = Color.parseColor(COLOR_BG)
         window.navigationBarColor = Color.parseColor(COLOR_BG)
@@ -183,6 +187,19 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         topBar.addView(brand)
+
+        val bugBtn = TextView(this).apply {
+            text = "🐛"
+            textSize = 15f
+            background = pillBg("#131C2E", 20, "#24324B")
+            setPadding(dp(11), dp(7), dp(11), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+            setOnClickListener { shakeReporter.showReportDialog(triggeredByShake = false) }
+        }
+        topBar.addView(bugBtn)
 
         settingsBtn = TextView(this).apply {
             text = if (existingConfig != null) "● Relay Paired" else "+ Pair Relay"
@@ -271,9 +288,26 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#94A3B8"))
             textSize = 14f
             gravity = Gravity.CENTER
-            setPadding(dp(12), 0, dp(12), dp(14))
+            setPadding(dp(12), 0, dp(12), dp(10))
         }
         heroContainer.addView(heroSubtitle)
+
+        errorReportBtn = TextView(this).apply {
+            text = "🐛 Send Anonymized Bug Report (or shake phone)"
+            setTextColor(Color.parseColor("#FCA5A5"))
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = pillBg("#2B1117", 12, "#7F1D1D")
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+            setOnClickListener { shakeReporter.showReportDialog(triggeredByShake = false) }
+        }
+        heroContainer.addView(errorReportBtn)
 
         // --- 2-Tab Mode Switcher: Direct (Free) vs Relay (8x Speed) ---
         val modeBar = LinearLayout(this).apply {
@@ -681,9 +715,32 @@ class MainActivity : AppCompatActivity() {
             addView(root)
         })
 
+        shakeReporter = ShakeBugReporter(
+            activity = this,
+            io = io,
+            relayHostProvider = { currentRelayHost() },
+            payloadProvider = { note ->
+                AppLogBuffer.collectAnonymizedReport(
+                    context = this,
+                    appVersion = APP_VERSION,
+                    mode = store.getMode(),
+                    hasRelay = store.hasRelay(),
+                    vpnState = SkyMuxVpnService.currentState.name,
+                    lastError = SkyMuxVpnService.lastServiceError,
+                    flightContext = detectedFlight,
+                    userNote = note,
+                )
+            },
+        )
+
         renderModeTabs()
         handleDeepLinkIntent(intent)
         runFlightDetection()
+
+        if (AppLogBuffer.readLastCrash(this) != null) {
+            AppLogBuffer.log("UI", "Previous crash trace found on startup")
+            mainHandler.postDelayed({ shakeReporter.showReportDialog(triggeredByShake = false) }, 600L)
+        }
     }
 
     private fun runFlightDetection() {
@@ -877,10 +934,12 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         renderModeTabs()
+        shakeReporter.register()
         mainHandler.post(statusPoller)
     }
 
     override fun onPause() {
+        shakeReporter.unregister()
         mainHandler.removeCallbacks(statusPoller)
         super.onPause()
     }
@@ -1107,6 +1166,7 @@ class MainActivity : AppCompatActivity() {
 
         if (svcState == SkyMuxVpnService.State.ERROR) {
             telemetryCard.visibility = View.GONE
+            errorReportBtn.visibility = View.VISIBLE
             val err = SkyMuxVpnService.lastServiceError ?: "Unknown VPN error"
             renderHeroState(
                 title = "Connection Failed",
@@ -1116,6 +1176,7 @@ class MainActivity : AppCompatActivity() {
             )
             return
         }
+        errorReportBtn.visibility = View.GONE
 
         if (raw == null) {
             if (svcState == SkyMuxVpnService.State.CONNECTING) {
@@ -1298,6 +1359,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val APP_VERSION = "0.6.3"
         private const val DEFAULT_RELAY_HOST = "skymux.replit.app"
         private const val DEFAULT_RELAY_URL = "wss://skymux.replit.app/mux"
         private const val COLOR_BG = "#090D16"

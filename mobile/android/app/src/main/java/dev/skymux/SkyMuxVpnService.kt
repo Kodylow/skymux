@@ -65,6 +65,7 @@ class SkyMuxVpnService : VpnService() {
 
         val store = CredentialStore(this)
         val isDirectMode = store.getMode() == CredentialStore.MODE_DIRECT || !store.hasRelay()
+        AppLogBuffer.log("VPN", "startTunnelOnWorker mode=${if (isDirectMode) "direct" else "relay"} hasRelay=${store.hasRelay()}")
 
         val cfg = if (isDirectMode) {
             JSONObject().apply {
@@ -117,6 +118,7 @@ class SkyMuxVpnService : VpnService() {
             SkyMuxBridge.start(cfg.toString())
         } catch (t: Throwable) {
             Log.e(TAG, "Native SkyMux engine failed to load or start", t)
+            AppLogBuffer.log("VPN", "SkyMuxBridge.start threw: ${t.javaClass.simpleName}: ${t.message}")
             failAndStop("Native engine error: ${t.message ?: t.javaClass.simpleName}")
             return
         }
@@ -127,9 +129,11 @@ class SkyMuxVpnService : VpnService() {
                 null
             }
             Log.e(TAG, "SkyMux native engine failed to start (rc=$rc): $nativeErr")
+            AppLogBuffer.log("VPN", "SkyMuxBridge.start rc=$rc err=$nativeErr")
             failAndStop(nativeErr?.takeIf { it.isNotBlank() } ?: "Engine failed to start (code $rc)")
             return
         }
+        AppLogBuffer.log("VPN", "SkyMuxBridge.start succeeded (rc=0)")
 
         if (stopping.get()) {
             stopSkyMux(clearError = true)
@@ -183,6 +187,7 @@ class SkyMuxVpnService : VpnService() {
     }
 
     private fun failAndStop(reason: String) {
+        AppLogBuffer.log("VPN", "ERROR: $reason")
         lastServiceError = reason
         currentState = State.ERROR
         stopSkyMux(clearError = false)

@@ -7,12 +7,12 @@ use skymux_proto::{
     parse_server_name, read_frame, tune_tcp_stream, write_frame, EdgeRequest, EgressPolicy, Frame,
     FrameType, MAX_CHUNK_LEN, MAX_FRAME_LEN, PROTO_MAGIC,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{lookup_host, TcpListener, TcpStream};
 use tokio::sync::{mpsc, Mutex, RwLock, Semaphore};
@@ -557,7 +557,137 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 const PAIR_CODE_TTL_SECS: u64 = 300;
 const PAIR_CODE_MAX_ACTIVE: usize = 16;
 const PAIR_CODE_MAX_FAILED_ATTEMPTS: u32 = 5;
-const MAX_PAIR_HTTP_REQUEST_BYTES: usize = 4096;
+const MAX_PAIR_HTTP_REQUEST_BYTES: usize = 32 * 1024;
+const DEBUG_REPORT_MAX_STORED: usize = 50;
+const DEBUG_REPORT_RATE_WINDOW_SECS: u64 = 60;
+const DEBUG_REPORT_MAX_PER_IP_PER_WINDOW: usize = 12;
+
+#[derive(Debug, Clone)]
+struct StoredDebugReport {
+    report_id: String,
+    received_unix_secs: u64,
+    payload: serde_json::Value,
+}
+
+impl StoredDebugReport {
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "report_id": self.report_id,
+            "received_unix_secs": self.received_unix_secs,
+            "payload": self.payload,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+struct DebugReportState {
+    reports: VecDeque<StoredDebugReport>,
+    per_ip_hits: HashMap<IpAddr, Vec<Instant>>,
+}
+
+#[derive(Debug)]
+struct DebugReportStore {
+    rng: ring::rand::SystemRandom,
+    state: Mutex<DebugReportState>,
+}
+
+impl DebugReportStore {
+    fn new() -> Self {
+        Self {
+            rng: ring::rand::SystemRandom::new(),
+            state: Mutex::new(DebugReportState::default()),
+        }
+    }
+
+    fn random_report_id(&self) -> String {
+        use ring::rand::SecureRandom;
+        let mut buf = [0u8; 2];
+        if self.rng.fill(&mut buf).is_ok() {
+            format!("BUG-{:02X}{:02X}", buf[0], buf[1])
+        } else {
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.subsec_millis())
+                .unwrap_or(0);
+            format!("BUG-{:04X}", ts & 0xFFFF)
+        }
+    }
+
+    async fn submit(&self, peer_ip: IpAddr, payload: serde_json::Value) -> Option<String> {
+        let now = Instant::now();
+        let window = Duration::from_secs(DEBUG_REPORT_RATE_WINDOW_SECS);
+        let mut state = self.state.lock().await;
+
+        if state.per_ip_hits.len() > 1024 {
+            state
+                .per_ip_hits
+                .retain(|_, hits| hits.iter().any(|t| now.duration_since(*t) <= window));
+        }
+        let hits = state.per_ip_hits.entry(peer_ip).or_default();
+        hits.retain(|t| now.duration_since(*t) <= window);
+        if hits.len() >= DEBUG_REPORT_MAX_PER_IP_PER_WINDOW {
+            return None;
+        }
+        hits.push(now);
+
+        let report_id = self.random_report_id();
+        let received_unix_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        while state.reports.len() >= DEBUG_REPORT_MAX_STORED {
+            state.reports.pop_back();
+        }
+        state.reports.push_front(StoredDebugReport {
+            report_id: report_id.clone(),
+            received_unix_secs,
+            payload,
+        });
+        Some(report_id)
+    }
+
+    async fn list(&self) -> Vec<StoredDebugReport> {
+        let state = self.state.lock().await;
+        state.reports.iter().cloned().collect()
+    }
+
+    async fn latest(&self) -> Option<StoredDebugReport> {
+        let state = self.state.lock().await;
+        state.reports.front().cloned()
+    }
+}
+
+fn scrub_debug_json(val: &mut serde_json::Value) {
+    match val {
+        serde_json::Value::String(s) => {
+            if s.to_ascii_lowercase().contains("bearer ") {
+                *s = "[REDACTED-BEARER]".to_string();
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                scrub_debug_json(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                let kl = k.to_ascii_lowercase();
+                if kl.contains("token")
+                    || kl.contains("secret")
+                    || kl.contains("password")
+                    || kl.contains("authorization")
+                    || kl.contains("private_key")
+                {
+                    *v = serde_json::Value::String("[REDACTED]".to_string());
+                } else {
+                    scrub_debug_json(v);
+                }
+            }
+        }
+        _ => {}
+    }
+}
 
 #[derive(Debug, Clone)]
 struct IssuedPairCode {
@@ -741,6 +871,7 @@ async fn handle_ws_relay_http(
     auth_token: &str,
     auth_limiter: &IpAuthRateLimiter,
     pair_store: &PairingCodeStore,
+    debug_store: &DebugReportStore,
 ) {
     let Some((method, path, headers, body)) = read_bounded_http_request(tcp).await else {
         write_http_json(
@@ -751,6 +882,88 @@ async fn handle_ws_relay_http(
         .await;
         return;
     };
+
+    if method == "POST" && path == "/debug/report" {
+        let mut parsed: serde_json::Value = match serde_json::from_slice::<serde_json::Value>(&body)
+        {
+            Ok(v) if v.is_object() => v,
+            _ => {
+                write_http_json(
+                    tcp,
+                    "400 Bad Request",
+                    "{\"ok\":false,\"error\":\"Invalid JSON report body\"}\n",
+                )
+                .await;
+                return;
+            }
+        };
+        scrub_debug_json(&mut parsed);
+        let Some(report_id) = debug_store.submit(peer_ip, parsed.clone()).await else {
+            write_http_json(
+                tcp,
+                "429 Too Many Requests",
+                "{\"ok\":false,\"error\":\"Too many bug reports; try again shortly\"}\n",
+            )
+            .await;
+            return;
+        };
+        let app_ver = parsed
+            .get("app_version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        let mode = parsed
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        info!(
+            report_id = %report_id,
+            app_version = %app_ver,
+            mode = %mode,
+            "received anonymized debug report"
+        );
+        let resp = serde_json::json!({
+            "ok": true,
+            "report_id": report_id,
+            "stored": true,
+        })
+        .to_string();
+        write_http_json(tcp, "200 OK", &format!("{resp}\n")).await;
+        return;
+    }
+
+    if method == "GET" && (path == "/debug/reports" || path == "/debug/latest") {
+        let expected = format!("Bearer {auth_token}");
+        let provided = headers
+            .iter()
+            .find(|(k, _)| k == "authorization")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("");
+        if !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+            auth_limiter.record_failure(peer_ip).await;
+            write_http_json(
+                tcp,
+                "401 Unauthorized",
+                "{\"ok\":false,\"error\":\"Unauthorized\"}\n",
+            )
+            .await;
+            return;
+        }
+        auth_limiter.record_success(peer_ip).await;
+        let payload = if path == "/debug/latest" {
+            let latest = debug_store.latest().await.map(|r| r.to_json());
+            serde_json::json!({ "ok": true, "report": latest }).to_string()
+        } else {
+            let reports: Vec<serde_json::Value> = debug_store
+                .list()
+                .await
+                .into_iter()
+                .map(|r| r.to_json())
+                .collect();
+            serde_json::json!({ "ok": true, "count": reports.len(), "reports": reports }).to_string()
+        };
+        write_http_json(tcp, "200 OK", &format!("{payload}\n")).await;
+        return;
+    }
 
     if method == "POST" && path == "/pair/issue" {
         let expected = format!("Bearer {auth_token}");
@@ -863,6 +1076,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
     let conn_sem = Arc::new(Semaphore::new(max_connections));
     let auth_limiter = Arc::new(IpAuthRateLimiter::from_config(&config));
     let pair_store = Arc::new(PairingCodeStore::new());
+    let debug_store = Arc::new(DebugReportStore::new());
     let config = Arc::new(config);
     let auth_token = Arc::new(auth_token);
     let active_interactive = Arc::new(AtomicUsize::new(0));
@@ -903,6 +1117,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
         let dns_cache = dns_cache.clone();
         let auth_limiter = auth_limiter.clone();
         let pair_store = pair_store.clone();
+        let debug_store = debug_store.clone();
         let active_interactive = active_interactive.clone();
 
         tokio::spawn(async move {
@@ -923,6 +1138,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                     &auth_token,
                     &auth_limiter,
                     &pair_store,
+                    &debug_store,
                 )
                 .await;
                 return;
@@ -3039,5 +3255,27 @@ mod tests {
             assert!(!store.claim("invalid").await);
         }
         assert!(!store.claim(&raw2).await);
+    }
+
+    #[tokio::test]
+    async fn debug_report_store_scrubs_secrets_and_stores_latest() {
+        let store = DebugReportStore::new();
+        let peer: IpAddr = "127.0.0.1".parse().unwrap();
+        let mut payload = serde_json::json!({
+            "app_version": "0.6.3",
+            "mode": "direct",
+            "auth_token": "should-never-survive",
+            "note": "Authorization: Bearer supersecret123456"
+        });
+        scrub_debug_json(&mut payload);
+        assert_eq!(payload["auth_token"], "[REDACTED]");
+        assert_eq!(payload["note"], "[REDACTED-BEARER]");
+
+        let id = store.submit(peer, payload).await.expect("first submit");
+        assert!(id.starts_with("BUG-"));
+        let latest = store.latest().await.expect("latest report");
+        assert_eq!(latest.report_id, id);
+        assert_eq!(latest.payload["app_version"], "0.6.3");
+        assert_eq!(store.list().await.len(), 1);
     }
 }
