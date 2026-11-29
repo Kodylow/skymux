@@ -124,6 +124,7 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
         priority_scheduling: true,
         max_streams_per_carrier: 256,
         edge_ca_cert: None,
+        zero_knowledge: false,
     };
     tokio::spawn(async move {
         let _ = run_relay(relay_cfg, srv_tls).await;

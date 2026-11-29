@@ -60,6 +60,9 @@ enum Cmd {
         mss: u32,
         #[arg(long)]
         edge_ca_cert: Option<PathBuf>,
+        /// Blind zero-knowledge mode: disables 1-RTT Edge TLS termination, restricts egress to port 443, disables DNS caching & IP/host logs
+        #[arg(long, env = "SKYMUX_ZERO_KNOWLEDGE", default_value_t = false)]
+        zero_knowledge: bool,
     },
 
     /// Run a WebSocket relay (for Replit Reserved VM or behind HTTPS-only airline firewalls)
@@ -80,6 +83,9 @@ enum Cmd {
         mss: u32,
         #[arg(long)]
         edge_ca_cert: Option<PathBuf>,
+        /// Blind zero-knowledge mode: disables 1-RTT Edge TLS termination, restricts egress to port 443, disables DNS caching & IP/host logs
+        #[arg(long, env = "SKYMUX_ZERO_KNOWLEDGE", default_value_t = false)]
+        zero_knowledge: bool,
     },
 
     /// Run the local client (SOCKS5 + HTTP CONNECT + 1-RTT Edge Gateway + Flight Deck UI)
@@ -256,6 +262,7 @@ async fn main() -> Result<()> {
             priority_scheduling,
             mss,
             edge_ca_cert,
+            zero_knowledge,
         } => {
             let tls_cfg = build_server_tls_config(&ca_cert, &cert, &key)?;
             let relay_cfg = RelayConfig {
@@ -263,13 +270,18 @@ async fn main() -> Result<()> {
                 egress_policy: EgressPolicy {
                     allow_loopback,
                     allow_private,
-                    allowed_ports: None,
+                    allowed_ports: if zero_knowledge {
+                        Some(vec![443])
+                    } else {
+                        None
+                    },
                 },
                 mss: Some(mss),
-                dns_cache_ttl_secs: dns_cache_ttl,
+                dns_cache_ttl_secs: if zero_knowledge { 0 } else { dns_cache_ttl },
                 priority_scheduling,
                 max_streams_per_carrier: 256,
-                edge_ca_cert,
+                edge_ca_cert: if zero_knowledge { None } else { edge_ca_cert },
+                zero_knowledge,
             };
             run_relay(relay_cfg, tls_cfg).await?;
         }
@@ -282,6 +294,7 @@ async fn main() -> Result<()> {
             priority_scheduling,
             mss,
             edge_ca_cert,
+            zero_knowledge,
         } => {
             let listen_addr = if listen == "0.0.0.0:8080" {
                 match std::env::var("PORT") {
@@ -296,13 +309,18 @@ async fn main() -> Result<()> {
                 egress_policy: EgressPolicy {
                     allow_loopback,
                     allow_private,
-                    allowed_ports: None,
+                    allowed_ports: if zero_knowledge {
+                        Some(vec![443])
+                    } else {
+                        None
+                    },
                 },
                 mss: Some(mss),
-                dns_cache_ttl_secs: dns_cache_ttl,
+                dns_cache_ttl_secs: if zero_knowledge { 0 } else { dns_cache_ttl },
                 priority_scheduling,
                 max_streams_per_carrier: 256,
-                edge_ca_cert,
+                edge_ca_cert: if zero_knowledge { None } else { edge_ca_cert },
+                zero_knowledge,
             };
             run_ws_relay(relay_cfg, auth_token).await?;
         }

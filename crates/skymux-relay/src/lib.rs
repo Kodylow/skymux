@@ -30,6 +30,9 @@ pub struct RelayConfig {
     pub priority_scheduling: bool,
     pub max_streams_per_carrier: usize,
     pub edge_ca_cert: Option<PathBuf>,
+    /// Blind zero-knowledge mode: hard-disables 1-RTT Edge TLS termination,
+    /// suppresses all peer-IP / destination-host logs, and avoids DNS hostname caching.
+    pub zero_knowledge: bool,
 }
 
 impl Default for RelayConfig {
@@ -42,6 +45,7 @@ impl Default for RelayConfig {
             priority_scheduling: true,
             max_streams_per_carrier: 256,
             edge_ca_cert: None,
+            zero_knowledge: false,
         }
     }
 }
@@ -129,20 +133,29 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
 
         tokio::spawn(async move {
             let tune = tune_tcp_stream(&tcp, config.mss);
-            debug!(%peer, cc = %tune.congestion_control, mss = tune.mss_applied, "carrier TCP accepted");
+            if !config.zero_knowledge {
+                debug!(%peer, cc = %tune.congestion_control, mss = tune.mss_applied, "carrier TCP accepted");
+            }
             match tokio::time::timeout(Duration::from_secs(12), acceptor.accept(tcp)).await {
                 Ok(Ok(tls)) => {
                     if let Err(e) =
-                        handle_carrier(tls, edge_tls, config, dns_cache, active_interactive).await
+                        handle_carrier(tls, edge_tls, config.clone(), dns_cache, active_interactive)
+                            .await
                     {
-                        debug!(%peer, error = %e, "carrier ended");
+                        if !config.zero_knowledge {
+                            debug!(%peer, error = %e, "carrier ended");
+                        }
                     }
                 }
                 Ok(Err(e)) => {
-                    warn!(%peer, error = %e, "mTLS handshake rejected");
+                    if !config.zero_knowledge {
+                        warn!(%peer, error = %e, "mTLS handshake rejected");
+                    }
                 }
                 Err(_) => {
-                    warn!(%peer, "mTLS handshake timed out");
+                    if !config.zero_knowledge {
+                        warn!(%peer, "mTLS handshake timed out");
+                    }
                 }
             }
         });
@@ -192,7 +205,10 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
             if !head.contains("upgrade: websocket") {
                 let mut drain = [0u8; 1024];
                 let _ = tcp.read(&mut drain).await;
-                let body = "{\"ok\":true,\"service\":\"skymux-ws-relay\",\"ws_path\":\"/mux\"}\n";
+                let body = format!(
+                    "{{\"ok\":true,\"service\":\"skymux-ws-relay\",\"ws_path\":\"/mux\",\"zero_knowledge\":{}}}\n",
+                    config.zero_knowledge
+                );
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -261,20 +277,31 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                         let _ = b_wr.shutdown().await;
                     });
 
-                    if let Err(e) =
-                        handle_carrier(relay_io, edge_tls, config, dns_cache, active_interactive)
-                            .await
+                    if let Err(e) = handle_carrier(
+                        relay_io,
+                        edge_tls,
+                        config.clone(),
+                        dns_cache,
+                        active_interactive,
+                    )
+                    .await
                     {
-                        debug!(%peer, error = %e, "ws carrier ended");
+                        if !config.zero_knowledge {
+                            debug!(%peer, error = %e, "ws carrier ended");
+                        }
                     }
                     pump_out.abort();
                     pump_in.abort();
                 }
                 Ok(Err(e)) => {
-                    warn!(%peer, error = %e, "ws carrier rejected");
+                    if !config.zero_knowledge {
+                        warn!(%peer, error = %e, "ws carrier rejected");
+                    }
                 }
                 Err(_) => {
-                    warn!(%peer, "ws handshake timed out");
+                    if !config.zero_knowledge {
+                        warn!(%peer, "ws handshake timed out");
+                    }
                 }
             }
         });
@@ -413,6 +440,12 @@ where
                 }
                 FrameType::EdgeReq => {
                     let sid = frame.stream_id;
+                    if config.zero_knowledge {
+                        let _ = hi_tx
+                            .send(Frame::new(FrameType::Rst, sid, Bytes::new()))
+                            .await;
+                        continue;
+                    }
                     let payload = frame.payload;
                     let cfg = config.clone();
                     let dns = dns_cache.clone();
@@ -657,7 +690,9 @@ async fn run_target_stream(
         .into_iter()
         .find(|a| config.egress_policy.check_addr(*a).is_ok());
     let Some(target_addr) = allowed_addr else {
-        warn!(%host, port, "destination blocked by egress policy");
+        if !config.zero_knowledge {
+            warn!(%host, port, "destination blocked by egress policy");
+        }
         streams.lock().await.remove(&sid);
         let _ = hi_tx
             .send(Frame::new(FrameType::Rst, sid, Bytes::new()))
