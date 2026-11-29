@@ -1,4 +1,5 @@
 pub mod bench;
+pub(crate) mod curl;
 pub mod ffi_check;
 pub mod geo_sim;
 pub mod origin_fixtures;

@@ -2,6 +2,7 @@
 //! Measures E2E-TLS SOCKS5 vs 1-RTT Zstd Edge over a 600 ms GEO link with
 //! carrier blackhole injection and writes JSON results to `generated-artifacts/geo_eval.json`.
 
+use crate::curl::curl_timed;
 use crate::geo_sim::{GeoLinkSimulator, LinkProfile};
 use crate::origin_fixtures::{generate_test_pki, OriginCluster};
 use crate::{current_exe_path, free_port, wait_port, TempDir};
@@ -9,38 +10,8 @@ use anyhow::{ensure, Result};
 use skymux_proto::generate_mtls_pki;
 use std::path::Path;
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::process::Command;
-
-async fn curl_timed(url: String, ca_crt: Option<String>, proxy: Option<String>) -> (bool, f64) {
-    let t0 = Instant::now();
-    let mut cmd = Command::new("curl");
-    cmd.args([
-        "-sS",
-        "-o",
-        "/dev/null",
-        "-w",
-        "%{http_code}",
-        "--max-time",
-        "12",
-    ]);
-    if let Some(ca) = ca_crt {
-        cmd.args(["--cacert", &ca]);
-    }
-    if let Some(p) = proxy {
-        cmd.args(["--noproxy", "", "--proxy", &p]);
-    }
-    cmd.arg(url);
-    let out = cmd.output().await;
-    let ms = t0.elapsed().as_secs_f64() * 1000.0;
-    match out {
-        Ok(o) if o.status.success() => {
-            let code = String::from_utf8_lossy(&o.stdout);
-            (code.trim() == "200", ms)
-        }
-        _ => (false, ms),
-    }
-}
 
 fn percentile(vals: &[f64], p: f64) -> f64 {
     if vals.is_empty() {
