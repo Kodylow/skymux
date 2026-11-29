@@ -111,6 +111,29 @@ class CredentialStore internal constructor(
         prefs.edit().putBoolean(KEY_EDGE_ENABLED, enabled).apply()
     }
 
+    /**
+     * Generates or reuses a local 128-bit Mullvad-style anonymous code (`SKYMUX-XXXX-...`) so the
+     * Android app can open `/pricing#code=...` and auto-activate in `onResume()` without copy-paste.
+     */
+    fun getOrCreatePendingAnonCode(): String {
+        val existing = getPendingAnonCode()
+        if (existing != null) return existing
+        val bytes = ByteArray(16)
+        java.security.SecureRandom().nextBytes(bytes)
+        val hex = bytes.joinToString("") { "%02X".format(it) }
+        val grouped = hex.chunked(4).joinToString("-")
+        val code = "SKYMUX-$grouped"
+        prefs.edit().putString(KEY_PENDING_ANON_CODE, code).apply()
+        return code
+    }
+
+    fun getPendingAnonCode(): String? =
+        prefs.getString(KEY_PENDING_ANON_CODE, null)?.trim()?.takeIf { it.startsWith("SKYMUX-") }
+
+    fun clearPendingAnonCode() {
+        prefs.edit().remove(KEY_PENDING_ANON_CODE).apply()
+    }
+
     fun saveWsPairing(
         relayRaw: String,
         serverNameRaw: String,
@@ -263,6 +286,7 @@ class CredentialStore internal constructor(
         internal const val KEY_SPKI_PIN = "relay_spki_pin_sha256"
         internal const val KEY_EDGE_ENABLED = "edge_enabled"
         internal const val KEY_MODE = "connection_mode"
+        internal const val KEY_PENDING_ANON_CODE = "pending_anon_code"
         const val MODE_DIRECT = "direct"
         const val MODE_RELAY = "relay"
         private const val DEFAULT_SERVER_NAME = "localhost"

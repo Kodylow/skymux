@@ -33,8 +33,8 @@ android {
         applicationId = "dev.skymux"
         minSdk = 29
         targetSdk = 34
-        versionCode = 10
-        versionName = "0.6.5"
+        versionCode = 11
+        versionName = "0.6.6"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

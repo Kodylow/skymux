@@ -871,6 +871,7 @@ async fn handle_preview_conn(
             .collect();
         let (status, content_type, resp_body) = skymux_relay::billing::handle_billing_request(
             &state.billing,
+            peer_addr.ip(),
             &method_upper,
             req_path,
             req_query,

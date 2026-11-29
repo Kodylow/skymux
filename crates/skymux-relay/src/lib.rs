@@ -559,7 +559,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 const PAIR_CODE_TTL_SECS: u64 = 300;
 const PAIR_CODE_MAX_ACTIVE: usize = 16;
 const PAIR_CODE_MAX_FAILED_ATTEMPTS: u32 = 5;
-const MAX_PAIR_HTTP_REQUEST_BYTES: usize = 32 * 1024;
+const MAX_PAIR_HTTP_REQUEST_BYTES: usize = 128 * 1024;
 const DEBUG_REPORT_MAX_STORED: usize = 50;
 const DEBUG_REPORT_RATE_WINDOW_SECS: u64 = 60;
 const DEBUG_REPORT_MAX_PER_IP_PER_WINDOW: usize = 12;
@@ -802,12 +802,44 @@ async fn write_http_bytes(
     content_type: &str,
     body: &[u8],
 ) {
+    let csp = if content_type.starts_with("text/html") {
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    } else {
+        "default-src 'none'; frame-ancestors 'none'"
+    };
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: {csp}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = tcp.write_all(head.as_bytes()).await;
-    let _ = tcp.write_all(body).await;
+    if !body.is_empty() {
+        let _ = tcp.write_all(body).await;
+    }
+}
+
+/// Loop-peek until `\r\n\r\n` arrives (or buffer full / timeout) so fragmented TCP upgrade headers
+/// over small-MSS airplane Wi-Fi links are never misclassified or truncated before `Authorization`.
+async fn peek_http_head(tcp: &TcpStream, timeout: Duration) -> Option<Vec<u8>> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut buf = vec![0u8; 4096];
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let n = tokio::time::timeout(remaining, tcp.peek(&mut buf))
+            .await
+            .ok()?
+            .ok()?;
+        if n == 0 {
+            return None;
+        }
+        if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") || n >= buf.len() {
+            buf.truncate(n);
+            return Some(buf);
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 async fn read_bounded_http_request(
@@ -906,22 +938,25 @@ async fn handle_ws_relay_http(
     };
 
     if billing::is_billing_path(&path) {
-        let (status, content_type, resp_body) =
-            billing::handle_billing_request(billing, &method, &path, &query, &headers, &body).await;
+        let (status, content_type, resp_body) = billing::handle_billing_request(
+            billing, peer_ip, &method, &path, &query, &headers, &body,
+        )
+        .await;
         write_http_bytes(tcp, status, content_type, &resp_body).await;
         return;
     }
 
-    if method == "GET" && path == "/" {
+    if (method == "GET" || method == "HEAD") && path == "/" {
         let accepts_html = headers
             .iter()
             .find(|(k, _)| k == "accept")
             .map(|(_, v)| v.to_ascii_lowercase().contains("text/html"))
             .unwrap_or(false);
         if accepts_html {
-            let (status, content_type, resp_body) =
-                billing::handle_billing_request(billing, "GET", "/pricing", &query, &headers, &[])
-                    .await;
+            let (status, content_type, resp_body) = billing::handle_billing_request(
+                billing, peer_ip, &method, "/pricing", &query, &headers, &[],
+            )
+            .await;
             write_http_bytes(tcp, status, content_type, &resp_body).await;
             return;
         }
@@ -1172,13 +1207,10 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
         tokio::spawn(async move {
             let _conn_permit = conn_permit;
             let _ = tune_tcp_stream(&tcp, config.mss);
-            let mut peek_buf = [0u8; 4096];
-            let Ok(Ok(n)) =
-                tokio::time::timeout(Duration::from_secs(5), tcp.peek(&mut peek_buf)).await
-            else {
+            let Some(peek_buf) = peek_http_head(&tcp, Duration::from_secs(5)).await else {
                 return;
             };
-            let head_raw = String::from_utf8_lossy(&peek_buf[..n]);
+            let head_raw = String::from_utf8_lossy(&peek_buf);
             let head = head_raw.to_ascii_lowercase();
             if !head.contains("upgrade: websocket") {
                 handle_ws_relay_http(

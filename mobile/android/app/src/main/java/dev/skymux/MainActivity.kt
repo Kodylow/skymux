@@ -48,6 +48,7 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     // WARP-style hero toggle elements
+    private lateinit var mainScrollView: ScrollView
     private lateinit var switchTrack: FrameLayout
     private lateinit var switchTrackBg: GradientDrawable
     private lateinit var switchThumb: View
@@ -520,7 +521,12 @@ class MainActivity : AppCompatActivity() {
             ).apply { bottomMargin = dp(12) }
             setOnClickListener {
                 try {
-                    val uri = Uri.parse("https://$DEFAULT_RELAY_HOST/pricing")
+                    // Generate/reuse local 128-bit anonymous code and pass via URL fragment (#code=...)
+                    // so it NEVER touches server HTTP logs and auto-activates when returning to the app!
+                    val pendingCode = store.getOrCreatePendingAnonCode()
+                    val encoded = Uri.encode(pendingCode)
+                    val uri = Uri.parse("https://$DEFAULT_RELAY_HOST/pricing#code=$encoded")
+                    showFeedback("Complete checkout in browser — switch back here to auto-connect!", isError = false)
                     startActivity(Intent(Intent.ACTION_VIEW, uri))
                 } catch (_: Throwable) {
                     Toast.makeText(this@MainActivity, "Open https://$DEFAULT_RELAY_HOST/pricing", Toast.LENGTH_LONG).show()
@@ -862,11 +868,12 @@ class MainActivity : AppCompatActivity() {
 
         root.addView(settingsCard)
 
-        setContentView(ScrollView(this).apply {
+        mainScrollView = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor(COLOR_BG))
             isFillViewport = true
             addView(root)
-        })
+        }
+        setContentView(mainScrollView)
 
         shakeReporter = ShakeBugReporter(
             activity = this,
@@ -926,7 +933,8 @@ class MainActivity : AppCompatActivity() {
         if (mode == CredentialStore.MODE_RELAY && !store.hasRelay()) {
             settingsVisible = true
             settingsCard.visibility = View.VISIBLE
-            showFeedback("Pair a relay with a 6-digit code to unlock 8× Relay Mode.", isError = false)
+            showFeedback("Choose Managed Relay ($4.99 · Zero-PII) or Bring Your Own Relay (Free) below.", isError = false)
+            mainScrollView.post { mainScrollView.smoothScrollTo(0, settingsCard.top) }
             return
         }
         val prevMode = store.getMode()
@@ -962,12 +970,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun activateAnonymousCode(code: String) {
+    private fun activateAnonymousCode(code: String, silentIfInactive: Boolean = false) {
         if (!code.uppercase(Locale.US).startsWith("SKYMUX-") || code.length < 16) {
-            Toast.makeText(this, "Enter a valid SKYMUX-... anonymous code", Toast.LENGTH_SHORT).show()
+            if (!silentIfInactive) {
+                Toast.makeText(this, "Enter a valid SKYMUX-... anonymous code", Toast.LENGTH_SHORT).show()
+            }
             return
         }
-        Toast.makeText(this, "Verifying anonymous pass...", Toast.LENGTH_SHORT).show()
+        if (!silentIfInactive) {
+            Toast.makeText(this, "Verifying anonymous pass...", Toast.LENGTH_SHORT).show()
+        }
         io.execute {
             try {
                 val url = URL("https://$DEFAULT_RELAY_HOST/api/billing/status")
@@ -985,15 +997,18 @@ class MainActivity : AppCompatActivity() {
                 val active = json.optBoolean("active", false)
                 val tier = json.optString("plan_tier", "free")
                 if (!active) {
-                    runOnUiThread {
-                        Toast.makeText(
-                            this,
-                            "Code recognized ($tier) — complete payment on /pricing to activate",
-                            Toast.LENGTH_LONG
-                        ).show()
+                    if (!silentIfInactive) {
+                        runOnUiThread {
+                            Toast.makeText(
+                                this,
+                                "Code recognized ($tier) — complete payment on /pricing to activate",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                     }
                     return@execute
                 }
+                store.clearPendingAnonCode()
                 val saved = store.saveWsPairing(
                     "wss://$DEFAULT_RELAY_HOST/mux",
                     DEFAULT_RELAY_HOST,
@@ -1002,14 +1017,16 @@ class MainActivity : AppCompatActivity() {
                 )
                 runOnUiThread {
                     Toast.makeText(this, "Default Relay activated ($tier)!", Toast.LENGTH_SHORT).show()
+                    onRelaySaved(saved.relay, autoConnect = true)
                     settingsBtn.text = "● Default Relay"
                     settingsBtn.setTextColor(Color.parseColor("#34D399"))
-                    onRelaySaved(saved.relay, autoConnect = true)
                 }
             } catch (t: Throwable) {
                 AppLogBuffer.log("BILLING", "activateAnonymousCode error: ${t.message}")
-                runOnUiThread {
-                    Toast.makeText(this, "Verification failed: ${t.message}", Toast.LENGTH_LONG).show()
+                if (!silentIfInactive) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Verification failed: ${t.message}", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
@@ -1151,6 +1168,11 @@ class MainActivity : AppCompatActivity() {
         renderModeTabs()
         shakeReporter.register()
         mainHandler.post(statusPoller)
+        // Zero-copy-paste auto-activation: if user just returned from Stripe Checkout, check pending code!
+        val pending = store.getPendingAnonCode()
+        if (pending != null) {
+            activateAnonymousCode(pending, silentIfInactive = true)
+        }
     }
 
     override fun onPause() {
@@ -1574,7 +1596,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val APP_VERSION = "0.6.3"
+        private const val APP_VERSION = "0.6.6"
         private const val DEFAULT_RELAY_HOST = "skymux.replit.app"
         private const val DEFAULT_RELAY_URL = "wss://skymux.replit.app/mux"
         private const val COLOR_BG = "#090D16"

@@ -27,6 +27,8 @@ const STRIPE_API_TIMEOUT_SECS: u64 = 15;
 const WEBHOOK_TOLERANCE_SECS: i64 = 300;
 const PLANS_CACHE_TTL_SECS: u64 = 120;
 const ACTIVE_TOKEN_CACHE_TTL_SECS: u64 = 30;
+const BILLING_WRITE_RATE_WINDOW_SECS: u64 = 60;
+const BILLING_WRITE_RATE_MAX_REQS: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct AnonAccountRecord {
@@ -85,9 +87,13 @@ pub struct BillingService {
     db_url: Option<String>,
     mem_fallback: Mutex<HashMap<String, AnonAccountRecord>>,
     plans_cache: Mutex<CachedPlans>,
+    /// Singleflight lock preventing concurrent cold-start calls from creating duplicate Stripe products.
+    seed_lock: Mutex<()>,
     /// Short-TTL cache of `anon_id_hash -> (active_until_unix, cached_at_unix)` to avoid opening
     /// 8 simultaneous PostgreSQL TLS connections when an 8-carrier client connects.
     active_token_cache: Mutex<HashMap<String, (i64, u64)>>,
+    /// Per-IP sliding-window timestamps for billing write endpoints (prevents DB/Stripe spam).
+    write_rate_limit: Mutex<HashMap<std::net::IpAddr, Vec<u64>>>,
 }
 
 impl BillingService {
@@ -101,8 +107,29 @@ impl BillingService {
             db_url,
             mem_fallback: Mutex::new(HashMap::new()),
             plans_cache: Mutex::new(CachedPlans::default()),
+            seed_lock: Mutex::new(()),
             active_token_cache: Mutex::new(HashMap::new()),
+            write_rate_limit: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub async fn check_write_rate_limit(&self, peer_ip: std::net::IpAddr) -> bool {
+        let now = now_unix_secs();
+        let cutoff = now.saturating_sub(BILLING_WRITE_RATE_WINDOW_SECS);
+        let mut map = self.write_rate_limit.lock().await;
+        if map.len() >= 2048 {
+            map.retain(|_, v| {
+                v.retain(|&ts| ts >= cutoff);
+                !v.is_empty()
+            });
+        }
+        let entries = map.entry(peer_ip).or_default();
+        entries.retain(|&ts| ts >= cutoff);
+        if entries.len() >= BILLING_WRITE_RATE_MAX_REQS {
+            return false;
+        }
+        entries.push(now);
+        true
     }
 
     /// Generate a 128-bit random Mullvad-style anonymous account code.
@@ -362,6 +389,15 @@ impl BillingService {
     /// List active SkyMux plans directly from Stripe (idempotently seeding Flight Pass & Pro Relay if absent).
     pub async fn list_or_seed_plans(&self, force_refresh: bool) -> Result<Vec<StripePlanPrice>> {
         let now = now_unix_secs();
+        if !force_refresh {
+            let cache = self.plans_cache.lock().await;
+            if !cache.plans.is_empty() && now.saturating_sub(cache.fetched_at_unix) < PLANS_CACHE_TTL_SECS {
+                return Ok(cache.plans.clone());
+            }
+        }
+
+        // Singleflight lock so concurrent cold-start requests never seed duplicate Stripe products.
+        let _seed_guard = self.seed_lock.lock().await;
         if !force_refresh {
             let cache = self.plans_cache.lock().await;
             if !cache.plans.is_empty() && now.saturating_sub(cache.fetched_at_unix) < PLANS_CACHE_TTL_SECS {
@@ -1092,9 +1128,22 @@ pub fn is_billing_path(path: &str) -> bool {
     )
 }
 
+/// Validates that a user-supplied anonymous account code matches the `SKYMUX-...` format
+/// accepted by `/mux` relay auth so a user can never pay for an unusable code.
+pub fn is_valid_anon_code_format(raw_code: &str) -> bool {
+    let trimmed = raw_code.trim();
+    trimmed.len() >= 16
+        && trimmed.len() <= 64
+        && trimmed.to_ascii_uppercase().starts_with("SKYMUX-")
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// Handles any billing HTTP request and returns `(status_line, content_type, body_bytes)`.
 pub async fn handle_billing_request(
     billing: &BillingService,
+    peer_ip: std::net::IpAddr,
     method: &str,
     path: &str,
     query: &str,
@@ -1102,6 +1151,11 @@ pub async fn handle_billing_request(
     body: &[u8],
 ) -> (&'static str, &'static str, Vec<u8>) {
     match (method, path) {
+        ("HEAD", "/pricing") | ("HEAD", "/checkout/cancel") | ("HEAD", "/checkout/success") => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            Vec::new(),
+        ),
         ("GET", "/pricing") | ("GET", "/checkout/cancel") => (
             "200 OK",
             "text/html; charset=utf-8",
@@ -1137,7 +1191,16 @@ pub async fn handle_billing_request(
                 )
             }
         },
-        ("POST", "/api/billing/anon-account") => match billing.generate_anon_code() {
+        ("POST", "/api/billing/anon-account") => {
+            if !billing.check_write_rate_limit(peer_ip).await {
+                return (
+                    "429 Too Many Requests",
+                    "application/json",
+                    b"{\"ok\":false,\"error\":\"Too many billing requests; retry shortly\"}\n"
+                        .to_vec(),
+                );
+            }
+            match billing.generate_anon_code() {
             Ok((code, hash)) => {
                 if let Err(e) = billing.create_or_touch_anon_account(&hash).await {
                     warn!(error = %e, "failed to persist anon account hash");
@@ -1165,8 +1228,17 @@ pub async fn handle_billing_request(
                     .to_string()
                     .into_bytes(),
             ),
-        },
+            }
+        }
         ("POST", "/api/billing/checkout") => {
+            if !billing.check_write_rate_limit(peer_ip).await {
+                return (
+                    "429 Too Many Requests",
+                    "application/json",
+                    b"{\"ok\":false,\"error\":\"Too many billing requests; retry shortly\"}\n"
+                        .to_vec(),
+                );
+            }
             let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(body) else {
                 return (
                     "400 Bad Request",
@@ -1187,7 +1259,17 @@ pub async fn handle_billing_request(
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
             {
-                Some(existing) => (existing.to_string(), false),
+                Some(existing) => {
+                    if !is_valid_anon_code_format(existing) {
+                        return (
+                            "400 Bad Request",
+                            "application/json",
+                            b"{\"ok\":false,\"error\":\"Invalid account_code format (expected SKYMUX-...)\"}\n"
+                                .to_vec(),
+                        );
+                    }
+                    (existing.to_string(), false)
+                }
                 None => match billing.generate_anon_code() {
                     Ok((c, _)) => (c, true),
                     Err(e) => {
@@ -1472,7 +1554,7 @@ const PRICING_HTML: &str = r##"<!doctype html>
 <div class="wrap">
   <div class="top">
     <div class="brand">SkyMux <span class="badge">Zero-PII · Pure Rust</span></div>
-    <a href="/">← Back to Flight Deck</a>
+    <a id="topNavLink" href="https://github.com/Kodylow/skymux/releases" target="_blank" rel="noopener">Android &amp; Desktop Releases →</a>
   </div>
   <h1>8× Faster Cabin Wi-Fi. Zero Account Required.</h1>
   <p class="sub">No email, no password, no user database. Pick a managed relay pass or self-host for free forever — SkyMux stores only a <strong>SHA-256 hash</strong> of your anonymous pass code.</p>
@@ -1535,6 +1617,8 @@ skymux pair-code --relay https://your-relay.example.com</pre>
 </div>
 <script>
 const STORAGE_KEY = 'skymux_anon_code_v1';
+function safeGet(k) { try { return localStorage.getItem(k) || ''; } catch (_) { return ''; } }
+function safeSet(k, v) { try { localStorage.setItem(k, v); } catch (_) {} }
 const codeInput = document.getElementById('codeInput');
 const statusPill = document.getElementById('statusPill');
 const statusDetail = document.getElementById('statusDetail');
@@ -1542,6 +1626,11 @@ const plansGrid = document.getElementById('plansGrid');
 const activeBanner = document.getElementById('activeBanner');
 const activeBannerDetail = document.getElementById('activeBannerDetail');
 const bannerOpenApp = document.getElementById('bannerOpenApp');
+
+if (location.hostname === '127.0.0.1' || location.hostname === 'localhost') {
+  const nav = document.getElementById('topNavLink');
+  if (nav) { nav.href = '/'; nav.removeAttribute('target'); nav.textContent = '← Back to Flight Deck'; }
+}
 
 function toggleSelfHost() {
   document.getElementById('selfHostDrawer').classList.toggle('open');
@@ -1552,7 +1641,7 @@ async function generateNewCode() {
   const data = await res.json();
   if (data.ok && data.account_code) {
     codeInput.value = data.account_code;
-    localStorage.setItem(STORAGE_KEY, data.account_code);
+    safeSet(STORAGE_KEY, data.account_code);
     await checkStatus();
   }
 }
@@ -1583,7 +1672,7 @@ function downloadBackup() {
 
 async function saveAndCheck() {
   const v = codeInput.value.trim();
-  if (v) localStorage.setItem(STORAGE_KEY, v);
+  if (v) safeSet(STORAGE_KEY, v);
   await checkStatus();
 }
 
@@ -1609,6 +1698,7 @@ async function checkStatus() {
 }
 
 async function startCheckout(priceId, btn) {
+  const prevLabel = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = 'Preparing anonymous checkout...'; }
   try {
     let code = codeInput.value.trim();
@@ -1625,14 +1715,14 @@ async function startCheckout(priceId, btn) {
     if (data.ok && data.url) {
       if (data.account_code) {
         codeInput.value = data.account_code;
-        localStorage.setItem(STORAGE_KEY, data.account_code);
+        safeSet(STORAGE_KEY, data.account_code);
       }
       window.location.href = data.url;
       return;
     }
     alert('Checkout error: ' + (data.error || 'Unknown error'));
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'Pay Anonymously with Stripe →'; }
+    if (btn) { btn.disabled = false; btn.textContent = prevLabel || 'Pay Anonymously with Stripe →'; }
   }
 }
 
@@ -1693,12 +1783,23 @@ async function loadPlans() {
 }
 
 (async function init() {
-  const saved = localStorage.getItem(STORAGE_KEY);
+  // Support zero-PII URL fragment handoff from SkyMux Android (#code=SKYMUX-...)
+  let hashCode = '';
+  if (window.location.hash && window.location.hash.includes('code=')) {
+    const hp = new URLSearchParams(window.location.hash.slice(1));
+    const cand = (hp.get('code') || '').trim();
+    if (cand.toUpperCase().startsWith('SKYMUX-') && cand.length >= 16) {
+      hashCode = cand;
+      safeSet(STORAGE_KEY, cand);
+      try { history.replaceState(null, '', window.location.pathname + window.location.search); } catch (_) {}
+    }
+  }
+  const saved = hashCode || safeGet(STORAGE_KEY);
   if (saved) {
     codeInput.value = saved;
-    await checkStatus();
+    checkStatus().catch(() => {});
   } else {
-    await generateNewCode();
+    generateNewCode().catch(() => {});
   }
   await loadPlans();
 })();
@@ -1747,11 +1848,16 @@ const CHECKOUT_SUCCESS_HTML: &str = r##"<!doctype html>
       <pre id="cliCmd"></pre>
     </div>
   </div>
+  <div id="fallbackNote" style="display:none;background:#0F1E36;border:1px solid #1E3A5F;border-radius:12px;padding:14px;font-size:13px;color:#CBD5E1;line-height:1.6">
+    <strong>Switched browsers or using private mode?</strong><br/>
+    Your anonymous pass is active! If you opened checkout from <strong>SkyMux Android</strong>, just switch back to the SkyMux app — it automatically detects your active pass and connects.
+  </div>
   <div class="muted"><a href="/pricing" style="color:#60A5FA;text-decoration:none">← Back to Plans</a></div>
 </div>
 <script>
 const STORAGE_KEY = 'skymux_anon_code_v1';
-let activeCode = localStorage.getItem(STORAGE_KEY) || '';
+let activeCode = '';
+try { activeCode = localStorage.getItem(STORAGE_KEY) || ''; } catch (_) {}
 
 function copyCode() {
   if (!activeCode) return;
@@ -1798,6 +1904,8 @@ function downloadBackup() {
       document.getElementById('openAndroid').href = 'skymux://activate?code=' + encodeURIComponent(activeCode);
       document.getElementById('cliCmd').textContent =
         'skymux connect --relay wss://' + window.location.host + '/mux --auth-token "' + activeCode + '"';
+    } else {
+      document.getElementById('fallbackNote').style.display = 'block';
     }
   } else {
     document.getElementById('title').textContent = 'Verification Pending';
@@ -1867,9 +1975,14 @@ mod tests {
             db_url: None,
             mem_fallback: Mutex::new(HashMap::new()),
             plans_cache: Mutex::new(CachedPlans::default()),
+            seed_lock: Mutex::new(()),
             active_token_cache: Mutex::new(HashMap::new()),
+            write_rate_limit: Mutex::new(HashMap::new()),
         });
         let (code, hash) = svc.generate_anon_code().unwrap();
+        assert!(is_valid_anon_code_format(&code));
+        assert!(!is_valid_anon_code_format("short"));
+        assert!(!is_valid_anon_code_format("NOTSKYMUX-1234-5678-9012"));
 
         // Unpaid session even with status="complete" must be rejected
         let unpaid = serde_json::json!({
