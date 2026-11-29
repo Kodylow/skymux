@@ -152,7 +152,9 @@ async fn handle_carrier(
     dns_cache: Arc<DnsCache>,
     active_interactive: Arc<AtomicUsize>,
 ) -> Result<()> {
-    let (mut rd, mut wr) = tokio::io::split(tls);
+    let (rd, wr) = tokio::io::split(tls);
+    let mut rd = tokio::io::BufReader::with_capacity(256 * 1024, rd);
+    let mut wr = tokio::io::BufWriter::with_capacity(256 * 1024, wr);
     let mut magic = [0u8; 4];
     tokio::time::timeout(Duration::from_secs(10), rd.read_exact(&mut magic)).await??;
     if &magic != PROTO_MAGIC {
@@ -185,7 +187,7 @@ async fn handle_carrier(
                 break;
             }
             let mut coalesced = 0;
-            while coalesced < 8 {
+            while coalesced < 32 {
                 let next = if prio {
                     hi_rx.try_recv().ok().or_else(|| lo_rx.try_recv().ok())
                 } else {

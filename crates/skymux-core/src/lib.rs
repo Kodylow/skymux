@@ -682,7 +682,9 @@ impl CarrierPool {
         // TCP SYN+ACK + TLS 1.3 handshake is ~2 RTTs
         let initial_rtt = (t0.elapsed().as_secs_f64() * 1000.0 / 2.0).clamp(10.0, 2000.0);
 
-        let (mut rd, mut wr) = tokio::io::split(tls);
+        let (rd, wr) = tokio::io::split(tls);
+        let mut rd = tokio::io::BufReader::with_capacity(256 * 1024, rd);
+        let mut wr = tokio::io::BufWriter::with_capacity(256 * 1024, wr);
         wr.write_all(skymux_proto::PROTO_MAGIC).await?;
         wr.flush().await?;
 
@@ -739,9 +741,9 @@ impl CarrierPool {
                 if write_frame(&mut wr, &frame).await.is_err() {
                     break;
                 }
-                // Drain any immediately queued frames before flushing to coalesce TCP segments
+                // Drain any immediately queued frames into BufWriter before flushing
                 let mut coalesced = 0;
-                while coalesced < 8 {
+                while coalesced < 32 {
                     let next = if prio {
                         hi_rx.try_recv().ok().or_else(|| lo_rx.try_recv().ok())
                     } else {

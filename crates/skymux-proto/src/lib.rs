@@ -19,8 +19,8 @@ use tokio::net::TcpStream;
 pub const PROTO_MAGIC: &[u8; 4] = b"SKM1";
 pub const HEADER_LEN: usize = 9; // 1B frame_type + 4B stream_id + 4B payload_len
 pub const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
-pub const MAX_CHUNK_LEN: usize = 16 * 1024;
-pub const DEFAULT_STREAM_WINDOW: u32 = 512 * 1024;
+pub const MAX_CHUNK_LEN: usize = 64 * 1024;
+pub const DEFAULT_STREAM_WINDOW: u32 = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -136,8 +136,14 @@ impl Frame {
 }
 
 pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &Frame) -> Result<()> {
-    let encoded = frame.encode();
-    w.write_all(&encoded).await?;
+    let mut hdr = [0u8; HEADER_LEN];
+    hdr[0] = frame.frame_type as u8;
+    hdr[1..5].copy_from_slice(&frame.stream_id.to_be_bytes());
+    hdr[5..9].copy_from_slice(&(frame.payload.len() as u32).to_be_bytes());
+    w.write_all(&hdr).await?;
+    if !frame.payload.is_empty() {
+        w.write_all(&frame.payload).await?;
+    }
     Ok(())
 }
 
