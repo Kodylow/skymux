@@ -58,7 +58,8 @@ async def curl_req(url: str, ca_crt: str, proxy: str | None = None, max_time: fl
 
 
 async def main():
-    bin_path = "/skymux/target/release/skymux"
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    bin_path = os.path.join(repo_root, "target", "release", "skymux")
     with tempfile.TemporaryDirectory(prefix="skymux-v2-") as td:
         pki_dir = os.path.join(td, "pki")
         subprocess.run([bin_path, "keygen", "--out-dir", pki_dir, "--san", "127.0.0.1", "--san", "localhost"], check=True, stdout=subprocess.DEVNULL)
@@ -244,9 +245,11 @@ async def main():
                 "race_wins": st2["hedged_failovers"],
                 "blackhole_evictions": st2["blackhole_evictions"],
             }
-            with open("/skymux/generated-artifacts/v2_torture_and_1rtt.json", "w") as f:
+            out_path = os.path.join(repo_root, "generated-artifacts", "v2_torture_and_1rtt.json")
+            os.makedirs(os.path.dirname(out_path), exist_ok=True)
+            with open(out_path, "w") as f:
                 json.dump(summary, f, indent=2)
-            print("Saved /skymux/generated-artifacts/v2_torture_and_1rtt.json")
+            print(f"Saved {out_path}")
         finally:
             for p in procs:
                 p.terminate()

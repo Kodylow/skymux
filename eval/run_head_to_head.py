@@ -382,7 +382,8 @@ async def run_loopback_efficiency(bin_path: str, pki_dir: str, origin_port: int,
 
 
 async def main():
-    bin_path = "/skymux/target/release/skymux"
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    bin_path = os.path.join(repo_root, "target", "release", "skymux")
     with tempfile.TemporaryDirectory(prefix="skymux-h2h-") as td:
         pki_dir = os.path.join(td, "pki")
         subprocess.run([bin_path, "keygen", "--out-dir", pki_dir, "--san", "127.0.0.1", "--san", "localhost"], check=True, stdout=subprocess.DEVNULL)
@@ -406,7 +407,8 @@ async def main():
         "skymux_rust": skymux_rust,
         "loopback_efficiency": eff,
     }
-    out_path = "/skymux/generated-artifacts/head_to_head_vs_satmux.json"
+    out_path = os.path.join(repo_root, "generated-artifacts", "head_to_head_vs_satmux.json")
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w") as f:
         json.dump(report, f, indent=2)
     print(json.dumps(report, indent=2))

@@ -23,13 +23,13 @@ args = "Run SkyMux"
 name = "Run SkyMux"
 author = "agent"
 
-[[workflows.workflow.tasks]]
-task = "shell.exec"
-args = "source scripts/replit-env.sh && cargo gc build --locked --release --bin skymux && python3 scripts/replit-run.py"
-waitForPort = 5000
-
 [workflows.workflow.metadata]
 outputType = "webview"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "bash scripts/replit-start.sh"
+waitForPort = 5000
 
 [[ports]]
 localPort = 5000

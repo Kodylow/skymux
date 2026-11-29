@@ -9,6 +9,7 @@ Runs a live SkyMux v0.2.0 Flight Deck demo over the 600 ms GEO satellite simulat
 """
 import asyncio
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -17,6 +18,8 @@ import time
 
 from geo_sim import GeoLinkSimulator, LinkProfile
 from origin_fixtures import OriginCluster, generate_test_pki
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def free_port() -> int:
@@ -49,7 +52,7 @@ async def curl_bg(url: str, ca_crt: str, proxy: str | None = None):
 
 
 async def main():
-    bin_path = "/skymux/target/release/skymux"
+    bin_path = os.path.join(REPO_ROOT, "target", "release", "skymux")
     td = tempfile.mkdtemp(prefix="skymux-live-")
     pki_dir = os.path.join(td, "pki")
     subprocess.run([bin_path, "keygen", "--out-dir", pki_dir, "--san", "127.0.0.1", "--san", "localhost"], check=True, stdout=subprocess.DEVNULL)
@@ -125,6 +128,7 @@ async def main():
         relay.terminate()
         await sim.stop()
         await cluster.stop()
+        shutil.rmtree(td, ignore_errors=True)
 
 
 if __name__ == "__main__":

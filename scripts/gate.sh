@@ -2,6 +2,10 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+if [ -f scripts/replit-env.sh ]; then
+  # shellcheck disable=SC1091
+  source scripts/replit-env.sh
+fi
 export PATH="$HOME/.cargo/bin:$PATH"
 
 CARGO_CMD="cargo"

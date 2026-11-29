@@ -1,73 +1,73 @@
 # Running SkyMux on Replit
 
-This is the original Rust workspace, not a migrated web application. The Run
-workflow starts the existing Flight Deck dashboard with a local mTLS relay and
-client. No external accounts or secrets are needed for this local demonstration.
+This is the original Rust workspace, configured to build and run out of the box
+on Replit (including after a fresh fork or import).
 
-## Run
+## One-Click Run
 
-Use **Run SkyMux** in Workflows (or the Run button). Preview serves the existing
-dashboard on port 5000. The four carriers connect to a relay in this same Replit:
-their RTT is **not** satellite performance. The Edge gateway is deliberately off.
-The existing dashboard's Edge/acceleration labels do not indicate it is enabled.
+Click **Run** (or start the **Run SkyMux** workflow). It runs
+`bash scripts/replit-start.sh`, which:
+1. Bootstraps Rust `1.89.0` and `cargo-gc` into `.cache/` automatically if they
+   are not installed yet.
+2. Builds the release `skymux` binary with `cargo gc` (falling back to `cargo`).
+3. Starts `scripts/replit-run.py` and serves the Flight Deck dashboard in
+   Preview on port `5000`.
 
-The workflow command is:
+### Modes (`SKYMUX_MODE`)
 
-```bash
-source scripts/replit-env.sh
-cargo gc build --locked --release --bin skymux
-python3 scripts/replit-run.py
-```
+- **`demo` (default):** Starts a local mTLS 1.3 relay + client (4 carriers) and
+  serves the allowlisted Flight Deck dashboard on `0.0.0.0:5000`.
+  - Local-only listeners: mTLS relay `127.0.0.1:8444`, SOCKS5 `127.0.0.1:1080`,
+    HTTP CONNECT `127.0.0.1:8080`, control API `127.0.0.1:19840`.
+  - Because client and relay share this container, carrier RTT is local (~0–1 ms)
+    and Edge mode is disabled.
+- **`geo-demo`:** Set `SKYMUX_MODE=geo-demo` to run the 600 ms GEO satellite
+  simulator (`eval/geo_sim.py`) with 8 carriers, continuous traffic, and
+  periodic carrier blackholes so you can watch RTT, race wins, and watchdog
+  evictions live in Preview.
+- **`relay-ws`:** Set `SKYMUX_AUTH_TOKEN` in **Tools > Secrets** and
+  `SKYMUX_MODE=relay-ws` (or publish on a Reserved VM with `SKYMUX_AUTH_TOKEN`
+  set) to run `skymux relay-ws` directly on `0.0.0.0:$PORT` for real laptop or
+  mobile clients over `wss://`.
 
-Local-only listeners:
-- mTLS relay: `127.0.0.1:8444`
-- SOCKS5: `127.0.0.1:1080`
-- HTTP CONNECT: `127.0.0.1:8080`
-- Control API: `127.0.0.1:19840`
+Only the allowlisted dashboard gateway listens on `0.0.0.0:5000` in demo modes.
+It rejects custom probe URLs and does not expose proxy or pairing endpoints.
 
-Only an allowlisted dashboard gateway listens on `0.0.0.0:5000`. It rejects
-custom probe URLs and does not expose proxy or pairing endpoints. The A/B button
-uses the existing fixed public diagnostic target; it compares local paths, not
-satellite links. Do not publish this development setup as a production relay.
-
-For an end-to-end public HTTPS request from the Shell:
+Test real end-to-end HTTPS traffic through the local proxies from the Shell:
 
 ```bash
 curl --noproxy "" --proxy socks5h://127.0.0.1:1080 https://example.com/
 curl --noproxy "" --proxy http://127.0.0.1:8080 https://example.com/
 ```
 
-PKI is generated privately in `.cache/` for each run and cleaned up on normal
-shutdown. Build outputs, local tools, caches, certificates, and generated results
-are excluded from Git/deployment. No existing security policy is relaxed.
+PKI is generated privately in `.cache/` per run and cleaned up on normal
+shutdown. Build outputs, caches, certificates, and generated artifacts are
+excluded from Git and deployments.
 
-## Build tools and verification
+## Verification & Benchmarks
 
-The imported Nix Rust module provides Rust 1.88; current upstream cargo-gc needs
-at least 1.89. The Nix `rustup` dependency supplies Rust 1.89.0 under
-`.cache/rustup/`, with cargo-gc installed under `.cache/tools/`. Source
-`scripts/replit-env.sh` before Cargo commands. To restore these ignored tools:
+Run the full verification gate with a single command (it auto-sources
+`scripts/replit-env.sh`):
 
 ```bash
-export RUSTUP_HOME="$PWD/.cache/rustup"
-rustup toolchain install 1.89.0 --profile minimal --component clippy,rustfmt
-rustup run 1.89.0 cargo install --git https://github.com/leostera/cargo-gc --locked --root "$PWD/.cache/tools"
+./scripts/gate.sh
 ```
 
-Run the repository's full gate:
+The gate runs formatting, Clippy (`-D warnings`), workspace unit + E2E tests,
+release builds, the `gcc` C-FFI harness, and `eval/security_check.py`.
+
+All benchmark and live-demo scripts under `eval/` resolve paths relative to the
+repository root (the locked `eval/run_eval.py` judge is untouched):
 
 ```bash
-source scripts/replit-env.sh
-bash scripts/gate.sh
+python3 eval/run_v2_benchmark.py
+python3 eval/run_v3_proof.py
+python3 eval/run_head_to_head.py
 ```
 
-The gate covers formatting, Clippy, workspace tests, release builds, the C-FFI
-harness, and mTLS/SSRF/end-to-end TLS checks. The locked satellite benchmark is
-unchanged and is not needed to establish that this import runs.
+## Real Flight Use
 
-## Real use
-
-Actual flight use needs a remote ground relay and a client on the passenger's
-device. A client running inside Replit cannot change your laptop's proxy settings
-or accelerate its browser. Follow the upstream README for real relay/client PKI.
-Native macOS/iOS builds require Apple tools; those aren't validated on Linux.
+Actual flight acceleration requires a remote ground relay (for example, a Linux
+VPS or a published Replit Reserved VM running `SKYMUX_MODE=relay-ws`) and the
+`skymux client` running on your laptop or phone. Native macOS/iOS builds require
+Apple toolchains and are not compiled on Linux.

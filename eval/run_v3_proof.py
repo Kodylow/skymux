@@ -169,7 +169,8 @@ async def bench_rust_vs_python_throughput(bin_path: str, pki_dir: str, origin_po
 
 
 async def main():
-    bin_path = "/skymux/target/release/skymux"
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    bin_path = os.path.join(repo_root, "target", "release", "skymux")
     results = {}
 
     with tempfile.TemporaryDirectory(prefix="skymux-v3-") as td:
@@ -287,7 +288,8 @@ async def main():
         await cache_srv.wait_closed()
         await cluster.stop()
 
-    out_path = "/skymux/generated-artifacts/v3_proof.json"
+    out_path = os.path.join(repo_root, "generated-artifacts", "v3_proof.json")
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w") as f:
         json.dump(results, f, indent=2)
     print(f"Saved {out_path}")
