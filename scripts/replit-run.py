@@ -656,6 +656,20 @@ def main(argv=None):
             flush=True,
         )
         sys.exit(1)
+    if not config.binary.is_file():
+        print(
+            f"SkyMux binary path is not a regular file: {config.binary}",
+            file=sys.stderr,
+            flush=True,
+        )
+        sys.exit(1)
+    if not os.access(config.binary, os.X_OK):
+        print(
+            f"SkyMux binary is not executable: {config.binary}",
+            file=sys.stderr,
+            flush=True,
+        )
+        sys.exit(1)
     if mode == "relay-ws":
         run_relay_ws(
             config.preview_port,

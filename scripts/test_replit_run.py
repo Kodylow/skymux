@@ -2217,6 +2217,92 @@ class ReplitRelayWsModeTests(unittest.TestCase):
         self.assertIn(str(missing_bin), result.stderr)
         self.assertIn("bash scripts/replit-start.sh", result.stderr)
 
+    def test_main_directory_binary_exits_nonzero_with_clear_message(self):
+        dir_bin = self.base / "skymux-dir"
+        dir_bin.mkdir()
+        self.assertTrue(dir_bin.is_dir())
+
+        mode_envs = (
+            {},
+            {"SKYMUX_MODE": "geo-demo"},
+            {"SKYMUX_MODE": "relay-ws", "SKYMUX_AUTH_TOKEN": "tok"},
+        )
+        for mode_env in mode_envs:
+            with self.subTest(in_process=True, mode_env=mode_env):
+                stderr = io.StringIO()
+                with mock.patch.dict(os.environ, mode_env, clear=True):
+                    with contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as ctx:
+                            self.mod.main(["--bin", str(dir_bin)])
+                self.assertEqual(ctx.exception.code, 1)
+                err_text = stderr.getvalue()
+                self.assertIn("not a regular file", err_text)
+                self.assertIn(str(dir_bin), err_text)
+                self.assertNotIn("Traceback", err_text)
+
+        for mode_env in ({}, {"SKYMUX_MODE": "relay-ws", "SKYMUX_AUTH_TOKEN": "tok"}):
+            with self.subTest(subprocess=True, mode_env=mode_env):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT),
+                        "--bin",
+                        str(dir_bin),
+                    ],
+                    env=self._clean_env(**mode_env),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("not a regular file", result.stderr)
+                self.assertIn(str(dir_bin), result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_main_non_executable_binary_exits_nonzero_with_clear_message(self):
+        non_exec_bin = self.base / "non-exec-skymux"
+        non_exec_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        os.chmod(non_exec_bin, 0o644)
+        self.assertTrue(non_exec_bin.is_file())
+        self.assertFalse(os.access(non_exec_bin, os.X_OK))
+
+        mode_envs = (
+            {},
+            {"SKYMUX_MODE": "geo-demo"},
+            {"SKYMUX_MODE": "relay-ws", "SKYMUX_AUTH_TOKEN": "tok"},
+        )
+        for mode_env in mode_envs:
+            with self.subTest(in_process=True, mode_env=mode_env):
+                stderr = io.StringIO()
+                with mock.patch.dict(os.environ, mode_env, clear=True):
+                    with contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as ctx:
+                            self.mod.main(["--bin", str(non_exec_bin)])
+                self.assertEqual(ctx.exception.code, 1)
+                err_text = stderr.getvalue()
+                self.assertIn("not executable", err_text)
+                self.assertIn(str(non_exec_bin), err_text)
+                self.assertNotIn("Traceback", err_text)
+
+        for mode_env in ({}, {"SKYMUX_MODE": "relay-ws", "SKYMUX_AUTH_TOKEN": "tok"}):
+            with self.subTest(subprocess=True, mode_env=mode_env):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT),
+                        "--bin",
+                        str(non_exec_bin),
+                    ],
+                    env=self._clean_env(**mode_env),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("not executable", result.stderr)
+                self.assertIn(str(non_exec_bin), result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
     def test_parse_args_port_env_default_and_cli_override(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             cfg = self.mod.parse_args([])
