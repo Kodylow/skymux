@@ -1,0 +1,607 @@
+use crate::auth::{IpAuthRateLimiter, WindowCounter};
+use crate::billing;
+use crate::carrier::handle_carrier;
+use crate::config::{validate_auth_token, RelayConfig};
+use crate::debug_reports::{scrub_debug_json, DebugReportStore};
+use crate::dns::{build_edge_tls_config, DnsCache};
+use crate::pairing::PairingCodeStore;
+use crate::stream::AbortOnDrop;
+use anyhow::Result;
+use futures_util::{SinkExt, StreamExt};
+use skymux_proto::security::constant_time_eq;
+use skymux_proto::tune_tcp_stream;
+use std::net::IpAddr;
+use std::sync::atomic::AtomicUsize;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::Message;
+use tracing::{debug, info, warn};
+
+const MAX_PAIR_HTTP_REQUEST_BYTES: usize = 128 * 1024;
+
+async fn write_http_json(tcp: &mut TcpStream, status: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = tcp.write_all(resp.as_bytes()).await;
+}
+
+async fn write_http_bytes(tcp: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
+    let csp = if content_type.starts_with("text/html") {
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    } else {
+        "default-src 'none'; frame-ancestors 'none'"
+    };
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: {csp}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = tcp.write_all(head.as_bytes()).await;
+    if !body.is_empty() {
+        let _ = tcp.write_all(body).await;
+    }
+}
+
+/// Loop-peek until `\r\n\r\n` arrives (or buffer full / timeout) so fragmented TCP upgrade headers
+/// over small-MSS airplane Wi-Fi links are never misclassified or truncated before `Authorization`.
+async fn peek_http_head(tcp: &TcpStream, timeout: Duration) -> Option<Vec<u8>> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut buf = vec![0u8; 4096];
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let n = tokio::time::timeout(remaining, tcp.peek(&mut buf))
+            .await
+            .ok()?
+            .ok()?;
+        if n == 0 {
+            return None;
+        }
+        if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") || n >= buf.len() {
+            buf.truncate(n);
+            return Some(buf);
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+async fn read_bounded_http_request(
+    tcp: &mut TcpStream,
+) -> Option<(String, String, String, Vec<(String, String)>, Vec<u8>)> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut tmp = [0u8; 1024];
+    let header_end = loop {
+        let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(5), tcp.read(&mut tmp)).await
+        else {
+            return None;
+        };
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if buf.len() > MAX_PAIR_HTTP_REQUEST_BYTES {
+            return None;
+        }
+    };
+
+    let head_str = String::from_utf8_lossy(&buf[..header_end]);
+    let mut lines = head_str.split("\r\n");
+    let req_line = lines.next()?;
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next()?.to_ascii_uppercase();
+    let raw_target = parts.next()?;
+    let (path, query) = match raw_target.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (raw_target.to_string(), String::new()),
+    };
+
+    let mut headers = Vec::new();
+    let mut content_len: usize = 0;
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_string();
+            if key == "content-length" {
+                content_len = val.parse::<usize>().ok()?;
+                if content_len > MAX_PAIR_HTTP_REQUEST_BYTES {
+                    return None;
+                }
+            }
+            headers.push((key, val));
+        }
+    }
+
+    while buf.len() < header_end + content_len {
+        let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(5), tcp.read(&mut tmp)).await
+        else {
+            return None;
+        };
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if buf.len() > header_end + MAX_PAIR_HTTP_REQUEST_BYTES {
+            return None;
+        }
+    }
+    let body_end = (header_end + content_len).min(buf.len());
+    Some((
+        method,
+        path,
+        query,
+        headers,
+        buf[header_end..body_end].to_vec(),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_ws_relay_http(
+    tcp: &mut TcpStream,
+    peer_ip: IpAddr,
+    config: &RelayConfig,
+    auth_token: &str,
+    auth_limiter: &IpAuthRateLimiter,
+    pair_store: &PairingCodeStore,
+    debug_store: &DebugReportStore,
+    billing: &billing::BillingService,
+) {
+    let Some((method, path, query, headers, body)) = read_bounded_http_request(tcp).await else {
+        write_http_json(
+            tcp,
+            "400 Bad Request",
+            "{\"ok\":false,\"error\":\"Malformed HTTP request\"}\n",
+        )
+        .await;
+        return;
+    };
+
+    if billing::is_billing_path(&path) {
+        let (status, content_type, resp_body) = billing::handle_billing_request(
+            billing, peer_ip, &method, &path, &query, &headers, &body,
+        )
+        .await;
+        write_http_bytes(tcp, status, content_type, &resp_body).await;
+        return;
+    }
+
+    if (method == "GET" || method == "HEAD") && path == "/" {
+        let accepts_html = headers
+            .iter()
+            .find(|(k, _)| k == "accept")
+            .map(|(_, v)| v.to_ascii_lowercase().contains("text/html"))
+            .unwrap_or(false);
+        if accepts_html {
+            let (status, content_type, resp_body) = billing::handle_billing_request(
+                billing,
+                peer_ip,
+                &method,
+                "/landing",
+                &query,
+                &headers,
+                &[],
+            )
+            .await;
+            write_http_bytes(tcp, status, content_type, &resp_body).await;
+            return;
+        }
+    }
+
+    if method == "POST" && path == "/debug/report" {
+        let mut parsed: serde_json::Value = match serde_json::from_slice::<serde_json::Value>(&body)
+        {
+            Ok(v) if v.is_object() => v,
+            _ => {
+                write_http_json(
+                    tcp,
+                    "400 Bad Request",
+                    "{\"ok\":false,\"error\":\"Invalid JSON report body\"}\n",
+                )
+                .await;
+                return;
+            }
+        };
+        scrub_debug_json(&mut parsed);
+        let Some(report_id) = debug_store.submit(peer_ip, parsed.clone()).await else {
+            write_http_json(
+                tcp,
+                "429 Too Many Requests",
+                "{\"ok\":false,\"error\":\"Too many bug reports; try again shortly\"}\n",
+            )
+            .await;
+            return;
+        };
+        let app_ver = parsed
+            .get("app_version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        let mode = parsed
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        info!(
+            report_id = %report_id,
+            app_version = %app_ver,
+            mode = %mode,
+            "received anonymized debug report"
+        );
+        let resp = serde_json::json!({
+            "ok": true,
+            "report_id": report_id,
+            "stored": true,
+        })
+        .to_string();
+        write_http_json(tcp, "200 OK", &format!("{resp}\n")).await;
+        return;
+    }
+
+    if method == "GET" && (path == "/debug/reports" || path == "/debug/latest") {
+        let expected = format!("Bearer {auth_token}");
+        let provided = headers
+            .iter()
+            .find(|(k, _)| k == "authorization")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("");
+        if !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+            auth_limiter.record_failure(peer_ip).await;
+            write_http_json(
+                tcp,
+                "401 Unauthorized",
+                "{\"ok\":false,\"error\":\"Unauthorized\"}\n",
+            )
+            .await;
+            return;
+        }
+        auth_limiter.record_success(peer_ip).await;
+        let payload = if path == "/debug/latest" {
+            let latest = debug_store.latest().await.map(|r| r.to_json());
+            serde_json::json!({ "ok": true, "report": latest }).to_string()
+        } else {
+            let reports: Vec<serde_json::Value> = debug_store
+                .list()
+                .await
+                .into_iter()
+                .map(|r| r.to_json())
+                .collect();
+            serde_json::json!({ "ok": true, "count": reports.len(), "reports": reports })
+                .to_string()
+        };
+        write_http_json(tcp, "200 OK", &format!("{payload}\n")).await;
+        return;
+    }
+
+    if method == "POST" && path == "/pair/issue" {
+        let expected = format!("Bearer {auth_token}");
+        let provided = headers
+            .iter()
+            .find(|(k, _)| k == "authorization")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("");
+        if !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+            auth_limiter.record_failure(peer_ip).await;
+            write_http_json(
+                tcp,
+                "401 Unauthorized",
+                "{\"ok\":false,\"error\":\"Unauthorized\"}\n",
+            )
+            .await;
+            return;
+        }
+        auth_limiter.record_success(peer_ip).await;
+        match pair_store.issue().await {
+            Ok((raw_code, formatted, expires_in_secs)) => {
+                let payload = serde_json::json!({
+                    "ok": true,
+                    "code": formatted,
+                    "raw_code": raw_code,
+                    "expires_in_secs": expires_in_secs,
+                    "ws_path": "/mux",
+                })
+                .to_string();
+                write_http_json(tcp, "200 OK", &format!("{payload}\n")).await;
+            }
+            Err(_) => {
+                write_http_json(
+                    tcp,
+                    "500 Internal Server Error",
+                    "{\"ok\":false,\"error\":\"Failed to issue pairing code\"}\n",
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    if method == "POST" && path == "/pair/claim" {
+        let parsed: serde_json::Value = match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(_) => {
+                auth_limiter.record_failure(peer_ip).await;
+                write_http_json(
+                    tcp,
+                    "400 Bad Request",
+                    "{\"ok\":false,\"error\":\"Invalid JSON body\"}\n",
+                )
+                .await;
+                return;
+            }
+        };
+        let code = parsed.get("code").and_then(|v| v.as_str()).unwrap_or("");
+        if !pair_store.claim(code).await {
+            auth_limiter.record_failure(peer_ip).await;
+            write_http_json(
+                tcp,
+                "401 Unauthorized",
+                "{\"ok\":false,\"error\":\"Invalid or expired pairing code\"}\n",
+            )
+            .await;
+            return;
+        }
+        auth_limiter.record_success(peer_ip).await;
+        let payload = serde_json::json!({
+            "ok": true,
+            "ws_path": "/mux",
+            "auth_token": auth_token,
+            "carriers": 8,
+        })
+        .to_string();
+        write_http_json(tcp, "200 OK", &format!("{payload}\n")).await;
+        return;
+    }
+
+    let body = format!(
+        "{{\"ok\":true,\"service\":\"skymux-ws-relay\",\"ws_path\":\"/mux\",\"zero_knowledge\":{}}}\n",
+        config.zero_knowledge
+    );
+    write_http_json(tcp, "200 OK", &body).await;
+}
+
+/// Run a WebSocket (`ws://` behind TLS edge proxy like Replit Reserved VM or Cloudflare) relay.
+/// Plain HTTP `GET /health` or `GET /` returns 200 OK JSON for deployment health checks;
+/// `POST /pair/issue` (authenticated) and `POST /pair/claim` handle 6-digit one-time device pairing;
+/// WebSocket upgrades require `Authorization: Bearer <auth_token>`.
+pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()> {
+    validate_auth_token(&auth_token)?;
+    let listener = TcpListener::bind(&config.listen_addr).await?;
+    let edge_tls = build_edge_tls_config(if config.zero_knowledge {
+        None
+    } else {
+        config.edge_ca_cert.as_ref()
+    })?;
+    let dns_ttl = if config.zero_knowledge {
+        0
+    } else {
+        config.dns_cache_ttl_secs
+    };
+    let dns_cache = Arc::new(DnsCache::new(
+        dns_ttl,
+        config.effective_dns_cache_max_entries(),
+    ));
+    let max_connections = config.effective_max_connections();
+    let conn_sem = Arc::new(Semaphore::new(max_connections));
+    let auth_limiter = Arc::new(IpAuthRateLimiter::from_config(&config));
+    let pair_store = Arc::new(PairingCodeStore::new());
+    let debug_store = Arc::new(DebugReportStore::new());
+    let billing = billing::BillingService::new_from_env();
+    if let Err(e) = billing.ensure_schema().await {
+        warn!(error = %e, "could not initialize anon_accounts PostgreSQL schema (using fallback)");
+    }
+    let config = Arc::new(config);
+    let auth_token = Arc::new(auth_token);
+    let active_interactive = Arc::new(AtomicUsize::new(0));
+    info!(
+        listen = %config.listen_addr,
+        zero_knowledge = config.zero_knowledge,
+        "SkyMux WebSocket relay listening"
+    );
+
+    loop {
+        let (mut tcp, peer) = listener.accept().await?;
+        let peer_ip = peer.ip();
+        if let Err(retry_after) = auth_limiter.check(peer_ip).await {
+            if !config.zero_knowledge {
+                warn!(
+                    %peer,
+                    retry_after_ms = retry_after.as_millis() as u64,
+                    "ws carrier dropped: IP in auth failure backoff"
+                );
+            }
+            drop(tcp);
+            continue;
+        }
+        let Ok(conn_permit) = conn_sem.clone().try_acquire_owned() else {
+            if !config.zero_knowledge {
+                warn!(
+                    %peer,
+                    max_connections,
+                    "ws carrier rejected: connection cap reached"
+                );
+            }
+            drop(tcp);
+            continue;
+        };
+        let edge_tls = edge_tls.clone();
+        let config = config.clone();
+        let auth_token = auth_token.clone();
+        let dns_cache = dns_cache.clone();
+        let auth_limiter = auth_limiter.clone();
+        let pair_store = pair_store.clone();
+        let debug_store = debug_store.clone();
+        let billing = billing.clone();
+        let active_interactive = active_interactive.clone();
+
+        tokio::spawn(async move {
+            let _conn_permit = conn_permit;
+            let _ = tune_tcp_stream(&tcp, config.mss);
+            let Some(peek_buf) = peek_http_head(&tcp, Duration::from_secs(5)).await else {
+                return;
+            };
+            let head_raw = String::from_utf8_lossy(&peek_buf);
+            let head = head_raw.to_ascii_lowercase();
+            if !head.contains("upgrade: websocket") {
+                handle_ws_relay_http(
+                    &mut tcp,
+                    peer_ip,
+                    &config,
+                    &auth_token,
+                    &auth_limiter,
+                    &pair_store,
+                    &debug_store,
+                    &billing,
+                )
+                .await;
+                return;
+            }
+
+            // Pre-validate optional anonymous paid account code (SKYMUX-...) from peeked upgrade headers
+            let mut anon_paid_ok = false;
+            for line in head_raw.split("\r\n").skip(1) {
+                if let Some((k, v)) = line.split_once(':') {
+                    let kl = k.trim().to_ascii_lowercase();
+                    let val = v.trim();
+                    if kl == "x-skymux-account" && billing.is_active_anon_token(val).await {
+                        anon_paid_ok = true;
+                        break;
+                    }
+                    if kl == "authorization" {
+                        if let Some(tok) = val
+                            .strip_prefix("Bearer ")
+                            .or_else(|| val.strip_prefix("bearer "))
+                        {
+                            if billing.is_active_anon_token(tok).await {
+                                anon_paid_ok = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let expected = format!("Bearer {}", auth_token);
+            #[allow(clippy::result_large_err)]
+            let auth_cb = move |req: &Request,
+                                resp: Response|
+                  -> std::result::Result<Response, ErrorResponse> {
+                if anon_paid_ok {
+                    return Ok(resp);
+                }
+                let provided = req
+                    .headers()
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+                    Ok(resp)
+                } else {
+                    let mut err = ErrorResponse::new(Some(
+                        "Unauthorized — provide operator token or active SKYMUX anonymous plan code (/pricing)".to_string(),
+                    ));
+                    *err.status_mut() = StatusCode::UNAUTHORIZED;
+                    Err(err)
+                }
+            };
+            let ws_res = tokio::time::timeout(
+                Duration::from_secs(12),
+                tokio_tungstenite::accept_hdr_async(tcp, auth_cb),
+            )
+            .await;
+
+            match ws_res {
+                Ok(Ok(ws)) => {
+                    auth_limiter.record_success(peer_ip).await;
+                    let (mut ws_tx, mut ws_rx) = ws.split();
+                    let (relay_io, bridge_io) = tokio::io::duplex(512 * 1024);
+                    let (mut b_rd, mut b_wr) = tokio::io::split(bridge_io);
+                    let max_ctrl_per_sec = config.max_pings_per_sec;
+                    let _pump_out = AbortOnDrop(tokio::spawn(async move {
+                        let mut buf = vec![0u8; 64 * 1024];
+                        while let Ok(n) = b_rd.read(&mut buf).await {
+                            if n == 0 {
+                                let _ = ws_tx.send(Message::Close(None)).await;
+                                break;
+                            }
+                            if ws_tx
+                                .send(Message::Binary(buf[..n].to_vec()))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }));
+                    let _pump_in = AbortOnDrop(tokio::spawn(async move {
+                        let mut ctrl_limiter = WindowCounter::new(max_ctrl_per_sec);
+                        while let Some(Ok(msg)) = ws_rx.next().await {
+                            match msg {
+                                Message::Binary(data) => {
+                                    if b_wr.write_all(&data).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Message::Close(_) => break,
+                                Message::Ping(_) | Message::Pong(_) => {
+                                    if !ctrl_limiter.check_and_increment() {
+                                        break;
+                                    }
+                                }
+                                _ => {
+                                    // Reject unexpected Text/Frame messages to prevent WS control floods.
+                                    break;
+                                }
+                            }
+                        }
+                        let _ = b_wr.shutdown().await;
+                    }));
+
+                    if let Err(e) = handle_carrier(
+                        relay_io,
+                        edge_tls,
+                        config.clone(),
+                        dns_cache,
+                        active_interactive,
+                    )
+                    .await
+                    {
+                        if !config.zero_knowledge {
+                            debug!(%peer, error = %e, "ws carrier ended");
+                        }
+                    }
+                }
+                Ok(Err(e)) => {
+                    let backoff = auth_limiter.record_failure(peer_ip).await;
+                    if !config.zero_knowledge {
+                        warn!(
+                            %peer,
+                            error = %e,
+                            backoff_ms = backoff.map(|d| d.as_millis() as u64),
+                            "ws carrier rejected"
+                        );
+                    }
+                }
+                Err(_) => {
+                    let backoff = auth_limiter.record_failure(peer_ip).await;
+                    if !config.zero_knowledge {
+                        warn!(
+                            %peer,
+                            backoff_ms = backoff.map(|d| d.as_millis() as u64),
+                            "ws handshake timed out"
+                        );
+                    }
+                }
+            }
+        });
+    }
+}

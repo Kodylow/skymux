@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>SkyMux — Pass Activated</title>
+<style>
+  body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:radial-gradient(ellipse at top,#0E2438 0%,#090D16 60%);color:#F8FAFC;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px}
+  .card{max-width:540px;width:100%;background:#111827;border:1px solid #1F2A44;border-radius:18px;padding:28px}
+  h1{margin:0 0 8px;font-size:25px;color:#34D399;letter-spacing:-0.02em}
+  p{color:#94A3B8;font-size:14px;line-height:1.6;margin:0 0 16px}
+  .code-box{background:#090D16;border:1px solid #2A3A5C;border-radius:12px;padding:14px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:#E2E8F0;word-break:break-all;margin-bottom:14px}
+  .actions{display:flex;flex-direction:column;gap:10px;margin-top:14px}
+  .row{display:flex;gap:10px;flex-wrap:wrap}
+  a.btn,button.btn{display:block;text-align:center;text-decoration:none;border:0;border-radius:11px;padding:12px 16px;font-weight:700;font-size:14px;cursor:pointer}
+  .primary{background:#059669;color:#fff}
+  .secondary{background:#1E293B;color:#E2E8F0;border:1px solid #334155;flex:1}
+  pre{background:#060A12;border:1px solid #1E293B;border-radius:10px;padding:11px;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:#93C5FD;margin:10px 0 0}
+  .muted{font-size:12px;color:#64748B;margin-top:14px;text-align:center}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1 id="title">Verifying Anonymous Pass...</h1>
+  <p id="msg">Confirming your payment with Stripe and activating your SHA-256 anonymous token (zero PII stored).</p>
+  <div id="handoff" style="display:none">
+    <div style="font-size:12px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Your Anonymous Pass Code (Save This!)</div>
+    <div id="codeBox" class="code-box"></div>
+    <div class="actions">
+      <a id="openAndroid" class="btn primary" href="#">⚡ Open in SkyMux Android App (1-Tap Connect) →</a>
+      <div class="row">
+        <button class="btn secondary" onclick="copyCode()">Copy Code</button>
+        <button class="btn secondary" onclick="downloadBackup()">Download Backup (.txt)</button>
+      </div>
+    </div>
+    <div style="margin-top:16px">
+      <div style="font-size:12px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:.06em">Desktop CLI Command</div>
+      <pre id="cliCmd"></pre>
+    </div>
+  </div>
+  <div id="fallbackNote" style="display:none;background:#0F1E36;border:1px solid #1E3A5F;border-radius:12px;padding:14px;font-size:13px;color:#CBD5E1;line-height:1.6">
+    <strong>Switched browsers or using private mode?</strong><br/>
+    Your anonymous pass is active! If you opened checkout from <strong>SkyMux Android</strong>, just switch back to the SkyMux app — it automatically detects your active pass and connects.
+  </div>
+  <div class="muted"><a href="/pricing" style="color:#60A5FA;text-decoration:none">← Back to Plans</a></div>
+</div>
+<script>
+const STORAGE_KEY = 'skymux_anon_code_v1';
+let activeCode = '';
+try { activeCode = localStorage.getItem(STORAGE_KEY) || ''; } catch (_) {}
+
+function copyCode() {
+  if (!activeCode) return;
+  navigator.clipboard?.writeText(activeCode);
+  document.getElementById('msg').textContent = 'Anonymous code copied! Paste it in SkyMux or tap Open in SkyMux Android.';
+}
+
+function downloadBackup() {
+  if (!activeCode) return;
+  const blob = new Blob([
+    'SkyMux Zero-PII Anonymous Pass Code\n',
+    'CODE: ' + activeCode + '\n',
+    'RELAY: wss://' + window.location.host + '/mux\n'
+  ], { type: 'text/plain' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'skymux-anonymous-pass.txt';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+(async function(){
+  const params = new URLSearchParams(window.location.search);
+  const sid = params.get('session_id');
+  if (!sid) {
+    document.getElementById('title').textContent = 'Missing session_id';
+    return;
+  }
+  const res = await fetch('/api/billing/claim-session', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sid })
+  });
+  const data = await res.json();
+  if (data.ok && data.activated) {
+    const exp = data.active_until_unix ? new Date(data.active_until_unix * 1000).toLocaleString() : 'Active';
+    document.getElementById('title').textContent = '✓ Anonymous Pass Activated';
+    document.getElementById('msg').textContent =
+      'Plan: ' + (data.plan_tier || '').toUpperCase() +
+      ' · Active until ' + exp + ' · Zero personal data stored.';
+    if (activeCode) {
+      document.getElementById('handoff').style.display = 'block';
+      document.getElementById('codeBox').textContent = activeCode;
+      document.getElementById('openAndroid').href = 'skymux://activate?code=' + encodeURIComponent(activeCode);
+      document.getElementById('cliCmd').textContent =
+        'skymux connect --relay wss://' + window.location.host + '/mux --auth-token "' + activeCode + '"';
+    } else {
+      document.getElementById('fallbackNote').style.display = 'block';
+    }
+  } else {
+    document.getElementById('title').textContent = 'Verification Pending';
+    document.getElementById('msg').textContent = data.error || 'Please refresh in a moment.';
+  }
+})();
+</script>
+</body>
+</html>

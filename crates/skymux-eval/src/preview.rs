@@ -880,8 +880,15 @@ async fn handle_preview_conn(
         )
         .await;
         let body_str = String::from_utf8_lossy(&resp_body);
-        write_preview_response(&mut client, status, content_type, &[], &body_str, write_timeout)
-            .await?;
+        write_preview_response(
+            &mut client,
+            status,
+            content_type,
+            &[],
+            &body_str,
+            write_timeout,
+        )
+        .await?;
         let _ = client.shutdown().await;
         return Ok(());
     }

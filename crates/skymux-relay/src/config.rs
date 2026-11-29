@@ -1,0 +1,256 @@
+use anyhow::{anyhow, Result};
+use skymux_proto::{EgressPolicy, MAX_FRAME_LEN};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub const DEFAULT_MAX_EDGE_RESPONSE_BYTES: usize = MAX_FRAME_LEN;
+pub const DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER: usize = 64;
+pub const DEFAULT_DNS_CACHE_MAX_ENTRIES: usize = 1024;
+pub const DEFAULT_MAX_CONNECTIONS: usize = 256;
+pub const MAX_ALLOWED_EDGE_RESPONSE_BYTES: usize = MAX_FRAME_LEN;
+pub const MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER: usize = 1024;
+pub const MAX_ALLOWED_DNS_CACHE_ENTRIES: usize = 65_536;
+pub const MAX_ALLOWED_CONNECTIONS: usize = 65_536;
+pub const DEFAULT_EDGE_REQUEST_TIMEOUT_SECS: u64 = 15;
+pub const MIN_AUTH_TOKEN_LEN: usize = 32;
+pub const DEFAULT_AUTH_FAILURE_THRESHOLD: u32 = 5;
+pub const DEFAULT_AUTH_BACKOFF_BASE_MS: u64 = 1_000;
+pub const DEFAULT_AUTH_BACKOFF_MAX_MS: u64 = 60_000;
+pub const DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS: u64 = 300;
+pub const DEFAULT_AUTH_RATE_LIMIT_MAX_ENTRIES: usize = 4096;
+pub const DEFAULT_CARRIER_IDLE_TIMEOUT_SECS: u64 = 90;
+pub const DEFAULT_MAX_PINGS_PER_SEC: u32 = 20;
+pub const DEFAULT_MAX_FRAMES_PER_SEC: u32 = 4096;
+
+#[derive(Debug, Clone)]
+pub struct RelayConfig {
+    pub listen_addr: String,
+    pub egress_policy: EgressPolicy,
+    pub mss: Option<u32>,
+    pub dns_cache_ttl_secs: u64,
+    pub dns_cache_max_entries: usize,
+    pub priority_scheduling: bool,
+    pub max_streams_per_carrier: usize,
+    pub max_edge_requests_per_carrier: usize,
+    pub max_edge_response_bytes: usize,
+    pub edge_request_timeout_secs: u64,
+    pub max_connections: usize,
+    pub edge_ca_cert: Option<PathBuf>,
+    /// Blind zero-knowledge mode: hard-disables 1-RTT Edge TLS termination,
+    /// suppresses all peer-IP / destination-host logs, and avoids DNS hostname caching.
+    pub zero_knowledge: bool,
+    /// Consecutive auth/handshake failures from one IP before exponential backoff engages.
+    pub auth_failure_threshold: u32,
+    /// Initial per-IP backoff duration in milliseconds after reaching `auth_failure_threshold`.
+    pub auth_backoff_base_ms: u64,
+    /// Maximum per-IP backoff duration in milliseconds.
+    pub auth_backoff_max_ms: u64,
+    /// Rolling window in seconds before an IP's auth failure counter resets.
+    pub auth_rate_limit_window_secs: u64,
+    /// Maximum number of distinct IPs tracked in the auth rate limiter.
+    pub auth_rate_limit_max_entries: usize,
+    /// Maximum idle duration waiting for the next carrier frame before evicting the carrier.
+    pub carrier_idle_timeout: Duration,
+    /// Maximum Ping frames accepted per second per carrier before eviction (0 = unlimited).
+    pub max_pings_per_sec: u32,
+    /// Maximum total frames accepted per second per carrier before eviction (0 = unlimited).
+    pub max_frames_per_sec: u32,
+}
+
+impl Default for RelayConfig {
+    fn default() -> Self {
+        Self {
+            listen_addr: "0.0.0.0:8444".to_string(),
+            egress_policy: EgressPolicy::default(),
+            mss: Some(1280),
+            dns_cache_ttl_secs: 0,
+            dns_cache_max_entries: DEFAULT_DNS_CACHE_MAX_ENTRIES,
+            priority_scheduling: true,
+            max_streams_per_carrier: 256,
+            max_edge_requests_per_carrier: DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER,
+            max_edge_response_bytes: DEFAULT_MAX_EDGE_RESPONSE_BYTES,
+            edge_request_timeout_secs: DEFAULT_EDGE_REQUEST_TIMEOUT_SECS,
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            edge_ca_cert: None,
+            zero_knowledge: true,
+            auth_failure_threshold: DEFAULT_AUTH_FAILURE_THRESHOLD,
+            auth_backoff_base_ms: DEFAULT_AUTH_BACKOFF_BASE_MS,
+            auth_backoff_max_ms: DEFAULT_AUTH_BACKOFF_MAX_MS,
+            auth_rate_limit_window_secs: DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS,
+            auth_rate_limit_max_entries: DEFAULT_AUTH_RATE_LIMIT_MAX_ENTRIES,
+            carrier_idle_timeout: Duration::from_secs(DEFAULT_CARRIER_IDLE_TIMEOUT_SECS),
+            max_pings_per_sec: DEFAULT_MAX_PINGS_PER_SEC,
+            max_frames_per_sec: DEFAULT_MAX_FRAMES_PER_SEC,
+        }
+    }
+}
+
+impl RelayConfig {
+    pub fn effective_max_connections(&self) -> usize {
+        self.max_connections.clamp(1, MAX_ALLOWED_CONNECTIONS)
+    }
+
+    pub fn effective_max_edge_requests_per_carrier(&self) -> usize {
+        self.max_edge_requests_per_carrier
+            .clamp(1, MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER)
+    }
+
+    pub fn effective_max_edge_response_bytes(&self) -> usize {
+        self.max_edge_response_bytes
+            .clamp(1, MAX_ALLOWED_EDGE_RESPONSE_BYTES)
+    }
+
+    pub fn effective_dns_cache_max_entries(&self) -> usize {
+        self.dns_cache_max_entries
+            .min(MAX_ALLOWED_DNS_CACHE_ENTRIES)
+    }
+}
+
+/// Validate that a WebSocket relay bearer token is non-trivial and at least 32 characters long.
+/// Relay startup must fail closed when this returns an error.
+pub fn validate_auth_token(token: &str) -> Result<()> {
+    if token.len() < MIN_AUTH_TOKEN_LEN {
+        return Err(anyhow!(
+            "relay auth token is too short ({} chars); must be at least {} characters of high-entropy random data",
+            token.len(),
+            MIN_AUTH_TOKEN_LEN
+        ));
+    }
+    if !token.chars().all(|c| c.is_ascii_graphic()) {
+        return Err(anyhow!(
+            "relay auth token must contain only printable ASCII non-whitespace characters"
+        ));
+    }
+    let distinct: HashSet<u8> = token.bytes().collect();
+    if distinct.len() < 8 {
+        return Err(anyhow!(
+            "relay auth token has insufficient entropy (only {} distinct characters); generate a random 32+ character token",
+            distinct.len()
+        ));
+    }
+    let lower = token.to_ascii_lowercase();
+    const TRIVIAL_PATTERNS: &[&str] = &[
+        "changeme",
+        "password",
+        "replace-me",
+        "replace_me",
+        "your-token",
+        "your_token",
+        "test-token",
+        "test_token",
+        "default-token",
+        "default_token",
+        "example-token",
+        "example_token",
+        "secret-token",
+        "secret_token",
+        "placeholder",
+    ];
+    for pat in TRIVIAL_PATTERNS {
+        if lower.contains(pat) {
+            return Err(anyhow!(
+                "relay auth token appears to be a trivial placeholder; generate a random 32+ character token"
+            ));
+        }
+    }
+    let bytes = token.as_bytes();
+    let monotonic_pairs = bytes
+        .windows(2)
+        .filter(|w| {
+            let diff = w[1] as i16 - w[0] as i16;
+            diff == 0 || diff == 1 || diff == -1
+        })
+        .count();
+    if bytes.len() > 1 && monotonic_pairs * 4 >= (bytes.len() - 1) * 3 {
+        return Err(anyhow!(
+            "relay auth token is too sequential or repetitive; generate a random 32+ character token"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STRONG_TEST_TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
+
+    #[test]
+    fn validate_auth_token_rejects_weak_tokens_and_accepts_strong_random_tokens() {
+        // Too short
+        assert!(validate_auth_token("").is_err());
+        assert!(validate_auth_token("short-token").is_err());
+        assert!(validate_auth_token("9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1").is_err()); // 31 chars
+
+        // Trivial / low-entropy / sequential / placeholder
+        assert!(validate_auth_token(&"a".repeat(40)).is_err());
+        assert!(validate_auth_token(&"ab".repeat(20)).is_err());
+        assert!(validate_auth_token("0123456789abcdefghijklmnopqrstuvwxyz").is_err());
+        assert!(validate_auth_token("changeme-9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e").is_err());
+        assert!(validate_auth_token("my-password-9f4c2a8b7e1d6f0a3c5e8b2d4a7f").is_err());
+        assert!(validate_auth_token("9f4c2a8b7e1d6f0a 3c5e8b2d4a7f9c1e").is_err());
+        assert!(validate_auth_token("9f4c2a8b7e1d6f0a\r\n3c5e8b2d4a7f9c1e").is_err());
+
+        // Strong random tokens (hex & base64url)
+        assert!(validate_auth_token(STRONG_TEST_TOKEN).is_ok());
+        assert!(validate_auth_token("K7mN2pQ9xR4vW8zL3jF6hT1cB5yD0sA2gH9kM4nP").is_ok());
+    }
+
+    #[test]
+    fn relay_config_effective_limits_clamp_zero_and_oversized_values() {
+        let defaults = RelayConfig::default();
+        assert_eq!(
+            defaults.effective_max_connections(),
+            DEFAULT_MAX_CONNECTIONS
+        );
+        assert_eq!(
+            defaults.effective_max_edge_requests_per_carrier(),
+            DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER
+        );
+        assert_eq!(
+            defaults.effective_max_edge_response_bytes(),
+            DEFAULT_MAX_EDGE_RESPONSE_BYTES
+        );
+        assert_eq!(
+            defaults.effective_dns_cache_max_entries(),
+            DEFAULT_DNS_CACHE_MAX_ENTRIES
+        );
+
+        let zeroed = RelayConfig {
+            max_connections: 0,
+            max_edge_requests_per_carrier: 0,
+            max_edge_response_bytes: 0,
+            dns_cache_max_entries: 0,
+            ..RelayConfig::default()
+        };
+        assert_eq!(zeroed.effective_max_connections(), 1);
+        assert_eq!(zeroed.effective_max_edge_requests_per_carrier(), 1);
+        assert_eq!(zeroed.effective_max_edge_response_bytes(), 1);
+        assert_eq!(zeroed.effective_dns_cache_max_entries(), 0);
+
+        let oversized = RelayConfig {
+            max_connections: usize::MAX,
+            max_edge_requests_per_carrier: usize::MAX,
+            max_edge_response_bytes: usize::MAX,
+            dns_cache_max_entries: usize::MAX,
+            ..RelayConfig::default()
+        };
+        assert_eq!(
+            oversized.effective_max_connections(),
+            MAX_ALLOWED_CONNECTIONS
+        );
+        assert_eq!(
+            oversized.effective_max_edge_requests_per_carrier(),
+            MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER
+        );
+        assert_eq!(
+            oversized.effective_max_edge_response_bytes(),
+            MAX_ALLOWED_EDGE_RESPONSE_BYTES
+        );
+        assert_eq!(
+            oversized.effective_dns_cache_max_entries(),
+            MAX_ALLOWED_DNS_CACHE_ENTRIES
+        );
+    }
+}
