@@ -10,4 +10,5 @@ add_library(skymux_jni SHARED skymux_jni.c)
 target_include_directories(skymux_jni PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../crates/skymux-ffi/include"
 )
+target_link_options(skymux_jni PRIVATE "-Wl,-z,max-page-size=16384")
 target_link_libraries(skymux_jni skymux_ffi log)
