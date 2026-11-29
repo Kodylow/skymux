@@ -2,6 +2,7 @@ use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use rustls_pki_types::{pem::PemObject, CertificateDer};
 use skymux_proto::{
     parse_server_name, read_frame, tune_tcp_stream, write_frame, EdgeRequest, EgressPolicy, Frame,
     FrameType, MAX_CHUNK_LEN, PROTO_MAGIC,
@@ -56,7 +57,7 @@ fn build_edge_tls_config(extra_ca: Option<&PathBuf>) -> Result<Arc<ClientConfig>
     if let Some(path) = extra_ca {
         let data = std::fs::read(path)?;
         let mut rd = std::io::BufReader::new(data.as_slice());
-        for cert in rustls_pemfile::certs(&mut rd) {
+        for cert in CertificateDer::pem_reader_iter(&mut rd) {
             roots.add(cert?)?;
         }
     }

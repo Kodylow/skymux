@@ -4,6 +4,7 @@
 use anyhow::{anyhow, Result};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::ServerConfig;
+use rustls_pki_types::pem::PemObject;
 use skymux_proto::generate_mtls_pki;
 use std::collections::HashMap;
 use std::fs::File;
@@ -75,11 +76,11 @@ pub fn make_payload(seed_tag: &str, size_bytes: usize, compressible: bool) -> Ve
 
 fn load_server_tls(cert_path: &Path, key_path: &Path) -> Result<Arc<ServerConfig>> {
     let mut cert_rd = BufReader::new(File::open(cert_path)?);
-    let certs: Vec<CertificateDer<'static>> =
-        rustls_pemfile::certs(&mut cert_rd).collect::<std::result::Result<Vec<_>, _>>()?;
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_reader_iter(&mut cert_rd)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut key_rd = BufReader::new(File::open(key_path)?);
-    let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut key_rd)?
-        .ok_or_else(|| anyhow!("no private key in {}", key_path.display()))?;
+    let key = PrivateKeyDer::from_pem_reader(&mut key_rd)
+        .map_err(|err| anyhow!("parse private key in {}: {err}", key_path.display()))?;
     let cfg = ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(certs, key)?;

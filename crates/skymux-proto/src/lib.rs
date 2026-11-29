@@ -7,6 +7,7 @@ use rcgen::{
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use rustls_pki_types::pem::PemObject;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::BufReader;
@@ -429,7 +430,7 @@ fn write_file_mode(path: impl AsRef<Path>, data: &[u8], mode: u32) -> Result<()>
 fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
     let f = fs::File::open(path).with_context(|| format!("open cert {}", path.display()))?;
     let mut reader = BufReader::new(f);
-    let certs: Vec<_> = rustls_pemfile::certs(&mut reader)
+    let certs: Vec<_> = CertificateDer::pem_reader_iter(&mut reader)
         .collect::<std::result::Result<_, _>>()
         .with_context(|| format!("parse cert {}", path.display()))?;
     if certs.is_empty() {
@@ -441,9 +442,12 @@ fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
 fn load_key(path: &Path) -> Result<PrivateKeyDer<'static>> {
     let f = fs::File::open(path).with_context(|| format!("open key {}", path.display()))?;
     let mut reader = BufReader::new(f);
-    rustls_pemfile::private_key(&mut reader)
-        .with_context(|| format!("parse key {}", path.display()))?
-        .ok_or_else(|| anyhow!("no private key found in {}", path.display()))
+    match PrivateKeyDer::from_pem_reader(&mut reader) {
+        Err(rustls_pki_types::pem::Error::NoItemsFound) => {
+            Err(anyhow!("no private key found in {}", path.display()))
+        }
+        result => result.with_context(|| format!("parse key {}", path.display())),
+    }
 }
 
 pub fn install_crypto_provider() {
@@ -496,6 +500,67 @@ pub fn parse_server_name(name: &str) -> Result<ServerName<'static>> {
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn pem_loading_preserves_chains_key_formats_and_errors() -> Result<()> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("skymux-pem-{}-{unique}", std::process::id()));
+        let result = (|| -> Result<()> {
+            generate_mtls_pki(&dir, &["localhost".to_string()])?;
+            let ca = dir.join("ca.crt");
+            let cert = dir.join("relay.crt");
+            let key = dir.join("relay.key");
+            build_server_tls_config(&ca, &cert, &key)?;
+            build_client_tls_config(&ca, &dir.join("client.crt"), &dir.join("client.key"))?;
+
+            let bundle = dir.join("bundle.pem");
+            fs::write(&bundle, [fs::read(&cert)?, fs::read(&ca)?].concat())?;
+            assert_eq!(load_certs(&bundle)?.len(), 2);
+            assert!(matches!(load_key(&key)?, PrivateKeyDer::Pkcs8(_)));
+
+            // PEM decoding identifies all supported key labels; TLS configuration
+            // separately validates the DER contents (as for the old parser).
+            for (label, expected) in [
+                ("RSA PRIVATE KEY", "pkcs1"),
+                ("EC PRIVATE KEY", "sec1"),
+                ("PRIVATE KEY", "pkcs8"),
+            ] {
+                fs::write(
+                    &bundle,
+                    format!("-----BEGIN {label}-----\nAQID\n-----END {label}-----\n"),
+                )?;
+                let parsed = load_key(&bundle)?;
+                assert!(matches!(
+                    (expected, parsed),
+                    ("pkcs1", PrivateKeyDer::Pkcs1(_))
+                        | ("sec1", PrivateKeyDer::Sec1(_))
+                        | ("pkcs8", PrivateKeyDer::Pkcs8(_))
+                ));
+            }
+
+            for invalid in [
+                "",
+                "not PEM data",
+                "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n",
+                "-----BEGIN PRIVATE KEY-----\n!\n-----END PRIVATE KEY-----\n",
+            ] {
+                fs::write(&bundle, invalid)?;
+                assert!(load_certs(&bundle).is_err());
+                assert!(load_key(&bundle).is_err());
+            }
+            assert!(load_key(&ca).is_err());
+            assert!(load_certs(&key).is_err());
+            assert!(load_key(&dir.join("missing")).is_err());
+            assert!(load_certs(&dir.join("missing")).is_err());
+            Ok(())
+        })();
+        let cleanup = fs::remove_dir_all(&dir);
+        result?;
+        cleanup?;
+        Ok(())
+    }
 
     #[test]
     fn frame_roundtrip_and_egress_policy() {
