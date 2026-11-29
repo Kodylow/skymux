@@ -13,11 +13,15 @@ Covers:
 - Rejection of non-loopback and proxy-style Preview forwarding
 - End-to-end SOCKS5 and HTTP CONNECT traffic through the supervised mTLS pair
 - No orphan processes or lingering listening sockets after failure or restart
+- Mode resolution (SKYMUX_MODE, REPLIT_DEPLOYMENT auto-selection, unknown modes)
+- WebSocket relay mode (relay-ws) auth token enforcement and execv flag passing
 
 All test listeners bind strictly to ephemeral loopback (127.0.0.1) ports.
 """
+import contextlib
 import http.server
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -32,6 +36,7 @@ import textwrap
 import threading
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "replit-run.py"
@@ -598,6 +603,13 @@ def write_fake_skymux(path):
                     pass
                 srv.shutdown()
                 srv.server_close()
+                return
+
+            if cmd == "relay-ws":
+                argv_log = os.environ.get("FAKE_SKYMUX_ARGV_LOG")
+                if argv_log:
+                    with open(argv_log, "w", encoding="utf-8") as fh:
+                        json.dump(args, fh)
                 return
 
             sys.exit(2)
@@ -1382,6 +1394,266 @@ class ReplitRealSkymuxIntegrationTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self._assert_all_cleaned(ports, [relay_pid, client_pid])
         assert_port_free(self, origin_port)
+
+
+def load_replit_run_module():
+    """Load scripts/replit-run.py as a Python module for direct unit tests."""
+    spec = importlib.util.spec_from_file_location("replit_run_unit", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class ReplitRelayWsModeTests(unittest.TestCase):
+    """Unit and subprocess tests for resolve_mode() and run_relay_ws()."""
+
+    def setUp(self):
+        self.mod = load_replit_run_module()
+        self.tmpdir = tempfile.TemporaryDirectory(prefix="skymux-relay-ws-")
+        self.base = Path(self.tmpdir.name)
+        self.fake_bin = self.base / "fake-skymux"
+        write_fake_skymux(self.fake_bin)
+        self.argv_log = self.base / "argv.json"
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _clean_env(self, **overrides):
+        env = os.environ.copy()
+        for key in ("SKYMUX_MODE", "REPLIT_DEPLOYMENT", "SKYMUX_AUTH_TOKEN",
+                    "PORT"):
+            env.pop(key, None)
+        env["FAKE_SKYMUX_ARGV_LOG"] = str(self.argv_log)
+        env.update(overrides)
+        return env
+
+    def test_resolve_mode_explicit_values(self):
+        cases = [
+            ("demo", "demo"),
+            ("geo-demo", "geo-demo"),
+            ("relay-ws", "relay-ws"),
+            ("  RELAY-WS \t\n", "relay-ws"),
+            (" Geo-Demo ", "geo-demo"),
+            ("DEMO", "demo"),
+        ]
+        for raw, expected in cases:
+            with self.subTest(skymux_mode=raw):
+                with mock.patch.dict(os.environ, {"SKYMUX_MODE": raw},
+                                     clear=True):
+                    self.assertEqual(self.mod.resolve_mode(), expected)
+
+    def test_resolve_mode_explicit_overrides_deployment_auto_selection(self):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "SKYMUX_MODE": "demo",
+                "REPLIT_DEPLOYMENT": "1",
+                "SKYMUX_AUTH_TOKEN": "secret-token",
+            },
+            clear=True,
+        ):
+            self.assertEqual(self.mod.resolve_mode(), "demo")
+
+    def test_resolve_mode_replit_deployment_auto_selection(self):
+        # REPLIT_DEPLOYMENT=1 with token auto-selects relay-ws
+        for mode_env in ({}, {"SKYMUX_MODE": ""}, {"SKYMUX_MODE": "   "}):
+            with self.subTest(mode_env=mode_env):
+                env = {
+                    **mode_env,
+                    "REPLIT_DEPLOYMENT": "1",
+                    "SKYMUX_AUTH_TOKEN": "prod-secret",
+                }
+                with mock.patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(self.mod.resolve_mode(), "relay-ws")
+
+        # Missing or empty token falls back to demo
+        for token_env in ({}, {"SKYMUX_AUTH_TOKEN": ""}):
+            with self.subTest(replit_deployment="1", token_env=token_env):
+                env = {"REPLIT_DEPLOYMENT": "1", **token_env}
+                with mock.patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(self.mod.resolve_mode(), "demo")
+
+        # Non-deployment environments stay in demo even when token is set
+        for deploy_env in ({}, {"REPLIT_DEPLOYMENT": "0"},
+                           {"REPLIT_DEPLOYMENT": "true"}):
+            with self.subTest(deploy_env=deploy_env):
+                env = {**deploy_env, "SKYMUX_AUTH_TOKEN": "dev-secret"}
+                with mock.patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(self.mod.resolve_mode(), "demo")
+
+        # Empty environment defaults to demo
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(self.mod.resolve_mode(), "demo")
+
+    def test_resolve_mode_unknown_value_and_main_error(self):
+        with mock.patch.dict(os.environ, {"SKYMUX_MODE": "  Invalid-Mode  "},
+                             clear=True):
+            self.assertEqual(self.mod.resolve_mode(), "invalid-mode")
+
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                with self.assertRaises(SystemExit) as ctx:
+                    self.mod.main(["--bin", str(self.fake_bin)])
+            self.assertEqual(ctx.exception.code, 2)
+            err_text = stderr.getvalue()
+            self.assertIn("Unknown SKYMUX_MODE='invalid-mode'", err_text)
+            self.assertIn("'demo'", err_text)
+            self.assertIn("'geo-demo'", err_text)
+            self.assertIn("'relay-ws'", err_text)
+
+    def test_run_relay_ws_missing_or_blank_token_exits_nonzero(self):
+        cases = [
+            ("unset", {}),
+            ("empty", {"SKYMUX_AUTH_TOKEN": ""}),
+            ("spaces", {"SKYMUX_AUTH_TOKEN": "   "}),
+            ("tabs_newlines", {"SKYMUX_AUTH_TOKEN": "\t\n "}),
+        ]
+        for label, env in cases:
+            with self.subTest(token=label):
+                stderr = io.StringIO()
+                with mock.patch.dict(os.environ, env, clear=True):
+                    with mock.patch.object(os, "execv") as execv_mock:
+                        with contextlib.redirect_stderr(stderr):
+                            with self.assertRaises(SystemExit) as ctx:
+                                self.mod.run_relay_ws(
+                                    8081, binary=self.fake_bin
+                                )
+                self.assertEqual(ctx.exception.code, 2)
+                execv_mock.assert_not_called()
+                err_text = stderr.getvalue()
+                self.assertIn("SKYMUX_AUTH_TOKEN", err_text)
+                self.assertIn("Replit Secrets", err_text)
+
+    def test_run_relay_ws_configured_token_passes_expected_flags(self):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with mock.patch.dict(
+            os.environ,
+            {"SKYMUX_AUTH_TOKEN": "  my-secret-token-123  "},
+            clear=True,
+        ):
+            with mock.patch.object(os, "execv") as execv_mock:
+                with contextlib.redirect_stdout(stdout), \
+                        contextlib.redirect_stderr(stderr):
+                    self.mod.run_relay_ws(8443, binary=self.fake_bin)
+
+        execv_mock.assert_called_once_with(
+            str(self.fake_bin),
+            [
+                str(self.fake_bin),
+                "relay-ws",
+                "--listen",
+                "0.0.0.0:8443",
+                "--auth-token",
+                "my-secret-token-123",
+            ],
+        )
+        self.assertIn("0.0.0.0:8443", stdout.getvalue())
+        self.assertNotIn("my-secret-token-123", stdout.getvalue())
+        self.assertEqual(stderr.getvalue(), "")
+
+    def test_subprocess_relay_ws_missing_and_blank_token_fails_safely(self):
+        for label, overrides in (
+            ("missing", {"SKYMUX_MODE": "relay-ws"}),
+            ("blank", {"SKYMUX_MODE": "relay-ws", "SKYMUX_AUTH_TOKEN": "   "}),
+            (
+                "deployment_blank_token",
+                {"REPLIT_DEPLOYMENT": "1", "SKYMUX_AUTH_TOKEN": "   "},
+            ),
+        ):
+            with self.subTest(case=label):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT),
+                        "--bin",
+                        str(self.fake_bin),
+                        "--preview-port",
+                        "5050",
+                    ],
+                    env=self._clean_env(**overrides),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("SKYMUX_AUTH_TOKEN", result.stderr)
+                self.assertFalse(
+                    self.argv_log.exists(),
+                    "relay-ws binary should not be executed without a token",
+                )
+
+    def test_subprocess_relay_ws_execs_with_expected_flags(self):
+        for label, overrides in (
+            (
+                "explicit_mode",
+                {
+                    "SKYMUX_MODE": "relay-ws",
+                    "SKYMUX_AUTH_TOKEN": "  explicit-token  ",
+                },
+            ),
+            (
+                "deployment_auto",
+                {
+                    "REPLIT_DEPLOYMENT": "1",
+                    "SKYMUX_AUTH_TOKEN": "deploy-token",
+                },
+            ),
+        ):
+            with self.subTest(case=label):
+                if self.argv_log.exists():
+                    self.argv_log.unlink()
+                expected_token = overrides["SKYMUX_AUTH_TOKEN"].strip()
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT),
+                        "--bin",
+                        str(self.fake_bin),
+                        "--preview-port",
+                        "6123",
+                    ],
+                    env=self._clean_env(**overrides),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(
+                    result.returncode, 0,
+                    f"Unexpected failure: stderr={result.stderr!r}",
+                )
+                self.assertIn("0.0.0.0:6123", result.stdout)
+                self.assertNotIn(expected_token, result.stdout)
+                self.assertNotIn(expected_token, result.stderr)
+                recorded_argv = json.loads(
+                    self.argv_log.read_text(encoding="utf-8")
+                )
+                self.assertEqual(
+                    recorded_argv,
+                    [
+                        "relay-ws",
+                        "--listen",
+                        "0.0.0.0:6123",
+                        "--auth-token",
+                        expected_token,
+                    ],
+                )
+
+    def test_subprocess_unknown_mode_exits_nonzero(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--bin",
+                str(self.fake_bin),
+            ],
+            env=self._clean_env(SKYMUX_MODE="bogus"),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Unknown SKYMUX_MODE='bogus'", result.stderr)
 
 
 if __name__ == "__main__":
