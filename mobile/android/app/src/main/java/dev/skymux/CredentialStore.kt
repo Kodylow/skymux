@@ -217,10 +217,16 @@ class CredentialStore(context: Context) {
         private const val MODE_DIR_OWNER_ONLY = 448 // 0700
         private const val MODE_FILE_OWNER_ONLY = 384 // 0600
 
+        private fun containsControlChar(value: String): Boolean =
+            value.any { it.code < 0x20 || it.code == 0x7F }
+
         private fun containsControlOrWhitespace(value: String): Boolean =
             value.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }
 
         fun validateRelay(relayRaw: String): String {
+            require(!containsControlChar(relayRaw)) {
+                "relay contains invalid whitespace or control characters"
+            }
             val relay = relayRaw.trim()
             require(relay.isNotEmpty()) { "relay is required" }
             require(!containsControlOrWhitespace(relay)) {
@@ -278,6 +284,9 @@ class CredentialStore(context: Context) {
         }
 
         fun validateServerName(raw: String): String {
+            require(!containsControlChar(raw)) {
+                "server_name contains invalid whitespace or control characters"
+            }
             val name = raw.trim()
             require(name.isNotEmpty()) { "server_name is required" }
             require(!containsControlOrWhitespace(name)) {
@@ -287,6 +296,9 @@ class CredentialStore(context: Context) {
         }
 
         fun validateAuthToken(raw: String): String {
+            require(!containsControlChar(raw)) {
+                "auth_token contains invalid whitespace or control characters"
+            }
             val token = raw.trim()
             require(token.isNotEmpty()) { "auth_token is required for wss:// relays" }
             require(!containsControlOrWhitespace(token)) {
