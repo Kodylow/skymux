@@ -1,19 +1,20 @@
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
-use rustls::ServerConfig;
+use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use skymux_proto::{
-    read_frame, tune_tcp_stream, write_frame, EgressPolicy, Frame, FrameType, MAX_CHUNK_LEN,
-    PROTO_MAGIC,
+    parse_server_name, read_frame, tune_tcp_stream, write_frame, EdgeRequest, EgressPolicy, Frame,
+    FrameType, MAX_CHUNK_LEN, PROTO_MAGIC,
 };
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{lookup_host, TcpListener, TcpStream};
 use tokio::sync::{mpsc, Mutex, RwLock};
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tracing::{debug, info, warn};
 
 #[derive(Debug, Clone)]
@@ -24,6 +25,7 @@ pub struct RelayConfig {
     pub dns_cache_ttl_secs: u64,
     pub priority_scheduling: bool,
     pub max_streams_per_carrier: usize,
+    pub edge_ca_cert: Option<PathBuf>,
 }
 
 impl Default for RelayConfig {
@@ -35,8 +37,26 @@ impl Default for RelayConfig {
             dns_cache_ttl_secs: 60,
             priority_scheduling: true,
             max_streams_per_carrier: 256,
+            edge_ca_cert: None,
         }
     }
+}
+
+fn build_edge_tls_config(extra_ca: Option<&PathBuf>) -> Result<Arc<ClientConfig>> {
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Some(path) = extra_ca {
+        let data = std::fs::read(path)?;
+        let mut rd = std::io::BufReader::new(data.as_slice());
+        for cert in rustls_pemfile::certs(&mut rd) {
+            roots.add(cert?)?;
+        }
+    }
+    let cfg = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Arc::new(cfg))
 }
 
 struct DnsCache {
@@ -83,15 +103,17 @@ enum UpstreamMsg {
 pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Result<()> {
     let listener = TcpListener::bind(&config.listen_addr).await?;
     let acceptor = TlsAcceptor::from(tls_config);
+    let edge_tls = build_edge_tls_config(config.edge_ca_cert.as_ref())?;
     let dns_cache = Arc::new(DnsCache::new(config.dns_cache_ttl_secs));
     let active_interactive = Arc::new(AtomicUsize::new(0));
     let config = Arc::new(config);
 
-    info!(listen = %config.listen_addr, "skymux relay listening (mTLS 1.3)");
+    info!(listen = %config.listen_addr, "skymux relay listening (mTLS 1.3 + 1-RTT Zstd edge)");
 
     loop {
         let (tcp, peer) = listener.accept().await?;
         let acceptor = acceptor.clone();
+        let edge_tls = edge_tls.clone();
         let config = config.clone();
         let dns_cache = dns_cache.clone();
         let active_interactive = active_interactive.clone();
@@ -101,7 +123,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
             debug!(%peer, cc = %tune.congestion_control, mss = tune.mss_applied, "carrier TCP accepted");
             match tokio::time::timeout(Duration::from_secs(12), acceptor.accept(tcp)).await {
                 Ok(Ok(tls)) => {
-                    if let Err(e) = handle_carrier(tls, config, dns_cache, active_interactive).await {
+                    if let Err(e) = handle_carrier(tls, edge_tls, config, dns_cache, active_interactive).await {
                         debug!(%peer, error = %e, "carrier ended");
                     }
                 }
@@ -118,6 +140,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
 
 async fn handle_carrier(
     tls: tokio_rustls::server::TlsStream<TcpStream>,
+    edge_tls: Arc<ClientConfig>,
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
     active_interactive: Arc<AtomicUsize>,
@@ -233,6 +256,17 @@ async fn handle_carrier(
                 FrameType::Rst => {
                     streams.lock().await.remove(&frame.stream_id);
                 }
+                FrameType::EdgeReq => {
+                    let sid = frame.stream_id;
+                    let payload = frame.payload;
+                    let cfg = config.clone();
+                    let dns = dns_cache.clone();
+                    let etls = edge_tls.clone();
+                    let hi = hi_tx.clone();
+                    tokio::spawn(async move {
+                        run_edge_request(sid, payload, cfg, dns, etls, hi).await;
+                    });
+                }
                 _ => {}
             }
         }
@@ -244,6 +278,156 @@ async fn handle_carrier(
     streams.lock().await.clear();
     writer_task.abort();
     res
+}
+
+fn parse_edge_url(url: &str) -> Result<(bool, String, u16, String)> {
+    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return Err(anyhow!("unsupported URL scheme in edge request"));
+    };
+    let (hostport, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
+        None => (rest, "/".to_string()),
+    };
+    let default_port = if https { 443 } else { 80 };
+    let (host, port) = if let Some((h, p)) = hostport.rsplit_once(':') {
+        if let Ok(port) = p.parse::<u16>() {
+            (h.to_string(), port)
+        } else {
+            (hostport.to_string(), default_port)
+        }
+    } else {
+        (hostport.to_string(), default_port)
+    };
+    Ok((https, host, port, path))
+}
+
+async fn run_edge_request(
+    sid: u32,
+    payload: Bytes,
+    config: Arc<RelayConfig>,
+    dns_cache: Arc<DnsCache>,
+    edge_tls: Arc<ClientConfig>,
+    hi_tx: mpsc::Sender<Frame>,
+) {
+    let send_err = |status: u16, msg: &str| {
+        let body = format!(
+            "HTTP/1.1 {status} Error\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{msg}",
+            msg.len()
+        );
+        Frame::new(FrameType::EdgeResp, sid, Bytes::from(body))
+    };
+
+    let req: EdgeRequest = match serde_json::from_slice(&payload) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = hi_tx.send(send_err(400, &format!("bad edge request: {e}"))).await;
+            return;
+        }
+    };
+    let (https, host, port, path) = match parse_edge_url(&req.url) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = hi_tx.send(send_err(400, &e.to_string())).await;
+            return;
+        }
+    };
+    let addrs = match dns_cache.resolve(&host, port).await {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = hi_tx.send(send_err(502, &format!("DNS failed: {e}"))).await;
+            return;
+        }
+    };
+    let mut allowed_addr = None;
+    for a in &addrs {
+        if config.egress_policy.check_addr(*a).is_ok() {
+            allowed_addr = Some(*a);
+            break;
+        }
+    }
+    let Some(target_addr) = allowed_addr else {
+        let _ = hi_tx.send(send_err(403, "blocked by relay SSRF egress policy")).await;
+        return;
+    };
+
+    let tcp = match tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(target_addr)).await {
+        Ok(Ok(s)) => s,
+        _ => {
+            let _ = hi_tx.send(send_err(502, "origin connect failed")).await;
+            return;
+        }
+    };
+    let _ = tcp.set_nodelay(true);
+
+    // Build HTTP/1.1 request to origin on ground fiber
+    let mut raw_req = format!("{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n", req.method, path, host);
+    for (k, v) in &req.headers {
+        let lk = k.to_ascii_lowercase();
+        if lk != "host" && lk != "connection" && lk != "proxy-connection" && lk != "accept-encoding" {
+            raw_req.push_str(&format!("{k}: {v}\r\n"));
+        }
+    }
+    if !req.body.is_empty() {
+        raw_req.push_str(&format!("Content-Length: {}\r\n", req.body.len()));
+    }
+    raw_req.push_str("\r\n");
+    let mut req_bytes = raw_req.into_bytes();
+    req_bytes.extend_from_slice(&req.body);
+
+    let mut resp_bytes = Vec::with_capacity(16 * 1024);
+    let fetch_res: Result<()> = if https {
+        let sn = match parse_server_name(&host) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = hi_tx.send(send_err(400, &e.to_string())).await;
+                return;
+            }
+        };
+        let connector = TlsConnector::from(edge_tls);
+        match tokio::time::timeout(Duration::from_secs(8), connector.connect(sn, tcp)).await {
+            Ok(Ok(mut tls)) => {
+                if tls.write_all(&req_bytes).await.is_ok() {
+                    let _ = tls.flush().await;
+                    let _ = tokio::time::timeout(Duration::from_secs(10), tls.read_to_end(&mut resp_bytes)).await;
+                    Ok(())
+                } else {
+                    Err(anyhow!("origin TLS write failed"))
+                }
+            }
+            _ => Err(anyhow!("origin TLS handshake failed")),
+        }
+    } else {
+        let mut tcp = tcp;
+        if tcp.write_all(&req_bytes).await.is_ok() {
+            let _ = tcp.flush().await;
+            let _ = tokio::time::timeout(Duration::from_secs(10), tcp.read_to_end(&mut resp_bytes)).await;
+            Ok(())
+        } else {
+            Err(anyhow!("origin TCP write failed"))
+        }
+    };
+
+    if let Err(e) = fetch_res {
+        let _ = hi_tx.send(send_err(502, &e.to_string())).await;
+        return;
+    }
+
+    // Wire-speed Zstd compression over the satellite pipe when payload shrinks!
+    let frame = if resp_bytes.len() >= 256 {
+        match zstd::bulk::compress(&resp_bytes, 3) {
+            Ok(compressed) if compressed.len() + 16 < resp_bytes.len() => {
+                Frame::new(FrameType::EdgeRespZstd, sid, Bytes::from(compressed))
+            }
+            _ => Frame::new(FrameType::EdgeResp, sid, Bytes::from(resp_bytes)),
+        }
+    } else {
+        Frame::new(FrameType::EdgeResp, sid, Bytes::from(resp_bytes))
+    };
+    let _ = hi_tx.send(frame).await;
 }
 
 struct InteractiveGuard {

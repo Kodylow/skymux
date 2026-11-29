@@ -54,9 +54,11 @@ enum Cmd {
         priority_scheduling: bool,
         #[arg(long, default_value_t = 1280)]
         mss: u32,
+        #[arg(long)]
+        edge_ca_cert: Option<PathBuf>,
     },
 
-    /// Run the local client (SOCKS5 + HTTP CONNECT + JSON control API)
+    /// Run the local client (SOCKS5 + HTTP CONNECT + 1-RTT Edge Gateway + Flight Deck UI)
     Client {
         #[arg(long)]
         relay: String,
@@ -74,6 +76,8 @@ enum Cmd {
         socks_listen: String,
         #[arg(long, default_value = "127.0.0.1:8080")]
         http_listen: String,
+        #[arg(long)]
+        accel_listen: Option<String>,
         #[arg(long)]
         control_listen: Option<String>,
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
@@ -180,6 +184,7 @@ async fn main() -> Result<()> {
             dns_cache_ttl,
             priority_scheduling,
             mss,
+            edge_ca_cert,
         } => {
             let tls_cfg = build_server_tls_config(&ca_cert, &cert, &key)?;
             let relay_cfg = RelayConfig {
@@ -193,6 +198,7 @@ async fn main() -> Result<()> {
                 dns_cache_ttl_secs: dns_cache_ttl,
                 priority_scheduling,
                 max_streams_per_carrier: 256,
+                edge_ca_cert,
             };
             run_relay(relay_cfg, tls_cfg).await?;
         }
@@ -205,6 +211,7 @@ async fn main() -> Result<()> {
             carriers,
             socks_listen,
             http_listen,
+            accel_listen,
             control_listen,
             optimistic_open,
             priority_scheduling,
@@ -224,6 +231,7 @@ async fn main() -> Result<()> {
             let listen_cfg = ClientListenConfig {
                 socks_listen,
                 http_listen,
+                accel_listen,
                 control_listen,
             };
             run_client_listeners(pool, listen_cfg).await?;

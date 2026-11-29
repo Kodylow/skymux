@@ -64,6 +64,9 @@ pub struct PoolMetrics {
     pub total_streams_opened: u64,
     pub blackhole_evictions: u64,
     pub hedged_failovers: u64,
+    pub edge_requests: u64,
+    pub zstd_raw_bytes: u64,
+    pub zstd_wire_bytes: u64,
     pub bytes_tx: u64,
     pub bytes_rx: u64,
     pub avg_rtt_ms: f64,
@@ -76,6 +79,8 @@ pub struct PoolMetrics {
 #[derive(Debug)]
 pub enum StreamEvent {
     Data(Bytes),
+    EdgeResp(Bytes),
+    EdgeRespZstd(Bytes),
     Fin,
     Rst,
 }
@@ -280,6 +285,9 @@ pub struct CarrierPool {
     total_streams_opened: AtomicU64,
     blackhole_evictions: Arc<AtomicU64>,
     hedged_failovers: Arc<AtomicU64>,
+    edge_requests: AtomicU64,
+    zstd_raw_bytes: AtomicU64,
+    zstd_wire_bytes: AtomicU64,
     bytes_tx: Arc<AtomicU64>,
     bytes_rx: Arc<AtomicU64>,
 }
@@ -296,6 +304,9 @@ impl CarrierPool {
             total_streams_opened: AtomicU64::new(0),
             blackhole_evictions: Arc::new(AtomicU64::new(0)),
             hedged_failovers: Arc::new(AtomicU64::new(0)),
+            edge_requests: AtomicU64::new(0),
+            zstd_raw_bytes: AtomicU64::new(0),
+            zstd_wire_bytes: AtomicU64::new(0),
             bytes_tx: Arc::new(AtomicU64::new(0)),
             bytes_rx: Arc::new(AtomicU64::new(0)),
         });
@@ -345,6 +356,9 @@ impl CarrierPool {
             total_streams_opened: self.total_streams_opened.load(Ordering::Relaxed),
             blackhole_evictions: self.blackhole_evictions.load(Ordering::Relaxed),
             hedged_failovers: self.hedged_failovers.load(Ordering::Relaxed),
+            edge_requests: self.edge_requests.load(Ordering::Relaxed),
+            zstd_raw_bytes: self.zstd_raw_bytes.load(Ordering::Relaxed),
+            zstd_wire_bytes: self.zstd_wire_bytes.load(Ordering::Relaxed),
             bytes_tx: self.bytes_tx.load(Ordering::Relaxed),
             bytes_rx: self.bytes_rx.load(Ordering::Relaxed),
             avg_rtt_ms: if live > 0 { (rtt_sum / live as f64 * 10.0).round() / 10.0 } else { 0.0 },
@@ -455,6 +469,46 @@ impl CarrierPool {
 
     pub fn record_hedged_failover(&self) {
         self.hedged_failovers.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_edge_compression(&self, raw_bytes: u64, wire_bytes: u64) {
+        self.zstd_raw_bytes.fetch_add(raw_bytes, Ordering::Relaxed);
+        self.zstd_wire_bytes.fetch_add(wire_bytes, Ordering::Relaxed);
+    }
+
+    /// Send a 1-RTT Ground-Side Edge HTTP/HTTPS request on a carrier and return (carrier_id, rx).
+    pub async fn send_edge_request(
+        &self,
+        payload: Bytes,
+        exclude_carrier: Option<usize>,
+    ) -> Result<(usize, mpsc::Receiver<StreamEvent>)> {
+        let carrier = self
+            .pick_carrier(exclude_carrier)
+            .await
+            .ok_or_else(|| anyhow!("no healthy carrier available for edge request"))?;
+        let sid = carrier.next_sid.fetch_add(1, Ordering::Relaxed);
+        let (rx_tx, rx) = mpsc::channel(4);
+        {
+            let mut streams = carrier.streams.lock().await;
+            streams.insert(
+                sid,
+                StreamEntry {
+                    rx_tx,
+                    open_ok: None,
+                    got_first_byte: false,
+                },
+            );
+        }
+        carrier.inflight_opens.fetch_add(1, Ordering::Relaxed);
+        if exclude_carrier.is_none() {
+            self.edge_requests.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Err(e) = carrier.send_frame(Frame::new(FrameType::EdgeReq, sid, payload), true).await {
+            carrier.streams.lock().await.remove(&sid);
+            carrier.inflight_opens.fetch_sub(1, Ordering::Relaxed);
+            return Err(e);
+        }
+        Ok((carrier.id, rx))
     }
 
     pub async fn open_stream_excluding(&self, host: &str, port: u16, exclude_carrier: usize) -> Result<MuxStream> {
@@ -736,6 +790,24 @@ impl CarrierPool {
                         };
                         if let Some(tx) = rx_tx {
                             let _ = tx.send(StreamEvent::Fin).await;
+                        }
+                    }
+                    FrameType::EdgeResp | FrameType::EdgeRespZstd => {
+                        let entry = c_rd.streams.lock().await.remove(&frame.stream_id);
+                        if let Some(e) = entry {
+                            if !e.got_first_byte {
+                                let _ = c_rd.inflight_opens.try_update(
+                                    Ordering::Relaxed,
+                                    Ordering::Relaxed,
+                                    |v| Some(v.saturating_sub(1)),
+                                );
+                            }
+                            let ev = if frame.frame_type == FrameType::EdgeRespZstd {
+                                StreamEvent::EdgeRespZstd(frame.payload)
+                            } else {
+                                StreamEvent::EdgeResp(frame.payload)
+                            };
+                            let _ = e.rx_tx.send(ev).await;
                         }
                     }
                     FrameType::Rst => {

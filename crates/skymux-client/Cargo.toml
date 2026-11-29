@@ -13,3 +13,4 @@ skymux-core = { path = "../skymux-core" }
 skymux-proto = { path = "../skymux-proto" }
 tokio.workspace = true
 tracing.workspace = true
+zstd.workspace = true

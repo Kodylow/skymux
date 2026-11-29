@@ -8,7 +8,11 @@ license.workspace = true
 anyhow.workspace = true
 bytes.workspace = true
 rustls.workspace = true
+rustls-pemfile.workspace = true
+serde_json.workspace = true
 skymux-proto = { path = "../skymux-proto" }
 tokio.workspace = true
 tokio-rustls.workspace = true
 tracing.workspace = true
+webpki-roots.workspace = true
+zstd.workspace = true

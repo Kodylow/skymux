@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>SkyMux Flight Deck — Live Telemetry</title>
+<style>
+  :root {
+    --bg: #070b16;
+    --panel: #0f1629;
+    --panel2: #141d35;
+    --border: #223052;
+    --text: #e8eefc;
+    --muted: #8b9cc4;
+    --teal: #2dd4bf;
+    --blue: #60a5fa;
+    --amber: #fbbf24;
+    --green: #34d399;
+    --red: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: radial-gradient(circle at top right, #101b38 0%, var(--bg) 55%);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+    padding: 24px 20px 48px;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 16px;
+    margin-bottom: 20px;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .dot {
+    width: 12px; height: 12px; border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 14px var(--green);
+  }
+  h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
+  .sub { font-size: 13px; color: var(--muted); }
+  .pill-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .pill {
+    font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em;
+    padding: 4px 10px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--panel);
+    color: var(--teal);
+  }
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .kpi {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .kpi .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .kpi .val { font-size: 26px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .kpi .hint { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .teal { color: var(--teal); }
+  .blue { color: var(--blue); }
+  .green { color: var(--green); }
+  .amber { color: var(--amber); }
+  .grid2 { display: grid; grid-template-columns: 1.5fr 1fr; gap: 16px; margin-bottom: 18px; }
+  @media (max-width: 860px) { .grid2 { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 18px;
+  }
+  .card h2 {
+    margin: 0 0 12px;
+    font-size: 14px;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--muted);
+  }
+  canvas { width: 100%; height: 150px; display: block; background: #091022; border-radius: 8px; }
+  .matrix {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 10px;
+  }
+  .carrier {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    transition: border-color 0.2s;
+  }
+  .carrier.healthy { border-color: rgba(52, 211, 153, 0.35); }
+  .carrier.dead { border-color: rgba(248, 113, 113, 0.65); opacity: 0.6; }
+  .c-head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 13px; }
+  .c-led { width: 8px; height: 8px; border-radius: 50%; }
+  .c-led.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .c-led.bad { background: var(--red); }
+  .c-rtt { font-size: 18px; font-weight: 700; margin: 4px 0 6px; font-variant-numeric: tabular-nums; }
+  .bar-bg { height: 5px; background: #0a1020; border-radius: 3px; overflow: hidden; margin-bottom: 6px; }
+  .bar-fg { height: 100%; background: linear-gradient(90deg, var(--teal), var(--blue)); transition: width 0.3s; }
+  .c-meta { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; }
+  .stat-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .stat-row:last-child { border-bottom: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="dot" id="liveDot"></div>
+      <div>
+        <h1>SkyMux Flight Deck</h1>
+        <div class="sub" id="relayInfo">Connecting to local SkyMux daemon...</div>
+      </div>
+    </div>
+    <div class="pill-row">
+      <span class="pill">mTLS 1.3 Pool</span>
+      <span class="pill">Dual-Carrier Race</span>
+      <span class="pill">1-RTT Zstd Edge</span>
+      <span class="pill">E2E TLS Preserved</span>
+    </div>
+  </header>
+
+  <div class="kpis">
+    <div class="kpi">
+      <div class="lbl">Live Carriers</div>
+      <div class="val green" id="kCarriers">—</div>
+      <div class="hint" id="kHealthy">healthy pool</div>
+    </div>
+    <div class="kpi">
+      <div class="lbl">Carrier EWMA RTT</div>
+      <div class="val teal" id="kRtt">—</div>
+      <div class="hint">satellite link baseline</div>
+    </div>
+    <div class="kpi">
+      <div class="lbl">Streams Opened</div>
+      <div class="val blue" id="kStreams">0</div>
+      <div class="hint" id="kEdge">0 1-RTT edge calls</div>
+    </div>
+    <div class="kpi">
+      <div class="lbl">Race Wins / Evictions</div>
+      <div class="val amber" id="kRace">0 / 0</div>
+      <div class="hint">hedged wins / blackholes</div>
+    </div>
+    <div class="kpi">
+      <div class="lbl">Zstd Wire Savings</div>
+      <div class="val teal" id="kZstd">—</div>
+      <div class="hint" id="kZstdBytes">0 KB raw → 0 KB wire</div>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>Live Carrier Pool EWMA RTT (ms)</h2>
+      <canvas id="spark" width="600" height="150"></canvas>
+    </div>
+    <div class="card">
+      <h2>Engine Telemetry</h2>
+      <div class="stat-row"><span>0-RTT Pipelined Open</span><strong id="fOpt">—</strong></div>
+      <div class="stat-row"><span>Interactive Priority Mux</span><strong id="fPrio">—</strong></div>
+      <div class="stat-row"><span>Blackhole Watchdog + Race</span><strong id="fWatch">—</strong></div>
+      <div class="stat-row"><span>Bytes TX / RX</span><strong id="fBytes">—</strong></div>
+      <div class="stat-row"><span>OS Congestion Control</span><strong id="fCc">—</strong></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Warm mTLS 1.3 Carrier Matrix</h2>
+    <div class="matrix" id="matrix"></div>
+  </div>
+</div>
+
+<script>
+const rttHistory = [];
+const MAX_PTS = 80;
+
+function fmtBytes(b) {
+  if (b < 1024) return b + " B";
+  if (b < 1048576) return (b / 1024).toFixed(1) + " KB";
+  return (b / 1048576).toFixed(2) + " MB";
+}
+
+function drawSpark() {
+  const c = document.getElementById("spark");
+  const ctx = c.getContext("2d");
+  const w = c.width, h = c.height;
+  ctx.clearRect(0, 0, w, h);
+  if (rttHistory.length < 2) return;
+  const maxV = Math.max(800, ...rttHistory) * 1.1;
+  const minV = 0;
+
+  ctx.strokeStyle = "#1c2848";
+  ctx.lineWidth = 1;
+  for (let i = 1; i <= 3; i++) {
+    const y = (h / 4) * i;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+  }
+
+  ctx.beginPath();
+  rttHistory.forEach((v, idx) => {
+    const x = (idx / (MAX_PTS - 1)) * w;
+    const y = h - ((v - minV) / (maxV - minV)) * (h - 20) - 10;
+    if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.strokeStyle = "#2dd4bf";
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+
+  ctx.fillStyle = "#8b9cc4";
+  ctx.font = "11px monospace";
+  ctx.fillText(Math.round(maxV) + " ms", 8, 16);
+  ctx.fillText("latest: " + rttHistory[rttHistory.length - 1].toFixed(1) + " ms", w - 130, 16);
+}
+
+async function poll() {
+  try {
+    const res = await fetch("/status", { cache: "no-store" });
+    const m = await res.json();
+    document.getElementById("relayInfo").textContent =
+      "Relay: " + m.relay_addr + "  •  Live telemetry polling every 500 ms";
+    document.getElementById("kCarriers").textContent = m.live_carriers + " / " + m.target_carriers;
+    document.getElementById("kHealthy").textContent = m.healthy_carriers + " healthy";
+    document.getElementById("kRtt").textContent = m.avg_rtt_ms.toFixed(0) + " ms";
+    document.getElementById("kStreams").textContent = m.total_streams_opened;
+    document.getElementById("kEdge").textContent = (m.edge_requests || 0) + " 1-RTT edge calls";
+    document.getElementById("kRace").textContent = m.hedged_failovers + " / " + m.blackhole_evictions;
+
+    const raw = m.zstd_raw_bytes || 0;
+    const wire = m.zstd_wire_bytes || 0;
+    if (raw > 0) {
+      const pct = ((1 - wire / raw) * 100).toFixed(1);
+      document.getElementById("kZstd").textContent = pct + "% saved";
+      document.getElementById("kZstdBytes").textContent = fmtBytes(raw) + " → " + fmtBytes(wire);
+    } else {
+      document.getElementById("kZstd").textContent = "Ready";
+      document.getElementById("kZstdBytes").textContent = "Zstd level 3 on 1-RTT edge";
+    }
+
+    document.getElementById("fOpt").textContent = m.optimistic_open ? "ON" : "OFF";
+    document.getElementById("fPrio").textContent = m.priority_scheduling ? "ON" : "OFF";
+    document.getElementById("fWatch").textContent = m.blackhole_watchdog ? "ON (Race)" : "OFF";
+    document.getElementById("fBytes").textContent = fmtBytes(m.bytes_tx) + " / " + fmtBytes(m.bytes_rx);
+    const cc = m.carriers.length ? m.carriers[0].congestion_control : "—";
+    document.getElementById("fCc").textContent = cc;
+
+    rttHistory.push(m.avg_rtt_ms);
+    if (rttHistory.length > MAX_PTS) rttHistory.shift();
+    drawSpark();
+
+    const mat = document.getElementById("matrix");
+    mat.innerHTML = m.carriers.map(c => {
+      const pct = Math.min(100, (c.ewma_rtt_ms / 1200) * 100);
+      return `<div class="carrier ${c.healthy ? 'healthy' : 'dead'}">
+        <div class="c-head">
+          <span>Carrier #${c.id}</span>
+          <span class="c-led ${c.healthy ? 'ok' : 'bad'}"></span>
+        </div>
+        <div class="c-rtt">${c.ewma_rtt_ms.toFixed(0)} ms</div>
+        <div class="bar-bg"><div class="bar-fg" style="width:${pct}%"></div></div>
+        <div class="c-meta">
+          <span>streams: ${c.active_streams}</span>
+          <span>${fmtBytes(c.decayed_load_bytes)}</span>
+        </div>
+      </div>`;
+    }).join("");
+  } catch (e) {
+    document.getElementById("relayInfo").textContent = "Reconnecting to SkyMux daemon...";
+  }
+}
+
+poll();
+setInterval(poll, 500);
+</script>
+</body>
+</html>

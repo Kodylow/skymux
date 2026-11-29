@@ -18,7 +18,7 @@ use tokio::net::TcpStream;
 
 pub const PROTO_MAGIC: &[u8; 4] = b"SKM1";
 pub const HEADER_LEN: usize = 9; // 1B frame_type + 4B stream_id + 4B payload_len
-pub const MAX_FRAME_LEN: usize = 64 * 1024;
+pub const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
 pub const MAX_CHUNK_LEN: usize = 16 * 1024;
 pub const DEFAULT_STREAM_WINDOW: u32 = 512 * 1024;
 
@@ -33,6 +33,9 @@ pub enum FrameType {
     Ping = 6,
     Pong = 7,
     WindowUpdate = 8,
+    EdgeReq = 9,
+    EdgeResp = 10,
+    EdgeRespZstd = 11,
 }
 
 impl FrameType {
@@ -46,9 +49,21 @@ impl FrameType {
             6 => Ok(Self::Ping),
             7 => Ok(Self::Pong),
             8 => Ok(Self::WindowUpdate),
+            9 => Ok(Self::EdgeReq),
+            10 => Ok(Self::EdgeResp),
+            11 => Ok(Self::EdgeRespZstd),
             other => Err(anyhow!("unknown frame type: {other}")),
         }
     }
+}
+
+/// 1-RTT Ground-Side Accelerated HTTP/HTTPS Edge Request (sent in a single satellite flight).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EdgeRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
