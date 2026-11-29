@@ -25,7 +25,7 @@ struct PreviewGatewayState {
 }
 
 pub async fn run_preview_gateway(
-    listen_addr: &str,
+    listen_addr: impl Into<String>,
     control_port: u16,
     exposure: PreviewExposure,
     control_auth_token: Option<String>,
@@ -43,14 +43,15 @@ pub async fn run_preview_gateway(
 }
 
 pub async fn run_preview_gateway_with_config(
-    listen_addr: &str,
+    listen_addr: impl Into<String>,
     control_port: u16,
     exposure: PreviewExposure,
     control_auth_token: Option<String>,
     config: PreviewGatewayConfig,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
-    let listener = TcpListener::bind(listen_addr)
+    let listen_addr = listen_addr.into();
+    let listener = TcpListener::bind(listen_addr.as_str())
         .await
         .with_context(|| format!("failed to bind Preview gateway on {listen_addr}"))?;
     let auth_token = control_auth_token

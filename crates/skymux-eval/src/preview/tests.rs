@@ -193,9 +193,13 @@ async fn preview_gateway_enforces_routes_and_shuts_down_cleanly() {
     let gw_port = free_port().unwrap();
     let (tx, rx) = watch::channel(false);
     let addr = format!("127.0.0.1:{gw_port}");
-    let gw_task = tokio::spawn(async move {
-        run_preview_gateway(&addr, up_port, PreviewExposure::PublicDeployment, None, rx).await
-    });
+    let gw_task = tokio::spawn(run_preview_gateway(
+        addr,
+        up_port,
+        PreviewExposure::PublicDeployment,
+        None,
+        rx,
+    ));
     assert!(wait_port(gw_port, Duration::from_secs(5)).await);
 
     let r_health =
@@ -268,16 +272,13 @@ async fn preview_gateway_enforces_and_forwards_control_token_auth() {
     let gw_port = free_port().unwrap();
     let (tx, rx) = watch::channel(false);
     let addr = format!("127.0.0.1:{gw_port}");
-    let gw_task = tokio::spawn(async move {
-        run_preview_gateway(
-            &addr,
-            up_port,
-            PreviewExposure::DevPreview,
-            Some(expected_token.to_string()),
-            rx,
-        )
-        .await
-    });
+    let gw_task = tokio::spawn(run_preview_gateway(
+        addr,
+        up_port,
+        PreviewExposure::DevPreview,
+        Some(expected_token.to_string()),
+        rx,
+    ));
     assert!(wait_port(gw_port, Duration::from_secs(5)).await);
 
     let r_health =
@@ -386,10 +387,14 @@ async fn preview_gateway_blocks_dns_rebinding_and_csrf_and_sets_strict_headers()
         allowed_hosts: vec!["my-app.replit.dev".to_string()],
         ..PreviewGatewayConfig::default()
     };
-    let gw_task = tokio::spawn(async move {
-        run_preview_gateway_with_config(&addr, up_port, PreviewExposure::DevPreview, None, cfg, rx)
-            .await
-    });
+    let gw_task = tokio::spawn(run_preview_gateway_with_config(
+        addr,
+        up_port,
+        PreviewExposure::DevPreview,
+        None,
+        cfg,
+        rx,
+    ));
     assert!(wait_port(gw_port, Duration::from_secs(5)).await);
 
     // 1. DNS-rebinding Host headers must be rejected with 403 + strict security headers
@@ -511,17 +516,14 @@ async fn preview_gateway_enforces_per_ip_rate_limit_and_concurrent_connection_ca
         rate_limit_window: Duration::from_secs(10),
         ..PreviewGatewayConfig::default()
     };
-    let rl_task = tokio::spawn(async move {
-        run_preview_gateway_with_config(
-            &rl_addr,
-            up_port,
-            PreviewExposure::DevPreview,
-            None,
-            rl_cfg,
-            rl_rx,
-        )
-        .await
-    });
+    let rl_task = tokio::spawn(run_preview_gateway_with_config(
+        rl_addr,
+        up_port,
+        PreviewExposure::DevPreview,
+        None,
+        rl_cfg,
+        rl_rx,
+    ));
     assert!(wait_port(rl_port, Duration::from_secs(5)).await);
 
     for i in 0..3 {
@@ -555,17 +557,14 @@ async fn preview_gateway_enforces_per_ip_rate_limit_and_concurrent_connection_ca
         read_timeout: Duration::from_secs(2),
         ..PreviewGatewayConfig::default()
     };
-    let cap_task = tokio::spawn(async move {
-        run_preview_gateway_with_config(
-            &cap_addr,
-            up_port,
-            PreviewExposure::DevPreview,
-            None,
-            cap_cfg,
-            cap_rx,
-        )
-        .await
-    });
+    let cap_task = tokio::spawn(run_preview_gateway_with_config(
+        cap_addr,
+        up_port,
+        PreviewExposure::DevPreview,
+        None,
+        cap_cfg,
+        cap_rx,
+    ));
     assert!(wait_port(cap_port, Duration::from_secs(5)).await);
 
     // Hold 2 idle connections open to saturate max_concurrent_connections=2

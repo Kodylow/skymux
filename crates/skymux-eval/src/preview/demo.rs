@@ -88,7 +88,7 @@ pub(crate) async fn run_local_demo(
     let (tx, rx) = watch::channel(false);
     let listen_addr = format!("0.0.0.0:{port}");
     let gw_task = tokio::spawn(run_preview_gateway(
-        Box::leak(listen_addr.into_boxed_str()),
+        listen_addr,
         control_port,
         exposure,
         control_auth_token,
@@ -228,7 +228,7 @@ pub(crate) async fn run_geo_demo(
     let (tx, rx) = watch::channel(false);
     let listen_addr = format!("0.0.0.0:{port}");
     let gw_task = tokio::spawn(run_preview_gateway(
-        Box::leak(listen_addr.into_boxed_str()),
+        listen_addr,
         control_port,
         exposure,
         control_auth_token,
