@@ -87,7 +87,10 @@ fn parse_cacheable_max_age(raw_http: &[u8]) -> Option<u64> {
         if let Some((k, v)) = line.split_once(':') {
             if k.trim().eq_ignore_ascii_case("cache-control") {
                 let lower = v.to_ascii_lowercase();
-                if lower.contains("no-store") || lower.contains("private") || lower.contains("no-cache") {
+                if lower.contains("no-store")
+                    || lower.contains("private")
+                    || lower.contains("no-cache")
+                {
                     return None;
                 }
                 for part in lower.split(',') {
@@ -295,7 +298,7 @@ async fn handle_http(local: TcpStream, pool: Arc<CarrierPool>) -> Result<()> {
     if n == 0 {
         return Ok(());
     }
-    let parts: Vec<&str> = req_line.trim().split_whitespace().collect();
+    let parts: Vec<&str> = req_line.split_whitespace().collect();
     if parts.len() < 3 {
         return Err(anyhow!("malformed HTTP proxy request line"));
     }
@@ -397,22 +400,26 @@ async fn bridge_stream(
     // If the first carrier silently blackholes before returning ServerHello, race a backup carrier!
     if pool.config().blackhole_watchdog && initial_payload.is_none() {
         let mut first_buf = vec![0u8; 4096];
-        let first_n = match tokio::time::timeout(Duration::from_secs(5), l_rd.read(&mut first_buf)).await {
-            Ok(Ok(0)) => {
-                mux.send_fin().await;
-                return Ok(());
-            }
-            Ok(Ok(n)) => n,
-            _ => {
-                mux.send_rst().await;
-                return Ok(());
-            }
-        };
+        let first_n =
+            match tokio::time::timeout(Duration::from_secs(5), l_rd.read(&mut first_buf)).await {
+                Ok(Ok(0)) => {
+                    mux.send_fin().await;
+                    return Ok(());
+                }
+                Ok(Ok(n)) => n,
+                _ => {
+                    mux.send_rst().await;
+                    return Ok(());
+                }
+            };
         let first_slice = &first_buf[..first_n];
         let can_hedge = looks_like_tls_client_hello(first_slice);
         if mux.send_data(first_slice).await.is_err() {
             if can_hedge {
-                if let Ok(mut backup) = pool.open_stream_excluding(host, port, mux.carrier_id()).await {
+                if let Ok(mut backup) = pool
+                    .open_stream_excluding(host, port, mux.carrier_id())
+                    .await
+                {
                     pool.record_hedged_failover();
                     if backup.send_data(first_slice).await.is_ok() {
                         mux = backup;
@@ -434,7 +441,10 @@ async fn bridge_stream(
             // cuts p95 jitter via min(carrier_A, carrier_B), and makes single-carrier blackholes
             // completely invisible (0 ms failover penalty) by cancelling the slower leg the instant
             // the first ServerHello arrives.
-            if let Ok(mut backup) = pool.open_stream_excluding(host, port, mux.carrier_id()).await {
+            if let Ok(mut backup) = pool
+                .open_stream_excluding(host, port, mux.carrier_id())
+                .await
+            {
                 if backup.send_data(first_slice).await.is_ok() {
                     enum Winner {
                         Primary(Option<StreamEvent>),
@@ -459,8 +469,13 @@ async fn bridge_stream(
                             pool.record_hedged_failover();
                             mux = backup;
                             match mux.recv().await {
-                                Some(StreamEvent::Data(d)) => { l_wr.write_all(&d).await?; }
-                                Some(StreamEvent::Fin) => { let _ = l_wr.shutdown().await; return Ok(()); }
+                                Some(StreamEvent::Data(d)) => {
+                                    l_wr.write_all(&d).await?;
+                                }
+                                Some(StreamEvent::Fin) => {
+                                    let _ = l_wr.shutdown().await;
+                                    return Ok(());
+                                }
                                 _ => return Ok(()),
                             }
                         }
@@ -479,8 +494,13 @@ async fn bridge_stream(
                         Winner::Backup(_) => {
                             // Backup failed; continue waiting on primary
                             match mux.recv().await {
-                                Some(StreamEvent::Data(d)) => { l_wr.write_all(&d).await?; }
-                                Some(StreamEvent::Fin) => { let _ = l_wr.shutdown().await; return Ok(()); }
+                                Some(StreamEvent::Data(d)) => {
+                                    l_wr.write_all(&d).await?;
+                                }
+                                Some(StreamEvent::Fin) => {
+                                    let _ = l_wr.shutdown().await;
+                                    return Ok(());
+                                }
                                 _ => return Ok(()),
                             }
                         }
@@ -564,10 +584,16 @@ async fn fetch_edge_over_pool(
                 }
             }
         } else {
-            tokio::time::timeout(Duration::from_secs(12), rx1.recv()).await.ok().flatten()
+            tokio::time::timeout(Duration::from_secs(12), rx1.recv())
+                .await
+                .ok()
+                .flatten()
         }
     } else {
-        tokio::time::timeout(Duration::from_secs(12), rx1.recv()).await.ok().flatten()
+        tokio::time::timeout(Duration::from_secs(12), rx1.recv())
+            .await
+            .ok()
+            .flatten()
     };
 
     match ev {
@@ -597,7 +623,7 @@ async fn handle_accel_edge(
     if n == 0 {
         return Ok(());
     }
-    let parts: Vec<&str> = req_line.trim().split_whitespace().collect();
+    let parts: Vec<&str> = req_line.split_whitespace().collect();
     if parts.len() < 3 {
         return Err(anyhow!("malformed 1-RTT edge request line"));
     }
@@ -639,7 +665,10 @@ async fn handle_accel_edge(
     // Accept either `GET https://host/path` or `GET /fetch?url=https://...`
     let url = if target.starts_with("http://") || target.starts_with("https://") {
         target
-    } else if let Some(u) = target.strip_prefix("/?url=").or_else(|| target.strip_prefix("/fetch?url=")) {
+    } else if let Some(u) = target
+        .strip_prefix("/?url=")
+        .or_else(|| target.strip_prefix("/fetch?url="))
+    {
         u.to_string()
     } else {
         let _ = local
@@ -658,7 +687,12 @@ async fn handle_accel_edge(
                 let p_bg = pool.clone();
                 let c_bg = cache.clone();
                 let u_bg = url.clone();
-                let req_bg = EdgeRequest { method, url, headers, body };
+                let req_bg = EdgeRequest {
+                    method,
+                    url,
+                    headers,
+                    body,
+                };
                 tokio::spawn(async move {
                     if let Ok(Some(fresh)) = fetch_edge_over_pool(&p_bg, req_bg, true).await {
                         if let Some(max_age) = parse_cacheable_max_age(&fresh) {
@@ -697,7 +731,11 @@ async fn handle_accel_edge(
     Ok(())
 }
 
-async fn handle_control_http(mut stream: TcpStream, pool: Arc<CarrierPool>, http_proxy_port: u16) -> Result<()> {
+async fn handle_control_http(
+    mut stream: TcpStream,
+    pool: Arc<CarrierPool>,
+    http_proxy_port: u16,
+) -> Result<()> {
     let mut buf = [0u8; 2048];
     let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf)).await??;
     if n == 0 {
@@ -717,11 +755,19 @@ async fn handle_control_http(mut stream: TcpStream, pool: Arc<CarrierPool>, http
         .unwrap_or("127.0.0.1");
 
     let (status, content_type, body) = match path {
-        "/" | "/index.html" => ("200 OK", "text/html; charset=utf-8", FLIGHT_DECK_HTML.to_string()),
+        "/" | "/index.html" => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            FLIGHT_DECK_HTML.to_string(),
+        ),
         "/health" => ("200 OK", "application/json", "{\"ok\":true}\n".to_string()),
         "/status" | "/metrics" => {
             let m = pool.metrics().await;
-            ("200 OK", "application/json", serde_json::to_string_pretty(&m)?)
+            (
+                "200 OK",
+                "application/json",
+                serde_json::to_string_pretty(&m)?,
+            )
         }
         "/proxy.pac" => {
             // Universal Android / iOS / macOS / Windows PAC with automatic airline captive-portal bypass!
@@ -753,7 +799,11 @@ async fn handle_control_http(mut stream: TcpStream, pool: Arc<CarrierPool>, http
             );
             ("200 OK", "application/x-ns-proxy-autoconfig", pac)
         }
-        _ => ("404 Not Found", "application/json", "{\"error\":\"not found\"}\n".to_string()),
+        _ => (
+            "404 Not Found",
+            "application/json",
+            "{\"error\":\"not found\"}\n".to_string(),
+        ),
     };
 
     let resp = format!(

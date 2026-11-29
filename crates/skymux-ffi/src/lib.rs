@@ -101,7 +101,9 @@ fn start_inner(cfg_str: &str) -> anyhow::Result<()> {
         Ok::<_, anyhow::Error>((pool, handle))
     })?;
 
-    let mut guard = state_lock().lock().map_err(|_| anyhow::anyhow!("state mutex poisoned"))?;
+    let mut guard = state_lock()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("state mutex poisoned"))?;
     if let Some(prev) = guard.take() {
         prev.listener_handle.abort();
         drop(prev.rt);
@@ -116,6 +118,10 @@ fn start_inner(cfg_str: &str) -> anyhow::Result<()> {
 
 /// Start the embedded SkyMux client daemon from a JSON config string.
 /// Returns 0 on success, non-zero on failure (call `skymux_last_error` for details).
+///
+/// # Safety
+/// `config_json` must be either NULL or a valid, NUL-terminated UTF-8 C string
+/// readable for the duration of this call.
 #[no_mangle]
 pub unsafe extern "C" fn skymux_start(config_json: *const c_char) -> i32 {
     if config_json.is_null() {
@@ -150,7 +156,9 @@ pub extern "C" fn skymux_status_json() -> *mut c_char {
     };
     let metrics = inst.rt.block_on(inst.pool.metrics());
     match serde_json::to_string(&metrics) {
-        Ok(s) => CString::new(s).map(|c| c.into_raw()).unwrap_or(std::ptr::null_mut()),
+        Ok(s) => CString::new(s)
+            .map(|c| c.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -164,7 +172,9 @@ pub extern "C" fn skymux_last_error() -> *mut c_char {
         Err(_) => return std::ptr::null_mut(),
     };
     match guard.as_deref() {
-        Some(s) => CString::new(s).map(|c| c.into_raw()).unwrap_or(std::ptr::null_mut()),
+        Some(s) => CString::new(s)
+            .map(|c| c.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
         None => std::ptr::null_mut(),
     }
 }
@@ -175,12 +185,17 @@ pub extern "C" fn skymux_stop() {
     if let Ok(mut guard) = state_lock().lock() {
         if let Some(inst) = guard.take() {
             inst.listener_handle.abort();
-            inst.rt.shutdown_timeout(std::time::Duration::from_millis(300));
+            inst.rt
+                .shutdown_timeout(std::time::Duration::from_millis(300));
         }
     }
 }
 
 /// Free a string returned by `skymux_status_json` or `skymux_last_error`.
+///
+/// # Safety
+/// `ptr` must be NULL or a pointer previously returned by `skymux_status_json`
+/// or `skymux_last_error` that has not already been freed.
 #[no_mangle]
 pub unsafe extern "C" fn skymux_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {

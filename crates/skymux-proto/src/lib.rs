@@ -162,28 +162,21 @@ pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Frame> {
 }
 
 /// Destination egress policy to prevent SSRF against private/metadata networks.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EgressPolicy {
     pub allow_loopback: bool,
     pub allow_private: bool,
     pub allowed_ports: Option<Vec<u16>>,
 }
 
-impl Default for EgressPolicy {
-    fn default() -> Self {
-        Self {
-            allow_loopback: false,
-            allow_private: false,
-            allowed_ports: None,
-        }
-    }
-}
-
 impl EgressPolicy {
     pub fn check_addr(&self, addr: SocketAddr) -> Result<()> {
         if let Some(ref ports) = self.allowed_ports {
             if !ports.contains(&addr.port()) {
-                return Err(anyhow!("destination port {} blocked by egress policy", addr.port()));
+                return Err(anyhow!(
+                    "destination port {} blocked by egress policy",
+                    addr.port()
+                ));
             }
         }
         let ip = addr.ip();
@@ -191,10 +184,14 @@ impl EgressPolicy {
             if self.allow_loopback {
                 return Ok(());
             }
-            return Err(anyhow!("loopback destination {ip} blocked by egress policy"));
+            return Err(anyhow!(
+                "loopback destination {ip} blocked by egress policy"
+            ));
         }
         if is_private_or_special(ip) && !self.allow_private {
-            return Err(anyhow!("private/special destination {ip} blocked by egress policy"));
+            return Err(anyhow!(
+                "private/special destination {ip} blocked by egress policy"
+            ));
         }
         Ok(())
     }
@@ -223,7 +220,10 @@ fn is_private_or_special(ip: IpAddr) -> bool {
                 || v6.is_multicast()
                 || is_ipv6_ula(v6)
                 || is_ipv6_link_local(v6)
-                || v6.to_ipv4_mapped().map(|v4| is_private_or_special(IpAddr::V4(v4)) || v4.is_loopback()).unwrap_or(false)
+                || v6
+                    .to_ipv4_mapped()
+                    .map(|v4| is_private_or_special(IpAddr::V4(v4)) || v4.is_loopback())
+                    .unwrap_or(false)
         }
     }
 }
@@ -267,17 +267,31 @@ pub fn tune_tcp_stream(stream: &TcpStream, mss: Option<u32>) -> SocketTuneReport
         if let Some(m) = mss {
             let val = m as LibcCInt;
             unsafe {
-                let rc = setsockopt_raw(fd, IPPROTO_TCP, TCP_MAXSEG, &val as *const _ as *const _, 4);
+                let rc =
+                    setsockopt_raw(fd, IPPROTO_TCP, TCP_MAXSEG, &val as *const _ as *const _, 4);
                 mss_applied = rc == 0;
             }
         }
         // Try BBR; then query what the kernel actually selected.
         let bbr = b"bbr\0";
         unsafe {
-            let _ = setsockopt_raw(fd, IPPROTO_TCP, TCP_CONGESTION, bbr.as_ptr() as *const _, bbr.len() as u32);
+            let _ = setsockopt_raw(
+                fd,
+                IPPROTO_TCP,
+                TCP_CONGESTION,
+                bbr.as_ptr() as *const _,
+                bbr.len() as u32,
+            );
             let mut buf = [0u8; 32];
             let mut len: u32 = buf.len() as u32;
-            if getsockopt_raw(fd, IPPROTO_TCP, TCP_CONGESTION, buf.as_mut_ptr() as *mut _, &mut len) == 0 {
+            if getsockopt_raw(
+                fd,
+                IPPROTO_TCP,
+                TCP_CONGESTION,
+                buf.as_mut_ptr() as *mut _,
+                &mut len,
+            ) == 0
+            {
                 let nul = buf.iter().position(|&b| b == 0).unwrap_or(len as usize);
                 congestion_control = String::from_utf8_lossy(&buf[..nul]).to_string();
             }
@@ -374,11 +388,23 @@ pub fn generate_mtls_pki(out_dir: &Path, sans: &[String]) -> Result<()> {
     let cli_cert = cli_params.signed_by(&cli_key, &ca_cert, &ca_key)?;
 
     write_file_mode(out_dir.join("ca.crt"), ca_cert.pem().as_bytes(), 0o644)?;
-    write_file_mode(out_dir.join("ca.key"), ca_key.serialize_pem().as_bytes(), 0o600)?;
+    write_file_mode(
+        out_dir.join("ca.key"),
+        ca_key.serialize_pem().as_bytes(),
+        0o600,
+    )?;
     write_file_mode(out_dir.join("relay.crt"), srv_cert.pem().as_bytes(), 0o644)?;
-    write_file_mode(out_dir.join("relay.key"), srv_key.serialize_pem().as_bytes(), 0o600)?;
+    write_file_mode(
+        out_dir.join("relay.key"),
+        srv_key.serialize_pem().as_bytes(),
+        0o600,
+    )?;
     write_file_mode(out_dir.join("client.crt"), cli_cert.pem().as_bytes(), 0o644)?;
-    write_file_mode(out_dir.join("client.key"), cli_key.serialize_pem().as_bytes(), 0o600)?;
+    write_file_mode(
+        out_dir.join("client.key"),
+        cli_key.serialize_pem().as_bytes(),
+        0o600,
+    )?;
     Ok(())
 }
 
@@ -418,7 +444,11 @@ pub fn install_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-pub fn build_server_tls_config(ca_cert: &Path, cert: &Path, key: &Path) -> Result<Arc<ServerConfig>> {
+pub fn build_server_tls_config(
+    ca_cert: &Path,
+    cert: &Path,
+    key: &Path,
+) -> Result<Arc<ServerConfig>> {
     install_crypto_provider();
     let mut roots = RootCertStore::empty();
     for c in load_certs(ca_cert)? {
@@ -434,7 +464,11 @@ pub fn build_server_tls_config(ca_cert: &Path, cert: &Path, key: &Path) -> Resul
     Ok(Arc::new(cfg))
 }
 
-pub fn build_client_tls_config(ca_cert: &Path, cert: &Path, key: &Path) -> Result<Arc<ClientConfig>> {
+pub fn build_client_tls_config(
+    ca_cert: &Path,
+    cert: &Path,
+    key: &Path,
+) -> Result<Arc<ClientConfig>> {
     install_crypto_provider();
     let mut roots = RootCertStore::empty();
     for c in load_certs(ca_cert)? {
@@ -485,7 +519,9 @@ mod tests {
                 "expected {blocked} to be blocked by default SSRF policy"
             );
         }
-        assert!(policy.check_addr("93.184.216.34:443".parse().unwrap()).is_ok());
+        assert!(policy
+            .check_addr("93.184.216.34:443".parse().unwrap())
+            .is_ok());
         assert!(policy.check_addr("1.1.1.1:443".parse().unwrap()).is_ok());
     }
 
@@ -495,8 +531,16 @@ mod tests {
         let frames = vec![
             Frame::open(7, "api.example.com", 443),
             Frame::new(FrameType::Data, 7, Bytes::from_static(b"hello satellite")),
-            Frame::new(FrameType::EdgeReq, 9, Bytes::from_static(b"{\"method\":\"GET\"}")),
-            Frame::new(FrameType::EdgeRespZstd, 9, Bytes::from_static(b"\x28\xb5\x2f\xfd")),
+            Frame::new(
+                FrameType::EdgeReq,
+                9,
+                Bytes::from_static(b"{\"method\":\"GET\"}"),
+            ),
+            Frame::new(
+                FrameType::EdgeRespZstd,
+                9,
+                Bytes::from_static(b"\x28\xb5\x2f\xfd"),
+            ),
             Frame::ping(1, 123456),
             Frame::new(FrameType::Fin, 7, Bytes::new()),
         ];
@@ -520,7 +564,9 @@ mod tests {
 
         // Truncated payload must error cleanly
         let (mut e, mut f) = tokio::io::duplex(64);
-        e.write_all(&[FrameType::Data as u8, 0, 0, 0, 1, 0, 0, 0, 10, 1, 2]).await.unwrap();
+        e.write_all(&[FrameType::Data as u8, 0, 0, 0, 1, 0, 0, 0, 10, 1, 2])
+            .await
+            .unwrap();
         drop(e);
         assert!(read_frame(&mut f).await.is_err());
     }

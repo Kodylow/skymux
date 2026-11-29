@@ -1,0 +1,5 @@
+# Project-wide cargo-gc configuration (https://github.com/leostera/cargo-gc).
+# Run all Cargo commands through `cargo gc <cmd>` so ./target stays compact.
+[gc]
+keep = 4
+max-size = "10G"

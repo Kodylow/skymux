@@ -18,7 +18,11 @@ use tokio_rustls::TlsConnector;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
-#[command(name = "skymux", version, about = "Rust-native flight Wi-Fi mTLS multiplexer & accelerator")]
+#[command(
+    name = "skymux",
+    version,
+    about = "Rust-native flight Wi-Fi mTLS multiplexer & accelerator"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -174,8 +178,14 @@ async fn main() -> Result<()> {
             generate_mtls_pki(&out_dir, &sans)?;
             println!("Generated mTLS PKI in {}", out_dir.display());
             println!("  CA cert:     {}/ca.crt", out_dir.display());
-            println!("  Relay pair:  {}/relay.crt + relay.key (0600)", out_dir.display());
-            println!("  Client pair: {}/client.crt + client.key (0600)", out_dir.display());
+            println!(
+                "  Relay pair:  {}/relay.crt + relay.key (0600)",
+                out_dir.display()
+            );
+            println!(
+                "  Client pair: {}/client.crt + client.key (0600)",
+                out_dir.display()
+            );
         }
         Cmd::Relay {
             listen,
@@ -284,7 +294,8 @@ async fn run_doctor(
 
     let t1 = Instant::now();
     let connector = TlsConnector::from(tls_cfg);
-    let mut tls = tokio::time::timeout(Duration::from_secs(8), connector.connect(sname, tcp)).await??;
+    let mut tls =
+        tokio::time::timeout(Duration::from_secs(8), connector.connect(sname, tcp)).await??;
     let tls_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
     tls.write_all(PROTO_MAGIC).await?;
@@ -292,7 +303,8 @@ async fn run_doctor(
     let t2 = Instant::now();
     skymux_proto::write_frame(&mut tls, &ping).await?;
     tls.flush().await?;
-    let pong = tokio::time::timeout(Duration::from_secs(8), skymux_proto::read_frame(&mut tls)).await??;
+    let pong =
+        tokio::time::timeout(Duration::from_secs(8), skymux_proto::read_frame(&mut tls)).await??;
     let ping_ms = t2.elapsed().as_secs_f64() * 1000.0;
 
     let report = serde_json::json!({
@@ -363,7 +375,10 @@ fn handle_macos_proxy(action: MacosProxyAction) -> Result<()> {
         } => {
             let snap_path = snapshot_file.unwrap_or_else(default_snapshot_path);
             if !snap_path.exists() {
-                let socks = parse_networksetup_proxy(&run_networksetup(&["-getsocksfirewallproxy", &service])?);
+                let socks = parse_networksetup_proxy(&run_networksetup(&[
+                    "-getsocksfirewallproxy",
+                    &service,
+                ])?);
                 let web = parse_networksetup_proxy(&run_networksetup(&["-getwebproxy", &service])?);
                 let secure_web =
                     parse_networksetup_proxy(&run_networksetup(&["-getsecurewebproxy", &service])?);
@@ -410,7 +425,10 @@ fn handle_macos_proxy(action: MacosProxyAction) -> Result<()> {
             run_networksetup(&["-setwebproxystate", &service, "on"])?;
             run_networksetup(&["-setsecurewebproxy", &service, "127.0.0.1", &hp])?;
             run_networksetup(&["-setsecurewebproxystate", &service, "on"])?;
-            println!("SkyMux proxy enabled on {service} (pre-existing settings snapshotted to {})", snap_path.display());
+            println!(
+                "SkyMux proxy enabled on {service} (pre-existing settings snapshotted to {})",
+                snap_path.display()
+            );
         }
         MacosProxyAction::Off {
             service,
@@ -463,9 +481,19 @@ fn handle_macos_proxy(action: MacosProxyAction) -> Result<()> {
             snapshot_file,
         } => {
             let snap_path = snapshot_file.unwrap_or_else(default_snapshot_path);
-            println!("Snapshot present: {} ({})", snap_path.exists(), snap_path.display());
-            println!("SOCKS:\n{}", run_networksetup(&["-getsocksfirewallproxy", &service])?);
-            println!("HTTPS:\n{}", run_networksetup(&["-getsecurewebproxy", &service])?);
+            println!(
+                "Snapshot present: {} ({})",
+                snap_path.exists(),
+                snap_path.display()
+            );
+            println!(
+                "SOCKS:\n{}",
+                run_networksetup(&["-getsocksfirewallproxy", &service])?
+            );
+            println!(
+                "HTTPS:\n{}",
+                run_networksetup(&["-getsecurewebproxy", &service])?
+            );
         }
     }
     Ok(())

@@ -28,7 +28,8 @@ async fn start_test_origin() -> (SocketAddr, Arc<AtomicUsize>) {
 
     tokio::spawn(async move {
         let big_body: Vec<u8> = (0..(256 * 1024)).map(|i| (i % 251) as u8).collect();
-        let cache_body = "{\"flight\":\"SKYMUX\",\"status\":\"fast\",\"items\":[1,2,3,4,5]}\n".repeat(600);
+        let cache_body =
+            "{\"flight\":\"SKYMUX\",\"status\":\"fast\",\"items\":[1,2,3,4,5]}\n".repeat(600);
         loop {
             let Ok((mut s, _)) = listener.accept().await else {
                 break;
@@ -38,7 +39,9 @@ async fn start_test_origin() -> (SocketAddr, Arc<AtomicUsize>) {
             let h = hits_bg.clone();
             tokio::spawn(async move {
                 let mut buf = [0u8; 2048];
-                let Ok(n) = s.read(&mut buf).await else { return };
+                let Ok(n) = s.read(&mut buf).await else {
+                    return;
+                };
                 if n == 0 {
                     return;
                 }
@@ -168,14 +171,20 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
     let resp_big = http_get_raw(http_addr, &req_big).await;
     let sep = resp_big.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
     let body_big = &resp_big[sep + 4..];
-    assert_eq!(body_big.len(), 256 * 1024, "256 KiB payload must not truncate");
+    assert_eq!(
+        body_big.len(),
+        256 * 1024,
+        "256 KiB payload must not truncate"
+    );
     for (i, &b) in body_big.iter().enumerate() {
         assert_eq!(b, (i % 251) as u8, "FIFO byte mismatch at offset {i}");
     }
 
     // 2) 1-RTT Zstd Edge Gateway + RFC Cache-Control: max-age=60 hit
     let cache_url = format!("http://{origin_addr}/cacheable");
-    let req_edge = format!("GET /fetch?url={cache_url} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let req_edge = format!(
+        "GET /fetch?url={cache_url} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    );
     let r1 = http_get_raw(accel_addr, &req_edge).await;
     assert!(String::from_utf8_lossy(&r1).contains("\"flight\":\"SKYMUX\""));
     let hits_after_miss = origin_hits.load(Ordering::Relaxed);
@@ -189,10 +198,16 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
         hits_after_miss,
         "fresh cache hit must not touch origin"
     );
-    assert!(hit_ms < 50, "local cache hit should be <50ms, was {hit_ms}ms");
+    assert!(
+        hit_ms < 50,
+        "local cache hit should be <50ms, was {hit_ms}ms"
+    );
 
     let metrics = pool.metrics().await;
-    assert!(metrics.edge_cache_hits >= 1, "expected edge_cache_hits >= 1");
+    assert!(
+        metrics.edge_cache_hits >= 1,
+        "expected edge_cache_hits >= 1"
+    );
     assert!(
         metrics.zstd_wire_bytes < metrics.zstd_raw_bytes / 10,
         "expected >10x Zstd compression on repetitive JSON, got {} -> {}",
@@ -202,7 +217,8 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
 
     // 3) Cache-Control: no-store must NEVER be cached
     let ns_url = format!("http://{origin_addr}/nostore");
-    let req_ns = format!("GET /fetch?url={ns_url} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let req_ns =
+        format!("GET /fetch?url={ns_url} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     let ns1 = http_get_raw(accel_addr, &req_ns).await;
     let ns2 = http_get_raw(accel_addr, &req_ns).await;
     assert_ne!(ns1, ns2, "no-store response must never be cached");

@@ -187,8 +187,14 @@ impl Carrier {
             inflight_opens: self.inflight_opens.load(Ordering::Relaxed),
             ewma_rtt_ms: (rtt * 10.0).round() / 10.0,
             decayed_load_bytes: ld.round(),
-            queued_hi: self.hi_tx.max_capacity().saturating_sub(self.hi_tx.capacity()),
-            queued_lo: self.lo_tx.max_capacity().saturating_sub(self.lo_tx.capacity()),
+            queued_hi: self
+                .hi_tx
+                .max_capacity()
+                .saturating_sub(self.hi_tx.capacity()),
+            queued_lo: self
+                .lo_tx
+                .max_capacity()
+                .saturating_sub(self.lo_tx.capacity()),
             congestion_control: cc,
         }
     }
@@ -229,7 +235,11 @@ impl MuxStream {
             self.bytes_sent += chunk.len();
             self.carrier
                 .send_frame(
-                    Frame::new(FrameType::Data, self.stream_id, Bytes::copy_from_slice(chunk)),
+                    Frame::new(
+                        FrameType::Data,
+                        self.stream_id,
+                        Bytes::copy_from_slice(chunk),
+                    ),
                     high_prio,
                 )
                 .await?;
@@ -256,7 +266,10 @@ impl MuxStream {
             self.carrier.streams.lock().await.remove(&self.stream_id);
             let _ = self
                 .carrier
-                .send_frame(Frame::new(FrameType::Rst, self.stream_id, Bytes::new()), true)
+                .send_frame(
+                    Frame::new(FrameType::Rst, self.stream_id, Bytes::new()),
+                    true,
+                )
                 .await;
         }
     }
@@ -365,7 +378,11 @@ impl CarrierPool {
             zstd_wire_bytes: self.zstd_wire_bytes.load(Ordering::Relaxed),
             bytes_tx: self.bytes_tx.load(Ordering::Relaxed),
             bytes_rx: self.bytes_rx.load(Ordering::Relaxed),
-            avg_rtt_ms: if live > 0 { (rtt_sum / live as f64 * 10.0).round() / 10.0 } else { 0.0 },
+            avg_rtt_ms: if live > 0 {
+                (rtt_sum / live as f64 * 10.0).round() / 10.0
+            } else {
+                0.0
+            },
             optimistic_open: self.config.optimistic_open,
             priority_scheduling: self.config.priority_scheduling,
             blackhole_watchdog: self.config.blackhole_watchdog,
@@ -456,7 +473,9 @@ impl CarrierPool {
                 Ok(Ok(true)) => {}
                 _ => {
                     carrier.streams.lock().await.remove(&sid);
-                    return Err(anyhow!("relay rejected or timed out OPEN for {host}:{port}"));
+                    return Err(anyhow!(
+                        "relay rejected or timed out OPEN for {host}:{port}"
+                    ));
                 }
             }
         }
@@ -477,7 +496,8 @@ impl CarrierPool {
 
     pub fn record_edge_compression(&self, raw_bytes: u64, wire_bytes: u64) {
         self.zstd_raw_bytes.fetch_add(raw_bytes, Ordering::Relaxed);
-        self.zstd_wire_bytes.fetch_add(wire_bytes, Ordering::Relaxed);
+        self.zstd_wire_bytes
+            .fetch_add(wire_bytes, Ordering::Relaxed);
     }
 
     pub fn record_edge_cache_hit(&self) {
@@ -511,7 +531,10 @@ impl CarrierPool {
         if exclude_carrier.is_none() {
             self.edge_requests.fetch_add(1, Ordering::Relaxed);
         }
-        if let Err(e) = carrier.send_frame(Frame::new(FrameType::EdgeReq, sid, payload), true).await {
+        if let Err(e) = carrier
+            .send_frame(Frame::new(FrameType::EdgeReq, sid, payload), true)
+            .await
+        {
             carrier.streams.lock().await.remove(&sid);
             carrier.inflight_opens.fetch_sub(1, Ordering::Relaxed);
             return Err(e);
@@ -519,7 +542,12 @@ impl CarrierPool {
         Ok((carrier.id, rx))
     }
 
-    pub async fn open_stream_excluding(&self, host: &str, port: u16, exclude_carrier: usize) -> Result<MuxStream> {
+    pub async fn open_stream_excluding(
+        &self,
+        host: &str,
+        port: u16,
+        exclude_carrier: usize,
+    ) -> Result<MuxStream> {
         let carrier = self
             .pick_carrier(Some(exclude_carrier))
             .await
@@ -567,7 +595,11 @@ impl CarrierPool {
                 n += 1;
             }
         }
-        if n > 0 { sum / n as f64 } else { 600.0 }
+        if n > 0 {
+            sum / n as f64
+        } else {
+            600.0
+        }
     }
 
     async fn keepalive_and_watchdog_loop(&self) {
@@ -593,24 +625,21 @@ impl CarrierPool {
                     let should_evict = {
                         let mut st = c.load.lock().await;
                         if let Some(sent_at) = st.pending_ping_sent {
-                            let stall_limit = Duration::from_millis(
-                                (st.ewma_rtt_ms * 2.3).max(1600.0) as u64,
-                            );
+                            let stall_limit =
+                                Duration::from_millis((st.ewma_rtt_ms * 2.3).max(1600.0) as u64);
                             let now = Instant::now();
-                            if now.duration_since(sent_at) > stall_limit
+                            now.duration_since(sent_at) > stall_limit
                                 && now.duration_since(st.last_rx) > stall_limit
-                            {
-                                true
-                            } else {
-                                false
-                            }
                         } else {
                             st.pending_ping_sent = Some(Instant::now());
                             false
                         }
                     };
                     if should_evict {
-                        warn!(carrier = c.id, "blackhole watchdog evicting stalled carrier");
+                        warn!(
+                            carrier = c.id,
+                            "blackhole watchdog evicting stalled carrier"
+                        );
                         self.blackhole_evictions.fetch_add(1, Ordering::Relaxed);
                         c.mark_dead().await;
                         self.carriers.write().await.remove(&c.id);
@@ -751,7 +780,8 @@ impl CarrierPool {
                         let mut st = c_rd.load.lock().await;
                         st.pending_ping_sent = None;
                         if frame.payload.len() == 16 {
-                            let ts_ms = u64::from_be_bytes(frame.payload[8..16].try_into().unwrap());
+                            let ts_ms =
+                                u64::from_be_bytes(frame.payload[8..16].try_into().unwrap());
                             let now_ms = SystemTime::now()
                                 .duration_since(UNIX_EPOCH)
                                 .unwrap_or_default()

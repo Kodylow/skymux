@@ -1,0 +1,105 @@
+{
+  description = "SkyMux — Rust-native in-flight satellite Wi-Fi accelerator (CLI, relay, C-FFI)";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/1d060086d60cb76a40cf37109f979d88a5bd6396";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay/74cebce67ef6671ea48fda353a5be2d229bd2920";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    crane.url = "github:ipetkov/crane/fe2df77bce0b8c492a09e34d281f0fb62d1bea43";
+  };
+
+  outputs = { self, nixpkgs, crane, rust-overlay }:
+    let
+      systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
+      each = f: nixpkgs.lib.genAttrs systems (system: f (import nixpkgs {
+        inherit system;
+        overlays = [ rust-overlay.overlays.default ];
+      }));
+
+      toolchain = pkgs: pkgs.rust-bin.stable.latest.minimal.override {
+        extensions = [ "clippy" "rustfmt" "rust-src" ];
+      };
+
+      # Explicit Rust source filter so docs/eval/mobile edits never invalidate Crane builds.
+      # Includes embedded assets (flight_deck.html) and C-FFI headers (skymux.h).
+      source = pkgs: builtins.path {
+        path = ./.;
+        name = "skymux-rust-source";
+        filter = path: _type:
+          let
+            rel = pkgs.lib.removePrefix (toString ./. + "/") (toString path);
+            parts = pkgs.lib.splitString "/" rel;
+          in rel == "Cargo.toml"
+            || rel == "Cargo.lock"
+            || rel == "deny.toml"
+            || rel == ".cargo"
+            || rel == ".cargo/config.toml"
+            || ((rel == "crates" || pkgs.lib.hasPrefix "crates/" rel)
+              && !(builtins.any (part: builtins.elem part [
+                "target" ".git" ".cache" "node_modules" "pki"
+              ]) parts));
+      };
+
+      rust = pkgs:
+        let
+          craneLib = (crane.mkLib pkgs).overrideToolchain (toolchain pkgs);
+          common = {
+            pname = "skymux";
+            version = "0.3.0";
+            src = source pkgs;
+            strictDeps = true;
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = pkgs.lib.optionals pkgs.stdenv.isDarwin [
+              pkgs.apple-sdk_15
+            ];
+            cargoExtraArgs = "--locked --workspace";
+            CARGO_PROFILE = "release";
+          };
+          native-deps = craneLib.buildDepsOnly common;
+          skymux = craneLib.buildPackage (common // {
+            cargoArtifacts = native-deps;
+            doCheck = true;
+          });
+          clippy = craneLib.cargoClippy (common // {
+            cargoArtifacts = native-deps;
+            cargoClippyExtraArgs = "--all-targets -- -D warnings";
+          });
+          fmt = craneLib.cargoFmt {
+            inherit (common) pname version src;
+          };
+        in {
+          inherit native-deps skymux clippy fmt;
+        };
+    in {
+      packages = each (pkgs:
+        let r = rust pkgs;
+        in {
+          default = r.skymux;
+          skymux = r.skymux;
+        });
+
+      checks = each (pkgs:
+        let r = rust pkgs;
+        in {
+          inherit (r) skymux clippy fmt;
+        });
+
+      devShells = each (pkgs: {
+        default = pkgs.mkShell {
+          packages = [
+            (toolchain pkgs)
+            pkgs.pkg-config
+            pkgs.cargo-deny
+            pkgs.python3
+            pkgs.curl
+            pkgs.openssl
+          ];
+          shellHook = ''
+            echo "SkyMux devShell ready. Run Cargo through cargo-gc: cargo gc build | cargo gc test | ./scripts/gate.sh"
+          '';
+        };
+      });
+    };
+}

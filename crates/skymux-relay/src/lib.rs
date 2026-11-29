@@ -52,16 +52,19 @@ fn build_edge_tls_config(extra_ca: Option<&PathBuf>) -> Result<Arc<ClientConfig>
             roots.add(cert?)?;
         }
     }
-    let cfg = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let cfg =
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
     Ok(Arc::new(cfg))
 }
 
+type DnsCacheMap = HashMap<(String, u16), (Vec<SocketAddr>, Instant)>;
+
 struct DnsCache {
     ttl: Duration,
-    entries: RwLock<HashMap<(String, u16), (Vec<SocketAddr>, Instant)>>,
+    entries: RwLock<DnsCacheMap>,
 }
 
 impl DnsCache {
@@ -83,7 +86,9 @@ impl DnsCache {
         }
         let addrs: Vec<SocketAddr> = lookup_host((host, port)).await?.collect();
         if addrs.is_empty() {
-            return Err(anyhow!("DNS lookup returned no addresses for {host}:{port}"));
+            return Err(anyhow!(
+                "DNS lookup returned no addresses for {host}:{port}"
+            ));
         }
         if self.ttl > Duration::ZERO {
             self.entries
@@ -123,7 +128,9 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
             debug!(%peer, cc = %tune.congestion_control, mss = tune.mss_applied, "carrier TCP accepted");
             match tokio::time::timeout(Duration::from_secs(12), acceptor.accept(tcp)).await {
                 Ok(Ok(tls)) => {
-                    if let Err(e) = handle_carrier(tls, edge_tls, config, dns_cache, active_interactive).await {
+                    if let Err(e) =
+                        handle_carrier(tls, edge_tls, config, dns_cache, active_interactive).await
+                    {
                         debug!(%peer, error = %e, "carrier ended");
                     }
                 }
@@ -215,14 +222,18 @@ async fn handle_carrier(
                     let (host, port) = match Frame::parse_open(&frame.payload) {
                         Ok(hp) => hp,
                         Err(_) => {
-                            let _ = hi_tx.send(Frame::new(FrameType::Rst, sid, Bytes::new())).await;
+                            let _ = hi_tx
+                                .send(Frame::new(FrameType::Rst, sid, Bytes::new()))
+                                .await;
                             continue;
                         }
                     };
                     let mut map = streams.lock().await;
                     if map.len() >= config.max_streams_per_carrier {
                         drop(map);
-                        let _ = hi_tx.send(Frame::new(FrameType::Rst, sid, Bytes::new())).await;
+                        let _ = hi_tx
+                            .send(Frame::new(FrameType::Rst, sid, Bytes::new()))
+                            .await;
                         continue;
                     }
                     // Pre-register bounded channel synchronously so pipelined 0-RTT ClientHello frames queue safely
@@ -238,7 +249,10 @@ async fn handle_carrier(
                     let inter_ref = active_interactive.clone();
 
                     tokio::spawn(async move {
-                        run_target_stream(sid, host, port, up_rx, cfg, dns, hi, lo, map_ref, inter_ref).await;
+                        run_target_stream(
+                            sid, host, port, up_rx, cfg, dns, hi, lo, map_ref, inter_ref,
+                        )
+                        .await;
                     });
                 }
                 FrameType::Data => {
@@ -324,7 +338,9 @@ async fn run_edge_request(
     let req: EdgeRequest = match serde_json::from_slice(&payload) {
         Ok(r) => r,
         Err(e) => {
-            let _ = hi_tx.send(send_err(400, &format!("bad edge request: {e}"))).await;
+            let _ = hi_tx
+                .send(send_err(400, &format!("bad edge request: {e}")))
+                .await;
             return;
         }
     };
@@ -350,24 +366,31 @@ async fn run_edge_request(
         }
     }
     let Some(target_addr) = allowed_addr else {
-        let _ = hi_tx.send(send_err(403, "blocked by relay SSRF egress policy")).await;
+        let _ = hi_tx
+            .send(send_err(403, "blocked by relay SSRF egress policy"))
+            .await;
         return;
     };
 
-    let tcp = match tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(target_addr)).await {
-        Ok(Ok(s)) => s,
-        _ => {
-            let _ = hi_tx.send(send_err(502, "origin connect failed")).await;
-            return;
-        }
-    };
+    let tcp =
+        match tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(target_addr)).await {
+            Ok(Ok(s)) => s,
+            _ => {
+                let _ = hi_tx.send(send_err(502, "origin connect failed")).await;
+                return;
+            }
+        };
     let _ = tcp.set_nodelay(true);
 
     // Build HTTP/1.1 request to origin on ground fiber
-    let mut raw_req = format!("{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n", req.method, path, host);
+    let mut raw_req = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+        req.method, path, host
+    );
     for (k, v) in &req.headers {
         let lk = k.to_ascii_lowercase();
-        if lk != "host" && lk != "connection" && lk != "proxy-connection" && lk != "accept-encoding" {
+        if lk != "host" && lk != "connection" && lk != "proxy-connection" && lk != "accept-encoding"
+        {
             raw_req.push_str(&format!("{k}: {v}\r\n"));
         }
     }
@@ -392,7 +415,11 @@ async fn run_edge_request(
             Ok(Ok(mut tls)) => {
                 if tls.write_all(&req_bytes).await.is_ok() {
                     let _ = tls.flush().await;
-                    let _ = tokio::time::timeout(Duration::from_secs(10), tls.read_to_end(&mut resp_bytes)).await;
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(10),
+                        tls.read_to_end(&mut resp_bytes),
+                    )
+                    .await;
                     Ok(())
                 } else {
                     Err(anyhow!("origin TLS write failed"))
@@ -404,7 +431,8 @@ async fn run_edge_request(
         let mut tcp = tcp;
         if tcp.write_all(&req_bytes).await.is_ok() {
             let _ = tcp.flush().await;
-            let _ = tokio::time::timeout(Duration::from_secs(10), tcp.read_to_end(&mut resp_bytes)).await;
+            let _ = tokio::time::timeout(Duration::from_secs(10), tcp.read_to_end(&mut resp_bytes))
+                .await;
             Ok(())
         } else {
             Err(anyhow!("origin TCP write failed"))
@@ -438,7 +466,10 @@ struct InteractiveGuard {
 impl InteractiveGuard {
     fn new(counter: Arc<AtomicUsize>) -> Self {
         counter.fetch_add(1, Ordering::Relaxed);
-        Self { counter, active: true }
+        Self {
+            counter,
+            active: true,
+        }
     }
     fn release(&mut self) {
         if self.active {
@@ -454,6 +485,7 @@ impl Drop for InteractiveGuard {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_target_stream(
     sid: u32,
     host: String,
@@ -467,32 +499,42 @@ async fn run_target_stream(
     active_interactive: Arc<AtomicUsize>,
 ) {
     let mut inter_guard = InteractiveGuard::new(active_interactive.clone());
-    let addrs = match tokio::time::timeout(Duration::from_secs(6), dns_cache.resolve(&host, port)).await {
-        Ok(Ok(a)) => a,
-        _ => {
-            streams.lock().await.remove(&sid);
-            let _ = hi_tx.send(Frame::new(FrameType::Rst, sid, Bytes::new())).await;
-            return;
-        }
-    };
+    let addrs =
+        match tokio::time::timeout(Duration::from_secs(6), dns_cache.resolve(&host, port)).await {
+            Ok(Ok(a)) => a,
+            _ => {
+                streams.lock().await.remove(&sid);
+                let _ = hi_tx
+                    .send(Frame::new(FrameType::Rst, sid, Bytes::new()))
+                    .await;
+                return;
+            }
+        };
 
     // Enforce egress policy on every resolved address before dialing
-    let allowed_addr = addrs.into_iter().find(|a| config.egress_policy.check_addr(*a).is_ok());
+    let allowed_addr = addrs
+        .into_iter()
+        .find(|a| config.egress_policy.check_addr(*a).is_ok());
     let Some(target_addr) = allowed_addr else {
         warn!(%host, port, "destination blocked by egress policy");
         streams.lock().await.remove(&sid);
-        let _ = hi_tx.send(Frame::new(FrameType::Rst, sid, Bytes::new())).await;
+        let _ = hi_tx
+            .send(Frame::new(FrameType::Rst, sid, Bytes::new()))
+            .await;
         return;
     };
 
-    let target = match tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(target_addr)).await {
-        Ok(Ok(s)) => s,
-        _ => {
-            streams.lock().await.remove(&sid);
-            let _ = hi_tx.send(Frame::new(FrameType::Rst, sid, Bytes::new())).await;
-            return;
-        }
-    };
+    let target =
+        match tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(target_addr)).await {
+            Ok(Ok(s)) => s,
+            _ => {
+                streams.lock().await.remove(&sid);
+                let _ = hi_tx
+                    .send(Frame::new(FrameType::Rst, sid, Bytes::new()))
+                    .await;
+                return;
+            }
+        };
 
     let _ = tune_tcp_stream(&target, None);
     if hi_tx
@@ -542,7 +584,9 @@ async fn run_target_stream(
                 } else {
                     &lo_tx
                 };
-                let _ = fin_tx.send(Frame::new(FrameType::Fin, sid, Bytes::new())).await;
+                let _ = fin_tx
+                    .send(Frame::new(FrameType::Fin, sid, Bytes::new()))
+                    .await;
                 break;
             }
             Ok(n) => {
@@ -558,7 +602,9 @@ async fn run_target_stream(
                 }
             }
             Err(_) => {
-                let _ = hi_tx.send(Frame::new(FrameType::Rst, sid, Bytes::new())).await;
+                let _ = hi_tx
+                    .send(Frame::new(FrameType::Rst, sid, Bytes::new()))
+                    .await;
                 break;
             }
         }
