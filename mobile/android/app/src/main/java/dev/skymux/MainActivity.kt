@@ -1,7 +1,6 @@
 package dev.skymux
 
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -15,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -22,13 +22,13 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONObject
-import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
-    private val prefs by lazy { getSharedPreferences("skymux_prefs", Context.MODE_PRIVATE) }
+    private val store by lazy { CredentialStore(this) }
     private val io = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -110,6 +110,15 @@ class MainActivity : AppCompatActivity() {
         root.addView(actionBtn("Save Pairing Bundle", "#1E40AF") { importPairingBundle() })
 
         root.addView(header("2. VPN Accelerator"))
+        val edgeToggle = CheckBox(this).apply {
+            text = "Enable local 1-RTT Edge listener (127.0.0.1:8081, opt-in)"
+            setTextColor(Color.parseColor("#CBD5E1"))
+            isChecked = store.isEdgeEnabled()
+            setOnCheckedChangeListener { _, checked ->
+                store.setEdgeEnabled(checked)
+            }
+        }
+        root.addView(edgeToggle)
         root.addView(actionBtn("Connect SkyMux VPN", "#059669") { requestAndStartVpn() })
         root.addView(actionBtn("Disconnect", "#991B1B") { stopVpn() })
 
@@ -147,30 +156,23 @@ class MainActivity : AppCompatActivity() {
         }
         try {
             val obj = JSONObject(raw)
-            val relay = obj.getString("relay")
+            val relay = CredentialStore.validateRelay(obj.getString("relay"))
             val serverName = obj.optString("server_name", "localhost")
             val authToken = obj.optString("auth_token", "")
-            if (relay.startsWith("ws://") || relay.startsWith("wss://")) {
-                require(authToken.isNotBlank()) { "auth_token is required for wss:// relays" }
-                prefs.edit()
-                    .putString("relay", relay)
-                    .putString("server_name", serverName)
-                    .putString("auth_token", authToken)
-                    .apply()
+            if (relay.lowercase(Locale.US).startsWith("wss://")) {
+                val saved = store.saveWsPairing(relay, serverName, authToken)
                 pairInput.setText("")
-                statusView.text = "Saved WebSocket relay bundle ($relay). Tap Connect."
+                statusView.text = "Saved WebSocket relay bundle (${saved.relay}). Tap Connect."
             } else {
-                val pkiDir = File(filesDir, "pki").apply { mkdirs() }
-                File(pkiDir, "ca.crt").writeText(obj.getString("ca_cert_pem"))
-                File(pkiDir, "client.crt").writeText(obj.getString("client_cert_pem"))
-                File(pkiDir, "client.key").writeText(obj.getString("client_key_pem"))
-                prefs.edit()
-                    .putString("relay", relay)
-                    .putString("server_name", serverName)
-                    .remove("auth_token")
-                    .apply()
+                val saved = store.saveMtlsPairing(
+                    relayRaw = relay,
+                    serverNameRaw = serverName,
+                    caCertPemRaw = obj.getString("ca_cert_pem"),
+                    clientCertPemRaw = obj.getString("client_cert_pem"),
+                    clientKeyPemRaw = obj.getString("client_key_pem"),
+                )
                 pairInput.setText("")
-                statusView.text = "Saved mTLS pairing bundle for relay $relay (SNI: $serverName). Tap Connect."
+                statusView.text = "Saved mTLS pairing bundle for relay ${saved.relay} (SNI: ${saved.serverName}). Tap Connect."
             }
         } catch (e: Exception) {
             statusView.text = "Invalid pairing JSON: ${e.message}"
@@ -178,8 +180,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestAndStartVpn() {
-        if (prefs.getString("relay", null).isNullOrBlank()) {
+        val config = try {
+            store.loadConfig()
+        } catch (e: Exception) {
+            statusView.text = "Stored credentials could not be read: ${e.message}. Re-import pairing bundle."
+            return
+        }
+        if (config == null) {
             statusView.text = "No relay configured yet. Paste and save a `skymux pair` bundle first."
+            return
+        }
+        try {
+            CredentialStore.validateForVpnStart(config)
+        } catch (e: Exception) {
+            statusView.text = "Invalid relay configuration: ${e.message}"
             return
         }
         val prep = VpnService.prepare(this)
@@ -191,24 +205,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startVpnServiceNow() {
-        val relay = prefs.getString("relay", "") ?: return
-        val serverName = prefs.getString("server_name", "localhost") ?: "localhost"
-        val authToken = prefs.getString("auth_token", null)
+        val config = try {
+            store.loadConfig()
+        } catch (e: Exception) {
+            statusView.text = "Stored credentials could not be read: ${e.message}"
+            return
+        } ?: return
+
         val intent = Intent(this, SkyMuxVpnService::class.java).apply {
             action = SkyMuxVpnService.ACTION_START
-            putExtra(SkyMuxVpnService.EXTRA_RELAY, relay)
-            putExtra(SkyMuxVpnService.EXTRA_SERVER_NAME, serverName)
-            putExtra(SkyMuxVpnService.EXTRA_PKI_DIR, File(filesDir, "pki").absolutePath)
-            if (!authToken.isNullOrBlank()) {
-                putExtra(SkyMuxVpnService.EXTRA_AUTH_TOKEN, authToken)
-            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(intent)
         } else {
             startService(intent)
         }
-        statusView.text = "Starting SkyMux mTLS 1.3 pool to $relay..."
+        statusView.text = "Starting SkyMux pool to ${config.relay}..."
     }
 
     private fun stopVpn() {

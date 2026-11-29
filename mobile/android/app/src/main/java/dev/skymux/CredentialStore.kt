@@ -1,0 +1,381 @@
+package dev.skymux
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.system.Os
+import android.system.OsConstants
+import android.util.Base64
+import java.io.File
+import java.io.FileDescriptor
+import java.io.FileOutputStream
+import java.net.URI
+import java.security.KeyStore
+import java.util.Locale
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+data class PairingConfig(
+    val relay: String,
+    val serverName: String,
+    val authToken: String?,
+    val pkiDir: File,
+    val edgeEnabled: Boolean,
+) {
+    val isWss: Boolean
+        get() = relay.lowercase(Locale.US).startsWith("wss://")
+}
+
+/**
+ * Keystore-backed credential and pairing configuration store.
+ *
+ * - Relay bearer tokens are encrypted with an Android Keystore AES-256-GCM key before
+ *   persistence and never passed via Intent extras.
+ * - mTLS private key material is written with owner-only (0600) POSIX permissions inside
+ *   an owner-only (0700) directory.
+ * - Plaintext `ws://` relay URLs and malformed pairing bundles are rejected before storage
+ *   and again before native engine startup.
+ */
+class CredentialStore(context: Context) {
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val pkiDir: File = File(appContext.filesDir, PKI_DIR_NAME)
+
+    fun hasRelay(): Boolean = !prefs.getString(KEY_RELAY, null).isNullOrBlank()
+
+    fun isEdgeEnabled(): Boolean = prefs.getBoolean(KEY_EDGE_ENABLED, false)
+
+    fun setEdgeEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_EDGE_ENABLED, enabled).apply()
+    }
+
+    fun saveWsPairing(relayRaw: String, serverNameRaw: String, authTokenRaw: String): PairingConfig {
+        val relay = validateRelay(relayRaw)
+        require(relay.lowercase(Locale.US).startsWith("wss://")) {
+            "WebSocket pairing requires a wss:// relay URL"
+        }
+        val serverName = validateServerName(serverNameRaw)
+        val authToken = validateAuthToken(authTokenRaw)
+        val encryptedToken = encryptToken(authToken)
+
+        prefs.edit()
+            .putString(KEY_RELAY, relay)
+            .putString(KEY_SERVER_NAME, serverName)
+            .putString(KEY_AUTH_TOKEN_ENC, encryptedToken)
+            .remove(KEY_LEGACY_AUTH_TOKEN)
+            .apply()
+
+        clearMtlsKeyMaterial()
+        return PairingConfig(
+            relay = relay,
+            serverName = serverName,
+            authToken = authToken,
+            pkiDir = pkiDir,
+            edgeEnabled = isEdgeEnabled(),
+        )
+    }
+
+    fun saveMtlsPairing(
+        relayRaw: String,
+        serverNameRaw: String,
+        caCertPemRaw: String,
+        clientCertPemRaw: String,
+        clientKeyPemRaw: String,
+    ): PairingConfig {
+        val relay = validateRelay(relayRaw)
+        require(!relay.lowercase(Locale.US).startsWith("wss://")) {
+            "mTLS pairing requires a host:port relay address, not a WebSocket URL"
+        }
+        val serverName = validateServerName(serverNameRaw)
+        val caCertPem = validatePemCert(caCertPemRaw, "ca_cert_pem")
+        val clientCertPem = validatePemCert(clientCertPemRaw, "client_cert_pem")
+        val clientKeyPem = validatePemPrivateKey(clientKeyPemRaw)
+
+        ensurePrivatePkiDir(pkiDir)
+        writeOwnerOnlyFile(File(pkiDir, FILE_CA_CERT), caCertPem)
+        writeOwnerOnlyFile(File(pkiDir, FILE_CLIENT_CERT), clientCertPem)
+        writeOwnerOnlyFile(File(pkiDir, FILE_CLIENT_KEY), clientKeyPem)
+
+        prefs.edit()
+            .putString(KEY_RELAY, relay)
+            .putString(KEY_SERVER_NAME, serverName)
+            .remove(KEY_AUTH_TOKEN_ENC)
+            .remove(KEY_LEGACY_AUTH_TOKEN)
+            .apply()
+
+        return PairingConfig(
+            relay = relay,
+            serverName = serverName,
+            authToken = null,
+            pkiDir = pkiDir,
+            edgeEnabled = isEdgeEnabled(),
+        )
+    }
+
+    fun loadConfig(): PairingConfig? {
+        val relay = prefs.getString(KEY_RELAY, null)?.trim()
+        if (relay.isNullOrEmpty()) return null
+        val serverName = prefs.getString(KEY_SERVER_NAME, DEFAULT_SERVER_NAME)?.trim()
+            .takeUnless { it.isNullOrEmpty() } ?: DEFAULT_SERVER_NAME
+
+        val encrypted = prefs.getString(KEY_AUTH_TOKEN_ENC, null)
+        val legacyPlaintext = prefs.getString(KEY_LEGACY_AUTH_TOKEN, null)
+        val authToken = when {
+            !encrypted.isNullOrBlank() -> {
+                if (legacyPlaintext != null) {
+                    prefs.edit().remove(KEY_LEGACY_AUTH_TOKEN).apply()
+                }
+                decryptToken(encrypted)
+            }
+            !legacyPlaintext.isNullOrBlank() -> {
+                // Migrate any pre-existing plaintext token into Keystore-encrypted storage immediately.
+                val migrated = encryptToken(legacyPlaintext)
+                prefs.edit()
+                    .putString(KEY_AUTH_TOKEN_ENC, migrated)
+                    .remove(KEY_LEGACY_AUTH_TOKEN)
+                    .apply()
+                legacyPlaintext
+            }
+            else -> null
+        }
+
+        return PairingConfig(
+            relay = relay,
+            serverName = serverName,
+            authToken = authToken,
+            pkiDir = pkiDir,
+            edgeEnabled = isEdgeEnabled(),
+        )
+    }
+
+    private fun clearMtlsKeyMaterial() {
+        File(pkiDir, FILE_CLIENT_KEY).delete()
+        File(pkiDir, FILE_CLIENT_CERT).delete()
+        File(pkiDir, FILE_CA_CERT).delete()
+    }
+
+    private fun getOrCreateSecretKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = keyStore.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+
+        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEYSTORE_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setRandomizedEncryptionRequired(true)
+            .build()
+        keyGenerator.init(spec)
+        return keyGenerator.generateKey()
+    }
+
+    private fun encryptToken(plaintext: String): String {
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
+        val ctB64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP)
+        return "$ivB64:$ctB64"
+    }
+
+    private fun decryptToken(encoded: String): String {
+        val parts = encoded.split(":", limit = 2)
+        require(parts.size == 2) { "Corrupted encrypted auth token" }
+        val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+        val ciphertext = Base64.decode(parts[1], Base64.NO_WRAP)
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+        return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+    }
+
+    companion object {
+        private const val PREFS_NAME = "skymux_prefs"
+        private const val KEY_RELAY = "relay"
+        private const val KEY_SERVER_NAME = "server_name"
+        private const val KEY_AUTH_TOKEN_ENC = "auth_token_enc"
+        private const val KEY_LEGACY_AUTH_TOKEN = "auth_token"
+        private const val KEY_EDGE_ENABLED = "edge_enabled"
+        private const val DEFAULT_SERVER_NAME = "localhost"
+
+        private const val PKI_DIR_NAME = "pki"
+        const val FILE_CA_CERT = "ca.crt"
+        const val FILE_CLIENT_CERT = "client.crt"
+        const val FILE_CLIENT_KEY = "client.key"
+
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEYSTORE_ALIAS = "skymux_auth_token_aes_gcm_v1"
+        private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_TAG_BITS = 128
+
+        private const val MODE_DIR_OWNER_ONLY = 448 // 0700
+        private const val MODE_FILE_OWNER_ONLY = 384 // 0600
+
+        private fun containsControlOrWhitespace(value: String): Boolean =
+            value.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }
+
+        fun validateRelay(relayRaw: String): String {
+            val relay = relayRaw.trim()
+            require(relay.isNotEmpty()) { "relay is required" }
+            require(!containsControlOrWhitespace(relay)) {
+                "relay contains invalid whitespace or control characters"
+            }
+
+            val lower = relay.lowercase(Locale.US)
+            if (lower.startsWith("ws://")) {
+                throw IllegalArgumentException(
+                    "Plaintext ws:// relays are not allowed; use wss:// so bearer tokens are encrypted in transit."
+                )
+            }
+            if (lower.startsWith("wss://")) {
+                val uri = try {
+                    URI(relay)
+                } catch (e: Exception) {
+                    throw IllegalArgumentException("Invalid wss:// relay URL: ${e.message}", e)
+                }
+                require(uri.scheme.equals("wss", ignoreCase = true)) {
+                    "Unsupported relay scheme; use wss:// or host:port"
+                }
+                require(!uri.host.isNullOrBlank()) { "wss:// relay URL must include a valid host" }
+                require(uri.port == -1 || uri.port in 1..65535) {
+                    "wss:// relay port must be between 1 and 65535"
+                }
+                return relay
+            }
+            if (relay.contains("://")) {
+                throw IllegalArgumentException(
+                    "Unsupported relay URL scheme; use wss:// or host:port for mTLS"
+                )
+            }
+
+            // mTLS relay address: host:port or [ipv6]:port
+            if (relay.startsWith("[")) {
+                val closeIdx = relay.indexOf("]:")
+                require(closeIdx > 1) { "Invalid IPv6 relay address; expected [host]:port" }
+                val host = relay.substring(1, closeIdx)
+                val port = relay.substring(closeIdx + 2).toIntOrNull()
+                require(host.isNotBlank()) { "Relay host must not be empty" }
+                require(port != null && port in 1..65535) { "Relay port must be between 1 and 65535" }
+            } else {
+                val colonIdx = relay.lastIndexOf(':')
+                require(colonIdx > 0 && colonIdx < relay.length - 1) {
+                    "Invalid mTLS relay address; expected host:port"
+                }
+                val host = relay.substring(0, colonIdx)
+                val port = relay.substring(colonIdx + 1).toIntOrNull()
+                require(host.isNotBlank() && !host.contains(':')) {
+                    "Invalid mTLS relay host; wrap IPv6 addresses in brackets"
+                }
+                require(port != null && port in 1..65535) { "Relay port must be between 1 and 65535" }
+            }
+            return relay
+        }
+
+        fun validateServerName(raw: String): String {
+            val name = raw.trim()
+            require(name.isNotEmpty()) { "server_name is required" }
+            require(!containsControlOrWhitespace(name)) {
+                "server_name contains invalid whitespace or control characters"
+            }
+            return name
+        }
+
+        fun validateAuthToken(raw: String): String {
+            val token = raw.trim()
+            require(token.isNotEmpty()) { "auth_token is required for wss:// relays" }
+            require(!containsControlOrWhitespace(token)) {
+                "auth_token contains invalid whitespace or control characters"
+            }
+            return token
+        }
+
+        fun validatePemCert(raw: String, fieldName: String): String {
+            val pem = raw.trim()
+            require(
+                pem.contains("-----BEGIN CERTIFICATE-----") &&
+                    pem.contains("-----END CERTIFICATE-----")
+            ) {
+                "$fieldName must be a valid PEM certificate"
+            }
+            return pem
+        }
+
+        fun validatePemPrivateKey(raw: String): String {
+            val pem = raw.trim()
+            require(
+                pem.contains("-----BEGIN ") &&
+                    pem.contains("PRIVATE KEY-----") &&
+                    pem.contains("-----END ")
+            ) {
+                "client_key_pem must be a valid PEM private key"
+            }
+            return pem
+        }
+
+        fun validateForVpnStart(config: PairingConfig) {
+            val relay = validateRelay(config.relay)
+            validateServerName(config.serverName)
+            if (relay.lowercase(Locale.US).startsWith("wss://")) {
+                validateAuthToken(config.authToken.orEmpty())
+            } else {
+                val caFile = File(config.pkiDir, FILE_CA_CERT)
+                val certFile = File(config.pkiDir, FILE_CLIENT_CERT)
+                val keyFile = File(config.pkiDir, FILE_CLIENT_KEY)
+                require(caFile.isFile && caFile.length() > 0L) { "Missing mTLS CA certificate" }
+                require(certFile.isFile && certFile.length() > 0L) { "Missing mTLS client certificate" }
+                require(keyFile.isFile && keyFile.length() > 0L) { "Missing mTLS client private key" }
+                ensurePrivatePkiDir(config.pkiDir)
+                enforceOwnerOnlyFilePermissions(keyFile)
+            }
+        }
+
+        private fun ensurePrivatePkiDir(dir: File) {
+            if (!dir.exists() && !dir.mkdirs()) {
+                throw IllegalStateException("Failed to create PKI directory")
+            }
+            Os.chmod(dir.absolutePath, MODE_DIR_OWNER_ONLY)
+        }
+
+        private fun enforceOwnerOnlyFilePermissions(file: File) {
+            Os.chmod(file.absolutePath, MODE_FILE_OWNER_ONLY)
+            file.setReadable(false, false)
+            file.setReadable(true, true)
+            file.setWritable(false, false)
+            file.setWritable(true, true)
+            file.setExecutable(false, false)
+        }
+
+        private fun writeOwnerOnlyFile(target: File, content: String) {
+            val tmpFile = File(target.parentFile, "${target.name}.tmp")
+            val flags = OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_TRUNC
+            var fd: FileDescriptor? = null
+            try {
+                fd = Os.open(tmpFile.absolutePath, flags, MODE_FILE_OWNER_ONLY)
+                Os.chmod(tmpFile.absolutePath, MODE_FILE_OWNER_ONLY)
+                val openedFd = fd
+                fd = null
+                FileOutputStream(openedFd).use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                    out.fd.sync()
+                }
+                Os.rename(tmpFile.absolutePath, target.absolutePath)
+                enforceOwnerOnlyFilePermissions(target)
+            } catch (e: Exception) {
+                if (fd != null) {
+                    try {
+                        Os.close(fd)
+                    } catch (_: Exception) {
+                    }
+                }
+                tmpFile.delete()
+                throw e
+            }
+        }
+    }
+}

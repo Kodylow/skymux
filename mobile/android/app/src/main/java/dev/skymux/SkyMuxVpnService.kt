@@ -9,7 +9,9 @@ import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import org.json.JSONObject
+import java.io.File
 
 /**
  * Zero-root Android VpnService that runs the embedded Rust SkyMux engine in-process
@@ -26,34 +28,45 @@ class SkyMuxVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        val relay = intent?.getStringExtra(EXTRA_RELAY) ?: return START_NOT_STICKY
-        val serverName = intent.getStringExtra(EXTRA_SERVER_NAME) ?: "localhost"
-        val pkiDir = intent.getStringExtra(EXTRA_PKI_DIR) ?: filesDir.absolutePath + "/pki"
-        val authToken = intent.getStringExtra(EXTRA_AUTH_TOKEN)
-
         startForegroundNotification()
 
-        val isWs = relay.startsWith("ws://") || relay.startsWith("wss://")
+        val config = try {
+            val loaded = CredentialStore(this).loadConfig()
+                ?: throw IllegalStateException("No SkyMux pairing configuration saved")
+            CredentialStore.validateForVpnStart(loaded)
+            loaded
+        } catch (e: Exception) {
+            Log.e(TAG, "Invalid SkyMux configuration; refusing to start VPN", e)
+            stopSkyMux()
+            return START_NOT_STICKY
+        }
+
         val cfg = JSONObject().apply {
-            put("relay", relay)
-            put("server_name", serverName)
-            if (isWs && !authToken.isNullOrBlank()) {
-                put("auth_token", authToken)
+            put("relay", config.relay)
+            put("server_name", config.serverName)
+            if (config.isWss) {
+                put("auth_token", config.authToken)
             } else {
-                put("ca_cert_path", "$pkiDir/ca.crt")
-                put("cert_path", "$pkiDir/client.crt")
-                put("key_path", "$pkiDir/client.key")
+                put("ca_cert_path", File(config.pkiDir, CredentialStore.FILE_CA_CERT).absolutePath)
+                put("cert_path", File(config.pkiDir, CredentialStore.FILE_CLIENT_CERT).absolutePath)
+                put("key_path", File(config.pkiDir, CredentialStore.FILE_CLIENT_KEY).absolutePath)
             }
             put("carriers", 8)
             put("socks_listen", "127.0.0.1:1080")
             put("http_listen", "127.0.0.1:8080")
-            put("accel_listen", "127.0.0.1:8081")
+            if (config.edgeEnabled) {
+                put("accel_listen", "127.0.0.1:8081")
+            }
             put("control_listen", "127.0.0.1:19840")
         }
 
+        tunInterface?.close()
+        tunInterface = null
+
         val rc = SkyMuxBridge.start(cfg.toString())
         if (rc != 0) {
-            stopSelf()
+            Log.e(TAG, "SkyMux native engine failed to start (rc=$rc)")
+            stopSkyMux()
             return START_NOT_STICKY
         }
 
@@ -76,16 +89,31 @@ class SkyMuxVpnService : VpnService() {
             builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", 8080, bypass))
         }
 
-        tunInterface = builder.establish()
+        val established = builder.establish()
+        if (established == null) {
+            Log.e(TAG, "VpnService.Builder.establish() returned null; stopping native engine")
+            stopSkyMux()
+            return START_NOT_STICKY
+        }
+        tunInterface = established
         return START_STICKY
     }
 
     private fun stopSkyMux() {
-        SkyMuxBridge.stop()
+        try {
+            SkyMuxBridge.stop()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to stop native SkyMux engine cleanly", t)
+        }
         tunInterface?.close()
         tunInterface = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    override fun onRevoke() {
+        stopSkyMux()
+        super.onRevoke()
     }
 
     override fun onDestroy() {
@@ -112,11 +140,8 @@ class SkyMuxVpnService : VpnService() {
     }
 
     companion object {
+        private const val TAG = "SkyMuxVpnService"
         const val ACTION_START = "dev.skymux.START"
         const val ACTION_STOP = "dev.skymux.STOP"
-        const val EXTRA_RELAY = "relay"
-        const val EXTRA_SERVER_NAME = "server_name"
-        const val EXTRA_PKI_DIR = "pki_dir"
-        const val EXTRA_AUTH_TOKEN = "auth_token"
     }
 }
