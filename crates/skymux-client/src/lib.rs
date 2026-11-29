@@ -1933,6 +1933,34 @@ async fn probe_http_direct_with_policy(
     )))
 }
 
+/// Normalize a local listener bind address into a connectable loopback target
+/// for internal A/B probes.
+///
+/// Wildcard bind addresses (`0.0.0.0:<port>` and `[::]:<port>`, including
+/// expanded unspecified IPv6 forms such as `[0:0:0:0:0:0:0:0]:<port>`) are
+/// rewritten to their corresponding loopback addresses (`127.0.0.1:<port>`
+/// and `[::1]:<port>`).
+fn normalize_local_probe_addr(listen_addr: &str) -> String {
+    if let Ok(sock) = listen_addr.parse::<SocketAddr>() {
+        return match sock {
+            SocketAddr::V4(v4) if v4.ip().is_unspecified() => {
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), v4.port()).to_string()
+            }
+            SocketAddr::V6(v6) if v6.ip().is_unspecified() => {
+                SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), v6.port()).to_string()
+            }
+            _ => listen_addr.to_string(),
+        };
+    }
+    if let Some(rest) = listen_addr.strip_prefix("0.0.0.0:") {
+        format!("127.0.0.1:{rest}")
+    } else if let Some(rest) = listen_addr.strip_prefix("[::]:") {
+        format!("[::1]:{rest}")
+    } else {
+        listen_addr.to_string()
+    }
+}
+
 pub async fn probe_http_via_socks_with_policy(
     socks_addr: &str,
     initial: &ParsedProbeUrl,
@@ -1949,7 +1977,7 @@ async fn probe_http_via_socks_with_policy_and_auth(
     deadline: Instant,
     proxy_auth: Option<&ProxyAuth>,
 ) -> std::result::Result<usize, ProbeError> {
-    let connect_addr = socks_addr.replacen("0.0.0.0:", "127.0.0.1:", 1);
+    let connect_addr = normalize_local_probe_addr(socks_addr);
     let mut current = initial.clone();
     for hop in 0..=MAX_PROBE_REDIRECTS {
         let addrs =
@@ -2137,7 +2165,7 @@ async fn probe_http_via_edge_pinned_with_auth(
     deadline: Instant,
     proxy_auth: Option<&ProxyAuth>,
 ) -> std::result::Result<(usize, Option<u16>, Option<String>), ProbeError> {
-    let connect_addr = accel_addr.replacen("0.0.0.0:", "127.0.0.1:", 1);
+    let connect_addr = normalize_local_probe_addr(accel_addr);
     let pinned_url = build_pinned_edge_url(target_addr, &current.path);
 
     let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
@@ -3933,6 +3961,33 @@ mod tests {
                 "expected CSRF headers {bad:?} to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn normalize_local_probe_addr_rewrites_ipv4_and_ipv6_wildcards() {
+        assert_eq!(normalize_local_probe_addr("0.0.0.0:1080"), "127.0.0.1:1080");
+        assert_eq!(normalize_local_probe_addr("[::]:1080"), "[::1]:1080");
+        assert_eq!(
+            normalize_local_probe_addr("[0:0:0:0:0:0:0:0]:8081"),
+            "[::1]:8081"
+        );
+        assert_eq!(
+            normalize_local_probe_addr("127.0.0.1:1080"),
+            "127.0.0.1:1080"
+        );
+        assert_eq!(normalize_local_probe_addr("[::1]:8081"), "[::1]:8081");
+        assert_eq!(
+            normalize_local_probe_addr("192.168.1.50:1080"),
+            "192.168.1.50:1080"
+        );
+        assert_eq!(
+            normalize_local_probe_addr("[2001:db8::1]:8081"),
+            "[2001:db8::1]:8081"
+        );
+        assert_eq!(
+            normalize_local_probe_addr("localhost:1080"),
+            "localhost:1080"
+        );
     }
 
     #[test]

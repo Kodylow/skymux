@@ -2124,6 +2124,96 @@ async fn authenticated_lan_edge_proxy_enforces_407_and_preserves_ab_probes() {
 }
 
 #[tokio::test]
+async fn diagnostics_probe_succeeds_when_proxies_bind_ipv6_wildcard() {
+    let ipv6_probe = match TcpListener::bind("[::]:0").await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!(
+                "skipping IPv6 wildcard probe integration test: host cannot bind [::]:0 ({e})"
+            );
+            return;
+        }
+    };
+    drop(ipv6_probe);
+
+    let loopback_policy = EgressPolicy {
+        allow_loopback: true,
+        allow_private: false,
+        allowed_ports: None,
+    };
+    let (tmp, pool) = start_test_pool("lan-ipv6-wildcard-probe", loopback_policy.clone()).await;
+    let (origin_addr, origin_hits) = start_test_origin().await;
+
+    let ctrl_addr = free_addr().await;
+    let auth = ProxyAuth::new("cabin", "high-entropy-ipv6-secret-99").unwrap();
+
+    let pool_l = pool.clone();
+    tokio::spawn(async move {
+        let _ = run_client_listeners(
+            pool_l,
+            ClientListenConfig {
+                socks_listen: "[::]:0".to_string(),
+                http_listen: "[::]:0".to_string(),
+                accel_listen: Some("[::]:0".to_string()),
+                control_listen: Some(ctrl_addr.to_string()),
+                proxy_auth: Some(auth),
+                probe_egress_policy: loopback_policy,
+                ..ClientListenConfig::default()
+            },
+        )
+        .await;
+    });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    let target_url = format!("http://{origin_addr}/nostore");
+    let enc_url = percent_encode_url(&target_url);
+    let probe_resp = http_get_raw(
+        ctrl_addr,
+        &format!(
+            "POST /diagnostics/probe?rounds=2&url={enc_url} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(
+        status_line(&probe_resp).starts_with("HTTP/1.1 200 OK"),
+        "expected 200 OK from /diagnostics/probe with IPv6 wildcard proxies, got: {}",
+        String::from_utf8_lossy(&probe_resp)
+    );
+    let sep = probe_resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("HTTP header/body separator");
+    let run: skymux_core::AbProbeRun =
+        serde_json::from_slice(&probe_resp[sep + 4..]).expect("valid AbProbeRun JSON");
+
+    assert_eq!(run.rounds, 2);
+    assert_eq!(run.baseline_direct.ok, 2);
+    assert_eq!(run.baseline_direct.total, 2);
+    assert!(run.baseline_direct.bytes > 0);
+    assert_eq!(run.baseline_direct.last_error, None);
+
+    assert_eq!(run.skymux_socks_e2e.ok, 2);
+    assert_eq!(run.skymux_socks_e2e.total, 2);
+    assert!(run.skymux_socks_e2e.bytes > 0);
+    assert_eq!(run.skymux_socks_e2e.last_error, None);
+
+    let edge = run
+        .skymux_edge_1rtt
+        .expect("skymux_edge_1rtt must be present when accel_listen is configured");
+    assert_eq!(edge.ok, 2);
+    assert_eq!(edge.total, 2);
+    assert!(edge.bytes > 0);
+    assert_eq!(edge.last_error, None);
+
+    assert!(
+        origin_hits.load(Ordering::Relaxed) >= 6,
+        "expected 2 rounds across direct, IPv6-wildcard SOCKS5, and IPv6-wildcard Edge to hit origin at least 6 times"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
 async fn lan_share_status_and_credentials_require_auth_and_scrub_bundle() {
     let tmp = std::env::temp_dir().join(format!("skymux_it_lanshare_ui_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
