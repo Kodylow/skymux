@@ -1,0 +1,96 @@
+name: Build macOS Menu Bar App
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - "crates/**"
+      - "macos/**"
+      - ".github/workflows/macos-release.yml"
+  workflow_dispatch:
+
+jobs:
+  macos-app:
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build pure-Rust skymux CLI (release)
+        run: cargo build --release -p skymux-cli
+
+      - name: Build SwiftUI SkyMuxMenuBar (release)
+        run: |
+          cd macos/SkyMuxMenuBar
+          swift build -c release
+
+      - name: Assemble SkyMux.app bundle (with bundled skymux CLI)
+        run: |
+          set -euo pipefail
+          APP="dist/SkyMux.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+
+          cp macos/SkyMuxMenuBar/.build/release/SkyMuxMenuBar "$APP/Contents/MacOS/SkyMuxMenuBar"
+          cp target/release/skymux "$APP/Contents/MacOS/skymux"
+          chmod +x "$APP/Contents/MacOS/SkyMuxMenuBar" "$APP/Contents/MacOS/skymux"
+
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
+            VERSION="0.6.7"
+          fi
+
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>SkyMux</string>
+            <key>CFBundleDisplayName</key>
+            <string>SkyMux</string>
+            <key>CFBundleIdentifier</key>
+            <string>dev.skymux.menubar</string>
+            <key>CFBundleVersion</key>
+            <string>${VERSION}</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VERSION}</string>
+            <key>CFBundleExecutable</key>
+            <string>SkyMuxMenuBar</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>13.0</string>
+            <key>LSUIElement</key>
+            <true/>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          # Ad-hoc sign so Apple Silicon macOS launches cleanly without corrupted signature errors
+          codesign --force --deep --sign - "$APP"
+
+          mkdir -p release-assets
+          TAG_SUFFIX="${GITHUB_REF_NAME:-main}"
+          (cd dist && zip -qry "../release-assets/skymux-${TAG_SUFFIX}-macos-arm64.zip" SkyMux.app)
+          ls -lh release-assets/
+
+      - name: Upload macOS app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: skymux-macos-app
+          path: release-assets/*.zip
+
+      - name: Attach macOS app to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*.zip

@@ -954,7 +954,7 @@ async fn handle_ws_relay_http(
             .unwrap_or(false);
         if accepts_html {
             let (status, content_type, resp_body) = billing::handle_billing_request(
-                billing, peer_ip, &method, "/pricing", &query, &headers, &[],
+                billing, peer_ip, &method, "/landing", &query, &headers, &[],
             )
             .await;
             write_http_bytes(tcp, status, content_type, &resp_body).await;

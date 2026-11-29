@@ -205,7 +205,11 @@ final class SkyMuxController: ObservableObject {
     }
 
     func discoverSkyMuxBinary() -> String? {
+        let bundled = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/MacOS/skymux")
+            .path
         let candidates = [
+            bundled,
             customBinaryPath,
             "/opt/homebrew/bin/skymux",
             "/usr/local/bin/skymux",

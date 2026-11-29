@@ -1112,11 +1112,12 @@ async fn fetch_active_skymux_plans(secret_key: &str) -> Result<Vec<StripePlanPri
     Ok(out)
 }
 
-/// Returns `true` if the HTTP path belongs to SkyMux's pure-Rust anonymous billing routes.
+/// Returns `true` if the HTTP path belongs to SkyMux's pure-Rust landing & anonymous billing routes.
 pub fn is_billing_path(path: &str) -> bool {
     matches!(
         path,
-        "/pricing"
+        "/landing"
+            | "/pricing"
             | "/checkout/success"
             | "/checkout/cancel"
             | "/api/billing/plans"
@@ -1151,10 +1152,18 @@ pub async fn handle_billing_request(
     body: &[u8],
 ) -> (&'static str, &'static str, Vec<u8>) {
     match (method, path) {
-        ("HEAD", "/pricing") | ("HEAD", "/checkout/cancel") | ("HEAD", "/checkout/success") => (
+        ("HEAD", "/landing")
+        | ("HEAD", "/pricing")
+        | ("HEAD", "/checkout/cancel")
+        | ("HEAD", "/checkout/success") => (
             "200 OK",
             "text/html; charset=utf-8",
             Vec::new(),
+        ),
+        ("GET", "/landing") => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            LANDING_HTML.as_bytes().to_vec(),
         ),
         ("GET", "/pricing") | ("GET", "/checkout/cancel") => (
             "200 OK",
@@ -1499,6 +1508,8 @@ fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     }
     None
 }
+
+const LANDING_HTML: &str = include_str!("landing.html");
 
 const PRICING_HTML: &str = r##"<!doctype html>
 <html lang="en">

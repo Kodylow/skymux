@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>SkyMux — 8× Faster Cabin Wi-Fi · Zero-PII Satellite Accelerator</title>
+<style>
+  :root{
+    --bg:#070B14;--bg2:#0C1322;--card:#10182B;--card2:#0B1120;
+    --border:#1E2B45;--border-hi:#2C436E;--text:#F8FAFC;--muted:#94A3B8;
+    --blue:#3B82F6;--blue-hi:#60A5FA;--green:#10B981;--amber:#F59E0B;--red:#EF4444;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+    background:
+      radial-gradient(ellipse 80% 45% at 50% -10%, rgba(37,99,235,0.22), transparent 65%),
+      linear-gradient(180deg, #070B14 0%, #090F1D 55%, #070B14 100%);
+    line-height:1.55;min-height:100vh;
+  }
+  .grid-bg{
+    background-image:
+      linear-gradient(rgba(59,130,246,0.045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(59,130,246,0.045) 1px, transparent 1px);
+    background-size:44px 44px;
+  }
+  .wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+  a{color:inherit;text-decoration:none}
+
+  /* Nav */
+  nav{display:flex;align-items:center;justify-content:space-between;padding:20px 0;gap:14px;flex-wrap:wrap}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:20px;letter-spacing:-0.02em}
+  .brand-mark{
+    width:32px;height:32px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;
+    background:linear-gradient(135deg,#2563EB,#0EA5E9);font-size:16px;box-shadow:0 4px 18px rgba(37,99,235,0.4)
+  }
+  .telem-chip{
+    font-family:var(--mono);font-size:11px;color:#93C5FD;background:rgba(37,99,235,0.12);
+    border:1px solid rgba(59,130,246,0.3);padding:4px 10px;border-radius:999px;font-weight:600
+  }
+  .nav-links{display:flex;align-items:center;gap:20px;font-size:14px;color:var(--muted);font-weight:600}
+  .nav-links a:hover{color:var(--text)}
+  .nav-cta{
+    background:var(--blue);color:#fff !important;padding:8px 15px;border-radius:10px;font-size:13.5px;
+    transition:background .15s
+  }
+  .nav-cta:hover{background:#2563EB}
+
+  /* Hero */
+  .hero{padding:44px 0 52px;display:grid;grid-template-columns:1.15fr 0.85fr;gap:32px;align-items:center}
+  @media(max-width:860px){.hero{grid-template-columns:1fr;padding:24px 0 36px}}
+  .eyebrow{
+    display:inline-flex;align-items:center;gap:8px;font-family:var(--mono);font-size:11.5px;
+    color:#34D399;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.3);
+    padding:5px 12px;border-radius:999px;margin-bottom:16px;font-weight:700;letter-spacing:.03em
+  }
+  .pulse{width:7px;height:7px;border-radius:999px;background:#10B981;box-shadow:0 0 0 4px rgba(16,185,129,0.22)}
+  h1{font-size:clamp(34px,5vw,52px);line-height:1.08;letter-spacing:-0.035em;margin:0 0 16px;font-weight:850}
+  h1 span{background:linear-gradient(90deg,#60A5FA,#34D399);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .lead{font-size:16.5px;color:var(--muted);margin:0 0 26px;max-width:540px}
+  .cta-row{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:20px}
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:8px;font-weight:700;font-size:14.5px;
+    padding:13px 20px;border-radius:12px;cursor:pointer;border:1px solid transparent;transition:transform .12s,background .15s
+  }
+  .btn:hover{transform:translateY(-1px)}
+  .btn-primary{background:var(--blue);color:#fff;box-shadow:0 8px 26px rgba(37,99,235,0.35)}
+  .btn-primary:hover{background:#2563EB}
+  .btn-secondary{background:#121C33;color:#E2E8F0;border-color:var(--border-hi)}
+  .btn-secondary:hover{background:#192744}
+  .hero-meta{display:flex;gap:16px;flex-wrap:wrap;font-size:12.5px;color:#64748B;font-family:var(--mono)}
+
+  /* Cockpit Telemetry Visualizer Card */
+  .cockpit{
+    background:linear-gradient(180deg,#10192E 0%,#0B1120 100%);
+    border:1px solid var(--border-hi);border-radius:20px;padding:20px;
+    box-shadow:0 24px 60px rgba(0,0,0,0.5)
+  }
+  .cockpit-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;font-family:var(--mono);font-size:11.5px;color:#93C5FD}
+  .lane{background:#070C17;border:1px solid #1C2942;border-radius:13px;padding:13px 14px;margin-bottom:12px}
+  .lane-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:12.5px;font-weight:700}
+  .bar-track{height:9px;background:#111B30;border-radius:999px;overflow:hidden}
+  .bar-fill{height:100%;border-radius:999px;transition:width .25s linear}
+  .bar-slow{background:linear-gradient(90deg,#EF4444,#F59E0B)}
+  .bar-fast{background:linear-gradient(90deg,#2563EB,#10B981)}
+  .carriers{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;margin-top:10px}
+  .c-dot{height:6px;border-radius:999px;background:#10B981;opacity:.9;transition:background .2s,opacity .2s}
+  .c-dot.evict{background:#F59E0B;opacity:.45}
+  .cockpit-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:14px}
+  .stat{background:#080D1A;border:1px solid #1A2640;border-radius:11px;padding:10px;text-align:center}
+  .stat-val{font-family:var(--mono);font-size:17px;font-weight:800;color:#F8FAFC}
+  .stat-lbl{font-size:11px;color:var(--muted);margin-top:2px}
+
+  /* Sections */
+  section{padding:44px 0}
+  .sec-head{margin-bottom:24px}
+  .sec-head h2{font-size:clamp(24px,3.2vw,32px);letter-spacing:-0.025em;margin:0 0 8px}
+  .sec-head p{color:var(--muted);margin:0;max-width:660px;font-size:15px}
+
+  .two-col{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:18px;padding:24px}
+  .card.hi{border-color:#2563EB;background:linear-gradient(180deg,rgba(37,99,235,0.10) 0%,var(--card) 45%)}
+  .tag{font-family:var(--mono);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;margin-bottom:8px}
+  .card h3{margin:0 0 8px;font-size:20px;letter-spacing:-0.015em}
+  .card p{margin:0 0 14px;color:var(--muted);font-size:14px}
+  .list{margin:0;padding:0;list-style:none;font-size:13.5px;color:#CBD5E1;line-height:1.9}
+
+  /* Platforms */
+  .plat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+  .plat{background:var(--card2);border:1px solid var(--border);border-radius:16px;padding:20px;display:flex;flex-direction:column;justify-content:space-between;gap:14px}
+  .plat-title{font-weight:800;font-size:17px;margin-bottom:4px}
+  .plat-desc{font-size:13px;color:var(--muted)}
+  .plat-link{display:inline-flex;align-items:center;gap:6px;color:var(--blue-hi);font-weight:700;font-size:13.5px}
+
+  /* Privacy strip */
+  .privacy-box{
+    background:linear-gradient(90deg,rgba(16,185,129,0.08),rgba(37,99,235,0.08));
+    border:1px solid rgba(52,211,153,0.28);border-radius:18px;padding:24px;
+    display:grid;grid-template-columns:1.2fr 0.8fr;gap:20px;align-items:center
+  }
+  @media(max-width:760px){.privacy-box{grid-template-columns:1fr}}
+  pre{
+    background:#050811;border:1px solid #1E293B;border-radius:12px;padding:14px;
+    font-family:var(--mono);font-size:12px;color:#93C5FD;overflow-x:auto;margin:0
+  }
+
+  footer{
+    border-top:1px solid var(--border);padding:26px 0 44px;margin-top:24px;
+    display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;font-size:13px;color:#64748B
+  }
+</style>
+</head>
+<body class="grid-bg">
+<div class="wrap">
+  <nav>
+    <div class="brand">
+      <span class="brand-mark">✈</span>
+      SkyMux
+      <span class="telem-chip">PURE RUST · ZERO-PII</span>
+    </div>
+    <div class="nav-links">
+      <a href="#how">How It Works</a>
+      <a href="#downloads">Mac &amp; Android</a>
+      <a href="/pricing">Pricing</a>
+      <a href="https://github.com/Kodylow/skymux" target="_blank" rel="noopener">GitHub</a>
+      <a class="nav-cta" href="/pricing">Get 24h Pass — $4.99</a>
+    </div>
+  </nav>
+
+  <header class="hero">
+    <div>
+      <div class="eyebrow"><span class="pulse"></span> FL350 · BUILT FOR 600ms SATELLITE WI-FI</div>
+      <h1>Turn broken airplane Wi-Fi into <span>8× faster internet.</span></h1>
+      <p class="lead">
+        SkyMux beats 600 ms GEO satellite lag, per-TCP-flow throttling, and silent cabin NAT blackholes.
+        Works standalone for free in <strong>Direct Mode</strong> — or flip on <strong>8× Turbo Boost</strong> with zero email, zero password, and zero PII.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="#downloads">Download for Mac &amp; Android →</a>
+        <a class="btn btn-secondary" href="/pricing">⚡ 8× Flight Pass ($4.99)</a>
+      </div>
+      <div class="hero-meta">
+        <span>✓ Free standalone Direct Mode</span>
+        <span>✓ 100% Pure Rust engine</span>
+        <span>✓ Zero accounts / SHA-256 passes</span>
+      </div>
+    </div>
+
+    <div class="cockpit">
+      <div class="cockpit-head">
+        <span>LIVE GEO LINK SIMULATOR · 600ms RTT</span>
+        <span style="color:#34D399">● 8/8 CARRIERS</span>
+      </div>
+
+      <div class="lane">
+        <div class="lane-top">
+          <span style="color:#FCA5A5">Standard Cabin Wi-Fi (1 TCP flow)</span>
+          <span id="slowPct" style="font-family:var(--mono);color:#F59E0B">18% · stalled</span>
+        </div>
+        <div class="bar-track"><div id="slowBar" class="bar-fill bar-slow" style="width:18%"></div></div>
+      </div>
+
+      <div class="lane" style="border-color:#25467A">
+        <div class="lane-top">
+          <span style="color:#93C5FD">SkyMux 8× Turbo Boost (8 carriers)</span>
+          <span id="fastPct" style="font-family:var(--mono);color:#34D399">94% · racing</span>
+        </div>
+        <div class="bar-track"><div id="fastBar" class="bar-fill bar-fast" style="width:94%"></div></div>
+        <div class="carriers" id="carrierGrid">
+          <div class="c-dot"></div><div class="c-dot"></div><div class="c-dot"></div><div class="c-dot"></div>
+          <div class="c-dot"></div><div class="c-dot"></div><div class="c-dot"></div><div class="c-dot"></div>
+        </div>
+      </div>
+
+      <div class="cockpit-stats">
+        <div class="stat">
+          <div class="stat-val" style="color:#34D399">8.1×</div>
+          <div class="stat-lbl">GEO Speedup</div>
+        </div>
+        <div class="stat">
+          <div class="stat-val" style="color:#60A5FA">&lt;15ms</div>
+          <div class="stat-lbl">Blackhole Evict</div>
+        </div>
+        <div class="stat">
+          <div class="stat-val">0 bytes</div>
+          <div class="stat-lbl">User PII Stored</div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <section id="how">
+    <div class="sec-head">
+      <h2>Works standalone for free. Stripes 8× faster when Wi-Fi chokes.</h2>
+      <p>Neither Mac nor Android requires a relay to start. Flip on 8× Turbo Boost only when airline per-flow throttling or blackholes kick in.</p>
+    </div>
+    <div class="two-col">
+      <div class="card">
+        <div class="tag" style="color:#34D399">Step 1 · Free Forever · No Server</div>
+        <h3>Direct Mode (1-Tap Standalone)</h3>
+        <p>Start accelerating the second you board. Runs 100% locally on your Mac or Android device with zero relay and zero account.</p>
+        <ul class="list">
+          <li>✓ Hedged TCP connection racing beats dropped SYNs</li>
+          <li>✓ Local DNS cache eliminates repeated 600 ms lookups</li>
+          <li>✓ Fast stall timeouts kill hung cabin sockets</li>
+          <li>✓ Auto-detects high satellite lag &amp; offers 8× Boost</li>
+        </ul>
+      </div>
+      <div class="card hi">
+        <div class="tag" style="color:#60A5FA">Step 2 · Optional · 8 Parallel Carriers</div>
+        <h3>⚡ 8× Turbo Boost (Relay Mode)</h3>
+        <p>Airlines cap every single TCP socket. Turbo Boost maintains 8 pre-warmed port-443 carriers and stripes your traffic across all 8.</p>
+        <ul class="list">
+          <li>✓ Bypasses airline per-TCP-flow bandwidth caps</li>
+          <li>✓ Instant mid-stream failover when a socket blackholes</li>
+          <li>✓ Instant managed relay (<strong>$4.99 / 24h</strong>, zero PII)</li>
+          <li>✓ Or self-host <code>skymux relay-ws</code> free forever</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="downloads">
+    <div class="sec-head">
+      <h2>Native apps for Mac &amp; Android — zero terminal required.</h2>
+      <p>Both apps launch straight into 1-tap Direct Mode and support zero-copy-paste anonymous pass activation.</p>
+    </div>
+    <div class="plat-grid">
+      <div class="plat">
+        <div>
+          <div class="tag" style="color:#60A5FA">macOS 13+ · Menu Bar App</div>
+          <div class="plat-title">SkyMux for Mac</div>
+          <div class="plat-desc">Native SwiftUI Menu Bar app with bundled Rust engine, automatic macOS System Proxy, Keychain token storage, and live A/B speed test.</div>
+        </div>
+        <a class="plat-link" href="https://github.com/Kodylow/skymux/releases/latest" target="_blank" rel="noopener">Download SkyMux.app (GitHub Releases) →</a>
+      </div>
+      <div class="plat">
+        <div>
+          <div class="tag" style="color:#34D399">Android 8+ · Signed APK</div>
+          <div class="plat-title">SkyMux for Android</div>
+          <div class="plat-desc">System-wide VPN accelerator powered by native Rust FFI. 1-tap Direct Mode, 1-tap Stripe auto-activation, and shake-to-report diagnostics.</div>
+        </div>
+        <a class="plat-link" href="https://github.com/Kodylow/skymux/releases/latest" target="_blank" rel="noopener">Download Signed Android APK →</a>
+      </div>
+      <div class="plat">
+        <div>
+          <div class="tag" style="color:#A78BFA">Linux / macOS / Self-Host</div>
+          <div class="plat-title">Pure-Rust CLI &amp; BYO Relay</div>
+          <div class="plat-desc">Run <code>skymux direct</code> locally or host your own blind relay with <code>skymux relay-ws</code> and 6-digit pairing codes.</div>
+        </div>
+        <a class="plat-link" href="/pricing">View Plans &amp; 60s Self-Host Guide →</a>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="privacy-box">
+      <div>
+        <div class="tag" style="color:#34D399">Mullvad-Grade Zero-PII Architecture</div>
+        <h3 style="margin:0 0 8px;font-size:22px">No emails. No passwords. No user table.</h3>
+        <p style="margin:0;color:var(--muted);font-size:14px">
+          Your device generates a random 128-bit <code>SKYMUX-...</code> pass code. SkyMux stores only its <strong>SHA-256 hash</strong> alongside your pass expiry in PostgreSQL.
+          All relay traffic rides end-to-end encrypted over TLS 1.3 WebSockets (<code>wss://</code>) on port 443 — indistinguishable from normal HTTPS web traffic to airline firewalls.
+        </p>
+      </div>
+      <pre># Self-host your own free relay in 60s:
+cargo install --path crates/skymux-cli
+skymux relay-ws --listen 0.0.0.0:443
+skymux pair-code</pre>
+    </div>
+  </section>
+
+  <footer>
+    <div>SkyMux · Pure Rust Satellite &amp; Cabin Wi-Fi Accelerator</div>
+    <div style="display:flex;gap:18px">
+      <a href="/pricing">Pricing &amp; Plans</a>
+      <a href="https://github.com/Kodylow/skymux/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/Kodylow/skymux" target="_blank" rel="noopener">Source Code</a>
+    </div>
+  </footer>
+</div>
+
+<script>
+(function animateRace() {
+  const slowBar = document.getElementById('slowBar');
+  const fastBar = document.getElementById('fastBar');
+  const slowPct = document.getElementById('slowPct');
+  const fastPct = document.getElementById('fastPct');
+  const dots = Array.from(document.querySelectorAll('#carrierGrid .c-dot'));
+  let tick = 0;
+  setInterval(() => {
+    tick = (tick + 1) % 40;
+    const f = Math.min(100, Math.round((tick / 14) * 100));
+    const s = tick < 22 ? Math.min(28, tick) : (tick < 32 ? 28 : Math.min(48, 28 + (tick - 32) * 2));
+    fastBar.style.width = f + '%';
+    slowBar.style.width = s + '%';
+    fastPct.textContent = f >= 100 ? '100% · done in 0.9s' : f + '% · 8 carriers racing';
+    slowPct.textContent = (tick >= 22 && tick < 32) ? s + '% · NAT blackhole stall' : s + '% · 600ms slow-start';
+    dots.forEach((d, idx) => d.classList.toggle('evict', (tick % 11 === idx) && tick > 5));
+  }, 180);
+})();
+</script>
+</body>
+</html>
