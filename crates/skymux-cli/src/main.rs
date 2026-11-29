@@ -102,6 +102,9 @@ enum Cmd {
         key: Option<PathBuf>,
         #[arg(long, env = "SKYMUX_AUTH_TOKEN")]
         auth_token: Option<String>,
+        /// Allow sending bearer auth token over plaintext ws:// (local testing only)
+        #[arg(long, default_value_t = false)]
+        allow_insecure_ws: bool,
         #[arg(long, default_value_t = 12)]
         carriers: usize,
         #[arg(long, default_value = "127.0.0.1:1080")]
@@ -308,6 +311,7 @@ async fn main() -> Result<()> {
                 max_streams_per_carrier: 256,
                 edge_ca_cert: if zero_knowledge { None } else { edge_ca_cert },
                 zero_knowledge,
+                ..RelayConfig::default()
             };
             run_relay(relay_cfg, tls_cfg).await?;
         }
@@ -347,6 +351,7 @@ async fn main() -> Result<()> {
                 max_streams_per_carrier: 256,
                 edge_ca_cert: if zero_knowledge { None } else { edge_ca_cert },
                 zero_knowledge,
+                ..RelayConfig::default()
             };
             run_ws_relay(relay_cfg, auth_token).await?;
         }
@@ -357,6 +362,7 @@ async fn main() -> Result<()> {
             cert,
             key,
             auth_token,
+            allow_insecure_ws,
             carriers,
             socks_listen,
             http_listen,
@@ -378,6 +384,7 @@ async fn main() -> Result<()> {
                 blackhole_watchdog,
                 mss: Some(1280),
                 auth_token,
+                allow_insecure_ws,
             };
             let pool = if is_ws {
                 CarrierPool::start_ws(pool_cfg)?

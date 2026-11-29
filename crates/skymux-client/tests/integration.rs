@@ -138,6 +138,7 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
         max_streams_per_carrier: 256,
         edge_ca_cert: None,
         zero_knowledge: false,
+        ..RelayConfig::default()
     };
     tokio::spawn(async move {
         let _ = run_relay(relay_cfg, srv_tls).await;
@@ -160,6 +161,7 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
             blackhole_watchdog: true,
             mss: Some(1280),
             auth_token: None,
+            allow_insecure_ws: false,
         },
         cli_tls,
     )
@@ -314,6 +316,7 @@ async fn start_test_pool(
         max_streams_per_carrier: 256,
         edge_ca_cert: None,
         zero_knowledge: false,
+        ..RelayConfig::default()
     };
     tokio::spawn(async move {
         let _ = run_relay(relay_cfg, srv_tls).await;
@@ -336,6 +339,7 @@ async fn start_test_pool(
             blackhole_watchdog: true,
             mss: Some(1280),
             auth_token: None,
+            allow_insecure_ws: false,
         },
         cli_tls,
     )

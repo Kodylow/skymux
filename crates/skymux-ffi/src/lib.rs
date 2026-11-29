@@ -22,6 +22,8 @@ struct FfiConfig {
     key_path: Option<String>,
     #[serde(default)]
     auth_token: Option<String>,
+    #[serde(default)]
+    allow_insecure_ws: bool,
     #[serde(default = "default_carriers")]
     carriers: usize,
     #[serde(default = "default_socks")]
@@ -108,6 +110,7 @@ fn start_inner(cfg_str: &str) -> anyhow::Result<()> {
         blackhole_watchdog: true,
         mss: Some(1280),
         auth_token: cfg.auth_token,
+        allow_insecure_ws: cfg.allow_insecure_ws,
     };
 
     let listen_cfg = ClientListenConfig {

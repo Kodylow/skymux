@@ -30,6 +30,9 @@ pub struct PoolConfig {
     pub mss: Option<u32>,
     #[serde(default)]
     pub auth_token: Option<String>,
+    /// Explicitly allow sending a bearer auth token over plaintext `ws://` (local testing only).
+    #[serde(default)]
+    pub allow_insecure_ws: bool,
 }
 
 impl Default for PoolConfig {
@@ -44,8 +47,34 @@ impl Default for PoolConfig {
             blackhole_watchdog: false,
             mss: Some(1280),
             auth_token: None,
+            allow_insecure_ws: false,
         }
     }
+}
+
+fn is_plaintext_ws_url(url: &str) -> bool {
+    url.get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("ws://"))
+}
+
+fn is_ws_url(url: &str) -> bool {
+    is_plaintext_ws_url(url)
+        || url
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("wss://"))
+}
+
+/// Refuse transmitting bearer tokens over unencrypted `ws://` unless explicitly enabled for local testing.
+pub fn validate_ws_transport_security(config: &PoolConfig) -> Result<()> {
+    if is_plaintext_ws_url(&config.relay_addr)
+        && config.auth_token.as_deref().is_some_and(|t| !t.is_empty())
+        && !config.allow_insecure_ws
+    {
+        return Err(anyhow!(
+            "refusing to send bearer auth token over plaintext ws:// (use wss:// or explicitly enable allow_insecure_ws for local testing)"
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -373,6 +402,7 @@ impl CarrierPool {
     }
 
     fn start_inner(config: PoolConfig, tls_config: Option<Arc<ClientConfig>>) -> Result<Arc<Self>> {
+        validate_ws_transport_security(&config)?;
         let server_name = skymux_proto::parse_server_name(&config.server_name)
             .unwrap_or_else(|_| ServerName::try_from("localhost").unwrap());
         let started_at_unix_ms = SystemTime::now()
@@ -799,9 +829,8 @@ impl CarrierPool {
 
     async fn run_single_carrier(&self, idx: usize, connector: Option<&TlsConnector>) -> Result<()> {
         let t0 = Instant::now();
-        if self.config.relay_addr.starts_with("ws://")
-            || self.config.relay_addr.starts_with("wss://")
-        {
+        if is_ws_url(&self.config.relay_addr) {
+            validate_ws_transport_security(&self.config)?;
             let mut req = self.config.relay_addr.as_str().into_client_request()?;
             if let Some(ref token) = self.config.auth_token {
                 let hv = HeaderValue::from_str(&format!("Bearer {token}"))?;
@@ -1081,5 +1110,58 @@ impl CarrierPool {
         writer_task.abort();
         carrier.mark_dead().await;
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plaintext_ws_with_bearer_token_is_rejected_by_default() {
+        let cfg = PoolConfig {
+            relay_addr: "ws://relay.example.com/mux".to_string(),
+            auth_token: Some("super-secret-token".to_string()),
+            allow_insecure_ws: false,
+            ..PoolConfig::default()
+        };
+        assert!(validate_ws_transport_security(&cfg).is_err());
+        assert!(CarrierPool::start_ws(cfg).is_err());
+
+        // Case-insensitive scheme check
+        let upper_cfg = PoolConfig {
+            relay_addr: "WS://relay.example.com/mux".to_string(),
+            auth_token: Some("super-secret-token".to_string()),
+            allow_insecure_ws: false,
+            ..PoolConfig::default()
+        };
+        assert!(validate_ws_transport_security(&upper_cfg).is_err());
+    }
+
+    #[test]
+    fn ws_transport_security_allows_wss_or_explicit_insecure_opt_in() {
+        let wss_cfg = PoolConfig {
+            relay_addr: "wss://relay.example.com/mux".to_string(),
+            auth_token: Some("super-secret-token".to_string()),
+            allow_insecure_ws: false,
+            ..PoolConfig::default()
+        };
+        assert!(validate_ws_transport_security(&wss_cfg).is_ok());
+
+        let local_opt_in = PoolConfig {
+            relay_addr: "ws://127.0.0.1:8080/mux".to_string(),
+            auth_token: Some("local-dev-token".to_string()),
+            allow_insecure_ws: true,
+            ..PoolConfig::default()
+        };
+        assert!(validate_ws_transport_security(&local_opt_in).is_ok());
+
+        let no_token_ws = PoolConfig {
+            relay_addr: "ws://127.0.0.1:8080/mux".to_string(),
+            auth_token: None,
+            allow_insecure_ws: false,
+            ..PoolConfig::default()
+        };
+        assert!(validate_ws_transport_security(&no_token_ws).is_ok());
     }
 }
