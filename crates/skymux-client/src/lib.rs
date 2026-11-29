@@ -4,6 +4,7 @@ use base64::Engine as _;
 use bytes::Bytes;
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::ServerConfig;
+use serde::Serialize;
 use skymux_core::{
     scrub_endpoint_identifiers, AbProbeModeStats, AbProbeRun, CarrierPool, MuxStream, StreamEvent,
 };
@@ -284,9 +285,13 @@ pub struct ClientListenConfig {
     /// and 1-RTT Edge proxy listeners. Required whenever any proxy listener binds to a
     /// non-loopback address.
     pub proxy_auth: Option<ProxyAuth>,
+    /// Cabin Hub LAN sharing mode (`--lan-share`). When enabled (or when any proxy listener
+    /// binds to a non-loopback address), authenticated `/status` responses advertise LAN
+    /// sharing metadata and the Flight Deck displays peer setup instructions and credentials.
+    pub lan_share: bool,
     /// Optional bearer token protecting sensitive control routes (`/status`, `/metrics`,
-    /// `/diagnostics/bundle`, `/diagnostics/probe`). Required whenever `control_listen`
-    /// binds to a non-loopback address.
+    /// `/diagnostics/bundle`, `/diagnostics/probe`, `/lan-share/credentials`). Required whenever
+    /// `control_listen` binds to a non-loopback address.
     pub control_auth_token: Option<String>,
     /// Optional TLS server configuration for HTTPS on the control listener.
     /// Required whenever `control_listen` binds to a non-loopback address unless
@@ -322,6 +327,7 @@ impl Default for ClientListenConfig {
             accel_listen: Some("127.0.0.1:8081".to_string()),
             control_listen: Some("127.0.0.1:19840".to_string()),
             proxy_auth: None,
+            lan_share: false,
             control_auth_token: None,
             control_tls: None,
             allow_insecure_control_http: false,
@@ -413,9 +419,12 @@ impl ControlRateLimiter {
 struct ControlServerState {
     pool: Arc<CarrierPool>,
     bound_addr: SocketAddr,
+    socks_proxy_port: u16,
     http_proxy_port: u16,
+    accel_proxy_port: Option<u16>,
     socks_addr: String,
     accel_addr: Option<String>,
+    lan_share_enabled: bool,
     proxy_auth: Option<Arc<ProxyAuth>>,
     auth_token: Option<Arc<String>>,
     probe_egress_policy: Arc<EgressPolicy>,
@@ -423,6 +432,37 @@ struct ControlServerState {
     probe_timeout: Duration,
     rate_limiter: Arc<ControlRateLimiter>,
     header_timeout: Duration,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct LanShareStatus {
+    enabled: bool,
+    proxy_auth_enabled: bool,
+    socks_port: u16,
+    http_port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accel_port: Option<u16>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct StatusResponse {
+    #[serde(flatten)]
+    metrics: skymux_core::PoolMetrics,
+    lan_share: LanShareStatus,
+}
+
+#[derive(Serialize)]
+struct LanShareCredentialsResponse<'a> {
+    enabled: bool,
+    proxy_auth_enabled: bool,
+    socks_port: u16,
+    http_port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accel_port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    username: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    password: Option<&'a str>,
 }
 
 pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfig) -> Result<()> {
@@ -524,7 +564,14 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
     };
 
     let socks_bound_addr = socks_bound.to_string();
+    let socks_proxy_port = socks_bound.port();
     let http_proxy_port = http_bound.port();
+    let accel_bound_ip = accel_listener.as_ref().map(|(_, b)| b.ip());
+    let accel_proxy_port = accel_listener.as_ref().map(|(_, b)| b.port());
+    let lan_share_enabled = cfg.lan_share
+        || !is_loopback_ip(socks_bound.ip())
+        || !is_loopback_ip(http_bound.ip())
+        || accel_bound_ip.is_some_and(|ip| !is_loopback_ip(ip));
     let edge_cache = Arc::new(EdgeCache::new(512));
 
     info!(
@@ -615,9 +662,12 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
         let ctrl_state = Arc::new(ControlServerState {
             pool: pool.clone(),
             bound_addr: ctrl_bound_addr,
+            socks_proxy_port,
             http_proxy_port,
+            accel_proxy_port,
             socks_addr: socks_bound_addr,
             accel_addr: accel_bound_addr,
+            lan_share_enabled,
             proxy_auth: proxy_auth.clone(),
             auth_token,
             probe_egress_policy: Arc::new(cfg.probe_egress_policy),
@@ -2417,8 +2467,71 @@ fn is_control_authorized(headers: &[(String, String)], expected_token: Option<&s
 fn is_sensitive_control_path(path: &str) -> bool {
     matches!(
         path,
-        "/status" | "/metrics" | "/diagnostics/bundle" | "/diagnostics/probe"
+        "/status"
+            | "/metrics"
+            | "/diagnostics/bundle"
+            | "/diagnostics/probe"
+            | "/lan-share/credentials"
     )
+}
+
+fn scrub_secret_str(
+    input: &str,
+    proxy_auth: Option<&ProxyAuth>,
+    control_auth_token: Option<&str>,
+) -> String {
+    let mut out = input.to_string();
+    if let Some(auth) = proxy_auth {
+        let mut basic_header = auth.basic_auth_header_value();
+        if let Some(b64_part) = basic_header.strip_prefix("Basic ") {
+            out = out.replace(&basic_header, "Basic <redacted-proxy-auth>");
+            out = out.replace(b64_part, "<redacted-proxy-auth>");
+        }
+        basic_header.zeroize();
+
+        let mut pair = format!("{}:{}", auth.username, auth.password);
+        out = out.replace(&pair, "<redacted-proxy-auth>");
+        pair.zeroize();
+
+        if !auth.password.is_empty() {
+            out = out.replace(&auth.password, "<redacted-secret>");
+        }
+    }
+    if let Some(tok) = control_auth_token {
+        if !tok.is_empty() {
+            out = out.replace(tok, "<redacted-token>");
+        }
+    }
+    out
+}
+
+fn scrub_diagnostic_bundle(
+    bundle: &mut skymux_core::DiagnosticBundle,
+    proxy_auth: Option<&ProxyAuth>,
+    control_auth_token: Option<&str>,
+) {
+    if proxy_auth.is_none() && control_auth_token.is_none() {
+        return;
+    }
+    bundle.metrics.relay_addr =
+        scrub_secret_str(&bundle.metrics.relay_addr, proxy_auth, control_auth_token);
+    for ev in &mut bundle.events {
+        ev.detail = scrub_secret_str(&ev.detail, proxy_auth, control_auth_token);
+    }
+    for probe in &mut bundle.ab_probes {
+        probe.target_url = scrub_secret_str(&probe.target_url, proxy_auth, control_auth_token);
+        if let Some(ref mut err) = probe.baseline_direct.last_error {
+            *err = scrub_secret_str(err, proxy_auth, control_auth_token);
+        }
+        if let Some(ref mut err) = probe.skymux_socks_e2e.last_error {
+            *err = scrub_secret_str(err, proxy_auth, control_auth_token);
+        }
+        if let Some(ref mut edge) = probe.skymux_edge_1rtt {
+            if let Some(ref mut err) = edge.last_error {
+                *err = scrub_secret_str(err, proxy_auth, control_auth_token);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2901,13 +3014,69 @@ where
             )
             .await
         }
-        "/status" | "/metrics" => {
+        "/status" => {
+            let m = state.pool.metrics().await;
+            let resp = StatusResponse {
+                metrics: m,
+                lan_share: LanShareStatus {
+                    enabled: state.lan_share_enabled,
+                    proxy_auth_enabled: state.proxy_auth.is_some(),
+                    socks_port: state.socks_proxy_port,
+                    http_port: state.http_proxy_port,
+                    accel_port: state.accel_proxy_port,
+                },
+            };
+            let body = serde_json::to_string_pretty(&resp)?;
+            write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
+        }
+        "/metrics" => {
             let m = state.pool.metrics().await;
             let body = serde_json::to_string_pretty(&m)?;
             write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
         }
+        "/lan-share/credentials" => {
+            if !method.eq_ignore_ascii_case("GET") {
+                return write_control_response(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "application/json",
+                    &[("Allow", "GET")],
+                    "{\"error\":\"method not allowed; use GET\"}\n",
+                )
+                .await;
+            }
+            if !state.lan_share_enabled {
+                return write_control_response(
+                    &mut stream,
+                    "404 Not Found",
+                    "application/json",
+                    &[],
+                    "{\"error\":\"lan sharing is not enabled\"}\n",
+                )
+                .await;
+            }
+            let resp = LanShareCredentialsResponse {
+                enabled: state.lan_share_enabled,
+                proxy_auth_enabled: state.proxy_auth.is_some(),
+                socks_port: state.socks_proxy_port,
+                http_port: state.http_proxy_port,
+                accel_port: state.accel_proxy_port,
+                username: state.proxy_auth.as_deref().map(|a| a.username.as_str()),
+                password: state.proxy_auth.as_deref().map(|a| a.password.as_str()),
+            };
+            let mut body = serde_json::to_string_pretty(&resp)?;
+            let res =
+                write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await;
+            body.zeroize();
+            res
+        }
         "/diagnostics/bundle" => {
-            let bundle = state.pool.diagnostic_bundle().await;
+            let mut bundle = state.pool.diagnostic_bundle().await;
+            scrub_diagnostic_bundle(
+                &mut bundle,
+                state.proxy_auth.as_deref(),
+                state.auth_token.as_deref().map(String::as_str),
+            );
             let body = serde_json::to_string_pretty(&bundle)?;
             write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
         }
@@ -3635,6 +3804,12 @@ mod tests {
             !FLIGHT_DECK_HTML.contains("innerHTML"),
             "Flight Deck must render dynamic elements via safe DOM APIs, not innerHTML"
         );
+        assert!(
+            FLIGHT_DECK_HTML.contains("lanShareCard")
+                && FLIGHT_DECK_HTML.contains("/lan-share/credentials")
+                && FLIGHT_DECK_HTML.contains("socks5h"),
+            "Flight Deck must include the Cabin Wi-Fi LAN Proxy Sharing panel"
+        );
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -3758,5 +3933,88 @@ mod tests {
                 "expected CSRF headers {bad:?} to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn scrub_diagnostic_bundle_redacts_proxy_auth_and_control_token() {
+        let auth = ProxyAuth::new("cabin", "super-secret-lan-pass-42").unwrap();
+        let basic_hdr = auth.basic_auth_header_value();
+        let b64_only = basic_hdr.strip_prefix("Basic ").unwrap().to_string();
+        let token = "ctrl-bearer-secret-99";
+
+        let mut bundle = skymux_core::DiagnosticBundle {
+            schema: "skymux.diagnostics.v1".to_string(),
+            version: "0.1.0".to_string(),
+            os: "linux".to_string(),
+            arch: "x86_64".to_string(),
+            started_at_unix_ms: 1,
+            uptime_secs: 2,
+            metrics: skymux_core::PoolMetrics {
+                relay_addr: format!("https://cabin:super-secret-lan-pass-42@relay.local/{token}"),
+                target_carriers: 1,
+                live_carriers: 1,
+                healthy_carriers: 1,
+                total_streams_opened: 0,
+                blackhole_evictions: 0,
+                hedged_failovers: 0,
+                edge_requests: 0,
+                edge_cache_hits: 0,
+                zstd_raw_bytes: 0,
+                zstd_wire_bytes: 0,
+                bytes_tx: 0,
+                bytes_rx: 0,
+                avg_rtt_ms: 0.0,
+                optimistic_open: true,
+                priority_scheduling: true,
+                blackhole_watchdog: true,
+                carriers: vec![],
+            },
+            ab_probes: vec![skymux_core::AbProbeRun {
+                ts_unix_ms: 1,
+                target_url: format!("http://example.com/?t={token}&p=super-secret-lan-pass-42"),
+                rounds: 1,
+                baseline_direct: skymux_core::AbProbeModeStats {
+                    ok: 0,
+                    total: 1,
+                    samples_ms: vec![],
+                    p50_ms: 0.0,
+                    p95_ms: 0.0,
+                    bytes: 0,
+                    last_error: Some(format!("hdr {basic_hdr}")),
+                },
+                skymux_socks_e2e: skymux_core::AbProbeModeStats {
+                    ok: 0,
+                    total: 1,
+                    samples_ms: vec![],
+                    p50_ms: 0.0,
+                    p95_ms: 0.0,
+                    bytes: 0,
+                    last_error: Some(format!("raw {b64_only} and cabin:super-secret-lan-pass-42")),
+                },
+                skymux_edge_1rtt: None,
+                socks_vs_direct_speedup: None,
+                edge_vs_direct_speedup: None,
+            }],
+            events: vec![skymux_core::DiagnosticEvent {
+                ts_unix_ms: 1,
+                kind: "test".to_string(),
+                carrier_id: None,
+                detail: format!(
+                    "leaked pass=super-secret-lan-pass-42 auth={basic_hdr} tok={token}"
+                ),
+            }],
+        };
+
+        scrub_diagnostic_bundle(&mut bundle, Some(&auth), Some(token));
+        let json = serde_json::to_string(&bundle).unwrap();
+        assert!(!json.contains("super-secret-lan-pass-42"));
+        assert!(!json.contains(&b64_only));
+        assert!(!json.contains(token));
+        assert!(json.contains("<redacted-proxy-auth>"));
+        assert!(json.contains("<redacted-secret>"));
+        assert!(json.contains("<redacted-token>"));
+        // Valid JSON preserved
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["schema"], "skymux.diagnostics.v1");
     }
 }

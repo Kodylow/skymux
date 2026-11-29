@@ -2122,3 +2122,262 @@ async fn authenticated_lan_edge_proxy_enforces_407_and_preserves_ab_probes() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn lan_share_status_and_credentials_require_auth_and_scrub_bundle() {
+    let tmp = std::env::temp_dir().join(format!("skymux_it_lanshare_ui_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    generate_mtls_pki(&tmp, &["localhost".to_string(), "127.0.0.1".to_string()]).unwrap();
+
+    let server_tls = build_server_tls_config(
+        &tmp.join("ca.crt"),
+        &tmp.join("relay.crt"),
+        &tmp.join("relay.key"),
+    )
+    .unwrap();
+    let client_tls = build_client_tls_config(
+        &tmp.join("ca.crt"),
+        &tmp.join("client.crt"),
+        &tmp.join("client.key"),
+    )
+    .unwrap();
+
+    let relay_addr = free_addr().await.to_string();
+    let mut relay_cfg = RelayConfig {
+        listen_addr: relay_addr.clone(),
+        ..RelayConfig::default()
+    };
+    relay_cfg.egress_policy.allow_loopback = true;
+    tokio::spawn(async move {
+        let _ = run_relay(relay_cfg, server_tls).await;
+    });
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let pool = CarrierPool::start(
+        PoolConfig {
+            relay_addr,
+            server_name: "localhost".to_string(),
+            num_carriers: 1,
+            optimistic_open: true,
+            priority_scheduling: true,
+            blackhole_watchdog: true,
+            mss: Some(1280),
+            auth_token: None,
+            allow_insecure_ws: false,
+            relay_spki_pin_sha256: None,
+        },
+        client_tls,
+    )
+    .unwrap();
+
+    let socks_addr = free_addr().await;
+    let http_addr = free_addr().await;
+    let accel_addr = free_addr().await;
+    let ctrl_addr = free_addr().await;
+    let socks_port = socks_addr.port();
+    let http_port = http_addr.port();
+    let accel_port = accel_addr.port();
+
+    let proxy_user = "cabin-peer";
+    let proxy_pass = "lan-session-secret-7733";
+    let control_token = "ctrl-lan-token-9911";
+    let auth = ProxyAuth::new(proxy_user, proxy_pass).unwrap();
+
+    // Record a diagnostic event containing the proxy secret and bearer token to prove scrubbing.
+    pool.record_event(
+        "test_secret_leak",
+        None,
+        format!("proxy={proxy_user}:{proxy_pass} pass={proxy_pass} token={control_token}"),
+    )
+    .await;
+
+    let listen_cfg = ClientListenConfig {
+        socks_listen: socks_addr.to_string(),
+        http_listen: http_addr.to_string(),
+        accel_listen: Some(accel_addr.to_string()),
+        control_listen: Some(ctrl_addr.to_string()),
+        proxy_auth: Some(auth),
+        lan_share: true,
+        control_auth_token: Some(control_token.to_string()),
+        ..ClientListenConfig::default()
+    };
+
+    let pool_clone = pool.clone();
+    tokio::spawn(async move {
+        let _ = run_client_listeners(pool_clone, listen_cfg).await;
+    });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    // 1. Unauthenticated public routes must not leak proxy credentials or control token.
+    for path in ["/", "/health", "/proxy.pac"] {
+        let resp = String::from_utf8_lossy(
+            &http_get_raw(
+                ctrl_addr,
+                &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+            )
+            .await,
+        )
+        .into_owned();
+        assert!(
+            resp.starts_with("HTTP/1.1 200 OK"),
+            "expected 200 for {path}, got {resp}"
+        );
+        assert!(!resp.contains(proxy_pass), "{path} leaked proxy password");
+        assert!(!resp.contains(proxy_user), "{path} leaked proxy username");
+        assert!(
+            !resp.contains(control_token),
+            "{path} leaked control bearer token"
+        );
+    }
+
+    // 2. Unauthenticated or wrong-token requests to /status and /lan-share/credentials return 401.
+    for path in ["/status", "/lan-share/credentials"] {
+        let unauth = String::from_utf8_lossy(
+            &http_get_raw(
+                ctrl_addr,
+                &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+            )
+            .await,
+        )
+        .into_owned();
+        assert!(
+            unauth.starts_with("HTTP/1.1 401 Unauthorized"),
+            "expected 401 without token on {path}, got {unauth}"
+        );
+        assert!(!unauth.contains(proxy_pass));
+
+        let wrong = String::from_utf8_lossy(
+            &http_get_raw(
+                ctrl_addr,
+                &format!(
+                    "GET {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer wrong\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await,
+        )
+        .into_owned();
+        assert!(
+            wrong.starts_with("HTTP/1.1 401 Unauthorized"),
+            "expected 401 with wrong token on {path}, got {wrong}"
+        );
+        assert!(!wrong.contains(proxy_pass));
+    }
+
+    // 3. Authenticated /status indicates lan_share + proxy_auth_enabled without exposing password.
+    let status_resp = String::from_utf8_lossy(
+        &http_get_raw(
+            ctrl_addr,
+            &format!(
+                "GET /status HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {control_token}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await,
+    )
+    .into_owned();
+    assert!(status_resp.starts_with("HTTP/1.1 200 OK"));
+    assert!(
+        !status_resp.contains(proxy_pass),
+        "/status must not expose proxy password"
+    );
+    let (_, status_body) = status_resp.split_once("\r\n\r\n").unwrap();
+    let status_json: serde_json::Value = serde_json::from_str(status_body).unwrap();
+    assert_eq!(status_json["lan_share"]["enabled"], true);
+    assert_eq!(status_json["lan_share"]["proxy_auth_enabled"], true);
+    assert_eq!(status_json["lan_share"]["socks_port"], socks_port);
+    assert_eq!(status_json["lan_share"]["http_port"], http_port);
+    assert_eq!(status_json["lan_share"]["accel_port"], accel_port);
+
+    // 4. Authenticated GET /lan-share/credentials returns ready-to-copy settings; POST is 405.
+    let post_resp = String::from_utf8_lossy(
+        &http_get_raw(
+            ctrl_addr,
+            &format!(
+                "POST /lan-share/credentials HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {control_token}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await,
+    )
+    .into_owned();
+    assert!(post_resp.starts_with("HTTP/1.1 405 Method Not Allowed"));
+
+    let creds_resp = String::from_utf8_lossy(
+        &http_get_raw(
+            ctrl_addr,
+            &format!(
+                "GET /lan-share/credentials HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {control_token}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await,
+    )
+    .into_owned();
+    assert!(creds_resp.starts_with("HTTP/1.1 200 OK"));
+    assert!(creds_resp.contains("Cache-Control: no-store\r\n"));
+    let (_, creds_body) = creds_resp.split_once("\r\n\r\n").unwrap();
+    let creds_json: serde_json::Value = serde_json::from_str(creds_body).unwrap();
+    assert_eq!(creds_json["enabled"], true);
+    assert_eq!(creds_json["proxy_auth_enabled"], true);
+    assert_eq!(creds_json["socks_port"], socks_port);
+    assert_eq!(creds_json["http_port"], http_port);
+    assert_eq!(creds_json["username"], proxy_user);
+    assert_eq!(creds_json["password"], proxy_pass);
+
+    // 5. Authenticated /diagnostics/bundle scrubs proxy credentials and control bearer token.
+    let bundle_resp = String::from_utf8_lossy(
+        &http_get_raw(
+            ctrl_addr,
+            &format!(
+                "GET /diagnostics/bundle HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {control_token}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await,
+    )
+    .into_owned();
+    assert!(bundle_resp.starts_with("HTTP/1.1 200 OK"));
+    assert!(!bundle_resp.contains(proxy_pass));
+    assert!(!bundle_resp.contains(control_token));
+    assert!(bundle_resp.contains("<redacted-proxy-auth>"));
+    assert!(bundle_resp.contains("<redacted-secret>"));
+    assert!(bundle_resp.contains("<redacted-token>"));
+    let (_, bundle_body) = bundle_resp.split_once("\r\n\r\n").unwrap();
+    let _: serde_json::Value = serde_json::from_str(bundle_body).unwrap();
+
+    // 6. Loopback-only listener with lan_share=false reports lan_share.enabled=false and 404 on /lan-share/credentials.
+    let ctrl_addr_local = free_addr().await;
+    let local_cfg = ClientListenConfig {
+        socks_listen: free_addr().await.to_string(),
+        http_listen: free_addr().await.to_string(),
+        accel_listen: None,
+        control_listen: Some(ctrl_addr_local.to_string()),
+        ..ClientListenConfig::default()
+    };
+    tokio::spawn(async move {
+        let _ = run_client_listeners(pool, local_cfg).await;
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let local_status = String::from_utf8_lossy(
+        &http_get_raw(
+            ctrl_addr_local,
+            "GET /status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await,
+    )
+    .into_owned();
+    assert!(local_status.starts_with("HTTP/1.1 200 OK"));
+    let (_, local_status_body) = local_status.split_once("\r\n\r\n").unwrap();
+    let local_status_json: serde_json::Value = serde_json::from_str(local_status_body).unwrap();
+    assert_eq!(local_status_json["lan_share"]["enabled"], false);
+    assert_eq!(local_status_json["lan_share"]["proxy_auth_enabled"], false);
+
+    let local_creds = String::from_utf8_lossy(
+        &http_get_raw(
+            ctrl_addr_local,
+            "GET /lan-share/credentials HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await,
+    )
+    .into_owned();
+    assert!(local_creds.starts_with("HTTP/1.1 404 Not Found"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

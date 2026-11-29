@@ -793,6 +793,7 @@ fn build_client_listen_config(
             accel_listen,
             control_listen: ctrl,
             proxy_auth: parsed_proxy_auth,
+            lan_share,
             control_auth_token: resolved_control_token,
             control_tls,
             allow_insecure_control_http,
@@ -2122,6 +2123,7 @@ mod tests {
         )
         .unwrap();
         assert!(!generated);
+        assert!(!cfg.lan_share);
         assert!(cfg.proxy_auth.is_none());
 
         // --lan-share without --proxy-auth auto-generates a high-entropy per-session credential.
@@ -2141,6 +2143,7 @@ mod tests {
         )
         .unwrap();
         assert!(generated);
+        assert!(cfg.lan_share);
         let auth = cfg.proxy_auth.expect("expected generated ProxyAuth");
         assert_eq!(auth.username, "skymux");
         assert!(auth.password.len() >= 32);

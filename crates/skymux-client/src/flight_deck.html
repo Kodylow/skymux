@@ -109,8 +109,56 @@
   .bar-bg { height: 5px; background: #0a1020; border-radius: 3px; overflow: hidden; margin-bottom: 6px; }
   .bar-fg { height: 100%; background: linear-gradient(90deg, var(--teal), var(--blue)); transition: width 0.3s; }
   .c-meta { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; }
-  .stat-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .stat-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; gap: 12px; align-items: center; flex-wrap: wrap; }
   .stat-row:last-child { border-bottom: none; }
+  .lan-badge {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid rgba(52, 211, 153, 0.45);
+    background: rgba(52, 211, 153, 0.12);
+    color: var(--green);
+    margin-left: 8px;
+    vertical-align: middle;
+  }
+  .lan-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .lan-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    background: #090f1d;
+    border: 1px solid #1e293b;
+    border-radius: 6px;
+    padding: 5px 9px;
+    color: var(--teal);
+    word-break: break-all;
+  }
+  .btn-sm {
+    background: #1e293b;
+    color: #e8eefc;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn-sm.primary { background: #0f766e; border-color: #14b8a6; color: #fff; }
+  .lan-steps {
+    margin-top: 12px;
+    padding: 12px;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.55;
+  }
+  .lan-steps strong { color: var(--text); }
+  .lan-steps code { color: var(--blue); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 </style>
 </head>
 <body>
@@ -188,6 +236,50 @@
     <div id="authMsg" style="font-size:12px; color:#fbbf24; margin-top:8px;">This control server requires a Bearer token for telemetry and diagnostics.</div>
   </div>
 
+  <div class="card" id="lanShareCard" style="display:none; margin-bottom: 18px; border-color: rgba(45, 212, 191, 0.45);">
+    <h2>Cabin Wi-Fi LAN Proxy Sharing <span class="lan-badge" id="lanAuthBadge">Proxy Auth Active</span></h2>
+    <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
+      <label for="lanHostInput" style="font-size:12px; color:var(--muted);">Cabin Wi-Fi Host / IP:</label>
+      <input id="lanHostInput" type="text" oninput="renderLanShare()" placeholder="192.168.x.x" style="min-width:190px; background:#090f1d; color:#e8eefc; border:1px solid #334155; border-radius:8px; padding:6px 10px; font-family:ui-monospace,monospace; font-size:13px;" />
+      <span id="lanHostHint" style="font-size:12px; color:var(--amber);"></span>
+    </div>
+    <div class="stat-row">
+      <span>SOCKS5 Proxy (<code>socks5h</code>)</span>
+      <div class="lan-controls">
+        <code class="lan-code" id="lanSocksVal">—</code>
+        <button class="btn-sm primary" type="button" onclick="copyLanField('socks')">Copy SOCKS5 URL</button>
+      </div>
+    </div>
+    <div class="stat-row">
+      <span>HTTP / HTTPS Proxy (<code>CONNECT</code>)</span>
+      <div class="lan-controls">
+        <code class="lan-code" id="lanHttpVal">—</code>
+        <button class="btn-sm primary" type="button" onclick="copyLanField('http')">Copy HTTP URL</button>
+      </div>
+    </div>
+    <div class="stat-row" id="lanUserRow">
+      <span>Proxy Username</span>
+      <div class="lan-controls">
+        <code class="lan-code" id="lanUserVal">—</code>
+        <button class="btn-sm" type="button" onclick="copyLanField('user')">Copy</button>
+      </div>
+    </div>
+    <div class="stat-row" id="lanPassRow">
+      <span>Session Proxy Password</span>
+      <div class="lan-controls">
+        <code class="lan-code" id="lanPassVal">••••••••••••••••</code>
+        <button class="btn-sm" type="button" id="btnToggleLanPass" onclick="toggleLanPassword()">Show</button>
+        <button class="btn-sm" type="button" onclick="copyLanField('pass')">Copy</button>
+      </div>
+    </div>
+    <div id="lanCopyStatus" style="font-size:12px; color:var(--teal); margin-top:8px; min-height:16px;"></div>
+    <div class="lan-steps">
+      <div><strong>iPhone / iPad (iOS):</strong> Settings &rarr; Wi-Fi &rarr; tap <code>(i)</code> &rarr; Configure Proxy &rarr; <strong>Manual</strong> &rarr; Server <code id="stepIosHost">192.168.x.x</code>, Port <code id="stepIosPort">8080</code>, enable <strong>Authentication</strong>, and enter the Username &amp; Password above.</div>
+      <div style="margin-top:6px;"><strong>Android:</strong> Settings &rarr; Wi-Fi &rarr; cabin network &rarr; Edit &rarr; Proxy: <strong>Manual</strong> &rarr; Hostname <code id="stepAndHost">192.168.x.x</code>, Port <code id="stepAndPort">8080</code> (sign in with Username &amp; Password when prompted).</div>
+      <div style="margin-top:6px;"><strong>Second Laptop (macOS / Windows / CLI):</strong> Configure SOCKS5 (<code id="stepLapSocks">192.168.x.x:1080</code>) or HTTP (<code id="stepLapHttp">192.168.x.x:8080</code>) with Authentication, or test with <code id="stepCurl">curl -x http://... https://1.1.1.1/cdn-cgi/trace</code>.</div>
+    </div>
+  </div>
+
   <div class="card" style="margin-bottom: 18px;">
     <h2>Baseline vs SkyMux — Live A/B Proof &amp; Flight Recorder</h2>
     <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
@@ -226,6 +318,158 @@ document.getElementById("pacHint1").textContent = pacFull;
 document.getElementById("pacHint2").textContent = pacFull;
 const rttHistory = [];
 const MAX_PTS = 80;
+let lanShareCreds = null;
+let lanShareLoading = false;
+let lanPassVisible = false;
+
+function isLoopbackHost(h) {
+  const clean = (h || "").toLowerCase().replace(/^\[|\]$/g, "");
+  return clean === "localhost" || clean === "127.0.0.1" || clean === "::1" || clean.startsWith("127.");
+}
+
+function formatHostForUrl(h) {
+  const clean = (h || "").trim();
+  if (!clean) return "<this-device-lan-ip>";
+  if (clean.includes(":") && !clean.startsWith("[")) return "[" + clean + "]";
+  return clean;
+}
+
+function initLanHostInput() {
+  const input = document.getElementById("lanHostInput");
+  if (!input || input.dataset.initialized) return;
+  input.dataset.initialized = "1";
+  const host = window.location.hostname || "";
+  if (host && !isLoopbackHost(host)) {
+    input.value = host;
+  }
+}
+
+function currentLanHost() {
+  const input = document.getElementById("lanHostInput");
+  const typed = input ? input.value.trim() : "";
+  if (typed) return typed;
+  const host = window.location.hostname || "";
+  if (host && !isLoopbackHost(host)) return host;
+  return "<this-device-lan-ip>";
+}
+
+function buildLanProxyUrl(scheme, port, revealPassword) {
+  const host = formatHostForUrl(currentLanHost());
+  if (!lanShareCreds || !lanShareCreds.proxy_auth_enabled || !lanShareCreds.username || !lanShareCreds.password) {
+    return scheme + "://" + host + ":" + port;
+  }
+  const u = encodeURIComponent(lanShareCreds.username);
+  const p = revealPassword ? encodeURIComponent(lanShareCreds.password) : "••••••••";
+  return scheme + "://" + u + ":" + p + "@" + host + ":" + port;
+}
+
+function clearLanShareState() {
+  lanShareCreds = null;
+  lanShareLoading = false;
+  lanPassVisible = false;
+  const card = document.getElementById("lanShareCard");
+  if (card) card.style.display = "none";
+}
+
+function renderLanShare() {
+  const card = document.getElementById("lanShareCard");
+  if (!card || !lanShareCreds || !lanShareCreds.enabled) {
+    if (card) card.style.display = "none";
+    return;
+  }
+  initLanHostInput();
+  card.style.display = "block";
+
+  const host = currentLanHost();
+  const hint = document.getElementById("lanHostHint");
+  if (hint) {
+    hint.textContent = isLoopbackHost(window.location.hostname) && host === "<this-device-lan-ip>"
+      ? "Opened via loopback — enter this device's cabin Wi-Fi IP to copy ready-to-paste peer URLs."
+      : "";
+  }
+
+  const badge = document.getElementById("lanAuthBadge");
+  if (badge) {
+    badge.textContent = lanShareCreds.proxy_auth_enabled ? "Proxy Auth Active" : "No Proxy Auth";
+  }
+
+  document.getElementById("lanSocksVal").textContent = buildLanProxyUrl("socks5h", lanShareCreds.socks_port, lanPassVisible);
+  document.getElementById("lanHttpVal").textContent = buildLanProxyUrl("http", lanShareCreds.http_port, lanPassVisible);
+
+  const userRow = document.getElementById("lanUserRow");
+  const passRow = document.getElementById("lanPassRow");
+  if (lanShareCreds.proxy_auth_enabled && lanShareCreds.username && lanShareCreds.password) {
+    userRow.style.display = "flex";
+    passRow.style.display = "flex";
+    document.getElementById("lanUserVal").textContent = lanShareCreds.username;
+    document.getElementById("lanPassVal").textContent = lanPassVisible ? lanShareCreds.password : "••••••••••••••••";
+    document.getElementById("btnToggleLanPass").textContent = lanPassVisible ? "Hide" : "Show";
+  } else {
+    userRow.style.display = "none";
+    passRow.style.display = "none";
+  }
+
+  const hostPortHttp = formatHostForUrl(host) + ":" + lanShareCreds.http_port;
+  const hostPortSocks = formatHostForUrl(host) + ":" + lanShareCreds.socks_port;
+  document.getElementById("stepIosHost").textContent = host;
+  document.getElementById("stepIosPort").textContent = String(lanShareCreds.http_port);
+  document.getElementById("stepAndHost").textContent = host;
+  document.getElementById("stepAndPort").textContent = String(lanShareCreds.http_port);
+  document.getElementById("stepLapSocks").textContent = hostPortSocks;
+  document.getElementById("stepLapHttp").textContent = hostPortHttp;
+  document.getElementById("stepCurl").textContent = "curl -x " + buildLanProxyUrl("http", lanShareCreds.http_port, lanPassVisible) + " https://1.1.1.1/cdn-cgi/trace";
+}
+
+async function fetchLanShareCredentials() {
+  if (lanShareLoading || lanShareCreds) return;
+  lanShareLoading = true;
+  try {
+    const r = await fetch("/lan-share/credentials", { cache: "no-store", headers: authHeaders() });
+    if (r.status === 401) {
+      clearLanShareState();
+      return;
+    }
+    if (!r.ok) return;
+    lanShareCreds = await r.json();
+    renderLanShare();
+  } catch (_) {
+    // Retry on subsequent status poll if transient network error occurred.
+  } finally {
+    lanShareLoading = false;
+  }
+}
+
+function toggleLanPassword() {
+  lanPassVisible = !lanPassVisible;
+  renderLanShare();
+}
+
+async function copyLanField(kind) {
+  const statusEl = document.getElementById("lanCopyStatus");
+  if (!lanShareCreds) return;
+  let value = "";
+  let label = "";
+  if (kind === "socks") {
+    value = buildLanProxyUrl("socks5h", lanShareCreds.socks_port, true);
+    label = "SOCKS5 proxy URL";
+  } else if (kind === "http") {
+    value = buildLanProxyUrl("http", lanShareCreds.http_port, true);
+    label = "HTTP proxy URL";
+  } else if (kind === "user") {
+    value = lanShareCreds.username || "";
+    label = "proxy username";
+  } else if (kind === "pass") {
+    value = lanShareCreds.password || "";
+    label = "session proxy password";
+  }
+  if (!value) return;
+  try {
+    await navigator.clipboard.writeText(value);
+    if (statusEl) statusEl.textContent = "Copied " + label + " to clipboard.";
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "Clipboard unavailable — click Show and copy manually. (" + e + ")";
+  }
+}
 
 function fmtBytes(b) {
   if (b < 1024) return b + " B";
@@ -287,6 +531,7 @@ function saveAuthToken() {
     return;
   }
   sessionStorage.setItem("skymux_control_token", val);
+  clearLanShareState();
   poll();
 }
 
@@ -294,6 +539,7 @@ async function poll() {
   try {
     const res = await fetch("/status", { cache: "no-store", headers: authHeaders() });
     if (res.status === 401) {
+      clearLanShareState();
       showAuthPrompt("Authentication required (401). Enter the control server Bearer token.");
       document.getElementById("relayInfo").textContent = "Control server authentication required";
       return;
@@ -302,6 +548,13 @@ async function poll() {
     const card = document.getElementById("authCard");
     if (card) card.style.display = "none";
     const m = await res.json();
+    if (m.lan_share && m.lan_share.enabled) {
+      if (!lanShareCreds) {
+        fetchLanShareCredentials();
+      }
+    } else if (lanShareCreds) {
+      clearLanShareState();
+    }
     document.getElementById("relayInfo").textContent =
       "Relay: " + m.relay_addr + "  •  Live telemetry polling every 500 ms";
     document.getElementById("kCarriers").textContent = m.live_carriers + " / " + m.target_carriers;
