@@ -631,4 +631,65 @@ mod tests {
         assert_eq!(resolve_mode(None, true, true).unwrap(), RunMode::RelayWs);
         assert!(resolve_mode(Some("invalid"), false, false).is_err());
     }
+
+    #[tokio::test]
+    async fn preview_gateway_enforces_routes_and_shuts_down_cleanly() {
+        let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = up_listener.local_addr().unwrap().port();
+        let up_task = tokio::spawn(async move {
+            while let Ok((mut s, _)) = up_listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = s.read(&mut buf).await;
+                    let _ = s
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}")
+                        .await;
+                });
+            }
+        });
+
+        let gw_port = free_port().unwrap();
+        let (tx, rx) = watch::channel(false);
+        let addr = format!("127.0.0.1:{gw_port}");
+        let gw_task = tokio::spawn(async move { run_preview_gateway(&addr, up_port, rx).await });
+        assert!(wait_port(gw_port, Duration::from_secs(5)).await);
+
+        async fn send_req(port: u16, req: &str) -> String {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            s.write_all(req.as_bytes()).await.unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).await.unwrap();
+            out
+        }
+
+        let r_health = send_req(gw_port, "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+        assert!(r_health.starts_with("HTTP/1.1 200 OK"));
+
+        let r_fav = send_req(
+            gw_port,
+            "GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .await;
+        assert!(r_fav.starts_with("HTTP/1.1 204 No Content"));
+
+        let r_pac = send_req(
+            gw_port,
+            "GET /proxy.pac HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .await;
+        assert!(r_pac.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let r_custom = send_req(
+            gw_port,
+            "POST /diagnostics/probe?url=http://127.0.0.1 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .await;
+        assert!(r_custom.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let _ = tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(3), gw_task)
+            .await
+            .unwrap();
+        up_task.abort();
+    }
 }
