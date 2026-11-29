@@ -264,7 +264,7 @@ def resolve_mode():
     return "demo"
 
 
-def run_relay_ws(port, binary=BIN):
+def run_relay_ws(port, binary=BIN, host="0.0.0.0"):
     token = os.environ.get("SKYMUX_AUTH_TOKEN", "").strip()
     if not token:
         print(
@@ -273,15 +273,20 @@ def run_relay_ws(port, binary=BIN):
             flush=True,
         )
         sys.exit(2)
+    listen_addr = (
+        f"[{host}]:{port}"
+        if ":" in host and not host.startswith("[")
+        else f"{host}:{port}"
+    )
     args = [
         str(binary),
         "relay-ws",
         "--listen",
-        f"0.0.0.0:{port}",
+        listen_addr,
         "--auth-token",
         token,
     ]
-    print(f"SkyMux WebSocket relay listening on 0.0.0.0:{port}", flush=True)
+    print(f"SkyMux WebSocket relay listening on {listen_addr}", flush=True)
     os.execv(str(binary), args)
 
 
@@ -652,7 +657,11 @@ def main(argv=None):
         )
         sys.exit(1)
     if mode == "relay-ws":
-        run_relay_ws(config.preview_port, binary=config.binary)
+        run_relay_ws(
+            config.preview_port,
+            binary=config.binary,
+            host=config.preview_host,
+        )
         return
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())

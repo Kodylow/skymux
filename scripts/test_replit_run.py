@@ -1985,6 +1985,42 @@ class ReplitRelayWsModeTests(unittest.TestCase):
         self.assertNotIn("my-secret-token-123", stdout.getvalue())
         self.assertEqual(stderr.getvalue(), "")
 
+    def test_run_relay_ws_honors_custom_host(self):
+        for host, expected_listen in (
+            ("127.0.0.1", "127.0.0.1:8443"),
+            ("::1", "[::1]:8443"),
+            ("[::1]", "[::1]:8443"),
+        ):
+            with self.subTest(host=host):
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with mock.patch.dict(
+                    os.environ,
+                    {"SKYMUX_AUTH_TOKEN": "host-test-token"},
+                    clear=True,
+                ):
+                    with mock.patch.object(os, "execv") as execv_mock:
+                        with contextlib.redirect_stdout(stdout), \
+                                contextlib.redirect_stderr(stderr):
+                            self.mod.run_relay_ws(
+                                8443, binary=self.fake_bin, host=host
+                            )
+
+                execv_mock.assert_called_once_with(
+                    str(self.fake_bin),
+                    [
+                        str(self.fake_bin),
+                        "relay-ws",
+                        "--listen",
+                        expected_listen,
+                        "--auth-token",
+                        "host-test-token",
+                    ],
+                )
+                self.assertIn(expected_listen, stdout.getvalue())
+                self.assertNotIn("host-test-token", stdout.getvalue())
+                self.assertEqual(stderr.getvalue(), "")
+
     def test_subprocess_relay_ws_missing_and_blank_token_fails_safely(self):
         for label, overrides in (
             ("missing", {"SKYMUX_MODE": "relay-ws"}),
@@ -2067,6 +2103,65 @@ class ReplitRelayWsModeTests(unittest.TestCase):
                         "relay-ws",
                         "--listen",
                         "0.0.0.0:6123",
+                        "--auth-token",
+                        expected_token,
+                    ],
+                )
+
+    def test_subprocess_relay_ws_honors_preview_host(self):
+        for label, overrides in (
+            (
+                "explicit_mode",
+                {
+                    "SKYMUX_MODE": "relay-ws",
+                    "SKYMUX_AUTH_TOKEN": "loopback-token",
+                },
+            ),
+            (
+                "deployment_auto",
+                {
+                    "REPLIT_DEPLOYMENT": "1",
+                    "SKYMUX_AUTH_TOKEN": "deploy-loopback-token",
+                },
+            ),
+        ):
+            with self.subTest(case=label):
+                if self.argv_log.exists():
+                    self.argv_log.unlink()
+                expected_token = overrides["SKYMUX_AUTH_TOKEN"].strip()
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT),
+                        "--bin",
+                        str(self.fake_bin),
+                        "--preview-host",
+                        "127.0.0.1",
+                        "--preview-port",
+                        "6124",
+                    ],
+                    env=self._clean_env(**overrides),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(
+                    result.returncode, 0,
+                    f"Unexpected failure: stderr={result.stderr!r}",
+                )
+                self.assertIn("127.0.0.1:6124", result.stdout)
+                self.assertNotIn("0.0.0.0:6124", result.stdout)
+                self.assertNotIn(expected_token, result.stdout)
+                self.assertNotIn(expected_token, result.stderr)
+                recorded_argv = json.loads(
+                    self.argv_log.read_text(encoding="utf-8")
+                )
+                self.assertEqual(
+                    recorded_argv,
+                    [
+                        "relay-ws",
+                        "--listen",
+                        "127.0.0.1:6124",
                         "--auth-token",
                         expected_token,
                     ],
