@@ -2315,6 +2315,109 @@ class ReplitRelayWsModeTests(unittest.TestCase):
             cfg_override = self.mod.parse_args(["--preview-port", "7345"])
             self.assertEqual(cfg_override.preview_port, 7345)
 
+        for boundary in ("1", "65535"):
+            with self.subTest(boundary=boundary):
+                with mock.patch.dict(os.environ, {"PORT": boundary}, clear=True):
+                    cfg = self.mod.parse_args([])
+                    self.assertEqual(cfg.preview_port, int(boundary))
+
+    def test_parse_args_invalid_port_env_exits_with_clear_error(self):
+        invalid_values = ["", "   ", "abc", "5000.5", "0", "-1", "65536", "99999"]
+        for raw_port in invalid_values:
+            with self.subTest(port=raw_port):
+                stderr = io.StringIO()
+                with mock.patch.dict(os.environ, {"PORT": raw_port}, clear=True):
+                    with contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as ctx:
+                            self.mod.parse_args([])
+                self.assertEqual(ctx.exception.code, 2)
+                err_text = stderr.getvalue()
+                self.assertIn("PORT", err_text)
+                self.assertIn("1", err_text)
+                self.assertIn("65535", err_text)
+
+    def test_parse_args_explicit_preview_port_ignores_invalid_port_env(self):
+        env_cases = [
+            {},
+            {"PORT": ""},
+            {"PORT": "not-a-number"},
+            {"PORT": "0"},
+            {"PORT": "-5"},
+            {"PORT": "70000"},
+        ]
+        for env in env_cases:
+            with self.subTest(env=env):
+                with mock.patch.dict(os.environ, env, clear=True):
+                    cfg = self.mod.parse_args(["--preview-port", "7345"])
+                    self.assertEqual(cfg.preview_port, 7345)
+
+        for bad_cli_port in ("0", "-1", "65536"):
+            with self.subTest(bad_cli_port=bad_cli_port):
+                stderr = io.StringIO()
+                with mock.patch.dict(os.environ, {}, clear=True):
+                    with contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as ctx:
+                            self.mod.parse_args(["--preview-port", bad_cli_port])
+                self.assertEqual(ctx.exception.code, 2)
+                err_text = stderr.getvalue()
+                self.assertIn("--preview-port", err_text)
+                self.assertIn("65535", err_text)
+
+    def test_subprocess_invalid_port_env_exits_cleanly_without_traceback(self):
+        for raw_port in ("", "not-a-port", "0", "65536"):
+            with self.subTest(port=raw_port):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT),
+                        "--bin",
+                        str(self.fake_bin),
+                    ],
+                    env=self._clean_env(PORT=raw_port),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("PORT", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
+        if self.argv_log.exists():
+            self.argv_log.unlink()
+        override_result = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--bin",
+                str(self.fake_bin),
+                "--preview-port",
+                "7456",
+            ],
+            env=self._clean_env(
+                SKYMUX_MODE="relay-ws",
+                SKYMUX_AUTH_TOKEN="tok-override",
+                PORT="not-a-port",
+            ),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(
+            override_result.returncode, 0,
+            f"Unexpected failure: stderr={override_result.stderr!r}",
+        )
+        recorded_argv = json.loads(self.argv_log.read_text(encoding="utf-8"))
+        self.assertEqual(
+            recorded_argv,
+            [
+                "relay-ws",
+                "--listen",
+                "0.0.0.0:7456",
+                "--auth-token",
+                "tok-override",
+            ],
+        )
+
     def test_subprocess_relay_ws_uses_port_env_when_preview_port_omitted(self):
         cases = [
             (

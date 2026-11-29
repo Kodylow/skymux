@@ -214,6 +214,37 @@ def _resolve_geo_ports(config):
     return resolved
 
 
+def _parse_port(value, source):
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError(
+                f"Invalid {source} value {value!r}: expected an integer between 1 and 65535."
+            )
+        try:
+            port = int(stripped)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid {source} value {value!r}: expected an integer between 1 and 65535."
+            ) from exc
+    else:
+        port = value
+    if port < 1 or port > 65535:
+        raise ValueError(
+            f"Invalid {source} value {value!r}: expected an integer between 1 and 65535."
+        )
+    return port
+
+
+def resolve_port_env(env=None):
+    if env is None:
+        env = os.environ
+    raw = env.get("PORT")
+    if raw is None:
+        return 5000
+    return _parse_port(raw, "PORT environment variable")
+
+
 def parse_args(argv=None, mode=None):
     if mode is None:
         mode = resolve_mode()
@@ -223,8 +254,7 @@ def parse_args(argv=None, mode=None):
     )
     parser.add_argument("--bin", dest="binary", type=Path, default=BIN)
     parser.add_argument("--preview-host", default="0.0.0.0")
-    parser.add_argument("--preview-port", type=int,
-                        default=int(os.environ.get("PORT", "5000")))
+    parser.add_argument("--preview-port", type=int, default=None)
     parser.add_argument("--relay-port", type=int, default=0 if is_geo else 8444)
     parser.add_argument("--socks-port", type=int, default=0 if is_geo else 1080)
     parser.add_argument("--http-port", type=int, default=0 if is_geo else 8080)
@@ -237,10 +267,20 @@ def parse_args(argv=None, mode=None):
     parser.add_argument("--shutdown-timeout", type=float, default=5.0)
     parser.add_argument("--allow-loopback", action="store_true", default=False)
     args = parser.parse_args(argv)
+    if args.preview_port is None:
+        try:
+            preview_port = resolve_port_env()
+        except ValueError as exc:
+            parser.error(str(exc))
+    else:
+        try:
+            preview_port = _parse_port(args.preview_port, "--preview-port")
+        except ValueError as exc:
+            parser.error(str(exc))
     return RunConfig(
         binary=args.binary,
         preview_host=args.preview_host,
-        preview_port=args.preview_port,
+        preview_port=preview_port,
         relay_port=args.relay_port,
         socks_port=args.socks_port,
         http_port=args.http_port,
