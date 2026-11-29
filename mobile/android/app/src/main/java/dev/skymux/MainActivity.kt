@@ -323,14 +323,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         directTabBtn = TextView(this).apply {
-            text = "Direct (Free)"
+            text = "Direct (No Server)"
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             setPadding(dp(16), dp(8), dp(16), dp(8))
             setOnClickListener { selectMode(CredentialStore.MODE_DIRECT) }
         }
         relayTabBtn = TextView(this).apply {
-            text = "Relay (8× Speed)"
+            text = "⚡ 8× Turbo Boost"
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             setPadding(dp(16), dp(8), dp(16), dp(8))
@@ -1455,7 +1455,22 @@ class MainActivity : AppCompatActivity() {
                 val streams = m.optLong("total_streams_opened", 0)
                 carrierDotsRow.visibility = View.GONE
                 quickProbeBtn.visibility = View.GONE
-                upgradeHint.visibility = if (store.hasRelay()) View.GONE else View.VISIBLE
+                val struggling = rtt >= 350.0 || wins >= 3L
+                if (!store.hasRelay() && struggling) {
+                    upgradeHint.text = String.format(
+                        Locale.US,
+                        "🛰 Satellite lag detected (%.0f ms RTT · %d stalls) — Tap to enable ⚡ 8× Turbo Boost",
+                        rtt, wins
+                    )
+                    upgradeHint.setTextColor(Color.parseColor("#FBBF24"))
+                    upgradeHint.visibility = View.VISIBLE
+                } else if (!store.hasRelay()) {
+                    upgradeHint.text = "Direct Mode works with no server · Need 8× speed? Tap ⚡ 8× Turbo Boost"
+                    upgradeHint.setTextColor(Color.parseColor("#93C5FD"))
+                    upgradeHint.visibility = View.VISIBLE
+                } else {
+                    upgradeHint.visibility = View.GONE
+                }
                 telemetrySummary.text = String.format(
                     Locale.US,
                     "Direct Mode  ·  %d DNS hits  ·  %d hedged saves\n%d connections  ·  %.0f ms connect  ·  ↑%d KB / ↓%d KB",
@@ -1463,7 +1478,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 renderHeroState(
                     title = "Connected (Direct)",
-                    subtitle = "Local DNS cache + hedged TCP retry active",
+                    subtitle = "Standalone acceleration active · No server required",
                     accent = COLOR_BLUE,
                     isOn = true,
                 )
@@ -1596,7 +1611,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val APP_VERSION = "0.6.6"
+        private const val APP_VERSION = "0.6.7"
         private const val DEFAULT_RELAY_HOST = "skymux.replit.app"
         private const val DEFAULT_RELAY_URL = "wss://skymux.replit.app/mux"
         private const val COLOR_BG = "#090D16"

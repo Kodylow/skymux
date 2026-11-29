@@ -113,7 +113,7 @@ enum KeychainStore {
 final class SkyMuxController: ObservableObject {
     static let defaultRelayHost = "skymux.replit.app"
     static let defaultRelayURL = "wss://skymux.replit.app/mux"
-    static let appVersion = "0.6.6"
+    static let appVersion = "0.6.7"
 
     @Published var running = false
     @Published var connecting = false
@@ -124,6 +124,7 @@ final class SkyMuxController: ObservableObject {
 
     @Published var showSetupSheet = false
     @Published var sourceTab: RelaySourceTab = .managed
+    @Published var turboPromptDismissed = false
 
     // Managed zero-PII pass state
     @Published var passActive = false
@@ -164,6 +165,19 @@ final class SkyMuxController: ObservableObject {
     var isUsingDefaultManagedRelay: Bool {
         relayUrl.contains(Self.defaultRelayHost) &&
         (KeychainStore.load(account: "relay_auth_token")?.uppercased().hasPrefix("SKYMUX-") == true)
+    }
+
+    var shouldSuggestTurboBoost: Bool {
+        guard running, mode == .direct, !turboPromptDismissed, let s = status else { return false }
+        return s.avg_rtt_ms >= 350.0 || s.hedged_failovers >= 3 || s.blackhole_evictions >= 1
+    }
+
+    var turboSuggestReason: String {
+        guard let s = status else { return "Slow satellite link detected" }
+        if s.avg_rtt_ms >= 350.0 {
+            return String(format: "High satellite latency detected (%.0f ms RTT)", s.avg_rtt_ms)
+        }
+        return "Stalled sockets detected (\(s.hedged_failovers) hedged saves)"
     }
 
     var passTimeRemainingText: String? {
@@ -597,7 +611,11 @@ struct SkyMuxPopoverView: View {
             VStack(alignment: .leading, spacing: 14) {
                 headerBar
                 heroSwitchCard
-                modeSwitcherBar
+                turboBoostToggleCard
+
+                if ctrl.shouldSuggestTurboBoost {
+                    smartTurboSuggestBanner
+                }
 
                 if ctrl.running {
                     liveTelemetryCard
@@ -709,12 +727,14 @@ struct SkyMuxPopoverView: View {
 
             VStack(spacing: 3) {
                 Text(ctrl.running
-                     ? (ctrl.mode == .relay ? "Accelerated · 8× Relay" : "Connected · Direct Mode")
-                     : "Disconnected")
+                     ? (ctrl.mode == .relay ? "8× Turbo Boost Active" : "Accelerated · Direct Mode")
+                     : "Tap to Accelerate")
                     .font(.title3.bold())
                 Text(ctrl.running
-                     ? (ctrl.proxyEnabled ? "macOS System Proxy active (127.0.0.1:8080)" : "Local SOCKS5 :1080 & HTTP :8080 ready")
-                     : "Tap to beat 600 ms satellite stalls & blackholes")
+                     ? (ctrl.mode == .relay
+                        ? "8 parallel carriers active · macOS Proxy ready"
+                        : "Standalone Direct Mode · No server required")
+                     : "Works standalone in Direct Mode (free, zero setup)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -741,32 +761,88 @@ struct SkyMuxPopoverView: View {
             .background(Color.primary.opacity(0.06), in: Capsule())
     }
 
-    // MARK: 2-Tab Mode Switcher
+    // MARK: Optional 8× Turbo Boost Toggle (Direct-First UX)
 
-    private var modeSwitcherBar: some View {
-        HStack(spacing: 6) {
-            ForEach(ConnectionMode.allCases, id: \.self) { m in
-                let active = ctrl.mode == m
-                Button {
-                    ctrl.selectMode(m)
-                } label: {
-                    Text(m.label)
+    private var turboBoostToggleCard: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text("⚡ 8× Turbo Boost")
                         .font(.caption.bold())
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                    Text(ctrl.mode == .relay ? "ON" : "OPTIONAL")
+                        .font(.system(size: 9, weight: .bold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
                         .background(
-                            active ? Color.blue.opacity(0.2) : Color.primary.opacity(0.04),
-                            in: RoundedRectangle(cornerRadius: 10)
+                            ctrl.mode == .relay ? Color.blue.opacity(0.22) : Color.primary.opacity(0.08),
+                            in: Capsule()
                         )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .strokeBorder(active ? Color.blue : Color.clear, lineWidth: 1)
-                        )
-                        .foregroundStyle(active ? .blue : .secondary)
+                        .foregroundStyle(ctrl.mode == .relay ? .blue : .secondary)
                 }
+                Text(ctrl.mode == .relay
+                     ? "Striping traffic across 8 parallel carriers"
+                     : "Optional relay to beat airline per-flow caps & blackholes")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Toggle("", isOn: Binding(
+                get: { ctrl.mode == .relay },
+                set: { wantTurbo in
+                    ctrl.selectMode(wantTurbo ? .relay : .direct)
+                }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+        }
+        .padding(11)
+        .background(
+            ctrl.mode == .relay ? Color.blue.opacity(0.10) : Color.primary.opacity(0.04),
+            in: RoundedRectangle(cornerRadius: 12)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(ctrl.mode == .relay ? Color.blue.opacity(0.45) : Color.clear, lineWidth: 1)
+        )
+    }
+
+    // MARK: Smart Auto-Suggest Banner (Only appears when Direct Mode sees satellite lag/stalls)
+
+    private var smartTurboSuggestBanner: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("🛰 \(ctrl.turboSuggestReason)")
+                .font(.caption.bold())
+                .foregroundStyle(.orange)
+            Text("Enable 8× Turbo Boost to stripe across 8 parallel carriers and bypass cabin Wi-Fi per-flow throttling.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Button("⚡ Enable 8× Turbo Boost") {
+                    ctrl.selectMode(.relay)
+                }
+                .font(.caption2.bold())
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.blue, in: RoundedRectangle(cornerRadius: 7))
+                .foregroundStyle(.white)
+                .buttonStyle(.plain)
+
+                Button("Dismiss") {
+                    ctrl.turboPromptDismissed = true
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
                 .buttonStyle(.plain)
             }
         }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11)
+                .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+        )
     }
 
     // MARK: Live 8-Carrier Telemetry Card
