@@ -26,6 +26,10 @@ pub const DEFAULT_MAX_EDGE_RESPONSE_BYTES: usize = MAX_FRAME_LEN;
 pub const DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER: usize = 64;
 pub const DEFAULT_DNS_CACHE_MAX_ENTRIES: usize = 1024;
 pub const DEFAULT_MAX_CONNECTIONS: usize = 256;
+pub const MAX_ALLOWED_EDGE_RESPONSE_BYTES: usize = MAX_FRAME_LEN;
+pub const MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER: usize = 1024;
+pub const MAX_ALLOWED_DNS_CACHE_ENTRIES: usize = 65_536;
+pub const MAX_ALLOWED_CONNECTIONS: usize = 65_536;
 pub const DEFAULT_EDGE_REQUEST_TIMEOUT_SECS: u64 = 15;
 pub const MIN_AUTH_TOKEN_LEN: usize = 32;
 pub const DEFAULT_AUTH_FAILURE_THRESHOLD: u32 = 5;
@@ -97,6 +101,27 @@ impl Default for RelayConfig {
             max_pings_per_sec: DEFAULT_MAX_PINGS_PER_SEC,
             max_frames_per_sec: DEFAULT_MAX_FRAMES_PER_SEC,
         }
+    }
+}
+
+impl RelayConfig {
+    pub fn effective_max_connections(&self) -> usize {
+        self.max_connections.clamp(1, MAX_ALLOWED_CONNECTIONS)
+    }
+
+    pub fn effective_max_edge_requests_per_carrier(&self) -> usize {
+        self.max_edge_requests_per_carrier
+            .clamp(1, MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER)
+    }
+
+    pub fn effective_max_edge_response_bytes(&self) -> usize {
+        self.max_edge_response_bytes
+            .clamp(1, MAX_ALLOWED_EDGE_RESPONSE_BYTES)
+    }
+
+    pub fn effective_dns_cache_max_entries(&self) -> usize {
+        self.dns_cache_max_entries
+            .min(MAX_ALLOWED_DNS_CACHE_ENTRIES)
     }
 }
 
@@ -314,7 +339,7 @@ impl DnsCache {
     fn new(ttl_secs: u64, max_entries: usize) -> Self {
         Self {
             ttl: Duration::from_secs(ttl_secs),
-            max_entries,
+            max_entries: max_entries.min(MAX_ALLOWED_DNS_CACHE_ENTRIES),
             entries: RwLock::new(HashMap::new()),
         }
     }
@@ -426,8 +451,12 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
     } else {
         config.dns_cache_ttl_secs
     };
-    let dns_cache = Arc::new(DnsCache::new(dns_ttl, config.dns_cache_max_entries));
-    let conn_sem = Arc::new(Semaphore::new(config.max_connections.max(1)));
+    let dns_cache = Arc::new(DnsCache::new(
+        dns_ttl,
+        config.effective_dns_cache_max_entries(),
+    ));
+    let max_connections = config.effective_max_connections();
+    let conn_sem = Arc::new(Semaphore::new(max_connections));
     let auth_limiter = Arc::new(IpAuthRateLimiter::from_config(&config));
     let active_interactive = Arc::new(AtomicUsize::new(0));
     let config = Arc::new(config);
@@ -456,7 +485,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
             if !config.zero_knowledge {
                 warn!(
                     %peer,
-                    max_connections = config.max_connections,
+                    max_connections,
                     "mTLS carrier rejected: connection cap reached"
                 );
             }
@@ -541,8 +570,12 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
     } else {
         config.dns_cache_ttl_secs
     };
-    let dns_cache = Arc::new(DnsCache::new(dns_ttl, config.dns_cache_max_entries));
-    let conn_sem = Arc::new(Semaphore::new(config.max_connections.max(1)));
+    let dns_cache = Arc::new(DnsCache::new(
+        dns_ttl,
+        config.effective_dns_cache_max_entries(),
+    ));
+    let max_connections = config.effective_max_connections();
+    let conn_sem = Arc::new(Semaphore::new(max_connections));
     let auth_limiter = Arc::new(IpAuthRateLimiter::from_config(&config));
     let config = Arc::new(config);
     let auth_token = Arc::new(auth_token);
@@ -571,7 +604,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
             if !config.zero_knowledge {
                 warn!(
                     %peer,
-                    max_connections = config.max_connections,
+                    max_connections,
                     "ws carrier rejected: connection cap reached"
                 );
             }
@@ -798,7 +831,9 @@ where
     });
 
     let streams: Arc<Mutex<HashMap<u32, StreamHandle>>> = Arc::new(Mutex::new(HashMap::new()));
-    let edge_sem = Arc::new(Semaphore::new(config.max_edge_requests_per_carrier.max(1)));
+    let edge_sem = Arc::new(Semaphore::new(
+        config.effective_max_edge_requests_per_carrier(),
+    ));
     let mut edge_tasks = tokio::task::JoinSet::new();
     let mut stream_tasks = tokio::task::JoinSet::new();
     let mut ping_limiter = WindowCounter::new(config.max_pings_per_sec);
@@ -1239,7 +1274,7 @@ async fn run_edge_request_inner(
         };
     let _ = tcp.set_nodelay(true);
 
-    let max_resp = config.max_edge_response_bytes.max(1);
+    let max_resp = config.effective_max_edge_response_bytes();
     let fetch_res: Result<Vec<u8>> = if https {
         let sn = match parse_server_name(&host) {
             Ok(s) => s,
@@ -2639,5 +2674,62 @@ mod tests {
         drop(c_rd);
         let _ = tokio::time::timeout(Duration::from_secs(2), carrier_task).await;
         origin_task.abort();
+    }
+
+    #[test]
+    fn relay_config_effective_limits_clamp_zero_and_oversized_values() {
+        let defaults = RelayConfig::default();
+        assert_eq!(
+            defaults.effective_max_connections(),
+            DEFAULT_MAX_CONNECTIONS
+        );
+        assert_eq!(
+            defaults.effective_max_edge_requests_per_carrier(),
+            DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER
+        );
+        assert_eq!(
+            defaults.effective_max_edge_response_bytes(),
+            DEFAULT_MAX_EDGE_RESPONSE_BYTES
+        );
+        assert_eq!(
+            defaults.effective_dns_cache_max_entries(),
+            DEFAULT_DNS_CACHE_MAX_ENTRIES
+        );
+
+        let zeroed = RelayConfig {
+            max_connections: 0,
+            max_edge_requests_per_carrier: 0,
+            max_edge_response_bytes: 0,
+            dns_cache_max_entries: 0,
+            ..RelayConfig::default()
+        };
+        assert_eq!(zeroed.effective_max_connections(), 1);
+        assert_eq!(zeroed.effective_max_edge_requests_per_carrier(), 1);
+        assert_eq!(zeroed.effective_max_edge_response_bytes(), 1);
+        assert_eq!(zeroed.effective_dns_cache_max_entries(), 0);
+
+        let oversized = RelayConfig {
+            max_connections: usize::MAX,
+            max_edge_requests_per_carrier: usize::MAX,
+            max_edge_response_bytes: usize::MAX,
+            dns_cache_max_entries: usize::MAX,
+            ..RelayConfig::default()
+        };
+        assert_eq!(
+            oversized.effective_max_connections(),
+            MAX_ALLOWED_CONNECTIONS
+        );
+        assert_eq!(
+            oversized.effective_max_edge_requests_per_carrier(),
+            MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER
+        );
+        assert_eq!(
+            oversized.effective_max_edge_response_bytes(),
+            MAX_ALLOWED_EDGE_RESPONSE_BYTES
+        );
+        assert_eq!(
+            oversized.effective_dns_cache_max_entries(),
+            MAX_ALLOWED_DNS_CACHE_ENTRIES
+        );
     }
 }

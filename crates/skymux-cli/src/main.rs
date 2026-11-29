@@ -7,7 +7,12 @@ use skymux_proto::{
     build_client_tls_config, build_https_server_tls_config, build_server_tls_config,
     generate_mtls_pki, parse_server_name, tune_tcp_stream, EgressPolicy, PROTO_MAGIC,
 };
-use skymux_relay::{run_relay, run_ws_relay, RelayConfig};
+use skymux_relay::{
+    run_relay, run_ws_relay, RelayConfig, DEFAULT_DNS_CACHE_MAX_ENTRIES, DEFAULT_MAX_CONNECTIONS,
+    DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER, DEFAULT_MAX_EDGE_RESPONSE_BYTES,
+    MAX_ALLOWED_CONNECTIONS, MAX_ALLOWED_DNS_CACHE_ENTRIES, MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER,
+    MAX_ALLOWED_EDGE_RESPONSE_BYTES,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,6 +31,83 @@ use tracing_subscriber::EnvFilter;
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+fn parse_bounded_usize(raw: &str, flag: &str, max: usize) -> std::result::Result<usize, String> {
+    let val: usize = raw
+        .parse()
+        .map_err(|_| format!("{flag} must be a positive integer between 1 and {max}"))?;
+    if val == 0 || val > max {
+        return Err(format!("{flag} must be between 1 and {max} (got {val})"));
+    }
+    Ok(val)
+}
+
+fn parse_max_connections(raw: &str) -> std::result::Result<usize, String> {
+    parse_bounded_usize(raw, "--max-connections", MAX_ALLOWED_CONNECTIONS)
+}
+
+fn parse_max_edge_requests_per_carrier(raw: &str) -> std::result::Result<usize, String> {
+    parse_bounded_usize(
+        raw,
+        "--max-edge-requests-per-carrier",
+        MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER,
+    )
+}
+
+fn parse_max_edge_response_bytes(raw: &str) -> std::result::Result<usize, String> {
+    parse_bounded_usize(
+        raw,
+        "--max-edge-response-bytes",
+        MAX_ALLOWED_EDGE_RESPONSE_BYTES,
+    )
+}
+
+fn parse_dns_cache_max_entries(raw: &str) -> std::result::Result<usize, String> {
+    parse_bounded_usize(
+        raw,
+        "--dns-cache-max-entries",
+        MAX_ALLOWED_DNS_CACHE_ENTRIES,
+    )
+}
+
+#[derive(clap::Args, Debug, Clone)]
+struct RelayLimitsArgs {
+    /// Maximum concurrent client carrier connections accepted by the relay
+    #[arg(
+        long,
+        env = "SKYMUX_MAX_CONNECTIONS",
+        default_value_t = DEFAULT_MAX_CONNECTIONS,
+        value_parser = parse_max_connections,
+    )]
+    max_connections: usize,
+
+    /// Maximum concurrent 1-RTT Edge HTTP requests per carrier
+    #[arg(
+        long,
+        env = "SKYMUX_MAX_EDGE_REQUESTS_PER_CARRIER",
+        default_value_t = DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER,
+        value_parser = parse_max_edge_requests_per_carrier,
+    )]
+    max_edge_requests_per_carrier: usize,
+
+    /// Maximum 1-RTT Edge HTTP response size in bytes (capped at protocol frame limit)
+    #[arg(
+        long,
+        env = "SKYMUX_MAX_EDGE_RESPONSE_BYTES",
+        default_value_t = DEFAULT_MAX_EDGE_RESPONSE_BYTES,
+        value_parser = parse_max_edge_response_bytes,
+    )]
+    max_edge_response_bytes: usize,
+
+    /// Maximum entries retained in the relay DNS cache (when DNS caching is enabled)
+    #[arg(
+        long,
+        env = "SKYMUX_DNS_CACHE_MAX_ENTRIES",
+        default_value_t = DEFAULT_DNS_CACHE_MAX_ENTRIES,
+        value_parser = parse_dns_cache_max_entries,
+    )]
+    dns_cache_max_entries: usize,
 }
 
 #[derive(Subcommand)]
@@ -66,6 +148,8 @@ enum Cmd {
         /// Force blind zero-knowledge mode (enabled by default unless --allow-edge-tls is set)
         #[arg(long, env = "SKYMUX_ZERO_KNOWLEDGE", default_value_t = false)]
         zero_knowledge: bool,
+        #[command(flatten)]
+        limits: RelayLimitsArgs,
     },
 
     /// Run a WebSocket relay (for Replit Reserved VM or behind HTTPS-only airline firewalls)
@@ -93,6 +177,8 @@ enum Cmd {
         /// Force blind zero-knowledge mode (enabled by default for relay-ws unless --allow-edge-tls is set)
         #[arg(long, env = "SKYMUX_ZERO_KNOWLEDGE", default_value_t = false)]
         zero_knowledge: bool,
+        #[command(flatten)]
+        limits: RelayLimitsArgs,
     },
 
     /// Run the local client (SOCKS5 + HTTP CONNECT + 1-RTT Edge Gateway + Flight Deck UI)
@@ -348,6 +434,7 @@ fn build_relay_config(
     edge_ca_cert: Option<PathBuf>,
     allow_edge_tls: bool,
     zero_knowledge: bool,
+    limits: RelayLimitsArgs,
 ) -> RelayConfig {
     let effective_zero_knowledge = zero_knowledge || !allow_edge_tls;
     RelayConfig {
@@ -367,8 +454,12 @@ fn build_relay_config(
         } else {
             dns_cache_ttl
         },
+        dns_cache_max_entries: limits.dns_cache_max_entries,
         priority_scheduling,
         max_streams_per_carrier: 256,
+        max_edge_requests_per_carrier: limits.max_edge_requests_per_carrier,
+        max_edge_response_bytes: limits.max_edge_response_bytes,
+        max_connections: limits.max_connections,
         edge_ca_cert: if effective_zero_knowledge {
             None
         } else {
@@ -463,6 +554,7 @@ async fn main() -> Result<()> {
             edge_ca_cert,
             allow_edge_tls,
             zero_knowledge,
+            limits,
         } => {
             let tls_cfg = build_server_tls_config(&ca_cert, &cert, &key)?;
             let relay_cfg = build_relay_config(
@@ -475,6 +567,7 @@ async fn main() -> Result<()> {
                 edge_ca_cert,
                 allow_edge_tls,
                 zero_knowledge,
+                limits,
             );
             run_relay(relay_cfg, tls_cfg).await?;
         }
@@ -489,6 +582,7 @@ async fn main() -> Result<()> {
             edge_ca_cert,
             allow_edge_tls,
             zero_knowledge,
+            limits,
         } => {
             let listen_addr = resolve_relay_ws_listen(listen, std::env::var("PORT"))?;
             let relay_cfg = build_relay_config(
@@ -501,6 +595,7 @@ async fn main() -> Result<()> {
                 edge_ca_cert,
                 allow_edge_tls,
                 zero_knowledge,
+                limits,
             );
             run_ws_relay(relay_cfg, auth_token).await?;
         }
@@ -1031,6 +1126,34 @@ fn handle_macos_proxy(action: MacosProxyAction) -> Result<()> {
 mod tests {
     use super::*;
 
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct EnvGuard {
+        saved: Vec<(&'static str, Option<String>)>,
+    }
+
+    impl EnvGuard {
+        fn set(vars: &[(&'static str, &str)]) -> Self {
+            let mut saved = Vec::with_capacity(vars.len());
+            for &(k, v) in vars {
+                saved.push((k, std::env::var(k).ok()));
+                std::env::set_var(k, v);
+            }
+            Self { saved }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, prev) in self.saved.iter().rev() {
+                match prev {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
     #[test]
     fn parses_networksetup_output_accurately() {
         let sample = "Enabled: Yes\nServer: proxy.corp.internal\nPort: 8888\nAuthenticated Proxy Enabled: 0\n";
@@ -1047,6 +1170,7 @@ mod tests {
 
     #[test]
     fn relay_and_relay_ws_cli_default_to_zero_knowledge_until_explicit_edge_opt_in() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let cli = Cli::try_parse_from([
             "skymux",
             "relay",
@@ -1071,6 +1195,7 @@ mod tests {
                 edge_ca_cert,
                 allow_edge_tls,
                 zero_knowledge,
+                limits,
                 ..
             } => {
                 assert!(!allow_edge_tls);
@@ -1084,11 +1209,19 @@ mod tests {
                     edge_ca_cert,
                     allow_edge_tls,
                     zero_knowledge,
+                    limits,
                 );
                 assert!(cfg.zero_knowledge);
                 assert_eq!(cfg.dns_cache_ttl_secs, 0);
                 assert_eq!(cfg.egress_policy.allowed_ports, Some(vec![443]));
                 assert!(cfg.edge_ca_cert.is_none());
+                assert_eq!(cfg.max_connections, DEFAULT_MAX_CONNECTIONS);
+                assert_eq!(
+                    cfg.max_edge_requests_per_carrier,
+                    DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER
+                );
+                assert_eq!(cfg.max_edge_response_bytes, DEFAULT_MAX_EDGE_RESPONSE_BYTES);
+                assert_eq!(cfg.dns_cache_max_entries, DEFAULT_DNS_CACHE_MAX_ENTRIES);
             }
             _ => panic!("unexpected command"),
         }
@@ -1118,6 +1251,7 @@ mod tests {
                 edge_ca_cert,
                 allow_edge_tls,
                 zero_knowledge,
+                limits,
                 ..
             } => {
                 assert!(allow_edge_tls);
@@ -1131,6 +1265,7 @@ mod tests {
                     edge_ca_cert,
                     allow_edge_tls,
                     zero_knowledge,
+                    limits,
                 );
                 assert!(!cfg.zero_knowledge);
                 assert_eq!(cfg.dns_cache_ttl_secs, 60);
@@ -1158,6 +1293,7 @@ mod tests {
                 edge_ca_cert,
                 allow_edge_tls,
                 zero_knowledge,
+                limits,
                 ..
             } => {
                 let listen_addr =
@@ -1173,10 +1309,18 @@ mod tests {
                     edge_ca_cert,
                     allow_edge_tls,
                     zero_knowledge,
+                    limits,
                 );
                 assert!(cfg.zero_knowledge);
                 assert_eq!(cfg.dns_cache_ttl_secs, 0);
                 assert_eq!(cfg.egress_policy.allowed_ports, Some(vec![443]));
+                assert_eq!(cfg.max_connections, DEFAULT_MAX_CONNECTIONS);
+                assert_eq!(
+                    cfg.max_edge_requests_per_carrier,
+                    DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER
+                );
+                assert_eq!(cfg.max_edge_response_bytes, DEFAULT_MAX_EDGE_RESPONSE_BYTES);
+                assert_eq!(cfg.dns_cache_max_entries, DEFAULT_DNS_CACHE_MAX_ENTRIES);
             }
             _ => panic!("unexpected command"),
         }
@@ -1258,6 +1402,231 @@ mod tests {
         assert!(err.to_string().contains("--control-tls-cert"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relay_and_relay_ws_accept_custom_limit_flags() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let cli = Cli::try_parse_from([
+            "skymux",
+            "relay",
+            "--ca-cert",
+            "ca.crt",
+            "--cert",
+            "relay.crt",
+            "--key",
+            "relay.key",
+            "--max-connections",
+            "512",
+            "--max-edge-requests-per-carrier",
+            "32",
+            "--max-edge-response-bytes",
+            "1048576",
+            "--dns-cache-max-entries",
+            "2048",
+        ])
+        .unwrap();
+        match cli.cmd {
+            Cmd::Relay {
+                listen,
+                allow_loopback,
+                allow_private,
+                dns_cache_ttl,
+                priority_scheduling,
+                mss,
+                edge_ca_cert,
+                allow_edge_tls,
+                zero_knowledge,
+                limits,
+                ..
+            } => {
+                let cfg = build_relay_config(
+                    listen,
+                    allow_loopback,
+                    allow_private,
+                    dns_cache_ttl,
+                    priority_scheduling,
+                    mss,
+                    edge_ca_cert,
+                    allow_edge_tls,
+                    zero_knowledge,
+                    limits,
+                );
+                assert_eq!(cfg.max_connections, 512);
+                assert_eq!(cfg.max_edge_requests_per_carrier, 32);
+                assert_eq!(cfg.max_edge_response_bytes, 1_048_576);
+                assert_eq!(cfg.dns_cache_max_entries, 2048);
+            }
+            _ => panic!("unexpected command"),
+        }
+
+        let cli_ws = Cli::try_parse_from([
+            "skymux",
+            "relay-ws",
+            "--auth-token",
+            "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e",
+            "--max-connections",
+            "128",
+            "--max-edge-requests-per-carrier",
+            "16",
+            "--max-edge-response-bytes",
+            "524288",
+            "--dns-cache-max-entries",
+            "512",
+        ])
+        .unwrap();
+        match cli_ws.cmd {
+            Cmd::RelayWs {
+                listen,
+                allow_loopback,
+                allow_private,
+                dns_cache_ttl,
+                priority_scheduling,
+                mss,
+                edge_ca_cert,
+                allow_edge_tls,
+                zero_knowledge,
+                limits,
+                ..
+            } => {
+                let cfg = build_relay_config(
+                    listen,
+                    allow_loopback,
+                    allow_private,
+                    dns_cache_ttl,
+                    priority_scheduling,
+                    mss,
+                    edge_ca_cert,
+                    allow_edge_tls,
+                    zero_knowledge,
+                    limits,
+                );
+                assert_eq!(cfg.max_connections, 128);
+                assert_eq!(cfg.max_edge_requests_per_carrier, 16);
+                assert_eq!(cfg.max_edge_response_bytes, 524_288);
+                assert_eq!(cfg.dns_cache_max_entries, 512);
+            }
+            _ => panic!("unexpected command"),
+        }
+    }
+
+    #[test]
+    fn relay_and_relay_ws_reject_zero_and_out_of_range_limits() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let bad_cases: &[(&str, String)] = &[
+            ("--max-connections", "0".to_string()),
+            ("--max-connections", "-1".to_string()),
+            ("--max-connections", "abc".to_string()),
+            (
+                "--max-connections",
+                (MAX_ALLOWED_CONNECTIONS + 1).to_string(),
+            ),
+            ("--max-edge-requests-per-carrier", "0".to_string()),
+            (
+                "--max-edge-requests-per-carrier",
+                (MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER + 1).to_string(),
+            ),
+            ("--max-edge-response-bytes", "0".to_string()),
+            (
+                "--max-edge-response-bytes",
+                (MAX_ALLOWED_EDGE_RESPONSE_BYTES + 1).to_string(),
+            ),
+            ("--dns-cache-max-entries", "0".to_string()),
+            (
+                "--dns-cache-max-entries",
+                (MAX_ALLOWED_DNS_CACHE_ENTRIES + 1).to_string(),
+            ),
+        ];
+
+        for (flag, val) in bad_cases {
+            let res_relay = Cli::try_parse_from([
+                "skymux",
+                "relay",
+                "--ca-cert",
+                "ca.crt",
+                "--cert",
+                "relay.crt",
+                "--key",
+                "relay.key",
+                flag,
+                val,
+            ]);
+            assert!(res_relay.is_err(), "relay should reject {flag}={val}");
+
+            let res_ws = Cli::try_parse_from([
+                "skymux",
+                "relay-ws",
+                "--auth-token",
+                "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e",
+                flag,
+                val,
+            ]);
+            assert!(res_ws.is_err(), "relay-ws should reject {flag}={val}");
+        }
+    }
+
+    #[test]
+    fn relay_limits_respect_env_vars_and_flag_override() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvGuard::set(&[
+            ("SKYMUX_MAX_CONNECTIONS", "400"),
+            ("SKYMUX_MAX_EDGE_REQUESTS_PER_CARRIER", "24"),
+            ("SKYMUX_MAX_EDGE_RESPONSE_BYTES", "262144"),
+            ("SKYMUX_DNS_CACHE_MAX_ENTRIES", "256"),
+        ]);
+
+        let parsed_ws = Cli::try_parse_from([
+            "skymux",
+            "relay-ws",
+            "--auth-token",
+            "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e",
+            "--max-connections",
+            "500",
+        ]);
+        let parsed_relay = Cli::try_parse_from([
+            "skymux",
+            "relay",
+            "--ca-cert",
+            "ca.crt",
+            "--cert",
+            "relay.crt",
+            "--key",
+            "relay.key",
+        ]);
+
+        // Also verify invalid env var value is rejected
+        std::env::set_var("SKYMUX_MAX_CONNECTIONS", "0");
+        let parsed_bad_env = Cli::try_parse_from([
+            "skymux",
+            "relay-ws",
+            "--auth-token",
+            "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e",
+        ]);
+
+        match parsed_ws.unwrap().cmd {
+            Cmd::RelayWs { limits, .. } => {
+                assert_eq!(limits.max_connections, 500); // CLI flag overrides env var
+                assert_eq!(limits.max_edge_requests_per_carrier, 24);
+                assert_eq!(limits.max_edge_response_bytes, 262_144);
+                assert_eq!(limits.dns_cache_max_entries, 256);
+            }
+            _ => panic!("unexpected command"),
+        }
+
+        match parsed_relay.unwrap().cmd {
+            Cmd::Relay { limits, .. } => {
+                assert_eq!(limits.max_connections, 400);
+                assert_eq!(limits.max_edge_requests_per_carrier, 24);
+                assert_eq!(limits.max_edge_response_bytes, 262_144);
+                assert_eq!(limits.dns_cache_max_entries, 256);
+            }
+            _ => panic!("unexpected command"),
+        }
+
+        assert!(
+            parsed_bad_env.is_err(),
+            "zero SKYMUX_MAX_CONNECTIONS env var should be rejected"
+        );
     }
 
     #[test]
