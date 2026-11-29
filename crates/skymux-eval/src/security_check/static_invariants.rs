@@ -5,7 +5,7 @@ use anyhow::{ensure, Result};
 use std::path::{Path, PathBuf};
 
 const MAX_SRC_FILE_LINES: usize = 750;
-const CANONICAL_CONSTANT_TIME_EQ_PATH: &str = "crates/skymux-proto/src/security.rs";
+const CANONICAL_SECURITY_PATH: &str = "crates/skymux-proto/src/security.rs";
 
 fn collect_files_with_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> Result<()> {
     if !dir.exists() {
@@ -115,24 +115,62 @@ fn check_static_zero_python_invariant(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn line_defines_constant_time_eq(line: &str) -> bool {
+fn is_inside_string_literal(prefix: &str) -> bool {
+    let bytes = prefix.as_bytes();
+    let mut in_string = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && in_string {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            in_string = !in_string;
+        }
+        i += 1;
+    }
+    in_string
+}
+
+fn line_defines_item(
+    line: &str,
+    keyword: &str,
+    name: &str,
+    is_valid_next: impl Fn(Option<char>) -> bool,
+) -> bool {
     let code = line.split("//").next().unwrap_or("");
+    let kw_len = keyword.len();
     let mut search_from = 0;
-    while let Some(rel_idx) = code[search_from..].find("fn ") {
+    while let Some(rel_idx) = code[search_from..].find(keyword) {
         let abs_idx = search_from + rel_idx;
-        let quotes_before = code[..abs_idx].bytes().filter(|&b| b == b'"').count();
-        if quotes_before % 2 == 0 {
-            let after_fn = code[abs_idx + 3..].trim_start();
-            if let Some(after_name) = after_fn.strip_prefix("constant_time_eq") {
-                let next_ch = after_name.chars().next();
-                if matches!(next_ch, Some('(' | '<')) || next_ch.is_some_and(char::is_whitespace) {
+        let boundary_before = abs_idx == 0
+            || (!code.as_bytes()[abs_idx - 1].is_ascii_alphanumeric()
+                && code.as_bytes()[abs_idx - 1] != b'_');
+        if boundary_before && !is_inside_string_literal(&code[..abs_idx]) {
+            let after_kw = code[abs_idx + kw_len..].trim_start();
+            if let Some(after_name) = after_kw.strip_prefix(name) {
+                if is_valid_next(after_name.chars().next()) {
                     return true;
                 }
             }
         }
-        search_from = abs_idx + 3;
+        search_from = abs_idx + kw_len;
     }
     false
+}
+
+fn line_defines_constant_time_eq(line: &str) -> bool {
+    line_defines_item(line, "fn ", "constant_time_eq", |next_ch| {
+        matches!(next_ch, Some('(' | '<')) || next_ch.is_some_and(char::is_whitespace)
+    })
+}
+
+fn line_defines_per_ip_rate_limiter(line: &str) -> bool {
+    line_defines_item(line, "struct ", "PerIpRateLimiter", |next_ch| {
+        next_ch.is_none()
+            || matches!(next_ch, Some('{' | '(' | '<' | ';'))
+            || next_ch.is_some_and(char::is_whitespace)
+    })
 }
 
 pub(super) fn check_static_architectural_hygiene(root: &Path) -> Result<()> {
@@ -172,24 +210,33 @@ pub(super) fn check_static_architectural_hygiene(root: &Path) -> Result<()> {
         oversized.join("\n")
     );
 
-    // 2. Only one canonical `constant_time_eq` implementation may exist across crates/.
+    // 2. Only one canonical `constant_time_eq` and `PerIpRateLimiter` may exist across crates/.
     let mut all_crate_rs = Vec::new();
     collect_files_with_ext(&crates_dir, "rs", &mut all_crate_rs)?;
     all_crate_rs.sort();
 
-    let mut defs = Vec::new();
+    let mut ct_eq_defs = Vec::new();
+    let mut rate_limiter_defs = Vec::new();
     for file in &all_crate_rs {
         let content = std::fs::read_to_string(file)?;
         let rel = file.strip_prefix(root).unwrap_or(file);
+        let rel_norm = rel.to_string_lossy().replace('\\', "/");
         for (idx, line) in content.lines().enumerate() {
             if line_defines_constant_time_eq(line) {
-                defs.push((rel.to_string_lossy().replace('\\', "/"), idx + 1));
+                ct_eq_defs.push((rel_norm.clone(), idx + 1));
+            }
+            if line_defines_per_ip_rate_limiter(line) {
+                rate_limiter_defs.push((rel_norm.clone(), idx + 1));
             }
         }
     }
     ensure!(
-        defs.len() == 1 && defs[0].0 == CANONICAL_CONSTANT_TIME_EQ_PATH,
-        "FAIL: expected exactly one canonical `fn constant_time_eq` in {CANONICAL_CONSTANT_TIME_EQ_PATH}, found: {defs:?}"
+        ct_eq_defs.len() == 1 && ct_eq_defs[0].0 == CANONICAL_SECURITY_PATH,
+        "FAIL: expected exactly one canonical `fn constant_time_eq` in {CANONICAL_SECURITY_PATH}, found: {ct_eq_defs:?}"
+    );
+    ensure!(
+        rate_limiter_defs.len() == 1 && rate_limiter_defs[0].0 == CANONICAL_SECURITY_PATH,
+        "FAIL: expected exactly one canonical `struct PerIpRateLimiter` in {CANONICAL_SECURITY_PATH}, found: {rate_limiter_defs:?}"
     );
 
     Ok(())
@@ -210,7 +257,7 @@ pub(super) fn run_static_invariants(root: &Path) -> Result<()> {
 
     check_static_architectural_hygiene(root)?;
     println!(
-        "SEC 19 (static architectural hygiene: <= {MAX_SRC_FILE_LINES} LOC & single constant_time_eq): PASS"
+        "SEC 19 (static architectural hygiene: <= {MAX_SRC_FILE_LINES} LOC, single constant_time_eq & PerIpRateLimiter): PASS"
     );
 
     Ok(())
@@ -228,7 +275,10 @@ mod tests {
         std::fs::create_dir_all(proto_sec.parent().unwrap()).unwrap();
         std::fs::write(
             &proto_sec,
-            "pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool { a == b }\n",
+            concat!(
+                "pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool { a == b }\n",
+                "pub struct PerIpRateLimiter;\n",
+            ),
         )
         .unwrap();
 
@@ -258,6 +308,32 @@ mod tests {
             err.to_string().contains("canonical `fn constant_time_eq`"),
             "unexpected error: {err}"
         );
+        std::fs::remove_file(&dup_file).unwrap();
+
+        // Duplicate `PerIpRateLimiter` fails.
+        let dup_rl = td.path().join("crates/skymux-eval/src/dup_rl.rs");
+        std::fs::write(&dup_rl, "pub struct PerIpRateLimiter { cap: usize }\n").unwrap();
+        let err = check_static_architectural_hygiene(td.path()).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("canonical `struct PerIpRateLimiter`"),
+            "unexpected error: {err}"
+        );
+        std::fs::remove_file(&dup_rl).unwrap();
+
+        // Misplaced `PerIpRateLimiter` (defined only outside crates/skymux-proto/src/security.rs) fails.
+        std::fs::write(
+            &proto_sec,
+            "pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool { a == b }\n",
+        )
+        .unwrap();
+        std::fs::write(&dup_rl, "pub struct PerIpRateLimiter;\n").unwrap();
+        let err = check_static_architectural_hygiene(td.path()).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("canonical `struct PerIpRateLimiter`"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
@@ -276,6 +352,44 @@ mod tests {
         ));
         assert!(!line_defines_constant_time_eq(
             "    if constant_time_eq(a, b) {"
+        ));
+    }
+
+    #[test]
+    fn per_ip_rate_limiter_detector_ignores_comments_usages_and_prefixed_names() {
+        assert!(line_defines_per_ip_rate_limiter(
+            "pub struct PerIpRateLimiter {"
+        ));
+        assert!(line_defines_per_ip_rate_limiter(
+            "pub(crate) struct PerIpRateLimiter {"
+        ));
+        assert!(line_defines_per_ip_rate_limiter(
+            "    struct PerIpRateLimiter;"
+        ));
+        assert!(line_defines_per_ip_rate_limiter(
+            "pub struct PerIpRateLimiter(usize);"
+        ));
+        assert!(line_defines_per_ip_rate_limiter(
+            "pub struct PerIpRateLimiter<T> {"
+        ));
+        assert!(line_defines_per_ip_rate_limiter(
+            "pub struct PerIpRateLimiter"
+        ));
+        assert!(!line_defines_per_ip_rate_limiter(
+            "pub struct PerIpRateLimiterConfig {"
+        ));
+        assert!(!line_defines_per_ip_rate_limiter(
+            "    // pub struct PerIpRateLimiter {"
+        ));
+        assert!(!line_defines_per_ip_rate_limiter("impl PerIpRateLimiter {"));
+        assert!(!line_defines_per_ip_rate_limiter(
+            "use skymux_proto::security::PerIpRateLimiter;"
+        ));
+        assert!(!line_defines_per_ip_rate_limiter(
+            "    rate_limiter: PerIpRateLimiter,"
+        ));
+        assert!(!line_defines_per_ip_rate_limiter(
+            "    let s = \"struct PerIpRateLimiter {\";"
         ));
     }
 }
