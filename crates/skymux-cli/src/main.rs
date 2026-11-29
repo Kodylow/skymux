@@ -112,6 +112,9 @@ enum Cmd {
         accel_listen: Option<String>,
         #[arg(long)]
         control_listen: Option<String>,
+        /// Bearer token protecting sensitive Flight Deck / control routes (required for non-loopback control_listen)
+        #[arg(long, env = "SKYMUX_CONTROL_TOKEN")]
+        control_auth_token: Option<String>,
         /// Cabin Hub mode: bind SOCKS5/HTTP/Flight Deck on 0.0.0.0 so Android & iOS phones on the same Wi-Fi/hotspot can pair via /proxy.pac
         #[arg(long, default_value_t = false)]
         lan_share: bool,
@@ -359,6 +362,7 @@ async fn main() -> Result<()> {
             http_listen,
             accel_listen,
             control_listen,
+            control_auth_token,
             lan_share,
             optimistic_open,
             priority_scheduling,
@@ -401,6 +405,8 @@ async fn main() -> Result<()> {
                 http_listen: rewrite_lan(http_listen),
                 accel_listen: accel_listen.map(rewrite_lan),
                 control_listen: ctrl,
+                control_auth_token,
+                ..ClientListenConfig::default()
             };
             run_client_listeners(pool, listen_cfg).await?;
         }

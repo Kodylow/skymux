@@ -1,4 +1,7 @@
-use skymux_client::{run_client_listeners, ClientListenConfig};
+use skymux_client::{
+    probe_http_via_edge_pinned, probe_http_via_socks_with_policy, run_client_listeners,
+    ClientListenConfig, ParsedProbeUrl, ProbeError,
+};
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_proto::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, EgressPolicy,
@@ -86,7 +89,17 @@ async fn start_test_origin() -> (SocketAddr, Arc<AtomicUsize>) {
 }
 
 async fn http_get_raw(addr: SocketAddr, req_raw: &str) -> Vec<u8> {
-    let mut s = TcpStream::connect(addr).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut s = loop {
+        match TcpStream::connect(addr).await {
+            Ok(stream) => break stream,
+            Err(e) if Instant::now() < deadline => {
+                let _ = e;
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(e) => panic!("failed to connect to {addr}: {e}"),
+        }
+    };
     s.write_all(req_raw.as_bytes()).await.unwrap();
     let mut out = Vec::new();
     s.read_to_end(&mut out).await.unwrap();
@@ -160,6 +173,7 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
                 http_listen: http_addr.to_string(),
                 accel_listen: Some(accel_addr.to_string()),
                 control_listen: Some(ctrl_addr.to_string()),
+                ..ClientListenConfig::default()
             },
         )
         .await;
@@ -236,6 +250,792 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
     assert!(pac_str.contains("captive.apple.com"));
     assert!(pac_str.contains("*.gogoinflight.com"));
     assert!(pac_str.contains(&format!("PROXY 192.168.1.42:{}", http_addr.port())));
+
+    // 5) Normal local loopback Flight Deck routes still work without a token
+    for route in ["/", "/health", "/status", "/diagnostics/bundle"] {
+        let resp = http_get_raw(
+            ctrl_addr,
+            &format!("GET {route} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        let text = String::from_utf8_lossy(&resp);
+        assert!(
+            text.starts_with("HTTP/1.1 200 OK"),
+            "expected local loopback {route} to return 200 OK, got: {}",
+            text.lines().next().unwrap_or("")
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+fn percent_encode_url(url: &str) -> String {
+    let mut out = String::with_capacity(url.len() * 2);
+    for b in url.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn status_line(resp: &[u8]) -> String {
+    String::from_utf8_lossy(resp)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+async fn start_test_pool(
+    tag: &str,
+    relay_egress: EgressPolicy,
+) -> (std::path::PathBuf, Arc<CarrierPool>) {
+    let tmp = std::env::temp_dir().join(format!("skymux-int-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    generate_mtls_pki(&tmp, &["127.0.0.1".to_string(), "localhost".to_string()]).unwrap();
+
+    let relay_addr = free_addr().await;
+    let srv_tls = build_server_tls_config(
+        &tmp.join("ca.crt"),
+        &tmp.join("relay.crt"),
+        &tmp.join("relay.key"),
+    )
+    .unwrap();
+    let relay_cfg = RelayConfig {
+        listen_addr: relay_addr.to_string(),
+        egress_policy: relay_egress,
+        mss: Some(1280),
+        dns_cache_ttl_secs: 60,
+        priority_scheduling: true,
+        max_streams_per_carrier: 256,
+        edge_ca_cert: None,
+        zero_knowledge: false,
+    };
+    tokio::spawn(async move {
+        let _ = run_relay(relay_cfg, srv_tls).await;
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let cli_tls = build_client_tls_config(
+        &tmp.join("ca.crt"),
+        &tmp.join("client.crt"),
+        &tmp.join("client.key"),
+    )
+    .unwrap();
+    let pool = CarrierPool::start(
+        PoolConfig {
+            relay_addr: relay_addr.to_string(),
+            server_name: "localhost".to_string(),
+            num_carriers: 2,
+            optimistic_open: true,
+            priority_scheduling: true,
+            blackhole_watchdog: true,
+            mss: Some(1280),
+            auth_token: None,
+        },
+        cli_tls,
+    )
+    .unwrap();
+    (tmp, pool)
+}
+
+#[tokio::test]
+async fn control_server_requires_auth_for_public_bind_and_protects_sensitive_routes() {
+    let (tmp, pool) = start_test_pool("ctrl-auth", EgressPolicy::default()).await;
+
+    // 1) Refuses to bind non-loopback control address without control_auth_token
+    let err = run_client_listeners(
+        pool.clone(),
+        ClientListenConfig {
+            socks_listen: "127.0.0.1:0".to_string(),
+            http_listen: "127.0.0.1:0".to_string(),
+            accel_listen: None,
+            control_listen: Some("0.0.0.0:0".to_string()),
+            control_auth_token: None,
+            ..ClientListenConfig::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("control_auth_token"),
+        "expected missing control_auth_token error, got: {err}"
+    );
+
+    // 2) Refuses empty/whitespace control_auth_token
+    let err_empty = run_client_listeners(
+        pool.clone(),
+        ClientListenConfig {
+            socks_listen: "127.0.0.1:0".to_string(),
+            http_listen: "127.0.0.1:0".to_string(),
+            accel_listen: None,
+            control_listen: Some("127.0.0.1:0".to_string()),
+            control_auth_token: Some("   ".to_string()),
+            ..ClientListenConfig::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err_empty.to_string().contains("must not be empty"));
+
+    // 3) Start control server with explicit Bearer token
+    let socks_addr = free_addr().await;
+    let http_addr = free_addr().await;
+    let ctrl_addr = free_addr().await;
+    let token = "test-control-secret-token-42";
+    let pool_l = pool.clone();
+    tokio::spawn(async move {
+        let _ = run_client_listeners(
+            pool_l,
+            ClientListenConfig {
+                socks_listen: socks_addr.to_string(),
+                http_listen: http_addr.to_string(),
+                accel_listen: None,
+                control_listen: Some(ctrl_addr.to_string()),
+                control_auth_token: Some(token.to_string()),
+                ..ClientListenConfig::default()
+            },
+        )
+        .await;
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Public routes remain accessible without auth
+    for route in ["/", "/health", "/proxy.pac"] {
+        let resp = http_get_raw(
+            ctrl_addr,
+            &format!("GET {route} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(
+            status_line(&resp).starts_with("HTTP/1.1 200 OK"),
+            "public route {route} failed: {}",
+            status_line(&resp)
+        );
+    }
+
+    // Sensitive routes reject missing or wrong Bearer token with 401
+    for (method, route) in [
+        ("GET", "/status"),
+        ("GET", "/metrics"),
+        ("GET", "/diagnostics/bundle"),
+        ("POST", "/diagnostics/probe?rounds=1"),
+    ] {
+        let no_auth = http_get_raw(
+            ctrl_addr,
+            &format!("{method} {route} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(
+            status_line(&no_auth).starts_with("HTTP/1.1 401 Unauthorized"),
+            "expected 401 without auth for {method} {route}, got {}",
+            status_line(&no_auth)
+        );
+
+        let bad_auth = http_get_raw(
+            ctrl_addr,
+            &format!(
+                "{method} {route} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer wrong-token\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            status_line(&bad_auth).starts_with("HTTP/1.1 401 Unauthorized"),
+            "expected 401 with wrong auth for {method} {route}, got {}",
+            status_line(&bad_auth)
+        );
+    }
+
+    // Valid Bearer token grants access to telemetry/diagnostics
+    for route in ["/status", "/metrics", "/diagnostics/bundle"] {
+        let ok = http_get_raw(
+            ctrl_addr,
+            &format!(
+                "GET {route} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            status_line(&ok).starts_with("HTTP/1.1 200 OK"),
+            "expected 200 with valid Bearer token for {route}, got {}",
+            status_line(&ok)
+        );
+    }
+
+    // GET /diagnostics/probe is rejected with 405 Method Not Allowed
+    let get_probe = http_get_raw(
+        ctrl_addr,
+        &format!(
+            "GET /diagnostics/probe HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(
+        status_line(&get_probe).starts_with("HTTP/1.1 405 Method Not Allowed"),
+        "expected 405 for GET /diagnostics/probe, got {}",
+        status_line(&get_probe)
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn diagnostics_probe_rejects_ssrf_targets_and_excessive_rounds() {
+    let (tmp, pool) = start_test_pool("probe-ssrf", EgressPolicy::default()).await;
+    let (origin_addr, origin_hits) = start_test_origin().await;
+
+    let socks_addr = free_addr().await;
+    let http_addr = free_addr().await;
+    let accel_addr = free_addr().await;
+    let ctrl_addr = free_addr().await;
+
+    let pool_l = pool.clone();
+    tokio::spawn(async move {
+        let _ = run_client_listeners(
+            pool_l,
+            ClientListenConfig {
+                socks_listen: socks_addr.to_string(),
+                http_listen: http_addr.to_string(),
+                accel_listen: Some(accel_addr.to_string()),
+                control_listen: Some(ctrl_addr.to_string()),
+                ..ClientListenConfig::default()
+            },
+        )
+        .await;
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Blocked destinations: loopback, cloud metadata, private IPv4/IPv6, CGNAT, IPv4-mapped IPv6
+    let blocked_targets = vec![
+        format!("http://{origin_addr}/nostore"),
+        format!("http://localhost:{}/nostore", origin_addr.port()),
+        "http://127.0.0.1:80/".to_string(),
+        "http://[::1]:80/".to_string(),
+        "http://[::ffff:127.0.0.1]:80/".to_string(),
+        "http://169.254.169.254/latest/meta-data/".to_string(),
+        "http://[::ffff:169.254.169.254]/latest/meta-data/".to_string(),
+        "http://[fd00:ec2::254]/latest/meta-data/".to_string(),
+        "http://100.100.100.200/latest/meta-data/".to_string(),
+        "http://10.0.0.1/admin".to_string(),
+        "http://172.16.0.1/admin".to_string(),
+        "http://192.168.1.1/admin".to_string(),
+        "http://100.64.0.1/admin".to_string(),
+        "http://[fc00::1]/admin".to_string(),
+        "http://[fd12:3456::1]/admin".to_string(),
+        "http://[fe80::1]/admin".to_string(),
+        "http://[::ffff:10.0.0.1]/admin".to_string(),
+    ];
+
+    for target in blocked_targets {
+        let enc = percent_encode_url(&target);
+        let resp = http_get_raw(
+            ctrl_addr,
+            &format!(
+                "POST /diagnostics/probe?rounds=1&url={enc} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            status_line(&resp).starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 Forbidden for {target}, got {}",
+            status_line(&resp)
+        );
+    }
+
+    // Confirm local origin was NEVER contacted by direct, SOCKS5, or Edge probes
+    assert_eq!(
+        origin_hits.load(Ordering::Relaxed),
+        0,
+        "blocked loopback probe must never hit local origin"
+    );
+
+    // Excessive or malformed rounds must be rejected with 400 Bad Request
+    for bad_q in ["rounds=0", "rounds=6", "rounds=100", "rounds=abc"] {
+        let resp = http_get_raw(
+            ctrl_addr,
+            &format!(
+                "POST /diagnostics/probe?{bad_q} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            status_line(&resp).starts_with("HTTP/1.1 400 Bad Request"),
+            "expected 400 Bad Request for {bad_q}, got {}",
+            status_line(&resp)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn diagnostics_probe_blocks_ssrf_redirects_and_bounds_concurrency() {
+    let loopback_only_policy = EgressPolicy {
+        allow_loopback: true,
+        allow_private: false,
+        allowed_ports: None,
+    };
+    let (tmp, pool) = start_test_pool("probe-redir", loopback_only_policy.clone()).await;
+
+    // Spin up a local test server with redirect traps and a slow endpoint
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_addr = listener.local_addr().unwrap();
+    let socks_trap_hits = Arc::new(AtomicUsize::new(0));
+    let edge_trap_hits = Arc::new(AtomicUsize::new(0));
+    let socks_trap_bg = socks_trap_hits.clone();
+    let edge_trap_bg = edge_trap_hits.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let socks_hits = socks_trap_bg.clone();
+            let edge_hits = edge_trap_bg.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let Ok(n) = s.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let resp = match path {
+                    "/redir-metadata" => {
+                        "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    }
+                    "/redir-private-v4" => {
+                        "HTTP/1.1 302 Found\r\nLocation: http://10.0.0.1/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    }
+                    "/redir-private-v6" => {
+                        "HTTP/1.1 302 Found\r\nLocation: http://[fd00::1]/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    }
+                    "/redir-on-socks" => {
+                        // 1st hit (direct) returns 200 OK; 2nd hit (tunneled SOCKS5) redirects to cloud metadata
+                        if socks_hits.fetch_add(1, Ordering::Relaxed) == 0 {
+                            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        } else {
+                            "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        }
+                    }
+                    "/redir-on-edge" => {
+                        // 1st (direct) and 2nd (SOCKS5) return 200 OK; 3rd (tunneled 1-RTT Edge) redirects to private IPv6
+                        if edge_hits.fetch_add(1, Ordering::Relaxed) < 2 {
+                            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        } else {
+                            "HTTP/1.1 302 Found\r\nLocation: http://[fd00::1]/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        }
+                    }
+                    "/redir-loop" => {
+                        "HTTP/1.1 302 Found\r\nLocation: /redir-loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    }
+                    "/redir-ok" => {
+                        "HTTP/1.1 302 Found\r\nLocation: /ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    }
+                    "/slow" => {
+                        tokio::time::sleep(Duration::from_millis(350)).await;
+                        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nslow"
+                    }
+                    _ => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+
+    let socks_addr = free_addr().await;
+    let http_addr = free_addr().await;
+    let accel_addr = free_addr().await;
+    let ctrl_addr = free_addr().await;
+
+    let pool_l = pool.clone();
+    tokio::spawn(async move {
+        let _ = run_client_listeners(
+            pool_l,
+            ClientListenConfig {
+                socks_listen: socks_addr.to_string(),
+                http_listen: http_addr.to_string(),
+                accel_listen: Some(accel_addr.to_string()),
+                control_listen: Some(ctrl_addr.to_string()),
+                probe_egress_policy: loopback_only_policy,
+                max_concurrent_probes: 1,
+                ..ClientListenConfig::default()
+            },
+        )
+        .await;
+    });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    // 1) Redirects to metadata, private IPv4, private IPv6 (direct & tunneled), and redirect loops are rejected with 403
+    for path in [
+        "/redir-metadata",
+        "/redir-private-v4",
+        "/redir-private-v6",
+        "/redir-on-socks",
+        "/redir-on-edge",
+        "/redir-loop",
+    ] {
+        let enc = percent_encode_url(&format!("http://{trap_addr}{path}"));
+        let resp = http_get_raw(
+            ctrl_addr,
+            &format!(
+                "POST /diagnostics/probe?rounds=1&url={enc} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            status_line(&resp).starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 Forbidden for redirect {path}, got {}",
+            status_line(&resp)
+        );
+    }
+
+    // 2) Legitimate relative redirect to an allowed target succeeds across direct, SOCKS5, and Edge
+    let ok_enc = percent_encode_url(&format!("http://{trap_addr}/redir-ok"));
+    let ok_resp = http_get_raw(
+        ctrl_addr,
+        &format!(
+            "POST /diagnostics/probe?rounds=1&url={ok_enc} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(
+        status_line(&ok_resp).starts_with("HTTP/1.1 200 OK"),
+        "expected 200 OK for allowed relative redirect, got {}",
+        status_line(&ok_resp)
+    );
+
+    // 3) Concurrent probe exceeding max_concurrent_probes=1 is rejected with 429 Too Many Requests
+    let slow_enc = percent_encode_url(&format!("http://{trap_addr}/slow"));
+    let req = format!(
+        "POST /diagnostics/probe?rounds=1&url={slow_enc} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    );
+    let r1 = tokio::spawn({
+        let req = req.clone();
+        async move { http_get_raw(ctrl_addr, &req).await }
+    });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let r2 = http_get_raw(ctrl_addr, &req).await;
+    let r1 = r1.await.unwrap();
+
+    assert!(
+        status_line(&r1).starts_with("HTTP/1.1 200 OK"),
+        "first probe should succeed, got {}",
+        status_line(&r1)
+    );
+    assert!(
+        status_line(&r2).starts_with("HTTP/1.1 429 Too Many Requests"),
+        "second concurrent probe must be rejected with 429, got {}",
+        status_line(&r2)
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn edge_probe_pins_validated_ip_preserves_host_and_respects_relay_policy() {
+    let loopback_policy = EgressPolicy {
+        allow_loopback: true,
+        allow_private: false,
+        allowed_ports: None,
+    };
+
+    // Local origin that records the exact Host header and ensures internal headers are stripped
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = listener.local_addr().unwrap();
+    let captured_host = Arc::new(tokio::sync::Mutex::new(String::new()));
+    let leaked_internal_hdr = Arc::new(AtomicUsize::new(0));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let cap_bg = captured_host.clone();
+    let leak_bg = leaked_internal_hdr.clone();
+    let hits_bg = hits.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let cap = cap_bg.clone();
+            let leak = leak_bg.clone();
+            let h = hits_bg.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let Ok(n) = s.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                h.fetch_add(1, Ordering::Relaxed);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                for line in req.lines() {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("host") {
+                            *cap.lock().await = v.trim().to_string();
+                        } else if k.trim().eq_ignore_ascii_case("x-skymux-origin-host") {
+                            leak.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+                let _ = s
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+
+    // 1) Loopback-enabled relay: Edge connects to pinned IP without re-resolving unresolvable hostname,
+    //    while preserving the original logical Host header.
+    let (tmp_ok, pool_ok) = start_test_pool("edge-pin-ok", loopback_policy).await;
+    let socks_ok = free_addr().await;
+    let http_ok = free_addr().await;
+    let accel_ok = free_addr().await;
+    tokio::spawn(async move {
+        let _ = run_client_listeners(
+            pool_ok,
+            ClientListenConfig {
+                socks_listen: socks_ok.to_string(),
+                http_listen: http_ok.to_string(),
+                accel_listen: Some(accel_ok.to_string()),
+                control_listen: None,
+                ..ClientListenConfig::default()
+            },
+        )
+        .await;
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let parsed_divergent = ParsedProbeUrl {
+        host: "client-only-dns.invalid".to_string(),
+        port: origin_addr.port(),
+        path: "/host-check".to_string(),
+    };
+    let (bytes, status, _) = probe_http_via_edge_pinned(
+        &accel_ok.to_string(),
+        origin_addr,
+        &parsed_divergent,
+        Instant::now() + Duration::from_secs(5),
+    )
+    .await
+    .expect("edge pinned probe must connect to validated IP without relay DNS re-resolution");
+    assert_eq!(status, Some(200));
+    assert!(bytes > 0);
+    assert_eq!(
+        *captured_host.lock().await,
+        format!("client-only-dns.invalid:{}", origin_addr.port()),
+        "origin must receive preserved Host header"
+    );
+    assert_eq!(
+        leaked_internal_hdr.load(Ordering::Relaxed),
+        0,
+        "internal X-SkyMux-Origin-Host header must not be forwarded to origin"
+    );
+
+    // 2) Strict relay (default-deny loopback): relay policy still rejects the pinned loopback IP
+    //    as an additional restriction, and the origin receives no new hit.
+    let hits_before_strict = hits.load(Ordering::Relaxed);
+    let (tmp_strict, pool_strict) =
+        start_test_pool("edge-pin-strict", EgressPolicy::default()).await;
+    let socks_strict = free_addr().await;
+    let http_strict = free_addr().await;
+    let accel_strict = free_addr().await;
+    tokio::spawn(async move {
+        let _ = run_client_listeners(
+            pool_strict,
+            ClientListenConfig {
+                socks_listen: socks_strict.to_string(),
+                http_listen: http_strict.to_string(),
+                accel_listen: Some(accel_strict.to_string()),
+                control_listen: None,
+                ..ClientListenConfig::default()
+            },
+        )
+        .await;
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let strict_res = probe_http_via_edge_pinned(
+        &accel_strict.to_string(),
+        origin_addr,
+        &parsed_divergent,
+        Instant::now() + Duration::from_secs(5),
+    )
+    .await;
+    assert!(
+        matches!(strict_res, Err(ProbeError::Blocked(_))),
+        "strict relay must still block pinned loopback IP, got {strict_res:?}"
+    );
+    assert_eq!(
+        hits.load(Ordering::Relaxed),
+        hits_before_strict,
+        "strict relay must not contact blocked origin"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_ok);
+    let _ = std::fs::remove_dir_all(&tmp_strict);
+}
+
+#[tokio::test]
+async fn diagnostics_probe_enforces_total_deadline_on_trickling_origin_and_stalled_socks() {
+    let loopback_policy = EgressPolicy {
+        allow_loopback: true,
+        allow_private: false,
+        allowed_ports: None,
+    };
+    let (tmp, pool) = start_test_pool("probe-deadline", loopback_policy.clone()).await;
+
+    // 1) Trickling origin: drips 1 byte every 50 ms forever to defeat per-read timeouts,
+    //    plus a fast /ok endpoint to prove the concurrency permit is released after expiry.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let Ok(n) = s.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                if path == "/trickle" {
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 10000\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    for _ in 0..200 {
+                        if s.write_all(b"a").await.is_err() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                } else {
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        )
+                        .await;
+                }
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+
+    let socks_addr = free_addr().await;
+    let http_addr = free_addr().await;
+    let accel_addr = free_addr().await;
+    let ctrl_addr = free_addr().await;
+    let pool_l = pool.clone();
+    tokio::spawn(async move {
+        let _ = run_client_listeners(
+            pool_l,
+            ClientListenConfig {
+                socks_listen: socks_addr.to_string(),
+                http_listen: http_addr.to_string(),
+                accel_listen: Some(accel_addr.to_string()),
+                control_listen: Some(ctrl_addr.to_string()),
+                probe_egress_policy: loopback_policy.clone(),
+                max_concurrent_probes: 1,
+                probe_timeout: Duration::from_millis(350),
+                ..ClientListenConfig::default()
+            },
+        )
+        .await;
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let t0 = Instant::now();
+    let trickle_enc = percent_encode_url(&format!("http://{origin_addr}/trickle"));
+    let trickle_resp = http_get_raw(
+        ctrl_addr,
+        &format!(
+            "POST /diagnostics/probe?rounds=1&url={trickle_enc} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    let elapsed = t0.elapsed();
+    assert!(
+        status_line(&trickle_resp).starts_with("HTTP/1.1 504 Gateway Timeout"),
+        "trickling origin must hit total deadline with 504, got {}",
+        status_line(&trickle_resp)
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "trickling probe must terminate promptly at total deadline, took {elapsed:?}"
+    );
+
+    // Concurrency permit must be released immediately after deadline expiry
+    let ok_enc = percent_encode_url(&format!("http://{origin_addr}/ok"));
+    let ok_resp = http_get_raw(
+        ctrl_addr,
+        &format!(
+            "POST /diagnostics/probe?rounds=1&url={ok_enc} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(
+        status_line(&ok_resp).starts_with("HTTP/1.1 200 OK"),
+        "permit must be released after timeout so subsequent probe succeeds, got {}",
+        status_line(&ok_resp)
+    );
+
+    // 2) Stalled SOCKS5 handshake: dummy listener accepts TCP and never replies
+    let stalled_socks = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stalled_socks_addr = stalled_socks.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((_s, _)) = stalled_socks.accept().await {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+    });
+
+    let t1 = Instant::now();
+    let parsed_ok = ParsedProbeUrl {
+        host: origin_addr.ip().to_string(),
+        port: origin_addr.port(),
+        path: "/ok".to_string(),
+    };
+    let stalled_res = probe_http_via_socks_with_policy(
+        &stalled_socks_addr.to_string(),
+        &parsed_ok,
+        &EgressPolicy {
+            allow_loopback: true,
+            allow_private: false,
+            allowed_ports: None,
+        },
+        Instant::now() + Duration::from_millis(250),
+    )
+    .await;
+    assert!(
+        matches!(stalled_res, Err(ProbeError::Timeout(_))),
+        "stalled SOCKS5 handshake must time out at deadline, got {stalled_res:?}"
+    );
+    assert!(
+        t1.elapsed() < Duration::from_secs(1),
+        "stalled SOCKS5 handshake took too long: {:?}",
+        t1.elapsed()
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

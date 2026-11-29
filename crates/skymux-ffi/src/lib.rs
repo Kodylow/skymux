@@ -32,6 +32,8 @@ struct FfiConfig {
     accel_listen: Option<String>,
     #[serde(default)]
     control_listen: Option<String>,
+    #[serde(default)]
+    control_auth_token: Option<String>,
 }
 
 fn default_server_name() -> String {
@@ -113,6 +115,8 @@ fn start_inner(cfg_str: &str) -> anyhow::Result<()> {
         http_listen: cfg.http_listen,
         accel_listen: cfg.accel_listen,
         control_listen: cfg.control_listen,
+        control_auth_token: cfg.control_auth_token,
+        ..ClientListenConfig::default()
     };
 
     let (pool, listener_handle) = rt.block_on(async move {

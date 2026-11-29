@@ -482,7 +482,20 @@ fn parse_edge_url(url: &str) -> Result<(bool, String, u16, String)> {
         None => (rest, "/".to_string()),
     };
     let default_port = if https { 443 } else { 80 };
-    let (host, port) = if let Some((h, p)) = hostport.rsplit_once(':') {
+    let (host, port) = if let Some(after_bracket) = hostport.strip_prefix('[') {
+        let end = after_bracket
+            .find(']')
+            .ok_or_else(|| anyhow!("invalid IPv6 host in edge request"))?;
+        let host = after_bracket[..end].to_string();
+        let rem = &after_bracket[end + 1..];
+        let port = if let Some(p) = rem.strip_prefix(':') {
+            p.parse::<u16>()
+                .map_err(|_| anyhow!("invalid port in edge request"))?
+        } else {
+            default_port
+        };
+        (host, port)
+    } else if let Some((h, p)) = hostport.rsplit_once(':') {
         if let Ok(port) = p.parse::<u16>() {
             (h.to_string(), port)
         } else {
@@ -557,14 +570,34 @@ async fn run_edge_request(
         };
     let _ = tcp.set_nodelay(true);
 
-    // Build HTTP/1.1 request to origin on ground fiber
+    // Build HTTP/1.1 request to origin on ground fiber.
+    // Preserve an explicit X-SkyMux-Origin-Host override (used when the client pins a validated
+    // destination IP to prevent DNS rebinding) without forwarding the internal header to origin.
+    let origin_host_header = req
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-skymux-origin-host"))
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty() && !v.bytes().any(|b| b <= 0x20 || b == 0x7f))
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if host.contains(':') {
+                format!("[{host}]")
+            } else {
+                host.clone()
+            }
+        });
     let mut raw_req = format!(
         "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
-        req.method, path, host
+        req.method, path, origin_host_header
     );
     for (k, v) in &req.headers {
         let lk = k.to_ascii_lowercase();
-        if lk != "host" && lk != "connection" && lk != "proxy-connection" && lk != "accept-encoding"
+        if lk != "host"
+            && lk != "x-skymux-origin-host"
+            && lk != "connection"
+            && lk != "proxy-connection"
+            && lk != "accept-encoding"
         {
             raw_req.push_str(&format!("{k}: {v}\r\n"));
         }

@@ -179,12 +179,21 @@
     <div class="matrix" id="matrix"></div>
   </div>
 
+  <div class="card" id="authCard" style="display:none; margin-bottom: 18px; border-color: rgba(251, 191, 36, 0.55);">
+    <h2>Control Server Authentication Required</h2>
+    <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+      <input id="authTokenInput" type="password" placeholder="Enter control bearer token" style="flex:1; min-width:220px; background:#090f1d; color:#e8eefc; border:1px solid #334155; border-radius:8px; padding:9px 12px; font-family:ui-monospace,monospace; font-size:13px;" />
+      <button onclick="saveAuthToken()" style="background:#2563eb;color:#fff;border:none;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;">Unlock</button>
+    </div>
+    <div id="authMsg" style="font-size:12px; color:#fbbf24; margin-top:8px;">This control server requires a Bearer token for telemetry and diagnostics.</div>
+  </div>
+
   <div class="card" style="margin-bottom: 18px;">
     <h2>Baseline vs SkyMux — Live A/B Proof &amp; Flight Recorder</h2>
     <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
       <button id="btnProbe" onclick="runAbProbe()" style="background:#2563eb;color:#fff;border:none;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;">Run Live A/B Proof (3x interleaved)</button>
       <button id="btnCopyBundle" onclick="copyBundle()" style="background:#0f766e;color:#fff;border:none;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;">Copy Proof &amp; Logs JSON</button>
-      <a href="/diagnostics/bundle" download="skymux-diagnostics.json" style="background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:8px;padding:9px 14px;font-weight:600;text-decoration:none;">Download JSON</a>
+      <a href="/diagnostics/bundle" id="btnDownloadBundle" onclick="return downloadBundle(event)" download="skymux-diagnostics.json" style="background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:8px;padding:9px 14px;font-weight:600;text-decoration:none;">Download JSON</a>
     </div>
     <div id="probeOut" style="font-family:ui-monospace,monospace;font-size:12px;color:#cbd5e1;background:#090f1d;border:1px solid #1e293b;border-radius:8px;padding:10px;white-space:pre-wrap;">Click "Run Live A/B Proof" to compare Direct Baseline vs SkyMux SOCKS5 vs SkyMux 1-RTT Edge on your current network.</div>
   </div>
@@ -256,9 +265,42 @@ function drawSpark() {
   ctx.fillText("latest: " + rttHistory[rttHistory.length - 1].toFixed(1) + " ms", w - 130, 16);
 }
 
+function authHeaders() {
+  const tok = sessionStorage.getItem("skymux_control_token");
+  return tok ? { Authorization: "Bearer " + tok } : {};
+}
+
+function showAuthPrompt(msg) {
+  const card = document.getElementById("authCard");
+  if (card) card.style.display = "block";
+  if (msg) {
+    const el = document.getElementById("authMsg");
+    if (el) el.textContent = msg;
+  }
+}
+
+function saveAuthToken() {
+  const input = document.getElementById("authTokenInput");
+  const val = input ? input.value.trim() : "";
+  if (!val) {
+    showAuthPrompt("Please enter a non-empty Bearer token.");
+    return;
+  }
+  sessionStorage.setItem("skymux_control_token", val);
+  poll();
+}
+
 async function poll() {
   try {
-    const res = await fetch("/status", { cache: "no-store" });
+    const res = await fetch("/status", { cache: "no-store", headers: authHeaders() });
+    if (res.status === 401) {
+      showAuthPrompt("Authentication required (401). Enter the control server Bearer token.");
+      document.getElementById("relayInfo").textContent = "Control server authentication required";
+      return;
+    }
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const card = document.getElementById("authCard");
+    if (card) card.style.display = "none";
     const m = await res.json();
     document.getElementById("relayInfo").textContent =
       "Relay: " + m.relay_addr + "  •  Live telemetry polling every 500 ms";
@@ -319,8 +361,13 @@ async function runAbProbe() {
   btn.disabled = true;
   out.textContent = "Running 3x interleaved Direct vs SkyMux SOCKS5 vs SkyMux 1-RTT Edge probe...";
   try {
-    const r = await fetch("/diagnostics/probe?rounds=3", { method: "POST" });
+    const r = await fetch("/diagnostics/probe?rounds=3", { method: "POST", headers: authHeaders() });
     const d = await r.json();
+    if (!r.ok) {
+      if (r.status === 401) showAuthPrompt("Authentication required to run diagnostic probes.");
+      out.textContent = `Probe rejected (${r.status}): ${d.error || "request failed"}`;
+      return;
+    }
     const lines = [
       `Target: ${d.target_url} (${d.rounds} interleaved rounds)`,
       `Baseline Direct : p50=${d.baseline_direct.p50_ms} ms  p95=${d.baseline_direct.p95_ms} ms  (${d.baseline_direct.ok}/${d.baseline_direct.total} ok)  samples=[${d.baseline_direct.samples_ms.join(", ")}]`,
@@ -340,13 +387,44 @@ async function runAbProbe() {
 async function copyBundle() {
   const out = document.getElementById("probeOut");
   try {
-    const r = await fetch("/diagnostics/bundle");
+    const r = await fetch("/diagnostics/bundle", { headers: authHeaders() });
+    if (r.status === 401) {
+      showAuthPrompt("Authentication required to read diagnostic bundle.");
+      out.textContent = "Diagnostic bundle requires Bearer authentication.";
+      return;
+    }
+    if (!r.ok) throw new Error("HTTP " + r.status);
     const txt = await r.text();
     await navigator.clipboard.writeText(txt);
     out.textContent = "Copied redacted Flight Recorder bundle (" + txt.length + " bytes) to clipboard! Paste it back to share real proof & logs.";
   } catch (e) {
     out.textContent = "Could not copy automatically — click 'Download JSON' instead. (" + e + ")";
   }
+}
+
+function downloadBundle(event) {
+  const tok = sessionStorage.getItem("skymux_control_token");
+  if (!tok) return true;
+  event.preventDefault();
+  fetch("/diagnostics/bundle", { headers: authHeaders() })
+    .then(r => {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.blob();
+    })
+    .then(blob => {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "skymux-diagnostics.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    })
+    .catch(e => {
+      document.getElementById("probeOut").textContent = "Download failed: " + e;
+    });
+  return false;
 }
 
 poll();

@@ -1,17 +1,24 @@
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use skymux_core::{AbProbeModeStats, AbProbeRun, CarrierPool, MuxStream, StreamEvent};
-use skymux_proto::{EdgeRequest, MAX_CHUNK_LEN};
+use skymux_proto::{EdgeRequest, EgressPolicy, MAX_CHUNK_LEN};
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, Semaphore};
 use tracing::{debug, info};
 
 const FLIGHT_DECK_HTML: &str = include_str!("flight_deck.html");
+pub const DEFAULT_PROBE_URL: &str = "http://1.1.1.1/cdn-cgi/trace";
+pub const MAX_PROBE_ROUNDS: usize = 5;
+pub const MAX_PROBE_REDIRECTS: usize = 5;
+pub const MAX_PROBE_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+pub const DEFAULT_MAX_CONCURRENT_PROBES: usize = 1;
+pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_CONTROL_HEADER_BYTES: usize = 8192;
 
 struct CachedResponse {
     raw_http: Bytes,
@@ -115,6 +122,19 @@ pub struct ClientListenConfig {
     pub http_listen: String,
     pub accel_listen: Option<String>,
     pub control_listen: Option<String>,
+    /// Optional bearer token protecting sensitive control routes (`/status`, `/metrics`,
+    /// `/diagnostics/bundle`, `/diagnostics/probe`). Required whenever `control_listen`
+    /// binds to a non-loopback address.
+    pub control_auth_token: Option<String>,
+    /// Egress policy applied to both direct and tunneled diagnostic probe destinations
+    /// (including DNS-resolved addresses and HTTP redirects). Defaults to default-deny
+    /// for loopback, private IPv4/IPv6, CGNAT, and link-local/metadata ranges.
+    pub probe_egress_policy: EgressPolicy,
+    /// Maximum number of concurrent `/diagnostics/probe` executions allowed.
+    pub max_concurrent_probes: usize,
+    /// Total end-to-end deadline for a single `/diagnostics/probe` execution (covering DNS,
+    /// connects, handshakes, redirects, and response reads).
+    pub probe_timeout: Duration,
 }
 
 impl Default for ClientListenConfig {
@@ -124,13 +144,61 @@ impl Default for ClientListenConfig {
             http_listen: "127.0.0.1:8080".to_string(),
             accel_listen: Some("127.0.0.1:8081".to_string()),
             control_listen: Some("127.0.0.1:19840".to_string()),
+            control_auth_token: None,
+            probe_egress_policy: EgressPolicy::default(),
+            max_concurrent_probes: DEFAULT_MAX_CONCURRENT_PROBES,
+            probe_timeout: DEFAULT_PROBE_TIMEOUT,
         }
     }
 }
 
+#[derive(Clone)]
+struct ControlServerState {
+    pool: Arc<CarrierPool>,
+    http_proxy_port: u16,
+    socks_addr: String,
+    accel_addr: Option<String>,
+    auth_token: Option<Arc<String>>,
+    probe_egress_policy: Arc<EgressPolicy>,
+    probe_semaphore: Arc<Semaphore>,
+    probe_timeout: Duration,
+}
+
 pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfig) -> Result<()> {
+    if cfg.max_concurrent_probes == 0 {
+        return Err(anyhow!("max_concurrent_probes must be at least 1"));
+    }
+    if cfg.probe_timeout.is_zero() {
+        return Err(anyhow!("probe_timeout must be greater than zero"));
+    }
+    let auth_token = match cfg.control_auth_token {
+        Some(tok) => {
+            if tok.trim().is_empty() {
+                return Err(anyhow!("control_auth_token must not be empty"));
+            }
+            Some(Arc::new(tok))
+        }
+        None => None,
+    };
+
+    // Validate control listener security before binding proxy ports so misconfigured
+    // public control binds fail fast without opening any sockets.
+    let ctrl_listener = if let Some(ref ctrl_addr) = cfg.control_listen {
+        let listener = TcpListener::bind(ctrl_addr).await?;
+        let bound_addr = listener.local_addr()?;
+        if !bound_addr.ip().is_loopback() && auth_token.is_none() {
+            return Err(anyhow!(
+                "refusing to bind control server on non-loopback address {bound_addr} without control_auth_token"
+            ));
+        }
+        Some(listener)
+    } else {
+        None
+    };
+
     let socks_listener = TcpListener::bind(&cfg.socks_listen).await?;
     let http_listener = TcpListener::bind(&cfg.http_listen).await?;
+    let socks_bound_addr = socks_listener.local_addr()?.to_string();
     let http_proxy_port = http_listener.local_addr()?.port();
     let edge_cache = Arc::new(EdgeCache::new(512));
 
@@ -139,6 +207,7 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
         http = %cfg.http_listen,
         accel = ?cfg.accel_listen,
         control = ?cfg.control_listen,
+        control_auth = auth_token.is_some(),
         "skymux client listeners ready"
     );
 
@@ -178,13 +247,12 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
         }
     });
 
-    let socks_addr_for_ctrl = cfg.socks_listen.clone();
-    let accel_addr_for_ctrl = cfg.accel_listen.clone();
-    let _accel_task = if let Some(accel_addr) = cfg.accel_listen {
+    let (accel_bound_addr, _accel_task) = if let Some(accel_addr) = cfg.accel_listen {
         let accel_listener = TcpListener::bind(&accel_addr).await?;
+        let bound = accel_listener.local_addr()?.to_string();
         let p_accel = pool.clone();
         let c_accel = edge_cache.clone();
-        Some(tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             loop {
                 match accel_listener.accept().await {
                     Ok((stream, _)) => {
@@ -200,24 +268,30 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
                     Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
                 }
             }
-        }))
+        });
+        (Some(bound), Some(task))
     } else {
-        None
+        (None, None)
     };
 
-    let control_task = if let Some(ctrl_addr) = cfg.control_listen {
-        let ctrl_listener = TcpListener::bind(&ctrl_addr).await?;
-        let p_ctrl = pool.clone();
+    let control_task = if let Some(ctrl_listener) = ctrl_listener {
+        let ctrl_state = Arc::new(ControlServerState {
+            pool: pool.clone(),
+            http_proxy_port,
+            socks_addr: socks_bound_addr,
+            accel_addr: accel_bound_addr,
+            auth_token,
+            probe_egress_policy: Arc::new(cfg.probe_egress_policy),
+            probe_semaphore: Arc::new(Semaphore::new(cfg.max_concurrent_probes)),
+            probe_timeout: cfg.probe_timeout,
+        });
         Some(tokio::spawn(async move {
             loop {
                 match ctrl_listener.accept().await {
                     Ok((stream, _)) => {
-                        let p = p_ctrl.clone();
-                        let s_addr = socks_addr_for_ctrl.clone();
-                        let a_addr = accel_addr_for_ctrl.clone();
+                        let state = ctrl_state.clone();
                         tokio::spawn(async move {
-                            let _ = handle_control_http(stream, p, http_proxy_port, s_addr, a_addr)
-                                .await;
+                            let _ = handle_control_http(stream, state).await;
                         });
                     }
                     Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
@@ -736,116 +810,634 @@ async fn handle_accel_edge(
     Ok(())
 }
 
-fn parse_http_url_parts(url: &str) -> Result<(String, u16, String)> {
-    let rest = url
-        .strip_prefix("http://")
-        .ok_or_else(|| anyhow!("probe url must start with http://"))?;
-    let (hostport, path) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeError {
+    BadRequest(String),
+    Blocked(String),
+    Busy(String),
+    Timeout(String),
+    Internal(String),
+}
+
+impl std::fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProbeError::BadRequest(msg)
+            | ProbeError::Blocked(msg)
+            | ProbeError::Busy(msg)
+            | ProbeError::Timeout(msg)
+            | ProbeError::Internal(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for ProbeError {}
+
+fn remaining_timeout(
+    deadline: Instant,
+    cap: Duration,
+) -> std::result::Result<Duration, ProbeError> {
+    let rem = deadline.saturating_duration_since(Instant::now());
+    if rem.is_zero() {
+        return Err(ProbeError::Timeout(
+            "diagnostic probe exceeded total deadline".to_string(),
+        ));
+    }
+    Ok(rem.min(cap))
+}
+
+pub fn build_pinned_edge_url(target_addr: SocketAddr, path: &str) -> String {
+    let host_fmt = match target_addr.ip() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
+    };
+    if target_addr.port() == 80 {
+        format!("http://{host_fmt}{path}")
+    } else {
+        format!("http://{host_fmt}:{}{path}", target_addr.port())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedProbeUrl {
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+}
+
+impl ParsedProbeUrl {
+    pub fn host_header(&self) -> String {
+        let host_fmt = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        if self.port == 80 {
+            host_fmt
+        } else {
+            format!("{host_fmt}:{}", self.port)
+        }
+    }
+
+    pub fn canonical_url(&self) -> String {
+        format!("http://{}{}", self.host_header(), self.path)
+    }
+
+    pub fn resolve_redirect(&self, location: &str) -> std::result::Result<Self, ProbeError> {
+        let loc = location.trim();
+        if loc.is_empty() {
+            return Err(ProbeError::BadRequest(
+                "empty redirect Location header".to_string(),
+            ));
+        }
+        if loc.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+            return Err(ProbeError::BadRequest(
+                "invalid control or whitespace character in redirect Location".to_string(),
+            ));
+        }
+        if loc.len() >= 7 && loc[..7].eq_ignore_ascii_case("http://") {
+            return parse_probe_url(loc);
+        }
+        if let Some(rest) = loc.strip_prefix("//") {
+            return parse_probe_url(&format!("http://{rest}"));
+        }
+        if loc.contains("://") {
+            return Err(ProbeError::Blocked(
+                "redirect to unsupported URL scheme blocked by probe policy".to_string(),
+            ));
+        }
+        let loc_no_frag = loc.split('#').next().unwrap_or(loc);
+        let new_path = if loc_no_frag.starts_with('/') {
+            loc_no_frag.to_string()
+        } else {
+            let base_path = self.path.split('?').next().unwrap_or("/");
+            let dir = match base_path.rfind('/') {
+                Some(idx) => &base_path[..=idx],
+                None => "/",
+            };
+            format!("{dir}{loc_no_frag}")
+        };
+        Ok(Self {
+            host: self.host.clone(),
+            port: self.port,
+            path: new_path,
+        })
+    }
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(input: &str) -> std::result::Result<String, ProbeError> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(ProbeError::BadRequest(
+                    "invalid percent-encoding in query parameter".to_string(),
+                ));
+            }
+            let hi = hex_val(bytes[i + 1]).ok_or_else(|| {
+                ProbeError::BadRequest("invalid percent-encoding in query parameter".to_string())
+            })?;
+            let lo = hex_val(bytes[i + 2]).ok_or_else(|| {
+                ProbeError::BadRequest("invalid percent-encoding in query parameter".to_string())
+            })?;
+            let decoded = (hi << 4) | lo;
+            if decoded < 0x20 || decoded == 0x7f {
+                return Err(ProbeError::BadRequest(
+                    "control character not allowed in query parameter".to_string(),
+                ));
+            }
+            out.push(decoded);
+            i += 3;
+        } else {
+            if b < 0x20 || b == 0x7f {
+                return Err(ProbeError::BadRequest(
+                    "control character not allowed in query parameter".to_string(),
+                ));
+            }
+            out.push(b);
+            i += 1;
+        }
+    }
+    String::from_utf8(out)
+        .map_err(|_| ProbeError::BadRequest("invalid UTF-8 in query parameter".to_string()))
+}
+
+pub fn parse_probe_url(url: &str) -> std::result::Result<ParsedProbeUrl, ProbeError> {
+    if url.is_empty() || url.len() > 2048 {
+        return Err(ProbeError::BadRequest(
+            "probe url must be between 1 and 2048 bytes".to_string(),
+        ));
+    }
+    if url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err(ProbeError::BadRequest(
+            "probe url must not contain whitespace or control characters".to_string(),
+        ));
+    }
+    let no_frag = url.split('#').next().unwrap_or(url);
+    if no_frag.len() < 7 || !no_frag[..7].eq_ignore_ascii_case("http://") {
+        return Err(ProbeError::BadRequest(
+            "probe url must start with http://".to_string(),
+        ));
+    }
+    let rest = &no_frag[7..];
+    let split_idx = rest.find(['/', '?']);
+    let (authority, path) = match split_idx {
+        Some(idx) => {
+            let auth = &rest[..idx];
+            let tail = &rest[idx..];
+            let p = if tail.starts_with('/') {
+                tail.to_string()
+            } else {
+                format!("/{tail}")
+            };
+            (auth, p)
+        }
         None => (rest, "/".to_string()),
     };
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) => (h.to_string(), p.parse::<u16>()?),
-        None => (hostport.to_string(), 80u16),
+
+    if authority.is_empty() {
+        return Err(ProbeError::BadRequest("probe url missing host".to_string()));
+    }
+    if authority.contains('@') {
+        return Err(ProbeError::BadRequest(
+            "probe url must not contain userinfo".to_string(),
+        ));
+    }
+
+    let (host, port) = if let Some(after_bracket) = authority.strip_prefix('[') {
+        let end = after_bracket
+            .find(']')
+            .ok_or_else(|| ProbeError::BadRequest("unclosed IPv6 bracket in probe url".into()))?;
+        let raw_v6 = &after_bracket[..end];
+        let v6: Ipv6Addr = raw_v6
+            .parse()
+            .map_err(|_| ProbeError::BadRequest("invalid IPv6 address in probe url".into()))?;
+        let rem = &after_bracket[end + 1..];
+        let port = if rem.is_empty() {
+            80u16
+        } else if let Some(port_str) = rem.strip_prefix(':') {
+            let p = port_str
+                .parse::<u16>()
+                .map_err(|_| ProbeError::BadRequest("invalid port in probe url".into()))?;
+            if p == 0 {
+                return Err(ProbeError::BadRequest(
+                    "port 0 is not allowed in probe url".into(),
+                ));
+            }
+            p
+        } else {
+            return Err(ProbeError::BadRequest(
+                "invalid authority after IPv6 address".into(),
+            ));
+        };
+        (v6.to_string(), port)
+    } else if let Some((h, p_str)) = authority.rsplit_once(':') {
+        if h.contains(':') {
+            return Err(ProbeError::BadRequest(
+                "IPv6 addresses in probe url must be enclosed in brackets".into(),
+            ));
+        }
+        let p = p_str
+            .parse::<u16>()
+            .map_err(|_| ProbeError::BadRequest("invalid port in probe url".into()))?;
+        if p == 0 {
+            return Err(ProbeError::BadRequest(
+                "port 0 is not allowed in probe url".into(),
+            ));
+        }
+        (h.to_string(), p)
+    } else {
+        (authority.to_string(), 80u16)
     };
-    Ok((host, port, path))
+
+    if host.is_empty()
+        || host
+            .bytes()
+            .any(|b| matches!(b, b'\\' | b'/' | b'?' | b'#' | b'@' | b'[' | b']'))
+    {
+        return Err(ProbeError::BadRequest(
+            "invalid host in probe url".to_string(),
+        ));
+    }
+
+    Ok(ParsedProbeUrl { host, port, path })
 }
 
-async fn probe_http_direct(host: &str, port: u16, path: &str) -> Result<usize> {
-    let mut s =
-        tokio::time::timeout(Duration::from_secs(8), TcpStream::connect((host, port))).await??;
-    let _ = s.set_nodelay(true);
-    let req = format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
-    s.write_all(req.as_bytes()).await?;
+pub async fn resolve_and_validate_probe_target(
+    parsed: &ParsedProbeUrl,
+    policy: &EgressPolicy,
+) -> std::result::Result<Vec<SocketAddr>, ProbeError> {
+    resolve_and_validate_probe_target_with_deadline(
+        parsed,
+        policy,
+        Instant::now() + Duration::from_secs(5),
+    )
+    .await
+}
+
+pub async fn resolve_and_validate_probe_target_with_deadline(
+    parsed: &ParsedProbeUrl,
+    policy: &EgressPolicy,
+    deadline: Instant,
+) -> std::result::Result<Vec<SocketAddr>, ProbeError> {
+    if let Ok(ip) = parsed.host.parse::<IpAddr>() {
+        let addr = SocketAddr::new(ip, parsed.port);
+        policy
+            .check_addr(addr)
+            .map_err(|e| ProbeError::Blocked(e.to_string()))?;
+        return Ok(vec![addr]);
+    }
+
+    let lower = parsed.host.to_ascii_lowercase();
+    if !policy.allow_loopback && (lower == "localhost" || lower.ends_with(".localhost")) {
+        return Err(ProbeError::Blocked(format!(
+            "loopback destination {} blocked by egress policy",
+            parsed.host
+        )));
+    }
+
+    let wait = remaining_timeout(deadline, Duration::from_secs(5))?;
+    let addrs: Vec<SocketAddr> = tokio::time::timeout(
+        wait,
+        tokio::net::lookup_host((parsed.host.as_str(), parsed.port)),
+    )
+    .await
+    .map_err(|_| ProbeError::Timeout(format!("DNS lookup timed out for {}", parsed.host)))?
+    .map_err(|e| ProbeError::Internal(format!("DNS lookup failed for {}: {e}", parsed.host)))?
+    .collect();
+
+    if addrs.is_empty() {
+        return Err(ProbeError::Internal(format!(
+            "DNS lookup returned no addresses for {}",
+            parsed.host
+        )));
+    }
+
+    for addr in &addrs {
+        policy
+            .check_addr(*addr)
+            .map_err(|e| ProbeError::Blocked(e.to_string()))?;
+    }
+
+    Ok(addrs)
+}
+
+fn parse_http_status_and_location(head: &[u8]) -> (Option<u16>, Option<String>, bool) {
+    let header_end = head
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(head.len());
+    let text = String::from_utf8_lossy(&head[..header_end]);
+    let mut lines = text.lines();
+    let status = lines
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok());
+    let mut location = None;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("location") {
+                location = Some(v.trim().to_string());
+                break;
+            }
+        }
+    }
+    let body_preview = if header_end + 4 <= head.len() {
+        String::from_utf8_lossy(&head[header_end + 4..])
+    } else {
+        std::borrow::Cow::Borrowed("")
+    };
+    let relay_policy_blocked =
+        status == Some(403) && body_preview.contains("blocked by relay SSRF egress policy");
+    (status, location, relay_policy_blocked)
+}
+
+async fn read_http_probe_response(
+    s: &mut TcpStream,
+    deadline: Instant,
+) -> std::result::Result<(usize, Option<u16>, Option<String>, bool), ProbeError> {
     let mut buf = vec![0u8; 32 * 1024];
+    let mut head_capture = Vec::with_capacity(4096);
     let mut total = 0usize;
     loop {
-        let n = tokio::time::timeout(Duration::from_secs(8), s.read(&mut buf)).await??;
+        let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+        let n = tokio::time::timeout(wait, s.read(&mut buf))
+            .await
+            .map_err(|_| ProbeError::Timeout("probe read timed out".to_string()))?
+            .map_err(|e| ProbeError::Internal(format!("probe read failed: {e}")))?;
         if n == 0 {
             break;
         }
-        total += n;
+        if head_capture.len() < 16 * 1024 {
+            let take = (16 * 1024 - head_capture.len()).min(n);
+            head_capture.extend_from_slice(&buf[..take]);
+        }
+        total = total.saturating_add(n);
+        if total > MAX_PROBE_RESPONSE_BYTES {
+            return Err(ProbeError::Internal(format!(
+                "probe response exceeded limit ({MAX_PROBE_RESPONSE_BYTES} bytes)"
+            )));
+        }
     }
-    Ok(total)
+    let (status, location, relay_policy_blocked) = parse_http_status_and_location(&head_capture);
+    Ok((total, status, location, relay_policy_blocked))
 }
 
-async fn probe_http_via_socks(
+fn is_redirect_status(status: Option<u16>) -> bool {
+    matches!(status, Some(301 | 302 | 303 | 307 | 308))
+}
+
+async fn probe_http_direct_with_policy(
+    initial: &ParsedProbeUrl,
+    policy: &EgressPolicy,
+    deadline: Instant,
+) -> std::result::Result<usize, ProbeError> {
+    let mut current = initial.clone();
+    for hop in 0..=MAX_PROBE_REDIRECTS {
+        let addrs =
+            resolve_and_validate_probe_target_with_deadline(&current, policy, deadline).await?;
+        let target_addr = addrs[0];
+        let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+        let mut s = tokio::time::timeout(wait, TcpStream::connect(target_addr))
+            .await
+            .map_err(|_| ProbeError::Timeout("direct probe connect timed out".to_string()))?
+            .map_err(|e| ProbeError::Internal(format!("direct probe connect failed: {e}")))?;
+        let _ = s.set_nodelay(true);
+        let req = format!(
+            "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            current.path,
+            current.host_header()
+        );
+        let write_wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+        tokio::time::timeout(write_wait, s.write_all(req.as_bytes()))
+            .await
+            .map_err(|_| ProbeError::Timeout("direct probe write timed out".to_string()))?
+            .map_err(|e| ProbeError::Internal(format!("direct probe write failed: {e}")))?;
+        let (total, status, location, _) = read_http_probe_response(&mut s, deadline).await?;
+        if is_redirect_status(status) {
+            if let Some(loc) = location {
+                if hop == MAX_PROBE_REDIRECTS {
+                    return Err(ProbeError::Blocked(format!(
+                        "too many redirects (max {MAX_PROBE_REDIRECTS})"
+                    )));
+                }
+                current = current.resolve_redirect(&loc)?;
+                continue;
+            }
+        }
+        return Ok(total);
+    }
+    Err(ProbeError::Blocked(format!(
+        "too many redirects (max {MAX_PROBE_REDIRECTS})"
+    )))
+}
+
+pub async fn probe_http_via_socks_with_policy(
     socks_addr: &str,
-    host: &str,
-    port: u16,
-    path: &str,
-) -> Result<usize> {
+    initial: &ParsedProbeUrl,
+    policy: &EgressPolicy,
+    deadline: Instant,
+) -> std::result::Result<usize, ProbeError> {
     let connect_addr = socks_addr.replacen("0.0.0.0:", "127.0.0.1:", 1);
-    let mut s =
-        tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(&connect_addr)).await??;
-    let _ = s.set_nodelay(true);
-    s.write_all(&[0x05, 0x01, 0x00]).await?;
-    let mut rep = [0u8; 2];
-    s.read_exact(&mut rep).await?;
-    if rep != [0x05, 0x00] {
-        return Err(anyhow!("socks5 greeting rejected"));
-    }
-    let mut req = Vec::with_capacity(7 + host.len());
-    req.extend_from_slice(&[0x05, 0x01, 0x00, 0x03, host.len() as u8]);
-    req.extend_from_slice(host.as_bytes());
-    req.extend_from_slice(&port.to_be_bytes());
-    s.write_all(&req).await?;
-    let mut hdr = [0u8; 4];
-    s.read_exact(&mut hdr).await?;
-    if hdr[1] != 0x00 {
-        return Err(anyhow!("socks5 connect err {}", hdr[1]));
-    }
-    match hdr[3] {
-        0x01 => {
-            let mut skip = [0u8; 6];
-            s.read_exact(&mut skip).await?;
+    let mut current = initial.clone();
+    for hop in 0..=MAX_PROBE_REDIRECTS {
+        let addrs =
+            resolve_and_validate_probe_target_with_deadline(&current, policy, deadline).await?;
+        let target_addr = addrs[0];
+
+        let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+        let mut s = tokio::time::timeout(wait, TcpStream::connect(&connect_addr))
+            .await
+            .map_err(|_| ProbeError::Timeout("socks5 connect timed out".to_string()))?
+            .map_err(|e| ProbeError::Internal(format!("socks5 connect failed: {e}")))?;
+        let _ = s.set_nodelay(true);
+
+        let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+        tokio::time::timeout(wait, s.write_all(&[0x05, 0x01, 0x00]))
+            .await
+            .map_err(|_| ProbeError::Timeout("socks5 greeting write timed out".to_string()))?
+            .map_err(|e| ProbeError::Internal(format!("socks5 greeting write failed: {e}")))?;
+
+        let mut rep = [0u8; 2];
+        let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+        tokio::time::timeout(wait, s.read_exact(&mut rep))
+            .await
+            .map_err(|_| ProbeError::Timeout("socks5 greeting read timed out".to_string()))?
+            .map_err(|e| ProbeError::Internal(format!("socks5 greeting read failed: {e}")))?;
+        if rep != [0x05, 0x00] {
+            return Err(ProbeError::Internal("socks5 greeting rejected".to_string()));
         }
-        0x03 => {
-            let mut l = [0u8; 1];
-            s.read_exact(&mut l).await?;
-            let mut skip = vec![0u8; l[0] as usize + 2];
-            s.read_exact(&mut skip).await?;
+
+        // Send the validated IP address over SOCKS5 to prevent DNS rebinding TOCTOU.
+        let mut req = Vec::with_capacity(22);
+        match target_addr {
+            SocketAddr::V4(v4) => {
+                req.extend_from_slice(&[0x05, 0x01, 0x00, 0x01]);
+                req.extend_from_slice(&v4.ip().octets());
+                req.extend_from_slice(&v4.port().to_be_bytes());
+            }
+            SocketAddr::V6(v6) => {
+                req.extend_from_slice(&[0x05, 0x01, 0x00, 0x04]);
+                req.extend_from_slice(&v6.ip().octets());
+                req.extend_from_slice(&v6.port().to_be_bytes());
+            }
         }
-        0x04 => {
-            let mut skip = [0u8; 18];
-            s.read_exact(&mut skip).await?;
+        let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+        tokio::time::timeout(wait, s.write_all(&req))
+            .await
+            .map_err(|_| ProbeError::Timeout("socks5 request write timed out".to_string()))?
+            .map_err(|e| ProbeError::Internal(format!("socks5 request write failed: {e}")))?;
+
+        let mut hdr = [0u8; 4];
+        let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+        tokio::time::timeout(wait, s.read_exact(&mut hdr))
+            .await
+            .map_err(|_| ProbeError::Timeout("socks5 reply read timed out".to_string()))?
+            .map_err(|e| ProbeError::Internal(format!("socks5 reply read failed: {e}")))?;
+        if hdr[1] != 0x00 {
+            return Err(ProbeError::Internal(format!(
+                "socks5 connect err {}",
+                hdr[1]
+            )));
         }
-        _ => return Err(anyhow!("bad socks5 atyp")),
+        match hdr[3] {
+            0x01 => {
+                let mut skip = [0u8; 6];
+                let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+                tokio::time::timeout(wait, s.read_exact(&mut skip))
+                    .await
+                    .map_err(|_| ProbeError::Timeout("socks5 bind read timed out".to_string()))?
+                    .map_err(|e| ProbeError::Internal(format!("socks5 bind read failed: {e}")))?;
+            }
+            0x03 => {
+                let mut l = [0u8; 1];
+                let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+                tokio::time::timeout(wait, s.read_exact(&mut l))
+                    .await
+                    .map_err(|_| ProbeError::Timeout("socks5 bind read timed out".to_string()))?
+                    .map_err(|e| ProbeError::Internal(format!("socks5 bind read failed: {e}")))?;
+                let mut skip = vec![0u8; l[0] as usize + 2];
+                let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+                tokio::time::timeout(wait, s.read_exact(&mut skip))
+                    .await
+                    .map_err(|_| ProbeError::Timeout("socks5 bind read timed out".to_string()))?
+                    .map_err(|e| ProbeError::Internal(format!("socks5 bind read failed: {e}")))?;
+            }
+            0x04 => {
+                let mut skip = [0u8; 18];
+                let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+                tokio::time::timeout(wait, s.read_exact(&mut skip))
+                    .await
+                    .map_err(|_| ProbeError::Timeout("socks5 bind read timed out".to_string()))?
+                    .map_err(|e| ProbeError::Internal(format!("socks5 bind read failed: {e}")))?;
+            }
+            _ => return Err(ProbeError::Internal("bad socks5 atyp".to_string())),
+        }
+
+        let http_req = format!(
+            "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            current.path,
+            current.host_header()
+        );
+        let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+        tokio::time::timeout(wait, s.write_all(http_req.as_bytes()))
+            .await
+            .map_err(|_| ProbeError::Timeout("socks5 http write timed out".to_string()))?
+            .map_err(|e| ProbeError::Internal(format!("socks5 http write failed: {e}")))?;
+        let (total, status, location, _) = read_http_probe_response(&mut s, deadline).await?;
+        if is_redirect_status(status) {
+            if let Some(loc) = location {
+                if hop == MAX_PROBE_REDIRECTS {
+                    return Err(ProbeError::Blocked(format!(
+                        "too many redirects (max {MAX_PROBE_REDIRECTS})"
+                    )));
+                }
+                current = current.resolve_redirect(&loc)?;
+                continue;
+            }
+        }
+        return Ok(total);
     }
-    let http_req =
-        format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
-    s.write_all(http_req.as_bytes()).await?;
-    let mut buf = vec![0u8; 32 * 1024];
-    let mut total = 0usize;
-    loop {
-        let n = tokio::time::timeout(Duration::from_secs(8), s.read(&mut buf)).await??;
-        if n == 0 {
-            break;
-        }
-        total += n;
-    }
-    Ok(total)
+    Err(ProbeError::Blocked(format!(
+        "too many redirects (max {MAX_PROBE_REDIRECTS})"
+    )))
 }
 
-async fn probe_http_via_edge(accel_addr: &str, full_url: &str) -> Result<usize> {
+pub async fn probe_http_via_edge_pinned(
+    accel_addr: &str,
+    target_addr: SocketAddr,
+    current: &ParsedProbeUrl,
+    deadline: Instant,
+) -> std::result::Result<(usize, Option<u16>, Option<String>), ProbeError> {
     let connect_addr = accel_addr.replacen("0.0.0.0:", "127.0.0.1:", 1);
-    let mut s =
-        tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(&connect_addr)).await??;
+    let pinned_url = build_pinned_edge_url(target_addr, &current.path);
+
+    let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+    let mut s = tokio::time::timeout(wait, TcpStream::connect(&connect_addr))
+        .await
+        .map_err(|_| ProbeError::Timeout("edge connect timed out".to_string()))?
+        .map_err(|e| ProbeError::Internal(format!("edge connect failed: {e}")))?;
     let _ = s.set_nodelay(true);
     let http_req = format!(
-        "GET /fetch?url={full_url} HTTP/1.1\r\nHost: {connect_addr}\r\nConnection: close\r\n\r\n"
+        "GET /fetch?url={pinned_url} HTTP/1.1\r\nHost: {connect_addr}\r\nX-SkyMux-Origin-Host: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        current.host_header()
     );
-    s.write_all(http_req.as_bytes()).await?;
-    let mut buf = vec![0u8; 32 * 1024];
-    let mut total = 0usize;
-    loop {
-        let n = tokio::time::timeout(Duration::from_secs(8), s.read(&mut buf)).await??;
-        if n == 0 {
-            break;
-        }
-        total += n;
+    let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+    tokio::time::timeout(wait, s.write_all(http_req.as_bytes()))
+        .await
+        .map_err(|_| ProbeError::Timeout("edge write timed out".to_string()))?
+        .map_err(|e| ProbeError::Internal(format!("edge write failed: {e}")))?;
+    let (total, status, location, relay_policy_blocked) =
+        read_http_probe_response(&mut s, deadline).await?;
+    if relay_policy_blocked {
+        return Err(ProbeError::Blocked(
+            "blocked by relay SSRF egress policy".to_string(),
+        ));
     }
-    Ok(total)
+    Ok((total, status, location))
+}
+
+async fn probe_http_via_edge_with_policy(
+    accel_addr: &str,
+    initial: &ParsedProbeUrl,
+    policy: &EgressPolicy,
+    deadline: Instant,
+) -> std::result::Result<usize, ProbeError> {
+    let mut current = initial.clone();
+    for hop in 0..=MAX_PROBE_REDIRECTS {
+        let addrs =
+            resolve_and_validate_probe_target_with_deadline(&current, policy, deadline).await?;
+        let target_addr = addrs[0];
+        let (total, status, location) =
+            probe_http_via_edge_pinned(accel_addr, target_addr, &current, deadline).await?;
+        if is_redirect_status(status) {
+            if let Some(loc) = location {
+                if hop == MAX_PROBE_REDIRECTS {
+                    return Err(ProbeError::Blocked(format!(
+                        "too many redirects (max {MAX_PROBE_REDIRECTS})"
+                    )));
+                }
+                current = current.resolve_redirect(&loc)?;
+                continue;
+            }
+        }
+        return Ok(total);
+    }
+    Err(ProbeError::Blocked(format!(
+        "too many redirects (max {MAX_PROBE_REDIRECTS})"
+    )))
 }
 
 fn summarize_probe_samples(
@@ -879,8 +1471,56 @@ pub async fn run_ab_probe(
     target_url: &str,
     rounds: usize,
 ) -> Result<AbProbeRun> {
-    let rounds = rounds.clamp(1, 10);
-    let (host, port, path) = parse_http_url_parts(target_url)?;
+    run_ab_probe_with_policy(
+        pool,
+        socks_addr,
+        accel_addr,
+        target_url,
+        rounds,
+        &EgressPolicy::default(),
+    )
+    .await
+    .map_err(|e| anyhow!("{e}"))
+}
+
+pub async fn run_ab_probe_with_policy(
+    pool: &CarrierPool,
+    socks_addr: &str,
+    accel_addr: Option<&str>,
+    target_url: &str,
+    rounds: usize,
+    policy: &EgressPolicy,
+) -> std::result::Result<AbProbeRun, ProbeError> {
+    run_ab_probe_with_policy_and_deadline(
+        pool,
+        socks_addr,
+        accel_addr,
+        target_url,
+        rounds,
+        policy,
+        Instant::now() + DEFAULT_PROBE_TIMEOUT,
+    )
+    .await
+}
+
+pub async fn run_ab_probe_with_policy_and_deadline(
+    pool: &CarrierPool,
+    socks_addr: &str,
+    accel_addr: Option<&str>,
+    target_url: &str,
+    rounds: usize,
+    policy: &EgressPolicy,
+    deadline: Instant,
+) -> std::result::Result<AbProbeRun, ProbeError> {
+    if rounds == 0 || rounds > MAX_PROBE_ROUNDS {
+        return Err(ProbeError::BadRequest(format!(
+            "rounds must be between 1 and {MAX_PROBE_ROUNDS}"
+        )));
+    }
+    let parsed = parse_probe_url(target_url)?;
+    // Validate initial destination (including DNS-resolved addresses) before any trial starts.
+    resolve_and_validate_probe_target_with_deadline(&parsed, policy, deadline).await?;
+    let canonical_target = parsed.canonical_url();
 
     let mut direct_ms = Vec::new();
     let mut direct_bytes = 0usize;
@@ -897,29 +1537,40 @@ pub async fn run_ab_probe(
     // Interleaved ABABAB trials so changing satellite/Wi-Fi conditions hit every mode equally
     for _ in 0..rounds {
         let t0 = Instant::now();
-        match probe_http_direct(&host, port, &path).await {
+        match probe_http_direct_with_policy(&parsed, policy, deadline).await {
             Ok(n) => {
                 direct_ms.push((t0.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0);
                 direct_bytes += n;
             }
+            Err(e @ ProbeError::Blocked(_))
+            | Err(e @ ProbeError::BadRequest(_))
+            | Err(e @ ProbeError::Timeout(_)) => return Err(e),
             Err(e) => direct_err = Some(e.to_string()),
         }
 
         let t1 = Instant::now();
-        match probe_http_via_socks(socks_addr, &host, port, &path).await {
+        match probe_http_via_socks_with_policy(socks_addr, &parsed, policy, deadline).await {
             Ok(n) => {
                 socks_ms.push((t1.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0);
                 socks_bytes += n;
             }
+            Err(e @ ProbeError::Blocked(_))
+            | Err(e @ ProbeError::BadRequest(_))
+            | Err(e @ ProbeError::Timeout(_)) => return Err(e),
             Err(e) => socks_err = Some(e.to_string()),
         }
 
         if let Some(a_addr) = accel_addr {
             let t2 = Instant::now();
-            match probe_http_via_edge(a_addr, target_url).await {
+            match probe_http_via_edge_with_policy(a_addr, &parsed, policy, deadline).await {
                 Ok(n) => {
                     edge_ms.push((t2.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0);
                     edge_bytes += n;
+                }
+                Err(e @ ProbeError::Blocked(_))
+                | Err(e @ ProbeError::BadRequest(_))
+                | Err(e @ ProbeError::Timeout(_)) => {
+                    return Err(e);
                 }
                 Err(e) => edge_err = Some(e.to_string()),
             }
@@ -951,7 +1602,7 @@ pub async fn run_ab_probe(
 
     let run = AbProbeRun {
         ts_unix_ms,
-        target_url: target_url.to_string(),
+        target_url: canonical_target,
         rounds,
         baseline_direct,
         skymux_socks_e2e,
@@ -977,93 +1628,399 @@ pub async fn run_ab_probe(
     Ok(run)
 }
 
-async fn handle_control_http(
-    mut stream: TcpStream,
-    pool: Arc<CarrierPool>,
-    http_proxy_port: u16,
-    socks_addr: String,
-    accel_addr: Option<String>,
-) -> Result<()> {
-    let mut buf = [0u8; 2048];
-    let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf)).await??;
-    if n == 0 {
-        return Ok(());
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
     }
-    let req = String::from_utf8_lossy(&buf[..n]);
-    let raw_target = req
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .unwrap_or("/");
-    let (path, query) = match raw_target.split_once('?') {
-        Some((p, q)) => (p, Some(q)),
-        None => (raw_target, None),
-    };
-    let host_header = req
-        .lines()
-        .find(|l| l.to_ascii_lowercase().starts_with("host:"))
-        .and_then(|l| l.split_once(':'))
-        .map(|(_, v)| v.trim().split(':').next().unwrap_or("127.0.0.1"))
-        .unwrap_or("127.0.0.1");
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
 
-    let (status, content_type, body) = match path {
-        "/" | "/index.html" => (
-            "200 OK",
-            "text/html; charset=utf-8",
-            FLIGHT_DECK_HTML.to_string(),
-        ),
-        "/health" => ("200 OK", "application/json", "{\"ok\":true}\n".to_string()),
-        "/status" | "/metrics" => {
-            let m = pool.metrics().await;
-            (
-                "200 OK",
-                "application/json",
-                serde_json::to_string_pretty(&m)?,
-            )
-        }
-        "/diagnostics/bundle" => {
-            let bundle = pool.diagnostic_bundle().await;
-            (
-                "200 OK",
-                "application/json",
-                serde_json::to_string_pretty(&bundle)?,
-            )
-        }
-        "/diagnostics/probe" => {
-            let mut target_url = "http://1.1.1.1/cdn-cgi/trace".to_string();
-            let mut rounds = 3usize;
-            if let Some(q) = query {
-                for pair in q.split('&') {
-                    if let Some((k, v)) = pair.split_once('=') {
-                        if k == "url" && !v.is_empty() {
-                            target_url = v.replace("%3A", ":").replace("%2F", "/");
-                        } else if k == "rounds" {
-                            if let Ok(r) = v.parse::<usize>() {
-                                rounds = r;
-                            }
-                        }
-                    }
+fn is_control_authorized(headers: &[(String, String)], expected_token: Option<&str>) -> bool {
+    let Some(expected) = expected_token else {
+        return true;
+    };
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("authorization") {
+            if let Some((scheme, token)) = v.trim().split_once(' ') {
+                if scheme.eq_ignore_ascii_case("bearer")
+                    && constant_time_eq(token.trim().as_bytes(), expected.as_bytes())
+                {
+                    return true;
                 }
             }
-            match run_ab_probe(
-                &pool,
-                &socks_addr,
-                accel_addr.as_deref(),
-                &target_url,
-                rounds,
+        } else if k.eq_ignore_ascii_case("x-skymux-token")
+            && constant_time_eq(v.trim().as_bytes(), expected.as_bytes())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn sanitize_pac_host(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+        .collect();
+    if cleaned.is_empty() {
+        "127.0.0.1".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn parse_probe_query(query: Option<&str>) -> std::result::Result<(String, usize), ProbeError> {
+    let mut target_url = DEFAULT_PROBE_URL.to_string();
+    let mut rounds = 3usize;
+    if let Some(q) = query {
+        for pair in q.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (k, v) = pair.split_once('=').ok_or_else(|| {
+                ProbeError::BadRequest("malformed query parameter in probe request".to_string())
+            })?;
+            match k {
+                "url" => {
+                    if v.is_empty() {
+                        return Err(ProbeError::BadRequest(
+                            "url query parameter must not be empty".to_string(),
+                        ));
+                    }
+                    target_url = percent_decode(v)?;
+                }
+                "rounds" => {
+                    rounds = v.parse::<usize>().map_err(|_| {
+                        ProbeError::BadRequest("rounds must be a positive integer".to_string())
+                    })?;
+                    if rounds == 0 || rounds > MAX_PROBE_ROUNDS {
+                        return Err(ProbeError::BadRequest(format!(
+                            "rounds must be between 1 and {MAX_PROBE_ROUNDS}"
+                        )));
+                    }
+                }
+                _ => {
+                    return Err(ProbeError::BadRequest(format!(
+                        "unsupported probe query parameter: {k}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok((target_url, rounds))
+}
+
+async fn read_control_http_request(
+    stream: &mut TcpStream,
+) -> Result<Option<(String, String, Vec<(String, String)>)>> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    loop {
+        let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut chunk)).await??;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= MAX_CONTROL_HEADER_BYTES {
+            break;
+        }
+    }
+    if buf.is_empty() {
+        return Ok(None);
+    }
+    let header_end = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(buf.len());
+    let req_head = String::from_utf8_lossy(&buf[..header_end]);
+    let mut lines = req_head.lines();
+    let Some(req_line) = lines.next() else {
+        return Ok(None);
+    };
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().unwrap_or("GET").to_string();
+    let raw_target = parts.next().unwrap_or("/").to_string();
+    let mut headers = Vec::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.push((k.trim().to_string(), v.trim().to_string()));
+        }
+    }
+    Ok(Some((method, raw_target, headers)))
+}
+
+async fn write_control_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    extra_headers: &[(&str, &str)],
+    body: &str,
+) -> Result<()> {
+    let mut resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    for (k, v) in extra_headers {
+        resp.push_str(k);
+        resp.push_str(": ");
+        resp.push_str(v);
+        resp.push_str("\r\n");
+    }
+    resp.push_str("\r\n");
+    resp.push_str(body);
+    stream.write_all(resp.as_bytes()).await?;
+    Ok(())
+}
+
+async fn handle_control_http(mut stream: TcpStream, state: Arc<ControlServerState>) -> Result<()> {
+    let Some((method, raw_target, headers)) = read_control_http_request(&mut stream).await? else {
+        return Ok(());
+    };
+    let (path, query) = match raw_target.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (raw_target.as_str(), None),
+    };
+    let host_header = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
+        .map(|(_, v)| {
+            if let Some(rest) = v.strip_prefix('[') {
+                if let Some(end) = rest.find(']') {
+                    return sanitize_pac_host(&v[..=end + 1]);
+                }
+            }
+            sanitize_pac_host(v.split(':').next().unwrap_or("127.0.0.1"))
+        })
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+
+    let is_sensitive = matches!(
+        path,
+        "/status" | "/metrics" | "/diagnostics/bundle" | "/diagnostics/probe"
+    );
+    if is_sensitive
+        && !is_control_authorized(&headers, state.auth_token.as_deref().map(String::as_str))
+    {
+        return write_control_response(
+            &mut stream,
+            "401 Unauthorized",
+            "application/json",
+            &[("WWW-Authenticate", "Bearer realm=\"skymux-control\"")],
+            "{\"error\":\"unauthorized\"}\n",
+        )
+        .await;
+    }
+
+    match path {
+        "/" | "/index.html" => {
+            if !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD") {
+                return write_control_response(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "application/json",
+                    &[("Allow", "GET, HEAD")],
+                    "{\"error\":\"method not allowed\"}\n",
+                )
+                .await;
+            }
+            write_control_response(
+                &mut stream,
+                "200 OK",
+                "text/html; charset=utf-8",
+                &[],
+                FLIGHT_DECK_HTML,
+            )
+            .await
+        }
+        "/health" => {
+            write_control_response(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                &[],
+                "{\"ok\":true}\n",
+            )
+            .await
+        }
+        "/status" | "/metrics" => {
+            let m = state.pool.metrics().await;
+            let body = serde_json::to_string_pretty(&m)?;
+            write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
+        }
+        "/diagnostics/bundle" => {
+            let bundle = state.pool.diagnostic_bundle().await;
+            let body = serde_json::to_string_pretty(&bundle)?;
+            write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
+        }
+        "/diagnostics/probe" => {
+            if !method.eq_ignore_ascii_case("POST") {
+                return write_control_response(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "application/json",
+                    &[("Allow", "POST")],
+                    "{\"error\":\"method not allowed; use POST\"}\n",
+                )
+                .await;
+            }
+            let (target_url, rounds) = match parse_probe_query(query) {
+                Ok(v) => v,
+                Err(e) => {
+                    let body = serde_json::json!({ "error": e.to_string() }).to_string();
+                    return write_control_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        &[],
+                        &body,
+                    )
+                    .await;
+                }
+            };
+            let parsed = match parse_probe_url(&target_url) {
+                Ok(p) => p,
+                Err(e) => {
+                    let body = serde_json::json!({ "error": e.to_string() }).to_string();
+                    return write_control_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        &[],
+                        &body,
+                    )
+                    .await;
+                }
+            };
+            let deadline = Instant::now() + state.probe_timeout;
+            if let Err(e) = resolve_and_validate_probe_target_with_deadline(
+                &parsed,
+                &state.probe_egress_policy,
+                deadline,
             )
             .await
             {
-                Ok(run) => (
-                    "200 OK",
+                let (status, body) = match e {
+                    ProbeError::Blocked(msg) => (
+                        "403 Forbidden",
+                        serde_json::json!({ "error": msg }).to_string(),
+                    ),
+                    ProbeError::BadRequest(msg) => (
+                        "400 Bad Request",
+                        serde_json::json!({ "error": msg }).to_string(),
+                    ),
+                    ProbeError::Busy(msg) => (
+                        "429 Too Many Requests",
+                        serde_json::json!({ "error": msg }).to_string(),
+                    ),
+                    ProbeError::Timeout(msg) => (
+                        "504 Gateway Timeout",
+                        serde_json::json!({ "error": msg }).to_string(),
+                    ),
+                    ProbeError::Internal(msg) => (
+                        "502 Bad Gateway",
+                        serde_json::json!({ "error": msg }).to_string(),
+                    ),
+                };
+                return write_control_response(&mut stream, status, "application/json", &[], &body)
+                    .await;
+            }
+
+            let Ok(permit) = state.probe_semaphore.clone().try_acquire_owned() else {
+                return write_control_response(
+                    &mut stream,
+                    "429 Too Many Requests",
                     "application/json",
-                    serde_json::to_string_pretty(&run)?,
+                    &[("Retry-After", "5")],
+                    "{\"error\":\"too many concurrent probe requests\"}\n",
+                )
+                .await;
+            };
+
+            let probe_result = match tokio::time::timeout(
+                deadline.saturating_duration_since(Instant::now()),
+                run_ab_probe_with_policy_and_deadline(
+                    &state.pool,
+                    &state.socks_addr,
+                    state.accel_addr.as_deref(),
+                    &target_url,
+                    rounds,
+                    &state.probe_egress_policy,
+                    deadline,
                 ),
-                Err(e) => (
-                    "500 Internal Server Error",
-                    "application/json",
-                    serde_json::json!({ "error": e.to_string() }).to_string(),
-                ),
+            )
+            .await
+            {
+                Ok(res) => res,
+                Err(_) => Err(ProbeError::Timeout(
+                    "diagnostic probe exceeded total deadline".to_string(),
+                )),
+            };
+            drop(permit);
+
+            match probe_result {
+                Ok(run) => {
+                    let body = serde_json::to_string_pretty(&run)?;
+                    write_control_response(&mut stream, "200 OK", "application/json", &[], &body)
+                        .await
+                }
+                Err(ProbeError::BadRequest(msg)) => {
+                    let body = serde_json::json!({ "error": msg }).to_string();
+                    write_control_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        &[],
+                        &body,
+                    )
+                    .await
+                }
+                Err(ProbeError::Blocked(msg)) => {
+                    let body = serde_json::json!({ "error": msg }).to_string();
+                    write_control_response(
+                        &mut stream,
+                        "403 Forbidden",
+                        "application/json",
+                        &[],
+                        &body,
+                    )
+                    .await
+                }
+                Err(ProbeError::Busy(msg)) => {
+                    let body = serde_json::json!({ "error": msg }).to_string();
+                    write_control_response(
+                        &mut stream,
+                        "429 Too Many Requests",
+                        "application/json",
+                        &[("Retry-After", "5")],
+                        &body,
+                    )
+                    .await
+                }
+                Err(ProbeError::Timeout(msg)) => {
+                    let body = serde_json::json!({ "error": msg }).to_string();
+                    write_control_response(
+                        &mut stream,
+                        "504 Gateway Timeout",
+                        "application/json",
+                        &[],
+                        &body,
+                    )
+                    .await
+                }
+                Err(ProbeError::Internal(msg)) => {
+                    let body = serde_json::json!({ "error": msg }).to_string();
+                    write_control_response(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        "application/json",
+                        &[],
+                        &body,
+                    )
+                    .await
+                }
             }
         }
         "/proxy.pac" => {
@@ -1090,23 +2047,168 @@ async fn handle_control_http(
       shExpMatch(host, "*.deltawifi.com")) {{
     return "DIRECT";
   }}
-  return "PROXY {host_header}:{http_proxy_port}; DIRECT";
+  return "PROXY {host_header}:{}; DIRECT";
 }}
-"#
+"#,
+                state.http_proxy_port
             );
-            ("200 OK", "application/x-ns-proxy-autoconfig", pac)
+            write_control_response(
+                &mut stream,
+                "200 OK",
+                "application/x-ns-proxy-autoconfig",
+                &[],
+                &pac,
+            )
+            .await
         }
-        _ => (
-            "404 Not Found",
-            "application/json",
-            "{\"error\":\"not found\"}\n".to_string(),
-        ),
-    };
+        _ => {
+            write_control_response(
+                &mut stream,
+                "404 Not Found",
+                "application/json",
+                &[],
+                "{\"error\":\"not found\"}\n",
+            )
+            .await
+        }
+    }
+}
 
-    let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    stream.write_all(resp.as_bytes()).await?;
-    Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_url_parser_handles_valid_and_malicious_inputs() {
+        let p = parse_probe_url("http://1.1.1.1/cdn-cgi/trace").unwrap();
+        assert_eq!(p.host, "1.1.1.1");
+        assert_eq!(p.port, 80);
+        assert_eq!(p.path, "/cdn-cgi/trace");
+
+        let v6 = parse_probe_url("http://[2606:4700:4700::1111]:8080/ping?a=1").unwrap();
+        assert_eq!(v6.host, "2606:4700:4700::1111");
+        assert_eq!(v6.port, 8080);
+        assert_eq!(v6.path, "/ping?a=1");
+        assert_eq!(
+            v6.canonical_url(),
+            "http://[2606:4700:4700::1111]:8080/ping?a=1"
+        );
+
+        assert!(parse_probe_url("https://1.1.1.1/").is_err());
+        assert!(parse_probe_url("file:///etc/passwd").is_err());
+        assert!(parse_probe_url("http://1.1.1.1@127.0.0.1/").is_err());
+        assert!(parse_probe_url("http://1.1.1.1:0/").is_err());
+        assert!(parse_probe_url("http://1.1.1.1/a\r\nX-Injected: 1").is_err());
+        assert!(parse_probe_url("http://::1/").is_err());
+    }
+
+    #[tokio::test]
+    async fn egress_policy_rejects_loopback_metadata_and_private_v4_v6() {
+        let policy = EgressPolicy::default();
+        let blocked_urls = [
+            // Loopback IPv4 & IPv6 & localhost
+            "http://127.0.0.1/",
+            "http://127.0.0.2:8080/secret",
+            "http://localhost/status",
+            "http://sub.localhost/status",
+            "http://[::1]/",
+            "http://[::ffff:127.0.0.1]/",
+            // Cloud metadata & link-local
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://100.100.100.200/latest/meta-data/",
+            // Private IPv4 & CGNAT & unspecified
+            "http://10.0.0.1/",
+            "http://172.16.0.1/",
+            "http://192.168.1.1/",
+            "http://100.64.0.1/",
+            "http://0.0.0.0/",
+            // Private IPv6 ULA, link-local, unspecified, IPv4-mapped private
+            "http://[fc00::1]/",
+            "http://[fd12:3456::1]/",
+            "http://[fe80::1]/",
+            "http://[::]/",
+            "http://[::ffff:10.0.0.1]/",
+            "http://[::ffff:192.168.1.1]/",
+        ];
+
+        for url in blocked_urls {
+            let parsed = parse_probe_url(url).unwrap_or_else(|e| panic!("parse {url}: {e}"));
+            let res = resolve_and_validate_probe_target(&parsed, &policy).await;
+            assert!(
+                matches!(res, Err(ProbeError::Blocked(_))),
+                "expected {url} to be blocked, got {res:?}"
+            );
+        }
+
+        // Public IPv4 and IPv6 literals remain allowed
+        for ok_url in [
+            "http://1.1.1.1/cdn-cgi/trace",
+            "http://[2606:4700:4700::1111]/",
+        ] {
+            let parsed = parse_probe_url(ok_url).unwrap();
+            let res = resolve_and_validate_probe_target(&parsed, &policy).await;
+            assert!(res.is_ok(), "expected {ok_url} to be allowed, got {res:?}");
+        }
+    }
+
+    #[test]
+    fn probe_query_rejects_excessive_and_invalid_rounds() {
+        assert_eq!(
+            parse_probe_query(None).unwrap(),
+            (DEFAULT_PROBE_URL.to_string(), 3)
+        );
+        assert_eq!(
+            parse_probe_query(Some("rounds=5")).unwrap(),
+            (DEFAULT_PROBE_URL.to_string(), 5)
+        );
+        assert!(matches!(
+            parse_probe_query(Some("rounds=0")),
+            Err(ProbeError::BadRequest(_))
+        ));
+        assert!(matches!(
+            parse_probe_query(Some("rounds=6")),
+            Err(ProbeError::BadRequest(_))
+        ));
+        assert!(matches!(
+            parse_probe_query(Some("rounds=999")),
+            Err(ProbeError::BadRequest(_))
+        ));
+        assert!(matches!(
+            parse_probe_query(Some("rounds=abc")),
+            Err(ProbeError::BadRequest(_))
+        ));
+        assert!(matches!(
+            parse_probe_query(Some("url=http%3A%2F%2F1.1.1.1%2Fok&rounds=2")),
+            Ok((ref u, 2)) if u == "http://1.1.1.1/ok"
+        ));
+    }
+
+    #[test]
+    fn redirect_resolution_handles_relative_and_blocks_bad_schemes() {
+        let base = parse_probe_url("http://1.1.1.1/a/b").unwrap();
+        assert_eq!(
+            base.resolve_redirect("/next").unwrap().canonical_url(),
+            "http://1.1.1.1/next"
+        );
+        assert_eq!(
+            base.resolve_redirect("c").unwrap().canonical_url(),
+            "http://1.1.1.1/a/c"
+        );
+        assert_eq!(
+            base.resolve_redirect("http://169.254.169.254/latest/meta-data/")
+                .unwrap()
+                .canonical_url(),
+            "http://169.254.169.254/latest/meta-data/"
+        );
+        assert!(matches!(
+            base.resolve_redirect("file:///etc/passwd"),
+            Err(ProbeError::Blocked(_))
+        ));
+        assert!(matches!(
+            base.resolve_redirect("https://1.1.1.1/"),
+            Err(ProbeError::Blocked(_))
+        ));
+    }
 }
