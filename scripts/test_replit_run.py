@@ -17,6 +17,7 @@ Covers:
 - No orphan processes or lingering listening sockets after failure or restart
 - Mode resolution (SKYMUX_MODE, REPLIT_DEPLOYMENT auto-selection, unknown modes)
 - WebSocket relay mode (relay-ws) auth token enforcement and execv flag passing
+- Missing binary handling in main(), PORT env defaulting/override, and /favicon.ico 204 handling
 
 All test listeners bind strictly to ephemeral loopback (127.0.0.1) ports.
 """
@@ -773,6 +774,66 @@ class ReplitGatewayStubTests(unittest.TestCase):
                 encoding="utf-8"
             ).splitlines()
             self.assertEqual(recorded_before_reject, recorded_after_reject)
+        finally:
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGTERM)
+                proc.communicate(timeout=10)
+
+        self.assertEqual(proc.returncode, 0)
+        self._assert_clean_after_exit(ports)
+
+    def test_favicon_returns_204_without_hitting_upstream(self):
+        ports = allocate_ephemeral_ports(5)
+        preview_port = ports[0]
+        proc = subprocess.Popen(
+            build_supervisor_cmd(ports, self.state_dir, binary=self.fake_bin),
+            env=self._env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            wait_for_ready(proc, preview_port)
+
+            status, headers, body = raw_http_request(
+                preview_port, "GET", "/favicon.ico"
+            )
+            self.assertEqual(status, 204)
+            self.assertEqual(
+                headers.get("cache-control"), "public, max-age=86400"
+            )
+            self.assertEqual(headers.get("content-length"), "0")
+            self.assertEqual(body, b"")
+
+            # Variants with query, non-GET method, or proxy-style target are rejected
+            for method, target in (
+                ("GET", "/favicon.ico?v=1"),
+                ("POST", "/favicon.ico"),
+                ("GET", "http://example.com/favicon.ico"),
+            ):
+                rej_status, _, _ = raw_http_request(
+                    preview_port, method, target
+                )
+                self.assertEqual(
+                    rej_status, 403,
+                    f"Expected 403 for {method} {target}, got {rej_status}",
+                )
+
+            # None of the /favicon.ico requests should reach the upstream control port
+            self.assertFalse(
+                self.req_log.exists(),
+                "GET /favicon.ico must not hit the upstream control service",
+            )
+
+            # Verify upstream logging actually works for a forwarded route
+            health_status, _, _ = raw_http_request(
+                preview_port, "GET", "/health"
+            )
+            self.assertEqual(health_status, 200)
+            self.assertEqual(
+                self.req_log.read_text(encoding="utf-8").splitlines(),
+                ["GET /health"],
+            )
         finally:
             if proc.poll() is None:
                 proc.send_signal(signal.SIGTERM)
@@ -2026,6 +2087,116 @@ class ReplitRelayWsModeTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 2)
         self.assertIn("Unknown SKYMUX_MODE='bogus'", result.stderr)
+
+    def test_main_missing_binary_exits_nonzero_with_clear_message(self):
+        missing_bin = self.base / "nonexistent-skymux"
+        self.assertFalse(missing_bin.exists())
+
+        for mode_env in ({}, {"SKYMUX_MODE": "relay-ws", "SKYMUX_AUTH_TOKEN": "tok"}):
+            with self.subTest(mode_env=mode_env):
+                stderr = io.StringIO()
+                with mock.patch.dict(os.environ, mode_env, clear=True):
+                    with contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as ctx:
+                            self.mod.main(["--bin", str(missing_bin)])
+                self.assertEqual(ctx.exception.code, 1)
+                err_text = stderr.getvalue()
+                self.assertIn("Missing SkyMux release binary", err_text)
+                self.assertIn(str(missing_bin), err_text)
+                self.assertIn("bash scripts/replit-start.sh", err_text)
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--bin",
+                str(missing_bin),
+            ],
+            env=self._clean_env(),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Missing SkyMux release binary", result.stderr)
+        self.assertIn(str(missing_bin), result.stderr)
+        self.assertIn("bash scripts/replit-start.sh", result.stderr)
+
+    def test_parse_args_port_env_default_and_cli_override(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            cfg = self.mod.parse_args([])
+            self.assertEqual(cfg.preview_port, 5000)
+
+        with mock.patch.dict(os.environ, {"PORT": "6234"}, clear=True):
+            cfg = self.mod.parse_args([])
+            self.assertEqual(cfg.preview_port, 6234)
+
+            cfg_override = self.mod.parse_args(["--preview-port", "7345"])
+            self.assertEqual(cfg_override.preview_port, 7345)
+
+    def test_subprocess_relay_ws_uses_port_env_when_preview_port_omitted(self):
+        cases = [
+            (
+                "default_port_when_unset",
+                {"SKYMUX_MODE": "relay-ws", "SKYMUX_AUTH_TOKEN": "tok-default"},
+                "5000",
+            ),
+            (
+                "explicit_mode_port_env",
+                {
+                    "SKYMUX_MODE": "relay-ws",
+                    "SKYMUX_AUTH_TOKEN": "tok-port",
+                    "PORT": "6432",
+                },
+                "6432",
+            ),
+            (
+                "deployment_auto_port_env",
+                {
+                    "REPLIT_DEPLOYMENT": "1",
+                    "SKYMUX_AUTH_TOKEN": "tok-deploy-port",
+                    "PORT": "8765",
+                },
+                "8765",
+            ),
+        ]
+        for label, overrides, expected_port in cases:
+            with self.subTest(case=label):
+                if self.argv_log.exists():
+                    self.argv_log.unlink()
+                expected_token = overrides["SKYMUX_AUTH_TOKEN"].strip()
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT),
+                        "--bin",
+                        str(self.fake_bin),
+                    ],
+                    env=self._clean_env(**overrides),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(
+                    result.returncode, 0,
+                    f"Unexpected failure: stderr={result.stderr!r}",
+                )
+                self.assertIn(f"0.0.0.0:{expected_port}", result.stdout)
+                self.assertNotIn(expected_token, result.stdout)
+                self.assertNotIn(expected_token, result.stderr)
+                recorded_argv = json.loads(
+                    self.argv_log.read_text(encoding="utf-8")
+                )
+                self.assertEqual(
+                    recorded_argv,
+                    [
+                        "relay-ws",
+                        "--listen",
+                        f"0.0.0.0:{expected_port}",
+                        "--auth-token",
+                        expected_token,
+                    ],
+                )
 
 
 if __name__ == "__main__":
