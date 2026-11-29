@@ -96,6 +96,7 @@ pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
             "--key",
             &pki_dir.join("relay.key").to_string_lossy(),
             "--allow-loopback",
+            "--allow-edge-tls",
             "--edge-ca-cert",
             &origin_pki.ca_crt.to_string_lossy(),
         ])

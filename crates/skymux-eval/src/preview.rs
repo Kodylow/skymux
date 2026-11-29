@@ -403,6 +403,22 @@ impl Drop for ChildGuard {
     }
 }
 
+fn build_relay_ws_args(port: u16, token: &str, allow_edge_tls: bool) -> Vec<String> {
+    let mut args = vec![
+        "relay-ws".to_string(),
+        "--listen".to_string(),
+        format!("0.0.0.0:{port}"),
+        "--auth-token".to_string(),
+        token.to_string(),
+    ];
+    if allow_edge_tls {
+        args.push("--allow-edge-tls".to_string());
+    } else {
+        args.push("--zero-knowledge".to_string());
+    }
+    args
+}
+
 pub async fn run_replit_supervisor(port: u16, mode_override: Option<String>) -> Result<()> {
     let mode_env = mode_override.or_else(|| std::env::var("SKYMUX_MODE").ok());
     let is_deployment = std::env::var("REPLIT_DEPLOYMENT")
@@ -431,17 +447,21 @@ pub async fn run_replit_supervisor(port: u16, mode_override: Option<String>) -> 
             let token = auth_token.ok_or_else(|| {
                 anyhow!("SKYMUX_MODE=relay-ws requires SKYMUX_AUTH_TOKEN in Replit Secrets")
             })?;
-            println!("SkyMux WebSocket relay listening on 0.0.0.0:{port}");
-            let status = Command::new(&exe)
-                .args([
-                    "relay-ws",
-                    "--listen",
-                    &format!("0.0.0.0:{port}"),
-                    "--auth-token",
-                    &token,
-                ])
-                .status()
-                .await?;
+            skymux_relay::validate_auth_token(&token)?;
+            let allow_edge_tls = std::env::var("SKYMUX_ALLOW_EDGE_TLS")
+                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+                .unwrap_or(false);
+            let args = build_relay_ws_args(port, &token, allow_edge_tls);
+            if allow_edge_tls {
+                println!(
+                    "SkyMux WebSocket relay listening on 0.0.0.0:{port} (Edge TLS opt-in enabled)"
+                );
+            } else {
+                println!(
+                    "SkyMux WebSocket relay listening on 0.0.0.0:{port} (zero-knowledge mode)"
+                );
+            }
+            let status = Command::new(&exe).args(&args).status().await?;
             if !status.success() {
                 return Err(anyhow!("skymux relay-ws exited with {status}"));
             }
@@ -617,6 +637,7 @@ async fn run_geo_demo(
             "--key",
             &r_key.to_string_lossy(),
             "--allow-loopback",
+            "--allow-edge-tls",
             "--edge-ca-cert",
             &origin_pki.ca_crt.to_string_lossy(),
         ])
@@ -919,6 +940,18 @@ mod tests {
         );
         assert_eq!(resolve_mode(None, true, true).unwrap(), RunMode::RelayWs);
         assert!(resolve_mode(Some("invalid"), false, false).is_err());
+    }
+
+    #[test]
+    fn relay_ws_args_default_to_zero_knowledge_and_require_opt_in_for_edge() {
+        let tok = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e";
+        let default_args = build_relay_ws_args(8080, tok, false);
+        assert!(default_args.contains(&"--zero-knowledge".to_string()));
+        assert!(!default_args.contains(&"--allow-edge-tls".to_string()));
+
+        let opt_in_args = build_relay_ws_args(8080, tok, true);
+        assert!(opt_in_args.contains(&"--allow-edge-tls".to_string()));
+        assert!(!opt_in_args.contains(&"--zero-knowledge".to_string()));
     }
 
     #[tokio::test]

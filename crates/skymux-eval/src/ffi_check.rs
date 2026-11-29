@@ -30,6 +30,7 @@ pub async fn run_ffi_check(harness_bin: &Path) -> Result<()> {
             "--key",
             &td.path().join("relay.key").to_string_lossy(),
             "--allow-loopback",
+            "--allow-edge-tls",
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())

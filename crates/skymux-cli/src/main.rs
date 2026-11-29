@@ -60,7 +60,10 @@ enum Cmd {
         mss: u32,
         #[arg(long)]
         edge_ca_cert: Option<PathBuf>,
-        /// Blind zero-knowledge mode: disables 1-RTT Edge TLS termination, restricts egress to port 443, disables DNS caching & IP/host logs
+        /// Explicitly opt in to 1-RTT Edge TLS termination, DNS caching, unrestricted egress ports, and peer/host logging (disabled by default)
+        #[arg(long, env = "SKYMUX_ALLOW_EDGE_TLS", default_value_t = false)]
+        allow_edge_tls: bool,
+        /// Force blind zero-knowledge mode (enabled by default unless --allow-edge-tls is set)
         #[arg(long, env = "SKYMUX_ZERO_KNOWLEDGE", default_value_t = false)]
         zero_knowledge: bool,
     },
@@ -83,7 +86,10 @@ enum Cmd {
         mss: u32,
         #[arg(long)]
         edge_ca_cert: Option<PathBuf>,
-        /// Blind zero-knowledge mode: disables 1-RTT Edge TLS termination, restricts egress to port 443, disables DNS caching & IP/host logs
+        /// Explicitly opt in to 1-RTT Edge TLS termination and non-zero-knowledge logging (disabled by default)
+        #[arg(long, env = "SKYMUX_ALLOW_EDGE_TLS", default_value_t = false)]
+        allow_edge_tls: bool,
+        /// Force blind zero-knowledge mode (enabled by default for relay-ws unless --allow-edge-tls is set)
         #[arg(long, env = "SKYMUX_ZERO_KNOWLEDGE", default_value_t = false)]
         zero_knowledge: bool,
     },
@@ -256,6 +262,48 @@ pub struct MacosProxySnapshot {
     pub bypass_domains: Vec<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_relay_config(
+    listen_addr: String,
+    allow_loopback: bool,
+    allow_private: bool,
+    dns_cache_ttl: u64,
+    priority_scheduling: bool,
+    mss: u32,
+    edge_ca_cert: Option<PathBuf>,
+    allow_edge_tls: bool,
+    zero_knowledge: bool,
+) -> RelayConfig {
+    let effective_zero_knowledge = zero_knowledge || !allow_edge_tls;
+    RelayConfig {
+        listen_addr,
+        egress_policy: EgressPolicy {
+            allow_loopback,
+            allow_private,
+            allowed_ports: if effective_zero_knowledge {
+                Some(vec![443])
+            } else {
+                None
+            },
+        },
+        mss: Some(mss),
+        dns_cache_ttl_secs: if effective_zero_knowledge {
+            0
+        } else {
+            dns_cache_ttl
+        },
+        priority_scheduling,
+        max_streams_per_carrier: 256,
+        edge_ca_cert: if effective_zero_knowledge {
+            None
+        } else {
+            edge_ca_cert
+        },
+        zero_knowledge: effective_zero_knowledge,
+        ..RelayConfig::default()
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -291,28 +339,21 @@ async fn main() -> Result<()> {
             priority_scheduling,
             mss,
             edge_ca_cert,
+            allow_edge_tls,
             zero_knowledge,
         } => {
             let tls_cfg = build_server_tls_config(&ca_cert, &cert, &key)?;
-            let relay_cfg = RelayConfig {
-                listen_addr: listen,
-                egress_policy: EgressPolicy {
-                    allow_loopback,
-                    allow_private,
-                    allowed_ports: if zero_knowledge {
-                        Some(vec![443])
-                    } else {
-                        None
-                    },
-                },
-                mss: Some(mss),
-                dns_cache_ttl_secs: if zero_knowledge { 0 } else { dns_cache_ttl },
+            let relay_cfg = build_relay_config(
+                listen,
+                allow_loopback,
+                allow_private,
+                dns_cache_ttl,
                 priority_scheduling,
-                max_streams_per_carrier: 256,
-                edge_ca_cert: if zero_knowledge { None } else { edge_ca_cert },
+                mss,
+                edge_ca_cert,
+                allow_edge_tls,
                 zero_knowledge,
-                ..RelayConfig::default()
-            };
+            );
             run_relay(relay_cfg, tls_cfg).await?;
         }
         Cmd::RelayWs {
@@ -324,6 +365,7 @@ async fn main() -> Result<()> {
             priority_scheduling,
             mss,
             edge_ca_cert,
+            allow_edge_tls,
             zero_knowledge,
         } => {
             let listen_addr = if listen == "0.0.0.0:8080" {
@@ -334,25 +376,17 @@ async fn main() -> Result<()> {
             } else {
                 listen
             };
-            let relay_cfg = RelayConfig {
+            let relay_cfg = build_relay_config(
                 listen_addr,
-                egress_policy: EgressPolicy {
-                    allow_loopback,
-                    allow_private,
-                    allowed_ports: if zero_knowledge {
-                        Some(vec![443])
-                    } else {
-                        None
-                    },
-                },
-                mss: Some(mss),
-                dns_cache_ttl_secs: if zero_knowledge { 0 } else { dns_cache_ttl },
+                allow_loopback,
+                allow_private,
+                dns_cache_ttl,
                 priority_scheduling,
-                max_streams_per_carrier: 256,
-                edge_ca_cert: if zero_knowledge { None } else { edge_ca_cert },
+                mss,
+                edge_ca_cert,
+                allow_edge_tls,
                 zero_knowledge,
-                ..RelayConfig::default()
-            };
+            );
             run_ws_relay(relay_cfg, auth_token).await?;
         }
         Cmd::Client {
@@ -901,5 +935,139 @@ mod tests {
                 port: 8888,
             }
         );
+    }
+
+    #[test]
+    fn relay_and_relay_ws_cli_default_to_zero_knowledge_until_explicit_edge_opt_in() {
+        let cli = Cli::try_parse_from([
+            "skymux",
+            "relay",
+            "--ca-cert",
+            "ca.crt",
+            "--cert",
+            "relay.crt",
+            "--key",
+            "relay.key",
+            "--edge-ca-cert",
+            "edge.crt",
+        ])
+        .unwrap();
+        match cli.cmd {
+            Cmd::Relay {
+                listen,
+                allow_loopback,
+                allow_private,
+                dns_cache_ttl,
+                priority_scheduling,
+                mss,
+                edge_ca_cert,
+                allow_edge_tls,
+                zero_knowledge,
+                ..
+            } => {
+                assert!(!allow_edge_tls);
+                let cfg = build_relay_config(
+                    listen,
+                    allow_loopback,
+                    allow_private,
+                    dns_cache_ttl,
+                    priority_scheduling,
+                    mss,
+                    edge_ca_cert,
+                    allow_edge_tls,
+                    zero_knowledge,
+                );
+                assert!(cfg.zero_knowledge);
+                assert_eq!(cfg.dns_cache_ttl_secs, 0);
+                assert_eq!(cfg.egress_policy.allowed_ports, Some(vec![443]));
+                assert!(cfg.edge_ca_cert.is_none());
+            }
+            _ => panic!("unexpected command"),
+        }
+
+        let cli_opt_in = Cli::try_parse_from([
+            "skymux",
+            "relay",
+            "--ca-cert",
+            "ca.crt",
+            "--cert",
+            "relay.crt",
+            "--key",
+            "relay.key",
+            "--edge-ca-cert",
+            "edge.crt",
+            "--allow-edge-tls",
+        ])
+        .unwrap();
+        match cli_opt_in.cmd {
+            Cmd::Relay {
+                listen,
+                allow_loopback,
+                allow_private,
+                dns_cache_ttl,
+                priority_scheduling,
+                mss,
+                edge_ca_cert,
+                allow_edge_tls,
+                zero_knowledge,
+                ..
+            } => {
+                assert!(allow_edge_tls);
+                let cfg = build_relay_config(
+                    listen,
+                    allow_loopback,
+                    allow_private,
+                    dns_cache_ttl,
+                    priority_scheduling,
+                    mss,
+                    edge_ca_cert,
+                    allow_edge_tls,
+                    zero_knowledge,
+                );
+                assert!(!cfg.zero_knowledge);
+                assert_eq!(cfg.dns_cache_ttl_secs, 60);
+                assert_eq!(cfg.egress_policy.allowed_ports, None);
+                assert_eq!(cfg.edge_ca_cert, Some(PathBuf::from("edge.crt")));
+            }
+            _ => panic!("unexpected command"),
+        }
+
+        let cli_ws = Cli::try_parse_from([
+            "skymux",
+            "relay-ws",
+            "--auth-token",
+            "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e",
+        ])
+        .unwrap();
+        match cli_ws.cmd {
+            Cmd::RelayWs {
+                listen,
+                allow_loopback,
+                allow_private,
+                dns_cache_ttl,
+                priority_scheduling,
+                mss,
+                edge_ca_cert,
+                allow_edge_tls,
+                zero_knowledge,
+                ..
+            } => {
+                let cfg = build_relay_config(
+                    listen,
+                    allow_loopback,
+                    allow_private,
+                    dns_cache_ttl,
+                    priority_scheduling,
+                    mss,
+                    edge_ca_cert,
+                    allow_edge_tls,
+                    zero_knowledge,
+                );
+                assert!(cfg.zero_knowledge);
+                assert_eq!(cfg.dns_cache_ttl_secs, 0);
+                assert_eq!(cfg.egress_policy.allowed_ports, Some(vec![443]));
+            }
+            _ => panic!("unexpected command"),
+        }
     }
 }

@@ -7,8 +7,8 @@ use skymux_proto::{
     parse_server_name, read_frame, tune_tcp_stream, write_frame, EdgeRequest, EgressPolicy, Frame,
     FrameType, MAX_CHUNK_LEN, MAX_FRAME_LEN, PROTO_MAGIC,
 };
-use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -27,6 +27,15 @@ pub const DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER: usize = 64;
 pub const DEFAULT_DNS_CACHE_MAX_ENTRIES: usize = 1024;
 pub const DEFAULT_MAX_CONNECTIONS: usize = 256;
 pub const DEFAULT_EDGE_REQUEST_TIMEOUT_SECS: u64 = 15;
+pub const MIN_AUTH_TOKEN_LEN: usize = 32;
+pub const DEFAULT_AUTH_FAILURE_THRESHOLD: u32 = 5;
+pub const DEFAULT_AUTH_BACKOFF_BASE_MS: u64 = 1_000;
+pub const DEFAULT_AUTH_BACKOFF_MAX_MS: u64 = 60_000;
+pub const DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS: u64 = 300;
+pub const DEFAULT_AUTH_RATE_LIMIT_MAX_ENTRIES: usize = 4096;
+pub const DEFAULT_CARRIER_IDLE_TIMEOUT_SECS: u64 = 90;
+pub const DEFAULT_MAX_PINGS_PER_SEC: u32 = 20;
+pub const DEFAULT_MAX_FRAMES_PER_SEC: u32 = 4096;
 
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
@@ -45,6 +54,22 @@ pub struct RelayConfig {
     /// Blind zero-knowledge mode: hard-disables 1-RTT Edge TLS termination,
     /// suppresses all peer-IP / destination-host logs, and avoids DNS hostname caching.
     pub zero_knowledge: bool,
+    /// Consecutive auth/handshake failures from one IP before exponential backoff engages.
+    pub auth_failure_threshold: u32,
+    /// Initial per-IP backoff duration in milliseconds after reaching `auth_failure_threshold`.
+    pub auth_backoff_base_ms: u64,
+    /// Maximum per-IP backoff duration in milliseconds.
+    pub auth_backoff_max_ms: u64,
+    /// Rolling window in seconds before an IP's auth failure counter resets.
+    pub auth_rate_limit_window_secs: u64,
+    /// Maximum number of distinct IPs tracked in the auth rate limiter.
+    pub auth_rate_limit_max_entries: usize,
+    /// Maximum idle duration waiting for the next carrier frame before evicting the carrier.
+    pub carrier_idle_timeout: Duration,
+    /// Maximum Ping frames accepted per second per carrier before eviction (0 = unlimited).
+    pub max_pings_per_sec: u32,
+    /// Maximum total frames accepted per second per carrier before eviction (0 = unlimited).
+    pub max_frames_per_sec: u32,
 }
 
 impl Default for RelayConfig {
@@ -53,7 +78,7 @@ impl Default for RelayConfig {
             listen_addr: "0.0.0.0:8444".to_string(),
             egress_policy: EgressPolicy::default(),
             mss: Some(1280),
-            dns_cache_ttl_secs: 60,
+            dns_cache_ttl_secs: 0,
             dns_cache_max_entries: DEFAULT_DNS_CACHE_MAX_ENTRIES,
             priority_scheduling: true,
             max_streams_per_carrier: 256,
@@ -62,8 +87,200 @@ impl Default for RelayConfig {
             edge_request_timeout_secs: DEFAULT_EDGE_REQUEST_TIMEOUT_SECS,
             max_connections: DEFAULT_MAX_CONNECTIONS,
             edge_ca_cert: None,
-            zero_knowledge: false,
+            zero_knowledge: true,
+            auth_failure_threshold: DEFAULT_AUTH_FAILURE_THRESHOLD,
+            auth_backoff_base_ms: DEFAULT_AUTH_BACKOFF_BASE_MS,
+            auth_backoff_max_ms: DEFAULT_AUTH_BACKOFF_MAX_MS,
+            auth_rate_limit_window_secs: DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS,
+            auth_rate_limit_max_entries: DEFAULT_AUTH_RATE_LIMIT_MAX_ENTRIES,
+            carrier_idle_timeout: Duration::from_secs(DEFAULT_CARRIER_IDLE_TIMEOUT_SECS),
+            max_pings_per_sec: DEFAULT_MAX_PINGS_PER_SEC,
+            max_frames_per_sec: DEFAULT_MAX_FRAMES_PER_SEC,
         }
+    }
+}
+
+/// Validate that a WebSocket relay bearer token is non-trivial and at least 32 characters long.
+/// Relay startup must fail closed when this returns an error.
+pub fn validate_auth_token(token: &str) -> Result<()> {
+    if token.len() < MIN_AUTH_TOKEN_LEN {
+        return Err(anyhow!(
+            "relay auth token is too short ({} chars); must be at least {} characters of high-entropy random data",
+            token.len(),
+            MIN_AUTH_TOKEN_LEN
+        ));
+    }
+    if !token.chars().all(|c| c.is_ascii_graphic()) {
+        return Err(anyhow!(
+            "relay auth token must contain only printable ASCII non-whitespace characters"
+        ));
+    }
+    let distinct: HashSet<u8> = token.bytes().collect();
+    if distinct.len() < 8 {
+        return Err(anyhow!(
+            "relay auth token has insufficient entropy (only {} distinct characters); generate a random 32+ character token",
+            distinct.len()
+        ));
+    }
+    let lower = token.to_ascii_lowercase();
+    const TRIVIAL_PATTERNS: &[&str] = &[
+        "changeme",
+        "password",
+        "replace-me",
+        "replace_me",
+        "your-token",
+        "your_token",
+        "test-token",
+        "test_token",
+        "default-token",
+        "default_token",
+        "example-token",
+        "example_token",
+        "secret-token",
+        "secret_token",
+        "placeholder",
+    ];
+    for pat in TRIVIAL_PATTERNS {
+        if lower.contains(pat) {
+            return Err(anyhow!(
+                "relay auth token appears to be a trivial placeholder; generate a random 32+ character token"
+            ));
+        }
+    }
+    let bytes = token.as_bytes();
+    let monotonic_pairs = bytes
+        .windows(2)
+        .filter(|w| {
+            let diff = w[1] as i16 - w[0] as i16;
+            diff == 0 || diff == 1 || diff == -1
+        })
+        .count();
+    if bytes.len() > 1 && monotonic_pairs * 4 >= (bytes.len() - 1) * 3 {
+        return Err(anyhow!(
+            "relay auth token is too sequential or repetitive; generate a random 32+ character token"
+        ));
+    }
+    Ok(())
+}
+
+struct FailureRecord {
+    failures: u32,
+    last_failure: Instant,
+    blocked_until: Option<Instant>,
+}
+
+struct IpAuthRateLimiter {
+    failure_threshold: u32,
+    backoff_base_ms: u64,
+    backoff_max_ms: u64,
+    window: Duration,
+    max_entries: usize,
+    entries: Mutex<HashMap<IpAddr, FailureRecord>>,
+}
+
+impl IpAuthRateLimiter {
+    fn from_config(config: &RelayConfig) -> Self {
+        Self {
+            failure_threshold: config.auth_failure_threshold.max(1),
+            backoff_base_ms: config.auth_backoff_base_ms.max(1),
+            backoff_max_ms: config
+                .auth_backoff_max_ms
+                .max(config.auth_backoff_base_ms.max(1)),
+            window: Duration::from_secs(config.auth_rate_limit_window_secs.max(1)),
+            max_entries: config.auth_rate_limit_max_entries.max(1),
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    async fn check(&self, ip: IpAddr) -> std::result::Result<(), Duration> {
+        let now = Instant::now();
+        let map = self.entries.lock().await;
+        if let Some(rec) = map.get(&ip) {
+            if let Some(until) = rec.blocked_until {
+                if now < until {
+                    return Err(until.saturating_duration_since(now));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn record_failure(&self, ip: IpAddr) -> Option<Duration> {
+        let now = Instant::now();
+        let mut map = self.entries.lock().await;
+        if !map.contains_key(&ip) && map.len() >= self.max_entries {
+            map.retain(|_, rec| {
+                now.duration_since(rec.last_failure) <= self.window
+                    || rec.blocked_until.is_some_and(|u| u > now)
+            });
+            while map.len() >= self.max_entries {
+                if let Some(oldest_ip) = map
+                    .iter()
+                    .min_by_key(|(_, rec)| rec.last_failure)
+                    .map(|(k, _)| *k)
+                {
+                    map.remove(&oldest_ip);
+                } else {
+                    break;
+                }
+            }
+        }
+        let rec = map.entry(ip).or_insert(FailureRecord {
+            failures: 0,
+            last_failure: now,
+            blocked_until: None,
+        });
+        if now.duration_since(rec.last_failure) > self.window {
+            rec.failures = 0;
+            rec.blocked_until = None;
+        }
+        rec.failures = rec.failures.saturating_add(1);
+        rec.last_failure = now;
+        if rec.failures >= self.failure_threshold {
+            let shift = (rec.failures - self.failure_threshold).min(10);
+            let backoff_ms = self
+                .backoff_base_ms
+                .saturating_mul(1u64 << shift)
+                .min(self.backoff_max_ms);
+            let dur = Duration::from_millis(backoff_ms.max(1));
+            rec.blocked_until = Some(now + dur);
+            Some(dur)
+        } else {
+            None
+        }
+    }
+
+    async fn record_success(&self, ip: IpAddr) {
+        self.entries.lock().await.remove(&ip);
+    }
+}
+
+struct WindowCounter {
+    window_start: Instant,
+    count: u32,
+    limit: u32,
+}
+
+impl WindowCounter {
+    fn new(limit: u32) -> Self {
+        Self {
+            window_start: Instant::now(),
+            count: 0,
+            limit,
+        }
+    }
+
+    fn check_and_increment(&mut self) -> bool {
+        if self.limit == 0 {
+            return true;
+        }
+        let now = Instant::now();
+        if now.duration_since(self.window_start) >= Duration::from_secs(1) {
+            self.window_start = now;
+            self.count = 0;
+        }
+        self.count = self.count.saturating_add(1);
+        self.count <= self.limit
     }
 }
 
@@ -150,22 +367,91 @@ enum UpstreamMsg {
     Fin,
 }
 
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct StreamHandle {
+    tx: mpsc::Sender<UpstreamMsg>,
+    abort: tokio::task::AbortHandle,
+}
+
+async fn send_frame_bounded(
+    tx: &mpsc::Sender<Frame>,
+    frame: Frame,
+    timeout: Duration,
+) -> Result<()> {
+    if timeout.is_zero() {
+        tx.send(frame)
+            .await
+            .map_err(|_| anyhow!("carrier writer closed"))
+    } else {
+        match tokio::time::timeout(timeout, tx.send(frame)).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err(anyhow!("carrier writer closed")),
+            Err(_) => Err(anyhow!("carrier evicted: write backpressure timeout")),
+        }
+    }
+}
+
+async fn send_upstream_bounded(
+    tx: &mpsc::Sender<UpstreamMsg>,
+    msg: UpstreamMsg,
+    timeout: Duration,
+) -> bool {
+    if timeout.is_zero() {
+        tx.send(msg).await.is_ok()
+    } else {
+        matches!(
+            tokio::time::timeout(timeout, tx.send(msg)).await,
+            Ok(Ok(()))
+        )
+    }
+}
+
 pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Result<()> {
     let listener = TcpListener::bind(&config.listen_addr).await?;
     let acceptor = TlsAcceptor::from(tls_config);
-    let edge_tls = build_edge_tls_config(config.edge_ca_cert.as_ref())?;
-    let dns_cache = Arc::new(DnsCache::new(
-        config.dns_cache_ttl_secs,
-        config.dns_cache_max_entries,
-    ));
+    let edge_tls = build_edge_tls_config(if config.zero_knowledge {
+        None
+    } else {
+        config.edge_ca_cert.as_ref()
+    })?;
+    let dns_ttl = if config.zero_knowledge {
+        0
+    } else {
+        config.dns_cache_ttl_secs
+    };
+    let dns_cache = Arc::new(DnsCache::new(dns_ttl, config.dns_cache_max_entries));
     let conn_sem = Arc::new(Semaphore::new(config.max_connections.max(1)));
+    let auth_limiter = Arc::new(IpAuthRateLimiter::from_config(&config));
     let active_interactive = Arc::new(AtomicUsize::new(0));
     let config = Arc::new(config);
 
-    info!(listen = %config.listen_addr, "skymux relay listening (mTLS 1.3 + 1-RTT Zstd edge)");
+    info!(
+        listen = %config.listen_addr,
+        zero_knowledge = config.zero_knowledge,
+        "skymux relay listening"
+    );
 
     loop {
         let (tcp, peer) = listener.accept().await?;
+        let peer_ip = peer.ip();
+        if let Err(retry_after) = auth_limiter.check(peer_ip).await {
+            if !config.zero_knowledge {
+                warn!(
+                    %peer,
+                    retry_after_ms = retry_after.as_millis() as u64,
+                    "mTLS carrier dropped: IP in auth failure backoff"
+                );
+            }
+            drop(tcp);
+            continue;
+        }
         let Ok(conn_permit) = conn_sem.clone().try_acquire_owned() else {
             if !config.zero_knowledge {
                 warn!(
@@ -181,6 +467,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
         let edge_tls = edge_tls.clone();
         let config = config.clone();
         let dns_cache = dns_cache.clone();
+        let auth_limiter = auth_limiter.clone();
         let active_interactive = active_interactive.clone();
 
         tokio::spawn(async move {
@@ -191,6 +478,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
             }
             match tokio::time::timeout(Duration::from_secs(12), acceptor.accept(tcp)).await {
                 Ok(Ok(tls)) => {
+                    auth_limiter.record_success(peer_ip).await;
                     if let Err(e) =
                         handle_carrier(tls, edge_tls, config.clone(), dns_cache, active_interactive)
                             .await
@@ -201,13 +489,24 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
                     }
                 }
                 Ok(Err(e)) => {
+                    let backoff = auth_limiter.record_failure(peer_ip).await;
                     if !config.zero_knowledge {
-                        warn!(%peer, error = %e, "mTLS handshake rejected");
+                        warn!(
+                            %peer,
+                            error = %e,
+                            backoff_ms = backoff.map(|d| d.as_millis() as u64),
+                            "mTLS handshake rejected"
+                        );
                     }
                 }
                 Err(_) => {
+                    let backoff = auth_limiter.record_failure(peer_ip).await;
                     if !config.zero_knowledge {
-                        warn!(%peer, "mTLS handshake timed out");
+                        warn!(
+                            %peer,
+                            backoff_ms = backoff.map(|d| d.as_millis() as u64),
+                            "mTLS handshake timed out"
+                        );
                     }
                 }
             }
@@ -230,20 +529,44 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// Plain HTTP `GET /health` or `GET /` returns 200 OK JSON for deployment health checks;
 /// WebSocket upgrades require `Authorization: Bearer <auth_token>`.
 pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()> {
+    validate_auth_token(&auth_token)?;
     let listener = TcpListener::bind(&config.listen_addr).await?;
-    let edge_tls = build_edge_tls_config(config.edge_ca_cert.as_ref())?;
-    let dns_cache = Arc::new(DnsCache::new(
-        config.dns_cache_ttl_secs,
-        config.dns_cache_max_entries,
-    ));
+    let edge_tls = build_edge_tls_config(if config.zero_knowledge {
+        None
+    } else {
+        config.edge_ca_cert.as_ref()
+    })?;
+    let dns_ttl = if config.zero_knowledge {
+        0
+    } else {
+        config.dns_cache_ttl_secs
+    };
+    let dns_cache = Arc::new(DnsCache::new(dns_ttl, config.dns_cache_max_entries));
     let conn_sem = Arc::new(Semaphore::new(config.max_connections.max(1)));
+    let auth_limiter = Arc::new(IpAuthRateLimiter::from_config(&config));
     let config = Arc::new(config);
     let auth_token = Arc::new(auth_token);
     let active_interactive = Arc::new(AtomicUsize::new(0));
-    info!(listen = %config.listen_addr, "SkyMux WebSocket relay listening");
+    info!(
+        listen = %config.listen_addr,
+        zero_knowledge = config.zero_knowledge,
+        "SkyMux WebSocket relay listening"
+    );
 
     loop {
         let (mut tcp, peer) = listener.accept().await?;
+        let peer_ip = peer.ip();
+        if let Err(retry_after) = auth_limiter.check(peer_ip).await {
+            if !config.zero_knowledge {
+                warn!(
+                    %peer,
+                    retry_after_ms = retry_after.as_millis() as u64,
+                    "ws carrier dropped: IP in auth failure backoff"
+                );
+            }
+            drop(tcp);
+            continue;
+        }
         let Ok(conn_permit) = conn_sem.clone().try_acquire_owned() else {
             if !config.zero_knowledge {
                 warn!(
@@ -259,6 +582,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
         let config = config.clone();
         let auth_token = auth_token.clone();
         let dns_cache = dns_cache.clone();
+        let auth_limiter = auth_limiter.clone();
         let active_interactive = active_interactive.clone();
 
         tokio::spawn(async move {
@@ -312,10 +636,12 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
 
             match ws_res {
                 Ok(Ok(ws)) => {
+                    auth_limiter.record_success(peer_ip).await;
                     let (mut ws_tx, mut ws_rx) = ws.split();
                     let (relay_io, bridge_io) = tokio::io::duplex(512 * 1024);
                     let (mut b_rd, mut b_wr) = tokio::io::split(bridge_io);
-                    let pump_out = tokio::spawn(async move {
+                    let max_ctrl_per_sec = config.max_pings_per_sec;
+                    let _pump_out = AbortOnDrop(tokio::spawn(async move {
                         let mut buf = vec![0u8; 64 * 1024];
                         while let Ok(n) = b_rd.read(&mut buf).await {
                             if n == 0 {
@@ -330,8 +656,9 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                                 break;
                             }
                         }
-                    });
-                    let pump_in = tokio::spawn(async move {
+                    }));
+                    let _pump_in = AbortOnDrop(tokio::spawn(async move {
+                        let mut ctrl_limiter = WindowCounter::new(max_ctrl_per_sec);
                         while let Some(Ok(msg)) = ws_rx.next().await {
                             match msg {
                                 Message::Binary(data) => {
@@ -340,11 +667,19 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                                     }
                                 }
                                 Message::Close(_) => break,
-                                _ => {}
+                                Message::Ping(_) | Message::Pong(_) => {
+                                    if !ctrl_limiter.check_and_increment() {
+                                        break;
+                                    }
+                                }
+                                _ => {
+                                    // Reject unexpected Text/Frame messages to prevent WS control floods.
+                                    break;
+                                }
                             }
                         }
                         let _ = b_wr.shutdown().await;
-                    });
+                    }));
 
                     if let Err(e) = handle_carrier(
                         relay_io,
@@ -359,17 +694,26 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                             debug!(%peer, error = %e, "ws carrier ended");
                         }
                     }
-                    pump_out.abort();
-                    pump_in.abort();
                 }
                 Ok(Err(e)) => {
+                    let backoff = auth_limiter.record_failure(peer_ip).await;
                     if !config.zero_knowledge {
-                        warn!(%peer, error = %e, "ws carrier rejected");
+                        warn!(
+                            %peer,
+                            error = %e,
+                            backoff_ms = backoff.map(|d| d.as_millis() as u64),
+                            "ws carrier rejected"
+                        );
                     }
                 }
                 Err(_) => {
+                    let backoff = auth_limiter.record_failure(peer_ip).await;
                     if !config.zero_knowledge {
-                        warn!(%peer, "ws handshake timed out");
+                        warn!(
+                            %peer,
+                            backoff_ms = backoff.map(|d| d.as_millis() as u64),
+                            "ws handshake timed out"
+                        );
                     }
                 }
             }
@@ -399,6 +743,7 @@ where
     let (hi_tx, mut hi_rx) = mpsc::channel::<Frame>(256);
     let (lo_tx, mut lo_rx) = mpsc::channel::<Frame>(256);
     let prio = config.priority_scheduling;
+    let io_timeout = config.carrier_idle_timeout;
 
     let writer_task = tokio::spawn(async move {
         loop {
@@ -418,67 +763,95 @@ where
                     else => break,
                 }
             };
-            if write_frame(&mut wr, &frame).await.is_err() {
-                break;
-            }
-            let mut coalesced = 0;
-            while coalesced < 32 {
-                let next = if prio {
-                    hi_rx.try_recv().ok().or_else(|| lo_rx.try_recv().ok())
-                } else {
-                    lo_rx.try_recv().ok().or_else(|| hi_rx.try_recv().ok())
-                };
-                match next {
-                    Some(nf) => {
-                        if write_frame(&mut wr, &nf).await.is_err() {
-                            return;
+            let write_batch = async {
+                write_frame(&mut wr, &frame).await?;
+                let mut coalesced = 0;
+                while coalesced < 32 {
+                    let next = if prio {
+                        hi_rx.try_recv().ok().or_else(|| lo_rx.try_recv().ok())
+                    } else {
+                        lo_rx.try_recv().ok().or_else(|| hi_rx.try_recv().ok())
+                    };
+                    match next {
+                        Some(nf) => {
+                            write_frame(&mut wr, &nf).await?;
+                            coalesced += 1;
                         }
-                        coalesced += 1;
+                        None => break,
                     }
-                    None => break,
                 }
-            }
-            if wr.flush().await.is_err() {
+                wr.flush().await?;
+                Ok::<(), anyhow::Error>(())
+            };
+            let write_ok = if io_timeout.is_zero() {
+                write_batch.await.is_ok()
+            } else {
+                matches!(
+                    tokio::time::timeout(io_timeout, write_batch).await,
+                    Ok(Ok(()))
+                )
+            };
+            if !write_ok {
                 break;
             }
         }
     });
 
-    let streams: Arc<Mutex<HashMap<u32, mpsc::Sender<UpstreamMsg>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let streams: Arc<Mutex<HashMap<u32, StreamHandle>>> = Arc::new(Mutex::new(HashMap::new()));
     let edge_sem = Arc::new(Semaphore::new(config.max_edge_requests_per_carrier.max(1)));
     let mut edge_tasks = tokio::task::JoinSet::new();
+    let mut stream_tasks = tokio::task::JoinSet::new();
+    let mut ping_limiter = WindowCounter::new(config.max_pings_per_sec);
+    let mut frame_limiter = WindowCounter::new(config.max_frames_per_sec);
 
     let res = async {
         loop {
-            let frame = read_frame(&mut rd).await?;
+            let frame = if io_timeout.is_zero() {
+                read_frame(&mut rd).await?
+            } else {
+                match tokio::time::timeout(io_timeout, read_frame(&mut rd)).await {
+                    Ok(res) => res?,
+                    Err(_) => return Err(anyhow!("carrier evicted: idle read timeout")),
+                }
+            };
+            if !frame_limiter.check_and_increment() {
+                return Err(anyhow!("carrier evicted: frame rate limit exceeded"));
+            }
             match frame.frame_type {
                 FrameType::Ping => {
-                    let _ = hi_tx.send(Frame::pong(frame.payload)).await;
+                    if !ping_limiter.check_and_increment() {
+                        return Err(anyhow!("carrier evicted: ping flood limit exceeded"));
+                    }
+                    send_frame_bounded(&hi_tx, Frame::pong(frame.payload), io_timeout).await?;
                 }
                 FrameType::Open => {
                     let sid = frame.stream_id;
                     let (host, port) = match Frame::parse_open(&frame.payload) {
                         Ok(hp) => hp,
                         Err(_) => {
-                            let _ = hi_tx
-                                .send(Frame::new(FrameType::Rst, sid, Bytes::new()))
-                                .await;
+                            send_frame_bounded(
+                                &hi_tx,
+                                Frame::new(FrameType::Rst, sid, Bytes::new()),
+                                io_timeout,
+                            )
+                            .await?;
                             continue;
                         }
                     };
+                    while stream_tasks.try_join_next().is_some() {}
                     let mut map = streams.lock().await;
                     if map.len() >= config.max_streams_per_carrier {
                         drop(map);
-                        let _ = hi_tx
-                            .send(Frame::new(FrameType::Rst, sid, Bytes::new()))
-                            .await;
+                        send_frame_bounded(
+                            &hi_tx,
+                            Frame::new(FrameType::Rst, sid, Bytes::new()),
+                            io_timeout,
+                        )
+                        .await?;
                         continue;
                     }
                     // Pre-register bounded channel synchronously so pipelined 0-RTT ClientHello frames queue safely
                     let (up_tx, up_rx) = mpsc::channel::<UpstreamMsg>(64);
-                    map.insert(sid, up_tx);
-                    drop(map);
 
                     let cfg = config.clone();
                     let dns = dns_cache.clone();
@@ -487,46 +860,84 @@ where
                     let map_ref = streams.clone();
                     let inter_ref = active_interactive.clone();
 
-                    tokio::spawn(async move {
+                    let abort = stream_tasks.spawn(async move {
                         run_target_stream(
                             sid, host, port, up_rx, cfg, dns, hi, lo, map_ref, inter_ref,
                         )
                         .await;
                     });
+                    if let Some(prev) = map.insert(sid, StreamHandle { tx: up_tx, abort }) {
+                        prev.abort.abort();
+                    }
+                    drop(map);
                 }
                 FrameType::Data => {
-                    let tx = streams.lock().await.get(&frame.stream_id).cloned();
+                    let tx = streams
+                        .lock()
+                        .await
+                        .get(&frame.stream_id)
+                        .map(|h| h.tx.clone());
                     if let Some(tx) = tx {
-                        let _ = tx.send(UpstreamMsg::Data(frame.payload)).await;
+                        if !send_upstream_bounded(&tx, UpstreamMsg::Data(frame.payload), io_timeout)
+                            .await
+                        {
+                            if let Some(h) = streams.lock().await.remove(&frame.stream_id) {
+                                h.abort.abort();
+                            }
+                            send_frame_bounded(
+                                &hi_tx,
+                                Frame::new(FrameType::Rst, frame.stream_id, Bytes::new()),
+                                io_timeout,
+                            )
+                            .await?;
+                        }
                     }
                 }
                 FrameType::Fin => {
-                    let tx = streams.lock().await.get(&frame.stream_id).cloned();
+                    let tx = streams
+                        .lock()
+                        .await
+                        .get(&frame.stream_id)
+                        .map(|h| h.tx.clone());
                     if let Some(tx) = tx {
-                        let _ = tx.send(UpstreamMsg::Fin).await;
+                        if !send_upstream_bounded(&tx, UpstreamMsg::Fin, io_timeout).await {
+                            if let Some(h) = streams.lock().await.remove(&frame.stream_id) {
+                                h.abort.abort();
+                            }
+                            send_frame_bounded(
+                                &hi_tx,
+                                Frame::new(FrameType::Rst, frame.stream_id, Bytes::new()),
+                                io_timeout,
+                            )
+                            .await?;
+                        }
                     }
                 }
                 FrameType::Rst => {
-                    streams.lock().await.remove(&frame.stream_id);
+                    if let Some(h) = streams.lock().await.remove(&frame.stream_id) {
+                        h.abort.abort();
+                    }
                 }
                 FrameType::EdgeReq => {
                     let sid = frame.stream_id;
                     if config.zero_knowledge {
-                        let _ = hi_tx
-                            .send(Frame::new(FrameType::Rst, sid, Bytes::new()))
-                            .await;
+                        send_frame_bounded(
+                            &hi_tx,
+                            Frame::new(FrameType::Rst, sid, Bytes::new()),
+                            io_timeout,
+                        )
+                        .await?;
                         continue;
                     }
                     // Reap completed Edge workers so JoinSet never accumulates finished handles.
                     while edge_tasks.try_join_next().is_some() {}
                     let Ok(edge_permit) = edge_sem.clone().try_acquire_owned() else {
-                        let _ = hi_tx
-                            .send(edge_error_frame(
-                                sid,
-                                503,
-                                "too many concurrent edge requests",
-                            ))
-                            .await;
+                        send_frame_bounded(
+                            &hi_tx,
+                            edge_error_frame(sid, 503, "too many concurrent edge requests"),
+                            io_timeout,
+                        )
+                        .await?;
                         continue;
                     };
                     let payload = frame.payload;
@@ -548,8 +959,10 @@ where
     .await;
 
     streams.lock().await.clear();
-    // Cancel and join all in-flight Edge workers before returning so their sockets,
+    // Cancel and join all in-flight stream & Edge workers before returning so sockets,
     // buffers, and permits are reclaimed before the carrier connection permit is released.
+    stream_tasks.abort_all();
+    while stream_tasks.join_next().await.is_some() {}
     edge_tasks.abort_all();
     while edge_tasks.join_next().await.is_some() {}
     writer_task.abort();
@@ -940,7 +1353,7 @@ async fn run_target_stream(
     dns_cache: Arc<DnsCache>,
     hi_tx: mpsc::Sender<Frame>,
     lo_tx: mpsc::Sender<Frame>,
-    streams: Arc<Mutex<HashMap<u32, mpsc::Sender<UpstreamMsg>>>>,
+    streams: Arc<Mutex<HashMap<u32, StreamHandle>>>,
     active_interactive: Arc<AtomicUsize>,
 ) {
     let mut inter_guard = InteractiveGuard::new(active_interactive.clone());
@@ -995,7 +1408,8 @@ async fn run_target_stream(
 
     let (mut t_rd, mut t_wr) = target.into_split();
 
-    let c2t = tokio::spawn(async move {
+    // RAII guard ensures the nested c2t pump is aborted even if run_target_stream itself is aborted.
+    let _c2t_guard = AbortOnDrop(tokio::spawn(async move {
         while let Some(msg) = up_rx.recv().await {
             match msg {
                 UpstreamMsg::Data(b) => {
@@ -1009,7 +1423,7 @@ async fn run_target_stream(
                 }
             }
         }
-    });
+    }));
 
     // Pump target -> carrier with interactive-first priority on the first 16 KiB (ServerHello + HTTP headers)
     // and cross-carrier bulk yielding while interactive streams are active so bulk transfers do not
@@ -1057,7 +1471,7 @@ async fn run_target_stream(
         }
     }
 
-    c2t.abort();
+    drop(_c2t_guard);
     streams.lock().await.remove(&sid);
 }
 
@@ -1339,6 +1753,7 @@ mod tests {
                 allowed_ports: None,
             },
             max_edge_requests_per_carrier: 1,
+            zero_knowledge: false,
             ..RelayConfig::default()
         });
         let dns = Arc::new(DnsCache::new(60, 16));
@@ -1416,7 +1831,7 @@ mod tests {
             ..RelayConfig::default()
         };
         let srv = tokio::spawn(async move {
-            let _ = run_ws_relay(cfg, "test-token".to_string()).await;
+            let _ = run_ws_relay(cfg, "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e".to_string()).await;
         });
         tokio::time::sleep(Duration::from_millis(80)).await;
 
@@ -1502,6 +1917,7 @@ mod tests {
             },
             max_edge_requests_per_carrier: 2,
             edge_request_timeout_secs: 15,
+            zero_knowledge: false,
             ..RelayConfig::default()
         });
 
@@ -1560,6 +1976,527 @@ mod tests {
             }
         }
 
+        origin_task.abort();
+    }
+
+    const STRONG_TEST_TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
+
+    #[test]
+    fn validate_auth_token_rejects_weak_tokens_and_accepts_strong_random_tokens() {
+        // Too short
+        assert!(validate_auth_token("").is_err());
+        assert!(validate_auth_token("short-token").is_err());
+        assert!(validate_auth_token("9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1").is_err()); // 31 chars
+
+        // Trivial / low-entropy / sequential / placeholder
+        assert!(validate_auth_token(&"a".repeat(40)).is_err());
+        assert!(validate_auth_token(&"ab".repeat(20)).is_err());
+        assert!(validate_auth_token("0123456789abcdefghijklmnopqrstuvwxyz").is_err());
+        assert!(validate_auth_token("changeme-9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e").is_err());
+        assert!(validate_auth_token("my-password-9f4c2a8b7e1d6f0a3c5e8b2d4a7f").is_err());
+        assert!(validate_auth_token("9f4c2a8b7e1d6f0a 3c5e8b2d4a7f9c1e").is_err());
+        assert!(validate_auth_token("9f4c2a8b7e1d6f0a\r\n3c5e8b2d4a7f9c1e").is_err());
+
+        // Strong random tokens (hex & base64url)
+        assert!(validate_auth_token(STRONG_TEST_TOKEN).is_ok());
+        assert!(validate_auth_token("K7mN2pQ9xR4vW8zL3jF6hT1cB5yD0sA2gH9kM4nP").is_ok());
+    }
+
+    #[tokio::test]
+    async fn ws_relay_fails_closed_on_weak_auth_token() {
+        let cfg = RelayConfig {
+            listen_addr: "127.0.0.1:0".to_string(),
+            ..RelayConfig::default()
+        };
+        let err = run_ws_relay(cfg.clone(), "too-short".to_string())
+            .await
+            .expect_err("short token must fail closed");
+        assert!(err.to_string().contains("too short"));
+
+        let err2 = run_ws_relay(cfg, "a".repeat(48))
+            .await
+            .expect_err("trivial repeated token must fail closed");
+        assert!(err2.to_string().contains("entropy"));
+    }
+
+    #[tokio::test]
+    async fn zero_knowledge_default_blocks_edge_requests() {
+        let cfg = Arc::new(RelayConfig::default());
+        assert!(
+            cfg.zero_knowledge,
+            "RelayConfig::default must enable zero_knowledge"
+        );
+        assert_eq!(cfg.dns_cache_ttl_secs, 0);
+
+        let (mut client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let dns = Arc::new(DnsCache::new(0, 16));
+        let edge_tls = build_edge_tls_config(None).unwrap();
+        let active_interactive = Arc::new(AtomicUsize::new(0));
+
+        let carrier_task = tokio::spawn(async move {
+            let _ = handle_carrier(server_io, edge_tls, cfg, dns, active_interactive).await;
+        });
+
+        client_io.write_all(PROTO_MAGIC).await.unwrap();
+        let req = EdgeRequest {
+            method: "GET".to_string(),
+            url: "https://example.com/".to_string(),
+            headers: vec![],
+            body: vec![],
+        };
+        write_frame(
+            &mut client_io,
+            &Frame::new(
+                FrameType::EdgeReq,
+                42,
+                Bytes::from(serde_json::to_vec(&req).unwrap()),
+            ),
+        )
+        .await
+        .unwrap();
+        client_io.flush().await.unwrap();
+
+        let resp = tokio::time::timeout(Duration::from_secs(2), read_frame(&mut client_io))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resp.frame_type, FrameType::Rst);
+        assert_eq!(resp.stream_id, 42);
+
+        drop(client_io);
+        carrier_task.abort();
+    }
+
+    #[tokio::test]
+    async fn ws_relay_rate_limits_repeated_failed_auth_with_backoff() {
+        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+
+        let cfg = RelayConfig {
+            listen_addr: addr.to_string(),
+            auth_failure_threshold: 2,
+            auth_backoff_base_ms: 400,
+            auth_backoff_max_ms: 2_000,
+            ..RelayConfig::default()
+        };
+        let srv = tokio::spawn(async move {
+            let _ = run_ws_relay(cfg, STRONG_TEST_TOKEN.to_string()).await;
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        let bad_upgrade = format!(
+            "GET /mux HTTP/1.1\r\n\
+             Host: {addr}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             Authorization: Bearer wrong-token\r\n\r\n"
+        );
+
+        // First two failed handshakes receive HTTP 401 and trip the backoff threshold.
+        for attempt in 0..2 {
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            s.write_all(bad_upgrade.as_bytes()).await.unwrap();
+            let mut resp = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(2), s.read_to_end(&mut resp))
+                .await
+                .unwrap();
+            let text = String::from_utf8_lossy(&resp);
+            assert!(
+                text.starts_with("HTTP/1.1 401"),
+                "attempt {attempt} expected 401, got: {text}"
+            );
+        }
+
+        // Third connection from the same IP during backoff must be dropped immediately (0 bytes / EOF).
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let mut blocked = TcpStream::connect(addr).await.unwrap();
+        let _ = blocked.write_all(bad_upgrade.as_bytes()).await;
+        let mut buf = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_millis(300), blocked.read_to_end(&mut buf))
+            .await
+            .expect("rate-limited IP must be dropped promptly");
+        assert!(
+            buf.is_empty(),
+            "rate-limited IP should be dropped before HTTP response, got: {:?}",
+            String::from_utf8_lossy(&buf)
+        );
+
+        // After the backoff window expires, the IP is allowed to attempt handshake again.
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        let mut after_backoff = TcpStream::connect(addr).await.unwrap();
+        after_backoff
+            .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut health = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            after_backoff.read_to_end(&mut health),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let health_text = String::from_utf8_lossy(&health);
+        assert!(
+            health_text.starts_with("HTTP/1.1 200 OK"),
+            "expected health response after backoff expiry, got: {health_text}"
+        );
+        assert!(health_text.contains("\"zero_knowledge\":true"));
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn mtls_relay_rate_limits_repeated_failed_handshakes_with_backoff() {
+        let tmp = std::env::temp_dir().join(format!(
+            "skymux-relay-mtls-rl-{}",
+            std::process::id() ^ 0x5a5a
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let sans = vec!["127.0.0.1".to_string(), "localhost".to_string()];
+        skymux_proto::generate_mtls_pki(&tmp, &sans).unwrap();
+        let srv_tls = skymux_proto::build_server_tls_config(
+            &tmp.join("ca.crt"),
+            &tmp.join("relay.crt"),
+            &tmp.join("relay.key"),
+        )
+        .unwrap();
+
+        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+
+        let cfg = RelayConfig {
+            listen_addr: addr.to_string(),
+            auth_failure_threshold: 2,
+            auth_backoff_base_ms: 500,
+            auth_backoff_max_ms: 2_000,
+            ..RelayConfig::default()
+        };
+        let srv = tokio::spawn(async move {
+            let _ = run_relay(cfg, srv_tls).await;
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        // Send two bogus non-TLS payloads to trigger mTLS handshake failures.
+        for _ in 0..2 {
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            let _ = s.write_all(b"NOT_A_TLS_CLIENT_HELLO\r\n").await;
+            let mut sink = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(2), s.read_to_end(&mut sink)).await;
+        }
+
+        // Next connection during backoff is dropped immediately at accept (no TLS alert bytes).
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let mut blocked = TcpStream::connect(addr).await.unwrap();
+        let mut buf = [0u8; 64];
+        let n = tokio::time::timeout(Duration::from_millis(300), blocked.read(&mut buf))
+            .await
+            .expect("backoff-blocked mTLS peer must be closed promptly")
+            .unwrap();
+        assert_eq!(
+            n, 0,
+            "blocked peer must see immediate EOF without TLS alert"
+        );
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn carrier_evicts_idle_connection_and_reclaims_stream_tasks() {
+        // Non-responding origin holds accepted stream sockets open until carrier eviction cancels them.
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin.local_addr().unwrap();
+        let accepted = Arc::new(Mutex::new(Vec::<TcpStream>::new()));
+        let accepted_bg = accepted.clone();
+        let origin_task = tokio::spawn(async move {
+            while let Ok((sock, _)) = origin.accept().await {
+                accepted_bg.lock().await.push(sock);
+            }
+        });
+
+        let (mut client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let cfg = Arc::new(RelayConfig {
+            egress_policy: EgressPolicy {
+                allow_loopback: true,
+                allow_private: false,
+                allowed_ports: None,
+            },
+            carrier_idle_timeout: Duration::from_millis(180),
+            ..RelayConfig::default()
+        });
+        let dns = Arc::new(DnsCache::new(0, 16));
+        let edge_tls = build_edge_tls_config(None).unwrap();
+        let active_interactive = Arc::new(AtomicUsize::new(0));
+
+        let carrier_task = tokio::spawn(handle_carrier(
+            server_io,
+            edge_tls,
+            cfg,
+            dns,
+            active_interactive,
+        ));
+
+        client_io.write_all(PROTO_MAGIC).await.unwrap();
+        write_frame(
+            &mut client_io,
+            &Frame::open(7, &origin_addr.ip().to_string(), origin_addr.port()),
+        )
+        .await
+        .unwrap();
+        client_io.flush().await.unwrap();
+
+        let open_ok = tokio::time::timeout(Duration::from_secs(2), read_frame(&mut client_io))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(open_ok.frame_type, FrameType::OpenOk);
+
+        // Go completely silent; carrier must evict after carrier_idle_timeout.
+        let res = tokio::time::timeout(Duration::from_secs(2), carrier_task)
+            .await
+            .expect("idle carrier must be evicted promptly")
+            .unwrap();
+        let err = res.expect_err("idle carrier should return eviction error");
+        assert!(
+            err.to_string().contains("idle read timeout"),
+            "unexpected error: {err}"
+        );
+
+        // Origin socket opened by the stream task must be closed (EOF) once carrier is evicted.
+        let mut socks: Vec<TcpStream> = accepted.lock().await.drain(..).collect();
+        assert_eq!(socks.len(), 1);
+        let mut sink = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), socks[0].read_to_end(&mut sink))
+            .await
+            .expect("stream task must close origin socket on carrier eviction")
+            .unwrap();
+
+        origin_task.abort();
+    }
+
+    #[tokio::test]
+    async fn carrier_evicts_ping_and_frame_flooding_client() {
+        // 1) Ping flood eviction
+        let (mut client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let cfg = Arc::new(RelayConfig {
+            max_pings_per_sec: 5,
+            max_frames_per_sec: 100,
+            carrier_idle_timeout: Duration::from_secs(5),
+            ..RelayConfig::default()
+        });
+        let dns = Arc::new(DnsCache::new(0, 16));
+        let edge_tls = build_edge_tls_config(None).unwrap();
+        let active_interactive = Arc::new(AtomicUsize::new(0));
+
+        let carrier_task = tokio::spawn(handle_carrier(
+            server_io,
+            edge_tls.clone(),
+            cfg,
+            dns.clone(),
+            active_interactive.clone(),
+        ));
+
+        client_io.write_all(PROTO_MAGIC).await.unwrap();
+        for seq in 0..10u64 {
+            let _ = write_frame(&mut client_io, &Frame::ping(seq, seq)).await;
+        }
+        let _ = client_io.flush().await;
+
+        let res = tokio::time::timeout(Duration::from_secs(2), carrier_task)
+            .await
+            .expect("ping-flooding carrier must be evicted promptly")
+            .unwrap();
+        let err = res.expect_err("ping flood should return eviction error");
+        assert!(
+            err.to_string().contains("ping flood"),
+            "unexpected error: {err}"
+        );
+
+        // 2) Generic frame flood eviction
+        let (mut client_io2, server_io2) = tokio::io::duplex(64 * 1024);
+        let cfg2 = Arc::new(RelayConfig {
+            max_pings_per_sec: 100,
+            max_frames_per_sec: 8,
+            carrier_idle_timeout: Duration::from_secs(5),
+            ..RelayConfig::default()
+        });
+        let carrier_task2 = tokio::spawn(handle_carrier(
+            server_io2,
+            edge_tls,
+            cfg2,
+            dns,
+            active_interactive,
+        ));
+
+        client_io2.write_all(PROTO_MAGIC).await.unwrap();
+        for sid in 1..=15u32 {
+            let _ = write_frame(
+                &mut client_io2,
+                &Frame::new(FrameType::Rst, sid, Bytes::new()),
+            )
+            .await;
+        }
+        let _ = client_io2.flush().await;
+
+        let res2 = tokio::time::timeout(Duration::from_secs(2), carrier_task2)
+            .await
+            .expect("frame-flooding carrier must be evicted promptly")
+            .unwrap();
+        let err2 = res2.expect_err("frame flood should return eviction error");
+        assert!(
+            err2.to_string().contains("frame rate limit"),
+            "unexpected error: {err2}"
+        );
+    }
+
+    #[tokio::test]
+    async fn carrier_evicts_stalled_non_reading_client_under_backpressure() {
+        // Tiny duplex pipe so responses back up quickly when client stops reading.
+        let (mut client_io, server_io) = tokio::io::duplex(4 * 1024);
+        let cfg = Arc::new(RelayConfig {
+            carrier_idle_timeout: Duration::from_millis(200),
+            max_pings_per_sec: 0,
+            max_frames_per_sec: 0,
+            ..RelayConfig::default()
+        });
+        let dns = Arc::new(DnsCache::new(0, 16));
+        let edge_tls = build_edge_tls_config(None).unwrap();
+        let active_interactive = Arc::new(AtomicUsize::new(0));
+
+        let carrier_task = tokio::spawn(handle_carrier(
+            server_io,
+            edge_tls,
+            cfg,
+            dns,
+            active_interactive,
+        ));
+
+        // Client writes many large Ping payloads without ever reading Pong responses,
+        // filling the writer's BufWriter, the duplex buffer, and hi_tx.
+        let writer = tokio::spawn(async move {
+            let _ = client_io.write_all(PROTO_MAGIC).await;
+            let big_payload = Bytes::from(vec![0xAB; 4096]);
+            for _ in 0..400 {
+                if write_frame(
+                    &mut client_io,
+                    &Frame::new(FrameType::Ping, 0, big_payload.clone()),
+                )
+                .await
+                .is_err()
+                {
+                    break;
+                }
+            }
+            let _ = client_io.flush().await;
+            // Hold client_io open without reading so carrier must evict via backpressure timeout.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+
+        let res = tokio::time::timeout(Duration::from_secs(3), carrier_task)
+            .await
+            .expect("stalled non-reading client must be evicted under write backpressure")
+            .unwrap();
+        assert!(
+            res.is_err(),
+            "carrier should return an eviction error under write backpressure"
+        );
+        writer.abort();
+    }
+
+    #[tokio::test]
+    async fn carrier_evicts_stalled_stream_when_origin_stops_reading() {
+        // Origin accepts a TCP connection and never reads a byte.
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin.local_addr().unwrap();
+        let accepted = Arc::new(Mutex::new(Vec::<TcpStream>::new()));
+        let accepted_bg = accepted.clone();
+        let origin_task = tokio::spawn(async move {
+            while let Ok((sock, _)) = origin.accept().await {
+                accepted_bg.lock().await.push(sock);
+            }
+        });
+
+        let (mut client_io, server_io) = tokio::io::duplex(256 * 1024);
+        let cfg = Arc::new(RelayConfig {
+            egress_policy: EgressPolicy {
+                allow_loopback: true,
+                allow_private: false,
+                allowed_ports: None,
+            },
+            carrier_idle_timeout: Duration::from_millis(250),
+            max_frames_per_sec: 0,
+            ..RelayConfig::default()
+        });
+        let dns = Arc::new(DnsCache::new(0, 16));
+        let edge_tls = build_edge_tls_config(None).unwrap();
+        let active_interactive = Arc::new(AtomicUsize::new(0));
+
+        let carrier_task = tokio::spawn(handle_carrier(
+            server_io,
+            edge_tls,
+            cfg,
+            dns,
+            active_interactive,
+        ));
+
+        client_io.write_all(PROTO_MAGIC).await.unwrap();
+        write_frame(
+            &mut client_io,
+            &Frame::open(9, &origin_addr.ip().to_string(), origin_addr.port()),
+        )
+        .await
+        .unwrap();
+        client_io.flush().await.unwrap();
+
+        let open_ok = tokio::time::timeout(Duration::from_secs(2), read_frame(&mut client_io))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(open_ok.frame_type, FrameType::OpenOk);
+
+        // Flood upstream Data frames until the origin's socket receive buffer and the
+        // 64-slot upstream channel fill up; relay must evict the stalled stream with Rst
+        // and abort the nested c2t pump without wedging the carrier.
+        let (mut c_rd, mut c_wr) = tokio::io::split(client_io);
+        let flood = tokio::spawn(async move {
+            let chunk = Bytes::from(vec![0x5A; MAX_CHUNK_LEN]);
+            for _ in 0..1024 {
+                if write_frame(&mut c_wr, &Frame::new(FrameType::Data, 9, chunk.clone()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            let _ = c_wr.flush().await;
+            c_wr
+        });
+
+        let rst = tokio::time::timeout(Duration::from_secs(4), read_frame(&mut c_rd))
+            .await
+            .expect("stalled upstream stream must produce Rst without wedging carrier")
+            .unwrap();
+        assert_eq!(rst.frame_type, FrameType::Rst);
+        assert_eq!(rst.stream_id, 9);
+
+        // Origin socket must see EOF promptly because nested c2t pump was aborted on stream eviction.
+        let mut socks: Vec<TcpStream> = accepted.lock().await.drain(..).collect();
+        assert_eq!(socks.len(), 1);
+        let mut sink = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), socks[0].read_to_end(&mut sink))
+            .await
+            .expect("nested c2t pump must be aborted and close origin socket")
+            .unwrap();
+
+        flood.abort();
+        drop(c_rd);
+        let _ = tokio::time::timeout(Duration::from_secs(2), carrier_task).await;
         origin_task.abort();
     }
 }

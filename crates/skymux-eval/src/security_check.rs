@@ -166,6 +166,7 @@ pub async fn run_security_check() -> Result<()> {
                 "--key",
                 &pki_good.join("relay.key").to_string_lossy(),
                 "--allow-loopback",
+                "--allow-edge-tls",
             ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
