@@ -195,7 +195,6 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
     } else {
         None
     };
-
     let socks_listener = TcpListener::bind(&cfg.socks_listen).await?;
     let http_listener = TcpListener::bind(&cfg.http_listen).await?;
     let socks_bound_addr = socks_listener.local_addr()?.to_string();
@@ -1087,6 +1086,23 @@ pub async fn resolve_and_validate_probe_target(
     .await
 }
 
+fn validate_egress_addrs(
+    policy: &EgressPolicy,
+    addrs: &[SocketAddr],
+) -> std::result::Result<(), ProbeError> {
+    if addrs.is_empty() {
+        return Err(ProbeError::Internal(
+            "DNS lookup returned no addresses".to_string(),
+        ));
+    }
+    for addr in addrs {
+        policy
+            .check_addr(*addr)
+            .map_err(|e| ProbeError::Blocked(e.to_string()))?;
+    }
+    Ok(())
+}
+
 pub async fn resolve_and_validate_probe_target_with_deadline(
     parsed: &ParsedProbeUrl,
     policy: &EgressPolicy,
@@ -1118,19 +1134,7 @@ pub async fn resolve_and_validate_probe_target_with_deadline(
     .map_err(|e| ProbeError::Internal(format!("DNS lookup failed for {}: {e}", parsed.host)))?
     .collect();
 
-    if addrs.is_empty() {
-        return Err(ProbeError::Internal(format!(
-            "DNS lookup returned no addresses for {}",
-            parsed.host
-        )));
-    }
-
-    for addr in &addrs {
-        policy
-            .check_addr(*addr)
-            .map_err(|e| ProbeError::Blocked(e.to_string()))?;
-    }
-
+    validate_egress_addrs(policy, &addrs)?;
     Ok(addrs)
 }
 
@@ -1784,18 +1788,6 @@ async fn handle_control_http(mut stream: TcpStream, state: Arc<ControlServerStat
         Some((p, q)) => (p, Some(q)),
         None => (raw_target.as_str(), None),
     };
-    let host_header = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
-        .map(|(_, v)| {
-            if let Some(rest) = v.strip_prefix('[') {
-                if let Some(end) = rest.find(']') {
-                    return sanitize_pac_host(&v[..=end + 1]);
-                }
-            }
-            sanitize_pac_host(v.split(':').next().unwrap_or("127.0.0.1"))
-        })
-        .unwrap_or_else(|| "127.0.0.1".to_string());
 
     let is_sensitive = matches!(
         path,
@@ -1813,6 +1805,18 @@ async fn handle_control_http(mut stream: TcpStream, state: Arc<ControlServerStat
         )
         .await;
     }
+    let host_header = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
+        .map(|(_, v)| {
+            if let Some(rest) = v.strip_prefix('[') {
+                if let Some(end) = rest.find(']') {
+                    return sanitize_pac_host(&v[..=end + 1]);
+                }
+            }
+            sanitize_pac_host(v.split(':').next().unwrap_or("127.0.0.1"))
+        })
+        .unwrap_or_else(|| "127.0.0.1".to_string());
 
     match path {
         "/" | "/index.html" => {
@@ -2077,6 +2081,7 @@ async fn handle_control_http(mut stream: TcpStream, state: Arc<ControlServerStat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn probe_url_parser_handles_valid_and_malicious_inputs() {
@@ -2151,6 +2156,77 @@ mod tests {
             let res = resolve_and_validate_probe_target(&parsed, &policy).await;
             assert!(res.is_ok(), "expected {ok_url} to be allowed, got {res:?}");
         }
+    }
+
+    #[test]
+    fn validate_egress_addrs_blocks_private_loopback_and_mixed_dns() {
+        let policy = EgressPolicy::default();
+        assert!(matches!(
+            validate_egress_addrs(&policy, &[]),
+            Err(ProbeError::Internal(_))
+        ));
+
+        let public_only: Vec<SocketAddr> = vec!["1.1.1.1:80".parse().unwrap()];
+        assert!(validate_egress_addrs(&policy, &public_only).is_ok());
+
+        let mixed_loopback: Vec<SocketAddr> = vec![
+            "1.1.1.1:80".parse().unwrap(),
+            "127.0.0.1:80".parse().unwrap(),
+        ];
+        assert!(matches!(
+            validate_egress_addrs(&policy, &mixed_loopback),
+            Err(ProbeError::Blocked(_))
+        ));
+
+        let mixed_metadata: Vec<SocketAddr> = vec![
+            "1.1.1.1:80".parse().unwrap(),
+            "169.254.169.254:80".parse().unwrap(),
+        ];
+        assert!(matches!(
+            validate_egress_addrs(&policy, &mixed_metadata),
+            Err(ProbeError::Blocked(_))
+        ));
+
+        let mixed_rfc1918: Vec<SocketAddr> = vec![
+            "93.184.216.34:80".parse().unwrap(),
+            "10.0.0.1:80".parse().unwrap(),
+        ];
+        assert!(matches!(
+            validate_egress_addrs(&policy, &mixed_rfc1918),
+            Err(ProbeError::Blocked(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn probe_http_direct_with_policy_blocks_ssrf_targets_without_connecting() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = hits.clone();
+        let accept_task = tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+                let _ = s
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await;
+            }
+        });
+
+        let policy = EgressPolicy::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let parsed = parse_probe_url(&format!("http://127.0.0.1:{}/", addr.port())).unwrap();
+        let res = probe_http_direct_with_policy(&parsed, &policy, deadline).await;
+        assert!(
+            matches!(res, Err(ProbeError::Blocked(_))),
+            "loopback direct probe must be blocked, got: {res:?}"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "blocked direct probe must never connect to loopback target"
+        );
+
+        accept_task.abort();
     }
 
     #[test]
