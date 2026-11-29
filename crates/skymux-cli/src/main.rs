@@ -292,6 +292,18 @@ enum Cmd {
         out: Option<PathBuf>,
     },
 
+    /// Issue a 6-digit one-time pairing code and skymux://pair magic link from a live WebSocket relay
+    PairCode {
+        /// Relay URL or host (e.g. https://skymux.replit.app or skymux.replit.app)
+        #[arg(long, default_value = "https://skymux.replit.app")]
+        relay: String,
+        #[arg(long, env = "SKYMUX_AUTH_TOKEN")]
+        auth_token: Option<String>,
+        /// Read bearer auth token from a file (keeps secrets out of process args)
+        #[arg(long, env = "SKYMUX_AUTH_TOKEN_FILE")]
+        auth_token_file: Option<PathBuf>,
+    },
+
     /// High-speed native Rust HTTP/1.1 origin for throughput & concurrency benchmarks
     BenchOrigin {
         #[arg(long, default_value = "127.0.0.1:19999")]
@@ -669,6 +681,119 @@ fn write_pairing_bundle(path: &Path, bundle: &serde_json::Value) -> Result<()> {
     write_private_file(path, format!("{json}\n").as_bytes())
 }
 
+async fn run_pair_code(relay_raw: &str, auth_token: &str) -> Result<()> {
+    use std::sync::Arc;
+    use tokio::io::AsyncReadExt;
+
+    let trimmed = relay_raw.trim();
+    let (use_tls, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = trimmed.strip_prefix("wss://") {
+        (true, r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        (false, r)
+    } else if let Some(r) = trimmed.strip_prefix("ws://") {
+        (false, r)
+    } else {
+        (true, trimmed)
+    };
+
+    let authority = rest.split('/').next().unwrap_or(rest).trim();
+    if authority.is_empty() {
+        return Err(anyhow!("invalid relay host: {relay_raw:?}"));
+    }
+    let (host, port) = if let Some((h, p)) = authority.rsplit_once(':') {
+        if let Ok(port_num) = p.parse::<u16>() {
+            (h.to_string(), port_num)
+        } else {
+            (authority.to_string(), if use_tls { 443 } else { 80 })
+        }
+    } else {
+        (authority.to_string(), if use_tls { 443 } else { 80 })
+    };
+
+    if !use_tls && host != "127.0.0.1" && host != "localhost" && host != "::1" {
+        return Err(anyhow!(
+            "refusing plaintext http:// pairing against non-loopback host {host:?}; use https://"
+        ));
+    }
+
+    let req = format!(
+        "POST /pair/issue HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Bearer {auth_token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+
+    let tcp = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::net::TcpStream::connect((host.as_str(), port)),
+    )
+    .await
+    .map_err(|_| anyhow!("timed out connecting to {authority}"))??;
+
+    let mut raw_resp = Vec::new();
+    if use_tls {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let tls_cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(tls_cfg));
+        let server_name = rustls_pki_types::ServerName::try_from(host.clone())
+            .map_err(|_| anyhow!("invalid TLS server name: {host:?}"))?;
+        let mut stream =
+            tokio::time::timeout(Duration::from_secs(10), connector.connect(server_name, tcp))
+                .await
+                .map_err(|_| anyhow!("TLS handshake timed out for {authority}"))??;
+        stream.write_all(req.as_bytes()).await?;
+        stream.flush().await?;
+        let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut raw_resp))
+            .await?;
+    } else {
+        let mut stream = tcp;
+        stream.write_all(req.as_bytes()).await?;
+        stream.flush().await?;
+        let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut raw_resp))
+            .await?;
+    }
+
+    let resp_str = String::from_utf8_lossy(&raw_resp);
+    let (head, body) = resp_str
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| anyhow!("malformed HTTP response from {authority}"))?;
+    let status_line = head.lines().next().unwrap_or("");
+    if !status_line.contains(" 200 ") {
+        return Err(anyhow!(
+            "relay rejected /pair/issue ({status_line}): {}",
+            body.trim()
+        ));
+    }
+
+    let parsed: serde_json::Value = serde_json::from_str(body.trim())?;
+    let formatted = parsed
+        .get("code")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("missing code in /pair/issue response"))?;
+    let raw_code = parsed
+        .get("raw_code")
+        .and_then(|v| v.as_str())
+        .unwrap_or(formatted);
+    let ttl = parsed
+        .get("expires_in_secs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(300);
+
+    println!(
+        "SkyMux One-Time Pairing Code (valid for {} min):\n",
+        ttl / 60
+    );
+    println!("  Code:        {formatted}");
+    println!("  Magic Link:  skymux://pair?relay={authority}&code={raw_code}");
+    Ok(())
+}
+
 fn validate_networksetup_service(service: &str) -> Result<()> {
     if service.is_empty() || service.len() > 128 {
         return Err(anyhow!(
@@ -1027,6 +1152,20 @@ async fn main() -> Result<()> {
             } else {
                 println!("{}", serde_json::to_string(&bundle)?);
             }
+        }
+        Cmd::PairCode {
+            relay,
+            auth_token,
+            auth_token_file,
+        } => {
+            let tok = resolve_secret_value(auth_token, auth_token_file, "auth-token")?.ok_or_else(
+                || {
+                    anyhow!(
+                        "SKYMUX_AUTH_TOKEN, --auth-token-file, or --auth-token required to issue a pairing code"
+                    )
+                },
+            )?;
+            run_pair_code(&relay, &tok).await?;
         }
         Cmd::BenchOrigin { listen } => run_bench_origin(&listen).await?,
         Cmd::BenchLoad {

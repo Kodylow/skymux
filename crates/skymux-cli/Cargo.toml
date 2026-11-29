@@ -12,6 +12,8 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 ring.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 skymux-client = { path = "../skymux-client" }
@@ -23,3 +25,4 @@ tokio.workspace = true
 tokio-rustls.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+webpki-roots.workspace = true

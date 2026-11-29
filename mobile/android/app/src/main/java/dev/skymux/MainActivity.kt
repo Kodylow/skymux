@@ -8,12 +8,16 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.Editable
+import android.text.InputFilter
 import android.text.InputType
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -29,9 +33,13 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONObject
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URL
 import java.util.Locale
 import java.util.concurrent.Executors
+import javax.net.ssl.HttpsURLConnection
 
 class MainActivity : AppCompatActivity() {
     private val store by lazy { CredentialStore(this) }
@@ -55,16 +63,25 @@ class MainActivity : AppCompatActivity() {
 
     // Collapsible setup / settings card
     private lateinit var settingsCard: LinearLayout
+    private lateinit var pairCodeInput: EditText
+    private lateinit var pairRelayHostInput: EditText
+    private lateinit var pairRelayHostRow: LinearLayout
+    private lateinit var pairRelayHostLabel: TextView
+    private lateinit var pairCodeBtn: Button
+    private lateinit var saveFeedback: TextView
+
+    // Advanced manual setup (tucked away)
+    private lateinit var advancedToggleBtn: TextView
+    private lateinit var advancedSection: LinearLayout
     private lateinit var relayUrlInput: EditText
     private lateinit var authTokenInput: EditText
     private lateinit var jsonInput: EditText
-    private lateinit var jsonSection: LinearLayout
-    private lateinit var jsonToggleBtn: TextView
-    private lateinit var saveFeedback: TextView
     private lateinit var probeView: TextView
 
     private var settingsVisible = false
-    private var jsonModeVisible = false
+    private var advancedVisible = false
+    private var relayHostEditVisible = false
+    private var isClaimingCode = false
 
     private val vpnLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -108,8 +125,6 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         supportActionBar?.hide()
 
-        // Keep FLAG_SECURE to prevent recents thumbnails / screenshots of tokens,
-        // without filterTouchesWhenObscured (which can drop taps under screen dimmers/bubbles).
         window.setFlags(
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
@@ -154,7 +169,7 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(brand)
 
         settingsBtn = TextView(this).apply {
-            text = if (existingConfig != null) "● Settings" else "● Setup Relay"
+            text = if (existingConfig != null) "● Settings" else "● Pair Device"
             setTextColor(Color.parseColor(if (existingConfig != null) "#34D399" else "#FBBF24"))
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
@@ -223,7 +238,7 @@ class MainActivity : AppCompatActivity() {
             text = if (existingConfig != null) {
                 "Tap the switch to accelerate cabin Wi-Fi"
             } else {
-                "Enter your Relay URL and Auth Token below to get started"
+                "Enter your 6-digit pairing code below"
             }
             setTextColor(Color.parseColor("#94A3B8"))
             textSize = 14f
@@ -233,7 +248,7 @@ class MainActivity : AppCompatActivity() {
         heroContainer.addView(heroSubtitle)
 
         relayPill = TextView(this).apply {
-            text = existingConfig?.let { relayHostLabel(it.relay) } ?: "No relay configured"
+            text = existingConfig?.let { relayHostLabel(it.relay) } ?: "Not paired yet"
             setTextColor(Color.parseColor("#64748B"))
             textSize = 12f
             typeface = Typeface.MONOSPACE
@@ -243,7 +258,7 @@ class MainActivity : AppCompatActivity() {
         heroContainer.addView(relayPill)
         root.addView(heroContainer)
 
-        // --- Live Carrier Telemetry Card (visible when connected/connecting) ---
+        // --- Live Carrier Telemetry Card ---
         telemetryCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = pillBg("#111A2E", 16, "#1E2D4A")
@@ -297,38 +312,153 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        settingsCard.addView(sectionLabel("Relay Setup"))
+        // Primary 6-digit pairing code flow
+        settingsCard.addView(sectionLabel("6-Digit Pairing Code"))
+        settingsCard.addView(TextView(this).apply {
+            text = "Run `skymux pair-code` on your relay or tap a `skymux://pair` link."
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 13f
+            setPadding(0, 0, 0, dp(12))
+        })
 
-        settingsCard.addView(fieldLabel("Relay URL"))
+        pairCodeInput = EditText(this).apply {
+            hint = "482-917"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#475569"))
+            background = pillBg("#090D16", 12, "#2A3954")
+            typeface = Typeface.MONOSPACE
+            textSize = 26f
+            gravity = Gravity.CENTER
+            letterSpacing = 0.2f
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf(InputFilter.LengthFilter(7))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    val digits = s?.toString().orEmpty().filter { it.isDigit() }
+                    if (digits.length == 6 && !isClaimingCode) {
+                        claimPairingCode(currentRelayHost(), digits)
+                    }
+                }
+            })
+        }
+        settingsCard.addView(pairCodeInput)
+
+        val defaultHost = existingConfig?.let { relayHostLabel(it.relay) } ?: DEFAULT_RELAY_HOST
+        pairRelayHostLabel = TextView(this).apply {
+            text = "Relay: $defaultHost  ·  Change"
+            setTextColor(Color.parseColor("#64748B"))
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(4))
+            setOnClickListener {
+                relayHostEditVisible = !relayHostEditVisible
+                pairRelayHostRow.visibility = if (relayHostEditVisible) View.VISIBLE else View.GONE
+            }
+        }
+        settingsCard.addView(pairRelayHostLabel)
+
+        pairRelayHostRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(4), 0, dp(6))
+        }
+        pairRelayHostInput = EditText(this).apply {
+            setText(defaultHost)
+            hint = DEFAULT_RELAY_HOST
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#64748B"))
+            background = pillBg("#090D16", 10, "#24324B")
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            textSize = 14f
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        pairRelayHostRow.addView(pairRelayHostInput)
+        settingsCard.addView(pairRelayHostRow)
+
+        pairCodeBtn = Button(this).apply {
+            text = "Pair & Connect"
+            isAllCaps = false
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = pillBg("#059669", 12)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(50)
+            ).apply { topMargin = dp(10) }
+            setOnClickListener {
+                val digits = pairCodeInput.text.toString().filter { it.isDigit() }
+                if (digits.length != 6) {
+                    showFeedback("Enter all 6 digits from `skymux pair-code`.", isError = true)
+                } else {
+                    claimPairingCode(currentRelayHost(), digits)
+                }
+            }
+        }
+        settingsCard.addView(pairCodeBtn)
+
+        saveFeedback = TextView(this).apply {
+            text = ""
+            setTextColor(Color.parseColor("#34D399"))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(4))
+            visibility = View.GONE
+        }
+        settingsCard.addView(saveFeedback)
+
+        // --- Advanced Manual / JSON / Diagnostics (collapsed by default) ---
+        advancedToggleBtn = TextView(this).apply {
+            text = "Advanced setup & diagnostics ▾"
+            setTextColor(Color.parseColor("#60A5FA"))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16), 0, dp(4))
+            setOnClickListener {
+                advancedVisible = !advancedVisible
+                advancedSection.visibility = if (advancedVisible) View.VISIBLE else View.GONE
+                text = if (advancedVisible) "Hide advanced setup & diagnostics ▴" else "Advanced setup & diagnostics ▾"
+            }
+        }
+        settingsCard.addView(advancedToggleBtn)
+
+        advancedSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(10), 0, 0)
+        }
+
+        advancedSection.addView(fieldLabel("Manual Relay URL"))
         relayUrlInput = EditText(this).apply {
             setText(existingConfig?.relay ?: DEFAULT_RELAY_URL)
             hint = DEFAULT_RELAY_URL
             setTextColor(Color.WHITE)
             setHintTextColor(Color.parseColor("#64748B"))
             background = pillBg("#090D16", 10, "#24324B")
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            textSize = 14f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            textSize = 13f
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         }
-        settingsCard.addView(relayUrlInput)
+        advancedSection.addView(relayUrlInput)
 
-        settingsCard.addView(fieldLabel("Auth Token (SKYMUX_AUTH_TOKEN)"))
+        advancedSection.addView(fieldLabel("Manual Auth Token"))
         val tokenRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
         }
         authTokenInput = EditText(this).apply {
-            hint = "Paste your secret token"
+            hint = "Paste secret token"
             setTextColor(Color.WHITE)
             setHintTextColor(Color.parseColor("#64748B"))
             background = pillBg("#090D16", 10, "#24324B")
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            textSize = 14f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            textSize = 13f
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -343,7 +473,7 @@ class MainActivity : AppCompatActivity() {
             isAllCaps = false
             setTextColor(Color.WHITE)
             background = pillBg("#1E293B", 10, "#334155")
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -351,113 +481,68 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { pasteIntoTokenField() }
         }
         tokenRow.addView(pasteBtn)
-        settingsCard.addView(tokenRow)
+        advancedSection.addView(tokenRow)
 
         val saveSimpleBtn = Button(this).apply {
-            text = "Save Relay"
-            isAllCaps = false
-            textSize = 15f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = pillBg("#059669", 12)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(48)
-            ).apply { topMargin = dp(14) }
-            setOnClickListener { saveSimpleRelay() }
-        }
-        settingsCard.addView(saveSimpleBtn)
-
-        saveFeedback = TextView(this).apply {
-            text = if (existingConfig != null) {
-                "Relay saved (${relayHostLabel(existingConfig.relay)}). Enter a new token only to update."
-            } else {
-                ""
-            }
-            setTextColor(Color.parseColor("#34D399"))
-            textSize = 13f
-            setPadding(0, dp(10), 0, dp(4))
-            visibility = if (existingConfig != null) View.VISIBLE else View.GONE
-        }
-        settingsCard.addView(saveFeedback)
-
-        // Toggle for JSON / mTLS bundle import
-        jsonToggleBtn = TextView(this).apply {
-            text = "Or paste JSON pairing bundle ▾"
-            setTextColor(Color.parseColor("#60A5FA"))
-            textSize = 13f
-            setPadding(0, dp(14), 0, dp(8))
-            setOnClickListener {
-                jsonModeVisible = !jsonModeVisible
-                jsonSection.visibility = if (jsonModeVisible) View.VISIBLE else View.GONE
-                text = if (jsonModeVisible) "Hide JSON pairing bundle ▴" else "Or paste JSON pairing bundle ▾"
-            }
-        }
-        settingsCard.addView(jsonToggleBtn)
-
-        jsonSection = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-        }
-        jsonInput = EditText(this).apply {
-            hint = """{"relay":"wss://skymux.replit.app/mux","auth_token":"..."}"""
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#64748B"))
-            background = pillBg("#090D16", 10, "#24324B")
-            minLines = 3
-            maxLines = 5
-            textSize = 13f
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            inputType = InputType.TYPE_CLASS_TEXT or
-                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        }
-        jsonSection.addView(jsonInput)
-
-        val saveJsonBtn = Button(this).apply {
-            text = "Import JSON Bundle"
+            text = "Save Manual Relay"
             isAllCaps = false
             setTextColor(Color.WHITE)
             background = pillBg("#1D4ED8", 10)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(44)
+                dp(42)
             ).apply { topMargin = dp(10) }
-            setOnClickListener { importPairingBundle() }
+            setOnClickListener { saveSimpleRelay() }
         }
-        jsonSection.addView(saveJsonBtn)
-        settingsCard.addView(jsonSection)
+        advancedSection.addView(saveSimpleBtn)
 
-        // Divider + Options & Diagnostics
-        val divider = View(this).apply {
-            setBackgroundColor(Color.parseColor("#1E293B"))
+        advancedSection.addView(fieldLabel("Or Paste JSON / mTLS Bundle"))
+        jsonInput = EditText(this).apply {
+            hint = """{"relay":"wss://skymux.replit.app/mux","auth_token":"..."}"""
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#64748B"))
+            background = pillBg("#090D16", 10, "#24324B")
+            minLines = 2
+            maxLines = 4
+            textSize = 12f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        advancedSection.addView(jsonInput)
+
+        val saveJsonBtn = Button(this).apply {
+            text = "Import JSON Bundle"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = pillBg("#1E293B", 10, "#334155")
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(1)
-            ).apply {
-                topMargin = dp(16)
-                bottomMargin = dp(12)
-            }
+                dp(40)
+            ).apply { topMargin = dp(8) }
+            setOnClickListener { importPairingBundle() }
         }
-        settingsCard.addView(divider)
+        advancedSection.addView(saveJsonBtn)
 
         val edgeToggle = CheckBox(this).apply {
             text = "Enable local 1-RTT Edge listener (127.0.0.1:8081)"
             setTextColor(Color.parseColor("#CBD5E1"))
             textSize = 13f
             isChecked = store.isEdgeEnabled()
+            setPadding(0, dp(12), 0, 0)
             setOnCheckedChangeListener { _, checked ->
                 store.setEdgeEnabled(checked)
             }
         }
-        settingsCard.addView(edgeToggle)
+        advancedSection.addView(edgeToggle)
 
         val diagRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12) }
+            ).apply { topMargin = dp(10) }
         }
         val probeBtn = Button(this).apply {
             text = "A/B Speed Test"
@@ -477,7 +562,7 @@ class MainActivity : AppCompatActivity() {
         }
         diagRow.addView(probeBtn)
         diagRow.addView(shareBtn)
-        settingsCard.addView(diagRow)
+        advancedSection.addView(diagRow)
 
         probeView = TextView(this).apply {
             text = ""
@@ -487,7 +572,8 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(10), 0, 0)
             visibility = View.GONE
         }
-        settingsCard.addView(probeView)
+        advancedSection.addView(probeView)
+        settingsCard.addView(advancedSection)
 
         root.addView(settingsCard)
 
@@ -496,6 +582,121 @@ class MainActivity : AppCompatActivity() {
             isFillViewport = true
             addView(root)
         })
+
+        handleDeepLinkIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        val data: Uri = intent?.data ?: return
+        if (!data.scheme.equals("skymux", ignoreCase = true)) return
+        if (!data.host.equals("pair", ignoreCase = true)) return
+
+        val code = data.getQueryParameter("code")?.filter { it.isDigit() }.orEmpty()
+        val relayParam = data.getQueryParameter("relay")?.trim().orEmpty()
+        val host = if (relayParam.isNotEmpty()) normalizeRelayHost(relayParam) else currentRelayHost()
+        if (host.isNotEmpty()) {
+            pairRelayHostInput.setText(host)
+            pairRelayHostLabel.text = "Relay: $host  ·  Change"
+        }
+        if (code.length == 6) {
+            settingsVisible = true
+            settingsCard.visibility = View.VISIBLE
+            pairCodeInput.setText(code)
+            claimPairingCode(host, code)
+        }
+    }
+
+    private fun currentRelayHost(): String {
+        val typed = pairRelayHostInput.text.toString().trim()
+        return normalizeRelayHost(typed.ifEmpty { DEFAULT_RELAY_HOST })
+    }
+
+    private fun normalizeRelayHost(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.contains("://")) {
+            return try {
+                val u = URI(trimmed)
+                val h = u.host ?: trimmed
+                if (u.port > 0) "$h:${u.port}" else h
+            } catch (_: Throwable) {
+                trimmed
+            }
+        }
+        return trimmed.substringBefore("/")
+    }
+
+    private fun claimPairingCode(relayHost: String, digits: String) {
+        if (isClaimingCode) return
+        val host = normalizeRelayHost(relayHost)
+        if (host.isBlank()) {
+            showFeedback("Relay host is required.", isError = true)
+            return
+        }
+        isClaimingCode = true
+        pairCodeBtn.isEnabled = false
+        pairCodeBtn.text = "Pairing..."
+        showFeedback("Exchanging code with $host...", isError = false)
+
+        io.execute {
+            try {
+                val endpoint = URL("https://$host/pair/claim")
+                val conn = (endpoint.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    if (this is HttpsURLConnection) {
+                        // Uses system HTTPS verification for the relay host
+                    }
+                }
+                val reqBody = JSONObject().put("code", digits).toString()
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(reqBody) }
+
+                val status = conn.responseCode
+                val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+                val respText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                conn.disconnect()
+
+                if (status !in 200..299) {
+                    val errMsg = try {
+                        JSONObject(respText).optString("error", "Pairing failed (HTTP $status)")
+                    } catch (_: Throwable) {
+                        "Pairing failed (HTTP $status)"
+                    }
+                    throw IllegalStateException(errMsg)
+                }
+
+                val resp = JSONObject(respText)
+                val token = resp.getString("auth_token")
+                val wsPath = resp.optString("ws_path", "/mux").ifBlank { "/mux" }
+                val wssUrl = "wss://$host$wsPath"
+                val sniHost = host.substringBefore(":")
+                val saved = store.saveWsPairing(wssUrl, sniHost, token, null)
+
+                mainHandler.post {
+                    isClaimingCode = false
+                    pairCodeBtn.isEnabled = true
+                    pairCodeBtn.text = "Pair & Connect"
+                    pairCodeInput.text?.clear()
+                    relayUrlInput.setText(saved.relay)
+                    onRelaySaved(saved.relay, autoConnect = true)
+                }
+            } catch (t: Throwable) {
+                mainHandler.post {
+                    isClaimingCode = false
+                    pairCodeBtn.isEnabled = true
+                    pairCodeBtn.text = "Pair & Connect"
+                    showFeedback(t.message ?: "Could not claim pairing code", isError = true)
+                }
+            }
+        }
     }
 
     private fun sectionLabel(text: String) = TextView(this).apply {
@@ -503,7 +704,7 @@ class MainActivity : AppCompatActivity() {
         setTextColor(Color.parseColor("#F8FAFC"))
         textSize = 16f
         setTypeface(null, Typeface.BOLD)
-        setPadding(0, 0, 0, dp(8))
+        setPadding(0, 0, 0, dp(6))
     }
 
     private fun fieldLabel(text: String) = TextView(this).apply {
@@ -535,7 +736,6 @@ class MainActivity : AppCompatActivity() {
         val pasted = clip.getItemAt(0).coerceToText(this)?.toString()?.trim().orEmpty()
         if (pasted.isEmpty()) return
 
-        // If the user copied a whole JSON pairing bundle, auto-extract relay + token!
         if (pasted.startsWith("{") && pasted.endsWith("}")) {
             try {
                 val obj = JSONObject(pasted)
@@ -543,13 +743,13 @@ class MainActivity : AppCompatActivity() {
                 val t = obj.optString("auth_token", "").trim()
                 if (r.isNotEmpty()) relayUrlInput.setText(r)
                 if (t.isNotEmpty()) authTokenInput.setText(t)
-                showFeedback("Extracted relay & token from clipboard JSON — tap Save Relay.", isError = false)
+                showFeedback("Extracted relay & token from clipboard JSON.", isError = false)
                 return
             } catch (_: Throwable) {
             }
         }
         authTokenInput.setText(pasted)
-        showFeedback("Token pasted — tap Save Relay.", isError = false)
+        showFeedback("Token pasted.", isError = false)
     }
 
     private fun showFeedback(msg: String, isError: Boolean) {
@@ -564,12 +764,12 @@ class MainActivity : AppCompatActivity() {
         try {
             val relay = CredentialStore.validateRelay(relayRaw)
             require(relay.lowercase(Locale.US).startsWith("wss://")) {
-                "Relay URL must start with wss:// (e.g. wss://skymux.replit.app/mux)"
+                "Relay URL must start with wss://"
             }
             val host = URI(relay).host ?: "localhost"
             val saved = store.saveWsPairing(relay, host, tokenRaw, null)
             authTokenInput.text?.clear()
-            onRelaySaved(saved.relay)
+            onRelaySaved(saved.relay, autoConnect = true)
         } catch (t: Throwable) {
             showFeedback(t.message ?: "Could not save relay", isError = true)
         }
@@ -599,7 +799,7 @@ class MainActivity : AppCompatActivity() {
                 val saved = store.saveWsPairing(relay, serverName, authToken, spkiPin)
                 jsonInput.text?.clear()
                 relayUrlInput.setText(saved.relay)
-                onRelaySaved(saved.relay)
+                onRelaySaved(saved.relay, autoConnect = true)
             } else {
                 val saved = store.saveMtlsPairing(
                     relayRaw = relay,
@@ -610,27 +810,33 @@ class MainActivity : AppCompatActivity() {
                 )
                 jsonInput.text?.clear()
                 relayUrlInput.setText(saved.relay)
-                onRelaySaved(saved.relay)
+                onRelaySaved(saved.relay, autoConnect = true)
             }
         } catch (t: Throwable) {
             showFeedback("Invalid JSON: ${t.message}", isError = true)
         }
     }
 
-    private fun onRelaySaved(relay: String) {
-        showFeedback("Saved! Tap the big switch above to connect.", isError = false)
-        relayPill.text = relayHostLabel(relay)
+    private fun onRelaySaved(relay: String, autoConnect: Boolean) {
+        val host = relayHostLabel(relay)
+        relayPill.text = host
+        pairRelayHostLabel.text = "Relay: $host  ·  Change"
         settingsBtn.text = "● Settings"
         settingsBtn.setTextColor(Color.parseColor("#34D399"))
-        // Collapse settings card so the WARP toggle is front and center
         settingsVisible = false
         settingsCard.visibility = View.GONE
-        renderHeroState(
-            title = "Ready",
-            subtitle = "Tap the switch to connect to ${relayHostLabel(relay)}",
-            accent = COLOR_SLATE,
-            isOn = false,
-        )
+        saveFeedback.visibility = View.GONE
+
+        if (autoConnect) {
+            requestAndStartVpn()
+        } else {
+            renderHeroState(
+                title = "Ready",
+                subtitle = "Tap the switch to connect to $host",
+                accent = COLOR_SLATE,
+                isOn = false,
+            )
+        }
     }
 
     private fun onWarpToggleClicked() {
@@ -648,13 +854,13 @@ class MainActivity : AppCompatActivity() {
         } catch (t: Throwable) {
             settingsVisible = true
             settingsCard.visibility = View.VISIBLE
-            showFeedback("Stored credentials error: ${t.message}. Re-save your token.", isError = true)
+            showFeedback("Stored credentials error: ${t.message}. Re-pair with a 6-digit code.", isError = true)
             return
         }
         if (config == null) {
             settingsVisible = true
             settingsCard.visibility = View.VISIBLE
-            showFeedback("Save your Relay URL and Auth Token first.", isError = true)
+            showFeedback("Enter a 6-digit pairing code to connect.", isError = true)
             return
         }
         try {
@@ -769,7 +975,7 @@ class MainActivity : AppCompatActivity() {
                     subtitle = if (configured) {
                         "Tap the switch to accelerate cabin Wi-Fi"
                     } else {
-                        "Enter your Relay URL and Auth Token below"
+                        "Enter your 6-digit pairing code below"
                     },
                     accent = COLOR_SLATE,
                     isOn = false,
@@ -893,6 +1099,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val DEFAULT_RELAY_HOST = "skymux.replit.app"
         private const val DEFAULT_RELAY_URL = "wss://skymux.replit.app/mux"
         private const val COLOR_BG = "#090D16"
         private const val COLOR_SLATE = "#1E293B"

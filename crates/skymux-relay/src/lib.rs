@@ -554,8 +554,293 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+const PAIR_CODE_TTL_SECS: u64 = 300;
+const PAIR_CODE_MAX_ACTIVE: usize = 16;
+const PAIR_CODE_MAX_FAILED_ATTEMPTS: u32 = 5;
+const MAX_PAIR_HTTP_REQUEST_BYTES: usize = 4096;
+
+#[derive(Debug, Clone)]
+struct IssuedPairCode {
+    raw_digits: String,
+    expires_at: Instant,
+}
+
+#[derive(Debug)]
+struct PairingCodeStore {
+    rng: ring::rand::SystemRandom,
+    codes: Mutex<PairingCodeState>,
+}
+
+#[derive(Debug, Default)]
+struct PairingCodeState {
+    active: Vec<IssuedPairCode>,
+    failed_attempts: u32,
+}
+
+impl PairingCodeStore {
+    fn new() -> Self {
+        Self {
+            rng: ring::rand::SystemRandom::new(),
+            codes: Mutex::new(PairingCodeState::default()),
+        }
+    }
+
+    fn random_six_digits(&self) -> Result<String> {
+        use ring::rand::SecureRandom;
+        let mut buf = [0u8; 4];
+        // Rejection-sample to eliminate modulo bias across 0..1_000_000.
+        const LIMIT: u32 = 4_294_000_000;
+        loop {
+            self.rng
+                .fill(&mut buf)
+                .map_err(|_| anyhow!("CSPRNG failed while generating pairing code"))?;
+            let val = u32::from_be_bytes(buf);
+            if val < LIMIT {
+                return Ok(format!("{:06}", val % 1_000_000));
+            }
+        }
+    }
+
+    async fn issue(&self) -> Result<(String, String, u64)> {
+        let now = Instant::now();
+        let raw = self.random_six_digits()?;
+        let formatted = format!("{}-{}", &raw[..3], &raw[3..]);
+        let mut state = self.codes.lock().await;
+        state.active.retain(|c| c.expires_at > now);
+        while state.active.len() >= PAIR_CODE_MAX_ACTIVE {
+            state.active.remove(0);
+        }
+        state.failed_attempts = 0;
+        state.active.push(IssuedPairCode {
+            raw_digits: raw.clone(),
+            expires_at: now + Duration::from_secs(PAIR_CODE_TTL_SECS),
+        });
+        Ok((raw, formatted, PAIR_CODE_TTL_SECS))
+    }
+
+    async fn claim(&self, candidate: &str) -> bool {
+        let normalized: String = candidate
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace() && *c != '-')
+            .collect();
+        if normalized.len() != 6 || !normalized.bytes().all(|b| b.is_ascii_digit()) {
+            let mut state = self.codes.lock().await;
+            state.failed_attempts = state.failed_attempts.saturating_add(1);
+            if state.failed_attempts >= PAIR_CODE_MAX_FAILED_ATTEMPTS {
+                state.active.clear();
+            }
+            return false;
+        }
+
+        let now = Instant::now();
+        let mut state = self.codes.lock().await;
+        state.active.retain(|c| c.expires_at > now);
+
+        let mut matched_idx = None;
+        for (idx, entry) in state.active.iter().enumerate() {
+            if constant_time_eq(entry.raw_digits.as_bytes(), normalized.as_bytes()) {
+                matched_idx = Some(idx);
+            }
+        }
+        if let Some(idx) = matched_idx {
+            state.active.remove(idx);
+            state.failed_attempts = 0;
+            true
+        } else {
+            state.failed_attempts = state.failed_attempts.saturating_add(1);
+            if state.failed_attempts >= PAIR_CODE_MAX_FAILED_ATTEMPTS {
+                state.active.clear();
+            }
+            false
+        }
+    }
+}
+
+async fn write_http_json(tcp: &mut TcpStream, status: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = tcp.write_all(resp.as_bytes()).await;
+}
+
+async fn read_bounded_http_request(
+    tcp: &mut TcpStream,
+) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut tmp = [0u8; 1024];
+    let header_end = loop {
+        let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(5), tcp.read(&mut tmp)).await
+        else {
+            return None;
+        };
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if buf.len() > MAX_PAIR_HTTP_REQUEST_BYTES {
+            return None;
+        }
+    };
+
+    let head_str = String::from_utf8_lossy(&buf[..header_end]);
+    let mut lines = head_str.split("\r\n");
+    let req_line = lines.next()?;
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next()?.to_ascii_uppercase();
+    let raw_target = parts.next()?;
+    let path = raw_target
+        .split('?')
+        .next()
+        .unwrap_or(raw_target)
+        .to_string();
+
+    let mut headers = Vec::new();
+    let mut content_len: usize = 0;
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_string();
+            if key == "content-length" {
+                content_len = val.parse::<usize>().ok()?;
+                if content_len > MAX_PAIR_HTTP_REQUEST_BYTES {
+                    return None;
+                }
+            }
+            headers.push((key, val));
+        }
+    }
+
+    while buf.len() < header_end + content_len {
+        let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(5), tcp.read(&mut tmp)).await
+        else {
+            return None;
+        };
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if buf.len() > header_end + MAX_PAIR_HTTP_REQUEST_BYTES {
+            return None;
+        }
+    }
+    let body_end = (header_end + content_len).min(buf.len());
+    Some((method, path, headers, buf[header_end..body_end].to_vec()))
+}
+
+async fn handle_ws_relay_http(
+    tcp: &mut TcpStream,
+    peer_ip: IpAddr,
+    config: &RelayConfig,
+    auth_token: &str,
+    auth_limiter: &IpAuthRateLimiter,
+    pair_store: &PairingCodeStore,
+) {
+    let Some((method, path, headers, body)) = read_bounded_http_request(tcp).await else {
+        write_http_json(
+            tcp,
+            "400 Bad Request",
+            "{\"ok\":false,\"error\":\"Malformed HTTP request\"}\n",
+        )
+        .await;
+        return;
+    };
+
+    if method == "POST" && path == "/pair/issue" {
+        let expected = format!("Bearer {auth_token}");
+        let provided = headers
+            .iter()
+            .find(|(k, _)| k == "authorization")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("");
+        if !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+            auth_limiter.record_failure(peer_ip).await;
+            write_http_json(
+                tcp,
+                "401 Unauthorized",
+                "{\"ok\":false,\"error\":\"Unauthorized\"}\n",
+            )
+            .await;
+            return;
+        }
+        auth_limiter.record_success(peer_ip).await;
+        match pair_store.issue().await {
+            Ok((raw_code, formatted, expires_in_secs)) => {
+                let payload = serde_json::json!({
+                    "ok": true,
+                    "code": formatted,
+                    "raw_code": raw_code,
+                    "expires_in_secs": expires_in_secs,
+                    "ws_path": "/mux",
+                })
+                .to_string();
+                write_http_json(tcp, "200 OK", &format!("{payload}\n")).await;
+            }
+            Err(_) => {
+                write_http_json(
+                    tcp,
+                    "500 Internal Server Error",
+                    "{\"ok\":false,\"error\":\"Failed to issue pairing code\"}\n",
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    if method == "POST" && path == "/pair/claim" {
+        let parsed: serde_json::Value = match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(_) => {
+                auth_limiter.record_failure(peer_ip).await;
+                write_http_json(
+                    tcp,
+                    "400 Bad Request",
+                    "{\"ok\":false,\"error\":\"Invalid JSON body\"}\n",
+                )
+                .await;
+                return;
+            }
+        };
+        let code = parsed.get("code").and_then(|v| v.as_str()).unwrap_or("");
+        if !pair_store.claim(code).await {
+            auth_limiter.record_failure(peer_ip).await;
+            write_http_json(
+                tcp,
+                "401 Unauthorized",
+                "{\"ok\":false,\"error\":\"Invalid or expired pairing code\"}\n",
+            )
+            .await;
+            return;
+        }
+        auth_limiter.record_success(peer_ip).await;
+        let payload = serde_json::json!({
+            "ok": true,
+            "ws_path": "/mux",
+            "auth_token": auth_token,
+            "carriers": 8,
+        })
+        .to_string();
+        write_http_json(tcp, "200 OK", &format!("{payload}\n")).await;
+        return;
+    }
+
+    let body = format!(
+        "{{\"ok\":true,\"service\":\"skymux-ws-relay\",\"ws_path\":\"/mux\",\"zero_knowledge\":{}}}\n",
+        config.zero_knowledge
+    );
+    write_http_json(tcp, "200 OK", &body).await;
+}
+
 /// Run a WebSocket (`ws://` behind TLS edge proxy like Replit Reserved VM or Cloudflare) relay.
 /// Plain HTTP `GET /health` or `GET /` returns 200 OK JSON for deployment health checks;
+/// `POST /pair/issue` (authenticated) and `POST /pair/claim` handle 6-digit one-time device pairing;
 /// WebSocket upgrades require `Authorization: Bearer <auth_token>`.
 pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()> {
     validate_auth_token(&auth_token)?;
@@ -577,6 +862,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
     let max_connections = config.effective_max_connections();
     let conn_sem = Arc::new(Semaphore::new(max_connections));
     let auth_limiter = Arc::new(IpAuthRateLimiter::from_config(&config));
+    let pair_store = Arc::new(PairingCodeStore::new());
     let config = Arc::new(config);
     let auth_token = Arc::new(auth_token);
     let active_interactive = Arc::new(AtomicUsize::new(0));
@@ -616,6 +902,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
         let auth_token = auth_token.clone();
         let dns_cache = dns_cache.clone();
         let auth_limiter = auth_limiter.clone();
+        let pair_store = pair_store.clone();
         let active_interactive = active_interactive.clone();
 
         tokio::spawn(async move {
@@ -629,17 +916,15 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
             };
             let head = String::from_utf8_lossy(&peek_buf[..n]).to_ascii_lowercase();
             if !head.contains("upgrade: websocket") {
-                let mut drain = [0u8; 1024];
-                let _ = tcp.read(&mut drain).await;
-                let body = format!(
-                    "{{\"ok\":true,\"service\":\"skymux-ws-relay\",\"ws_path\":\"/mux\",\"zero_knowledge\":{}}}\n",
-                    config.zero_knowledge
-                );
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = tcp.write_all(resp.as_bytes()).await;
+                handle_ws_relay_http(
+                    &mut tcp,
+                    peer_ip,
+                    &config,
+                    &auth_token,
+                    &auth_limiter,
+                    &pair_store,
+                )
+                .await;
                 return;
             }
 
@@ -2731,5 +3016,28 @@ mod tests {
             oversized.effective_dns_cache_max_entries(),
             MAX_ALLOWED_DNS_CACHE_ENTRIES
         );
+    }
+
+    #[tokio::test]
+    async fn pairing_code_store_enforces_one_time_use_and_attempt_cap() {
+        let store = PairingCodeStore::new();
+        let (raw, formatted, ttl) = store.issue().await.unwrap();
+        assert_eq!(raw.len(), 6);
+        assert_eq!(formatted.len(), 7);
+        assert_eq!(ttl, PAIR_CODE_TTL_SECS);
+
+        // Wrong code fails without consuming valid code (under cap).
+        assert!(!store.claim("000000").await);
+        // Valid formatted code succeeds once.
+        assert!(store.claim(&formatted).await);
+        // Second claim with same code is rejected (one-time use).
+        assert!(!store.claim(&raw).await);
+
+        // Exceeding max failed attempts invalidates active codes.
+        let (raw2, _, _) = store.issue().await.unwrap();
+        for _ in 0..PAIR_CODE_MAX_FAILED_ATTEMPTS {
+            assert!(!store.claim("invalid").await);
+        }
+        assert!(!store.claim(&raw2).await);
     }
 }
