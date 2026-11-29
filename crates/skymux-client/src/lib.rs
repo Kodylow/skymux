@@ -7,7 +7,7 @@ use skymux_core::{
 use skymux_proto::{EdgeRequest, EgressPolicy, MAX_CHUNK_LEN};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
@@ -24,7 +24,12 @@ pub const MAX_PROBE_REDIRECTS: usize = 5;
 pub const MAX_PROBE_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_MAX_CONCURRENT_PROBES: usize = 1;
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+pub const DEFAULT_CONTROL_MAX_CONCURRENT_CONNS: usize = 64;
+pub const DEFAULT_CONTROL_RATE_LIMIT_MAX_REQUESTS: usize = 60;
+pub const DEFAULT_CONTROL_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(10);
+pub const DEFAULT_CONTROL_HEADER_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_CONTROL_HEADER_BYTES: usize = 8192;
+const MAX_CONTROL_RATE_LIMIT_TRACKED_IPS: usize = 4096;
 const MAX_PROXY_HEADER_LINE_BYTES: usize = 8 * 1024;
 const MAX_PROXY_HEADER_COUNT: usize = 100;
 const PROXY_HEADER_LINE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -151,6 +156,14 @@ pub struct ClientListenConfig {
     /// Total end-to-end deadline for a single `/diagnostics/probe` execution (covering DNS,
     /// connects, handshakes, redirects, and response reads).
     pub probe_timeout: Duration,
+    /// Maximum number of concurrent connections accepted by the control server (enforced before TLS).
+    pub control_max_concurrent_connections: usize,
+    /// Maximum number of control HTTP requests allowed per client IP within `control_rate_limit_window`.
+    pub control_rate_limit_max_requests: usize,
+    /// Window length for per-IP control server rate limiting.
+    pub control_rate_limit_window: Duration,
+    /// Total deadline for reading all control HTTP request headers (protects against trickling Slowloris).
+    pub control_header_timeout: Duration,
 }
 
 impl Default for ClientListenConfig {
@@ -166,13 +179,91 @@ impl Default for ClientListenConfig {
             probe_egress_policy: EgressPolicy::default(),
             max_concurrent_probes: DEFAULT_MAX_CONCURRENT_PROBES,
             probe_timeout: DEFAULT_PROBE_TIMEOUT,
+            control_max_concurrent_connections: DEFAULT_CONTROL_MAX_CONCURRENT_CONNS,
+            control_rate_limit_max_requests: DEFAULT_CONTROL_RATE_LIMIT_MAX_REQUESTS,
+            control_rate_limit_window: DEFAULT_CONTROL_RATE_LIMIT_WINDOW,
+            control_header_timeout: DEFAULT_CONTROL_HEADER_TIMEOUT,
         }
+    }
+}
+
+fn normalize_peer_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+    }
+}
+
+struct ControlRateLimiter {
+    max_requests: usize,
+    window: Duration,
+    buckets: Mutex<HashMap<IpAddr, (Instant, usize)>>,
+}
+
+impl ControlRateLimiter {
+    fn new(max_requests: usize, window: Duration) -> Self {
+        Self {
+            max_requests: max_requests.max(1),
+            window: if window.is_zero() {
+                Duration::from_secs(1)
+            } else {
+                window
+            },
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Checks whether `peer_ip` is currently over its rate limit without consuming a token.
+    fn is_currently_limited(&self, peer_ip: IpAddr) -> bool {
+        let key = normalize_peer_ip(peer_ip);
+        let now = Instant::now();
+        let map = match self.buckets.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some((start, count)) = map.get(&key) {
+            now.saturating_duration_since(*start) < self.window && *count >= self.max_requests
+        } else {
+            false
+        }
+    }
+
+    /// Records a request from `peer_ip`, returning `Err(retry_after_secs)` if rate-limited.
+    fn check_and_record(&self, peer_ip: IpAddr) -> std::result::Result<(), u64> {
+        let key = normalize_peer_ip(peer_ip);
+        let now = Instant::now();
+        let mut map = match self.buckets.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+
+        if map.len() >= MAX_CONTROL_RATE_LIMIT_TRACKED_IPS && !map.contains_key(&key) {
+            map.retain(|_, (start, _)| now.saturating_duration_since(*start) < self.window);
+            if map.len() >= MAX_CONTROL_RATE_LIMIT_TRACKED_IPS {
+                return Err(self.window.as_secs().max(1));
+            }
+        }
+
+        let entry = map.entry(key).or_insert((now, 0));
+        let elapsed = now.saturating_duration_since(entry.0);
+        if elapsed >= self.window {
+            entry.0 = now;
+            entry.1 = 1;
+            return Ok(());
+        }
+        if entry.1 >= self.max_requests {
+            let remaining = self.window.saturating_sub(elapsed);
+            return Err(remaining.as_secs().max(1));
+        }
+        entry.1 += 1;
+        Ok(())
     }
 }
 
 #[derive(Clone)]
 struct ControlServerState {
     pool: Arc<CarrierPool>,
+    bound_addr: SocketAddr,
     http_proxy_port: u16,
     socks_addr: String,
     accel_addr: Option<String>,
@@ -180,6 +271,8 @@ struct ControlServerState {
     probe_egress_policy: Arc<EgressPolicy>,
     probe_semaphore: Arc<Semaphore>,
     probe_timeout: Duration,
+    rate_limiter: Arc<ControlRateLimiter>,
+    header_timeout: Duration,
 }
 
 pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfig) -> Result<()> {
@@ -188,6 +281,24 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
     }
     if cfg.probe_timeout.is_zero() {
         return Err(anyhow!("probe_timeout must be greater than zero"));
+    }
+    if cfg.control_max_concurrent_connections == 0 {
+        return Err(anyhow!(
+            "control_max_concurrent_connections must be at least 1"
+        ));
+    }
+    if cfg.control_rate_limit_max_requests == 0 {
+        return Err(anyhow!(
+            "control_rate_limit_max_requests must be at least 1"
+        ));
+    }
+    if cfg.control_rate_limit_window.is_zero() {
+        return Err(anyhow!(
+            "control_rate_limit_window must be greater than zero"
+        ));
+    }
+    if cfg.control_header_timeout.is_zero() {
+        return Err(anyhow!("control_header_timeout must be greater than zero"));
     }
     let auth_token = match cfg.control_auth_token {
         Some(tok) => {
@@ -224,7 +335,7 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
                 );
             }
         }
-        Some(listener)
+        Some((listener, bound_addr))
     } else {
         None
     };
@@ -307,9 +418,16 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
         (None, None)
     };
 
-    let control_task = if let Some(ctrl_listener) = ctrl_listener {
+    let control_task = if let Some((ctrl_listener, ctrl_bound_addr)) = ctrl_listener {
+        let ctrl_rate_limiter = Arc::new(ControlRateLimiter::new(
+            cfg.control_rate_limit_max_requests,
+            cfg.control_rate_limit_window,
+        ));
+        let ctrl_conn_sem = Arc::new(Semaphore::new(cfg.control_max_concurrent_connections));
+        let ctrl_reject_sem = Arc::new(Semaphore::new(16));
         let ctrl_state = Arc::new(ControlServerState {
             pool: pool.clone(),
+            bound_addr: ctrl_bound_addr,
             http_proxy_port,
             socks_addr: socks_bound_addr,
             accel_addr: accel_bound_addr,
@@ -317,36 +435,79 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
             probe_egress_policy: Arc::new(cfg.probe_egress_policy),
             probe_semaphore: Arc::new(Semaphore::new(cfg.max_concurrent_probes)),
             probe_timeout: cfg.probe_timeout,
+            rate_limiter: ctrl_rate_limiter,
+            header_timeout: cfg.control_header_timeout,
         });
         Some(tokio::spawn(async move {
             loop {
                 match ctrl_listener.accept().await {
-                    Ok((stream, _)) => {
+                    Ok((mut stream, peer_addr)) => {
                         let _ = stream.set_nodelay(true);
-                        let state = ctrl_state.clone();
-                        let acceptor = ctrl_tls_acceptor.clone();
-                        tokio::spawn(async move {
-                            if let Some(acceptor) = acceptor {
-                                match tokio::time::timeout(
-                                    Duration::from_secs(5),
-                                    acceptor.accept(stream),
-                                )
-                                .await
-                                {
-                                    Ok(Ok(tls_stream)) => {
-                                        let _ = handle_control_http(tls_stream, state).await;
+                        match ctrl_conn_sem.clone().try_acquire_owned() {
+                            Ok(permit) => {
+                                let state = ctrl_state.clone();
+                                let acceptor = ctrl_tls_acceptor.clone();
+                                tokio::spawn(async move {
+                                    let _permit = permit;
+                                    if let Some(acceptor) = acceptor {
+                                        // Avoid spending TLS handshake CPU on peers already over rate limit.
+                                        if state.rate_limiter.is_currently_limited(peer_addr.ip()) {
+                                            debug!(peer = %peer_addr, "dropping rate-limited control TLS peer before handshake");
+                                            return;
+                                        }
+                                        match tokio::time::timeout(
+                                            Duration::from_secs(5),
+                                            acceptor.accept(stream),
+                                        )
+                                        .await
+                                        {
+                                            Ok(Ok(tls_stream)) => {
+                                                let _ = handle_control_http(
+                                                    tls_stream,
+                                                    peer_addr.ip(),
+                                                    state,
+                                                )
+                                                .await;
+                                            }
+                                            Ok(Err(e)) => {
+                                                debug!(error = %e, "control TLS handshake failed");
+                                            }
+                                            Err(_) => {
+                                                debug!("control TLS handshake timed out");
+                                            }
+                                        }
+                                    } else {
+                                        let _ = handle_control_http(stream, peer_addr.ip(), state)
+                                            .await;
                                     }
-                                    Ok(Err(e)) => {
-                                        debug!(error = %e, "control TLS handshake failed");
-                                    }
-                                    Err(_) => {
-                                        debug!("control TLS handshake timed out");
-                                    }
-                                }
-                            } else {
-                                let _ = handle_control_http(stream, state).await;
+                                });
                             }
-                        });
+                            Err(_) => {
+                                if ctrl_tls_acceptor.is_none() {
+                                    if let Ok(rpermit) = ctrl_reject_sem.clone().try_acquire_owned()
+                                    {
+                                        tokio::spawn(async move {
+                                            let _permit = rpermit;
+                                            let _ = tokio::time::timeout(
+                                                Duration::from_millis(250),
+                                                write_control_response(
+                                                    &mut stream,
+                                                    "503 Service Unavailable",
+                                                    "application/json",
+                                                    &[("Retry-After", "1")],
+                                                    "{\"error\":\"too many concurrent connections\"}\n",
+                                                ),
+                                            )
+                                            .await;
+                                        });
+                                    } else {
+                                        drop(stream);
+                                    }
+                                } else {
+                                    drop(stream);
+                                }
+                            }
+                        }
                     }
                     Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
                 }
@@ -1886,6 +2047,194 @@ fn is_sensitive_control_path(path: &str) -> bool {
     )
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedAuthority {
+    host: String,
+    port: Option<u16>,
+}
+
+fn parse_authority(raw: &str) -> Option<ParsedAuthority> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return None;
+    }
+    if let Some(after_open) = trimmed.strip_prefix('[') {
+        let close_idx = after_open.find(']')?;
+        let ip_part = &after_open[..close_idx];
+        let rest = &after_open[close_idx + 1..];
+        let port = if rest.is_empty() {
+            None
+        } else {
+            let port_str = rest.strip_prefix(':')?;
+            let p = port_str.parse::<u16>().ok()?;
+            if p == 0 {
+                return None;
+            }
+            Some(p)
+        };
+        let v6 = ip_part.parse::<Ipv6Addr>().ok()?;
+        return Some(ParsedAuthority {
+            host: format!("[{v6}]"),
+            port,
+        });
+    }
+
+    // Reject bare IPv6 without brackets in Host/Origin (ambiguous with port).
+    if trimmed.matches(':').count() > 1 {
+        return None;
+    }
+
+    let (host_part, port) = match trimmed.rsplit_once(':') {
+        Some((h, port_str)) => {
+            let p = port_str.parse::<u16>().ok()?;
+            if p == 0 {
+                return None;
+            }
+            (h, Some(p))
+        }
+        None => (trimmed, None),
+    };
+
+    if let Ok(v4) = host_part.parse::<Ipv4Addr>() {
+        return Some(ParsedAuthority {
+            host: v4.to_string(),
+            port,
+        });
+    }
+    if is_valid_hostname(host_part) {
+        return Some(ParsedAuthority {
+            host: host_part.to_ascii_lowercase(),
+            port,
+        });
+    }
+    None
+}
+
+fn is_lan_or_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_lan_or_private_ip(IpAddr::V4(v4));
+            }
+            v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00
+        }
+    }
+}
+
+fn is_trusted_control_authority(
+    auth: &ParsedAuthority,
+    bound_addr: SocketAddr,
+    allow_lan_host: bool,
+) -> bool {
+    let bare = auth
+        .host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(auth.host.as_str());
+
+    if bare.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        if is_loopback_ip(ip) {
+            return true;
+        }
+        if allow_lan_host || !is_loopback_ip(bound_addr.ip()) {
+            if !bound_addr.ip().is_unspecified() && ip == bound_addr.ip() {
+                return true;
+            }
+            if is_lan_or_private_ip(ip) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (allow_lan_host || !is_loopback_ip(bound_addr.ip())) && bare.ends_with(".local") {
+        return true;
+    }
+    false
+}
+
+fn validate_control_host(
+    headers: &[(String, String)],
+    bound_addr: SocketAddr,
+    allow_lan_host: bool,
+) -> Option<ParsedAuthority> {
+    let mut host_values = headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("host"))
+        .map(|(_, v)| v.as_str());
+    let raw_host = host_values.next()?;
+    // Reject duplicate Host headers to prevent request-smuggling / DNS-rebinding ambiguity.
+    if host_values.next().is_some() {
+        return None;
+    }
+    let parsed = parse_authority(raw_host)?;
+    if is_trusted_control_authority(&parsed, bound_addr, allow_lan_host) {
+        Some(parsed)
+    } else {
+        None
+    }
+}
+
+fn parse_origin_header(raw: &str) -> Option<(u16, ParsedAuthority)> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("null") {
+        return None;
+    }
+    let (default_port, rest) = if let Some(r) = trimmed.strip_prefix("http://") {
+        (80u16, r)
+    } else if let Some(r) = trimmed.strip_prefix("https://") {
+        (443u16, r)
+    } else {
+        return None;
+    };
+    if rest.contains('/') || rest.contains('?') || rest.contains('#') || rest.contains('@') {
+        return None;
+    }
+    let auth = parse_authority(rest)?;
+    Some((default_port, auth))
+}
+
+fn origin_matches_host(raw_origin: &str, host: &ParsedAuthority) -> bool {
+    let Some((default_port, origin_auth)) = parse_origin_header(raw_origin) else {
+        return false;
+    };
+    if origin_auth.host != host.host {
+        return false;
+    }
+    let origin_port = origin_auth.port.unwrap_or(default_port);
+    match host.port {
+        Some(req_port) => origin_port == req_port,
+        None => origin_auth.port.is_none() || origin_port == default_port,
+    }
+}
+
+fn is_control_csrf_safe(headers: &[(String, String)], host: &ParsedAuthority) -> bool {
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("sec-fetch-site") {
+            let val = v.trim();
+            if !val.eq_ignore_ascii_case("same-origin") && !val.eq_ignore_ascii_case("none") {
+                return false;
+            }
+        }
+    }
+    let mut origin_seen = false;
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("origin") {
+            if origin_seen {
+                return false;
+            }
+            origin_seen = true;
+            if !origin_matches_host(v, host) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn is_valid_hostname(host: &str) -> bool {
     if host.is_empty() || host.len() > 253 {
         return false;
@@ -1993,14 +2342,20 @@ fn parse_probe_query(query: Option<&str>) -> std::result::Result<(String, usize)
 
 async fn read_control_http_request<S>(
     stream: &mut S,
+    header_timeout: Duration,
 ) -> Result<Option<(String, String, Vec<(String, String)>)>>
 where
     S: AsyncRead + Unpin,
 {
+    let deadline = Instant::now() + header_timeout;
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     loop {
-        let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut chunk)).await??;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(anyhow!("control request header read timed out"));
+        }
+        let n = tokio::time::timeout(remaining, stream.read(&mut chunk)).await??;
         if n == 0 {
             break;
         }
@@ -2060,24 +2415,69 @@ where
     }
     resp.push_str("\r\n");
     resp.push_str(body);
-    stream.write_all(resp.as_bytes()).await?;
-    stream.flush().await?;
-    let _ = stream.shutdown().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        stream.write_all(resp.as_bytes()).await?;
+        stream.flush().await?;
+        let _ = stream.shutdown().await;
+        Ok::<(), std::io::Error>(())
+    })
+    .await??;
     Ok(())
 }
 
-async fn handle_control_http<S>(mut stream: S, state: Arc<ControlServerState>) -> Result<()>
+async fn handle_control_http<S>(
+    mut stream: S,
+    peer_ip: IpAddr,
+    state: Arc<ControlServerState>,
+) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let Some((method, raw_target, headers)) = read_control_http_request(&mut stream).await? else {
+    let Some((method, raw_target, headers)) =
+        read_control_http_request(&mut stream, state.header_timeout).await?
+    else {
         return Ok(());
     };
+    if let Err(retry_after) = state.rate_limiter.check_and_record(peer_ip) {
+        let retry_str = retry_after.to_string();
+        return write_control_response(
+            &mut stream,
+            "429 Too Many Requests",
+            "application/json",
+            &[("Retry-After", &retry_str)],
+            "{\"error\":\"rate limit exceeded\"}\n",
+        )
+        .await;
+    }
     let (path, query) = match raw_target.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (raw_target.as_str(), None),
     };
+    let allow_lan_host = path == "/proxy.pac" && method.eq_ignore_ascii_case("GET");
+    let Some(validated_host) = validate_control_host(&headers, state.bound_addr, allow_lan_host)
+    else {
+        return write_control_response(
+            &mut stream,
+            "403 Forbidden",
+            "application/json",
+            &[],
+            "{\"error\":\"untrusted host header\"}\n",
+        )
+        .await;
+    };
     let is_sensitive = is_sensitive_control_path(path);
+    let requires_csrf_check = is_sensitive
+        || (!method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD"));
+    if requires_csrf_check && !is_control_csrf_safe(&headers, &validated_host) {
+        return write_control_response(
+            &mut stream,
+            "403 Forbidden",
+            "application/json",
+            &[],
+            "{\"error\":\"cross-site request blocked\"}\n",
+        )
+        .await;
+    }
     if is_sensitive
         && !is_control_authorized(&headers, state.auth_token.as_deref().map(String::as_str))
     {
@@ -2879,5 +3279,109 @@ mod tests {
         assert!(resp.contains("Referrer-Policy: no-referrer\r\n"));
         assert!(resp.contains("Content-Security-Policy: default-src 'none';"));
         assert!(resp.contains("frame-ancestors 'none'"));
+    }
+
+    #[test]
+    fn control_host_and_csrf_validators_reject_dns_rebinding_and_cross_site_origins() {
+        let loopback_bind: SocketAddr = "127.0.0.1:19840".parse().unwrap();
+        let lan_bind: SocketAddr = "192.168.1.42:19840".parse().unwrap();
+
+        // Trusted loopback hosts
+        for h in [
+            "127.0.0.1:19840",
+            "127.0.0.1",
+            "localhost:19840",
+            "localhost",
+            "[::1]:19840",
+        ] {
+            let hdrs = vec![("Host".to_string(), h.to_string())];
+            assert!(
+                validate_control_host(&hdrs, loopback_bind, false).is_some(),
+                "expected loopback Host {h:?} to be trusted"
+            );
+        }
+
+        // Untrusted / DNS-rebinding hosts on loopback bind
+        for h in [
+            "evil.com",
+            "evil.com:19840",
+            "127.0.0.1.evil.com",
+            "192.168.1.42:19840",
+            "169.254.169.254",
+            "0.0.0.0:19840",
+            "localhost:0",
+            "",
+        ] {
+            let hdrs = vec![("Host".to_string(), h.to_string())];
+            assert!(
+                validate_control_host(&hdrs, loopback_bind, false).is_none(),
+                "expected Host {h:?} to be rejected on loopback bind"
+            );
+        }
+
+        // Missing or duplicate Host rejected
+        assert!(validate_control_host(&[], loopback_bind, false).is_none());
+        assert!(validate_control_host(
+            &[
+                ("Host".to_string(), "127.0.0.1:19840".to_string()),
+                ("Host".to_string(), "evil.com".to_string()),
+            ],
+            loopback_bind,
+            false
+        )
+        .is_none());
+
+        // LAN bind allows private IP and .local, still blocks public domains and link-local metadata
+        assert!(validate_control_host(
+            &[("Host".to_string(), "192.168.1.42:19840".to_string())],
+            lan_bind,
+            false
+        )
+        .is_some());
+        assert!(validate_control_host(
+            &[("Host".to_string(), "cabin-hub.local:19840".to_string())],
+            lan_bind,
+            false
+        )
+        .is_some());
+        assert!(validate_control_host(
+            &[("Host".to_string(), "evil.com:19840".to_string())],
+            lan_bind,
+            false
+        )
+        .is_none());
+        assert!(validate_control_host(
+            &[("Host".to_string(), "169.254.169.254".to_string())],
+            lan_bind,
+            false
+        )
+        .is_none());
+
+        // CSRF checks
+        let host = parse_authority("127.0.0.1:19840").unwrap();
+        assert!(is_control_csrf_safe(&[], &host));
+        assert!(is_control_csrf_safe(
+            &[
+                ("Origin".to_string(), "http://127.0.0.1:19840".to_string()),
+                ("Sec-Fetch-Site".to_string(), "same-origin".to_string()),
+            ],
+            &host
+        ));
+        assert!(is_control_csrf_safe(
+            &[("Sec-Fetch-Site".to_string(), "none".to_string())],
+            &host
+        ));
+        for bad in [
+            vec![("Origin".to_string(), "https://evil.com".to_string())],
+            vec![("Origin".to_string(), "null".to_string())],
+            vec![("Origin".to_string(), "http://127.0.0.1:9999".to_string())],
+            vec![("Sec-Fetch-Site".to_string(), "cross-site".to_string())],
+            vec![("Sec-Fetch-Site".to_string(), "same-site".to_string())],
+        ] {
+            assert!(
+                !is_control_csrf_safe(&bad, &host),
+                "expected CSRF headers {bad:?} to be rejected"
+            );
+        }
     }
 }
