@@ -1,0 +1,634 @@
+//! Pure-Rust Replit runner and allowlisted Flight Deck Preview gateway.
+//!
+//! Modes (selected via `SKYMUX_MODE`):
+//! - `geo-demo` (default): 600 ms GEO satellite simulator with 8 mTLS carriers,
+//!   live E2E-TLS + 1-RTT Zstd Edge traffic, and periodic carrier blackholes so
+//!   Flight Deck shows live satellite RTT, race wins, and automatic recovery.
+//! - `demo`: fast local mTLS 1.3 relay + client (4 carriers, loopback-only proxy
+//!   ports, Edge mode disabled).
+//! - `relay-ws`: production WebSocket relay (`skymux relay-ws`) on `0.0.0.0:$PORT`
+//!   using `SKYMUX_AUTH_TOKEN` (auto-selected when `REPLIT_DEPLOYMENT=1` and
+//!   `SKYMUX_AUTH_TOKEN` is set).
+
+use crate::geo_sim::{GeoLinkSimulator, LinkProfile};
+use crate::origin_fixtures::{generate_test_pki, OriginCluster};
+use crate::{current_exe_path, free_port, wait_port, TempDir};
+use anyhow::{anyhow, Context, Result};
+use skymux_proto::generate_mtls_pki;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::process::{Child, Command};
+use tokio::sync::watch;
+
+const READ_PATHS: &[&str] = &[
+    "/",
+    "/index.html",
+    "/health",
+    "/status",
+    "/metrics",
+    "/diagnostics/bundle",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunMode {
+    GeoDemo,
+    Demo,
+    RelayWs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouteDecision {
+    Favicon,
+    Forward { method: &'static str, path: String },
+    Forbidden,
+}
+
+pub fn resolve_mode(
+    mode_env: Option<&str>,
+    is_deployment: bool,
+    has_auth_token: bool,
+) -> Result<RunMode> {
+    if let Some(raw) = mode_env.map(str::trim).filter(|s| !s.is_empty()) {
+        return match raw.to_ascii_lowercase().as_str() {
+            "geo-demo" => Ok(RunMode::GeoDemo),
+            "demo" => Ok(RunMode::Demo),
+            "relay-ws" => Ok(RunMode::RelayWs),
+            other => Err(anyhow!(
+                "unknown SKYMUX_MODE={other:?}; expected 'geo-demo', 'demo', or 'relay-ws'"
+            )),
+        };
+    }
+    if is_deployment && has_auth_token {
+        Ok(RunMode::RelayWs)
+    } else {
+        Ok(RunMode::GeoDemo)
+    }
+}
+
+pub fn classify_preview_request(method: &str, raw_target: &str) -> RouteDecision {
+    // Reject absolute-form URLs or protocol-relative targets.
+    if !raw_target.starts_with('/') || raw_target.starts_with("//") {
+        return RouteDecision::Forbidden;
+    }
+    let (path, query) = match raw_target.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (raw_target, None),
+    };
+    if method == "GET" && path == "/favicon.ico" && query.is_none() {
+        return RouteDecision::Favicon;
+    }
+    if method == "POST"
+        && path == "/diagnostics/probe"
+        && matches!(query, None | Some("") | Some("rounds=3"))
+    {
+        return RouteDecision::Forward {
+            method: "POST",
+            path: "/diagnostics/probe?rounds=3".to_string(),
+        };
+    }
+    if method == "GET" && query.is_none() && READ_PATHS.contains(&path) {
+        return RouteDecision::Forward {
+            method: "GET",
+            path: path.to_string(),
+        };
+    }
+    RouteDecision::Forbidden
+}
+
+pub async fn run_preview_gateway(
+    listen_addr: &str,
+    control_port: u16,
+    mut shutdown: watch::Receiver<bool>,
+) -> Result<()> {
+    let listener = TcpListener::bind(listen_addr)
+        .await
+        .with_context(|| format!("failed to bind Preview gateway on {listen_addr}"))?;
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    break;
+                }
+            }
+            accepted = listener.accept() => {
+                let (stream, _) = accepted?;
+                tokio::spawn(async move {
+                    let _ = handle_preview_conn(stream, control_port).await;
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_preview_conn(mut client: TcpStream, control_port: u16) -> Result<()> {
+    let mut buf = [0u8; 4096];
+    let n = tokio::time::timeout(Duration::from_secs(5), client.read(&mut buf)).await??;
+    if n == 0 {
+        return Ok(());
+    }
+    let req_head = String::from_utf8_lossy(&buf[..n]);
+    let mut parts = req_head.lines().next().unwrap_or("").split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let raw_target = parts.next().unwrap_or("");
+
+    match classify_preview_request(method, raw_target) {
+        RouteDecision::Favicon => {
+            client
+                .write_all(
+                    b"HTTP/1.1 204 No Content\r\nCache-Control: public, max-age=86400\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await?;
+        }
+        RouteDecision::Forbidden => {
+            let body = "Only dashboard endpoints are exposed in Preview\n";
+            let resp = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            client.write_all(resp.as_bytes()).await?;
+        }
+        RouteDecision::Forward { method, path } => {
+            match forward_to_control(control_port, method, &path).await {
+                Ok(raw_resp) => {
+                    client.write_all(&raw_resp).await?;
+                }
+                Err(_) => {
+                    let body = "SkyMux control service is unavailable\n";
+                    let resp = format!(
+                        "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    client.write_all(resp.as_bytes()).await?;
+                }
+            }
+        }
+    }
+    let _ = client.shutdown().await;
+    Ok(())
+}
+
+async fn forward_to_control(control_port: u16, method: &str, path: &str) -> Result<Vec<u8>> {
+    let mut upstream = tokio::time::timeout(
+        Duration::from_secs(5),
+        TcpStream::connect(("127.0.0.1", control_port)),
+    )
+    .await??;
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{control_port}\r\nConnection: close\r\n\r\n"
+    );
+    upstream.write_all(req.as_bytes()).await?;
+    let mut resp = Vec::new();
+    tokio::time::timeout(Duration::from_secs(60), upstream.read_to_end(&mut resp)).await??;
+    if resp.is_empty() {
+        return Err(anyhow!("empty upstream response"));
+    }
+    Ok(resp)
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+}
+
+struct ChildGuard(Vec<Child>);
+
+impl ChildGuard {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn push(&mut self, child: Child) {
+        self.0.push(child);
+    }
+
+    fn any_exited(&mut self) -> bool {
+        self.0
+            .iter_mut()
+            .any(|c| matches!(c.try_wait(), Ok(Some(_))))
+    }
+
+    async fn terminate_all(&mut self) {
+        for child in self.0.iter_mut().rev() {
+            let _ = child.start_kill();
+        }
+        for child in self.0.iter_mut() {
+            let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+        }
+        self.0.clear();
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        for child in self.0.iter_mut().rev() {
+            let _ = child.start_kill();
+        }
+    }
+}
+
+pub async fn run_replit_supervisor(port: u16, mode_override: Option<String>) -> Result<()> {
+    let mode_env = mode_override.or_else(|| std::env::var("SKYMUX_MODE").ok());
+    let is_deployment = std::env::var("REPLIT_DEPLOYMENT")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    let auth_token = std::env::var("SKYMUX_AUTH_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let mode = resolve_mode(mode_env.as_deref(), is_deployment, auth_token.is_some())?;
+    let exe = current_exe_path()?;
+
+    match mode {
+        RunMode::RelayWs => {
+            let token = auth_token.ok_or_else(|| {
+                anyhow!("SKYMUX_MODE=relay-ws requires SKYMUX_AUTH_TOKEN in Replit Secrets")
+            })?;
+            println!("SkyMux WebSocket relay listening on 0.0.0.0:{port}");
+            let status = Command::new(&exe)
+                .args([
+                    "relay-ws",
+                    "--listen",
+                    &format!("0.0.0.0:{port}"),
+                    "--auth-token",
+                    &token,
+                ])
+                .status()
+                .await?;
+            if !status.success() {
+                return Err(anyhow!("skymux relay-ws exited with {status}"));
+            }
+            Ok(())
+        }
+        RunMode::Demo => run_local_demo(&exe, port).await,
+        RunMode::GeoDemo => run_geo_demo(&exe, port).await,
+    }
+}
+
+async fn run_local_demo(exe: &PathBuf, port: u16) -> Result<()> {
+    let cache_dir = PathBuf::from(".cache");
+    let pki_dir = TempDir::new("skymux-pki-", Some(&cache_dir))?;
+    let sans = vec!["localhost".to_string(), "127.0.0.1".to_string()];
+    generate_mtls_pki(pki_dir.path(), &sans)?;
+
+    let ca = pki_dir.path().join("ca.crt");
+    let r_crt = pki_dir.path().join("relay.crt");
+    let r_key = pki_dir.path().join("relay.key");
+    let c_crt = pki_dir.path().join("client.crt");
+    let c_key = pki_dir.path().join("client.key");
+
+    let mut children = ChildGuard::new();
+    let relay = Command::new(exe)
+        .args([
+            "relay",
+            "--listen",
+            "127.0.0.1:8444",
+            "--ca-cert",
+            &ca.to_string_lossy(),
+            "--cert",
+            &r_crt.to_string_lossy(),
+            "--key",
+            &r_key.to_string_lossy(),
+        ])
+        .spawn()
+        .context("failed to spawn skymux relay")?;
+    children.push(relay);
+    if !wait_port(8444, Duration::from_secs(20)).await {
+        children.terminate_all().await;
+        return Err(anyhow!("skymux relay did not open port 8444"));
+    }
+
+    let control_port = 19840;
+    let client = Command::new(exe)
+        .args([
+            "client",
+            "--relay",
+            "127.0.0.1:8444",
+            "--server-name",
+            "localhost",
+            "--ca-cert",
+            &ca.to_string_lossy(),
+            "--cert",
+            &c_crt.to_string_lossy(),
+            "--key",
+            &c_key.to_string_lossy(),
+            "--carriers",
+            "4",
+            "--socks-listen",
+            "127.0.0.1:1080",
+            "--http-listen",
+            "127.0.0.1:8080",
+            "--control-listen",
+            &format!("127.0.0.1:{control_port}"),
+        ])
+        .spawn()
+        .context("failed to spawn skymux client")?;
+    children.push(client);
+    if !wait_port(control_port, Duration::from_secs(20)).await {
+        children.terminate_all().await;
+        return Err(anyhow!("skymux client did not open port {control_port}"));
+    }
+
+    let (tx, rx) = watch::channel(false);
+    let listen_addr = format!("0.0.0.0:{port}");
+    let gw_task = tokio::spawn(run_preview_gateway(
+        Box::leak(listen_addr.into_boxed_str()),
+        control_port,
+        rx,
+    ));
+
+    println!(
+        "SkyMux Preview :{port} — LOCAL demo (pure Rust). Proxy ports remain loopback-only; Edge mode is disabled."
+    );
+
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tokio::pin!(let sig = shutdown_signal(););
+    let mut exit_err: Option<anyhow::Error> = None;
+    loop {
+        tokio::select! {
+            _ = &mut sig => break,
+            _ = tick.tick() => {
+                if children.any_exited() || gw_task.is_finished() {
+                    exit_err = Some(anyhow!("a SkyMux service stopped unexpectedly"));
+                    break;
+                }
+            }
+        }
+    }
+
+    let _ = tx.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(3), gw_task).await;
+    children.terminate_all().await;
+    if let Some(err) = exit_err {
+        return Err(err);
+    }
+    Ok(())
+}
+
+async fn run_geo_demo(exe: &PathBuf, port: u16) -> Result<()> {
+    let cache_dir = PathBuf::from(".cache");
+    let work_dir = TempDir::new("skymux-geo-", Some(&cache_dir))?;
+    let pki_path = work_dir.path().join("pki");
+    let origin_pki_path = work_dir.path().join("origin");
+    let sans = vec!["localhost".to_string(), "127.0.0.1".to_string()];
+    generate_mtls_pki(&pki_path, &sans)?;
+    let origin_pki = generate_test_pki(&origin_pki_path)?;
+
+    let cluster = OriginCluster::start(&origin_pki.srv_crt, &origin_pki.srv_key, 4).await?;
+    let origin_ports: Arc<Vec<u16>> = Arc::new(cluster.ports().to_vec());
+
+    let relay_port = free_port()?;
+    let sim = Arc::new(
+        GeoLinkSimulator::start(
+            "127.0.0.1",
+            0,
+            "127.0.0.1",
+            relay_port,
+            LinkProfile {
+                one_way_ms: 300.0,
+                jitter_ms: 20.0,
+                bandwidth_mbps: 3.0,
+                ..LinkProfile::default()
+            },
+        )
+        .await?,
+    );
+    let sim_port = sim.port();
+    let socks_port = free_port()?;
+    let http_port = free_port()?;
+    let accel_port = free_port()?;
+    let control_port = 19840;
+
+    let ca = pki_path.join("ca.crt");
+    let r_crt = pki_path.join("relay.crt");
+    let r_key = pki_path.join("relay.key");
+    let c_crt = pki_path.join("client.crt");
+    let c_key = pki_path.join("client.key");
+
+    let mut children = ChildGuard::new();
+    let relay = Command::new(exe)
+        .args([
+            "relay",
+            "--listen",
+            &format!("127.0.0.1:{relay_port}"),
+            "--ca-cert",
+            &ca.to_string_lossy(),
+            "--cert",
+            &r_crt.to_string_lossy(),
+            "--key",
+            &r_key.to_string_lossy(),
+            "--allow-loopback",
+            "--edge-ca-cert",
+            &origin_pki.ca_crt.to_string_lossy(),
+        ])
+        .spawn()
+        .context("failed to spawn skymux relay")?;
+    children.push(relay);
+    if !wait_port(relay_port, Duration::from_secs(20)).await {
+        children.terminate_all().await;
+        return Err(anyhow!("skymux relay did not open port {relay_port}"));
+    }
+
+    let client = Command::new(exe)
+        .args([
+            "client",
+            "--relay",
+            &format!("127.0.0.1:{sim_port}"),
+            "--server-name",
+            "localhost",
+            "--ca-cert",
+            &ca.to_string_lossy(),
+            "--cert",
+            &c_crt.to_string_lossy(),
+            "--key",
+            &c_key.to_string_lossy(),
+            "--carriers",
+            "8",
+            "--socks-listen",
+            &format!("127.0.0.1:{socks_port}"),
+            "--http-listen",
+            &format!("127.0.0.1:{http_port}"),
+            "--accel-listen",
+            &format!("127.0.0.1:{accel_port}"),
+            "--control-listen",
+            &format!("127.0.0.1:{control_port}"),
+        ])
+        .spawn()
+        .context("failed to spawn skymux client")?;
+    children.push(client);
+    if !wait_port(control_port, Duration::from_secs(20)).await {
+        children.terminate_all().await;
+        return Err(anyhow!("skymux client did not open port {control_port}"));
+    }
+
+    let (tx, rx) = watch::channel(false);
+    let listen_addr = format!("0.0.0.0:{port}");
+    let gw_task = tokio::spawn(run_preview_gateway(
+        Box::leak(listen_addr.into_boxed_str()),
+        control_port,
+        rx.clone(),
+    ));
+
+    // Continuous simulated E2E-TLS + 1-RTT Zstd Edge traffic + periodic blackhole injection
+    let traffic_sim = sim.clone();
+    let traffic_ca = origin_pki.ca_crt.clone();
+    let mut traffic_rx = rx.clone();
+    let traffic_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let mut step: usize = 0;
+        while !*traffic_rx.borrow() {
+            step += 1;
+            let oport = origin_ports[step % origin_ports.len()];
+            let url_e2e = format!("https://127.0.0.1:{oport}/api");
+            let edge_path = if step % 3 == 0 { "/repo" } else { "/html" };
+            let url_edge = format!(
+                "http://127.0.0.1:{accel_port}/fetch?url=https://127.0.0.1:{oport}{edge_path}"
+            );
+
+            let f1 = curl_bg(
+                url_e2e,
+                Some(traffic_ca.clone()),
+                Some(format!("socks5h://127.0.0.1:{socks_port}")),
+            );
+            let f2 = curl_bg(url_edge, None, None);
+            let _ = tokio::join!(f1, f2);
+
+            if step % 6 == 0 {
+                let _ = traffic_sim.blackhole_busiest(4).await;
+            }
+            tokio::select! {
+                _ = traffic_rx.changed() => break,
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            }
+        }
+    });
+
+    println!(
+        "SkyMux Preview :{port} — 600 ms GEO satellite simulator demo (pure Rust, 8 carriers, live blackholes + race recovery)."
+    );
+
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tokio::pin!(let sig = shutdown_signal(););
+    let mut exit_err: Option<anyhow::Error> = None;
+    loop {
+        tokio::select! {
+            _ = &mut sig => break,
+            _ = tick.tick() => {
+                if children.any_exited() || gw_task.is_finished() {
+                    exit_err = Some(anyhow!("a SkyMux service stopped unexpectedly"));
+                    break;
+                }
+            }
+        }
+    }
+
+    let _ = tx.send(true);
+    traffic_task.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(3), gw_task).await;
+    children.terminate_all().await;
+    cluster.stop();
+    if let Ok(sim_owned) = Arc::try_unwrap(sim) {
+        sim_owned.stop();
+    }
+    if let Some(err) = exit_err {
+        return Err(err);
+    }
+    Ok(())
+}
+
+async fn curl_bg(url: String, ca_crt: Option<PathBuf>, proxy: Option<String>) {
+    let mut cmd = Command::new("curl");
+    cmd.args(["-sS", "-o", "/dev/null", "--max-time", "8"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(ca) = ca_crt {
+        cmd.arg("--cacert").arg(ca);
+    }
+    if let Some(p) = proxy {
+        cmd.args(["--noproxy", "", "--proxy", &p]);
+    }
+    cmd.arg(url);
+    let _ = cmd.status().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_allowlist_and_favicon_rules() {
+        assert_eq!(
+            classify_preview_request("GET", "/"),
+            RouteDecision::Forward {
+                method: "GET",
+                path: "/".to_string()
+            }
+        );
+        assert_eq!(
+            classify_preview_request("GET", "/status"),
+            RouteDecision::Forward {
+                method: "GET",
+                path: "/status".to_string()
+            }
+        );
+        assert_eq!(
+            classify_preview_request("GET", "/favicon.ico"),
+            RouteDecision::Favicon
+        );
+        assert_eq!(
+            classify_preview_request("POST", "/diagnostics/probe?rounds=3"),
+            RouteDecision::Forward {
+                method: "POST",
+                path: "/diagnostics/probe?rounds=3".to_string()
+            }
+        );
+        assert_eq!(
+            classify_preview_request("POST", "/diagnostics/probe?url=http://127.0.0.1"),
+            RouteDecision::Forbidden
+        );
+        assert_eq!(
+            classify_preview_request("GET", "/proxy.pac"),
+            RouteDecision::Forbidden
+        );
+        assert_eq!(
+            classify_preview_request("GET", "http://example.com/"),
+            RouteDecision::Forbidden
+        );
+        assert_eq!(
+            classify_preview_request("POST", "/status"),
+            RouteDecision::Forbidden
+        );
+    }
+
+    #[test]
+    fn mode_resolution_defaults_and_overrides() {
+        assert_eq!(resolve_mode(None, false, false).unwrap(), RunMode::GeoDemo);
+        assert_eq!(
+            resolve_mode(Some("demo"), false, false).unwrap(),
+            RunMode::Demo
+        );
+        assert_eq!(resolve_mode(None, true, true).unwrap(), RunMode::RelayWs);
+        assert!(resolve_mode(Some("invalid"), false, false).is_err());
+    }
+}

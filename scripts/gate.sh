@@ -27,26 +27,9 @@ $CARGO_CMD build --release --workspace
 
 echo "==> [5/6] C-FFI integration test (gcc -> libskymux_ffi.so)"
 gcc -O2 eval/test_ffi.c -I crates/skymux-ffi/include -L target/release -Wl,-rpath,"$(pwd)/target/release" -lskymux_ffi -o /tmp/skymux_test_ffi
-python3 - <<'PY'
-import json, socket, subprocess, tempfile, time
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-with tempfile.TemporaryDirectory() as td:
-    subprocess.run(["./target/release/skymux", "keygen", "--out-dir", td, "--san", "127.0.0.1", "--san", "localhost"], check=True, stdout=subprocess.DEVNULL)
-    rport, sport, hport = free_port(), free_port(), free_port()
-    relay = subprocess.Popen(["./target/release/skymux", "relay", "--listen", f"127.0.0.1:{rport}", "--ca-cert", f"{td}/ca.crt", "--cert", f"{td}/relay.crt", "--key", f"{td}/relay.key", "--allow-loopback"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(0.3)
-    try:
-        cfg = json.dumps({"relay": f"127.0.0.1:{rport}", "server_name": "localhost", "ca_cert_path": f"{td}/ca.crt", "cert_path": f"{td}/client.crt", "key_path": f"{td}/client.key", "carriers": 4, "socks_listen": f"127.0.0.1:{sport}", "http_listen": f"127.0.0.1:{hport}"})
-        out = subprocess.run(["/tmp/skymux_test_ffi", cfg], capture_output=True, text=True, check=True).stdout.strip().splitlines()[-1]
-        print(out)
-    finally:
-        relay.terminate(); relay.wait(timeout=2)
-PY
+./target/release/skymux ffi-check --harness /tmp/skymux_test_ffi
 
-echo "==> [6/6] Security & resilience gates (eval/security_check.py)"
-python3 eval/security_check.py
+echo "==> [6/6] Security & resilience gates (skymux security-check)"
+./target/release/skymux security-check
 
 echo "ALL SKYMUX GATES PASSED."

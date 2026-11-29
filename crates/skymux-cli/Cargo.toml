@@ -15,6 +15,7 @@ serde.workspace = true
 serde_json.workspace = true
 skymux-client = { path = "../skymux-client" }
 skymux-core = { path = "../skymux-core" }
+skymux-eval = { path = "../skymux-eval" }
 skymux-proto = { path = "../skymux-proto" }
 skymux-relay = { path = "../skymux-relay" }
 tokio.workspace = true

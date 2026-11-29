@@ -178,6 +178,29 @@ enum Cmd {
         #[arg(long, default_value_t = 8)]
         requests: usize,
     },
+
+    /// Run SkyMux on Replit (geo-demo, demo, or relay-ws) with allowlisted Preview gateway
+    ReplitRun {
+        #[arg(long, env = "PORT", default_value_t = 5000)]
+        port: u16,
+        #[arg(long, env = "SKYMUX_MODE")]
+        mode: Option<String>,
+    },
+
+    /// Run the 5-part pure-Rust mTLS, SSRF, E2E-TLS, doctor, and /status security gate
+    SecurityCheck,
+
+    /// Run the compiled C-FFI harness against an ephemeral mTLS relay
+    FfiCheck {
+        #[arg(long, default_value = "/tmp/skymux_test_ffi")]
+        harness: PathBuf,
+    },
+
+    /// Run the pure-Rust 600 ms GEO satellite benchmark suite
+    EvalGeo {
+        #[arg(long, default_value = "generated-artifacts/geo_eval.json")]
+        out: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -444,6 +467,18 @@ async fn main() -> Result<()> {
                 requests,
             )
             .await?
+        }
+        Cmd::ReplitRun { port, mode } => {
+            skymux_eval::preview::run_replit_supervisor(port, mode).await?;
+        }
+        Cmd::SecurityCheck => {
+            skymux_eval::security_check::run_security_check().await?;
+        }
+        Cmd::FfiCheck { harness } => {
+            skymux_eval::ffi_check::run_ffi_check(&harness).await?;
+        }
+        Cmd::EvalGeo { out } => {
+            skymux_eval::bench::run_geo_eval(&out).await?;
         }
     }
     Ok(())

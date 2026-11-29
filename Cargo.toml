@@ -5,6 +5,7 @@ members = [
     "crates/skymux-core",
     "crates/skymux-relay",
     "crates/skymux-client",
+    "crates/skymux-eval",
     "crates/skymux-cli",
     "crates/skymux-ffi",
 ]

@@ -1,0 +1,16 @@
+[package]
+name = "skymux-eval"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+skymux-proto = { path = "../skymux-proto" }
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true

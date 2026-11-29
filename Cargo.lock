@@ -725,6 +725,7 @@ dependencies = [
  "serde_json",
  "skymux-client",
  "skymux-core",
+ "skymux-eval",
  "skymux-proto",
  "skymux-relay",
  "tokio",
@@ -762,6 +763,21 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "tracing",
+]
+
+[[package]]
+name = "skymux-eval"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "skymux-proto",
+ "tokio",
+ "tokio-rustls",
  "tracing",
 ]
 

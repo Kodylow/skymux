@@ -1,4 +1,4 @@
-modules = ["rust-stable", "python-3.12", "web", "swift-5.8", "bash"]
+modules = ["rust-stable", "web", "swift-5.8", "bash"]
 
 [nix]
 channel = "stable-25_05"
