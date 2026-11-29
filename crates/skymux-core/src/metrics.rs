@@ -1,0 +1,81 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CarrierSnapshot {
+    pub id: usize,
+    pub alive: bool,
+    pub healthy: bool,
+    pub active_streams: usize,
+    pub inflight_opens: u32,
+    pub ewma_rtt_ms: f64,
+    pub decayed_load_bytes: f64,
+    pub queued_hi: usize,
+    pub queued_lo: usize,
+    pub congestion_control: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PoolMetrics {
+    pub relay_addr: String,
+    pub target_carriers: usize,
+    pub live_carriers: usize,
+    pub healthy_carriers: usize,
+    pub total_streams_opened: u64,
+    pub blackhole_evictions: u64,
+    pub hedged_failovers: u64,
+    pub edge_requests: u64,
+    pub edge_cache_hits: u64,
+    pub zstd_raw_bytes: u64,
+    pub zstd_wire_bytes: u64,
+    pub bytes_tx: u64,
+    pub bytes_rx: u64,
+    pub avg_rtt_ms: f64,
+    pub optimistic_open: bool,
+    pub priority_scheduling: bool,
+    pub blackhole_watchdog: bool,
+    pub carriers: Vec<CarrierSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagnosticEvent {
+    pub ts_unix_ms: u64,
+    pub kind: String,
+    pub carrier_id: Option<usize>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AbProbeModeStats {
+    pub ok: usize,
+    pub total: usize,
+    pub samples_ms: Vec<f64>,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub bytes: usize,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AbProbeRun {
+    pub ts_unix_ms: u64,
+    pub target_url: String,
+    pub rounds: usize,
+    pub baseline_direct: AbProbeModeStats,
+    pub skymux_socks_e2e: AbProbeModeStats,
+    pub skymux_edge_1rtt: Option<AbProbeModeStats>,
+    pub socks_vs_direct_speedup: Option<f64>,
+    pub edge_vs_direct_speedup: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagnosticBundle {
+    pub schema: String,
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    pub started_at_unix_ms: u64,
+    pub uptime_secs: u64,
+    pub metrics: PoolMetrics,
+    pub ab_probes: Vec<AbProbeRun>,
+    pub events: Vec<DiagnosticEvent>,
+}

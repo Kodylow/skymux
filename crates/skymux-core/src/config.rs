@@ -1,0 +1,115 @@
+use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
+
+/// Configuration for the carrier pool and scheduler.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PoolConfig {
+    pub relay_addr: String,
+    pub server_name: String,
+    pub num_carriers: usize,
+    pub optimistic_open: bool,
+    pub priority_scheduling: bool,
+    pub blackhole_watchdog: bool,
+    pub mss: Option<u32>,
+    #[serde(default)]
+    pub auth_token: Option<String>,
+    /// Explicitly allow sending a bearer auth token over plaintext `ws://` (local testing only).
+    #[serde(default)]
+    pub allow_insecure_ws: bool,
+    #[serde(default)]
+    pub relay_spki_pin_sha256: Option<String>,
+}
+
+impl Drop for PoolConfig {
+    fn drop(&mut self) {
+        if let Some(ref mut token) = self.auth_token {
+            token.zeroize();
+        }
+    }
+}
+
+impl Default for PoolConfig {
+    fn default() -> Self {
+        Self {
+            relay_addr: "127.0.0.1:8444".to_string(),
+            server_name: "localhost".to_string(),
+            num_carriers: 12,
+            // Round 0 baseline defaults:
+            optimistic_open: false,
+            priority_scheduling: false,
+            blackhole_watchdog: false,
+            mss: Some(1280),
+            auth_token: None,
+            allow_insecure_ws: false,
+            relay_spki_pin_sha256: None,
+        }
+    }
+}
+
+pub(crate) fn is_plaintext_ws_url(url: &str) -> bool {
+    url.get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("ws://"))
+}
+
+pub(crate) fn is_ws_url(url: &str) -> bool {
+    is_plaintext_ws_url(url)
+        || url
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("wss://"))
+}
+
+/// Refuse transmitting bearer tokens over unencrypted `ws://` unless explicitly enabled for local testing.
+pub fn validate_ws_transport_security(config: &PoolConfig) -> Result<()> {
+    if is_plaintext_ws_url(&config.relay_addr)
+        && config.auth_token.as_deref().is_some_and(|t| !t.is_empty())
+        && !config.allow_insecure_ws
+    {
+        return Err(anyhow!(
+            "refusing to send bearer auth token over plaintext ws:// (use wss:// or explicitly enable allow_insecure_ws for local testing)"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plaintext_ws_with_bearer_token_is_rejected_by_default() {
+        let mut cfg = PoolConfig::default();
+        cfg.relay_addr = "ws://relay.example.com/mux".to_string();
+        cfg.auth_token = Some("super-secret-token".to_string());
+        cfg.allow_insecure_ws = false;
+        assert!(validate_ws_transport_security(&cfg).is_err());
+
+        // Case-insensitive scheme check
+        let mut upper_cfg = PoolConfig::default();
+        upper_cfg.relay_addr = "WS://relay.example.com/mux".to_string();
+        upper_cfg.auth_token = Some("super-secret-token".to_string());
+        upper_cfg.allow_insecure_ws = false;
+        assert!(validate_ws_transport_security(&upper_cfg).is_err());
+    }
+
+    #[test]
+    fn ws_transport_security_allows_wss_or_explicit_insecure_opt_in() {
+        let mut wss_cfg = PoolConfig::default();
+        wss_cfg.relay_addr = "wss://relay.example.com/mux".to_string();
+        wss_cfg.auth_token = Some("super-secret-token".to_string());
+        wss_cfg.allow_insecure_ws = false;
+        assert!(validate_ws_transport_security(&wss_cfg).is_ok());
+
+        let mut local_opt_in = PoolConfig::default();
+        local_opt_in.relay_addr = "ws://127.0.0.1:8080/mux".to_string();
+        local_opt_in.auth_token = Some("local-dev-token".to_string());
+        local_opt_in.allow_insecure_ws = true;
+        assert!(validate_ws_transport_security(&local_opt_in).is_ok());
+
+        let mut no_token_ws = PoolConfig::default();
+        no_token_ws.relay_addr = "ws://127.0.0.1:8080/mux".to_string();
+        no_token_ws.auth_token = None;
+        no_token_ws.allow_insecure_ws = false;
+        assert!(validate_ws_transport_security(&no_token_ws).is_ok());
+    }
+}
