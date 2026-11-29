@@ -37,5 +37,5 @@ externalPort = 80
 
 [deployment]
 deploymentTarget = "vm"
-run = ["./target/release/skymux", "replit-run"]
-build = ["bash", "-lc", "source scripts/replit-env.sh && cargo build --release --bin skymux"]
+run = ["./bin/skymux", "replit-run"]
+build = ["bash", "-lc", "source scripts/replit-env.sh && cargo build --release --bin skymux && mkdir -p bin && cp target/release/skymux bin/skymux && chmod +x bin/skymux"]
