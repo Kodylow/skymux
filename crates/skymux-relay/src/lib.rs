@@ -1172,7 +1172,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
         tokio::spawn(async move {
             let _conn_permit = conn_permit;
             let _ = tune_tcp_stream(&tcp, config.mss);
-            let mut peek_buf = [0u8; 2048];
+            let mut peek_buf = [0u8; 4096];
             let Ok(Ok(n)) =
                 tokio::time::timeout(Duration::from_secs(5), tcp.peek(&mut peek_buf)).await
             else {

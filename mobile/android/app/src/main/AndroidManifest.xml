@@ -32,6 +32,9 @@
                 <data
                     android:scheme="skymux"
                     android:host="pair" />
+                <data
+                    android:scheme="skymux"
+                    android:host="activate" />
             </intent-filter>
         </activity>
 

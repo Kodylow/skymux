@@ -847,13 +847,31 @@ async fn handle_preview_conn(
         None => (raw_target.as_str(), ""),
     };
     if skymux_relay::billing::is_billing_path(req_path) {
+        let method_upper = method.to_ascii_uppercase();
+        // Enforce CSRF protection on browser-facing billing POSTs; Stripe webhooks are HMAC-verified.
+        if method_upper == "POST"
+            && req_path != "/api/stripe/webhook"
+            && !is_preview_csrf_safe(&headers, &validated_host)
+        {
+            write_preview_response(
+                &mut client,
+                "403 Forbidden",
+                "application/json",
+                &[],
+                "{\"ok\":false,\"error\":\"Cross-site request blocked\"}\n",
+                write_timeout,
+            )
+            .await?;
+            let _ = client.shutdown().await;
+            return Ok(());
+        }
         let lower_headers: Vec<(String, String)> = headers
             .iter()
             .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
             .collect();
         let (status, content_type, resp_body) = skymux_relay::billing::handle_billing_request(
             &state.billing,
-            &method.to_ascii_uppercase(),
+            &method_upper,
             req_path,
             req_query,
             &lower_headers,

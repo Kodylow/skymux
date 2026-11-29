@@ -26,6 +26,7 @@ const CONNECTOR_TIMEOUT_SECS: u64 = 12;
 const STRIPE_API_TIMEOUT_SECS: u64 = 15;
 const WEBHOOK_TOLERANCE_SECS: i64 = 300;
 const PLANS_CACHE_TTL_SECS: u64 = 120;
+const ACTIVE_TOKEN_CACHE_TTL_SECS: u64 = 30;
 
 #[derive(Debug, Clone)]
 pub struct AnonAccountRecord {
@@ -84,6 +85,9 @@ pub struct BillingService {
     db_url: Option<String>,
     mem_fallback: Mutex<HashMap<String, AnonAccountRecord>>,
     plans_cache: Mutex<CachedPlans>,
+    /// Short-TTL cache of `anon_id_hash -> (active_until_unix, cached_at_unix)` to avoid opening
+    /// 8 simultaneous PostgreSQL TLS connections when an 8-carrier client connects.
+    active_token_cache: Mutex<HashMap<String, (i64, u64)>>,
 }
 
 impl BillingService {
@@ -97,6 +101,7 @@ impl BillingService {
             db_url,
             mem_fallback: Mutex::new(HashMap::new()),
             plans_cache: Mutex::new(CachedPlans::default()),
+            active_token_cache: Mutex::new(HashMap::new()),
         })
     }
 
@@ -236,13 +241,52 @@ impl BillingService {
             return false;
         }
         let hash = hash_anon_code(trimmed);
+        let now_u64 = now_unix_secs();
+        let now = now_u64 as i64;
+        {
+            let cache = self.active_token_cache.lock().await;
+            if let Some(&(active_until, cached_at)) = cache.get(&hash) {
+                if now_u64.saturating_sub(cached_at) < ACTIVE_TOKEN_CACHE_TTL_SECS {
+                    return active_until > now;
+                }
+            }
+        }
         match self.get_anon_account(&hash).await {
             Ok(Some(rec)) => {
-                let now = now_unix_secs() as i64;
-                rec.active_until_unix.map(|u| u > now).unwrap_or(false)
+                let until = rec.active_until_unix.unwrap_or(0);
+                let mut cache = self.active_token_cache.lock().await;
+                if cache.len() >= 1024 {
+                    cache.clear();
+                }
+                cache.insert(hash, (until, now_u64));
+                until > now
             }
             _ => false,
         }
+    }
+
+    pub async fn revoke_anon_plan(&self, anon_id_hash: &str) -> Result<()> {
+        {
+            let mut cache = self.active_token_cache.lock().await;
+            cache.remove(anon_id_hash);
+        }
+        if let Some(client) = self.connect_pg().await? {
+            client
+                .execute(
+                    "UPDATE public.anon_accounts
+                     SET plan_tier = 'free', active_until = NOW(), updated_at = NOW()
+                     WHERE anon_id_hash = $1",
+                    &[&anon_id_hash],
+                )
+                .await?;
+            return Ok(());
+        }
+        let mut map = self.mem_fallback.lock().await;
+        if let Some(rec) = map.get_mut(anon_id_hash) {
+            rec.plan_tier = "free".to_string();
+            rec.active_until_unix = Some(now_unix_secs() as i64);
+        }
+        Ok(())
     }
 
     pub async fn activate_anon_plan(
@@ -481,18 +525,14 @@ impl BillingService {
         &self,
         session: &serde_json::Value,
     ) -> Result<AnonAccountRecord> {
-        let paid = session
+        let payment_status = session
             .get("payment_status")
             .and_then(|v| v.as_str())
-            .map(|s| s == "paid")
-            .unwrap_or(false)
-            || session
-                .get("status")
-                .and_then(|v| v.as_str())
-                .map(|s| s == "complete")
-                .unwrap_or(false);
-        if !paid {
-            return Err(anyhow!("Payment not completed yet"));
+            .unwrap_or("");
+        if !matches!(payment_status, "paid" | "no_payment_required") {
+            return Err(anyhow!(
+                "Payment not completed yet (payment_status={payment_status})"
+            ));
         }
 
         let anon_id_hash = session
@@ -517,7 +557,14 @@ impl BillingService {
             .clamp(1, 24 * 366);
 
         let now = now_unix_secs() as i64;
-        let mut active_until = now.saturating_add((duration_hours as i64).saturating_mul(3600));
+        // Anchor one-time pass expiry to Stripe's immutable `created` timestamp so replaying
+        // `/api/billing/claim-session` is strictly idempotent and can never extend a pass for free.
+        let base_ts = session
+            .get("created")
+            .and_then(|v| v.as_i64())
+            .filter(|&ts| ts > 0 && ts <= now.saturating_add(300))
+            .unwrap_or(now);
+        let mut active_until = base_ts.saturating_add((duration_hours as i64).saturating_mul(3600));
         let mut sub_id: Option<String> = None;
 
         if let Some(sub_val) = session.get("subscription") {
@@ -545,6 +592,10 @@ impl BillingService {
                 sub_id.as_deref(),
             )
             .await?;
+        {
+            let mut cache = self.active_token_cache.lock().await;
+            cache.insert(anon_id_hash.to_string(), (active_until, now_unix_secs()));
+        }
         info!(
             anon_prefix = %&anon_id_hash[..12],
             plan_tier = %rec.plan_tier,
@@ -570,41 +621,44 @@ impl BillingService {
             .unwrap_or("");
 
         match event_type {
-            "checkout.session.completed" => {
+            "checkout.session.completed" | "checkout.session.async_payment_succeeded" => {
                 if let Some(obj) = event.pointer("/data/object") {
-                    let _ = self.apply_checkout_session_object(obj).await;
+                    self.apply_checkout_session_object(obj).await?;
                 }
             }
             "customer.subscription.updated" | "customer.subscription.created" => {
                 if let Some(obj) = event.pointer("/data/object") {
                     let status = obj.get("status").and_then(|v| v.as_str()).unwrap_or("");
-                    if matches!(status, "active" | "trialing") {
-                        if let Some(anon_hash) = obj
-                            .pointer("/metadata/anon_id_hash")
-                            .and_then(|v| v.as_str())
-                        {
-                            if is_valid_sha256_hex(anon_hash) {
-                                let plan_tier = obj
-                                    .pointer("/metadata/plan_tier")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("pro");
-                                if let Some(end) =
-                                    obj.get("current_period_end").and_then(|v| v.as_i64())
-                                {
-                                    let sub_id = obj.get("id").and_then(|v| v.as_str());
-                                    let _ = self
-                                        .activate_anon_plan(
-                                            anon_hash,
-                                            plan_tier,
-                                            end,
-                                            None,
-                                            sub_id,
-                                        )
-                                        .await;
-                                }
+                    if let Some(anon_hash) = obj
+                        .pointer("/metadata/anon_id_hash")
+                        .and_then(|v| v.as_str())
+                        .filter(|h| is_valid_sha256_hex(h))
+                    {
+                        if matches!(status, "active" | "trialing") {
+                            let plan_tier = obj
+                                .pointer("/metadata/plan_tier")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("pro");
+                            if let Some(end) =
+                                obj.get("current_period_end").and_then(|v| v.as_i64())
+                            {
+                                let sub_id = obj.get("id").and_then(|v| v.as_str());
+                                self.activate_anon_plan(anon_hash, plan_tier, end, None, sub_id)
+                                    .await?;
                             }
+                        } else if matches!(status, "canceled" | "unpaid" | "incomplete_expired") {
+                            self.revoke_anon_plan(anon_hash).await?;
                         }
                     }
+                }
+            }
+            "customer.subscription.deleted" => {
+                if let Some(anon_hash) = event
+                    .pointer("/data/object/metadata/anon_id_hash")
+                    .and_then(|v| v.as_str())
+                    .filter(|h| is_valid_sha256_hex(h))
+                {
+                    self.revoke_anon_plan(anon_hash).await?;
                 }
             }
             _ => {}
@@ -1087,6 +1141,12 @@ pub async fn handle_billing_request(
             Ok((code, hash)) => {
                 if let Err(e) = billing.create_or_touch_anon_account(&hash).await {
                     warn!(error = %e, "failed to persist anon account hash");
+                    return (
+                        "503 Service Unavailable",
+                        "application/json",
+                        b"{\"ok\":false,\"error\":\"Temporary storage error; please retry\"}\n"
+                            .to_vec(),
+                    );
                 }
                 let payload = serde_json::json!({
                     "ok": true,
@@ -1302,22 +1362,43 @@ pub async fn handle_billing_request(
     }
 }
 
+fn sanitize_host_header(raw: &str) -> Option<String> {
+    let candidate = raw.split(',').next().unwrap_or(raw).trim();
+    if candidate.is_empty() || candidate.len() > 253 {
+        return None;
+    }
+    if candidate
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'))
+    {
+        Some(candidate.to_string())
+    } else {
+        None
+    }
+}
+
 fn infer_public_origin(headers: &[(String, String)]) -> String {
     let host = headers
         .iter()
         .find(|(k, _)| k == "x-forwarded-host")
-        .or_else(|| headers.iter().find(|(k, _)| k == "host"))
-        .map(|(_, v)| v.split(',').next().unwrap_or(v).trim().to_string())
+        .and_then(|(_, v)| sanitize_host_header(v))
+        .or_else(|| {
+            headers
+                .iter()
+                .find(|(k, _)| k == "host")
+                .and_then(|(_, v)| sanitize_host_header(v))
+        })
         .or_else(|| {
             std::env::var("REPLIT_DOMAINS")
                 .ok()
-                .and_then(|d| d.split(',').next().map(|s| s.trim().to_string()))
+                .and_then(|d| d.split(',').next().and_then(sanitize_host_header))
         })
         .unwrap_or_else(|| "skymux.replit.app".to_string());
     let proto = headers
         .iter()
         .find(|(k, _)| k == "x-forwarded-proto")
         .map(|(_, v)| v.split(',').next().unwrap_or(v).trim())
+        .filter(|p| matches!(*p, "http" | "https"))
         .unwrap_or(if host.starts_with("127.0.0.1") || host.starts_with("localhost") {
             "http"
         } else {
@@ -1337,75 +1418,118 @@ fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-const PRICING_HTML: &str = r#"<!doctype html>
+const PRICING_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>SkyMux — Zero-PII Anonymous Plans</title>
 <style>
-  :root{--bg:#090D16;--card:#111827;--border:#1F2A44;--text:#F8FAFC;--muted:#94A3B8;--blue:#3B82F6;--green:#34D399;--amber:#F59E0B}
+  :root{--bg:#090D16;--card:#111827;--card2:#0D1424;--border:#1F2A44;--text:#F8FAFC;--muted:#94A3B8;--blue:#3B82F6;--green:#34D399;--purple:#A78BFA}
   *{box-sizing:border-box}
-  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.5;padding:24px 16px 56px}
-  .wrap{max-width:860px;margin:0 auto}
-  .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:24px;flex-wrap:wrap;gap:12px}
-  .brand{font-size:22px;font-weight:800;letter-spacing:-0.02em}
-  .badge{display:inline-flex;align-items:center;gap:6px;background:#0F1E36;border:1px solid #1E3A5F;color:#93C5FD;padding:5px 12px;border-radius:999px;font-size:12px;font-weight:600}
-  h1{font-size:32px;margin:8px 0 8px;letter-spacing:-0.03em}
-  .sub{color:var(--muted);margin:0 0 24px;max-width:660px}
-  .card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:20px;margin-bottom:18px}
-  .code-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px}
-  input.code{flex:1;min-width:240px;background:#090D16;border:1px solid #2A3A5C;color:#E2E8F0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;padding:11px 12px;border-radius:10px}
-  button{cursor:pointer;border:0;border-radius:10px;padding:11px 16px;font-weight:700;font-size:13px}
-  .btn-primary{background:var(--blue);color:#fff}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:radial-gradient(ellipse at top,#111D38 0%,var(--bg) 55%);color:var(--text);line-height:1.5;padding:24px 16px 64px;min-height:100vh}
+  .wrap{max-width:960px;margin:0 auto}
+  .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;flex-wrap:wrap;gap:12px}
+  .brand{display:flex;align-items:center;gap:10px;font-size:21px;font-weight:800;letter-spacing:-0.02em}
+  .badge{display:inline-flex;align-items:center;gap:6px;background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.3);color:#93C5FD;padding:4px 11px;border-radius:999px;font-size:12px;font-weight:600}
+  h1{font-size:clamp(28px,4.5vw,38px);margin:4px 0 8px;letter-spacing:-0.03em;line-height:1.15}
+  .sub{color:var(--muted);margin:0 0 18px;max-width:680px;font-size:15px}
+  .steps{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:22px}
+  .step{display:inline-flex;align-items:center;gap:8px;background:rgba(17,24,39,0.85);border:1px solid var(--border);border-radius:999px;padding:6px 13px;font-size:12.5px;color:#CBD5E1;font-weight:600}
+  .step-num{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:999px;background:#1E3A5F;color:#93C5FD;font-size:11px;font-weight:800}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:16px;margin-top:8px}
+  .plan{background:var(--card);border:1px solid var(--border);border-radius:18px;padding:22px;display:flex;flex-direction:column;justify-content:space-between;transition:border-color .15s,transform .15s}
+  .plan:hover{border-color:#334155}
+  .plan.featured{border-color:#2563EB;background:linear-gradient(180deg,rgba(37,99,235,0.10) 0%,var(--card) 42%);box-shadow:0 8px 32px rgba(37,99,235,0.16)}
+  .eyebrow{font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;margin-bottom:6px}
+  .price{font-size:34px;font-weight:800;margin:8px 0 6px;letter-spacing:-0.03em}
+  .price span{font-size:14px;color:var(--muted);font-weight:500}
+  .desc{color:var(--muted);font-size:13.5px;margin-bottom:14px}
+  .feats{font-size:13px;color:#CBD5E1;line-height:1.85;margin-bottom:18px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:20px;margin-top:18px}
+  .drawer{display:none;background:var(--card2);border:1px solid #243656;border-radius:14px;padding:18px;margin-top:16px}
+  .drawer.open{display:block}
+  pre{background:#060A12;border:1px solid #1E293B;border-radius:10px;padding:12px;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;color:#93C5FD;margin:10px 0 0}
+  .code-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+  input.code{flex:1;min-width:230px;background:#090D16;border:1px solid #2A3A5C;color:#E2E8F0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;padding:11px 12px;border-radius:10px}
+  button{cursor:pointer;border:0;border-radius:11px;padding:12px 16px;font-weight:700;font-size:13.5px;transition:opacity .12s,background .12s}
+  button:disabled{opacity:.6;cursor:wait}
+  .btn-primary{background:var(--blue);color:#fff;width:100%}
   .btn-primary:hover{background:#2563EB}
   .btn-secondary{background:#1E293B;color:#E2E8F0;border:1px solid #334155}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-top:16px}
-  .plan{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:22px;display:flex;flex-direction:column;justify-content:space-between}
-  .plan.featured{border-color:#2563EB;box-shadow:0 0 0 1px rgba(59,130,246,0.25)}
-  .price{font-size:30px;font-weight:800;margin:10px 0 6px}
-  .price span{font-size:14px;color:var(--muted);font-weight:500}
-  .desc{color:var(--muted);font-size:14px;margin-bottom:18px}
-  .status-pill{display:inline-block;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700;margin-left:8px}
+  .btn-secondary:hover{background:#273549}
+  .btn-full{width:100%}
+  .status-pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:11.5px;font-weight:700;margin-left:8px}
   .status-active{background:rgba(52,211,153,0.14);color:var(--green);border:1px solid rgba(52,211,153,0.35)}
   .status-free{background:rgba(148,163,184,0.12);color:var(--muted);border:1px solid rgba(148,163,184,0.25)}
-  .note{font-size:12.5px;color:var(--muted);margin-top:10px}
+  .note{font-size:12.5px;color:var(--muted);margin-top:8px}
   a{color:#60A5FA;text-decoration:none}
+  .active-banner{display:none;background:rgba(16,185,129,0.10);border:1px solid rgba(52,211,153,0.35);border-radius:14px;padding:14px 18px;margin-bottom:18px;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+  .active-banner.show{display:flex}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="top">
-    <div class="brand">SkyMux <span class="badge">Zero-PII Anonymous Billing · Pure Rust</span></div>
+    <div class="brand">SkyMux <span class="badge">Zero-PII · Pure Rust</span></div>
     <a href="/">← Back to Flight Deck</a>
   </div>
-  <h1>Pay for SkyMux without an account.</h1>
-  <p class="sub">No email, no name, no password, no user database. Your device generates a random anonymous code; SkyMux stores only its <strong>SHA-256 hash</strong> and plan expiry.</p>
+  <h1>8× Faster Cabin Wi-Fi. Zero Account Required.</h1>
+  <p class="sub">No email, no password, no user database. Pick a managed relay pass or self-host for free forever — SkyMux stores only a <strong>SHA-256 hash</strong> of your anonymous pass code.</p>
 
-  <div class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-      <strong>Your Anonymous Device Code <span id="statusPill" class="status-pill status-free">Checking...</span></strong>
-      <div style="display:flex;gap:8px">
-        <button class="btn-secondary" onclick="generateNewCode()">Generate New Code</button>
-        <button class="btn-secondary" onclick="copyCode()">Copy</button>
-      </div>
+  <div class="steps">
+    <div class="step"><span class="step-num">1</span> Pick a pass (or self-host free)</div>
+    <div class="step"><span class="step-num">2</span> Pay anonymously via Stripe</div>
+    <div class="step"><span class="step-num">3</span> One-tap connect in SkyMux</div>
+  </div>
+
+  <div id="activeBanner" class="active-banner">
+    <div>
+      <strong style="color:#34D399">● Anonymous Pass Active</strong>
+      <div id="activeBannerDetail" class="note" style="margin-top:2px;color:#CBD5E1"></div>
     </div>
-    <div class="code-row">
-      <input id="codeInput" class="code" placeholder="SKYMUX-XXXX-XXXX-XXXX-XXXX..." onchange="saveAndCheck()"/>
-      <button class="btn-secondary" onclick="saveAndCheck()">Check Status</button>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <a id="bannerOpenApp" href="#" style="background:#059669;color:#fff;padding:9px 14px;border-radius:10px;font-weight:700;font-size:13px">Open in SkyMux Android →</a>
+      <button class="btn-secondary" style="padding:9px 13px" onclick="copyCode()">Copy Code</button>
     </div>
-    <div id="statusDetail" class="note">Saved only in your browser/device. Lost codes cannot be recovered because SkyMux never stores the raw code or any personal info.</div>
   </div>
 
   <div id="plansGrid" class="grid">
-    <div class="card">Loading Stripe plans...</div>
+    <div class="card" style="margin-top:0">Loading plans...</div>
   </div>
 
-  <div class="card" style="margin-top:20px">
-    <strong>Privacy &amp; Payment Methods</strong>
+  <div id="selfHostDrawer" class="drawer">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+      <strong>Self-Host Your Own Relay in 60 Seconds (Free Forever)</strong>
+      <button class="btn-secondary" style="padding:6px 11px;font-size:12px" onclick="toggleSelfHost()">Close</button>
+    </div>
+    <div class="note">Run on any VPS, Replit, or home server with Rust installed. Zero paid pass needed:</div>
+    <pre>SKYMUX_AUTH_TOKEN="$(openssl rand -hex 32)" skymux relay-ws --listen 0.0.0.0:8080 --zero-knowledge
+# Then generate a 6-digit one-time pairing code for your phone:
+skymux pair-code --relay https://your-relay.example.com</pre>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+      <div><strong>Your Anonymous Device Code</strong> <span id="statusPill" class="status-pill status-free">Ready</span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn-secondary" style="padding:8px 12px;font-size:12.5px" onclick="copyCode()">Copy</button>
+        <button class="btn-secondary" style="padding:8px 12px;font-size:12.5px" onclick="downloadBackup()">Backup (.txt)</button>
+        <button class="btn-secondary" style="padding:8px 12px;font-size:12.5px" onclick="generateNewCode()">New Code</button>
+      </div>
+    </div>
+    <div class="code-row">
+      <input id="codeInput" class="code" placeholder="Auto-generated on checkout, or paste an existing SKYMUX-... code" onchange="saveAndCheck()"/>
+      <button class="btn-secondary" onclick="saveAndCheck()">Check Status</button>
+    </div>
+    <div id="statusDetail" class="note">Stored locally in your browser. Lost codes cannot be recovered because SkyMux never stores emails or raw codes.</div>
+  </div>
+
+  <div class="card">
+    <strong>Zero-PII Privacy Guarantee</strong>
     <p class="note" style="margin-top:6px">
-      • <strong>Zero PII stored by SkyMux:</strong> Stripe handles payment processing (Cards, Apple Pay, Google Pay, Link, USDC where enabled). SkyMux discards all customer info and records only <code>(sha256(code), plan_tier, active_until)</code>.<br/>
-      • <strong>Bitcoin / Lightning:</strong> Native BTC Lightning invoices require a dedicated Lightning processor (e.g., BTCPay Server / Strike / LNbits) alongside Stripe and can credit the exact same anonymous SHA-256 hash.
+      • <strong>What SkyMux stores:</strong> Only <code>(sha256(code), plan_tier, active_until)</code> in PostgreSQL.<br/>
+      • <strong>What SkyMux never sees or stores:</strong> Email, name, billing address, IP address, or raw pass codes. Stripe processes payment (Cards, Apple Pay, Google Pay, Link, USDC where enabled).
     </p>
   </div>
 </div>
@@ -1415,6 +1539,13 @@ const codeInput = document.getElementById('codeInput');
 const statusPill = document.getElementById('statusPill');
 const statusDetail = document.getElementById('statusDetail');
 const plansGrid = document.getElementById('plansGrid');
+const activeBanner = document.getElementById('activeBanner');
+const activeBannerDetail = document.getElementById('activeBannerDetail');
+const bannerOpenApp = document.getElementById('bannerOpenApp');
+
+function toggleSelfHost() {
+  document.getElementById('selfHostDrawer').classList.toggle('open');
+}
 
 async function generateNewCode() {
   const res = await fetch('/api/billing/anon-account', { method: 'POST' });
@@ -1427,9 +1558,27 @@ async function generateNewCode() {
 }
 
 function copyCode() {
-  if (!codeInput.value) return;
-  navigator.clipboard?.writeText(codeInput.value);
+  const code = codeInput.value.trim();
+  if (!code) return;
+  navigator.clipboard?.writeText(code);
   statusDetail.textContent = 'Copied anonymous code to clipboard.';
+}
+
+function downloadBackup() {
+  const code = codeInput.value.trim();
+  if (!code) return;
+  const blob = new Blob([
+    'SkyMux Zero-PII Anonymous Pass Code\n',
+    'Keep this private. SkyMux cannot recover lost codes.\n\n',
+    'CODE: ' + code + '\n',
+    'RELAY: wss://' + window.location.host + '/mux\n',
+    'ANDROID DEEP LINK: skymux://activate?code=' + encodeURIComponent(code) + '\n'
+  ], { type: 'text/plain' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'skymux-anonymous-pass.txt';
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
 
 async function saveAndCheck() {
@@ -1447,30 +1596,43 @@ async function checkStatus() {
     statusPill.className = 'status-pill status-active';
     statusPill.textContent = (data.plan_tier || 'PRO').toUpperCase() + ' ACTIVE';
     const exp = data.active_until_unix ? new Date(data.active_until_unix * 1000).toLocaleString() : 'Active';
-    statusDetail.textContent = 'Anonymous hash ' + data.anon_id_prefix + '… · Active until ' + exp + ' (zero PII stored).';
+    statusDetail.textContent = 'Hash ' + data.anon_id_prefix + '… · Active until ' + exp + ' (zero PII stored).';
+    activeBannerDetail.textContent = (data.plan_tier || 'PASS').toUpperCase() + ' · Active until ' + exp;
+    bannerOpenApp.href = 'skymux://activate?code=' + encodeURIComponent(code);
+    activeBanner.classList.add('show');
   } else {
     statusPill.className = 'status-pill status-free';
     statusPill.textContent = 'FREE TIER';
-    statusDetail.textContent = 'Anonymous hash ' + (data.anon_id_prefix || '') + '… · Choose a plan below to activate.';
+    statusDetail.textContent = 'Hash ' + (data.anon_id_prefix || '') + '… · Pick a pass above to activate managed default relay.';
+    activeBanner.classList.remove('show');
   }
 }
 
-async function startCheckout(priceId) {
-  let code = codeInput.value.trim();
-  if (!code) {
-    await generateNewCode();
-    code = codeInput.value.trim();
-  }
-  const res = await fetch('/api/billing/checkout', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ account_code: code, price_id: priceId })
-  });
-  const data = await res.json();
-  if (data.ok && data.url) {
-    window.location.href = data.url;
-  } else {
+async function startCheckout(priceId, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Preparing anonymous checkout...'; }
+  try {
+    let code = codeInput.value.trim();
+    if (!code) {
+      await generateNewCode();
+      code = codeInput.value.trim();
+    }
+    const res = await fetch('/api/billing/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account_code: code, price_id: priceId })
+    });
+    const data = await res.json();
+    if (data.ok && data.url) {
+      if (data.account_code) {
+        codeInput.value = data.account_code;
+        localStorage.setItem(STORAGE_KEY, data.account_code);
+      }
+      window.location.href = data.url;
+      return;
+    }
     alert('Checkout error: ' + (data.error || 'Unknown error'));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Pay Anonymously with Stripe →'; }
   }
 }
 
@@ -1480,22 +1642,22 @@ async function loadPlans() {
   const byoCard = `
     <div class="plan">
       <div>
-        <div style="font-size:12px;font-weight:700;color:#34D399;text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px">Self-Hosted</div>
-        <div style="font-size:18px;font-weight:800">Bring Your Own Relay</div>
+        <div class="eyebrow" style="color:var(--green)">Self-Hosted · Free Forever</div>
+        <div style="font-size:19px;font-weight:800">Bring Your Own Relay</div>
         <div class="price">$0 <span>forever</span></div>
         <div class="desc">Run <code>skymux relay-ws</code> on your own VPS, Replit, or home server and pair free via 6-digit code.</div>
-        <div class="note" style="margin:0 0 16px;color:#CBD5E1;line-height:1.8">
+        <div class="feats">
           ✓ Full 8-carrier satellite multiplexing<br/>
           ✓ Zero-knowledge blind relay mode<br/>
-          ✓ 6-digit one-time pairing &amp; Direct Mode<br/>
+          ✓ 6-digit pairing &amp; Direct Mode<br/>
           — Managed default relay hosting
         </div>
       </div>
-      <a href="https://github.com/Kodylow/skymux#readme" target="_blank" rel="noopener" style="display:block;text-align:center;background:#1E293B;color:#E2E8F0;border:1px solid #334155;border-radius:10px;padding:11px 16px;font-weight:700;font-size:13px">Self-Host Guide (Free) →</a>
+      <button class="btn-secondary btn-full" onclick="toggleSelfHost()">Self-Host in 60s (Free) ↓</button>
     </div>
   `;
   if (!data.ok || !data.plans || !data.plans.length) {
-    plansGrid.innerHTML = byoCard + '<div class="card">Unable to load Stripe plans: ' + (data.error || 'none found') + '</div>';
+    plansGrid.innerHTML = byoCard + '<div class="card" style="margin-top:0">Unable to load Stripe plans: ' + (data.error || 'none found') + '</div>';
     return;
   }
   const paidCards = data.plans.map(p => {
@@ -1503,24 +1665,27 @@ async function loadPlans() {
     const cadence = p.is_recurring ? '/' + (p.interval || 'mo') : 'one-time · ' + p.duration_hours + 'h';
     const isPopular = p.plan_tier === 'flight_pass';
     const featured = isPopular ? ' featured' : '';
+    const cta = isPopular
+      ? 'Get 24h Flight Pass — $' + dollars + ' →'
+      : 'Start Pro Relay — $' + dollars + '/mo →';
     const tag = isPopular
-      ? '<div style="font-size:12px;font-weight:700;color:#60A5FA;text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px">Most Popular · Default Relay</div>'
-      : '<div style="font-size:12px;font-weight:700;color:#A78BFA;text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px">Frequent Flyer · Default Relay</div>';
+      ? '<div class="eyebrow" style="color:#60A5FA">Most Popular · Default Relay</div>'
+      : '<div class="eyebrow" style="color:var(--purple)">Frequent Flyer · Default Relay</div>';
     return `
       <div class="plan${featured}">
         <div>
           ${tag}
-          <div style="font-size:18px;font-weight:800">${p.name}</div>
+          <div style="font-size:19px;font-weight:800">${p.name}</div>
           <div class="price">$${dollars} <span>${cadence}</span></div>
           <div class="desc">${p.description}</div>
-          <div class="note" style="margin:0 0 16px;color:#CBD5E1;line-height:1.8">
+          <div class="feats">
             ✓ Instant default relay (<code>skymux.replit.app</code>)<br/>
+            ✓ Beats 600 ms GEO blackholes &amp; stalls<br/>
             ✓ Zero email / zero PII stored<br/>
-            ✓ Activates via SHA-256 device code<br/>
-            ✓ Works on Android &amp; Desktop CLI
+            ✓ One-tap Android &amp; Desktop CLI connect
           </div>
         </div>
-        <button class="btn-primary" onclick="startCheckout('${p.price_id}')">Pay Anonymously with Stripe →</button>
+        <button class="btn-primary" onclick="startCheckout('${p.price_id}', this)">${cta}</button>
       </div>
     `;
   }).join('');
@@ -1540,29 +1705,74 @@ async function loadPlans() {
 </script>
 </body>
 </html>
-"#;
+"##;
 
-const CHECKOUT_SUCCESS_HTML: &str = r#"<!doctype html>
+const CHECKOUT_SUCCESS_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>SkyMux — Payment Confirmed</title>
+<title>SkyMux — Pass Activated</title>
 <style>
-  body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#090D16;color:#F8FAFC;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px}
-  .card{max-width:480px;width:100%;background:#111827;border:1px solid #1F2A44;border-radius:16px;padding:28px;text-align:center}
-  h1{margin:0 0 10px;font-size:24px;color:#34D399}
-  p{color:#94A3B8;font-size:14px;line-height:1.6}
-  a{display:inline-block;margin-top:16px;background:#3B82F6;color:#fff;text-decoration:none;padding:11px 20px;border-radius:10px;font-weight:700;font-size:14px}
+  body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:radial-gradient(ellipse at top,#0E2438 0%,#090D16 60%);color:#F8FAFC;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px}
+  .card{max-width:540px;width:100%;background:#111827;border:1px solid #1F2A44;border-radius:18px;padding:28px}
+  h1{margin:0 0 8px;font-size:25px;color:#34D399;letter-spacing:-0.02em}
+  p{color:#94A3B8;font-size:14px;line-height:1.6;margin:0 0 16px}
+  .code-box{background:#090D16;border:1px solid #2A3A5C;border-radius:12px;padding:14px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:#E2E8F0;word-break:break-all;margin-bottom:14px}
+  .actions{display:flex;flex-direction:column;gap:10px;margin-top:14px}
+  .row{display:flex;gap:10px;flex-wrap:wrap}
+  a.btn,button.btn{display:block;text-align:center;text-decoration:none;border:0;border-radius:11px;padding:12px 16px;font-weight:700;font-size:14px;cursor:pointer}
+  .primary{background:#059669;color:#fff}
+  .secondary{background:#1E293B;color:#E2E8F0;border:1px solid #334155;flex:1}
+  pre{background:#060A12;border:1px solid #1E293B;border-radius:10px;padding:11px;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:#93C5FD;margin:10px 0 0}
+  .muted{font-size:12px;color:#64748B;margin-top:14px;text-align:center}
 </style>
 </head>
 <body>
 <div class="card">
   <h1 id="title">Verifying Anonymous Pass...</h1>
   <p id="msg">Confirming your payment with Stripe and activating your SHA-256 anonymous token (zero PII stored).</p>
-  <a href="/pricing">Return to Anonymous Plans</a>
+  <div id="handoff" style="display:none">
+    <div style="font-size:12px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Your Anonymous Pass Code (Save This!)</div>
+    <div id="codeBox" class="code-box"></div>
+    <div class="actions">
+      <a id="openAndroid" class="btn primary" href="#">⚡ Open in SkyMux Android App (1-Tap Connect) →</a>
+      <div class="row">
+        <button class="btn secondary" onclick="copyCode()">Copy Code</button>
+        <button class="btn secondary" onclick="downloadBackup()">Download Backup (.txt)</button>
+      </div>
+    </div>
+    <div style="margin-top:16px">
+      <div style="font-size:12px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:.06em">Desktop CLI Command</div>
+      <pre id="cliCmd"></pre>
+    </div>
+  </div>
+  <div class="muted"><a href="/pricing" style="color:#60A5FA;text-decoration:none">← Back to Plans</a></div>
 </div>
 <script>
+const STORAGE_KEY = 'skymux_anon_code_v1';
+let activeCode = localStorage.getItem(STORAGE_KEY) || '';
+
+function copyCode() {
+  if (!activeCode) return;
+  navigator.clipboard?.writeText(activeCode);
+  document.getElementById('msg').textContent = 'Anonymous code copied! Paste it in SkyMux or tap Open in SkyMux Android.';
+}
+
+function downloadBackup() {
+  if (!activeCode) return;
+  const blob = new Blob([
+    'SkyMux Zero-PII Anonymous Pass Code\n',
+    'CODE: ' + activeCode + '\n',
+    'RELAY: wss://' + window.location.host + '/mux\n'
+  ], { type: 'text/plain' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'skymux-anonymous-pass.txt';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
 (async function(){
   const params = new URLSearchParams(window.location.search);
   const sid = params.get('session_id');
@@ -1578,11 +1788,17 @@ const CHECKOUT_SUCCESS_HTML: &str = r#"<!doctype html>
   const data = await res.json();
   if (data.ok && data.activated) {
     const exp = data.active_until_unix ? new Date(data.active_until_unix * 1000).toLocaleString() : 'Active';
-    document.getElementById('title').textContent = 'Anonymous Pass Activated';
+    document.getElementById('title').textContent = '✓ Anonymous Pass Activated';
     document.getElementById('msg').textContent =
       'Plan: ' + (data.plan_tier || '').toUpperCase() +
-      ' · Hash: ' + data.anon_id_prefix + '… · Active until ' + exp +
-      '. Zero personal data was stored.';
+      ' · Active until ' + exp + ' · Zero personal data stored.';
+    if (activeCode) {
+      document.getElementById('handoff').style.display = 'block';
+      document.getElementById('codeBox').textContent = activeCode;
+      document.getElementById('openAndroid').href = 'skymux://activate?code=' + encodeURIComponent(activeCode);
+      document.getElementById('cliCmd').textContent =
+        'skymux connect --relay wss://' + window.location.host + '/mux --auth-token "' + activeCode + '"';
+    }
   } else {
     document.getElementById('title').textContent = 'Verification Pending';
     document.getElementById('msg').textContent = data.error || 'Please refresh in a moment.';
@@ -1591,7 +1807,7 @@ const CHECKOUT_SUCCESS_HTML: &str = r#"<!doctype html>
 </script>
 </body>
 </html>
-"#;
+"##;
 
 #[cfg(test)]
 mod tests {
@@ -1627,5 +1843,63 @@ mod tests {
         assert!(verify_stripe_signature(payload, &header, secret).is_ok());
         assert!(verify_stripe_signature(b"tampered", &header, secret).is_err());
         assert!(verify_stripe_signature(payload, &header, "wrong_secret").is_err());
+    }
+
+    #[test]
+    fn sanitize_host_header_blocks_injection_and_accepts_valid_hosts() {
+        assert_eq!(
+            sanitize_host_header("skymux.replit.app"),
+            Some("skymux.replit.app".to_string())
+        );
+        assert_eq!(
+            sanitize_host_header("127.0.0.1:5000"),
+            Some("127.0.0.1:5000".to_string())
+        );
+        assert_eq!(sanitize_host_header("evil.com/path"), None);
+        assert_eq!(sanitize_host_header("evil.com\r\nX-Inject: 1"), None);
+        assert_eq!(sanitize_host_header("user@evil.com"), None);
+    }
+
+    #[tokio::test]
+    async fn apply_checkout_rejects_unpaid_complete_and_is_replay_safe() {
+        let svc = Arc::new(BillingService {
+            rng: SystemRandom::new(),
+            db_url: None,
+            mem_fallback: Mutex::new(HashMap::new()),
+            plans_cache: Mutex::new(CachedPlans::default()),
+            active_token_cache: Mutex::new(HashMap::new()),
+        });
+        let (code, hash) = svc.generate_anon_code().unwrap();
+
+        // Unpaid session even with status="complete" must be rejected
+        let unpaid = serde_json::json!({
+            "id": "cs_test_unpaid",
+            "status": "complete",
+            "payment_status": "unpaid",
+            "metadata": { "anon_id_hash": hash, "plan_tier": "flight_pass", "duration_hours": "24" }
+        });
+        assert!(svc.apply_checkout_session_object(&unpaid).await.is_err());
+        assert!(!svc.is_active_anon_token(&code).await);
+
+        // Paid session anchors expiry to immutable `created` timestamp (replay-safe)
+        let created_ts = (now_unix_secs() as i64) - 600;
+        let paid = serde_json::json!({
+            "id": "cs_test_paid",
+            "status": "complete",
+            "payment_status": "paid",
+            "created": created_ts,
+            "metadata": { "anon_id_hash": hash, "plan_tier": "flight_pass", "duration_hours": "24" }
+        });
+        let rec1 = svc.apply_checkout_session_object(&paid).await.unwrap();
+        assert_eq!(rec1.active_until_unix, Some(created_ts + 24 * 3600));
+        assert!(svc.is_active_anon_token(&code).await);
+
+        // Replaying the same session yields the exact same expiry (no free extension)
+        let rec2 = svc.apply_checkout_session_object(&paid).await.unwrap();
+        assert_eq!(rec2.active_until_unix, rec1.active_until_unix);
+
+        // Revoking invalidates both DB/mem and the 30s active-token cache
+        svc.revoke_anon_plan(&hash).await.unwrap();
+        assert!(!svc.is_active_anon_token(&code).await);
     }
 }
