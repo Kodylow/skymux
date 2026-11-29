@@ -731,12 +731,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "rustls",
  "serde",
  "serde_json",
  "skymux-core",
  "skymux-proto",
  "skymux-relay",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "zstd",
 ]

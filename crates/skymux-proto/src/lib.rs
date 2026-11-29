@@ -551,6 +551,34 @@ pub fn build_client_tls_config(
     Ok(Arc::new(cfg))
 }
 
+/// Build a TLS 1.2/1.3 server configuration for HTTPS listeners (such as the native
+/// control server) using a PEM certificate chain and private key, without requiring
+/// client certificates.
+pub fn build_https_server_tls_config(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>> {
+    install_crypto_provider();
+    let mut cfg = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(load_certs(cert)?, load_key(key)?)?;
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(cfg))
+}
+
+/// Build a TLS 1.2/1.3 client configuration trusting a custom PEM CA certificate for
+/// HTTPS connections (such as connecting to a TLS-enabled control server).
+pub fn build_https_client_tls_config(ca_cert: &Path) -> Result<Arc<ClientConfig>> {
+    install_crypto_provider();
+    let mut roots = RootCertStore::empty();
+    for c in load_certs(ca_cert)? {
+        roots.add(c)?;
+    }
+    let mut cfg = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    cfg.enable_early_data = false;
+    Ok(Arc::new(cfg))
+}
+
 pub fn parse_server_name(name: &str) -> Result<ServerName<'static>> {
     ServerName::try_from(name.to_string()).map_err(|_| anyhow!("invalid TLS server name: {name}"))
 }
@@ -573,6 +601,8 @@ mod tests {
             let key = dir.join("relay.key");
             build_server_tls_config(&ca, &cert, &key)?;
             build_client_tls_config(&ca, &dir.join("client.crt"), &dir.join("client.key"))?;
+            build_https_server_tls_config(&cert, &key)?;
+            build_https_client_tls_config(&ca)?;
 
             let bundle = dir.join("bundle.pem");
             fs::write(&bundle, [fs::read(&cert)?, fs::read(&ca)?].concat())?;

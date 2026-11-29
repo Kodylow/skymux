@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
+use rustls::ServerConfig;
 use skymux_core::{
     scrub_endpoint_identifiers, AbProbeModeStats, AbProbeRun, CarrierPool, MuxStream, StreamEvent,
 };
@@ -8,10 +9,13 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{RwLock, Semaphore};
-use tracing::{debug, info};
+use tokio_rustls::TlsAcceptor;
+use tracing::{debug, info, warn};
 
 const FLIGHT_DECK_HTML: &str = include_str!("flight_deck.html");
 pub const DEFAULT_PROBE_URL: &str = "http://1.1.1.1/cdn-cgi/trace";
@@ -131,6 +135,13 @@ pub struct ClientListenConfig {
     /// `/diagnostics/bundle`, `/diagnostics/probe`). Required whenever `control_listen`
     /// binds to a non-loopback address.
     pub control_auth_token: Option<String>,
+    /// Optional TLS server configuration for HTTPS on the control listener.
+    /// Required whenever `control_listen` binds to a non-loopback address unless
+    /// `allow_insecure_control_http` is explicitly enabled (e.g. behind a TLS reverse proxy).
+    pub control_tls: Option<Arc<ServerConfig>>,
+    /// Explicitly allow serving plaintext HTTP on a non-loopback `control_listen` address
+    /// (for example when fronted by a TLS-terminating reverse proxy). Defaults to `false`.
+    pub allow_insecure_control_http: bool,
     /// Egress policy applied to both direct and tunneled diagnostic probe destinations
     /// (including DNS-resolved addresses and HTTP redirects). Defaults to default-deny
     /// for loopback, private IPv4/IPv6, CGNAT, and link-local/metadata ranges.
@@ -150,6 +161,8 @@ impl Default for ClientListenConfig {
             accel_listen: Some("127.0.0.1:8081".to_string()),
             control_listen: Some("127.0.0.1:19840".to_string()),
             control_auth_token: None,
+            control_tls: None,
+            allow_insecure_control_http: false,
             probe_egress_policy: EgressPolicy::default(),
             max_concurrent_probes: DEFAULT_MAX_CONCURRENT_PROBES,
             probe_timeout: DEFAULT_PROBE_TIMEOUT,
@@ -188,13 +201,28 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
 
     // Validate control listener security before binding proxy ports so misconfigured
     // public control binds fail fast without opening any sockets.
+    let ctrl_tls_enabled = cfg.control_tls.is_some();
+    let ctrl_tls_acceptor = cfg.control_tls.map(TlsAcceptor::from);
     let ctrl_listener = if let Some(ref ctrl_addr) = cfg.control_listen {
         let listener = TcpListener::bind(ctrl_addr).await?;
         let bound_addr = listener.local_addr()?;
-        if !is_loopback_ip(bound_addr.ip()) && auth_token.is_none() {
-            return Err(anyhow!(
-                "refusing to bind control server on non-loopback address {bound_addr} without control_auth_token"
-            ));
+        if !is_loopback_ip(bound_addr.ip()) {
+            if auth_token.is_none() {
+                return Err(anyhow!(
+                    "refusing to bind control server on non-loopback address {bound_addr} without control_auth_token"
+                ));
+            }
+            if !ctrl_tls_enabled {
+                if !cfg.allow_insecure_control_http {
+                    return Err(anyhow!(
+                        "refusing to bind plaintext HTTP control server on non-loopback address {bound_addr} without control_tls (configure --control-tls-cert/--control-tls-key, or pass --allow-insecure-control-http when behind a TLS reverse proxy)"
+                    ));
+                }
+                warn!(
+                    control = %bound_addr,
+                    "binding plaintext HTTP control server on non-loopback address with allow_insecure_control_http=true; ensure a TLS reverse proxy protects Bearer tokens in transit"
+                );
+            }
         }
         Some(listener)
     } else {
@@ -212,6 +240,7 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
         accel = ?cfg.accel_listen,
         control = ?cfg.control_listen,
         control_auth = auth_token.is_some(),
+        control_tls = ctrl_tls_enabled,
         "skymux client listeners ready"
     );
 
@@ -293,9 +322,30 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
             loop {
                 match ctrl_listener.accept().await {
                     Ok((stream, _)) => {
+                        let _ = stream.set_nodelay(true);
                         let state = ctrl_state.clone();
+                        let acceptor = ctrl_tls_acceptor.clone();
                         tokio::spawn(async move {
-                            let _ = handle_control_http(stream, state).await;
+                            if let Some(acceptor) = acceptor {
+                                match tokio::time::timeout(
+                                    Duration::from_secs(5),
+                                    acceptor.accept(stream),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(tls_stream)) => {
+                                        let _ = handle_control_http(tls_stream, state).await;
+                                    }
+                                    Ok(Err(e)) => {
+                                        debug!(error = %e, "control TLS handshake failed");
+                                    }
+                                    Err(_) => {
+                                        debug!("control TLS handshake timed out");
+                                    }
+                                }
+                            } else {
+                                let _ = handle_control_http(stream, state).await;
+                            }
                         });
                     }
                     Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
@@ -1919,9 +1969,12 @@ fn parse_probe_query(query: Option<&str>) -> std::result::Result<(String, usize)
     Ok((target_url, rounds))
 }
 
-async fn read_control_http_request(
-    stream: &mut TcpStream,
-) -> Result<Option<(String, String, Vec<(String, String)>)>> {
+async fn read_control_http_request<S>(
+    stream: &mut S,
+) -> Result<Option<(String, String, Vec<(String, String)>)>>
+where
+    S: AsyncRead + Unpin,
+{
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     loop {
@@ -1958,13 +2011,16 @@ async fn read_control_http_request(
     Ok(Some((method, raw_target, headers)))
 }
 
-async fn write_control_response(
-    stream: &mut TcpStream,
+async fn write_control_response<S>(
+    stream: &mut S,
     status: &str,
     content_type: &str,
     extra_headers: &[(&str, &str)],
     body: &str,
-) -> Result<()> {
+) -> Result<()>
+where
+    S: AsyncWrite + Unpin,
+{
     let csp = if content_type.starts_with("text/html") {
         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     } else {
@@ -1983,10 +2039,15 @@ async fn write_control_response(
     resp.push_str("\r\n");
     resp.push_str(body);
     stream.write_all(resp.as_bytes()).await?;
+    stream.flush().await?;
+    let _ = stream.shutdown().await;
     Ok(())
 }
 
-async fn handle_control_http(mut stream: TcpStream, state: Arc<ControlServerState>) -> Result<()> {
+async fn handle_control_http<S>(mut stream: S, state: Arc<ControlServerState>) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let Some((method, raw_target, headers)) = read_control_http_request(&mut stream).await? else {
         return Ok(());
     };

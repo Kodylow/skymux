@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use skymux_client::{run_client_listeners, ClientListenConfig};
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_proto::{
-    build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
-    tune_tcp_stream, EgressPolicy, PROTO_MAGIC,
+    build_client_tls_config, build_https_server_tls_config, build_server_tls_config,
+    generate_mtls_pki, parse_server_name, tune_tcp_stream, EgressPolicy, PROTO_MAGIC,
 };
 use skymux_relay::{run_relay, run_ws_relay, RelayConfig};
 use std::fs;
@@ -125,6 +125,15 @@ enum Cmd {
         /// Bearer token protecting sensitive Flight Deck / control routes (required for non-loopback control_listen)
         #[arg(long, env = "SKYMUX_CONTROL_TOKEN")]
         control_auth_token: Option<String>,
+        /// PEM certificate chain for HTTPS on the control listener (dedicated server cert or existing PKI server cert; requires --control-tls-key)
+        #[arg(long, env = "SKYMUX_CONTROL_TLS_CERT")]
+        control_tls_cert: Option<PathBuf>,
+        /// PEM private key for HTTPS on the control listener (requires --control-tls-cert)
+        #[arg(long, env = "SKYMUX_CONTROL_TLS_KEY")]
+        control_tls_key: Option<PathBuf>,
+        /// Allow serving plaintext HTTP on a non-loopback control listener (e.g. behind a TLS reverse proxy)
+        #[arg(long, default_value_t = false)]
+        allow_insecure_control_http: bool,
         /// Cabin Hub mode: bind SOCKS5/HTTP/Flight Deck on 0.0.0.0 so Android & iOS phones on the same Wi-Fi/hotspot can pair via /proxy.pac
         #[arg(long, default_value_t = false)]
         lan_share: bool,
@@ -370,6 +379,53 @@ fn build_relay_config(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_client_listen_config(
+    socks_listen: String,
+    http_listen: String,
+    accel_listen: Option<String>,
+    control_listen: Option<String>,
+    control_auth_token: Option<String>,
+    control_tls_cert: Option<PathBuf>,
+    control_tls_key: Option<PathBuf>,
+    allow_insecure_control_http: bool,
+    lan_share: bool,
+) -> Result<ClientListenConfig> {
+    let control_tls = match (control_tls_cert, control_tls_key) {
+        (Some(cert), Some(key)) => Some(build_https_server_tls_config(&cert, &key)?),
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(anyhow!(
+                "--control-tls-cert and --control-tls-key must be provided together"
+            ));
+        }
+        (None, None) => None,
+    };
+    let rewrite_lan = |addr: String| -> String {
+        if lan_share {
+            addr.replacen("127.0.0.1:", "0.0.0.0:", 1)
+        } else {
+            addr
+        }
+    };
+    let ctrl = match control_listen {
+        Some(c) => Some(rewrite_lan(c)),
+        None if lan_share => Some("0.0.0.0:19840".to_string()),
+        None => None,
+    };
+    Ok(ClientListenConfig {
+        socks_listen: rewrite_lan(socks_listen),
+        http_listen: rewrite_lan(http_listen),
+        accel_listen: accel_listen.map(rewrite_lan),
+        control_listen: ctrl,
+        control_auth_token: control_auth_token
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty()),
+        control_tls,
+        allow_insecure_control_http,
+        ..ClientListenConfig::default()
+    })
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -462,6 +518,9 @@ async fn main() -> Result<()> {
             accel_listen,
             control_listen,
             control_auth_token,
+            control_tls_cert,
+            control_tls_key,
+            allow_insecure_control_http,
             lan_share,
             optimistic_open,
             priority_scheduling,
@@ -489,28 +548,17 @@ async fn main() -> Result<()> {
                 let tls_cfg = build_client_tls_config(&ca, &c, &k)?;
                 CarrierPool::start(pool_cfg, tls_cfg)?
             };
-            let rewrite_lan = |addr: String| -> String {
-                if lan_share {
-                    addr.replacen("127.0.0.1:", "0.0.0.0:", 1)
-                } else {
-                    addr
-                }
-            };
-            let ctrl = match control_listen {
-                Some(c) => Some(rewrite_lan(c)),
-                None if lan_share => Some("0.0.0.0:19840".to_string()),
-                None => None,
-            };
-            let listen_cfg = ClientListenConfig {
-                socks_listen: rewrite_lan(socks_listen),
-                http_listen: rewrite_lan(http_listen),
-                accel_listen: accel_listen.map(rewrite_lan),
-                control_listen: ctrl,
-                control_auth_token: control_auth_token
-                    .map(|t| t.trim().to_string())
-                    .filter(|t| !t.is_empty()),
-                ..ClientListenConfig::default()
-            };
+            let listen_cfg = build_client_listen_config(
+                socks_listen,
+                http_listen,
+                accel_listen,
+                control_listen,
+                control_auth_token,
+                control_tls_cert,
+                control_tls_key,
+                allow_insecure_control_http,
+                lan_share,
+            )?;
             run_client_listeners(pool, listen_cfg).await?;
         }
         Cmd::Doctor {
@@ -1132,6 +1180,84 @@ mod tests {
             }
             _ => panic!("unexpected command"),
         }
+    }
+
+    #[test]
+    fn client_cli_parses_control_tls_flags_and_validates_cert_key_pair() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("skymux-cli-tls-{}-{unique}", std::process::id()));
+        generate_mtls_pki(&dir, &["localhost".to_string(), "127.0.0.1".to_string()]).unwrap();
+        let cert_path = dir.join("relay.crt");
+        let key_path = dir.join("relay.key");
+
+        let cli = Cli::try_parse_from([
+            "skymux",
+            "client",
+            "--relay",
+            "wss://relay.example.com/ws",
+            "--lan-share",
+            "--control-auth-token",
+            "secret-token",
+            "--control-tls-cert",
+            cert_path.to_str().unwrap(),
+            "--control-tls-key",
+            key_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        match cli.cmd {
+            Cmd::Client {
+                socks_listen,
+                http_listen,
+                accel_listen,
+                control_listen,
+                control_auth_token,
+                control_tls_cert,
+                control_tls_key,
+                allow_insecure_control_http,
+                lan_share,
+                ..
+            } => {
+                assert!(!allow_insecure_control_http);
+                let cfg = build_client_listen_config(
+                    socks_listen,
+                    http_listen,
+                    accel_listen,
+                    control_listen,
+                    control_auth_token,
+                    control_tls_cert,
+                    control_tls_key,
+                    allow_insecure_control_http,
+                    lan_share,
+                )
+                .unwrap();
+                assert_eq!(cfg.control_listen.as_deref(), Some("0.0.0.0:19840"));
+                assert_eq!(cfg.control_auth_token.as_deref(), Some("secret-token"));
+                assert!(cfg.control_tls.is_some());
+                assert!(!cfg.allow_insecure_control_http);
+            }
+            _ => panic!("unexpected command"),
+        }
+
+        // Passing only --control-tls-cert without --control-tls-key must fail cleanly.
+        let err = build_client_listen_config(
+            "127.0.0.1:1080".to_string(),
+            "127.0.0.1:8080".to_string(),
+            None,
+            Some("0.0.0.0:19840".to_string()),
+            Some("secret-token".to_string()),
+            Some(cert_path),
+            None,
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("--control-tls-cert"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -4,7 +4,8 @@ use skymux_client::{
 };
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_proto::{
-    build_client_tls_config, build_server_tls_config, generate_mtls_pki, EgressPolicy,
+    build_client_tls_config, build_https_client_tls_config, build_https_server_tls_config,
+    build_server_tls_config, generate_mtls_pki, parse_server_name, EgressPolicy,
 };
 use skymux_relay::{run_relay, RelayConfig};
 use std::net::SocketAddr;
@@ -1186,6 +1187,185 @@ async fn diagnostics_probe_enforces_total_deadline_on_trickling_origin_and_stall
         "stalled SOCKS5 handshake took too long: {:?}",
         t1.elapsed()
     );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+async fn https_request_raw(
+    addr: SocketAddr,
+    tls_cfg: Arc<rustls::ClientConfig>,
+    server_name: &str,
+    req_raw: &str,
+) -> Vec<u8> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let tcp = loop {
+        match TcpStream::connect(addr).await {
+            Ok(stream) => break stream,
+            Err(e) if Instant::now() < deadline => {
+                let _ = e;
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(e) => panic!("failed to connect to {addr}: {e}"),
+        }
+    };
+    let connector = tokio_rustls::TlsConnector::from(tls_cfg);
+    let sname = parse_server_name(server_name).unwrap();
+    let mut tls = connector.connect(sname, tcp).await.unwrap();
+    tls.write_all(req_raw.as_bytes()).await.unwrap();
+    tls.flush().await.unwrap();
+    let mut out = Vec::new();
+    tls.read_to_end(&mut out).await.unwrap();
+    out
+}
+
+#[tokio::test]
+async fn control_server_https_tls_protects_authenticated_endpoints_and_requires_tls_on_non_loopback(
+) {
+    let (tmp, pool) = start_test_pool("ctrl-tls", EgressPolicy::default()).await;
+    let token = "wifi-cabin-hub-secret-token";
+
+    // 1) Refuses non-loopback control bind with token but without TLS unless allow_insecure_control_http is set
+    let err = run_client_listeners(
+        pool.clone(),
+        ClientListenConfig {
+            socks_listen: "127.0.0.1:0".to_string(),
+            http_listen: "127.0.0.1:0".to_string(),
+            accel_listen: None,
+            control_listen: Some("0.0.0.0:0".to_string()),
+            control_auth_token: Some(token.to_string()),
+            control_tls: None,
+            allow_insecure_control_http: false,
+            ..ClientListenConfig::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("control_tls"),
+        "expected missing control_tls error for non-loopback bind, got: {err}"
+    );
+
+    // 2) Start non-loopback control listener with TLS + Bearer token
+    let ctrl_srv_tls =
+        build_https_server_tls_config(&tmp.join("relay.crt"), &tmp.join("relay.key")).unwrap();
+    let ctrl_cli_tls = build_https_client_tls_config(&tmp.join("ca.crt")).unwrap();
+    let socks_addr = free_addr().await;
+    let http_addr = free_addr().await;
+    let ctrl_port = free_addr().await.port();
+    let ctrl_bind = format!("0.0.0.0:{ctrl_port}");
+    let ctrl_connect: SocketAddr = format!("127.0.0.1:{ctrl_port}").parse().unwrap();
+
+    pool.record_event(
+        "carrier_disconnect",
+        Some(2),
+        "failed to connect to cabin-relay.internal:8444 (192.168.10.20)",
+    )
+    .await;
+
+    let pool_l = pool.clone();
+    tokio::spawn(async move {
+        let _ = run_client_listeners(
+            pool_l,
+            ClientListenConfig {
+                socks_listen: socks_addr.to_string(),
+                http_listen: http_addr.to_string(),
+                accel_listen: None,
+                control_listen: Some(ctrl_bind),
+                control_auth_token: Some(token.to_string()),
+                control_tls: Some(ctrl_srv_tls),
+                allow_insecure_control_http: false,
+                ..ClientListenConfig::default()
+            },
+        )
+        .await;
+    });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    // 3) Plaintext HTTP request to TLS control listener must NOT yield a valid HTTP response
+    let plain_resp = http_get_raw(
+        ctrl_connect,
+        "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(
+        !String::from_utf8_lossy(&plain_resp).starts_with("HTTP/1.1 "),
+        "plaintext HTTP must not be served on a TLS control listener"
+    );
+
+    // 4) Public route /health works over HTTPS without auth
+    let health = https_request_raw(
+        ctrl_connect,
+        ctrl_cli_tls.clone(),
+        "localhost",
+        "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(
+        status_line(&health).starts_with("HTTP/1.1 200 OK"),
+        "expected HTTPS /health 200 OK, got {}",
+        status_line(&health)
+    );
+
+    // 5) Authenticated control endpoints reject missing or wrong Bearer token over HTTPS
+    for (method, route) in [
+        ("GET", "/status"),
+        ("GET", "/metrics"),
+        ("GET", "/diagnostics/bundle"),
+        ("POST", "/diagnostics/probe?rounds=1"),
+    ] {
+        let unauth = https_request_raw(
+            ctrl_connect,
+            ctrl_cli_tls.clone(),
+            "localhost",
+            &format!("{method} {route} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(
+            status_line(&unauth).starts_with("HTTP/1.1 401 Unauthorized"),
+            "expected HTTPS 401 without token for {method} {route}, got {}",
+            status_line(&unauth)
+        );
+
+        let wrong = https_request_raw(
+            ctrl_connect,
+            ctrl_cli_tls.clone(),
+            "localhost",
+            &format!(
+                "{method} {route} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer wrong-token\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            status_line(&wrong).starts_with("HTTP/1.1 401 Unauthorized"),
+            "expected HTTPS 401 with wrong token for {method} {route}, got {}",
+            status_line(&wrong)
+        );
+    }
+
+    // 6) Valid Bearer token over HTTPS succeeds for /status, /metrics, and /diagnostics/bundle
+    for route in ["/status", "/metrics", "/diagnostics/bundle"] {
+        let resp = https_request_raw(
+            ctrl_connect,
+            ctrl_cli_tls.clone(),
+            "localhost",
+            &format!(
+                "GET {route} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        let text = String::from_utf8_lossy(&resp);
+        assert!(
+            status_line(&resp).starts_with("HTTP/1.1 200 OK"),
+            "expected HTTPS 200 OK for {route}, got {}",
+            status_line(&resp)
+        );
+        if route == "/diagnostics/bundle" {
+            assert!(!text.contains("cabin-relay.internal"));
+            assert!(!text.contains("192.168.10.20"));
+            assert!(text.contains("<redacted-endpoint>"));
+            assert!(text.contains("<redacted-ip>"));
+        }
+    }
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
