@@ -2115,6 +2115,11 @@ async fn probe_http_via_edge_pinned_with_auth(
             "blocked by relay SSRF egress policy".to_string(),
         ));
     }
+    if status == Some(407) {
+        return Err(ProbeError::Internal(
+            "edge proxy authentication rejected (407)".to_string(),
+        ));
+    }
     Ok((total, status, location))
 }
 

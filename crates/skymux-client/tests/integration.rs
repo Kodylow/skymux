@@ -1713,7 +1713,7 @@ async fn non_loopback_proxy_refuses_without_proxy_auth() {
     let socks_port2 = free_addr().await.port();
     let http_port2 = free_addr().await.port();
     let err2 = run_client_listeners(
-        pool,
+        pool.clone(),
         ClientListenConfig {
             socks_listen: format!("127.0.0.1:{socks_port2}"),
             http_listen: format!("0.0.0.0:{http_port2}"),
@@ -1728,6 +1728,27 @@ async fn non_loopback_proxy_refuses_without_proxy_auth() {
     assert!(
         err2.to_string().contains("without proxy_auth"),
         "unexpected error: {err2}"
+    );
+
+    let socks_port3 = free_addr().await.port();
+    let http_port3 = free_addr().await.port();
+    let accel_port3 = free_addr().await.port();
+    let err3 = run_client_listeners(
+        pool,
+        ClientListenConfig {
+            socks_listen: format!("127.0.0.1:{socks_port3}"),
+            http_listen: format!("127.0.0.1:{http_port3}"),
+            accel_listen: Some(format!("0.0.0.0:{accel_port3}")),
+            control_listen: None,
+            proxy_auth: None,
+            ..ClientListenConfig::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err3.to_string().contains("without proxy_auth"),
+        "unexpected error: {err3}"
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
@@ -1908,6 +1929,196 @@ async fn authenticated_socks5_and_http_proxy_enforce_rfc1929_and_407() {
             "expected 200 Connection Established, got: {head}"
         );
     }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn authenticated_lan_edge_proxy_enforces_407_and_preserves_ab_probes() {
+    let loopback_policy = EgressPolicy {
+        allow_loopback: true,
+        allow_private: false,
+        allowed_ports: None,
+    };
+    let (tmp, pool) = start_test_pool("lan-edge-auth-probe", loopback_policy.clone()).await;
+    let (origin_addr, origin_hits) = start_test_origin().await;
+
+    let socks_port = free_addr().await.port();
+    let http_port = free_addr().await.port();
+    let accel_port = free_addr().await.port();
+    let ctrl_addr = free_addr().await;
+    let auth = ProxyAuth::new("cabin", "high-entropy-cabin-secret-99").unwrap();
+
+    let pool_l = pool.clone();
+    tokio::spawn(async move {
+        let _ = run_client_listeners(
+            pool_l,
+            ClientListenConfig {
+                socks_listen: format!("0.0.0.0:{socks_port}"),
+                http_listen: format!("0.0.0.0:{http_port}"),
+                accel_listen: Some(format!("0.0.0.0:{accel_port}")),
+                control_listen: Some(ctrl_addr.to_string()),
+                proxy_auth: Some(auth),
+                probe_egress_policy: loopback_policy,
+                ..ClientListenConfig::default()
+            },
+        )
+        .await;
+    });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    let accel_connect: SocketAddr = format!("127.0.0.1:{accel_port}").parse().unwrap();
+    let target_url = format!("http://{origin_addr}/nostore");
+
+    // 1. Unauthenticated Edge request must receive 407 Proxy Authentication Required.
+    let unauth_resp = http_get_raw(
+        accel_connect,
+        &format!(
+            "GET /fetch?url={target_url} HTTP/1.1\r\nHost: 127.0.0.1:{accel_port}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    let unauth_text = String::from_utf8_lossy(&unauth_resp);
+    assert!(
+        unauth_text.starts_with("HTTP/1.1 407 Proxy Authentication Required"),
+        "expected 407 for unauthenticated Edge request, got: {unauth_text}"
+    );
+    assert!(
+        unauth_text.contains("Proxy-Authenticate: Basic"),
+        "expected Proxy-Authenticate: Basic header, got: {unauth_text}"
+    );
+    assert_eq!(
+        origin_hits.load(Ordering::Relaxed),
+        0,
+        "unauthenticated Edge request must not reach origin"
+    );
+
+    // 2. Wrong-password Edge request must receive 407 Proxy Authentication Required.
+    // "cabin:wrong" in base64 = "Y2FiaW46d3Jvbmc="
+    let wrong_resp = http_get_raw(
+        accel_connect,
+        &format!(
+            "GET /fetch?url={target_url} HTTP/1.1\r\nHost: 127.0.0.1:{accel_port}\r\nProxy-Authorization: Basic Y2FiaW46d3Jvbmc=\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    let wrong_text = String::from_utf8_lossy(&wrong_resp);
+    assert!(
+        wrong_text.starts_with("HTTP/1.1 407 Proxy Authentication Required"),
+        "expected 407 for wrong-password Edge request, got: {wrong_text}"
+    );
+    assert_eq!(
+        origin_hits.load(Ordering::Relaxed),
+        0,
+        "wrong-password Edge request must not reach origin"
+    );
+
+    // 3. Duplicate Proxy-Authorization headers (even with one valid) must receive 407.
+    let dup_resp = http_get_raw(
+        accel_connect,
+        &format!(
+            "GET /fetch?url={target_url} HTTP/1.1\r\nHost: 127.0.0.1:{accel_port}\r\nProxy-Authorization: Basic Y2FiaW46aGlnaC1lbnRyb3B5LWNhYmluLXNlY3JldC05OQ==\r\nProxy-Authorization: Basic Y2FiaW46d3Jvbmc=\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    let dup_text = String::from_utf8_lossy(&dup_resp);
+    assert!(
+        dup_text.starts_with("HTTP/1.1 407 Proxy Authentication Required"),
+        "expected 407 for duplicate Proxy-Authorization headers, got: {dup_text}"
+    );
+    assert_eq!(
+        origin_hits.load(Ordering::Relaxed),
+        0,
+        "duplicate Proxy-Authorization request must not reach origin"
+    );
+
+    // 4. Valid Proxy-Authorization header succeeds through accel_listen and reaches origin.
+    // "cabin:high-entropy-cabin-secret-99" in base64
+    let ok_resp = http_get_raw(
+        accel_connect,
+        &format!(
+            "GET /fetch?url={target_url} HTTP/1.1\r\nHost: 127.0.0.1:{accel_port}\r\nProxy-Authorization: Basic Y2FiaW46aGlnaC1lbnRyb3B5LWNhYmluLXNlY3JldC05OQ==\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    let ok_text = String::from_utf8_lossy(&ok_resp);
+    assert!(
+        ok_text.starts_with("HTTP/1.1 200 OK"),
+        "expected 200 OK for valid Proxy-Authorization Edge request, got: {ok_text}"
+    );
+    assert!(
+        ok_text.contains("\"hit\":"),
+        "expected origin body from authenticated Edge request, got: {ok_text}"
+    );
+    assert!(
+        origin_hits.load(Ordering::Relaxed) >= 1,
+        "authenticated Edge request should reach origin at least once (may hedge across carriers)"
+    );
+
+    // 5. Direct unauthenticated pinned Edge probe fails cleanly instead of treating 407 as success.
+    let parsed_target = ParsedProbeUrl {
+        host: origin_addr.ip().to_string(),
+        port: origin_addr.port(),
+        path: "/nostore".to_string(),
+    };
+    let unauth_probe = probe_http_via_edge_pinned(
+        &accel_connect.to_string(),
+        origin_addr,
+        &parsed_target,
+        Instant::now() + Duration::from_secs(5),
+    )
+    .await;
+    assert!(
+        matches!(unauth_probe, Err(ProbeError::Internal(ref msg)) if msg.contains("407")),
+        "expected 407 auth error for unauthenticated Edge probe, got: {unauth_probe:?}"
+    );
+
+    // 6. /diagnostics/probe completes Direct, SOCKS5, and Edge probes using configured ProxyAuth.
+    let hits_before_probe = origin_hits.load(Ordering::Relaxed);
+    let enc_url = percent_encode_url(&target_url);
+    let probe_resp = http_get_raw(
+        ctrl_addr,
+        &format!(
+            "POST /diagnostics/probe?rounds=2&url={enc_url} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(
+        status_line(&probe_resp).starts_with("HTTP/1.1 200 OK"),
+        "expected 200 OK from /diagnostics/probe, got: {}",
+        String::from_utf8_lossy(&probe_resp)
+    );
+    let sep = probe_resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("HTTP header/body separator");
+    let run: skymux_core::AbProbeRun =
+        serde_json::from_slice(&probe_resp[sep + 4..]).expect("valid AbProbeRun JSON");
+
+    assert_eq!(run.rounds, 2);
+    assert_eq!(run.baseline_direct.ok, 2);
+    assert_eq!(run.baseline_direct.total, 2);
+    assert!(run.baseline_direct.bytes > 0);
+    assert_eq!(run.baseline_direct.last_error, None);
+
+    assert_eq!(run.skymux_socks_e2e.ok, 2);
+    assert_eq!(run.skymux_socks_e2e.total, 2);
+    assert!(run.skymux_socks_e2e.bytes > 0);
+    assert_eq!(run.skymux_socks_e2e.last_error, None);
+
+    let edge = run
+        .skymux_edge_1rtt
+        .expect("skymux_edge_1rtt must be present when accel_listen is configured");
+    assert_eq!(edge.ok, 2);
+    assert_eq!(edge.total, 2);
+    assert!(edge.bytes > 0);
+    assert_eq!(edge.last_error, None);
+
+    // 2 rounds * 3 modes (direct + SOCKS5 + Edge) = at least 6 origin hits (Edge GET may hedge)
+    assert!(
+        origin_hits.load(Ordering::Relaxed) - hits_before_probe >= 6,
+        "expected 2 rounds across direct, authenticated SOCKS5, and authenticated Edge to hit origin at least 6 times"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
