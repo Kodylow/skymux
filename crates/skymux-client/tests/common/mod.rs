@@ -201,10 +201,37 @@ pub fn status_line(resp: &[u8]) -> String {
         .to_string()
 }
 
-pub async fn start_test_pool(
+pub fn loopback_egress_policy() -> EgressPolicy {
+    EgressPolicy {
+        allow_loopback: true,
+        allow_private: false,
+        allowed_ports: None,
+    }
+}
+
+pub fn start_unconnected_test_pool(tag: &str) -> (std::path::PathBuf, Arc<CarrierPool>) {
+    let tmp = std::env::temp_dir().join(format!("skymux-int-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    generate_mtls_pki(&tmp, &["127.0.0.1".to_string(), "localhost".to_string()]).unwrap();
+
+    let cli_tls = build_client_tls_config(
+        &tmp.join("ca.crt"),
+        &tmp.join("client.crt"),
+        &tmp.join("client.key"),
+    )
+    .unwrap();
+    let mut pool_cfg = PoolConfig::default();
+    pool_cfg.relay_addr = "127.0.0.1:1".to_string();
+    pool_cfg.server_name = "localhost".to_string();
+    pool_cfg.num_carriers = 1;
+    let pool = CarrierPool::start(pool_cfg, cli_tls).unwrap();
+    (tmp, pool)
+}
+
+pub async fn start_test_pool_with_addr(
     tag: &str,
     relay_egress: EgressPolicy,
-) -> (std::path::PathBuf, Arc<CarrierPool>) {
+) -> (std::path::PathBuf, SocketAddr, Arc<CarrierPool>) {
     let tmp = std::env::temp_dir().join(format!("skymux-int-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     generate_mtls_pki(&tmp, &["127.0.0.1".to_string(), "localhost".to_string()]).unwrap();
@@ -254,5 +281,13 @@ pub async fn start_test_pool(
         cli_tls,
     )
     .unwrap();
+    (tmp, relay_addr, pool)
+}
+
+pub async fn start_test_pool(
+    tag: &str,
+    relay_egress: EgressPolicy,
+) -> (std::path::PathBuf, Arc<CarrierPool>) {
+    let (tmp, _relay_addr, pool) = start_test_pool_with_addr(tag, relay_egress).await;
     (tmp, pool)
 }

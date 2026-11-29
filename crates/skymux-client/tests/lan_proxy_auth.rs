@@ -1,18 +1,14 @@
 mod common;
 
 use common::{
-    free_addr, http_get_raw, percent_encode_url, start_header_inspecting_origin, start_test_origin,
-    start_test_pool, status_line,
+    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url,
+    start_header_inspecting_origin, start_test_origin, start_test_pool,
+    start_unconnected_test_pool, status_line,
 };
 use skymux_client::{
     probe_http_via_edge_pinned, run_client_listeners, ClientListenConfig, ParsedProbeUrl,
     ProbeError, ProxyAuth,
 };
-use skymux_core::{CarrierPool, PoolConfig};
-use skymux_proto::{
-    build_client_tls_config, build_server_tls_config, generate_mtls_pki, EgressPolicy,
-};
-use skymux_relay::{run_relay, RelayConfig};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -41,20 +37,7 @@ fn proxy_auth_debug_redacts_password_and_validates_inputs() {
 
 #[tokio::test]
 async fn non_loopback_proxy_refuses_without_proxy_auth() {
-    let tmp = std::env::temp_dir().join(format!("skymux-no-proxy-auth-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    generate_mtls_pki(&tmp, &["127.0.0.1".to_string(), "localhost".to_string()]).unwrap();
-    let client_tls = build_client_tls_config(
-        &tmp.join("ca.crt"),
-        &tmp.join("client.crt"),
-        &tmp.join("client.key"),
-    )
-    .unwrap();
-    let mut pool_cfg = PoolConfig::default();
-    pool_cfg.relay_addr = "127.0.0.1:1".to_string();
-    pool_cfg.server_name = "localhost".to_string();
-    pool_cfg.num_carriers = 1;
-    let pool = CarrierPool::start(pool_cfg, client_tls).unwrap();
+    let (tmp, pool) = start_unconnected_test_pool("no-proxy-auth");
 
     let socks_port = free_addr().await.port();
     let http_port = free_addr().await.port();
@@ -122,43 +105,8 @@ async fn non_loopback_proxy_refuses_without_proxy_auth() {
 
 #[tokio::test]
 async fn authenticated_socks5_and_http_proxy_enforce_rfc1929_and_407() {
-    let tmp = std::env::temp_dir().join(format!("skymux-proxy-auth-e2e-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    generate_mtls_pki(&tmp, &["127.0.0.1".to_string(), "localhost".to_string()]).unwrap();
+    let (tmp, pool) = start_test_pool("proxy-auth-e2e", loopback_egress_policy()).await;
     let (origin_addr, _) = start_test_origin().await;
-
-    let relay_addr = free_addr().await;
-    let server_tls = build_server_tls_config(
-        &tmp.join("ca.crt"),
-        &tmp.join("relay.crt"),
-        &tmp.join("relay.key"),
-    )
-    .unwrap();
-    let relay_cfg = RelayConfig {
-        listen_addr: relay_addr.to_string(),
-        egress_policy: EgressPolicy {
-            allow_loopback: true,
-            allow_private: false,
-            allowed_ports: None,
-        },
-        ..RelayConfig::default()
-    };
-    tokio::spawn(async move {
-        let _ = run_relay(relay_cfg, server_tls).await;
-    });
-    tokio::time::sleep(Duration::from_millis(120)).await;
-
-    let client_tls = build_client_tls_config(
-        &tmp.join("ca.crt"),
-        &tmp.join("client.crt"),
-        &tmp.join("client.key"),
-    )
-    .unwrap();
-    let mut pool_cfg = PoolConfig::default();
-    pool_cfg.relay_addr = relay_addr.to_string();
-    pool_cfg.server_name = "localhost".to_string();
-    pool_cfg.num_carriers = 2;
-    let pool = CarrierPool::start(pool_cfg, client_tls).unwrap();
 
     let socks_port = free_addr().await.port();
     let http_port = free_addr().await.port();
@@ -301,11 +249,7 @@ async fn authenticated_socks5_and_http_proxy_enforce_rfc1929_and_407() {
 
 #[tokio::test]
 async fn authenticated_lan_edge_proxy_enforces_407_and_preserves_ab_probes() {
-    let loopback_policy = EgressPolicy {
-        allow_loopback: true,
-        allow_private: false,
-        allowed_ports: None,
-    };
+    let loopback_policy = loopback_egress_policy();
     let (tmp, pool) = start_test_pool("lan-edge-auth-probe", loopback_policy.clone()).await;
     let (origin_addr, origin_hits) = start_test_origin().await;
 
@@ -491,50 +435,7 @@ async fn authenticated_lan_edge_proxy_enforces_407_and_preserves_ab_probes() {
 
 #[tokio::test]
 async fn lan_share_status_and_credentials_require_auth_and_scrub_bundle() {
-    let tmp = std::env::temp_dir().join(format!("skymux_it_lanshare_ui_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    generate_mtls_pki(&tmp, &["localhost".to_string(), "127.0.0.1".to_string()]).unwrap();
-
-    let server_tls = build_server_tls_config(
-        &tmp.join("ca.crt"),
-        &tmp.join("relay.crt"),
-        &tmp.join("relay.key"),
-    )
-    .unwrap();
-    let client_tls = build_client_tls_config(
-        &tmp.join("ca.crt"),
-        &tmp.join("client.crt"),
-        &tmp.join("client.key"),
-    )
-    .unwrap();
-
-    let relay_addr = free_addr().await.to_string();
-    let mut relay_cfg = RelayConfig {
-        listen_addr: relay_addr.clone(),
-        ..RelayConfig::default()
-    };
-    relay_cfg.egress_policy.allow_loopback = true;
-    tokio::spawn(async move {
-        let _ = run_relay(relay_cfg, server_tls).await;
-    });
-    tokio::time::sleep(Duration::from_millis(120)).await;
-
-    let pool = CarrierPool::start(
-        PoolConfig {
-            relay_addr,
-            server_name: "localhost".to_string(),
-            num_carriers: 1,
-            optimistic_open: true,
-            priority_scheduling: true,
-            blackhole_watchdog: true,
-            mss: Some(1280),
-            auth_token: None,
-            allow_insecure_ws: false,
-            relay_spki_pin_sha256: None,
-        },
-        client_tls,
-    )
-    .unwrap();
+    let (tmp, pool) = start_test_pool("lanshare-ui", loopback_egress_policy()).await;
 
     let socks_addr = free_addr().await;
     let http_addr = free_addr().await;
@@ -756,50 +657,7 @@ async fn lan_share_status_and_credentials_require_auth_and_scrub_bundle() {
 
 #[tokio::test]
 async fn lan_share_ip_detection_and_empty_fallback_require_auth() {
-    let tmp = std::env::temp_dir().join(format!("skymux-lan-ip-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    generate_mtls_pki(&tmp, &["localhost".to_string(), "127.0.0.1".to_string()]).unwrap();
-
-    let server_tls = build_server_tls_config(
-        &tmp.join("ca.crt"),
-        &tmp.join("relay.crt"),
-        &tmp.join("relay.key"),
-    )
-    .unwrap();
-    let client_tls = build_client_tls_config(
-        &tmp.join("ca.crt"),
-        &tmp.join("client.crt"),
-        &tmp.join("client.key"),
-    )
-    .unwrap();
-
-    let relay_addr = free_addr().await.to_string();
-    let mut relay_cfg = RelayConfig {
-        listen_addr: relay_addr.clone(),
-        ..RelayConfig::default()
-    };
-    relay_cfg.egress_policy.allow_loopback = true;
-    tokio::spawn(async move {
-        let _ = run_relay(relay_cfg, server_tls).await;
-    });
-    tokio::time::sleep(Duration::from_millis(120)).await;
-
-    let pool = CarrierPool::start(
-        PoolConfig {
-            relay_addr,
-            server_name: "localhost".to_string(),
-            num_carriers: 1,
-            optimistic_open: true,
-            priority_scheduling: true,
-            blackhole_watchdog: true,
-            mss: Some(1280),
-            auth_token: None,
-            allow_insecure_ws: false,
-            relay_spki_pin_sha256: None,
-        },
-        client_tls,
-    )
-    .unwrap();
+    let (tmp, pool) = start_test_pool("lan-ip", loopback_egress_policy()).await;
 
     // 1. Authenticated /status and /lan-share/credentials expose detected non-loopback LAN IPv4
     //    candidates (filtering loopback/link-local), while unauthenticated routes never expose them.
@@ -958,11 +816,7 @@ async fn lan_share_ip_detection_and_empty_fallback_require_auth() {
 
 #[tokio::test]
 async fn authenticated_http_and_edge_proxies_never_leak_proxy_credentials_to_origin() {
-    let loopback_policy = EgressPolicy {
-        allow_loopback: true,
-        allow_private: false,
-        allowed_ports: None,
-    };
+    let loopback_policy = loopback_egress_policy();
     let (tmp, pool) = start_test_pool("proxy-cred-no-leak", loopback_policy.clone()).await;
     let (origin_addr, captured_requests) = start_header_inspecting_origin().await;
 

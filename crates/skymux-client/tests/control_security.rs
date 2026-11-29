@@ -1,13 +1,11 @@
 mod common;
 
-use common::{free_addr, http_get_raw, https_request_raw, start_test_pool, status_line};
-use skymux_client::{run_client_listeners, ClientListenConfig};
-use skymux_core::{CarrierPool, PoolConfig};
-use skymux_proto::{
-    build_client_tls_config, build_https_client_tls_config, build_https_server_tls_config,
-    build_server_tls_config, generate_mtls_pki, EgressPolicy,
+use common::{
+    free_addr, http_get_raw, https_request_raw, loopback_egress_policy, start_test_pool,
+    start_test_pool_with_addr, status_line,
 };
-use skymux_relay::{run_relay, RelayConfig};
+use skymux_client::{run_client_listeners, ClientListenConfig};
+use skymux_proto::{build_https_client_tls_config, build_https_server_tls_config, EgressPolicy};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -15,63 +13,13 @@ use tokio::net::TcpStream;
 
 #[tokio::test]
 async fn control_api_enforces_bearer_auth_and_scrubs_diagnostic_bundle() {
-    let tmp = std::env::temp_dir().join(format!("skymux-auth-int-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    generate_mtls_pki(&tmp, &["127.0.0.1".to_string(), "localhost".to_string()]).unwrap();
+    let (tmp, relay_addr, pool) =
+        start_test_pool_with_addr("ctrl-auth-scrub", loopback_egress_policy()).await;
 
-    let relay_addr = free_addr().await;
     let socks_addr = free_addr().await;
     let http_addr = free_addr().await;
     let ctrl_addr = free_addr().await;
 
-    let srv_tls = build_server_tls_config(
-        &tmp.join("ca.crt"),
-        &tmp.join("relay.crt"),
-        &tmp.join("relay.key"),
-    )
-    .unwrap();
-    let relay_cfg = RelayConfig {
-        listen_addr: relay_addr.to_string(),
-        egress_policy: EgressPolicy {
-            allow_loopback: true,
-            allow_private: false,
-            allowed_ports: None,
-        },
-        mss: Some(1280),
-        dns_cache_ttl_secs: 60,
-        priority_scheduling: true,
-        max_streams_per_carrier: 256,
-        edge_ca_cert: None,
-        zero_knowledge: false,
-        ..RelayConfig::default()
-    };
-    tokio::spawn(async move {
-        let _ = run_relay(relay_cfg, srv_tls).await;
-    });
-    tokio::time::sleep(Duration::from_millis(120)).await;
-
-    let cli_tls = build_client_tls_config(
-        &tmp.join("ca.crt"),
-        &tmp.join("client.crt"),
-        &tmp.join("client.key"),
-    )
-    .unwrap();
-    let pool = CarrierPool::start(
-        PoolConfig {
-            relay_addr: relay_addr.to_string(),
-            server_name: "localhost".to_string(),
-            num_carriers: 2,
-            optimistic_open: true,
-            priority_scheduling: true,
-            blackhole_watchdog: true,
-            mss: Some(1280),
-            auth_token: None,
-            allow_insecure_ws: false,
-            relay_spki_pin_sha256: None,
-        },
-        cli_tls,
-    )
-    .unwrap();
     pool.record_event(
         "carrier_disconnect",
         Some(1),
