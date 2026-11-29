@@ -1,6 +1,6 @@
 use skymux_client::{
     probe_http_via_edge_pinned, probe_http_via_socks_with_policy, run_client_listeners,
-    ClientListenConfig, ParsedProbeUrl, ProbeError,
+    validate_egress_addrs, ClientListenConfig, ParsedProbeUrl, ProbeError,
 };
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_proto::{
@@ -1368,4 +1368,41 @@ async fn control_server_https_tls_protects_authenticated_endpoints_and_requires_
     }
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn validate_egress_addrs_rejects_mixed_public_and_private_dns_records() {
+    let policy = EgressPolicy::default();
+    let public_v4: SocketAddr = "1.1.1.1:80".parse().unwrap();
+    let public_v6: SocketAddr = "[2606:4700:4700::1111]:80".parse().unwrap();
+
+    assert!(validate_egress_addrs(&policy, &[public_v4, public_v6]).is_ok());
+
+    for blocked in [
+        "127.0.0.1:80",
+        "[::1]:80",
+        "[::ffff:127.0.0.1]:80",
+        "169.254.169.254:80",
+        "[fd00:ec2::254]:80",
+        "[::ffff:169.254.169.254]:80",
+        "10.0.0.1:80",
+        "172.16.0.1:80",
+        "192.168.1.1:80",
+        "100.64.0.1:80",
+        "[fc00::1]:80",
+        "[fe80::1]:80",
+        "[::ffff:10.0.0.1]:80",
+    ] {
+        let blocked_addr: SocketAddr = blocked.parse().unwrap();
+        let res_v4 = validate_egress_addrs(&policy, &[public_v4, blocked_addr]);
+        assert!(
+            matches!(res_v4, Err(ProbeError::Blocked(_))),
+            "expected mixed [public_v4, {blocked}] to be blocked, got {res_v4:?}"
+        );
+        let res_v6 = validate_egress_addrs(&policy, &[public_v6, blocked_addr]);
+        assert!(
+            matches!(res_v6, Err(ProbeError::Blocked(_))),
+            "expected mixed [public_v6, {blocked}] to be blocked, got {res_v6:?}"
+        );
+    }
 }

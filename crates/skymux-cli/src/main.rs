@@ -1489,8 +1489,10 @@ mod tests {
                 limits,
                 ..
             } => {
+                let listen_addr =
+                    resolve_relay_ws_listen(listen, Err(std::env::VarError::NotPresent)).unwrap();
                 let cfg = build_relay_config(
-                    listen,
+                    listen_addr,
                     allow_loopback,
                     allow_private,
                     dns_cache_ttl,

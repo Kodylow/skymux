@@ -1269,7 +1269,12 @@ pub async fn resolve_and_validate_probe_target(
     .await
 }
 
-fn validate_egress_addrs(
+/// Validate every resolved address for a diagnostic probe target against `policy`.
+///
+/// Rejects empty DNS responses with [`ProbeError::Internal`] and rejects any list
+/// containing even a single loopback, metadata, private, or disallowed-port address
+/// with [`ProbeError::Blocked`].
+pub fn validate_egress_addrs(
     policy: &EgressPolicy,
     addrs: &[SocketAddr],
 ) -> std::result::Result<(), ProbeError> {
@@ -1286,16 +1291,19 @@ fn validate_egress_addrs(
     Ok(())
 }
 
-pub async fn resolve_and_validate_probe_target_with_deadline(
+async fn resolve_and_validate_probe_target_with_resolver<F, Fut>(
     parsed: &ParsedProbeUrl,
     policy: &EgressPolicy,
     deadline: Instant,
-) -> std::result::Result<Vec<SocketAddr>, ProbeError> {
+    resolver: F,
+) -> std::result::Result<Vec<SocketAddr>, ProbeError>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<Vec<SocketAddr>>>,
+{
     if let Ok(ip) = parsed.host.parse::<IpAddr>() {
         let addr = SocketAddr::new(ip, parsed.port);
-        policy
-            .check_addr(addr)
-            .map_err(|e| ProbeError::Blocked(e.to_string()))?;
+        validate_egress_addrs(policy, &[addr])?;
         return Ok(vec![addr]);
     }
 
@@ -1308,17 +1316,31 @@ pub async fn resolve_and_validate_probe_target_with_deadline(
     }
 
     let wait = remaining_timeout(deadline, Duration::from_secs(5))?;
-    let addrs: Vec<SocketAddr> = tokio::time::timeout(
-        wait,
-        tokio::net::lookup_host((parsed.host.as_str(), parsed.port)),
-    )
-    .await
-    .map_err(|_| ProbeError::Timeout(format!("DNS lookup timed out for {}", parsed.host)))?
-    .map_err(|e| ProbeError::Internal(format!("DNS lookup failed for {}: {e}", parsed.host)))?
-    .collect();
+    let addrs = tokio::time::timeout(wait, resolver(parsed.host.clone(), parsed.port))
+        .await
+        .map_err(|_| ProbeError::Timeout(format!("DNS lookup timed out for {}", parsed.host)))?
+        .map_err(|e| ProbeError::Internal(format!("DNS lookup failed for {}: {e}", parsed.host)))?;
 
     validate_egress_addrs(policy, &addrs)?;
     Ok(addrs)
+}
+
+pub async fn resolve_and_validate_probe_target_with_deadline(
+    parsed: &ParsedProbeUrl,
+    policy: &EgressPolicy,
+    deadline: Instant,
+) -> std::result::Result<Vec<SocketAddr>, ProbeError> {
+    resolve_and_validate_probe_target_with_resolver(
+        parsed,
+        policy,
+        deadline,
+        |host, port| async move {
+            tokio::net::lookup_host((host.as_str(), port))
+                .await
+                .map(Iterator::collect)
+        },
+    )
+    .await
 }
 
 fn parse_http_status_and_location(head: &[u8]) -> (Option<u16>, Option<String>, bool) {
@@ -2423,35 +2445,204 @@ mod tests {
             Err(ProbeError::Internal(_))
         ));
 
-        let public_only: Vec<SocketAddr> = vec!["1.1.1.1:80".parse().unwrap()];
-        assert!(validate_egress_addrs(&policy, &public_only).is_ok());
+        let public_v4: SocketAddr = "1.1.1.1:80".parse().unwrap();
+        let public_v4_alt: SocketAddr = "93.184.216.34:80".parse().unwrap();
+        let public_v6: SocketAddr = "[2606:4700:4700::1111]:80".parse().unwrap();
 
-        let mixed_loopback: Vec<SocketAddr> = vec![
+        // Single-record and dual-stack all-public DNS responses are allowed.
+        assert!(validate_egress_addrs(&policy, &[public_v4]).is_ok());
+        assert!(validate_egress_addrs(&policy, &[public_v6]).is_ok());
+        assert!(validate_egress_addrs(&policy, &[public_v4, public_v6]).is_ok());
+
+        // Mixed public + loopback, metadata, or private IPv4/IPv6 records must be rejected
+        // regardless of position in the DNS answer list.
+        let blocked_addrs: &[&str] = &[
+            // Loopback IPv4, IPv6, and IPv4-mapped IPv6
+            "127.0.0.1:80",
+            "127.0.0.2:80",
+            "[::1]:80",
+            "[::ffff:127.0.0.1]:80",
+            // Cloud metadata & link-local (IPv4, IPv6, IPv4-mapped)
+            "169.254.169.254:80",
+            "[::ffff:169.254.169.254]:80",
+            "[fd00:ec2::254]:80",
+            "100.100.100.200:80",
+            // Private IPv4 (RFC1918, CGNAT, unspecified)
+            "10.0.0.1:80",
+            "172.16.0.1:80",
+            "192.168.1.1:80",
+            "100.64.0.1:80",
+            "0.0.0.0:80",
+            // Private IPv6 (ULA, link-local, unspecified, IPv4-mapped private)
+            "[fc00::1]:80",
+            "[fd12:3456::1]:80",
+            "[fe80::1]:80",
+            "[::]:80",
+            "[::ffff:10.0.0.1]:80",
+            "[::ffff:192.168.1.1]:80",
+        ];
+
+        for blocked_str in blocked_addrs {
+            let blocked: SocketAddr = blocked_str.parse().unwrap();
+            let cases = [
+                vec![public_v4, blocked],
+                vec![blocked, public_v4],
+                vec![public_v6, blocked],
+                vec![public_v4_alt, blocked, public_v6],
+            ];
+            for addrs in cases {
+                let res = validate_egress_addrs(&policy, &addrs);
+                assert!(
+                    matches!(res, Err(ProbeError::Blocked(_))),
+                    "expected mixed DNS response {addrs:?} to be blocked, got {res:?}"
+                );
+            }
+        }
+
+        // Loopback-only relaxation still rejects mixed public + metadata/private addresses.
+        let loopback_only = EgressPolicy {
+            allow_loopback: true,
+            allow_private: false,
+            allowed_ports: None,
+        };
+        assert!(validate_egress_addrs(
+            &loopback_only,
+            &[public_v4, "127.0.0.1:80".parse().unwrap()]
+        )
+        .is_ok());
+        assert!(
+            validate_egress_addrs(&loopback_only, &[public_v6, "[::1]:80".parse().unwrap()])
+                .is_ok()
+        );
+        assert!(matches!(
+            validate_egress_addrs(
+                &loopback_only,
+                &[public_v4, "169.254.169.254:80".parse().unwrap()]
+            ),
+            Err(ProbeError::Blocked(_))
+        ));
+        assert!(matches!(
+            validate_egress_addrs(
+                &loopback_only,
+                &[public_v6, "[fd00::1]:80".parse().unwrap()]
+            ),
+            Err(ProbeError::Blocked(_))
+        ));
+
+        // Port restrictions apply to every address in a multi-record list.
+        let port_80_only = EgressPolicy {
+            allow_loopback: false,
+            allow_private: false,
+            allowed_ports: Some(vec![80]),
+        };
+        assert!(validate_egress_addrs(&port_80_only, &[public_v4, public_v6]).is_ok());
+        assert!(matches!(
+            validate_egress_addrs(
+                &port_80_only,
+                &[public_v4, "93.184.216.34:8080".parse().unwrap()]
+            ),
+            Err(ProbeError::Blocked(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn resolve_and_validate_probe_target_blocks_mixed_dns_records_deterministically() {
+        let policy = EgressPolicy::default();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let parsed = parse_probe_url("http://dual-stack.example.test/status").unwrap();
+
+        // All-public dual-stack resolution succeeds and preserves returned addresses.
+        let public_addrs: Vec<SocketAddr> = vec![
             "1.1.1.1:80".parse().unwrap(),
-            "127.0.0.1:80".parse().unwrap(),
+            "[2606:4700:4700::1111]:80".parse().unwrap(),
         ];
-        assert!(matches!(
-            validate_egress_addrs(&policy, &mixed_loopback),
-            Err(ProbeError::Blocked(_))
-        ));
+        let expected = public_addrs.clone();
+        let resolved = resolve_and_validate_probe_target_with_resolver(
+            &parsed,
+            &policy,
+            deadline,
+            move |_host, _port| async move { Ok(public_addrs) },
+        )
+        .await
+        .expect("all-public dual-stack response should be allowed");
+        assert_eq!(resolved, expected);
 
-        let mixed_metadata: Vec<SocketAddr> = vec![
-            "1.1.1.1:80".parse().unwrap(),
-            "169.254.169.254:80".parse().unwrap(),
+        // Mixed public + blocked responses (loopback, metadata, private IPv4/IPv6) are rejected.
+        let mixed_cases: &[(&str, &[&str])] = &[
+            ("public-v4 + loopback-v4", &["1.1.1.1:80", "127.0.0.1:80"]),
+            ("public-v4 + loopback-v6", &["1.1.1.1:80", "[::1]:80"]),
+            (
+                "public-v6 + mapped-loopback",
+                &["[2606:4700:4700::1111]:80", "[::ffff:127.0.0.1]:80"],
+            ),
+            (
+                "public-v4 + metadata-v4",
+                &["1.1.1.1:80", "169.254.169.254:80"],
+            ),
+            (
+                "public-v4 + metadata-v6",
+                &["1.1.1.1:80", "[fd00:ec2::254]:80"],
+            ),
+            (
+                "public-v6 + private-v4",
+                &["[2606:4700:4700::1111]:80", "10.0.0.1:80"],
+            ),
+            (
+                "public-v4 + private-v6-ula",
+                &["1.1.1.1:80", "[fd12:3456::1]:80"],
+            ),
+            (
+                "public-v4 + private-v6-link-local",
+                &["1.1.1.1:80", "[fe80::1]:80"],
+            ),
+            ("public-v4 + cgnat", &["93.184.216.34:80", "100.64.0.1:80"]),
         ];
-        assert!(matches!(
-            validate_egress_addrs(&policy, &mixed_metadata),
-            Err(ProbeError::Blocked(_))
-        ));
 
-        let mixed_rfc1918: Vec<SocketAddr> = vec![
-            "93.184.216.34:80".parse().unwrap(),
-            "10.0.0.1:80".parse().unwrap(),
-        ];
-        assert!(matches!(
-            validate_egress_addrs(&policy, &mixed_rfc1918),
-            Err(ProbeError::Blocked(_))
-        ));
+        for (label, raw_addrs) in mixed_cases {
+            let addrs: Vec<SocketAddr> = raw_addrs.iter().map(|s| s.parse().unwrap()).collect();
+            let res = resolve_and_validate_probe_target_with_resolver(
+                &parsed,
+                &policy,
+                deadline,
+                move |_host, _port| async move { Ok(addrs) },
+            )
+            .await;
+            assert!(
+                matches!(res, Err(ProbeError::Blocked(_))),
+                "case {label}: expected ProbeError::Blocked, got {res:?}"
+            );
+        }
+
+        // Empty DNS response returns ProbeError::Internal.
+        let empty_res = resolve_and_validate_probe_target_with_resolver(
+            &parsed,
+            &policy,
+            deadline,
+            |_host, _port| async move { Ok(Vec::new()) },
+        )
+        .await;
+        assert!(matches!(empty_res, Err(ProbeError::Internal(_))));
+
+        // Localhost hostnames are blocked before invoking the resolver.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_bg = calls.clone();
+        let localhost_parsed = parse_probe_url("http://sub.localhost/status").unwrap();
+        let localhost_res = resolve_and_validate_probe_target_with_resolver(
+            &localhost_parsed,
+            &policy,
+            deadline,
+            move |_host, _port| async move {
+                calls_bg.fetch_add(1, Ordering::SeqCst);
+                Ok(vec!["1.1.1.1:80".parse().unwrap()])
+            },
+        )
+        .await;
+        assert!(matches!(localhost_res, Err(ProbeError::Blocked(_))));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "localhost must be rejected before DNS resolution"
+        );
     }
 
     #[tokio::test]
