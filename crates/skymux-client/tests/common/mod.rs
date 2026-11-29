@@ -1,0 +1,258 @@
+#![allow(dead_code)]
+
+use skymux_core::{CarrierPool, PoolConfig};
+use skymux_proto::{
+    build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
+    EgressPolicy,
+};
+use skymux_relay::{run_relay, RelayConfig};
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+pub async fn free_addr() -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    l.local_addr().unwrap()
+}
+
+/// Start a tiny in-process HTTP/1.1 origin server with:
+/// - /big       -> 256 KiB deterministic byte stream (verifies priority FIFO integrity)
+/// - /cacheable -> 32 KiB repetitive JSON with `Cache-Control: public, max-age=60`
+/// - /nostore   -> JSON with `Cache-Control: no-store`
+pub async fn start_test_origin() -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_bg = hits.clone();
+
+    tokio::spawn(async move {
+        let big_body: Vec<u8> = (0..(256 * 1024)).map(|i| (i % 251) as u8).collect();
+        let cache_body =
+            "{\"flight\":\"SKYMUX\",\"status\":\"fast\",\"items\":[1,2,3,4,5]}\n".repeat(600);
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let big = big_body.clone();
+            let cb = cache_body.clone();
+            let h = hits_bg.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let Ok(n) = s.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                h.fetch_add(1, Ordering::Relaxed);
+                match path {
+                    "/big" => {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            big.len()
+                        );
+                        let _ = s.write_all(hdr.as_bytes()).await;
+                        let _ = s.write_all(&big).await;
+                    }
+                    "/cacheable" => {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: public, max-age=60\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            cb.len()
+                        );
+                        let _ = s.write_all(hdr.as_bytes()).await;
+                        let _ = s.write_all(cb.as_bytes()).await;
+                    }
+                    _ => {
+                        let body = format!("{{\"hit\":{}}}", h.load(Ordering::Relaxed));
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = s.write_all(hdr.as_bytes()).await;
+                    }
+                }
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+    (addr, hits)
+}
+
+/// Start an in-process HTTP/1.1 origin server that records every raw request head it receives
+/// so tests can assert that proxy credentials and `Proxy-*` headers never leak upstream.
+pub async fn start_header_inspecting_origin() -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured_bg = captured.clone();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let log = captured_bg.clone();
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    let Ok(n) = s.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if raw.windows(4).any(|w| w == b"\r\n\r\n") || raw.len() >= 16 * 1024 {
+                        break;
+                    }
+                }
+                if raw.is_empty() {
+                    return;
+                }
+                let text = String::from_utf8_lossy(&raw).into_owned();
+                log.lock().unwrap().push(text);
+                let body = r#"{"ok":true}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+
+    (addr, captured)
+}
+
+pub async fn http_get_raw(addr: SocketAddr, req_raw: &str) -> Vec<u8> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut s = loop {
+        match TcpStream::connect(addr).await {
+            Ok(stream) => break stream,
+            Err(e) if Instant::now() < deadline => {
+                let _ = e;
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(e) => panic!("failed to connect to {addr}: {e}"),
+        }
+    };
+    s.write_all(req_raw.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    out
+}
+
+pub async fn https_request_raw(
+    addr: SocketAddr,
+    tls_cfg: Arc<rustls::ClientConfig>,
+    server_name: &str,
+    req_raw: &str,
+) -> Vec<u8> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let tcp = loop {
+        match TcpStream::connect(addr).await {
+            Ok(stream) => break stream,
+            Err(e) if Instant::now() < deadline => {
+                let _ = e;
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(e) => panic!("failed to connect to {addr}: {e}"),
+        }
+    };
+    let connector = tokio_rustls::TlsConnector::from(tls_cfg);
+    let sname = parse_server_name(server_name).unwrap();
+    let mut tls = connector.connect(sname, tcp).await.unwrap();
+    tls.write_all(req_raw.as_bytes()).await.unwrap();
+    tls.flush().await.unwrap();
+    let mut out = Vec::new();
+    tls.read_to_end(&mut out).await.unwrap();
+    out
+}
+
+pub fn percent_encode_url(url: &str) -> String {
+    let mut out = String::with_capacity(url.len() * 2);
+    for b in url.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+pub fn status_line(resp: &[u8]) -> String {
+    String::from_utf8_lossy(resp)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+pub async fn start_test_pool(
+    tag: &str,
+    relay_egress: EgressPolicy,
+) -> (std::path::PathBuf, Arc<CarrierPool>) {
+    let tmp = std::env::temp_dir().join(format!("skymux-int-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    generate_mtls_pki(&tmp, &["127.0.0.1".to_string(), "localhost".to_string()]).unwrap();
+
+    let relay_addr = free_addr().await;
+    let srv_tls = build_server_tls_config(
+        &tmp.join("ca.crt"),
+        &tmp.join("relay.crt"),
+        &tmp.join("relay.key"),
+    )
+    .unwrap();
+    let relay_cfg = RelayConfig {
+        listen_addr: relay_addr.to_string(),
+        egress_policy: relay_egress,
+        mss: Some(1280),
+        dns_cache_ttl_secs: 60,
+        priority_scheduling: true,
+        max_streams_per_carrier: 256,
+        edge_ca_cert: None,
+        zero_knowledge: false,
+        ..RelayConfig::default()
+    };
+    tokio::spawn(async move {
+        let _ = run_relay(relay_cfg, srv_tls).await;
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let cli_tls = build_client_tls_config(
+        &tmp.join("ca.crt"),
+        &tmp.join("client.crt"),
+        &tmp.join("client.key"),
+    )
+    .unwrap();
+    let pool = CarrierPool::start(
+        PoolConfig {
+            relay_addr: relay_addr.to_string(),
+            server_name: "localhost".to_string(),
+            num_carriers: 2,
+            optimistic_open: true,
+            priority_scheduling: true,
+            blackhole_watchdog: true,
+            mss: Some(1280),
+            auth_token: None,
+            allow_insecure_ws: false,
+            relay_spki_pin_sha256: None,
+        },
+        cli_tls,
+    )
+    .unwrap();
+    (tmp, pool)
+}

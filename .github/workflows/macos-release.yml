@@ -79,7 +79,9 @@ jobs:
           codesign --force --deep --sign - "$APP"
 
           mkdir -p release-assets
-          TAG_SUFFIX="${GITHUB_REF_NAME:-main}"
+          RAW_SUFFIX="${GITHUB_REF_NAME:-main}"
+          TAG_SUFFIX="$(printf '%s' "$RAW_SUFFIX" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//; s/-$//')"
+          TAG_SUFFIX="${TAG_SUFFIX:-${GITHUB_RUN_ID:-build}}"
           (cd dist && zip -qry "../release-assets/skymux-${TAG_SUFFIX}-macos-arm64.zip" SkyMux.app)
           ls -lh release-assets/
 
