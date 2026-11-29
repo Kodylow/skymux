@@ -622,6 +622,61 @@ def write_fake_skymux(path):
                 srv.server_close()
                 return
 
+            if cmd == "replit-run":
+                if mode == "fail":
+                    sys.exit(45)
+                if mode == "hang":
+                    while not stop.wait(0.1):
+                        pass
+                    return
+                port = int(get_opt(args, "--port"))
+
+                class FakePreviewHandler(http.server.BaseHTTPRequestHandler):
+                    def do_GET(self):
+                        self._handle()
+
+                    def do_POST(self):
+                        self._handle()
+
+                    def do_CONNECT(self):
+                        self._send(403, "application/json", b'{"error":"forbidden"}\\n')
+
+                    def _send(self, code, ctype, body):
+                        self.send_response(code)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                    def _handle(self):
+                        if self.path.startswith("http://") or self.path.startswith("https://"):
+                            self._send(403, "application/json", b'{"error":"forbidden"}\\n')
+                            return
+                        if self.path == "/health":
+                            self._send(200, "application/json", b'{"ok":true}\\n')
+                        elif self.path in ("/status", "/metrics"):
+                            self._send(200, "application/json", json.dumps({"path": self.path}).encode("utf-8"))
+                        else:
+                            self._send(403, "application/json", b'{"error":"forbidden"}\\n')
+
+                    def log_message(self, *_args):
+                        pass
+
+                srv = http.server.ThreadingHTTPServer(("0.0.0.0", port), FakePreviewHandler)
+                srv.daemon_threads = True
+                t_srv = threading.Thread(
+                    target=srv.serve_forever,
+                    kwargs={"poll_interval": 0.05},
+                    daemon=True,
+                )
+                t_srv.start()
+                while not stop.wait(0.05):
+                    pass
+                srv.shutdown()
+                srv.server_close()
+                return
+
             if cmd == "relay-ws":
                 argv_log = os.environ.get("FAKE_SKYMUX_ARGV_LOG")
                 if argv_log:
@@ -1152,48 +1207,16 @@ class ReplitGatewayStubTests(unittest.TestCase):
             stderr=subprocess.PIPE,
             text=True,
         )
-        origin_ports = []
         child_pids = []
         try:
             wait_for_ready(proc, preview_port, timeout=15.0)
 
-            geo_dirs = list(self.state_dir.glob("skymux-geo-*"))
-            self.assertEqual(len(geo_dirs), 1)
-
             pids_by_role = dict(self._logged_pids())
-            relay_listeners = get_process_listening_sockets(
-                pids_by_role["relay"]
+            self.assertIn("replit-run", pids_by_role)
+            child_listeners = get_process_listening_sockets(
+                pids_by_role["replit-run"]
             )
-            client_listeners = get_process_listening_sockets(
-                pids_by_role["client"]
-            )
-            supervisor_listeners = get_process_listening_sockets(proc.pid)
-
-            self.assertEqual(relay_listeners, [("127.0.0.1", relay_port)])
-            self.assertEqual(
-                client_listeners,
-                sorted([
-                    ("127.0.0.1", socks_port),
-                    ("127.0.0.1", http_port),
-                    ("127.0.0.1", accel_port),
-                    ("127.0.0.1", control_port),
-                ]),
-            )
-            self.assertIn(("0.0.0.0", preview_port), supervisor_listeners)
-            self.assertIn(("127.0.0.1", sim_port), supervisor_listeners)
-            non_preview_supervisor = [
-                (ip, p) for ip, p in supervisor_listeners if p != preview_port
-            ]
-            for ip, _p in non_preview_supervisor:
-                self.assertEqual(
-                    ip, "127.0.0.1",
-                    f"Non-loopback listener on supervisor: {non_preview_supervisor}",
-                )
-            origin_ports = [p for _ip, p in non_preview_supervisor if p != sim_port]
-            self.assertEqual(
-                len(origin_ports), 4,
-                f"Expected 4 origin cluster listeners, got {origin_ports}",
-            )
+            self.assertIn(("0.0.0.0", preview_port), child_listeners)
 
             status, headers, body = raw_http_request(
                 preview_port, "GET", "/health"
@@ -1224,7 +1247,7 @@ class ReplitGatewayStubTests(unittest.TestCase):
                 pid_exists(pid),
                 f"Orphan child process {pid} still alive after SIGTERM",
             )
-        self._assert_clean_after_exit(ports + origin_ports)
+        self._assert_clean_after_exit(ports)
 
     def test_geo_demo_defaults_use_ephemeral_ports_when_19840_occupied(self):
         preview_port = allocate_ephemeral_ports(1)[0]
@@ -1262,27 +1285,16 @@ class ReplitGatewayStubTests(unittest.TestCase):
             try:
                 wait_for_ready(proc, preview_port, timeout=15.0)
                 pids_by_role = dict(self._logged_pids())
-                client_listeners = get_process_listening_sockets(
-                    pids_by_role["client"]
+                self.assertIn("replit-run", pids_by_role)
+                child_listeners = get_process_listening_sockets(
+                    pids_by_role["replit-run"]
                 )
-                relay_listeners = get_process_listening_sockets(
-                    pids_by_role["relay"]
-                )
-                supervisor_listeners = get_process_listening_sockets(proc.pid)
-
-                self.assertEqual(len(relay_listeners), 1)
-                self.assertEqual(relay_listeners[0][0], "127.0.0.1")
-                self.assertEqual(len(client_listeners), 4)
-                for ip, port in client_listeners:
-                    self.assertEqual(ip, "127.0.0.1")
+                for _ip, port in child_listeners:
                     self.assertNotEqual(
                         port, 19840,
                         "geo-demo must not hardcode control port 19840",
                     )
-                for ip, port in supervisor_listeners:
-                    self.assertEqual(ip, "127.0.0.1")
                     all_ports.append(port)
-                all_ports.extend(p for _ip, p in relay_listeners + client_listeners)
 
                 status, _, body = raw_http_request(
                     preview_port, "GET", "/health"
@@ -1759,10 +1771,10 @@ class ReplitRealSkymuxIntegrationTests(unittest.TestCase):
         ports = allocate_ephemeral_ports(7)
         (
             preview_port,
-            relay_port,
-            socks_port,
-            http_port,
-            control_port,
+            _relay_port,
+            _socks_port,
+            _http_port,
+            _control_port,
             accel_port,
             sim_port,
         ) = ports
@@ -1785,57 +1797,37 @@ class ReplitRealSkymuxIntegrationTests(unittest.TestCase):
             stderr=subprocess.PIPE,
             text=True,
         )
-        relay_pid = None
-        client_pid = None
-        origin_ports = []
         observed_child_pids = []
+        observed_ports = [preview_port]
         try:
             wait_for_ready(proc, preview_port, timeout=20.0)
-            relay_pid, client_pid = self._find_relay_and_client(proc.pid)
-
-            # Temp dir should exist while running
-            geo_dirs = list(self.state_dir.glob("skymux-geo-*"))
-            self.assertEqual(len(geo_dirs), 1)
-
-            # Verify strict 127.0.0.1 binding for relay, proxy, accelerator,
-            # control, simulator, and origin cluster listeners.
-            relay_listeners = get_process_listening_sockets(relay_pid)
-            client_listeners = get_process_listening_sockets(client_pid)
-            supervisor_listeners = get_process_listening_sockets(proc.pid)
-
+            children = find_child_processes(proc.pid)
             self.assertEqual(
-                relay_listeners,
-                [("127.0.0.1", relay_port)],
-                f"GEO relay bound unexpected sockets: {relay_listeners}",
+                len(children),
+                1,
+                f"Expected delegated Rust skymux replit-run child, got {children}",
             )
-            self.assertEqual(
-                client_listeners,
-                sorted([
-                    ("127.0.0.1", socks_port),
-                    ("127.0.0.1", http_port),
-                    ("127.0.0.1", accel_port),
-                    ("127.0.0.1", control_port),
-                ]),
-                f"GEO client bound unexpected sockets: {client_listeners}",
-            )
-            for ip, _p in relay_listeners + client_listeners:
-                self.assertEqual(ip, "127.0.0.1")
+            rust_pid = children[0][0]
+            observed_child_pids = [pid for pid, _args in children]
 
-            self.assertIn(("0.0.0.0", preview_port), supervisor_listeners)
-            self.assertIn(("127.0.0.1", sim_port), supervisor_listeners)
-            non_preview_supervisor = [
-                (ip, p) for ip, p in supervisor_listeners if p != preview_port
+            # Verify Preview binds 0.0.0.0:preview_port and all internal
+            # listeners (relay, client, simulator, origins) stay on 127.0.0.1.
+            rust_listeners = get_process_listening_sockets(rust_pid)
+            self.assertIn(("0.0.0.0", preview_port), rust_listeners)
+            internal_listeners = [
+                (ip, p) for ip, p in rust_listeners if p != preview_port
             ]
-            for ip, _p in non_preview_supervisor:
+            self.assertGreaterEqual(
+                len(internal_listeners),
+                5,
+                f"Expected internal GEO listeners on Rust child, got {internal_listeners}",
+            )
+            for ip, p in internal_listeners:
                 self.assertEqual(
                     ip, "127.0.0.1",
-                    f"GEO supervisor bound non-loopback internal socket: {non_preview_supervisor}",
+                    f"GEO child bound non-loopback internal socket: {internal_listeners}",
                 )
-            origin_ports = [p for _ip, p in non_preview_supervisor if p != sim_port]
-            self.assertEqual(
-                len(origin_ports), 4,
-                f"Expected 4 GEO origin cluster listeners, got {origin_ports}",
-            )
+                observed_ports.append(p)
 
             # Verify Preview dashboard routes work and proxy paths are rejected
             status, headers, body = raw_http_request(
@@ -1862,13 +1854,7 @@ class ReplitRealSkymuxIntegrationTests(unittest.TestCase):
                 status, _, _ = raw_http_request(preview_port, method, target)
                 self.assertEqual(status, 403)
 
-            # Snapshot all children (relay, client, any in-flight curl procs)
-            observed_child_pids = [
-                pid for pid, _args in find_child_processes(proc.pid)
-            ]
-
-            # SIGTERM must cleanly stop relay, client, simulator, origin cluster,
-            # and any background traffic generators.
+            # SIGTERM must cleanly stop the delegated Rust GEO demo process.
             proc.send_signal(signal.SIGTERM)
             proc.communicate(timeout=15)
         finally:
@@ -1878,7 +1864,7 @@ class ReplitRealSkymuxIntegrationTests(unittest.TestCase):
                     proc.communicate(timeout=5)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-                    for child_pid in filter(None, [relay_pid, client_pid]):
+                    for child_pid in observed_child_pids:
                         try:
                             os.kill(child_pid, signal.SIGKILL)
                         except ProcessLookupError:
@@ -1886,10 +1872,7 @@ class ReplitRealSkymuxIntegrationTests(unittest.TestCase):
                     proc.communicate(timeout=5)
 
         self.assertEqual(proc.returncode, 0)
-        all_pids = sorted(
-            set(filter(None, [relay_pid, client_pid] + observed_child_pids))
-        )
-        self._assert_all_cleaned(ports + origin_ports, all_pids)
+        self._assert_all_cleaned(sorted(set(observed_ports)), observed_child_pids)
 
 
 def load_replit_run_module():

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{RwLock, Semaphore};
 use tracing::{debug, info};
@@ -21,6 +21,9 @@ pub const MAX_PROBE_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_MAX_CONCURRENT_PROBES: usize = 1;
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CONTROL_HEADER_BYTES: usize = 8192;
+const MAX_PROXY_HEADER_LINE_BYTES: usize = 8 * 1024;
+const MAX_PROXY_HEADER_COUNT: usize = 100;
+const PROXY_HEADER_LINE_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct CachedResponse {
     raw_http: Bytes,
@@ -371,28 +374,145 @@ async fn handle_socks5(mut local: TcpStream, pool: Arc<CarrierPool>) -> Result<(
     bridge_stream(local, stream, pool, &host, port, None).await
 }
 
+#[derive(Debug)]
+enum HeaderReadError {
+    Timeout,
+    LineTooLong(usize),
+    TooManyHeaders(usize),
+    InvalidUtf8,
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for HeaderReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HeaderReadError::Timeout => f.write_str("timed out reading HTTP header line"),
+            HeaderReadError::LineTooLong(max) => {
+                write!(f, "HTTP header line exceeded maximum length ({max} bytes)")
+            }
+            HeaderReadError::TooManyHeaders(max) => {
+                write!(f, "HTTP request exceeded maximum header count ({max})")
+            }
+            HeaderReadError::InvalidUtf8 => f.write_str("invalid UTF-8 in HTTP header line"),
+            HeaderReadError::Io(e) => write!(f, "I/O error reading HTTP headers: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for HeaderReadError {}
+
+impl From<std::io::Error> for HeaderReadError {
+    fn from(e: std::io::Error) -> Self {
+        HeaderReadError::Io(e)
+    }
+}
+
+impl HeaderReadError {
+    fn http_error_response(&self) -> Option<&'static [u8]> {
+        match self {
+            HeaderReadError::Timeout => {
+                Some(b"HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n")
+            }
+            HeaderReadError::LineTooLong(_) | HeaderReadError::TooManyHeaders(_) => {
+                Some(b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n")
+            }
+            HeaderReadError::InvalidUtf8 => {
+                Some(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+            }
+            HeaderReadError::Io(_) => None,
+        }
+    }
+}
+
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+    timeout: Duration,
+) -> std::result::Result<Option<String>, HeaderReadError> {
+    let mut buf = Vec::with_capacity(256);
+    tokio::time::timeout(timeout, async {
+        loop {
+            let available = reader.fill_buf().await?;
+            if available.is_empty() {
+                if buf.is_empty() {
+                    return Ok(None);
+                }
+                let s = String::from_utf8(buf).map_err(|_| HeaderReadError::InvalidUtf8)?;
+                return Ok(Some(s));
+            }
+            if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+                let take = pos + 1;
+                if buf.len() + take > max_bytes {
+                    return Err(HeaderReadError::LineTooLong(max_bytes));
+                }
+                buf.extend_from_slice(&available[..take]);
+                reader.consume(take);
+                let s = String::from_utf8(buf).map_err(|_| HeaderReadError::InvalidUtf8)?;
+                return Ok(Some(s));
+            }
+            let len = available.len();
+            if buf.len() + len > max_bytes {
+                return Err(HeaderReadError::LineTooLong(max_bytes));
+            }
+            buf.extend_from_slice(available);
+            reader.consume(len);
+        }
+    })
+    .await
+    .map_err(|_| HeaderReadError::Timeout)?
+}
+
+async fn read_bounded_http_head<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_line_bytes: usize,
+    max_headers: usize,
+    line_timeout: Duration,
+) -> std::result::Result<Option<(String, Vec<String>)>, HeaderReadError> {
+    let Some(req_line) = read_bounded_line(reader, max_line_bytes, line_timeout).await? else {
+        return Ok(None);
+    };
+    let mut headers = Vec::new();
+    loop {
+        let Some(hl) = read_bounded_line(reader, max_line_bytes, line_timeout).await? else {
+            break;
+        };
+        if hl == "\r\n" || hl == "\n" {
+            break;
+        }
+        if headers.len() >= max_headers {
+            return Err(HeaderReadError::TooManyHeaders(max_headers));
+        }
+        headers.push(hl);
+    }
+    Ok(Some((req_line, headers)))
+}
+
 async fn handle_http(local: TcpStream, pool: Arc<CarrierPool>) -> Result<()> {
     let mut br = BufReader::new(local);
-    let mut req_line = String::new();
-    let n = tokio::time::timeout(Duration::from_secs(10), br.read_line(&mut req_line)).await??;
-    if n == 0 {
+    let Some((req_line, headers)) = (match read_bounded_http_head(
+        &mut br,
+        MAX_PROXY_HEADER_LINE_BYTES,
+        MAX_PROXY_HEADER_COUNT,
+        PROXY_HEADER_LINE_TIMEOUT,
+    )
+    .await
+    {
+        Ok(head) => head,
+        Err(e) => {
+            let mut local = br.into_inner();
+            if let Some(resp) = e.http_error_response() {
+                let _ = local.write_all(resp).await;
+            }
+            return Err(e.into());
+        }
+    }) else {
         return Ok(());
-    }
+    };
     let parts: Vec<&str> = req_line.split_whitespace().collect();
     if parts.len() < 3 {
         return Err(anyhow!("malformed HTTP proxy request line"));
     }
     let (method, target, proto) = (parts[0], parts[1], parts[2]);
-
-    let mut headers = Vec::new();
-    loop {
-        let mut hl = String::new();
-        let m = br.read_line(&mut hl).await?;
-        if m == 0 || hl == "\r\n" || hl == "\n" {
-            break;
-        }
-        headers.push(hl);
-    }
 
     let mut local = br.into_inner();
     if method.eq_ignore_ascii_case("CONNECT") {
@@ -698,26 +818,35 @@ async fn handle_accel_edge(
     cache: Arc<EdgeCache>,
 ) -> Result<()> {
     let mut br = BufReader::new(local);
-    let mut req_line = String::new();
-    let n = tokio::time::timeout(Duration::from_secs(10), br.read_line(&mut req_line)).await??;
-    if n == 0 {
+    let Some((req_line, raw_headers)) = (match read_bounded_http_head(
+        &mut br,
+        MAX_PROXY_HEADER_LINE_BYTES,
+        MAX_PROXY_HEADER_COUNT,
+        PROXY_HEADER_LINE_TIMEOUT,
+    )
+    .await
+    {
+        Ok(head) => head,
+        Err(e) => {
+            let mut local = br.into_inner();
+            if let Some(resp) = e.http_error_response() {
+                let _ = local.write_all(resp).await;
+            }
+            return Err(e.into());
+        }
+    }) else {
         return Ok(());
-    }
+    };
     let parts: Vec<&str> = req_line.split_whitespace().collect();
     if parts.len() < 3 {
         return Err(anyhow!("malformed 1-RTT edge request line"));
     }
     let (method, target) = (parts[0].to_string(), parts[1].to_string());
 
-    let mut headers = Vec::new();
+    let mut headers = Vec::with_capacity(raw_headers.len());
     let mut content_len: usize = 0;
     let mut has_auth_or_nocache = false;
-    loop {
-        let mut hl = String::new();
-        let m = br.read_line(&mut hl).await?;
-        if m == 0 || hl == "\r\n" || hl == "\n" {
-            break;
-        }
+    for hl in raw_headers {
         if let Some((k, v)) = hl.split_once(':') {
             let kt = k.trim().to_string();
             let vt = v.trim().to_string();
@@ -738,7 +867,9 @@ async fn handle_accel_edge(
 
     let mut body = vec![0u8; content_len];
     if content_len > 0 {
-        br.read_exact(&mut body).await?;
+        tokio::time::timeout(PROXY_HEADER_LINE_TIMEOUT, br.read_exact(&mut body))
+            .await
+            .map_err(|_| anyhow!("timed out reading 1-RTT edge request body"))??;
     }
     let mut local = br.into_inner();
 
@@ -1683,16 +1814,68 @@ fn is_sensitive_control_path(path: &str) -> bool {
     )
 }
 
-fn sanitize_pac_host(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
-        .collect();
-    if cleaned.is_empty() {
-        "127.0.0.1".to_string()
-    } else {
-        cleaned
+fn is_valid_hostname(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
     }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label.as_bytes()[0].is_ascii_alphanumeric()
+            && label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+fn sanitize_pac_host(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return "127.0.0.1".to_string();
+    }
+
+    if let Some(after_open) = trimmed.strip_prefix('[') {
+        let Some(close_idx) = after_open.find(']') else {
+            return "127.0.0.1".to_string();
+        };
+        let ip_part = &after_open[..close_idx];
+        let rest = &after_open[close_idx + 1..];
+        if !rest.is_empty() {
+            let Some(port_str) = rest.strip_prefix(':') else {
+                return "127.0.0.1".to_string();
+            };
+            if port_str.parse::<u16>().ok().filter(|&p| p > 0).is_none() {
+                return "127.0.0.1".to_string();
+            }
+        }
+        return match ip_part.parse::<Ipv6Addr>() {
+            Ok(v6) => format!("[{v6}]"),
+            Err(_) => "127.0.0.1".to_string(),
+        };
+    }
+
+    if let Ok(v6) = trimmed.parse::<Ipv6Addr>() {
+        return format!("[{v6}]");
+    }
+
+    let host_part = match trimmed.rsplit_once(':') {
+        Some((h, port_str)) => {
+            if port_str.parse::<u16>().ok().filter(|&p| p > 0).is_none() {
+                return "127.0.0.1".to_string();
+            }
+            h
+        }
+        None => trimmed,
+    };
+
+    if let Ok(v4) = host_part.parse::<Ipv4Addr>() {
+        return v4.to_string();
+    }
+    if is_valid_hostname(host_part) {
+        return host_part.to_string();
+    }
+    "127.0.0.1".to_string()
 }
 
 fn parse_probe_query(query: Option<&str>) -> std::result::Result<(String, usize), ProbeError> {
@@ -1782,8 +1965,13 @@ async fn write_control_response(
     extra_headers: &[(&str, &str)],
     body: &str,
 ) -> Result<()> {
+    let csp = if content_type.starts_with("text/html") {
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    } else {
+        "default-src 'none'; frame-ancestors 'none'"
+    };
     let mut resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: {csp}\r\nContent-Length: {}\r\nConnection: close\r\n",
         body.len()
     );
     for (k, v) in extra_headers {
@@ -1822,14 +2010,7 @@ async fn handle_control_http(mut stream: TcpStream, state: Arc<ControlServerStat
     let host_header = headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("host"))
-        .map(|(_, v)| {
-            if let Some(rest) = v.strip_prefix('[') {
-                if let Some(end) = rest.find(']') {
-                    return sanitize_pac_host(&v[..=end + 1]);
-                }
-            }
-            sanitize_pac_host(v.split(':').next().unwrap_or("127.0.0.1"))
-        })
+        .map(|(_, v)| sanitize_pac_host(v))
         .unwrap_or_else(|| "127.0.0.1".to_string());
 
     match path {
@@ -2319,5 +2500,132 @@ mod tests {
         assert!(!is_control_authorized(&bearer_ok, Some("wrong")));
         assert!(!is_control_authorized(&[], Some("my-token-123")));
         assert!(is_control_authorized(&[], None));
+    }
+
+    #[test]
+    fn sanitize_pac_host_accepts_valid_hosts_and_rejects_injection() {
+        assert_eq!(sanitize_pac_host("127.0.0.1"), "127.0.0.1");
+        assert_eq!(sanitize_pac_host("192.168.1.42:19840"), "192.168.1.42");
+        assert_eq!(sanitize_pac_host("localhost:19840"), "localhost");
+        assert_eq!(
+            sanitize_pac_host("cabin-hub.local:19840"),
+            "cabin-hub.local"
+        );
+        assert_eq!(sanitize_pac_host("[::1]:19840"), "[::1]");
+        assert_eq!(sanitize_pac_host("[::1]"), "[::1]");
+        assert_eq!(sanitize_pac_host("::1"), "[::1]");
+        assert_eq!(sanitize_pac_host("[fe80::1]:8080"), "[fe80::1]");
+
+        let malicious = [
+            "",
+            "   ",
+            "evil.com\"; alert(1); //",
+            "127.0.0.1:19840\"; alert(1); //",
+            "192.168.1.42:19840\"; PROXY attacker.com:8080; //",
+            "[::1]\";alert(1)//",
+            "[::1]:19840\";alert(1)//",
+            "evil.com/path",
+            "evil.com\r\nX-Injected: 1",
+            "evil.com proxy.attacker.com",
+            "192.168.1.1:0",
+            "192.168.1.1:99999",
+            "192.168.1.1:notaport",
+            "[not-an-ipv6]:19840",
+            "-leading-dash.local",
+            "trailing-dash-.local",
+            "double..dot.local",
+            ".leading.dot",
+            "trailing.dot.",
+        ];
+        for payload in malicious {
+            assert_eq!(
+                sanitize_pac_host(payload),
+                "127.0.0.1",
+                "expected malicious/invalid Host {payload:?} to fall back to 127.0.0.1"
+            );
+        }
+
+        let too_long = format!("{}.com", "a".repeat(251));
+        assert_eq!(sanitize_pac_host(&too_long), "127.0.0.1");
+    }
+
+    #[tokio::test]
+    async fn read_bounded_http_head_enforces_line_length_count_and_timeout() {
+        let valid = b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nUser-Agent: test\r\n\r\n";
+        let mut rd = BufReader::new(&valid[..]);
+        let (req, hdrs) = read_bounded_http_head(&mut rd, 1024, 10, Duration::from_secs(1))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(req, "CONNECT example.com:443 HTTP/1.1\r\n");
+        assert_eq!(hdrs.len(), 2);
+
+        // Oversized request line
+        let long_req = format!("GET /{} HTTP/1.1\r\n\r\n", "a".repeat(200));
+        let mut rd = BufReader::new(long_req.as_bytes());
+        let err = read_bounded_http_head(&mut rd, 64, 10, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HeaderReadError::LineTooLong(64)));
+
+        // Oversized header line
+        let long_hdr = format!("GET / HTTP/1.1\r\nX-Big: {}\r\n\r\n", "b".repeat(200));
+        let mut rd = BufReader::new(long_hdr.as_bytes());
+        let err = read_bounded_http_head(&mut rd, 64, 10, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HeaderReadError::LineTooLong(64)));
+
+        // Too many headers
+        let mut many_hdrs = String::from("GET / HTTP/1.1\r\n");
+        for i in 0..5 {
+            many_hdrs.push_str(&format!("X-H-{i}: v\r\n"));
+        }
+        many_hdrs.push_str("\r\n");
+        let mut rd = BufReader::new(many_hdrs.as_bytes());
+        let err = read_bounded_http_head(&mut rd, 1024, 3, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HeaderReadError::TooManyHeaders(3)));
+
+        // Slowloris / per-line timeout
+        let (mut writer, reader) = tokio::io::duplex(64);
+        writer
+            .write_all(b"GET / HTTP/1.1\r\nX-Slow: ")
+            .await
+            .unwrap();
+        let mut rd = BufReader::new(reader);
+        let err = read_bounded_http_head(&mut rd, 1024, 10, Duration::from_millis(50))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HeaderReadError::Timeout));
+        drop(writer);
+    }
+
+    #[tokio::test]
+    async fn control_response_sets_security_headers_and_flight_deck_avoids_inner_html() {
+        assert!(
+            !FLIGHT_DECK_HTML.contains("innerHTML"),
+            "Flight Deck must render dynamic elements via safe DOM APIs, not innerHTML"
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            write_control_response(&mut s, "200 OK", "text/html; charset=utf-8", &[], "ok")
+                .await
+                .unwrap();
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let mut buf = Vec::new();
+        client.read_to_end(&mut buf).await.unwrap();
+        server.await.unwrap();
+        let resp = String::from_utf8(buf).unwrap();
+        assert!(resp.contains("X-Content-Type-Options: nosniff\r\n"));
+        assert!(resp.contains("X-Frame-Options: DENY\r\n"));
+        assert!(resp.contains("Referrer-Policy: no-referrer\r\n"));
+        assert!(resp.contains("Content-Security-Policy: default-src 'none';"));
+        assert!(resp.contains("frame-ancestors 'none'"));
     }
 }

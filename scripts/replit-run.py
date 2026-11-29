@@ -4,9 +4,9 @@
 Modes (selected via SKYMUX_MODE):
   - demo (default): local mTLS 1.3 relay + client + allowlisted Flight Deck
     preview on 0.0.0.0:$PORT (default 5000).
-  - geo-demo: 600 ms GEO satellite simulator (eval/geo_sim.py) with live
-    carrier blackholes and hedged race failovers behind the same allowlisted
-    Flight Deck preview.
+  - geo-demo: delegates to the pure-Rust 600 ms GEO satellite simulator
+    (`skymux replit-run --mode geo-demo`) with live carrier blackholes and
+    hedged race failovers behind the allowlisted Flight Deck preview.
   - relay-ws: production WebSocket relay (`skymux relay-ws`) on 0.0.0.0:$PORT
     using SKYMUX_AUTH_TOKEN from Replit Secrets (also auto-selected when
     REPLIT_DEPLOYMENT=1 and SKYMUX_AUTH_TOKEN is set).
@@ -487,224 +487,39 @@ def run_geo_demo(config=None, stop=None, binary=BIN):
     if stop is None:
         stop = threading.Event()
 
-    ports = _resolve_geo_ports(config)
-    relay_port = ports["relay"]
-    sim_port = ports["sim"]
-    socks_port = ports["socks"]
-    http_port = ports["http"]
-    accel_port = ports["accel"]
-    ctrl_port = ports["control"]
+    _resolve_geo_ports(config)
+    if stop.is_set():
+        return
 
-    eval_dir = str(ROOT / "eval")
-    if eval_dir not in sys.path:
-        sys.path.insert(0, eval_dir)
-    from geo_sim import GeoLinkSimulator, LinkProfile
-    from origin_fixtures import OriginCluster, generate_test_pki
-
-    async def _run():
-        processes = []
-        bg_procs = set()
-        config.state_dir.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="skymux-geo-", dir=config.state_dir) as td:
-            cluster = None
-            sim = None
-            server = None
-            thread = None
+    env = os.environ.copy()
+    env["SKYMUX_MODE"] = "geo-demo"
+    env["PORT"] = str(config.preview_port)
+    proc = subprocess.Popen(
+        [
+            str(config.binary),
+            "replit-run",
+            "--mode",
+            "geo-demo",
+            "--port",
+            str(config.preview_port),
+        ],
+        env=env,
+    )
+    try:
+        while not stop.wait(config.poll_interval):
+            rc = proc.poll()
+            if rc is not None:
+                raise RuntimeError(
+                    f"SkyMux geo-demo exited unexpectedly (code {rc})"
+                )
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
             try:
-                if stop.is_set():
-                    return
-                pki = os.path.join(td, "pki")
-                os.makedirs(pki, exist_ok=True)
-                subprocess.run(
-                    [str(config.binary), "keygen", "--out-dir", pki, "--san", "localhost", "--san", "127.0.0.1"],
-                    check=True,
-                    stdout=subprocess.DEVNULL,
-                )
-                if stop.is_set():
-                    return
-                ca_crt, srv_crt, srv_key = generate_test_pki(td)
-                if stop.is_set():
-                    return
-                cluster = OriginCluster(srv_crt, srv_key)
-                origin_ports = await cluster.start(count=4)
-                sim = GeoLinkSimulator(
-                    "127.0.0.1",
-                    sim_port,
-                    "127.0.0.1",
-                    relay_port,
-                    LinkProfile(one_way_ms=300.0, jitter_ms=20.0, bandwidth_mbps=3.0),
-                )
-                await sim.start()
-                if stop.is_set():
-                    return
-                relay = subprocess.Popen([
-                    str(config.binary), "relay", "--listen", f"127.0.0.1:{relay_port}",
-                    "--ca-cert", f"{pki}/ca.crt",
-                    "--cert", f"{pki}/relay.crt",
-                    "--key", f"{pki}/relay.key",
-                    "--allow-loopback",
-                    "--edge-ca-cert", ca_crt,
-                ])
-                processes.append(relay)
-                if not wait_port(relay_port, relay, timeout=config.startup_timeout, stop=stop):
-                    return
-                client = subprocess.Popen([
-                    str(config.binary), "client", "--relay", f"127.0.0.1:{sim_port}",
-                    "--server-name", "localhost",
-                    "--ca-cert", f"{pki}/ca.crt",
-                    "--cert", f"{pki}/client.crt",
-                    "--key", f"{pki}/client.key",
-                    "--carriers", "8",
-                    "--socks-listen", f"127.0.0.1:{socks_port}",
-                    "--http-listen", f"127.0.0.1:{http_port}",
-                    "--accel-listen", f"127.0.0.1:{accel_port}",
-                    "--control-listen", f"127.0.0.1:{ctrl_port}",
-                ])
-                processes.append(client)
-                for client_port in (socks_port, http_port, accel_port, ctrl_port):
-                    if not wait_port(client_port, client, timeout=config.startup_timeout, stop=stop):
-                        return
-                server = PreviewServer(
-                    (config.preview_host, config.preview_port),
-                    Preview,
-                    control_port=ctrl_port,
-                )
-                thread = threading.Thread(
-                    target=server.serve_forever,
-                    kwargs={"poll_interval": 0.1},
-                    daemon=True,
-                )
-                thread.start()
-                print(
-                    f"SkyMux Preview :{config.preview_port} — 600 ms GEO satellite simulator demo "
-                    "(8 carriers, simulated blackholes + race recovery).",
-                    flush=True,
-                )
-
-                async def _terminate_async_proc(proc):
-                    if proc.returncode is not None:
-                        return
-                    try:
-                        proc.terminate()
-                    except ProcessLookupError:
-                        return
-                    try:
-                        await asyncio.wait_for(proc.wait(), timeout=1.0)
-                    except asyncio.TimeoutError:
-                        try:
-                            proc.kill()
-                        except ProcessLookupError:
-                            return
-                        await proc.wait()
-
-                async def curl_bg(url, proxy=None):
-                    if stop.is_set():
-                        return
-                    cmd = ["curl", "-sS", "-o", "/dev/null", "--max-time", "8"]
-                    if url.startswith("https://"):
-                        cmd += ["--cacert", ca_crt]
-                    if proxy:
-                        cmd += ["--noproxy", "", "--proxy", proxy]
-                    cmd.append(url)
-                    proc = await asyncio.create_subprocess_exec(
-                        *cmd,
-                        stdout=asyncio.subprocess.DEVNULL,
-                        stderr=asyncio.subprocess.DEVNULL,
-                    )
-                    bg_procs.add(proc)
-                    try:
-                        await proc.communicate()
-                    except asyncio.CancelledError:
-                        await _terminate_async_proc(proc)
-                        raise
-                    finally:
-                        bg_procs.discard(proc)
-
-                async def watch_stop_or_crash():
-                    while not stop.is_set():
-                        if not thread.is_alive() or any(p.poll() is not None for p in processes):
-                            raise RuntimeError("A SkyMux service stopped unexpectedly")
-                        await asyncio.sleep(0.05)
-
-                step = 0
-                while not stop.is_set():
-                    if not thread.is_alive() or any(p.poll() is not None for p in processes):
-                        raise RuntimeError("A SkyMux service stopped unexpectedly")
-                    step += 1
-                    oport = origin_ports[step % len(origin_ports)]
-                    t1 = asyncio.create_task(
-                        curl_bg(f"https://127.0.0.1:{oport}/api", proxy=f"socks5h://127.0.0.1:{socks_port}")
-                    )
-                    edge_path = "/repo" if step % 3 == 0 else "/html"
-                    t2 = asyncio.create_task(
-                        curl_bg(f"http://127.0.0.1:{accel_port}/fetch?url=https://127.0.0.1:{oport}{edge_path}")
-                    )
-                    batch = asyncio.gather(t1, t2)
-                    watcher = asyncio.create_task(watch_stop_or_crash())
-                    done, pending = await asyncio.wait(
-                        [batch, watcher],
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                    for task in pending:
-                        task.cancel()
-                    await asyncio.gather(*pending, return_exceptions=True)
-                    if watcher in done:
-                        watcher.result()
-                        break
-                    if step % 6 == 0:
-                        candidates = [c for c in sim._active_conns if not c["blackholed"] and c["alive"]]
-                        if len(candidates) > 4:
-                            candidates.sort(key=lambda c: c["bytes"], reverse=True)
-                            candidates[0]["blackholed"] = True
-                            sim.blackholed_count += 1
-                    for _ in range(20):
-                        if stop.is_set():
-                            break
-                        if not thread.is_alive() or any(p.poll() is not None for p in processes):
-                            raise RuntimeError("A SkyMux service stopped unexpectedly")
-                        await asyncio.sleep(0.1)
-            finally:
-                for proc in list(bg_procs):
-                    if proc.returncode is None:
-                        try:
-                            proc.terminate()
-                        except ProcessLookupError:
-                            pass
-                        try:
-                            await asyncio.wait_for(proc.wait(), timeout=1.0)
-                        except asyncio.TimeoutError:
-                            try:
-                                proc.kill()
-                            except ProcessLookupError:
-                                pass
-                            await proc.wait()
-                bg_procs.clear()
-                if server is not None:
-                    server.shutdown()
-                    server.server_close()
-                if thread is not None:
-                    thread.join(timeout=2)
-                for process in reversed(processes):
-                    if process.poll() is None:
-                        process.terminate()
-                for process in processes:
-                    try:
-                        process.wait(timeout=config.shutdown_timeout)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
-                if sim is not None:
-                    try:
-                        await asyncio.wait_for(sim.stop(), timeout=config.shutdown_timeout)
-                    except asyncio.TimeoutError:
-                        pass
-                if cluster is not None:
-                    try:
-                        await asyncio.wait_for(cluster.stop(), timeout=config.shutdown_timeout)
-                    except asyncio.TimeoutError:
-                        pass
-
-    asyncio.run(_run())
+                proc.wait(timeout=config.shutdown_timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
 
 def run(config=None, stop=None):

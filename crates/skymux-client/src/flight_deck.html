@@ -335,21 +335,45 @@ async function poll() {
     drawSpark();
 
     const mat = document.getElementById("matrix");
-    mat.innerHTML = m.carriers.map(c => {
-      const pct = Math.min(100, (c.ewma_rtt_ms / 1200) * 100);
-      return `<div class="carrier ${c.healthy ? 'healthy' : 'dead'}">
-        <div class="c-head">
-          <span>Carrier #${c.id}</span>
-          <span class="c-led ${c.healthy ? 'ok' : 'bad'}"></span>
-        </div>
-        <div class="c-rtt">${c.ewma_rtt_ms.toFixed(0)} ms</div>
-        <div class="bar-bg"><div class="bar-fg" style="width:${pct}%"></div></div>
-        <div class="c-meta">
-          <span>streams: ${c.active_streams}</span>
-          <span>${fmtBytes(c.decayed_load_bytes)}</span>
-        </div>
-      </div>`;
-    }).join("");
+    const frag = document.createDocumentFragment();
+    for (const c of m.carriers) {
+      const rtt = Number(c.ewma_rtt_ms) || 0;
+      const pct = Math.max(0, Math.min(100, (rtt / 1200) * 100));
+
+      const card = document.createElement("div");
+      card.className = "carrier " + (c.healthy ? "healthy" : "dead");
+
+      const head = document.createElement("div");
+      head.className = "c-head";
+      const label = document.createElement("span");
+      label.textContent = "Carrier #" + String(c.id);
+      const led = document.createElement("span");
+      led.className = "c-led " + (c.healthy ? "ok" : "bad");
+      head.append(label, led);
+
+      const rttEl = document.createElement("div");
+      rttEl.className = "c-rtt";
+      rttEl.textContent = rtt.toFixed(0) + " ms";
+
+      const barBg = document.createElement("div");
+      barBg.className = "bar-bg";
+      const barFg = document.createElement("div");
+      barFg.className = "bar-fg";
+      barFg.style.width = pct + "%";
+      barBg.appendChild(barFg);
+
+      const meta = document.createElement("div");
+      meta.className = "c-meta";
+      const streamsEl = document.createElement("span");
+      streamsEl.textContent = "streams: " + String(c.active_streams);
+      const loadEl = document.createElement("span");
+      loadEl.textContent = fmtBytes(Number(c.decayed_load_bytes) || 0);
+      meta.append(streamsEl, loadEl);
+
+      card.append(head, rttEl, barBg, meta);
+      frag.appendChild(card);
+    }
+    mat.replaceChildren(frag);
   } catch (e) {
     document.getElementById("relayInfo").textContent = "Reconnecting to SkyMux daemon...";
   }
