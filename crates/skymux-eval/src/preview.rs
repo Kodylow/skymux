@@ -418,7 +418,7 @@ async fn run_geo_demo(exe: &PathBuf, port: u16) -> Result<()> {
     let socks_port = free_port()?;
     let http_port = free_port()?;
     let accel_port = free_port()?;
-    let control_port = 19840;
+    let control_port = free_port()?;
 
     let ca = pki_path.join("ca.crt");
     let r_crt = pki_path.join("relay.crt");
@@ -495,7 +495,10 @@ async fn run_geo_demo(exe: &PathBuf, port: u16) -> Result<()> {
     let traffic_ca = origin_pki.ca_crt.clone();
     let mut traffic_rx = rx.clone();
     let traffic_task = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::select! {
+            _ = traffic_rx.changed() => return,
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+        }
         let mut step: usize = 0;
         while !*traffic_rx.borrow() {
             step += 1;
@@ -512,7 +515,10 @@ async fn run_geo_demo(exe: &PathBuf, port: u16) -> Result<()> {
                 Some(format!("socks5h://127.0.0.1:{socks_port}")),
             );
             let f2 = curl_bg(url_edge, None, None);
-            let _ = tokio::join!(f1, f2);
+            tokio::select! {
+                _ = traffic_rx.changed() => break,
+                _ = async { tokio::join!(f1, f2) } => {}
+            }
 
             if step % 6 == 0 {
                 let _ = traffic_sim.blackhole_busiest(4).await;
@@ -545,6 +551,7 @@ async fn run_geo_demo(exe: &PathBuf, port: u16) -> Result<()> {
 
     let _ = tx.send(true);
     traffic_task.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(3), traffic_task).await;
     let _ = tokio::time::timeout(Duration::from_secs(3), gw_task).await;
     children.terminate_all().await;
     cluster.stop();
@@ -561,7 +568,8 @@ async fn curl_bg(url: String, ca_crt: Option<PathBuf>, proxy: Option<String>) {
     let mut cmd = Command::new("curl");
     cmd.args(["-sS", "-o", "/dev/null", "--max-time", "8"])
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
     if let Some(ca) = ca_crt {
         cmd.arg("--cacert").arg(ca);
     }
@@ -569,7 +577,9 @@ async fn curl_bg(url: String, ca_crt: Option<PathBuf>, proxy: Option<String>) {
         cmd.args(["--noproxy", "", "--proxy", &p]);
     }
     cmd.arg(url);
-    let _ = cmd.status().await;
+    if let Ok(mut child) = cmd.spawn() {
+        let _ = child.wait().await;
+    }
 }
 
 #[cfg(test)]
