@@ -90,6 +90,21 @@ class CredentialStore internal constructor(
 
     fun hasRelay(): Boolean = !prefs.getString(KEY_RELAY, null).isNullOrBlank()
 
+    fun getMode(): String {
+        val saved = prefs.getString(KEY_MODE, null)
+        return when {
+            saved == MODE_RELAY && hasRelay() -> MODE_RELAY
+            saved == MODE_DIRECT -> MODE_DIRECT
+            hasRelay() -> MODE_RELAY
+            else -> MODE_DIRECT
+        }
+    }
+
+    fun setMode(mode: String) {
+        val normalized = if (mode == MODE_RELAY) MODE_RELAY else MODE_DIRECT
+        prefs.edit().putString(KEY_MODE, normalized).apply()
+    }
+
     fun isEdgeEnabled(): Boolean = prefs.getBoolean(KEY_EDGE_ENABLED, false)
 
     fun setEdgeEnabled(enabled: Boolean) {
@@ -115,6 +130,7 @@ class CredentialStore internal constructor(
             .putString(KEY_RELAY, relay)
             .putString(KEY_SERVER_NAME, serverName)
             .putString(KEY_AUTH_TOKEN_ENC, encryptedToken)
+            .putString(KEY_MODE, MODE_RELAY)
             .remove(KEY_LEGACY_AUTH_TOKEN)
         if (spkiPin != null) {
             editor.putString(KEY_SPKI_PIN, spkiPin)
@@ -158,6 +174,7 @@ class CredentialStore internal constructor(
         prefs.edit()
             .putString(KEY_RELAY, relay)
             .putString(KEY_SERVER_NAME, serverName)
+            .putString(KEY_MODE, MODE_RELAY)
             .remove(KEY_AUTH_TOKEN_ENC)
             .remove(KEY_LEGACY_AUTH_TOKEN)
             .remove(KEY_SPKI_PIN)
@@ -245,6 +262,9 @@ class CredentialStore internal constructor(
         internal const val KEY_LEGACY_AUTH_TOKEN = "auth_token"
         internal const val KEY_SPKI_PIN = "relay_spki_pin_sha256"
         internal const val KEY_EDGE_ENABLED = "edge_enabled"
+        internal const val KEY_MODE = "connection_mode"
+        const val MODE_DIRECT = "direct"
+        const val MODE_RELAY = "relay"
         private const val DEFAULT_SERVER_NAME = "localhost"
 
         private const val PKI_DIR_NAME = "pki"

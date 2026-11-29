@@ -63,35 +63,47 @@ class SkyMuxVpnService : VpnService() {
     private fun startTunnelOnWorker() {
         if (stopping.get()) return
 
-        val config = try {
-            val loaded = CredentialStore(this).loadConfig()
-                ?: throw IllegalStateException("No relay saved yet. Open Settings to save your relay URL and token.")
-            CredentialStore.validateForVpnStart(loaded)
-            loaded
-        } catch (t: Throwable) {
-            Log.e(TAG, "Invalid SkyMux configuration; refusing to start VPN", t)
-            failAndStop(t.message ?: "Invalid SkyMux configuration")
-            return
-        }
+        val store = CredentialStore(this)
+        val isDirectMode = store.getMode() == CredentialStore.MODE_DIRECT || !store.hasRelay()
 
-        val cfg = JSONObject().apply {
-            put("relay", config.relay)
-            put("server_name", config.serverName)
-            if (config.isWss) {
-                put("auth_token", config.authToken)
-                if (!config.relaySpkiPinSha256.isNullOrBlank()) {
-                    put("relay_spki_pin_sha256", config.relaySpkiPinSha256)
-                }
-            } else {
-                put("ca_cert_path", File(config.pkiDir, CredentialStore.FILE_CA_CERT).absolutePath)
-                put("cert_path", File(config.pkiDir, CredentialStore.FILE_CLIENT_CERT).absolutePath)
-                put("key_path", File(config.pkiDir, CredentialStore.FILE_CLIENT_KEY).absolutePath)
+        val cfg = if (isDirectMode) {
+            JSONObject().apply {
+                put("mode", "direct")
+                put("socks_listen", "127.0.0.1:1080")
+                put("http_listen", "127.0.0.1:8080")
             }
-            put("carriers", 8)
-            put("socks_listen", "127.0.0.1:1080")
-            put("http_listen", "127.0.0.1:8080")
-            if (config.edgeEnabled) {
-                put("accel_listen", "127.0.0.1:8081")
+        } else {
+            val config = try {
+                val loaded = store.loadConfig()
+                    ?: throw IllegalStateException("No relay saved yet. Pair a relay or switch to Direct Mode.")
+                CredentialStore.validateForVpnStart(loaded)
+                loaded
+            } catch (t: Throwable) {
+                Log.e(TAG, "Invalid SkyMux configuration; refusing to start VPN", t)
+                failAndStop(t.message ?: "Invalid SkyMux configuration")
+                return
+            }
+
+            JSONObject().apply {
+                put("mode", "relay")
+                put("relay", config.relay)
+                put("server_name", config.serverName)
+                if (config.isWss) {
+                    put("auth_token", config.authToken)
+                    if (!config.relaySpkiPinSha256.isNullOrBlank()) {
+                        put("relay_spki_pin_sha256", config.relaySpkiPinSha256)
+                    }
+                } else {
+                    put("ca_cert_path", File(config.pkiDir, CredentialStore.FILE_CA_CERT).absolutePath)
+                    put("cert_path", File(config.pkiDir, CredentialStore.FILE_CLIENT_CERT).absolutePath)
+                    put("key_path", File(config.pkiDir, CredentialStore.FILE_CLIENT_KEY).absolutePath)
+                }
+                put("carriers", 8)
+                put("socks_listen", "127.0.0.1:1080")
+                put("http_listen", "127.0.0.1:8080")
+                if (config.edgeEnabled) {
+                    put("accel_listen", "127.0.0.1:8081")
+                }
             }
         }
 
@@ -212,9 +224,20 @@ class SkyMuxVpnService : VpnService() {
             val ch = NotificationChannel(channelId, "SkyMux Accelerator", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java)?.createNotificationChannel(ch)
         }
+        val isDirect = try {
+            val store = CredentialStore(this)
+            store.getMode() == CredentialStore.MODE_DIRECT || !store.hasRelay()
+        } catch (_: Throwable) {
+            true
+        }
+        val notifText = if (isDirect) {
+            "Direct Mode — local DNS cache + hedged TCP retry"
+        } else {
+            "Relay Mode — 8-carrier satellite Wi-Fi acceleration"
+        }
         val notif = Notification.Builder(this, channelId)
             .setContentTitle("SkyMux Active")
-            .setContentText("8-carrier satellite Wi-Fi acceleration")
+            .setContentText(notifText)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

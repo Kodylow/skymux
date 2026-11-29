@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use skymux_client::direct::{run_direct_listeners, DirectAccelerator};
 use skymux_client::{run_ab_probe, run_client_listeners, ClientListenConfig, DEFAULT_PROBE_URL};
 use skymux_core::spki::parse_spki_pin_sha256;
 use skymux_core::{CarrierPool, PoolConfig};
@@ -15,7 +16,10 @@ use zeroize::Zeroize;
 
 #[derive(Debug, Deserialize)]
 struct FfiConfig {
-    relay: String,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    relay: Option<String>,
     #[serde(default = "default_server_name")]
     server_name: String,
     #[serde(default)]
@@ -68,9 +72,15 @@ fn default_http() -> String {
     "127.0.0.1:8080".to_string()
 }
 
+#[derive(Clone)]
+enum RunningBackend {
+    Relay(Arc<CarrierPool>),
+    Direct(Arc<DirectAccelerator>),
+}
+
 struct RunningInstance {
     rt: Runtime,
-    pool: Arc<CarrierPool>,
+    backend: RunningBackend,
     listener_handle: JoinHandle<()>,
     socks_listen: String,
     accel_listen: Option<String>,
@@ -126,7 +136,56 @@ fn start_inner(cfg_str: &str) -> anyhow::Result<()> {
         validate_loopback_listen("control_listen", ctrl)?;
     }
 
-    let relay_lower = cfg.relay.to_ascii_lowercase();
+    let is_direct = cfg
+        .mode
+        .as_deref()
+        .map(|m| m.eq_ignore_ascii_case("direct"))
+        .unwrap_or(false)
+        || cfg.relay.as_deref().map(str::trim).unwrap_or("").is_empty();
+
+    if is_direct {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        let socks_listen = cfg.socks_listen.clone();
+        let http_listen = cfg.http_listen.clone();
+        let (accel, listener_handle) = rt.block_on(async move {
+            let accel = Arc::new(DirectAccelerator::new());
+            let a_listen = accel.clone();
+            let s_listen = socks_listen.clone();
+            let h_listen = http_listen.clone();
+            let handle = tokio::spawn(async move {
+                let _ = run_direct_listeners(a_listen, s_listen, h_listen).await;
+            });
+            Ok::<_, anyhow::Error>((accel, handle))
+        })?;
+        let mut guard = state_lock()
+            .lock()
+            .map_err(|_| anyhow::anyhow!("state mutex poisoned"))?;
+        if let Some(prev) = guard.take() {
+            prev.listener_handle.abort();
+            drop(prev.rt);
+        }
+        *guard = Some(RunningInstance {
+            rt,
+            backend: RunningBackend::Direct(accel),
+            listener_handle,
+            socks_listen: cfg.socks_listen.clone(),
+            accel_listen: None,
+        });
+        return Ok(());
+    }
+
+    let relay = cfg
+        .relay
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("relay is required when mode is not 'direct'"))?
+        .to_string();
+
+    let relay_lower = relay.to_ascii_lowercase();
     let is_ws = relay_lower.starts_with("ws://") || relay_lower.starts_with("wss://");
     if let Some(ref pin) = cfg.relay_spki_pin_sha256 {
         parse_spki_pin_sha256(pin)?;
@@ -164,7 +223,7 @@ fn start_inner(cfg_str: &str) -> anyhow::Result<()> {
         .build()?;
 
     let pool_cfg = PoolConfig {
-        relay_addr: cfg.relay.clone(),
+        relay_addr: relay,
         server_name: cfg.server_name.clone(),
         num_carriers: cfg.carriers.clamp(2, 16),
         optimistic_open: true,
@@ -213,7 +272,7 @@ fn start_inner(cfg_str: &str) -> anyhow::Result<()> {
     }
     *guard = Some(RunningInstance {
         rt,
-        pool,
+        backend: RunningBackend::Relay(pool),
         listener_handle,
         socks_listen,
         accel_listen,
@@ -255,7 +314,7 @@ pub unsafe extern "C" fn skymux_start(config_json: *const c_char) -> i32 {
 #[no_mangle]
 pub extern "C" fn skymux_status_json() -> *mut c_char {
     ffi_guard("skymux_status_json", std::ptr::null_mut(), || {
-        let (handle, pool) = {
+        let (handle, backend) = {
             let guard = match state_lock().lock() {
                 Ok(g) => g,
                 Err(_) => return std::ptr::null_mut(),
@@ -263,10 +322,19 @@ pub extern "C" fn skymux_status_json() -> *mut c_char {
             let Some(inst) = guard.as_ref() else {
                 return std::ptr::null_mut();
             };
-            (inst.rt.handle().clone(), inst.pool.clone())
+            (inst.rt.handle().clone(), inst.backend.clone())
         };
-        let metrics = handle.block_on(pool.metrics());
-        match serde_json::to_string(&metrics) {
+        let serialized = match backend {
+            RunningBackend::Relay(pool) => {
+                let metrics = handle.block_on(pool.metrics());
+                serde_json::to_string(&metrics)
+            }
+            RunningBackend::Direct(accel) => {
+                let metrics = accel.metrics();
+                serde_json::to_string(&metrics)
+            }
+        };
+        match serialized {
             Ok(s) => CString::new(s)
                 .map(|c| c.into_raw())
                 .unwrap_or(std::ptr::null_mut()),
@@ -281,7 +349,7 @@ pub extern "C" fn skymux_status_json() -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn skymux_diagnostics_json() -> *mut c_char {
     ffi_guard("skymux_diagnostics_json", std::ptr::null_mut(), || {
-        let (handle, pool) = {
+        let (handle, backend) = {
             let guard = match state_lock().lock() {
                 Ok(g) => g,
                 Err(_) => return std::ptr::null_mut(),
@@ -289,10 +357,19 @@ pub extern "C" fn skymux_diagnostics_json() -> *mut c_char {
             let Some(inst) = guard.as_ref() else {
                 return std::ptr::null_mut();
             };
-            (inst.rt.handle().clone(), inst.pool.clone())
+            (inst.rt.handle().clone(), inst.backend.clone())
         };
-        let bundle = handle.block_on(pool.diagnostic_bundle());
-        match serde_json::to_string_pretty(&bundle) {
+        let serialized = match backend {
+            RunningBackend::Relay(pool) => {
+                let bundle = handle.block_on(pool.diagnostic_bundle());
+                serde_json::to_string_pretty(&bundle)
+            }
+            RunningBackend::Direct(accel) => {
+                let bundle = accel.diagnostic_bundle();
+                serde_json::to_string_pretty(&bundle)
+            }
+        };
+        match serialized {
             Ok(s) => CString::new(s)
                 .map(|c| c.into_raw())
                 .unwrap_or(std::ptr::null_mut()),
@@ -331,7 +408,7 @@ pub unsafe extern "C" fn skymux_run_ab_probe(
         };
         let rounds = if rounds == 0 { 3usize } else { rounds as usize };
 
-        let (handle, pool, socks_listen, accel_listen) = {
+        let (handle, backend, socks_listen, accel_listen) = {
             let guard = match state_lock().lock() {
                 Ok(g) => g,
                 Err(_) => {
@@ -345,10 +422,15 @@ pub unsafe extern "C" fn skymux_run_ab_probe(
             };
             (
                 inst.rt.handle().clone(),
-                inst.pool.clone(),
+                inst.backend.clone(),
                 inst.socks_listen.clone(),
                 inst.accel_listen.clone(),
             )
+        };
+
+        let RunningBackend::Relay(pool) = backend else {
+            set_last_error("A/B relay probe requires Relay Mode (pair a relay first)");
+            return std::ptr::null_mut();
         };
 
         let result = handle.block_on(run_ab_probe(
@@ -582,5 +664,32 @@ mod tests {
             assert!(tok.is_empty());
         }
         drop(cfg);
+    }
+
+    #[test]
+    fn direct_mode_starts_without_relay_and_reports_status() {
+        let cfg = CString::new(
+            r#"{
+                "mode": "direct",
+                "socks_listen": "127.0.0.1:0",
+                "http_listen": "127.0.0.1:0"
+            }"#,
+        )
+        .unwrap();
+        let rc = unsafe { skymux_start(cfg.as_ptr()) };
+        assert_eq!(rc, 0, "direct mode start failed: {:?}", take_last_error());
+
+        let ptr = skymux_status_json();
+        assert!(!ptr.is_null(), "expected direct mode status JSON");
+        let status_str = unsafe { CStr::from_ptr(ptr).to_string_lossy().into_owned() };
+        unsafe { skymux_free_string(ptr) };
+        let parsed: serde_json::Value = serde_json::from_str(&status_str).unwrap();
+        assert_eq!(parsed.get("mode").and_then(|v| v.as_str()), Some("direct"));
+        assert_eq!(
+            parsed.get("healthy_carriers").and_then(|v| v.as_u64()),
+            Some(1)
+        );
+
+        skymux_stop();
     }
 }

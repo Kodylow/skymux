@@ -55,11 +55,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var relayPill: TextView
     private lateinit var settingsBtn: TextView
 
-    // Live carrier telemetry card
+    // 2-tab mode switcher: Direct (Free) vs Relay (8x Speed)
+    private lateinit var directTabBtn: TextView
+    private lateinit var relayTabBtn: TextView
+
+    // Live telemetry card (adapts to Direct vs Relay mode)
     private lateinit var telemetryCard: LinearLayout
     private lateinit var carrierDotsRow: LinearLayout
     private val carrierDots = mutableListOf<View>()
     private lateinit var telemetrySummary: TextView
+    private lateinit var upgradeHint: TextView
 
     // Collapsible setup / settings card
     private lateinit var settingsCard: LinearLayout
@@ -137,7 +142,8 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Throwable) {
             null
         }
-        settingsVisible = existingConfig == null
+        // Zero-setup first launch: Direct Mode works immediately with the big switch!
+        settingsVisible = false
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -169,8 +175,8 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(brand)
 
         settingsBtn = TextView(this).apply {
-            text = if (existingConfig != null) "● Settings" else "● Pair Device"
-            setTextColor(Color.parseColor(if (existingConfig != null) "#34D399" else "#FBBF24"))
+            text = if (existingConfig != null) "● Relay Paired" else "+ Pair Relay"
+            setTextColor(Color.parseColor(if (existingConfig != null) "#34D399" else "#60A5FA"))
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             background = pillBg("#131C2E", 20, "#24324B")
@@ -187,7 +193,7 @@ class MainActivity : AppCompatActivity() {
         val heroContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, dp(36), 0, dp(24))
+            setPadding(0, dp(34), 0, dp(22))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -235,30 +241,55 @@ class MainActivity : AppCompatActivity() {
         heroContainer.addView(heroTitle)
 
         heroSubtitle = TextView(this).apply {
-            text = if (existingConfig != null) {
-                "Tap the switch to accelerate cabin Wi-Fi"
-            } else {
-                "Enter your 6-digit pairing code below"
-            }
+            text = "Tap the switch to accelerate cabin Wi-Fi"
             setTextColor(Color.parseColor("#94A3B8"))
             textSize = 14f
             gravity = Gravity.CENTER
-            setPadding(dp(12), 0, dp(12), dp(10))
+            setPadding(dp(12), 0, dp(12), dp(14))
         }
         heroContainer.addView(heroSubtitle)
 
+        // --- 2-Tab Mode Switcher: Direct (Free) vs Relay (8x Speed) ---
+        val modeBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = pillBg("#0F172A", 24, "#1E293B")
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+
+        directTabBtn = TextView(this).apply {
+            text = "Direct (Free)"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setOnClickListener { selectMode(CredentialStore.MODE_DIRECT) }
+        }
+        relayTabBtn = TextView(this).apply {
+            text = "Relay (8× Speed)"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setOnClickListener { selectMode(CredentialStore.MODE_RELAY) }
+        }
+        modeBar.addView(directTabBtn)
+        modeBar.addView(relayTabBtn)
+        heroContainer.addView(modeBar)
+
         relayPill = TextView(this).apply {
-            text = existingConfig?.let { relayHostLabel(it.relay) } ?: "Not paired yet"
+            text = ""
             setTextColor(Color.parseColor("#64748B"))
             textSize = 12f
             typeface = Typeface.MONOSPACE
-            background = pillBg("#0F172A", 14, "#1E293B")
-            setPadding(dp(12), dp(5), dp(12), dp(5))
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(4), dp(12), dp(4))
         }
         heroContainer.addView(relayPill)
         root.addView(heroContainer)
 
-        // --- Live Carrier Telemetry Card ---
+        // --- Live Telemetry Card ---
         telemetryCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = pillBg("#111A2E", 16, "#1E2D4A")
@@ -291,31 +322,44 @@ class MainActivity : AppCompatActivity() {
         telemetryCard.addView(carrierDotsRow)
 
         telemetrySummary = TextView(this).apply {
-            text = "Warming up 8 multiplexed carriers..."
+            text = "Starting accelerator..."
             setTextColor(Color.parseColor("#CBD5E1"))
             typeface = Typeface.MONOSPACE
             textSize = 12f
             gravity = Gravity.CENTER
         }
         telemetryCard.addView(telemetrySummary)
+
+        upgradeHint = TextView(this).apply {
+            text = "Want 8-carrier satellite racing? Pair a self-hosted or Pro relay →"
+            setTextColor(Color.parseColor("#60A5FA"))
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, 0)
+            visibility = View.GONE
+            setOnClickListener {
+                settingsVisible = true
+                settingsCard.visibility = View.VISIBLE
+            }
+        }
+        telemetryCard.addView(upgradeHint)
         root.addView(telemetryCard)
 
-        // --- Collapsible Setup / Settings Card ---
+        // --- Collapsible Relay Pairing / Settings Card ---
         settingsCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = pillBg("#111A2E", 16, "#1E2D4A")
             setPadding(dp(18), dp(18), dp(18), dp(18))
-            visibility = if (settingsVisible) View.VISIBLE else View.GONE
+            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
 
-        // Primary 6-digit pairing code flow
-        settingsCard.addView(sectionLabel("6-Digit Pairing Code"))
+        settingsCard.addView(sectionLabel("Pair a Relay (8× Speed)"))
         settingsCard.addView(TextView(this).apply {
-            text = "Run `skymux pair-code` on your relay or tap a `skymux://pair` link."
+            text = "Self-host `skymux relay-ws` for free or use SkyMux Pro. Run `skymux pair-code` and enter the 6 digits below."
             setTextColor(Color.parseColor("#94A3B8"))
             textSize = 13f
             setPadding(0, 0, 0, dp(12))
@@ -583,6 +627,7 @@ class MainActivity : AppCompatActivity() {
             addView(root)
         })
 
+        renderModeTabs()
         handleDeepLinkIntent(intent)
     }
 
@@ -590,6 +635,46 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleDeepLinkIntent(intent)
+    }
+
+    private fun selectMode(mode: String) {
+        if (mode == CredentialStore.MODE_RELAY && !store.hasRelay()) {
+            settingsVisible = true
+            settingsCard.visibility = View.VISIBLE
+            showFeedback("Pair a relay with a 6-digit code to unlock 8× Relay Mode.", isError = false)
+            return
+        }
+        val prevMode = store.getMode()
+        store.setMode(mode)
+        renderModeTabs()
+
+        // If VPN is currently running and mode changed, smoothly restart in the new mode!
+        val st = SkyMuxVpnService.currentState
+        if (prevMode != mode && (st == SkyMuxVpnService.State.CONNECTED || st == SkyMuxVpnService.State.CONNECTING)) {
+            requestAndStartVpn()
+        }
+    }
+
+    private fun renderModeTabs() {
+        val isDirect = store.getMode() == CredentialStore.MODE_DIRECT || !store.hasRelay()
+        if (isDirect) {
+            directTabBtn.background = pillBg("#1E293B", 20, "#334155")
+            directTabBtn.setTextColor(Color.WHITE)
+            relayTabBtn.background = null
+            relayTabBtn.setTextColor(Color.parseColor("#64748B"))
+            relayPill.text = "No relay needed · DNS cache + hedged TCP retry"
+        } else {
+            relayTabBtn.background = pillBg("#065F46", 20, "#10B981")
+            relayTabBtn.setTextColor(Color.WHITE)
+            directTabBtn.background = null
+            directTabBtn.setTextColor(Color.parseColor("#64748B"))
+            val host = try {
+                store.loadConfig()?.let { relayHostLabel(it.relay) }
+            } catch (_: Throwable) {
+                null
+            }
+            relayPill.text = host?.let { "Relay: $it · 8 racing carriers" } ?: "Relay Mode"
+        }
     }
 
     private fun handleDeepLinkIntent(intent: Intent?) {
@@ -716,6 +801,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        renderModeTabs()
         mainHandler.post(statusPoller)
     }
 
@@ -819,23 +905,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun onRelaySaved(relay: String, autoConnect: Boolean) {
         val host = relayHostLabel(relay)
-        relayPill.text = host
         pairRelayHostLabel.text = "Relay: $host  ·  Change"
-        settingsBtn.text = "● Settings"
+        settingsBtn.text = "● Relay Paired"
         settingsBtn.setTextColor(Color.parseColor("#34D399"))
         settingsVisible = false
         settingsCard.visibility = View.GONE
         saveFeedback.visibility = View.GONE
+        renderModeTabs()
 
         if (autoConnect) {
             requestAndStartVpn()
-        } else {
-            renderHeroState(
-                title = "Ready",
-                subtitle = "Tap the switch to connect to $host",
-                accent = COLOR_SLATE,
-                isOn = false,
-            )
         }
     }
 
@@ -849,28 +928,32 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestAndStartVpn() {
-        val config = try {
-            store.loadConfig()
-        } catch (t: Throwable) {
-            settingsVisible = true
-            settingsCard.visibility = View.VISIBLE
-            showFeedback("Stored credentials error: ${t.message}. Re-pair with a 6-digit code.", isError = true)
-            return
+        val isDirect = store.getMode() == CredentialStore.MODE_DIRECT || !store.hasRelay()
+        if (!isDirect) {
+            val config = try {
+                store.loadConfig()
+            } catch (t: Throwable) {
+                settingsVisible = true
+                settingsCard.visibility = View.VISIBLE
+                showFeedback("Stored credentials error: ${t.message}. Re-pair with a 6-digit code.", isError = true)
+                return
+            }
+            if (config == null) {
+                settingsVisible = true
+                settingsCard.visibility = View.VISIBLE
+                showFeedback("Enter a 6-digit pairing code to connect to a relay.", isError = true)
+                return
+            }
+            try {
+                CredentialStore.validateForVpnStart(config)
+            } catch (t: Throwable) {
+                settingsVisible = true
+                settingsCard.visibility = View.VISIBLE
+                showFeedback("Invalid relay config: ${t.message}", isError = true)
+                return
+            }
         }
-        if (config == null) {
-            settingsVisible = true
-            settingsCard.visibility = View.VISIBLE
-            showFeedback("Enter a 6-digit pairing code to connect.", isError = true)
-            return
-        }
-        try {
-            CredentialStore.validateForVpnStart(config)
-        } catch (t: Throwable) {
-            settingsVisible = true
-            settingsCard.visibility = View.VISIBLE
-            showFeedback("Invalid relay config: ${t.message}", isError = true)
-            return
-        }
+
         val prep = VpnService.prepare(this)
         if (prep != null) {
             vpnLauncher.launch(prep)
@@ -880,11 +963,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startVpnServiceNow() {
+        val isDirect = store.getMode() == CredentialStore.MODE_DIRECT || !store.hasRelay()
         SkyMuxVpnService.currentState = SkyMuxVpnService.State.CONNECTING
         SkyMuxVpnService.lastServiceError = null
         renderHeroState(
             title = "Connecting...",
-            subtitle = "Opening 8 multiplexed carriers...",
+            subtitle = if (isDirect) "Starting local DNS cache & hedged dialer..." else "Opening 8 multiplexed carriers...",
             accent = COLOR_AMBER,
             isOn = true,
         )
@@ -963,19 +1047,19 @@ class MainActivity : AppCompatActivity() {
                 telemetryCard.visibility = View.VISIBLE
                 renderHeroState(
                     title = "Connecting...",
-                    subtitle = "Establishing 8 multiplexed carriers...",
+                    subtitle = "Starting accelerator...",
                     accent = COLOR_AMBER,
                     isOn = true,
                 )
             } else {
                 telemetryCard.visibility = View.GONE
-                val configured = store.hasRelay()
+                val isDirect = store.getMode() == CredentialStore.MODE_DIRECT || !store.hasRelay()
                 renderHeroState(
                     title = "Disconnected",
-                    subtitle = if (configured) {
-                        "Tap the switch to accelerate cabin Wi-Fi"
+                    subtitle = if (isDirect) {
+                        "Tap the switch for instant Direct acceleration"
                     } else {
-                        "Enter your 6-digit pairing code below"
+                        "Tap the switch to connect 8 relay carriers"
                     },
                     accent = COLOR_SLATE,
                     isOn = false,
@@ -986,15 +1070,38 @@ class MainActivity : AppCompatActivity() {
 
         try {
             val m = JSONObject(raw)
-            val live = m.optInt("live_carriers", 0)
-            val healthy = m.optInt("healthy_carriers", 0)
-            val target = m.optInt("target_carriers", 8)
+            val mode = m.optString("mode", "relay")
             val rtt = m.optDouble("avg_rtt_ms", 0.0)
             val wins = m.optLong("hedged_failovers", 0)
             val txKb = m.optLong("bytes_tx", 0) / 1024
             val rxKb = m.optLong("bytes_rx", 0) / 1024
 
             telemetryCard.visibility = View.VISIBLE
+            if (mode == "direct") {
+                val dnsHits = m.optLong("dns_cache_hits", 0)
+                val streams = m.optLong("total_streams_opened", 0)
+                carrierDotsRow.visibility = View.GONE
+                upgradeHint.visibility = if (store.hasRelay()) View.GONE else View.VISIBLE
+                telemetrySummary.text = String.format(
+                    Locale.US,
+                    "Direct Mode  ·  %d DNS hits  ·  %d hedged saves\n%d connections  ·  %.0f ms connect  ·  ↑%d KB / ↓%d KB",
+                    dnsHits, wins, streams, rtt, txKb, rxKb
+                )
+                renderHeroState(
+                    title = "Connected (Direct)",
+                    subtitle = "Local DNS cache + hedged TCP retry active",
+                    accent = COLOR_BLUE,
+                    isOn = true,
+                )
+                return
+            }
+
+            // Relay Mode (8 multiplexed carriers)
+            carrierDotsRow.visibility = View.VISIBLE
+            upgradeHint.visibility = View.GONE
+            val live = m.optInt("live_carriers", 0)
+            val healthy = m.optInt("healthy_carriers", 0)
+            val target = m.optInt("target_carriers", 8)
             for (i in carrierDots.indices) {
                 val color = when {
                     i < healthy -> "#10B981"
@@ -1012,7 +1119,7 @@ class MainActivity : AppCompatActivity() {
 
             if (healthy > 0) {
                 renderHeroState(
-                    title = "Connected",
+                    title = "Connected (8× Relay)",
                     subtitle = "Your cabin Wi-Fi is accelerated",
                     accent = COLOR_GREEN,
                     isOn = true,
@@ -1037,7 +1144,7 @@ class MainActivity : AppCompatActivity() {
                 val body = SkyMuxBridge.runAbProbe(null, 3)
                 if (body == null) {
                     val err = try { SkyMuxBridge.lastError() } catch (_: Throwable) { null }
-                    val msg = err?.takeIf { it.isNotBlank() } ?: "Connect SkyMux first"
+                    val msg = err?.takeIf { it.isNotBlank() } ?: "Connect in Relay Mode first"
                     mainHandler.post { probeView.text = "Probe failed: $msg" }
                     return@execute
                 }
@@ -1104,6 +1211,7 @@ class MainActivity : AppCompatActivity() {
         private const val COLOR_BG = "#090D16"
         private const val COLOR_SLATE = "#1E293B"
         private const val COLOR_AMBER = "#D97706"
+        private const val COLOR_BLUE = "#2563EB"
         private const val COLOR_GREEN = "#059669"
         private const val COLOR_RED = "#B91C1C"
     }

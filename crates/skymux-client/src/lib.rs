@@ -1,3 +1,5 @@
+pub mod direct;
+
 use anyhow::{anyhow, Result};
 use base64::engine::general_purpose::{STANDARD as B64_STANDARD, URL_SAFE_NO_PAD as B64_URL};
 use base64::Engine as _;
