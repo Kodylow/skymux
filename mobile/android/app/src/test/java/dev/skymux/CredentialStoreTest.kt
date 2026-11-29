@@ -1,16 +1,44 @@
 package dev.skymux
 
+import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Paths
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermission
+import java.nio.file.attribute.PosixFilePermissions
+import java.security.GeneralSecurityException
+import java.util.Base64
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 
 class CredentialStoreTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    companion object {
+        private const val TEST_CA_PEM =
+            "-----BEGIN CERTIFICATE-----\nMIIB+TCCAWSgAwIBAgIUCA==\n-----END CERTIFICATE-----"
+        private const val TEST_CLIENT_CERT_PEM =
+            "-----BEGIN CERTIFICATE-----\nMIIB+TCCAWSgAwIBAgIUCLIENT==\n-----END CERTIFICATE-----"
+        private const val TEST_CLIENT_KEY_PEM =
+            "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEKEY1\n-----END PRIVATE KEY-----"
+        private const val TEST_CLIENT_KEY_PEM_V2 =
+            "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEKEY2\n-----END PRIVATE KEY-----"
+        private val TEST_SPKI_PIN_B64: String =
+            Base64.getEncoder().encodeToString(ByteArray(32) { i -> (i + 1).toByte() })
+    }
 
     // --- validateRelay: valid cases ---
 
@@ -329,15 +357,588 @@ class CredentialStoreTest {
         }
     }
 
+    // --- validateSpkiPin ---
+
+    @Test
+    fun validateSpkiPin_acceptsAndNormalizesValidPinsAndRejectsInvalid() {
+        val expected = "sha256/$TEST_SPKI_PIN_B64"
+        assertNull(CredentialStore.validateSpkiPin(null))
+        assertNull(CredentialStore.validateSpkiPin("   "))
+        assertEquals(expected, CredentialStore.validateSpkiPin(TEST_SPKI_PIN_B64))
+        assertEquals(expected, CredentialStore.validateSpkiPin("sha256/$TEST_SPKI_PIN_B64"))
+        assertEquals(expected, CredentialStore.validateSpkiPin("SHA256:$TEST_SPKI_PIN_B64"))
+
+        val shortB64 = Base64.getEncoder().encodeToString(ByteArray(16))
+        val rejected = listOf(
+            "sha1/$TEST_SPKI_PIN_B64",
+            "sha256/$shortB64",
+            "sha256/not!valid!base64",
+            "sha256/$TEST_SPKI_PIN_B64\n",
+            "sha256/ $TEST_SPKI_PIN_B64",
+        )
+        for (candidate in rejected) {
+            assertThrowsIllegalArgument("Expected rejection for SPKI pin: $candidate") {
+                CredentialStore.validateSpkiPin(candidate)
+            }
+        }
+    }
+
+    // --- Token encryption, decryption, and legacy plaintext migration ---
+
+    @Test
+    fun saveWsPairing_encryptsTokenWithAesGcmAndLoadConfigDecryptsIt() {
+        val prefs = FakeSharedPreferences()
+        val pkiDir = File(tempFolder.root, "pki-ws-enc")
+        val key = newAes256Key()
+        val posixOps = JvmPosixFileOps()
+        val store = CredentialStore(prefs, pkiDir, { key }, posixOps)
+
+        val saved = store.saveWsPairing(
+            relayRaw = "  wss://relay.example.com:443/ws  ",
+            serverNameRaw = "  relay.example.com  ",
+            authTokenRaw = "  tok_super_secret_42  ",
+            relaySpkiPinSha256Raw = "sha256:$TEST_SPKI_PIN_B64",
+        )
+
+        assertEquals("wss://relay.example.com:443/ws", saved.relay)
+        assertEquals("relay.example.com", saved.serverName)
+        assertEquals("tok_super_secret_42", saved.authToken)
+        assertEquals("sha256/$TEST_SPKI_PIN_B64", saved.relaySpkiPinSha256)
+        assertTrue(saved.isWss)
+        assertTrue(store.hasRelay())
+
+        // Plaintext legacy key must never be written.
+        assertFalse(prefs.contains(CredentialStore.KEY_LEGACY_AUTH_TOKEN))
+
+        // Stored encrypted blob must use iv:ciphertext base64 format and not expose plaintext.
+        val rawEncrypted = prefs.getString(CredentialStore.KEY_AUTH_TOKEN_ENC, null)
+        assertNotNull(rawEncrypted)
+        assertFalse(rawEncrypted!!.contains("tok_super_secret_42"))
+        val parts = rawEncrypted.split(":", limit = 2)
+        assertEquals(2, parts.size)
+        val iv = Base64.getDecoder().decode(parts[0])
+        val ciphertext = Base64.getDecoder().decode(parts[1])
+        assertEquals("AES-GCM IV should be 12 bytes", 12, iv.size)
+        assertEquals(
+            "AES-GCM ciphertext should be plaintext length + 16-byte tag",
+            "tok_super_secret_42".toByteArray(Charsets.UTF_8).size + 16,
+            ciphertext.size
+        )
+
+        // Fresh store instance reading from the same prefs + key decrypts back to the original token.
+        val reloaded = CredentialStore(prefs, pkiDir, { key }, posixOps).loadConfig()
+        assertNotNull(reloaded)
+        assertEquals("wss://relay.example.com:443/ws", reloaded!!.relay)
+        assertEquals("relay.example.com", reloaded.serverName)
+        assertEquals("tok_super_secret_42", reloaded.authToken)
+        assertEquals("sha256/$TEST_SPKI_PIN_B64", reloaded.relaySpkiPinSha256)
+    }
+
+    @Test
+    fun saveWsPairing_usesFreshRandomIvOnEachEncryption() {
+        val prefs = FakeSharedPreferences()
+        val pkiDir = File(tempFolder.root, "pki-ws-iv")
+        val key = newAes256Key()
+        val store = CredentialStore(prefs, pkiDir, { key }, JvmPosixFileOps())
+
+        store.saveWsPairing("wss://relay.example.com/ws", "relay.example.com", "same-token-value")
+        val firstEnc = prefs.getString(CredentialStore.KEY_AUTH_TOKEN_ENC, null)
+
+        store.saveWsPairing("wss://relay.example.com/ws", "relay.example.com", "same-token-value")
+        val secondEnc = prefs.getString(CredentialStore.KEY_AUTH_TOKEN_ENC, null)
+
+        assertNotNull(firstEnc)
+        assertNotNull(secondEnc)
+        assertNotEquals("Each encryption must produce a fresh IV/ciphertext", firstEnc, secondEnc)
+        assertNotEquals(
+            "IVs must differ across encryptions",
+            firstEnc!!.substringBefore(':'),
+            secondEnc!!.substringBefore(':')
+        )
+        assertEquals("same-token-value", store.loadConfig()?.authToken)
+    }
+
+    @Test
+    fun loadConfig_migratesLegacyPlaintextAuthTokenToEncryptedStorage() {
+        val prefs = FakeSharedPreferences()
+        prefs.edit()
+            .putString(CredentialStore.KEY_RELAY, "wss://relay.example.com/ws")
+            .putString(CredentialStore.KEY_SERVER_NAME, "relay.example.com")
+            .putString(CredentialStore.KEY_LEGACY_AUTH_TOKEN, "legacy-plaintext-token")
+            .apply()
+
+        val pkiDir = File(tempFolder.root, "pki-legacy-migrate")
+        val key = newAes256Key()
+        val posixOps = JvmPosixFileOps()
+        val store = CredentialStore(prefs, pkiDir, { key }, posixOps)
+
+        val loaded = store.loadConfig()
+        assertNotNull(loaded)
+        assertEquals("legacy-plaintext-token", loaded!!.authToken)
+
+        // Legacy plaintext key must be removed and replaced by encrypted storage.
+        assertFalse(prefs.contains(CredentialStore.KEY_LEGACY_AUTH_TOKEN))
+        val migratedEnc = prefs.getString(CredentialStore.KEY_AUTH_TOKEN_ENC, null)
+        assertNotNull(migratedEnc)
+        assertFalse(migratedEnc!!.contains("legacy-plaintext-token"))
+        assertTrue(migratedEnc.contains(':'))
+
+        // Subsequent loads must decrypt from the migrated ciphertext.
+        val reloaded = CredentialStore(prefs, pkiDir, { key }, posixOps).loadConfig()
+        assertEquals("legacy-plaintext-token", reloaded?.authToken)
+    }
+
+    @Test
+    fun loadConfig_removesStaleLegacyPlaintextWhenEncryptedTokenExists() {
+        val prefs = FakeSharedPreferences()
+        val pkiDir = File(tempFolder.root, "pki-legacy-cleanup")
+        val key = newAes256Key()
+        val store = CredentialStore(prefs, pkiDir, { key }, JvmPosixFileOps())
+
+        store.saveWsPairing("wss://relay.example.com/ws", "relay.example.com", "encrypted-token")
+        prefs.edit().putString(CredentialStore.KEY_LEGACY_AUTH_TOKEN, "stale-plaintext-token").apply()
+
+        val loaded = store.loadConfig()
+        assertEquals("encrypted-token", loaded?.authToken)
+        assertFalse(
+            "Stale legacy auth_token should be purged once encrypted token is present",
+            prefs.contains(CredentialStore.KEY_LEGACY_AUTH_TOKEN)
+        )
+    }
+
+    @Test
+    fun loadConfig_rejectsCorruptedOrTamperedEncryptedToken() {
+        val prefs = FakeSharedPreferences()
+        val pkiDir = File(tempFolder.root, "pki-corrupt-enc")
+        val key = newAes256Key()
+        val posixOps = JvmPosixFileOps()
+        val store = CredentialStore(prefs, pkiDir, { key }, posixOps)
+
+        store.saveWsPairing("wss://relay.example.com/ws", "relay.example.com", "valid-token")
+        val validEnc = prefs.getString(CredentialStore.KEY_AUTH_TOKEN_ENC, null)!!
+
+        // 1. Missing iv:ciphertext delimiter -> IllegalArgumentException
+        prefs.edit().putString(CredentialStore.KEY_AUTH_TOKEN_ENC, "malformed-without-colon").apply()
+        assertThrowsIllegalArgument("Expected rejection for malformed encrypted token") {
+            store.loadConfig()
+        }
+
+        // 2. Tampered ciphertext byte -> GCM authentication tag failure
+        val (ivB64, ctB64) = validEnc.split(":", limit = 2)
+        val ctBytes = Base64.getDecoder().decode(ctB64)
+        ctBytes[0] = (ctBytes[0].toInt() xor 0xFF).toByte()
+        val tampered = "$ivB64:${Base64.getEncoder().encodeToString(ctBytes)}"
+        prefs.edit().putString(CredentialStore.KEY_AUTH_TOKEN_ENC, tampered).apply()
+        assertThrows<GeneralSecurityException>("Expected GCM auth failure for tampered ciphertext") {
+            store.loadConfig()
+        }
+
+        // 3. Different key -> GCM authentication tag failure
+        prefs.edit().putString(CredentialStore.KEY_AUTH_TOKEN_ENC, validEnc).apply()
+        val wrongKeyStore = CredentialStore(prefs, pkiDir, { newAes256Key() }, posixOps)
+        assertThrows<GeneralSecurityException>("Expected GCM auth failure for wrong key") {
+            wrongKeyStore.loadConfig()
+        }
+    }
+
+    // --- mTLS atomic persistence, owner-only permissions (0700/0600), and wss:// cleanup ---
+
+    @Test
+    fun saveMtlsPairing_writesPkiFilesAtomicallyWithOwnerOnlyPermissions() {
+        val prefs = FakeSharedPreferences()
+        val pkiDir = File(tempFolder.root, "pki-mtls-atomic")
+        val posixOps = JvmPosixFileOps()
+        val store = CredentialStore(prefs, pkiDir, { newAes256Key() }, posixOps)
+
+        val saved = store.saveMtlsPairing(
+            relayRaw = "  relay.example.com:4433  ",
+            serverNameRaw = "  relay.example.com  ",
+            caCertPemRaw = "\n$TEST_CA_PEM\n",
+            clientCertPemRaw = "\n$TEST_CLIENT_CERT_PEM\n",
+            clientKeyPemRaw = "\n$TEST_CLIENT_KEY_PEM\n",
+        )
+
+        assertEquals("relay.example.com:4433", saved.relay)
+        assertEquals("relay.example.com", saved.serverName)
+        assertNull(saved.authToken)
+        assertNull(saved.relaySpkiPinSha256)
+        assertFalse(saved.isWss)
+
+        // Verify directory permissions are 0700 (rwx------).
+        assertTrue(pkiDir.isDirectory)
+        assertPosixMode(pkiDir, "rwx------")
+        assertTrue(
+            "Expected chmod 0700 on pkiDir",
+            posixOps.chmodCalls.any { it.first == pkiDir.absolutePath && it.second == CredentialStore.MODE_DIR_OWNER_ONLY }
+        )
+
+        val expectedFiles = mapOf(
+            CredentialStore.FILE_CA_CERT to TEST_CA_PEM,
+            CredentialStore.FILE_CLIENT_CERT to TEST_CLIENT_CERT_PEM,
+            CredentialStore.FILE_CLIENT_KEY to TEST_CLIENT_KEY_PEM,
+        )
+
+        for ((name, expectedContent) in expectedFiles) {
+            val target = File(pkiDir, name)
+            val tmp = File(pkiDir, "$name.tmp")
+
+            assertTrue("Expected $name to exist", target.isFile)
+            assertFalse("Temp file $name.tmp must not remain after atomic rename", tmp.exists())
+            assertEquals(expectedContent, target.readText(Charsets.UTF_8))
+            assertPosixMode(target, "rw-------")
+
+            assertTrue(
+                "Expected $name.tmp opened with mode 0600",
+                posixOps.openCalls.any { it.first == tmp.absolutePath && it.second == CredentialStore.MODE_FILE_OWNER_ONLY }
+            )
+            assertTrue(
+                "Expected atomic rename from $name.tmp to $name",
+                posixOps.renameCalls.any { it.first == tmp.absolutePath && it.second == target.absolutePath }
+            )
+            assertTrue(
+                "Expected chmod 0600 on $name",
+                posixOps.chmodCalls.any { it.first == target.absolutePath && it.second == CredentialStore.MODE_FILE_OWNER_ONLY }
+            )
+        }
+
+        // Loaded config should pass VPN start validation.
+        val loaded = store.loadConfig()
+        assertNotNull(loaded)
+        assertEquals("relay.example.com:4433", loaded!!.relay)
+        assertNull(loaded.authToken)
+        CredentialStore.validateForVpnStart(loaded, posixOps)
+    }
+
+    @Test
+    fun saveMtlsPairing_clearsPreviousWsCredentialsAndSpkiPin() {
+        val prefs = FakeSharedPreferences()
+        val pkiDir = File(tempFolder.root, "pki-ws-to-mtls")
+        val key = newAes256Key()
+        val store = CredentialStore(prefs, pkiDir, { key }, JvmPosixFileOps())
+
+        store.saveWsPairing(
+            relayRaw = "wss://relay.example.com/ws",
+            serverNameRaw = "relay.example.com",
+            authTokenRaw = "bearer-secret",
+            relaySpkiPinSha256Raw = "sha256/$TEST_SPKI_PIN_B64",
+        )
+        prefs.edit().putString(CredentialStore.KEY_LEGACY_AUTH_TOKEN, "legacy-secret").apply()
+
+        store.saveMtlsPairing(
+            relayRaw = "relay.example.com:4433",
+            serverNameRaw = "relay.example.com",
+            caCertPemRaw = TEST_CA_PEM,
+            clientCertPemRaw = TEST_CLIENT_CERT_PEM,
+            clientKeyPemRaw = TEST_CLIENT_KEY_PEM,
+        )
+
+        assertFalse(prefs.contains(CredentialStore.KEY_AUTH_TOKEN_ENC))
+        assertFalse(prefs.contains(CredentialStore.KEY_LEGACY_AUTH_TOKEN))
+        assertFalse(prefs.contains(CredentialStore.KEY_SPKI_PIN))
+
+        val loaded = store.loadConfig()
+        assertNotNull(loaded)
+        assertNull(loaded!!.authToken)
+        assertNull(loaded.relaySpkiPinSha256)
+    }
+
+    @Test
+    fun saveWsPairing_clearsMtlsKeyMaterialWhenSwitchingFromMtls() {
+        val prefs = FakeSharedPreferences()
+        val pkiDir = File(tempFolder.root, "pki-mtls-to-ws")
+        val key = newAes256Key()
+        val store = CredentialStore(prefs, pkiDir, { key }, JvmPosixFileOps())
+
+        store.saveMtlsPairing(
+            relayRaw = "relay.example.com:4433",
+            serverNameRaw = "relay.example.com",
+            caCertPemRaw = TEST_CA_PEM,
+            clientCertPemRaw = TEST_CLIENT_CERT_PEM,
+            clientKeyPemRaw = TEST_CLIENT_KEY_PEM,
+        )
+
+        val caFile = File(pkiDir, CredentialStore.FILE_CA_CERT)
+        val certFile = File(pkiDir, CredentialStore.FILE_CLIENT_CERT)
+        val keyFile = File(pkiDir, CredentialStore.FILE_CLIENT_KEY)
+        assertTrue(caFile.isFile)
+        assertTrue(certFile.isFile)
+        assertTrue(keyFile.isFile)
+
+        store.saveWsPairing(
+            relayRaw = "wss://relay.example.com/ws",
+            serverNameRaw = "relay.example.com",
+            authTokenRaw = "switched-ws-token",
+        )
+
+        assertFalse("ca.crt must be deleted when switching to wss://", caFile.exists())
+        assertFalse("client.crt must be deleted when switching to wss://", certFile.exists())
+        assertFalse("client.key must be deleted when switching to wss://", keyFile.exists())
+
+        val loaded = store.loadConfig()
+        assertNotNull(loaded)
+        assertTrue(loaded!!.isWss)
+        assertEquals("switched-ws-token", loaded.authToken)
+    }
+
+    @Test
+    fun saveMtlsPairing_cleansUpTmpFileAndPreservesExistingKeyOnRenameFailure() {
+        val prefs = FakeSharedPreferences()
+        val pkiDir = File(tempFolder.root, "pki-mtls-atomic-fail")
+        val posixOps = JvmPosixFileOps()
+        val store = CredentialStore(prefs, pkiDir, { newAes256Key() }, posixOps)
+
+        store.saveMtlsPairing(
+            relayRaw = "relay1.example.com:4433",
+            serverNameRaw = "relay1.example.com",
+            caCertPemRaw = TEST_CA_PEM,
+            clientCertPemRaw = TEST_CLIENT_CERT_PEM,
+            clientKeyPemRaw = TEST_CLIENT_KEY_PEM,
+        )
+
+        posixOps.failOnRename = { _, newPath -> newPath.endsWith(CredentialStore.FILE_CLIENT_KEY) }
+
+        assertThrows<IOException>("Expected IOException from simulated rename failure") {
+            store.saveMtlsPairing(
+                relayRaw = "relay2.example.com:4433",
+                serverNameRaw = "relay2.example.com",
+                caCertPemRaw = TEST_CA_PEM,
+                clientCertPemRaw = TEST_CLIENT_CERT_PEM,
+                clientKeyPemRaw = TEST_CLIENT_KEY_PEM_V2,
+            )
+        }
+
+        val keyTmp = File(pkiDir, "${CredentialStore.FILE_CLIENT_KEY}.tmp")
+        val keyFile = File(pkiDir, CredentialStore.FILE_CLIENT_KEY)
+        assertFalse("Failed atomic write must delete .tmp file", keyTmp.exists())
+        assertEquals(
+            "Existing client.key must remain intact when atomic rename fails",
+            TEST_CLIENT_KEY_PEM,
+            keyFile.readText(Charsets.UTF_8)
+        )
+        assertEquals(
+            "Preferences must not advance to the new relay when file write fails",
+            "relay1.example.com:4433",
+            store.loadConfig()?.relay
+        )
+    }
+
+    @Test
+    fun validateForVpnStart_tightensPermissiveMtlsPermissions() {
+        val prefs = FakeSharedPreferences()
+        val pkiDir = File(tempFolder.root, "pki-tighten-perms")
+        val posixOps = JvmPosixFileOps()
+        val store = CredentialStore(prefs, pkiDir, { newAes256Key() }, posixOps)
+
+        val config = store.saveMtlsPairing(
+            relayRaw = "relay.example.com:4433",
+            serverNameRaw = "relay.example.com",
+            caCertPemRaw = TEST_CA_PEM,
+            clientCertPemRaw = TEST_CLIENT_CERT_PEM,
+            clientKeyPemRaw = TEST_CLIENT_KEY_PEM,
+        )
+
+        val keyFile = File(pkiDir, CredentialStore.FILE_CLIENT_KEY)
+        Files.setPosixFilePermissions(pkiDir.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"))
+        Files.setPosixFilePermissions(keyFile.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+
+        CredentialStore.validateForVpnStart(config, posixOps)
+
+        assertPosixMode(pkiDir, "rwx------")
+        assertPosixMode(keyFile, "rw-------")
+    }
+
+    // --- Test helpers & JVM doubles ---
+
+    private fun newAes256Key(): SecretKey =
+        KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+
+    private fun assertPosixMode(file: File, expected: String) {
+        val actual = PosixFilePermissions.toString(Files.getPosixFilePermissions(file.toPath()))
+        assertEquals("Unexpected POSIX permissions on ${file.name}", expected, actual)
+    }
+
+    private inline fun <reified T : Throwable> assertThrows(
+        message: String,
+        block: () -> Unit,
+    ): T {
+        try {
+            block()
+        } catch (e: Throwable) {
+            if (T::class.java.isInstance(e)) {
+                return T::class.java.cast(e)!!
+            }
+            throw AssertionError("$message (unexpected exception: ${e::class.java.name}: ${e.message})", e)
+        }
+        throw AssertionError(message)
+    }
+
     private fun assertThrowsIllegalArgument(
         message: String,
         block: () -> Unit,
-    ): IllegalArgumentException {
-        try {
-            block()
-        } catch (e: IllegalArgumentException) {
-            return e
+    ): IllegalArgumentException = assertThrows(message, block)
+
+    private class JvmPosixFileOps : PosixFileOps {
+        val chmodCalls = mutableListOf<Pair<String, Int>>()
+        val openCalls = mutableListOf<Pair<String, Int>>()
+        val renameCalls = mutableListOf<Pair<String, String>>()
+        var failOnRename: ((oldPath: String, newPath: String) -> Boolean)? = null
+
+        override fun chmod(path: String, mode: Int) {
+            chmodCalls.add(path to mode)
+            Files.setPosixFilePermissions(Paths.get(path), modeToPosixPermissions(mode))
         }
-        throw AssertionError(message)
+
+        override fun openWriteOnlyTruncate(path: String, mode: Int): FileOutputStream {
+            openCalls.add(path to mode)
+            val filePath = Paths.get(path)
+            if (!Files.exists(filePath)) {
+                Files.createFile(
+                    filePath,
+                    PosixFilePermissions.asFileAttribute(modeToPosixPermissions(mode))
+                )
+            }
+            Files.setPosixFilePermissions(filePath, modeToPosixPermissions(mode))
+            return FileOutputStream(filePath.toFile(), false)
+        }
+
+        override fun rename(oldPath: String, newPath: String) {
+            renameCalls.add(oldPath to newPath)
+            if (failOnRename?.invoke(oldPath, newPath) == true) {
+                throw IOException("Simulated rename failure for $newPath")
+            }
+            Files.move(
+                Paths.get(oldPath),
+                Paths.get(newPath),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE,
+            )
+        }
+
+        private fun modeToPosixPermissions(mode: Int): Set<PosixFilePermission> {
+            val perms = mutableSetOf<PosixFilePermission>()
+            if ((mode and 0x100) != 0) perms.add(PosixFilePermission.OWNER_READ)
+            if ((mode and 0x080) != 0) perms.add(PosixFilePermission.OWNER_WRITE)
+            if ((mode and 0x040) != 0) perms.add(PosixFilePermission.OWNER_EXECUTE)
+            if ((mode and 0x020) != 0) perms.add(PosixFilePermission.GROUP_READ)
+            if ((mode and 0x010) != 0) perms.add(PosixFilePermission.GROUP_WRITE)
+            if ((mode and 0x008) != 0) perms.add(PosixFilePermission.GROUP_EXECUTE)
+            if ((mode and 0x004) != 0) perms.add(PosixFilePermission.OTHERS_READ)
+            if ((mode and 0x002) != 0) perms.add(PosixFilePermission.OTHERS_WRITE)
+            if ((mode and 0x001) != 0) perms.add(PosixFilePermission.OTHERS_EXECUTE)
+            return perms
+        }
+    }
+
+    private class FakeSharedPreferences : SharedPreferences {
+        private val data = linkedMapOf<String, Any?>()
+
+        override fun getAll(): MutableMap<String, *> = LinkedHashMap(data)
+
+        override fun getString(key: String?, defValue: String?): String? =
+            (data[key] as? String) ?: defValue
+
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            (data[key] as? Set<String>)?.toMutableSet() ?: defValues
+
+        override fun getInt(key: String?, defValue: Int): Int =
+            (data[key] as? Int) ?: defValue
+
+        override fun getLong(key: String?, defValue: Long): Long =
+            (data[key] as? Long) ?: defValue
+
+        override fun getFloat(key: String?, defValue: Float): Float =
+            (data[key] as? Float) ?: defValue
+
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean =
+            (data[key] as? Boolean) ?: defValue
+
+        override fun contains(key: String?): Boolean = data.containsKey(key)
+
+        override fun edit(): SharedPreferences.Editor = FakeEditor()
+
+        override fun registerOnSharedPreferenceChangeListener(
+            listener: SharedPreferences.OnSharedPreferenceChangeListener?
+        ) = Unit
+
+        override fun unregisterOnSharedPreferenceChangeListener(
+            listener: SharedPreferences.OnSharedPreferenceChangeListener?
+        ) = Unit
+
+        private inner class FakeEditor : SharedPreferences.Editor {
+            private val updates = linkedMapOf<String, Any?>()
+            private val removals = linkedSetOf<String>()
+            private var clearAll = false
+
+            override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply {
+                if (key != null) {
+                    if (value == null) removals.add(key) else {
+                        removals.remove(key)
+                        updates[key] = value
+                    }
+                }
+            }
+
+            override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = apply {
+                if (key != null) {
+                    if (values == null) removals.add(key) else {
+                        removals.remove(key)
+                        updates[key] = LinkedHashSet(values)
+                    }
+                }
+            }
+
+            override fun putInt(key: String?, value: Int): SharedPreferences.Editor = apply {
+                if (key != null) {
+                    removals.remove(key)
+                    updates[key] = value
+                }
+            }
+
+            override fun putLong(key: String?, value: Long): SharedPreferences.Editor = apply {
+                if (key != null) {
+                    removals.remove(key)
+                    updates[key] = value
+                }
+            }
+
+            override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = apply {
+                if (key != null) {
+                    removals.remove(key)
+                    updates[key] = value
+                }
+            }
+
+            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = apply {
+                if (key != null) {
+                    removals.remove(key)
+                    updates[key] = value
+                }
+            }
+
+            override fun remove(key: String?): SharedPreferences.Editor = apply {
+                if (key != null) {
+                    updates.remove(key)
+                    removals.add(key)
+                }
+            }
+
+            override fun clear(): SharedPreferences.Editor = apply {
+                clearAll = true
+                updates.clear()
+                removals.clear()
+            }
+
+            override fun commit(): Boolean {
+                apply()
+                return true
+            }
+
+            override fun apply() {
+                if (clearAll) data.clear()
+                for (key in removals) data.remove(key)
+                data.putAll(updates)
+            }
+        }
     }
 }

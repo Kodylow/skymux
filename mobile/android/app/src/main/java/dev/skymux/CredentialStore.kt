@@ -1,21 +1,57 @@
 package dev.skymux
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.system.Os
 import android.system.OsConstants
-import android.util.Base64
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.net.URI
 import java.security.KeyStore
+import java.util.Base64
 import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+internal interface PosixFileOps {
+    fun chmod(path: String, mode: Int)
+    fun openWriteOnlyTruncate(path: String, mode: Int): FileOutputStream
+    fun rename(oldPath: String, newPath: String)
+}
+
+internal object AndroidPosixFileOps : PosixFileOps {
+    override fun chmod(path: String, mode: Int) {
+        Os.chmod(path, mode)
+    }
+
+    override fun openWriteOnlyTruncate(path: String, mode: Int): FileOutputStream {
+        val flags = OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_TRUNC
+        var fd: FileDescriptor? = Os.open(path, flags, mode)
+        try {
+            Os.chmod(path, mode)
+            val openedFd = fd!!
+            fd = null
+            return FileOutputStream(openedFd)
+        } catch (e: Exception) {
+            if (fd != null) {
+                try {
+                    Os.close(fd)
+                } catch (_: Exception) {
+                }
+            }
+            throw e
+        }
+    }
+
+    override fun rename(oldPath: String, newPath: String) {
+        Os.rename(oldPath, newPath)
+    }
+}
 
 data class PairingConfig(
     val relay: String,
@@ -39,10 +75,18 @@ data class PairingConfig(
  * - Plaintext `ws://` relay URLs and malformed pairing bundles are rejected before storage
  *   and again before native engine startup.
  */
-class CredentialStore(context: Context) {
-    private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    val pkiDir: File = File(appContext.filesDir, PKI_DIR_NAME)
+class CredentialStore internal constructor(
+    private val prefs: SharedPreferences,
+    val pkiDir: File,
+    private val secretKeyProvider: () -> SecretKey,
+    private val posixFileOps: PosixFileOps,
+) {
+    constructor(context: Context) : this(
+        prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        pkiDir = File(context.applicationContext.filesDir, PKI_DIR_NAME),
+        secretKeyProvider = ::getOrCreateAndroidKeystoreSecretKey,
+        posixFileOps = AndroidPosixFileOps,
+    )
 
     fun hasRelay(): Boolean = !prefs.getString(KEY_RELAY, null).isNullOrBlank()
 
@@ -106,10 +150,10 @@ class CredentialStore(context: Context) {
         val clientCertPem = validatePemCert(clientCertPemRaw, "client_cert_pem")
         val clientKeyPem = validatePemPrivateKey(clientKeyPemRaw)
 
-        ensurePrivatePkiDir(pkiDir)
-        writeOwnerOnlyFile(File(pkiDir, FILE_CA_CERT), caCertPem)
-        writeOwnerOnlyFile(File(pkiDir, FILE_CLIENT_CERT), clientCertPem)
-        writeOwnerOnlyFile(File(pkiDir, FILE_CLIENT_KEY), clientKeyPem)
+        ensurePrivatePkiDir(pkiDir, posixFileOps)
+        writeOwnerOnlyFile(File(pkiDir, FILE_CA_CERT), caCertPem, posixFileOps)
+        writeOwnerOnlyFile(File(pkiDir, FILE_CLIENT_CERT), clientCertPem, posixFileOps)
+        writeOwnerOnlyFile(File(pkiDir, FILE_CLIENT_KEY), clientKeyPem, posixFileOps)
 
         prefs.edit()
             .putString(KEY_RELAY, relay)
@@ -173,53 +217,34 @@ class CredentialStore(context: Context) {
         File(pkiDir, FILE_CA_CERT).delete()
     }
 
-    private fun getOrCreateSecretKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = keyStore.getKey(KEYSTORE_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
-
-        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        val spec = KeyGenParameterSpec.Builder(
-            KEYSTORE_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .setRandomizedEncryptionRequired(true)
-            .build()
-        keyGenerator.init(spec)
-        return keyGenerator.generateKey()
-    }
-
     private fun encryptToken(plaintext: String): String {
         val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+        cipher.init(Cipher.ENCRYPT_MODE, secretKeyProvider())
         val iv = cipher.iv
         val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-        val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
-        val ctB64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP)
+        val ivB64 = Base64.getEncoder().encodeToString(iv)
+        val ctB64 = Base64.getEncoder().encodeToString(ciphertext)
         return "$ivB64:$ctB64"
     }
 
     private fun decryptToken(encoded: String): String {
         val parts = encoded.split(":", limit = 2)
         require(parts.size == 2) { "Corrupted encrypted auth token" }
-        val iv = Base64.decode(parts[0], Base64.NO_WRAP)
-        val ciphertext = Base64.decode(parts[1], Base64.NO_WRAP)
+        val iv = Base64.getDecoder().decode(parts[0])
+        val ciphertext = Base64.getDecoder().decode(parts[1])
         val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.init(Cipher.DECRYPT_MODE, secretKeyProvider(), GCMParameterSpec(GCM_TAG_BITS, iv))
         return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
     }
 
     companion object {
         private const val PREFS_NAME = "skymux_prefs"
-        private const val KEY_RELAY = "relay"
-        private const val KEY_SERVER_NAME = "server_name"
-        private const val KEY_AUTH_TOKEN_ENC = "auth_token_enc"
-        private const val KEY_LEGACY_AUTH_TOKEN = "auth_token"
-        private const val KEY_SPKI_PIN = "relay_spki_pin_sha256"
-        private const val KEY_EDGE_ENABLED = "edge_enabled"
+        internal const val KEY_RELAY = "relay"
+        internal const val KEY_SERVER_NAME = "server_name"
+        internal const val KEY_AUTH_TOKEN_ENC = "auth_token_enc"
+        internal const val KEY_LEGACY_AUTH_TOKEN = "auth_token"
+        internal const val KEY_SPKI_PIN = "relay_spki_pin_sha256"
+        internal const val KEY_EDGE_ENABLED = "edge_enabled"
         private const val DEFAULT_SERVER_NAME = "localhost"
 
         private const val PKI_DIR_NAME = "pki"
@@ -232,8 +257,27 @@ class CredentialStore(context: Context) {
         private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_TAG_BITS = 128
 
-        private const val MODE_DIR_OWNER_ONLY = 448 // 0700
-        private const val MODE_FILE_OWNER_ONLY = 384 // 0600
+        internal const val MODE_DIR_OWNER_ONLY = 448 // 0700
+        internal const val MODE_FILE_OWNER_ONLY = 384 // 0600
+
+        private fun getOrCreateAndroidKeystoreSecretKey(): SecretKey {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val existing = keyStore.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+            if (existing != null) return existing
+
+            val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+            val spec = KeyGenParameterSpec.Builder(
+                KEYSTORE_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .build()
+            keyGenerator.init(spec)
+            return keyGenerator.generateKey()
+        }
 
         private fun containsControlChar(value: String): Boolean =
             value.any { it.code < 0x20 || it.code == 0x7F }
@@ -349,6 +393,11 @@ class CredentialStore(context: Context) {
         }
 
         fun validateSpkiPin(raw: String?): String? {
+            if (raw != null) {
+                require(!containsControlChar(raw)) {
+                    "relay_spki_pin_sha256 contains invalid whitespace or control characters"
+                }
+            }
             val trimmed = raw?.trim().orEmpty()
             if (trimmed.isEmpty()) return null
             require(!containsControlOrWhitespace(trimmed)) {
@@ -363,17 +412,21 @@ class CredentialStore(context: Context) {
                 else -> trimmed
             }
             val decoded = try {
-                Base64.decode(b64, Base64.DEFAULT)
+                Base64.getDecoder().decode(b64)
             } catch (e: IllegalArgumentException) {
                 throw IllegalArgumentException("Invalid base64 in relay_spki_pin_sha256", e)
             }
             require(decoded.size == 32) {
                 "relay_spki_pin_sha256 must decode to 32 bytes (SHA-256), got ${decoded.size}"
             }
-            return "sha256/${Base64.encodeToString(decoded, Base64.NO_WRAP)}"
+            return "sha256/${Base64.getEncoder().encodeToString(decoded)}"
         }
 
         fun validateForVpnStart(config: PairingConfig) {
+            validateForVpnStart(config, AndroidPosixFileOps)
+        }
+
+        internal fun validateForVpnStart(config: PairingConfig, posixFileOps: PosixFileOps) {
             val relay = validateRelay(config.relay)
             validateServerName(config.serverName)
             if (relay.lowercase(Locale.US).startsWith("wss://")) {
@@ -386,20 +439,20 @@ class CredentialStore(context: Context) {
                 require(caFile.isFile && caFile.length() > 0L) { "Missing mTLS CA certificate" }
                 require(certFile.isFile && certFile.length() > 0L) { "Missing mTLS client certificate" }
                 require(keyFile.isFile && keyFile.length() > 0L) { "Missing mTLS client private key" }
-                ensurePrivatePkiDir(config.pkiDir)
-                enforceOwnerOnlyFilePermissions(keyFile)
+                ensurePrivatePkiDir(config.pkiDir, posixFileOps)
+                enforceOwnerOnlyFilePermissions(keyFile, posixFileOps)
             }
         }
 
-        private fun ensurePrivatePkiDir(dir: File) {
+        private fun ensurePrivatePkiDir(dir: File, posixFileOps: PosixFileOps) {
             if (!dir.exists() && !dir.mkdirs()) {
                 throw IllegalStateException("Failed to create PKI directory")
             }
-            Os.chmod(dir.absolutePath, MODE_DIR_OWNER_ONLY)
+            posixFileOps.chmod(dir.absolutePath, MODE_DIR_OWNER_ONLY)
         }
 
-        private fun enforceOwnerOnlyFilePermissions(file: File) {
-            Os.chmod(file.absolutePath, MODE_FILE_OWNER_ONLY)
+        private fun enforceOwnerOnlyFilePermissions(file: File, posixFileOps: PosixFileOps) {
+            posixFileOps.chmod(file.absolutePath, MODE_FILE_OWNER_ONLY)
             file.setReadable(false, false)
             file.setReadable(true, true)
             file.setWritable(false, false)
@@ -407,28 +460,16 @@ class CredentialStore(context: Context) {
             file.setExecutable(false, false)
         }
 
-        private fun writeOwnerOnlyFile(target: File, content: String) {
+        private fun writeOwnerOnlyFile(target: File, content: String, posixFileOps: PosixFileOps) {
             val tmpFile = File(target.parentFile, "${target.name}.tmp")
-            val flags = OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_TRUNC
-            var fd: FileDescriptor? = null
             try {
-                fd = Os.open(tmpFile.absolutePath, flags, MODE_FILE_OWNER_ONLY)
-                Os.chmod(tmpFile.absolutePath, MODE_FILE_OWNER_ONLY)
-                val openedFd = fd
-                fd = null
-                FileOutputStream(openedFd).use { out ->
+                posixFileOps.openWriteOnlyTruncate(tmpFile.absolutePath, MODE_FILE_OWNER_ONLY).use { out ->
                     out.write(content.toByteArray(Charsets.UTF_8))
                     out.fd.sync()
                 }
-                Os.rename(tmpFile.absolutePath, target.absolutePath)
-                enforceOwnerOnlyFilePermissions(target)
+                posixFileOps.rename(tmpFile.absolutePath, target.absolutePath)
+                enforceOwnerOnlyFilePermissions(target, posixFileOps)
             } catch (e: Exception) {
-                if (fd != null) {
-                    try {
-                        Os.close(fd)
-                    } catch (_: Exception) {
-                    }
-                }
                 tmpFile.delete()
                 throw e
             }
