@@ -2423,6 +2423,148 @@ class ReplitRelayWsModeTests(unittest.TestCase):
                 self.assertIn("--preview-port", err_text)
                 self.assertIn("65535", err_text)
 
+    def test_parse_args_rejects_invalid_ports(self):
+        required_demo_flags = (
+            "--preview-port",
+            "--relay-port",
+            "--socks-port",
+            "--http-port",
+            "--control-port",
+        )
+        for flag in required_demo_flags:
+            for bad in ("0", "-1", "65536", "100000"):
+                with self.subTest(mode="demo", flag=flag, value=bad):
+                    stderr = io.StringIO()
+                    with mock.patch.dict(os.environ, {}, clear=True):
+                        with contextlib.redirect_stderr(stderr):
+                            with self.assertRaises(SystemExit) as ctx:
+                                self.mod.parse_args([flag, bad], mode="demo")
+                    self.assertEqual(ctx.exception.code, 2)
+                    err_text = stderr.getvalue()
+                    self.assertIn(flag, err_text)
+                    self.assertIn("1 and 65535", err_text)
+                    self.assertNotIn("Traceback", err_text)
+
+        for flag in ("--accel-port", "--sim-port"):
+            for bad in ("-1", "65536", "100000"):
+                with self.subTest(mode="demo", flag=flag, value=bad):
+                    stderr = io.StringIO()
+                    with mock.patch.dict(os.environ, {}, clear=True):
+                        with contextlib.redirect_stderr(stderr):
+                            with self.assertRaises(SystemExit) as ctx:
+                                self.mod.parse_args([flag, bad], mode="demo")
+                    self.assertEqual(ctx.exception.code, 2)
+                    err_text = stderr.getvalue()
+                    self.assertIn(flag, err_text)
+                    self.assertIn("0 and 65535", err_text)
+                    self.assertNotIn("Traceback", err_text)
+
+        # In geo-demo mode, --preview-port is still required (1-65535), while
+        # internal ports allow ephemeral 0 (0-65535).
+        for bad in ("0", "-1", "65536"):
+            with self.subTest(mode="geo-demo", flag="--preview-port", value=bad):
+                stderr = io.StringIO()
+                with mock.patch.dict(os.environ, {}, clear=True):
+                    with contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as ctx:
+                            self.mod.parse_args(
+                                ["--preview-port", bad], mode="geo-demo"
+                            )
+                self.assertEqual(ctx.exception.code, 2)
+                self.assertIn("--preview-port", stderr.getvalue())
+                self.assertIn("1 and 65535", stderr.getvalue())
+
+        geo_ephemeral_flags = (
+            "--relay-port",
+            "--socks-port",
+            "--http-port",
+            "--control-port",
+            "--accel-port",
+            "--sim-port",
+        )
+        for flag in geo_ephemeral_flags:
+            for bad in ("-1", "65536"):
+                with self.subTest(mode="geo-demo", flag=flag, value=bad):
+                    stderr = io.StringIO()
+                    with mock.patch.dict(os.environ, {}, clear=True):
+                        with contextlib.redirect_stderr(stderr):
+                            with self.assertRaises(SystemExit) as ctx:
+                                self.mod.parse_args([flag, bad], mode="geo-demo")
+                    self.assertEqual(ctx.exception.code, 2)
+                    self.assertIn(flag, stderr.getvalue())
+                    self.assertIn("0 and 65535", stderr.getvalue())
+
+    def test_parse_args_accepts_boundary_ports(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            cfg_demo = self.mod.parse_args(
+                [
+                    "--preview-port", "1",
+                    "--relay-port", "65535",
+                    "--socks-port", "1",
+                    "--http-port", "65535",
+                    "--control-port", "1",
+                    "--accel-port", "0",
+                    "--sim-port", "65535",
+                ],
+                mode="demo",
+            )
+            self.assertEqual(cfg_demo.preview_port, 1)
+            self.assertEqual(cfg_demo.relay_port, 65535)
+            self.assertEqual(cfg_demo.accel_port, 0)
+            self.assertEqual(cfg_demo.sim_port, 65535)
+
+            cfg_geo = self.mod.parse_args(
+                [
+                    "--preview-port", "65535",
+                    "--relay-port", "0",
+                    "--socks-port", "0",
+                    "--http-port", "0",
+                    "--control-port", "0",
+                    "--accel-port", "0",
+                    "--sim-port", "0",
+                ],
+                mode="geo-demo",
+            )
+            self.assertEqual(cfg_geo.preview_port, 65535)
+            self.assertEqual(cfg_geo.relay_port, 0)
+            self.assertEqual(cfg_geo.socks_port, 0)
+            self.assertEqual(cfg_geo.http_port, 0)
+            self.assertEqual(cfg_geo.control_port, 0)
+
+    def test_parse_args_rejects_non_positive_or_non_finite_timeouts(self):
+        timeout_flags = (
+            "--startup-timeout",
+            "--poll-interval",
+            "--shutdown-timeout",
+        )
+        bad_values = ("0", "0.0", "-0.0", "-1", "-0.5", "nan", "inf", "-inf")
+        for flag in timeout_flags:
+            for bad in bad_values:
+                with self.subTest(flag=flag, value=bad):
+                    stderr = io.StringIO()
+                    with mock.patch.dict(os.environ, {}, clear=True):
+                        with contextlib.redirect_stderr(stderr):
+                            with self.assertRaises(SystemExit) as ctx:
+                                self.mod.parse_args([f"{flag}={bad}"], mode="demo")
+                    self.assertEqual(ctx.exception.code, 2)
+                    err_text = stderr.getvalue()
+                    self.assertIn(flag, err_text)
+                    self.assertIn("positive finite", err_text)
+                    self.assertNotIn("Traceback", err_text)
+
+        with mock.patch.dict(os.environ, {}, clear=True):
+            cfg = self.mod.parse_args(
+                [
+                    "--startup-timeout", "0.001",
+                    "--poll-interval", "0.25",
+                    "--shutdown-timeout", "30.5",
+                ],
+                mode="demo",
+            )
+            self.assertAlmostEqual(cfg.startup_timeout, 0.001)
+            self.assertAlmostEqual(cfg.poll_interval, 0.25)
+            self.assertAlmostEqual(cfg.shutdown_timeout, 30.5)
+
     def test_subprocess_invalid_port_env_exits_cleanly_without_traceback(self):
         for raw_port in ("", "not-a-port", "0", "65536"):
             with self.subTest(port=raw_port):
@@ -2477,6 +2619,31 @@ class ReplitRelayWsModeTests(unittest.TestCase):
                 "tok-override",
             ],
         )
+
+    def test_subprocess_rejects_invalid_port_and_timeout_before_starting(self):
+        for flag, bad, expected_substr in (
+            ("--preview-port", "70000", "1 and 65535"),
+            ("--startup-timeout", "0", "positive finite"),
+        ):
+            with self.subTest(flag=flag, value=bad):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT),
+                        "--bin",
+                        str(self.fake_bin),
+                        flag,
+                        bad,
+                    ],
+                    env=self._clean_env(),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(flag, result.stderr)
+                self.assertIn(expected_substr, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
 
     def test_subprocess_relay_ws_uses_port_env_when_preview_port_omitted(self):
         cases = [

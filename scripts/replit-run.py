@@ -21,6 +21,7 @@ import hmac
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
+import math
 import os
 from pathlib import Path
 import signal
@@ -343,6 +344,21 @@ def _parse_port(value, source):
     return port
 
 
+def _validate_port(parser, flag, value, *, allow_ephemeral=False):
+    min_port = 0 if allow_ephemeral else 1
+    if not (min_port <= value <= 65535):
+        parser.error(
+            f"{flag} must be between {min_port} and 65535 (got {value})"
+        )
+
+
+def _validate_positive_finite(parser, flag, value):
+    if not (math.isfinite(value) and value > 0):
+        parser.error(
+            f"{flag} must be a positive finite number (got {value})"
+        )
+
+
 def resolve_port_env(env=None):
     if env is None:
         env = os.environ
@@ -384,6 +400,15 @@ def parse_args(argv=None, mode=None):
             preview_port = _parse_port(args.preview_port, "--preview-port")
         except ValueError as exc:
             parser.error(str(exc))
+    _validate_port(parser, "--relay-port", args.relay_port, allow_ephemeral=is_geo)
+    _validate_port(parser, "--socks-port", args.socks_port, allow_ephemeral=is_geo)
+    _validate_port(parser, "--http-port", args.http_port, allow_ephemeral=is_geo)
+    _validate_port(parser, "--control-port", args.control_port, allow_ephemeral=is_geo)
+    _validate_port(parser, "--accel-port", args.accel_port, allow_ephemeral=True)
+    _validate_port(parser, "--sim-port", args.sim_port, allow_ephemeral=True)
+    _validate_positive_finite(parser, "--startup-timeout", args.startup_timeout)
+    _validate_positive_finite(parser, "--poll-interval", args.poll_interval)
+    _validate_positive_finite(parser, "--shutdown-timeout", args.shutdown_timeout)
     return RunConfig(
         binary=args.binary,
         preview_host=args.preview_host,
