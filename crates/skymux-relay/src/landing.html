@@ -23,7 +23,7 @@
     background-size:100% 100%, 44px 44px, 44px 44px;
     line-height:1.55;min-height:100vh;
   }
-  .wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+  .wrap{max-width:1120px;margin:0 auto;padding:0 20px}
   a{color:inherit;text-decoration:none}
 
   /* Nav */
@@ -37,7 +37,7 @@
     font-family:var(--mono);font-size:11px;color:#93C5FD;background:rgba(37,99,235,0.12);
     border:1px solid rgba(59,130,246,0.3);padding:4px 10px;border-radius:999px;font-weight:600
   }
-  .nav-links{display:flex;align-items:center;gap:20px;font-size:14px;color:var(--muted);font-weight:600}
+  .nav-links{display:flex;align-items:center;gap:18px;font-size:14px;color:var(--muted);font-weight:600;flex-wrap:wrap}
   .nav-links a:hover{color:var(--text)}
   .nav-cta{
     background:var(--blue);color:#fff !important;padding:8px 15px;border-radius:10px;font-size:13.5px;
@@ -46,8 +46,8 @@
   .nav-cta:hover{background:#2563EB}
 
   /* Hero */
-  .hero{padding:44px 0 52px;display:grid;grid-template-columns:1.15fr 0.85fr;gap:32px;align-items:center}
-  @media(max-width:860px){.hero{grid-template-columns:1fr;padding:24px 0 36px}}
+  .hero{padding:36px 0 46px;display:grid;grid-template-columns:1.15fr 0.85fr;gap:32px;align-items:center}
+  @media(max-width:860px){.hero{grid-template-columns:1fr;padding:20px 0 32px}}
   .eyebrow{
     display:inline-flex;align-items:center;gap:8px;font-family:var(--mono);font-size:11.5px;
     color:#34D399;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.3);
@@ -56,8 +56,8 @@
   .pulse{width:7px;height:7px;border-radius:999px;background:#10B981;box-shadow:0 0 0 4px rgba(16,185,129,0.22)}
   h1{font-size:clamp(34px,5vw,52px);line-height:1.08;letter-spacing:-0.035em;margin:0 0 16px;font-weight:850}
   h1 span{background:linear-gradient(90deg,#60A5FA,#34D399);-webkit-background-clip:text;background-clip:text;color:transparent}
-  .lead{font-size:16.5px;color:var(--muted);margin:0 0 26px;max-width:540px}
-  .cta-row{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:20px}
+  .lead{font-size:16.5px;color:var(--muted);margin:0 0 24px;max-width:540px}
+  .cta-row{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px}
   .btn{
     display:inline-flex;align-items:center;justify-content:center;gap:8px;font-weight:700;font-size:14.5px;
     padding:13px 20px;border-radius:12px;cursor:pointer;border:1px solid transparent;transition:transform .12s,background .15s
@@ -91,10 +91,90 @@
   .stat-lbl{font-size:11px;color:var(--muted);margin-top:2px}
 
   /* Sections */
-  section{padding:44px 0}
-  .sec-head{margin-bottom:24px}
+  section{padding:40px 0}
+  .sec-head{margin-bottom:22px}
   .sec-head h2{font-size:clamp(24px,3.2vw,32px);letter-spacing:-0.025em;margin:0 0 8px}
-  .sec-head p{color:var(--muted);margin:0;max-width:660px;font-size:15px}
+  .sec-head p{color:var(--muted);margin:0;max-width:680px;font-size:15px}
+
+  /* Interactive Android + macOS Previews */
+  .preview-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:24px;align-items:start}
+  @media(max-width:500px){.preview-grid{grid-template-columns:1fr}}
+  .stage{background:rgba(13,20,36,0.85);border:1px solid var(--border-hi);border-radius:22px;padding:18px}
+  .state-bar{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 16px}
+  .state-btn{
+    cursor:pointer;border:1px solid #263656;background:#0A101F;color:#94A3B8;
+    font-size:12px;font-weight:700;padding:6px 11px;border-radius:9px;transition:all .14s
+  }
+  .state-btn:hover{color:#fff;border-color:#3B82F6}
+  .state-btn.active{background:#1D4ED8;color:#fff;border-color:#60A5FA}
+
+  .phone-frame{
+    width:356px;max-width:100%;margin:0 auto;background:#090D16;border:8px solid #1E293B;
+    border-radius:36px;padding:16px 16px 22px;box-shadow:0 24px 60px rgba(0,0,0,0.65)
+  }
+  .phone-notch{width:108px;height:18px;background:#1E293B;border-radius:0 0 14px 14px;margin:-16px auto 12px}
+  .and-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+  .and-brand{font-weight:800;font-size:18px;letter-spacing:-0.02em}
+  .and-badge{font-size:11.5px;font-weight:700;padding:5px 10px;border-radius:999px;background:#132038;color:#93C5FD;border:1px solid #23385D}
+  .and-hero{text-align:center;padding:12px 0 10px}
+  .warp-track{
+    width:172px;height:82px;border-radius:42px;margin:0 auto 12px;padding:8px;display:flex;align-items:center;
+    border:2px solid #2A3954;cursor:pointer;transition:background .2s
+  }
+  .warp-thumb{width:62px;height:62px;border-radius:999px;background:#fff;box-shadow:0 6px 14px rgba(0,0,0,0.35);transition:transform .2s}
+  .and-title{font-size:21px;font-weight:800;margin-bottom:4px}
+  .and-sub{font-size:12.5px;color:#94A3B8;margin-bottom:12px}
+  .mode-pills{display:inline-flex;background:#0F172A;border:1px solid #1E293B;border-radius:20px;padding:4px;gap:4px;margin-bottom:10px}
+  .mode-pill{font-size:11.5px;font-weight:700;padding:7px 11px;border-radius:16px;color:#94A3B8;cursor:pointer}
+  .mode-pill.on-direct{background:#1D4ED8;color:#fff}
+  .mode-pill.on-turbo{background:#059669;color:#fff}
+  .and-card{background:#111A2E;border:1px solid #1E2D4A;border-radius:16px;padding:13px;margin-top:8px;text-align:left}
+  .dots-row{display:flex;justify-content:center;gap:8px;margin-bottom:10px}
+  .dot{width:11px;height:11px;border-radius:999px;background:#10B981}
+  .mono-sm{font-family:var(--mono);font-size:11px;color:#CBD5E1;text-align:center;line-height:1.55}
+  .hint-box{margin-top:10px;padding:9px 11px;border-radius:11px;font-size:11.5px;font-weight:700;text-align:center}
+  .hint-amber{background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.4);color:#FBBF24}
+  .hint-blue{background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.3);color:#93C5FD}
+  .picker-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0 12px}
+  .picker-tab{padding:10px 8px;border-radius:12px;text-align:center;font-size:11.5px;font-weight:700;border:1px solid #24324B;background:#090D16;color:#94A3B8;cursor:pointer}
+  .picker-tab.sel-blue{background:#1E3A8A;border-color:#3B82F6;color:#fff}
+  .picker-tab.sel-green{background:#065F46;border-color:#34D399;color:#fff}
+  .cta-btn{width:100%;border:0;border-radius:11px;padding:10px;font-weight:800;font-size:12.5px;color:#fff;background:#2563EB;margin-top:8px;cursor:pointer}
+  .cta-btn.green{background:#059669}
+  .input-row{display:flex;gap:6px;margin-top:8px}
+  .fake-input{flex:1;background:#090D16;border:1px solid #2A3954;border-radius:10px;padding:8px 10px;font-family:var(--mono);font-size:11.5px;color:#94A3B8}
+  .paste-btn{background:#1E293B;border:1px solid #334155;color:#93C5FD;border-radius:10px;padding:8px 10px;font-size:11.5px;font-weight:700}
+
+  .mac-desktop{
+    border-radius:18px;overflow:hidden;border:1px solid #263656;
+    background:linear-gradient(135deg,#0B1426 0%,#152444 45%,#0D1A33 100%);
+    box-shadow:0 24px 60px rgba(0,0,0,0.65);min-height:540px;display:flex;flex-direction:column
+  }
+  .mac-menubar{
+    height:30px;background:rgba(15,23,42,0.9);border-bottom:1px solid rgba(255,255,255,0.08);
+    display:flex;align-items:center;justify-content:space-between;padding:0 14px;font-size:12px;color:#E2E8F0;font-weight:600
+  }
+  .mac-tray{display:flex;align-items:center;gap:12px}
+  .mac-skymux-item{background:rgba(59,130,246,0.28);border-radius:5px;padding:2px 8px;font-family:var(--mono);font-size:11.5px}
+  .mac-popover-wrap{padding:12px 16px 22px;display:flex;justify-content:flex-end}
+  .mac-popover{
+    width:356px;max-width:100%;background:rgba(24,30,44,0.96);
+    border:1px solid rgba(255,255,255,0.14);border-radius:16px;padding:15px;
+    box-shadow:0 20px 50px rgba(0,0,0,0.6);display:flex;flex-direction:column;gap:11px
+  }
+  .mac-hero{background:rgba(255,255,255,0.05);border-radius:14px;padding:13px 12px;text-align:center}
+  .mac-switch{width:102px;height:46px;border-radius:999px;margin:0 auto 10px;padding:4px;display:flex;align-items:center;cursor:pointer;transition:background .2s}
+  .mac-knob{width:38px;height:38px;border-radius:999px;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,0.35);transition:transform .2s}
+  .mac-pills{display:flex;justify-content:center;gap:6px;margin-top:8px}
+  .mac-pill{font-size:10px;font-weight:700;color:#94A3B8;background:rgba(255,255,255,0.07);padding:3px 8px;border-radius:999px}
+  .mac-turbo-card{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border-radius:12px;background:rgba(255,255,255,0.04);border:1px solid transparent}
+  .mac-turbo-card.on{background:rgba(59,130,246,0.14);border-color:rgba(59,130,246,0.45)}
+  .mac-mini-toggle{width:38px;height:22px;border-radius:999px;padding:2px;display:flex;align-items:center;cursor:pointer}
+  .mac-mini-knob{width:18px;height:18px;border-radius:999px;background:#fff;transition:transform .18s}
+  .mac-metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}
+  .mac-m{background:rgba(255,255,255,0.04);border-radius:8px;padding:6px 7px}
+  .mac-m-l{font-size:9.5px;color:#94A3B8}
+  .mac-m-v{font-family:var(--mono);font-size:11.5px;font-weight:800}
 
   .two-col{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px}
   .card{background:var(--card);border:1px solid var(--border);border-radius:18px;padding:24px}
@@ -104,14 +184,12 @@
   .card p{margin:0 0 14px;color:var(--muted);font-size:14px}
   .list{margin:0;padding:0;list-style:none;font-size:13.5px;color:#CBD5E1;line-height:1.9}
 
-  /* Platforms */
   .plat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
   .plat{background:var(--card2);border:1px solid var(--border);border-radius:16px;padding:20px;display:flex;flex-direction:column;justify-content:space-between;gap:14px}
   .plat-title{font-weight:800;font-size:17px;margin-bottom:4px}
   .plat-desc{font-size:13px;color:var(--muted)}
   .plat-link{display:inline-flex;align-items:center;gap:6px;color:var(--blue-hi);font-weight:700;font-size:13.5px}
 
-  /* Privacy strip */
   .privacy-box{
     background:linear-gradient(90deg,rgba(16,185,129,0.08),rgba(37,99,235,0.08));
     border:1px solid rgba(52,211,153,0.28);border-radius:18px;padding:24px;
@@ -129,7 +207,7 @@
   }
 </style>
 </head>
-<body class="grid-bg">
+<body>
 <div class="wrap">
   <nav>
     <div class="brand">
@@ -138,8 +216,9 @@
       <span class="telem-chip">PURE RUST · ZERO-PII</span>
     </div>
     <div class="nav-links">
+      <a href="#previews">App Previews</a>
       <a href="#how">How It Works</a>
-      <a href="#downloads">Mac &amp; Android</a>
+      <a href="/flight-deck">Flight Deck</a>
       <a href="/pricing">Pricing</a>
       <a href="https://github.com/Kodylow/skymux" target="_blank" rel="noopener">GitHub</a>
       <a class="nav-cta" href="/pricing">Get 24h Pass — $4.99</a>
@@ -155,7 +234,7 @@
         Works standalone for free in <strong>Direct Mode</strong> — or flip on <strong>8× Turbo Boost</strong> with zero email, zero password, and zero PII.
       </p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="#downloads">Download for Mac &amp; Android →</a>
+        <a class="btn btn-primary" href="#previews">Try Interactive Mac &amp; Android Previews ↓</a>
         <a class="btn btn-secondary" href="/pricing">⚡ 8× Flight Pass ($4.99)</a>
       </div>
       <div class="hero-meta">
@@ -170,7 +249,6 @@
         <span>LIVE GEO LINK SIMULATOR · 600ms RTT</span>
         <span style="color:#34D399">● 8/8 CARRIERS</span>
       </div>
-
       <div class="lane">
         <div class="lane-top">
           <span style="color:#FCA5A5">Standard Cabin Wi-Fi (1 TCP flow)</span>
@@ -178,7 +256,6 @@
         </div>
         <div class="bar-track"><div id="slowBar" class="bar-fill bar-slow" style="width:18%"></div></div>
       </div>
-
       <div class="lane" style="border-color:#25467A">
         <div class="lane-top">
           <span style="color:#93C5FD">SkyMux 8× Turbo Boost (8 carriers)</span>
@@ -190,23 +267,66 @@
           <div class="c-dot"></div><div class="c-dot"></div><div class="c-dot"></div><div class="c-dot"></div>
         </div>
       </div>
-
       <div class="cockpit-stats">
-        <div class="stat">
-          <div class="stat-val" style="color:#34D399">8.1×</div>
-          <div class="stat-lbl">GEO Speedup</div>
-        </div>
-        <div class="stat">
-          <div class="stat-val" style="color:#60A5FA">&lt;15ms</div>
-          <div class="stat-lbl">Blackhole Evict</div>
-        </div>
-        <div class="stat">
-          <div class="stat-val">0 bytes</div>
-          <div class="stat-lbl">User PII Stored</div>
-        </div>
+        <div class="stat"><div class="stat-val" style="color:#34D399">8.1×</div><div class="stat-lbl">GEO Speedup</div></div>
+        <div class="stat"><div class="stat-val" style="color:#60A5FA">&lt;15ms</div><div class="stat-lbl">Blackhole Evict</div></div>
+        <div class="stat"><div class="stat-val">0 bytes</div><div class="stat-lbl">User PII Stored</div></div>
       </div>
     </div>
   </header>
+
+  <section id="previews">
+    <div class="sec-head">
+      <h2>Interactive Android &amp; macOS App Previews</h2>
+      <p>Click through every live state — 1-tap Direct Mode (no server needed), automatic satellite lag detection, and optional 8× Turbo Boost setup.</p>
+    </div>
+    <div class="preview-grid">
+      <div class="stage">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <strong>Android App (v0.6.7)</strong>
+          <span class="telem-chip">VPN · Rust FFI</span>
+        </div>
+        <div class="state-bar" id="andTabs">
+          <button class="state-btn" onclick="setAndroid('idle')">Disconnected</button>
+          <button class="state-btn" onclick="setAndroid('direct')">Direct Mode</button>
+          <button class="state-btn active" onclick="setAndroid('lag')">Lag Auto-Suggest</button>
+          <button class="state-btn" onclick="setAndroid('setup')">8× Turbo Setup</button>
+          <button class="state-btn" onclick="setAndroid('relay')">8× Connected</button>
+        </div>
+        <div class="phone-frame">
+          <div class="phone-notch"></div>
+          <div id="androidScreen"></div>
+        </div>
+      </div>
+
+      <div class="stage">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <strong>macOS Menu Bar App (v0.6.7)</strong>
+          <span class="telem-chip">SwiftUI · Keychain</span>
+        </div>
+        <div class="state-bar" id="macTabs">
+          <button class="state-btn" onclick="setMac('idle')">Idle</button>
+          <button class="state-btn" onclick="setMac('direct')">Direct Mode</button>
+          <button class="state-btn active" onclick="setMac('lag')">Lag Auto-Suggest</button>
+          <button class="state-btn" onclick="setMac('setup')">8× Turbo Setup</button>
+          <button class="state-btn" onclick="setMac('relay')">8× Turbo Active</button>
+        </div>
+        <div class="mac-desktop">
+          <div class="mac-menubar">
+            <span> &nbsp; Finder &nbsp; File &nbsp; Edit</span>
+            <div class="mac-tray">
+              <span class="mac-skymux-item" id="macTrayBadge">✈</span>
+              <span>Wi-Fi</span>
+              <span>9:41 PM</span>
+            </div>
+          </div>
+          <div class="mac-popover-wrap">
+            <div class="mac-popover" id="macScreen"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <section id="how">
     <div class="sec-head">
@@ -291,7 +411,8 @@ skymux pair-code</pre>
 
   <footer>
     <div>SkyMux · Pure Rust Satellite &amp; Cabin Wi-Fi Accelerator</div>
-    <div style="display:flex;gap:18px">
+    <div style="display:flex;gap:18px;flex-wrap:wrap">
+      <a href="/flight-deck">GEO Flight Deck</a>
       <a href="/pricing">Pricing &amp; Plans</a>
       <a href="https://github.com/Kodylow/skymux/releases" target="_blank" rel="noopener">Releases</a>
       <a href="https://github.com/Kodylow/skymux" target="_blank" rel="noopener">Source Code</a>
@@ -318,6 +439,83 @@ skymux pair-code</pre>
     dots.forEach((d, idx) => d.classList.toggle('evict', (tick % 11 === idx) && tick > 5));
   }, 180);
 })();
+
+let andSource = 'managed';
+let macSource = 'managed';
+
+function setActiveTab(containerId, index) {
+  const btns = document.querySelectorAll('#' + containerId + ' .state-btn');
+  btns.forEach((b, i) => b.classList.toggle('active', i === index));
+}
+
+function setAndroid(state) {
+  const map = { idle: 0, direct: 1, lag: 2, setup: 3, relay: 4 };
+  setActiveTab('andTabs', map[state]);
+  const isOn = state !== 'idle' && state !== 'setup';
+  const isRelay = state === 'relay';
+  const trackColor = !isOn ? '#1E293B' : (isRelay ? '#10B981' : '#2563EB');
+  const title = state === 'idle' || state === 'setup' ? 'Disconnected' : (isRelay ? 'Connected (8× Relay)' : 'Connected (Direct)');
+  const sub = state === 'idle' || state === 'setup'
+    ? 'Tap the switch for instant Direct acceleration'
+    : (isRelay ? 'Your cabin Wi-Fi is accelerated' : 'Standalone acceleration active · No server required');
+  const badge = isRelay ? '● Default Relay' : '+ Relay';
+
+  let extra = '';
+  if (state === 'direct') {
+    extra = '<div class="and-card"><div class="mono-sm">Direct Mode · 19 DNS hits · 1 hedged save<br/>42 connections · 84 ms connect · ↑142 KB / ↓1.8 MB</div><div class="hint-box hint-blue">Direct Mode works with no server · Need 8× speed? Tap ⚡ 8× Turbo Boost</div></div>';
+  } else if (state === 'lag') {
+    extra = '<div class="and-card"><div class="mono-sm">Direct Mode · 28 DNS hits · 5 hedged saves<br/>64 connections · 612 ms connect · ↑210 KB / ↓1.1 MB</div><div class="hint-box hint-amber" style="cursor:pointer" onclick="setAndroid(\'setup\')">🛰 Satellite lag detected (612 ms RTT · 5 stalls) — Tap to enable ⚡ 8× Turbo Boost</div></div>';
+  } else if (state === 'setup') {
+    const inner = andSource === 'managed'
+      ? '<div style="font-size:11.5px;color:#94A3B8">Instant 8-carrier relay on skymux.replit.app with zero email or account. Switch back after Stripe to auto-connect.</div><button class="cta-btn" onclick="setAndroid(\'relay\')">Get 24h Flight Pass ($4.99) →</button><div class="input-row"><div class="fake-input">SKYMUX-A0BD-0F0A-...</div><div class="paste-btn">📋 Paste</div></div><button class="cta-btn green" onclick="setAndroid(\'relay\')">Activate &amp; Connect Default Relay</button>'
+      : '<div style="font-size:11.5px;color:#94A3B8">Run <code>skymux relay-ws</code> on your own VPS, then run <code>skymux pair-code</code> and enter the 6 digits.</div><div class="fake-input" style="text-align:center;font-size:17px;letter-spacing:4px;margin-top:8px">482-917</div><button class="cta-btn green" onclick="setAndroid(\'relay\')">Pair &amp; Connect (Free)</button>';
+    extra = '<div class="and-card"><div style="font-size:12px;font-weight:800;color:#CBD5E1">Choose Your 8× Speed Relay</div><div class="picker-row"><div class="picker-tab ' + (andSource==='managed'?'sel-blue':'') + '" onclick="andSource=\'managed\';setAndroid(\'setup\')">⚡ Managed Relay<br/>$4.99 · Zero-PII</div><div class="picker-tab ' + (andSource==='byo'?'sel-green':'') + '" onclick="andSource=\'byo\';setAndroid(\'setup\')">🛠 Bring Your Own<br/>Free Forever</div></div>' + inner + '</div>';
+  } else if (state === 'relay') {
+    extra = '<div class="and-card"><div class="dots-row">' + Array(8).fill('<span class="dot"></span>').join('') + '</div><div class="mono-sm">8/8 carriers healthy · 580 ms RTT<br/>14 race wins · ↑1.4 MB / ↓28.6 MB</div><div class="hint-box hint-blue">⚡ Run Live A/B Speed Test (Direct vs 8× Relay)</div></div>';
+  }
+
+  document.getElementById('androidScreen').innerHTML =
+    '<div class="and-top"><div class="and-brand">SkyMux</div><div class="and-badge" style="' + (isRelay?'color:#34D399;border-color:#065F46;background:#064E3B':'') + '">' + badge + '</div></div>' +
+    '<div class="and-hero"><div class="warp-track" style="background:' + trackColor + '" onclick="setAndroid(\'' + (isOn?'idle':'direct') + '\')"><div class="warp-thumb" style="transform:translateX(' + (isOn?'90px':'0px') + ')"></div></div>' +
+    '<div class="and-title">' + title + '</div><div class="and-sub">' + sub + '</div>' +
+    '<div class="mode-pills"><div class="mode-pill ' + (!isRelay?'on-direct':'') + '" onclick="setAndroid(\'direct\')">Direct (No Server)</div><div class="mode-pill ' + (isRelay?'on-turbo':'') + '" onclick="setAndroid(\'' + (isRelay?'relay':'setup') + '\')">⚡ 8× Turbo Boost</div></div></div>' + extra;
+}
+
+function setMac(state) {
+  const map = { idle: 0, direct: 1, lag: 2, setup: 3, relay: 4 };
+  setActiveTab('macTabs', map[state]);
+  const isOn = state !== 'idle' && state !== 'setup';
+  const isRelay = state === 'relay';
+  document.getElementById('macTrayBadge').textContent = isRelay ? '✈ 8/8' : (isOn ? '✈ Direct' : '✈');
+  const switchBg = !isOn ? 'rgba(148,163,184,0.28)' : (isRelay ? '#2563EB' : '#10B981');
+  const heroTitle = !isOn ? 'Tap to Accelerate' : (isRelay ? '8× Turbo Boost Active' : 'Accelerated · Direct Mode');
+  const heroSub = !isOn ? 'Works standalone in Direct Mode (free, zero setup)' : (isRelay ? '8 parallel carriers active · macOS Proxy ready' : 'Standalone Direct Mode · No server required');
+
+  let middle = '';
+  if (state === 'lag') {
+    middle += '<div style="background:rgba(245,158,11,0.13);border:1px solid rgba(245,158,11,0.4);border-radius:11px;padding:10px"><div style="font-size:11.5px;font-weight:800;color:#FBBF24">🛰 High satellite latency detected (610 ms RTT)</div><div style="font-size:11px;color:#CBD5E1;margin:4px 0 8px">Enable 8× Turbo Boost to stripe across 8 parallel carriers and bypass cabin Wi-Fi per-flow throttling.</div><div style="display:flex;gap:8px;align-items:center"><button style="border:0;background:#2563EB;color:#fff;font-size:11px;font-weight:700;padding:5px 10px;border-radius:7px;cursor:pointer" onclick="setMac(\'setup\')">⚡ Enable 8× Turbo Boost</button><span style="font-size:11px;color:#94A3B8;cursor:pointer" onclick="setMac(\'direct\')">Dismiss</span></div></div>';
+  }
+  if (state === 'direct' || state === 'lag' || state === 'relay') {
+    const dots = isRelay ? Array(8).fill('<span class="dot" style="width:8px;height:8px"></span>').join('') : '<span style="font-size:11px;color:#34D399;font-weight:700">● Direct Mode Active</span>';
+    middle += '<div style="background:rgba(255,255,255,0.05);border-radius:12px;padding:10px"><div style="display:flex;justify-content:space-between;align-items:center"><div style="display:flex;gap:5px;align-items:center">' + dots + '</div><span style="font-family:var(--mono);font-size:11px;color:#34D399;font-weight:800">' + (isRelay?'8/8 carriers':'No Server') + '</span></div><div class="mac-metrics"><div class="mac-m"><div class="mac-m-l">RTT</div><div class="mac-m-v">' + (state==='lag'?'610 ms':(isRelay?'575 ms':'82 ms')) + '</div></div><div class="mac-m"><div class="mac-m-l">Streams</div><div class="mac-m-v">' + (isRelay?'148':'42') + '</div></div><div class="mac-m"><div class="mac-m-l">Evicted</div><div class="mac-m-v">' + (isRelay?'3':'0') + '</div></div><div class="mac-m"><div class="mac-m-l">Raced</div><div class="mac-m-v">' + (state==='lag'?'5':(isRelay?'19':'1')) + '</div></div></div><div style="margin-top:8px;background:rgba(255,255,255,0.08);border-radius:8px;padding:6px;text-align:center;font-size:11px;font-weight:700">⚡ Run Live A/B Speed Test</div></div>';
+  }
+  if (state === 'setup') {
+    const inner = macSource === 'managed'
+      ? '<div style="font-size:11px;color:#94A3B8">Instant 8-carrier relay on skymux.replit.app with zero email. Stored in macOS Keychain — auto-activates when Stripe clears.</div><button class="cta-btn" style="padding:9px;font-size:12px" onclick="setMac(\'relay\')">Get 24h Flight Pass ($4.99) →</button>'
+      : '<div style="font-size:11px;color:#94A3B8">Enter the 6-digit code from <code>skymux pair-code</code> on your self-hosted relay.</div><div class="fake-input" style="text-align:center;font-size:16px;letter-spacing:4px;margin-top:6px">482-917</div><button class="cta-btn green" style="padding:9px;font-size:12px" onclick="setMac(\'relay\')">Pair &amp; Connect (Free)</button>';
+    middle += '<div style="background:rgba(255,255,255,0.05);border-radius:12px;padding:11px"><div style="font-size:12px;font-weight:800;margin-bottom:8px">Choose Your 8× Speed Relay</div><div class="picker-row" style="margin:0 0 10px"><div class="picker-tab ' + (macSource==='managed'?'sel-blue':'') + '" onclick="macSource=\'managed\';setMac(\'setup\')">⚡ Managed Relay<br/>$4.99 · Zero-PII</div><div class="picker-tab ' + (macSource==='byo'?'sel-green':'') + '" onclick="macSource=\'byo\';setMac(\'setup\')">🛠 Bring Your Own<br/>Free Forever</div></div>' + inner + '</div>';
+  }
+
+  document.getElementById('macScreen').innerHTML =
+    '<div style="display:flex;justify-content:space-between;align-items:center"><div><div style="font-size:14px;font-weight:800">✈ SkyMux</div><div style="font-size:10.5px;color:#94A3B8">' + (isRelay?'Default Relay · 23h 48m left':'Zero-PII Cabin Wi-Fi Accelerator') + '</div></div><span style="font-size:11px;font-weight:700;padding:4px 9px;border-radius:999px;background:' + (isRelay?'rgba(16,185,129,0.18)':'rgba(59,130,246,0.18)') + ';color:' + (isRelay?'#34D399':'#60A5FA') + ';cursor:pointer" onclick="setMac(\'setup\')">' + (isRelay?'● Relay':'+ Relay') + '</span></div>' +
+    '<div class="mac-hero"><div class="mac-switch" style="background:' + switchBg + '" onclick="setMac(\'' + (isOn?'idle':'direct') + '\')"><div class="mac-knob" style="transform:translateX(' + (isOn?'56px':'0px') + ')"></div></div><div style="font-size:15px;font-weight:800">' + heroTitle + '</div><div style="font-size:11px;color:#94A3B8;margin-top:2px">' + heroSub + '</div><div class="mac-pills"><span class="mac-pill">Zero-PII</span><span class="mac-pill">Pure Rust</span><span class="mac-pill">Blackhole Shield</span></div></div>' +
+    '<div class="mac-turbo-card ' + (isRelay?'on':'') + '"><div><div style="font-size:12px;font-weight:800">⚡ 8× Turbo Boost <span style="font-size:9px;padding:2px 6px;border-radius:999px;background:' + (isRelay?'rgba(59,130,246,0.28)':'rgba(255,255,255,0.08)') + ';color:' + (isRelay?'#60A5FA':'#94A3B8') + '">' + (isRelay?'ON':'OPTIONAL') + '</span></div><div style="font-size:10.5px;color:#94A3B8">' + (isRelay?'Striping traffic across 8 parallel carriers':'Optional relay to beat airline per-flow caps') + '</div></div><div class="mac-mini-toggle" style="background:' + (isRelay?'#2563EB':'rgba(148,163,184,0.3)') + '" onclick="setMac(\'' + (isRelay?'direct':'setup') + '\')"><div class="mac-mini-knob" style="transform:translateX(' + (isRelay?'16px':'0px') + ')"></div></div></div>' +
+    middle +
+    '<div style="display:flex;justify-content:space-between;font-size:11px;color:#94A3B8;padding-top:4px;border-top:1px solid rgba(255,255,255,0.08)"><span>Repair Proxy</span><span>Pricing &amp; Plans</span><span>Quit</span></div>';
+}
+
+setAndroid('lag');
+setMac('lag');
 </script>
 </body>
 </html>

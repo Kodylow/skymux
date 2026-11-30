@@ -319,11 +319,16 @@ async fn handle_preview_conn(
         Some((p, q)) => (p, q),
         None => (raw_target.as_str(), ""),
     };
-    if skymux_relay::billing::is_billing_path(req_path) {
+    let accepts_html = headers
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("accept") && v.to_ascii_lowercase().contains("text/html"));
+    let is_browser_root_landing = req_path == "/" && accepts_html && method.eq_ignore_ascii_case("GET");
+    if is_browser_root_landing || skymux_relay::billing::is_billing_path(req_path) {
         let method_upper = method.to_ascii_uppercase();
+        let billing_path = if is_browser_root_landing { "/landing" } else { req_path };
         // Enforce CSRF protection on browser-facing billing POSTs; Stripe webhooks are HMAC-verified.
         if method_upper == "POST"
-            && req_path != "/api/stripe/webhook"
+            && billing_path != "/api/stripe/webhook"
             && !is_preview_csrf_safe(&headers, &validated_host)
         {
             write_preview_response(
@@ -346,7 +351,7 @@ async fn handle_preview_conn(
             &state.billing,
             peer_addr.ip(),
             &method_upper,
-            req_path,
+            billing_path,
             req_query,
             &lower_headers,
             &body,
@@ -426,12 +431,17 @@ async fn handle_preview_conn(
             .await?;
         }
         RouteDecision::Forward { method, path } => {
+            let upstream_path = if path == "/flight-deck" {
+                "/"
+            } else {
+                path.as_str()
+            };
             let upstream_token =
                 provided_bearer.or_else(|| state.auth_token.as_deref().map(String::as_str));
             match forward_to_control(
                 state.control_port,
                 method,
-                &path,
+                upstream_path,
                 upstream_token,
                 state.config.upstream_connect_timeout,
                 state.config.upstream_read_timeout,

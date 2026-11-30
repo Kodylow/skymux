@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 /// Non-sensitive landing and health paths safe to serve in any internet-reachable deployment.
-const PUBLIC_READ_PATHS: &[&str] = &["/", "/index.html", "/health"];
+const PUBLIC_READ_PATHS: &[&str] = &["/", "/index.html", "/health", "/flight-deck"];
 /// Telemetry paths restricted to loopback peers or Bearer-authenticated callers in dev preview,
 /// and completely disabled in internet-reachable deployments.
 const RESTRICTED_DIAGNOSTIC_PATHS: &[&str] = &["/metrics", "/diagnostics/bundle"];
