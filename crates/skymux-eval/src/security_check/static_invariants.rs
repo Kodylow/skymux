@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 const MAX_SRC_FILE_LINES: usize = 750;
 const CANONICAL_SECURITY_PATH: &str = "crates/skymux-proto/src/security.rs";
+const CANONICAL_EGRESS_PATH: &str = "crates/skymux-proto/src/egress.rs";
 
 fn collect_files_with_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> Result<()> {
     if !dir.exists() {
@@ -159,19 +160,69 @@ fn line_defines_item(
     false
 }
 
-fn line_defines_constant_time_eq(line: &str) -> bool {
-    line_defines_item(line, "fn ", "constant_time_eq", |next_ch| {
+fn line_defines_fn(line: &str, name: &str) -> bool {
+    line_defines_item(line, "fn ", name, |next_ch| {
         matches!(next_ch, Some('(' | '<')) || next_ch.is_some_and(char::is_whitespace)
     })
 }
 
-fn line_defines_per_ip_rate_limiter(line: &str) -> bool {
-    line_defines_item(line, "struct ", "PerIpRateLimiter", |next_ch| {
+fn line_defines_struct(line: &str, name: &str) -> bool {
+    line_defines_item(line, "struct ", name, |next_ch| {
         next_ch.is_none()
             || matches!(next_ch, Some('{' | '(' | '<' | ';'))
             || next_ch.is_some_and(char::is_whitespace)
     })
 }
+
+fn line_defines_constant_time_eq(line: &str) -> bool {
+    line_defines_fn(line, "constant_time_eq")
+}
+
+fn line_defines_per_ip_rate_limiter(line: &str) -> bool {
+    line_defines_struct(line, "PerIpRateLimiter")
+}
+
+fn line_defines_normalize_peer_ip(line: &str) -> bool {
+    line_defines_fn(line, "normalize_peer_ip")
+}
+
+fn line_defines_egress_policy(line: &str) -> bool {
+    line_defines_struct(line, "EgressPolicy")
+}
+
+struct CanonicalItem {
+    kind: &'static str,
+    name: &'static str,
+    canonical_path: &'static str,
+    matcher: fn(&str) -> bool,
+}
+
+const CANONICAL_ITEMS: &[CanonicalItem] = &[
+    CanonicalItem {
+        kind: "fn",
+        name: "constant_time_eq",
+        canonical_path: CANONICAL_SECURITY_PATH,
+        matcher: line_defines_constant_time_eq,
+    },
+    CanonicalItem {
+        kind: "struct",
+        name: "PerIpRateLimiter",
+        canonical_path: CANONICAL_SECURITY_PATH,
+        matcher: line_defines_per_ip_rate_limiter,
+    },
+    CanonicalItem {
+        kind: "fn",
+        name: "normalize_peer_ip",
+        canonical_path: CANONICAL_SECURITY_PATH,
+        matcher: line_defines_normalize_peer_ip,
+    },
+    CanonicalItem {
+        kind: "struct",
+        name: "EgressPolicy",
+        canonical_path: CANONICAL_EGRESS_PATH,
+        matcher: line_defines_egress_policy,
+    },
+];
 
 pub(super) fn check_static_architectural_hygiene(root: &Path) -> Result<()> {
     let crates_dir = root.join("crates");
@@ -210,34 +261,33 @@ pub(super) fn check_static_architectural_hygiene(root: &Path) -> Result<()> {
         oversized.join("\n")
     );
 
-    // 2. Only one canonical `constant_time_eq` and `PerIpRateLimiter` may exist across crates/.
+    // 2. Only one canonical definition of each core security primitive may exist across crates/.
     let mut all_crate_rs = Vec::new();
     collect_files_with_ext(&crates_dir, "rs", &mut all_crate_rs)?;
     all_crate_rs.sort();
 
-    let mut ct_eq_defs = Vec::new();
-    let mut rate_limiter_defs = Vec::new();
+    let mut defs: Vec<Vec<(String, usize)>> = vec![Vec::new(); CANONICAL_ITEMS.len()];
     for file in &all_crate_rs {
         let content = std::fs::read_to_string(file)?;
         let rel = file.strip_prefix(root).unwrap_or(file);
         let rel_norm = rel.to_string_lossy().replace('\\', "/");
         for (idx, line) in content.lines().enumerate() {
-            if line_defines_constant_time_eq(line) {
-                ct_eq_defs.push((rel_norm.clone(), idx + 1));
-            }
-            if line_defines_per_ip_rate_limiter(line) {
-                rate_limiter_defs.push((rel_norm.clone(), idx + 1));
+            for (item, item_defs) in CANONICAL_ITEMS.iter().zip(defs.iter_mut()) {
+                if (item.matcher)(line) {
+                    item_defs.push((rel_norm.clone(), idx + 1));
+                }
             }
         }
     }
-    ensure!(
-        ct_eq_defs.len() == 1 && ct_eq_defs[0].0 == CANONICAL_SECURITY_PATH,
-        "FAIL: expected exactly one canonical `fn constant_time_eq` in {CANONICAL_SECURITY_PATH}, found: {ct_eq_defs:?}"
-    );
-    ensure!(
-        rate_limiter_defs.len() == 1 && rate_limiter_defs[0].0 == CANONICAL_SECURITY_PATH,
-        "FAIL: expected exactly one canonical `struct PerIpRateLimiter` in {CANONICAL_SECURITY_PATH}, found: {rate_limiter_defs:?}"
-    );
+    for (item, item_defs) in CANONICAL_ITEMS.iter().zip(defs.iter()) {
+        ensure!(
+            item_defs.len() == 1 && item_defs[0].0 == item.canonical_path,
+            "FAIL: expected exactly one canonical `{} {}` in {}, found: {item_defs:?}",
+            item.kind,
+            item.name,
+            item.canonical_path,
+        );
+    }
 
     Ok(())
 }
@@ -257,7 +307,7 @@ pub(super) fn run_static_invariants(root: &Path) -> Result<()> {
 
     check_static_architectural_hygiene(root)?;
     println!(
-        "SEC 19 (static architectural hygiene: <= {MAX_SRC_FILE_LINES} LOC, single constant_time_eq & PerIpRateLimiter): PASS"
+        "SEC 19 (static architectural hygiene: <= {MAX_SRC_FILE_LINES} LOC, single canonical constant_time_eq, PerIpRateLimiter, normalize_peer_ip & EgressPolicy): PASS"
     );
 
     Ok(())
@@ -271,16 +321,17 @@ mod tests {
     #[test]
     fn architectural_hygiene_passes_on_valid_layout_and_rejects_violations() {
         let td = TempDir::new("skymux-hygiene-", None).unwrap();
-        let proto_sec = td.path().join("crates/skymux-proto/src/security.rs");
+        let proto_sec = td.path().join(CANONICAL_SECURITY_PATH);
+        let proto_egress = td.path().join(CANONICAL_EGRESS_PATH);
         std::fs::create_dir_all(proto_sec.parent().unwrap()).unwrap();
-        std::fs::write(
-            &proto_sec,
-            concat!(
-                "pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool { a == b }\n",
-                "pub struct PerIpRateLimiter;\n",
-            ),
-        )
-        .unwrap();
+        let valid_security = concat!(
+            "pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool { a == b }\n",
+            "pub struct PerIpRateLimiter;\n",
+            "pub fn normalize_peer_ip(ip: std::net::IpAddr) -> std::net::IpAddr { ip }\n",
+        );
+        let valid_egress = "pub struct EgressPolicy;\n";
+        std::fs::write(&proto_sec, valid_security).unwrap();
+        std::fs::write(&proto_egress, valid_egress).unwrap();
 
         // Valid minimal workspace passes.
         assert!(check_static_architectural_hygiene(td.path()).is_ok());
@@ -321,10 +372,41 @@ mod tests {
         );
         std::fs::remove_file(&dup_rl).unwrap();
 
+        // Duplicate `normalize_peer_ip` fails.
+        let dup_norm = td.path().join("crates/skymux-eval/src/dup_norm.rs");
+        std::fs::write(
+            &dup_norm,
+            "fn normalize_peer_ip(ip: std::net::IpAddr) -> std::net::IpAddr { ip }\n",
+        )
+        .unwrap();
+        let err = check_static_architectural_hygiene(td.path()).unwrap_err();
+        assert!(
+            err.to_string().contains("canonical `fn normalize_peer_ip`"),
+            "unexpected error: {err}"
+        );
+        std::fs::remove_file(&dup_norm).unwrap();
+
+        // Duplicate `EgressPolicy` fails.
+        let dup_egress = td.path().join("crates/skymux-eval/src/dup_egress.rs");
+        std::fs::write(
+            &dup_egress,
+            "pub struct EgressPolicy { pub allow_loopback: bool }\n",
+        )
+        .unwrap();
+        let err = check_static_architectural_hygiene(td.path()).unwrap_err();
+        assert!(
+            err.to_string().contains("canonical `struct EgressPolicy`"),
+            "unexpected error: {err}"
+        );
+        std::fs::remove_file(&dup_egress).unwrap();
+
         // Misplaced `PerIpRateLimiter` (defined only outside crates/skymux-proto/src/security.rs) fails.
         std::fs::write(
             &proto_sec,
-            "pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool { a == b }\n",
+            concat!(
+                "pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool { a == b }\n",
+                "pub fn normalize_peer_ip(ip: std::net::IpAddr) -> std::net::IpAddr { ip }\n",
+            ),
         )
         .unwrap();
         std::fs::write(&dup_rl, "pub struct PerIpRateLimiter;\n").unwrap();
@@ -334,6 +416,44 @@ mod tests {
                 .contains("canonical `struct PerIpRateLimiter`"),
             "unexpected error: {err}"
         );
+        std::fs::remove_file(&dup_rl).unwrap();
+        std::fs::write(&proto_sec, valid_security).unwrap();
+
+        // Misplaced `normalize_peer_ip` (defined only outside crates/skymux-proto/src/security.rs) fails.
+        std::fs::write(
+            &proto_sec,
+            concat!(
+                "pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool { a == b }\n",
+                "pub struct PerIpRateLimiter;\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &dup_norm,
+            "pub fn normalize_peer_ip(ip: std::net::IpAddr) -> std::net::IpAddr { ip }\n",
+        )
+        .unwrap();
+        let err = check_static_architectural_hygiene(td.path()).unwrap_err();
+        assert!(
+            err.to_string().contains("canonical `fn normalize_peer_ip`"),
+            "unexpected error: {err}"
+        );
+        std::fs::remove_file(&dup_norm).unwrap();
+        std::fs::write(&proto_sec, valid_security).unwrap();
+
+        // Misplaced `EgressPolicy` (defined only outside crates/skymux-proto/src/egress.rs) fails.
+        std::fs::write(&proto_egress, "// no egress policy here\n").unwrap();
+        std::fs::write(&dup_egress, "pub struct EgressPolicy;\n").unwrap();
+        let err = check_static_architectural_hygiene(td.path()).unwrap_err();
+        assert!(
+            err.to_string().contains("canonical `struct EgressPolicy`"),
+            "unexpected error: {err}"
+        );
+        std::fs::remove_file(&dup_egress).unwrap();
+        std::fs::write(&proto_egress, valid_egress).unwrap();
+
+        // Restoring the valid layout passes again.
+        assert!(check_static_architectural_hygiene(td.path()).is_ok());
     }
 
     #[test]
@@ -390,6 +510,57 @@ mod tests {
         ));
         assert!(!line_defines_per_ip_rate_limiter(
             "    let s = \"struct PerIpRateLimiter {\";"
+        ));
+    }
+
+    #[test]
+    fn normalize_peer_ip_detector_ignores_comments_usages_and_prefixed_names() {
+        assert!(line_defines_normalize_peer_ip(
+            "pub fn normalize_peer_ip(ip: IpAddr) -> IpAddr {"
+        ));
+        assert!(line_defines_normalize_peer_ip(
+            "    fn normalize_peer_ip(ip: IpAddr) -> IpAddr {"
+        ));
+        assert!(line_defines_normalize_peer_ip(
+            "pub fn normalize_peer_ip<T>(ip: T) -> T {"
+        ));
+        assert!(!line_defines_normalize_peer_ip(
+            "    fn normalize_peer_ip_unwraps_ipv4_mapped_ipv6() {"
+        ));
+        assert!(!line_defines_normalize_peer_ip(
+            "    // fn normalize_peer_ip(ip: IpAddr) -> IpAddr"
+        ));
+        assert!(!line_defines_normalize_peer_ip(
+            "    let ip = normalize_peer_ip(peer);"
+        ));
+        assert!(!line_defines_normalize_peer_ip(
+            "    let s = \"fn normalize_peer_ip(ip: IpAddr)\";"
+        ));
+    }
+
+    #[test]
+    fn egress_policy_detector_ignores_comments_usages_and_prefixed_names() {
+        assert!(line_defines_egress_policy("pub struct EgressPolicy {"));
+        assert!(line_defines_egress_policy(
+            "pub(crate) struct EgressPolicy {"
+        ));
+        assert!(line_defines_egress_policy("    struct EgressPolicy;"));
+        assert!(line_defines_egress_policy("pub struct EgressPolicy(bool);"));
+        assert!(line_defines_egress_policy("pub struct EgressPolicy<T> {"));
+        assert!(line_defines_egress_policy("pub struct EgressPolicy"));
+        assert!(!line_defines_egress_policy(
+            "pub struct EgressPolicyBuilder {"
+        ));
+        assert!(!line_defines_egress_policy(
+            "    // pub struct EgressPolicy {"
+        ));
+        assert!(!line_defines_egress_policy("impl EgressPolicy {"));
+        assert!(!line_defines_egress_policy(
+            "use skymux_proto::egress::EgressPolicy;"
+        ));
+        assert!(!line_defines_egress_policy("    policy: EgressPolicy,"));
+        assert!(!line_defines_egress_policy(
+            "    let s = \"struct EgressPolicy {\";"
         ));
     }
 }
