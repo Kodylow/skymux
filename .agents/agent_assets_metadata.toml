@@ -1,0 +1,16 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "PEMq39pk4qufs9IOnlg_T"
+uri = "file://generated-artifacts/skymux-ui-previews.html"
+type = "html"
+title = "SkyMux UI Previews (Android, macOS & Web)"
+description = "Interactive preview deck showing Android v0.6.7, macOS Menu Bar v0.6.7 (Direct Mode, Lag Auto-Suggest, 8× Turbo Boost Setup & Connected), plus live rendered Landing & Pricing pages."
+logical_id = "99bafab7-94ee-4ac1-ac49-8a35e8b157f8"
+content_hash = "sha256:817513db7be4e2d14e2dd7edb09eaf9bdbac6d860236ab46f6c4cc968564c21c"
+size = 571538
+mtime_ms = 1795996966073
+storage_uri = "gcs://replit-rams-assets-kirk/rams/assets/repl:c94ba73d-454e-4843-93f8-a4f0525e5471/99bafab7-94ee-4ac1-ac49-8a35e8b157f8/5a35936f-8372-483f-bbdf-ec482b57e816"
+storage_version_token = "1795996966651782"
+content_type = "text/html"
