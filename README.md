@@ -10,7 +10,9 @@ SkyMux is open source and runs on Android, macOS and Linux. The iOS app is sourc
 
 On a simulated 600 ms satellite link, new secure connections through a relay start in about 1.2 seconds instead of 1.8.
 
-This comes from a simulator, not a plane. SkyMux does not raise the speed of your Wi-Fi, and large downloads can be slower through a relay. Direct Mode showed no speedup on a clean link, and opened the slowest connections sooner when packets were lost. [How we test, and how to repeat it](docs/benchmarks.md).
+On the same link, Direct Mode opens another connection to a site you just used in about 1.2 seconds instead of 1.8. First visits are not faster.
+
+These numbers come from a simulator, not a plane. SkyMux does not raise the speed of your Wi-Fi, and large downloads can be slower through a relay. [How we test, and how to repeat it](docs/benchmarks.md).
 
 ## Get started
 
@@ -85,6 +87,8 @@ The app and its VPN extension are in [`mobile/ios`](mobile/ios), without an Xcod
 - [Benchmarks](docs/benchmarks.md)
 - [Development](docs/development.md)
 - [Running on Replit](replit.md)
+
+See also [contributing](CONTRIBUTING.md), [reporting a security problem](SECURITY.md) and [what changed](CHANGELOG.md).
 
 ## License
 
