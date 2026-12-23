@@ -19,4 +19,4 @@ Paste the text below into App Store Connect, under App Review Information. Repla
 >
 > **Data:** we receive nothing from the app. The relay used for review is ours and keeps no history of sites visited.
 
-A 6-digit code lasts 5 minutes, so don't give reviewers one. Run a relay for the review with `--zero-knowledge` and its own token, make the bundle with `skymux pair`, and turn the relay off after approval.
+A 6-digit code lasts 5 minutes, so don't give reviewers one. Run a relay for the review with its own token, make the bundle with `skymux pair`, and turn the relay off after approval.

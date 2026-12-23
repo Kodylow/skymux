@@ -17,7 +17,7 @@ cargo build --release --bin skymux
 ```bash
 umask 077
 openssl rand -hex 32 > relay-token
-./target/release/skymux relay-ws --listen 127.0.0.1:5000 --auth-token-file relay-token
+./target/release/skymux relay --listen 127.0.0.1:5000 --auth-token-file relay-token
 ```
 
 `relay-token` is the password to your relay. Keep it private.
@@ -34,7 +34,7 @@ relay.example.com {
 }
 ```
 
-**On an app host** that provides HTTPS, set `SKYMUX_AUTH_TOKEN` as a secret, leave out `--listen`, and start `skymux relay-ws`. It listens on the port in `PORT`, or 8080 if there is none. For Replit, see [Running on Replit](../replit.md).
+**On an app host** that provides HTTPS, set `SKYMUX_AUTH_TOKEN` as a secret, leave out `--listen`, and start `skymux relay`. It listens on the port in `PORT`, or 8080 if there is none. For Replit, see [Running on Replit](../replit.md).
 
 Check it from another machine:
 
@@ -67,20 +67,19 @@ For Replit, follow [these steps](../replit.md#tell-your-users-apart).
 **Android and Mac:** make a 6-digit code, then enter it in the app with your relay's address. It works once and lasts 5 minutes.
 
 ```bash
-./target/release/skymux pair-code \
+./target/release/skymux pair \
   --relay https://relay.example.com --auth-token-file relay-token
 ```
 
 The code gives the device your relay's token. To remove a device later, change the token and pair the others again.
 
-**Terminal:** copy `relay-token` to the laptop, then:
+**Terminal:** make another code, then use it once. After that, `skymux connect` on its own is enough.
 
 ```bash
-./target/release/skymux client \
-  --relay wss://relay.example.com/mux \
-  --auth-token-file relay-token \
-  --control-listen 127.0.0.1:19840
+./target/release/skymux connect 482-917 --relay https://relay.example.com
 ```
+
+If something doesn't work, run `skymux doctor` on that computer.
 
 ## Use certificates instead of a token
 
@@ -101,16 +100,15 @@ Copy only `ca.crt`, `client.crt` and `client.key` to the laptop. Anyone with `ca
   --server-name relay.example.com \
   --ca-cert ./pki/ca.crt --cert ./pki/client.crt --key ./pki/client.key
 
-./target/release/skymux client --relay relay.example.com:443 \
+./target/release/skymux connect --relay relay.example.com:443 \
   --server-name relay.example.com \
-  --ca-cert ./pki/ca.crt --cert ./pki/client.crt --key ./pki/client.key \
-  --control-listen 127.0.0.1:19840
+  --ca-cert ./pki/ca.crt --cert ./pki/client.crt --key ./pki/client.key
 ```
 
-`skymux pair` puts the same files into one bundle for the Advanced section of the Android app:
+`skymux pair --bundle` puts the same files into one bundle for the Advanced section of the Android app:
 
 ```bash
-./target/release/skymux pair --relay relay.example.com:443 \
+./target/release/skymux pair --bundle --relay relay.example.com:443 \
   --server-name relay.example.com --pki-dir ./pki --out pair.json
 ```
 
@@ -118,7 +116,7 @@ Copy only `ca.crt`, `client.crt` and `client.key` to the laptop. Anyone with `ca
 
 ## Set the Mac proxy from the terminal
 
-The Mac app does this for you. With the terminal client running, `on` saves your current Wi-Fi proxy settings and `off` puts them back.
+The Mac app does this for you. With `skymux connect` running, `on` saves your current Wi-Fi proxy settings and `off` puts them back.
 
 ```bash
 ./target/release/skymux macos-proxy on
@@ -127,7 +125,7 @@ The Mac app does this for you. With the terminal client running, `on` saves your
 
 ## Share one connection with other devices
 
-A laptop can share SkyMux with phones on the same Wi-Fi. Add these to the `client` command:
+A laptop can share SkyMux with phones on the same Wi-Fi. Add these to `skymux connect`:
 
 ```bash
   --lan-share --allow-insecure-control-http \
@@ -140,11 +138,11 @@ The terminal prints a proxy username and password. On the phone, set the Wi-Fi p
 
 ## Settings
 
-Run `skymux relay-ws --help` or `skymux relay --help` for every option.
+Run `skymux relay --help` for every option.
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `--max-connections` | 256 | Each phone uses 8, each terminal client 12 |
+| `--max-connections` | 256 | Each phone or computer uses 8 |
 | `--allow-edge-tls` | off | [Lets the relay read Edge requests](how-it-works.md#what-the-relay-can-see) |
 | `--express-pages` | off | [Loads Express pages](how-it-works.md#express-pages). The relay can read those pages, and only those. Also `SKYMUX_EXPRESS_PAGES=true` |
 | `--allow-private` | off | Lets clients reach the server's private network. Leave it off |

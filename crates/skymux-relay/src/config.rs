@@ -61,7 +61,7 @@ pub struct RelayConfig {
     pub max_pings_per_sec: u32,
     /// Total frames read per second per carrier; a faster sender is slowed down (0 = unlimited).
     pub max_frames_per_sec: u32,
-    /// Proxies in front of `relay-ws` whose `X-Forwarded-For` names the real client.
+    /// Proxies in front of a token relay whose `X-Forwarded-For` names the real client.
     pub trusted_proxies: TrustedProxies,
 }
 

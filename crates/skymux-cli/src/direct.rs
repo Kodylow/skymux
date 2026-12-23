@@ -1,4 +1,4 @@
-//! `skymux direct`: the relay-free accelerator, plus the small status endpoint the Mac app polls.
+//! `skymux connect --direct`: the relay-free accelerator, plus the small status endpoint the Mac app polls.
 
 use crate::config::is_non_loopback_listen_addr;
 use anyhow::{anyhow, Context, Result};
