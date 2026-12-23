@@ -13,7 +13,7 @@ APP="$WORK/SkyMux.app"
 mkdir -p "$OUT" "$APP"
 
 xcrun --sdk iphonesimulator swiftc -swift-version 5 -D DEBUG -parse-as-library \
-  -target "$(uname -m)-apple-ios15.0-simulator" -module-name SkyMux -o "$APP/SkyMux" Sky*.swift
+  -target "$(uname -m)-apple-ios15.0-simulator" -module-name SkyMux -o "$APP/SkyMux" Sources/{Engine,State,Screens}/*.swift
 
 cp HostApp-Info.plist "$APP/Info.plist"
 plutil -replace CFBundleExecutable -string SkyMux "$APP/Info.plist"

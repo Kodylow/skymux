@@ -1,7 +1,7 @@
 //! Relay Mode's route: each connection is a stream over the carriers.
 
-use super::http::{HttpClient, PlainRequest};
-use super::Route;
+use super::request::{HttpClient, PlainRequest};
+use super::route::Route;
 use crate::app_stream::AppStream;
 use anyhow::Result;
 use skymux_core::{CarrierPool, MuxStream, StreamEvent};

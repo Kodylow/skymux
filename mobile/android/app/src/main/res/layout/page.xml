@@ -6,7 +6,7 @@
     android:clipToPadding="false"
     android:fillViewport="true">
 
-    <dev.skymux.ColumnView
+    <dev.skymux.screens.ColumnView
         android:id="@+id/page"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -35,5 +35,5 @@
             android:layout_marginTop="8dp"
             android:layout_marginBottom="16dp"
             android:accessibilityHeading="true" />
-    </dev.skymux.ColumnView>
+    </dev.skymux.screens.ColumnView>
 </ScrollView>

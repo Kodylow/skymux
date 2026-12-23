@@ -5,7 +5,7 @@
 //! `refunded_payments`, which makes a refund stick even if it arrives before the grant or the buyer
 //! reloads the success page afterwards. `anon_accounts` holds the result of replaying the grants.
 
-use super::now_unix_secs;
+use crate::clock::now_unix_secs;
 use crate::db::{with_timeout, Database};
 use anyhow::{anyhow, Context, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};

@@ -26,7 +26,7 @@
             android:value="true" />
 
         <activity
-            android:name=".MainActivity"
+            android:name=".screens.MainActivity"
             android:exported="true"
             android:launchMode="singleTop">
             <intent-filter>
@@ -45,43 +45,43 @@
                     android:host="activate" />
             </intent-filter>
         </activity>
-        <activity android:name=".BoostActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".screens.BoostActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity
-            android:name=".BrowserActivity"
+            android:name=".screens.BrowserActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
-        <activity android:name=".ConsentActivity" android:exported="false" />
-        <activity android:name=".DetailsActivity" android:exported="false" />
-        <activity android:name=".RecordActivity" android:exported="false" />
-        <activity android:name=".ExpressActivity" android:exported="true" android:label="@string/express_share">
+        <activity android:name=".screens.ConsentActivity" android:exported="false" />
+        <activity android:name=".screens.DetailsActivity" android:exported="false" />
+        <activity android:name=".screens.RecordActivity" android:exported="false" />
+        <activity android:name=".screens.ExpressActivity" android:exported="true" android:label="@string/express_share">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
-        <activity android:name=".SavedPagesActivity" android:exported="true" android:label="@string/save_share">
+        <activity android:name=".screens.SavedPagesActivity" android:exported="true" android:label="@string/save_share">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
-        <activity android:name=".ReportActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
-        <activity android:name=".SettingsActivity" android:exported="false" />
-        <activity android:name=".SpeedCheckActivity" android:exported="false" />
+        <activity android:name=".screens.ReportActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".screens.SettingsActivity" android:exported="false" />
+        <activity android:name=".screens.SpeedCheckActivity" android:exported="false" />
 
         <!-- Invisible: turns SkyMux on from the tile or a notification, or opens the app if VPN access is missing. -->
         <activity
-            android:name=".QuickConnectActivity"
+            android:name=".background.QuickConnectActivity"
             android:excludeFromRecents="true"
             android:exported="false"
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <service
-            android:name=".SkyMuxTileService"
+            android:name=".background.SkyMuxTileService"
             android:exported="true"
             android:icon="@drawable/ic_stat_skymux"
             android:label="SkyMux"
@@ -95,12 +95,12 @@
         </service>
 
         <service
-            android:name=".FlightCheckService"
+            android:name=".background.FlightCheckService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <receiver
-            android:name=".FlightReceiver"
+            android:name=".background.FlightReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -109,7 +109,7 @@
         </receiver>
 
         <service
-            android:name=".SkyMuxVpnService"
+            android:name=".background.SkyMuxVpnService"
             android:exported="false"
             android:foregroundServiceType="systemExempted"
             android:permission="android.permission.BIND_VPN_SERVICE">

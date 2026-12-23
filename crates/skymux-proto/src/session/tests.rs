@@ -1,6 +1,7 @@
 use super::link::{FIRST_WINDOW, MIN_WINDOW};
 use super::schedule::EAGER_BYTES;
 use super::schedule::PAGE_LEVELS;
+use super::schedule::PROBE_PIECES;
 use super::*;
 use crate::flow::{Received, RecvHalf};
 

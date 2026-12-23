@@ -1,8 +1,8 @@
 //! Saves pages on this device, and brings saved ones up to date.
 
+use super::address::{read_address, relay_address, Address};
 use super::page::{looks_different, KnownPieces, Output, PageWriter};
-use super::receive::receive_page;
-use super::{read_address, relay_address, Address, Reader};
+use super::receive::{receive_page, Reader};
 use crate::saved::{SavedPages, StoredPiece};
 use skymux_core::CarrierPool;
 use skymux_proto::express::ExpressReply;

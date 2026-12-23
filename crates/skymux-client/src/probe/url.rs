@@ -1,5 +1,5 @@
 use crate::config::{DEFAULT_PROBE_URL, MAX_PROBE_ROUNDS};
-use crate::probe::{remaining_timeout, ProbeError};
+use crate::probe::error::{remaining_timeout, ProbeError};
 use skymux_net::EgressPolicy;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -386,4 +386,14 @@ pub async fn resolve_and_validate_probe_target_with_deadline(
         },
     )
     .await
+}
+
+/// The probe URL with its host replaced by an address that has already been checked.
+pub fn build_pinned_edge_url(target_addr: SocketAddr, url: &ParsedProbeUrl) -> String {
+    ParsedProbeUrl {
+        host: target_addr.ip().to_string(),
+        port: target_addr.port(),
+        ..url.clone()
+    }
+    .canonical_url()
 }

@@ -1,6 +1,6 @@
 //! Which addresses a client may be connected to.
 
-use super::DirectAccelerator;
+use super::accelerator::DirectAccelerator;
 use anyhow::Result;
 use skymux_net::EgressPolicy;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

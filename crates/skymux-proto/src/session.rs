@@ -30,7 +30,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use self::lanes::Lanes;
-use self::link::{Acked, Lane, Link};
+use self::link::{Acked, Lane, Link, ACK_DELAY};
 use self::schedule::{Opening, OutStream, State};
 use crate::flow::ByteQueue;
 use crate::frame::{Frame, FrameType, HEADER_LEN};
@@ -38,15 +38,11 @@ use crate::slots::{Key, Slots};
 
 /// Bytes a stream may keep waiting for a carrier. More would only sit in memory.
 const MAX_QUEUED: usize = 256 * 1024;
-/// How long an acknowledgement waits for company.
-const ACK_DELAY: Duration = Duration::from_millis(25);
 /// Received bytes that are acknowledged without waiting.
 const ACK_EVERY: usize = 64 * 1024;
 /// A stream that was quiet for this long starts over as a new one, because a connection that
 /// loaded a video a minute ago may be loading a page now.
 const QUIET: Duration = Duration::from_secs(1);
-/// Pieces of padding that are enough to tell a slow link by, 24 KB in all.
-const PROBE_PIECES: usize = 6;
 /// How often to try, because a lost packet spoils the result.
 const PROBES: usize = 2;
 /// Frames that may wait to be sent or acknowledged. Far more than any link holds, so the other end

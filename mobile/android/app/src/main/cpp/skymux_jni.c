@@ -3,7 +3,7 @@
 #include "skymux.h"
 
 JNIEXPORT jint JNICALL
-Java_dev_skymux_SkyMuxBridge_start(JNIEnv *env, jobject thiz, jstring config_json) {
+Java_dev_skymux_engine_SkyMuxBridge_start(JNIEnv *env, jobject thiz, jstring config_json) {
     (void)thiz;
     const char *cfg = (*env)->GetStringUTFChars(env, config_json, NULL);
     if (!cfg) return -1;
@@ -13,7 +13,7 @@ Java_dev_skymux_SkyMuxBridge_start(JNIEnv *env, jobject thiz, jstring config_jso
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_skymux_SkyMuxBridge_attachTun(JNIEnv *env, jobject thiz, jint fd, jstring options_json) {
+Java_dev_skymux_engine_SkyMuxBridge_attachTun(JNIEnv *env, jobject thiz, jint fd, jstring options_json) {
     (void)thiz;
     const char *options = (*env)->GetStringUTFChars(env, options_json, NULL);
     // Without options the call fails, but it still closes fd.
@@ -23,7 +23,7 @@ Java_dev_skymux_SkyMuxBridge_attachTun(JNIEnv *env, jobject thiz, jint fd, jstri
 }
 
 JNIEXPORT jstring JNICALL
-Java_dev_skymux_SkyMuxBridge_statusJson(JNIEnv *env, jobject thiz) {
+Java_dev_skymux_engine_SkyMuxBridge_statusJson(JNIEnv *env, jobject thiz) {
     (void)thiz;
     char *json = skymux_status_json();
     if (!json) return NULL;
@@ -33,7 +33,7 @@ Java_dev_skymux_SkyMuxBridge_statusJson(JNIEnv *env, jobject thiz) {
 }
 
 JNIEXPORT jstring JNICALL
-Java_dev_skymux_SkyMuxBridge_diagnosticsJson(JNIEnv *env, jobject thiz) {
+Java_dev_skymux_engine_SkyMuxBridge_diagnosticsJson(JNIEnv *env, jobject thiz) {
     (void)thiz;
     char *json = skymux_diagnostics_json();
     if (!json) return NULL;
@@ -43,7 +43,7 @@ Java_dev_skymux_SkyMuxBridge_diagnosticsJson(JNIEnv *env, jobject thiz) {
 }
 
 JNIEXPORT jstring JNICALL
-Java_dev_skymux_SkyMuxBridge_runAbProbe(JNIEnv *env, jobject thiz, jstring target_url, jint rounds) {
+Java_dev_skymux_engine_SkyMuxBridge_runAbProbe(JNIEnv *env, jobject thiz, jstring target_url, jint rounds) {
     (void)thiz;
     const char *url_cstr = NULL;
     if (target_url != NULL) {
@@ -62,7 +62,7 @@ Java_dev_skymux_SkyMuxBridge_runAbProbe(JNIEnv *env, jobject thiz, jstring targe
 }
 
 JNIEXPORT jstring JNICALL
-Java_dev_skymux_SkyMuxBridge_lastError(JNIEnv *env, jobject thiz) {
+Java_dev_skymux_engine_SkyMuxBridge_lastError(JNIEnv *env, jobject thiz) {
     (void)thiz;
     char *err = skymux_last_error();
     if (!err) return NULL;
@@ -72,7 +72,7 @@ Java_dev_skymux_SkyMuxBridge_lastError(JNIEnv *env, jobject thiz) {
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_skymux_SkyMuxBridge_savePage(JNIEnv *env, jobject thiz, jstring url, jstring user_agent, jstring accept_language) {
+Java_dev_skymux_engine_SkyMuxBridge_savePage(JNIEnv *env, jobject thiz, jstring url, jstring user_agent, jstring accept_language) {
     (void)thiz;
     jint rc = -1;
     const char *c_url = (*env)->GetStringUTFChars(env, url, NULL);
@@ -88,7 +88,7 @@ Java_dev_skymux_SkyMuxBridge_savePage(JNIEnv *env, jobject thiz, jstring url, js
 }
 
 JNIEXPORT jstring JNICALL
-Java_dev_skymux_SkyMuxBridge_savedPagesJson(JNIEnv *env, jobject thiz, jstring dir) {
+Java_dev_skymux_engine_SkyMuxBridge_savedPagesJson(JNIEnv *env, jobject thiz, jstring dir) {
     (void)thiz;
     const char *c_dir = (*env)->GetStringUTFChars(env, dir, NULL);
     if (!c_dir) return NULL;
@@ -116,33 +116,33 @@ static jint with_saved_page(JNIEnv *env, jstring dir, jstring url,
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_skymux_SkyMuxBridge_isPageSaved(JNIEnv *env, jobject thiz, jstring dir, jstring url) {
+Java_dev_skymux_engine_SkyMuxBridge_isPageSaved(JNIEnv *env, jobject thiz, jstring dir, jstring url) {
     (void)thiz;
     return with_saved_page(env, dir, url, skymux_is_page_saved);
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_skymux_SkyMuxBridge_removeSavedPage(JNIEnv *env, jobject thiz, jstring dir, jstring url) {
+Java_dev_skymux_engine_SkyMuxBridge_removeSavedPage(JNIEnv *env, jobject thiz, jstring dir, jstring url) {
     (void)thiz;
     return with_saved_page(env, dir, url, skymux_remove_saved_page);
 }
 
 JNIEXPORT void JNICALL
-Java_dev_skymux_SkyMuxBridge_networkEvent(JNIEnv *env, jobject thiz, jint event) {
+Java_dev_skymux_engine_SkyMuxBridge_networkEvent(JNIEnv *env, jobject thiz, jint event) {
     (void)env;
     (void)thiz;
     skymux_network_event((int32_t)event);
 }
 
 JNIEXPORT void JNICALL
-Java_dev_skymux_SkyMuxBridge_stop(JNIEnv *env, jobject thiz) {
+Java_dev_skymux_engine_SkyMuxBridge_stop(JNIEnv *env, jobject thiz) {
     (void)env;
     (void)thiz;
     skymux_stop();
 }
 
 JNIEXPORT jstring JNICALL
-Java_dev_skymux_SkyMuxBridge_recordWifi(JNIEnv *env, jobject thiz, jstring dir, jstring context_json) {
+Java_dev_skymux_engine_SkyMuxBridge_recordWifi(JNIEnv *env, jobject thiz, jstring dir, jstring context_json) {
     (void)thiz;
     const char *dir_cstr = (*env)->GetStringUTFChars(env, dir, NULL);
     if (!dir_cstr) return NULL;
@@ -161,14 +161,14 @@ Java_dev_skymux_SkyMuxBridge_recordWifi(JNIEnv *env, jobject thiz, jstring dir, 
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_skymux_SkyMuxBridge_recordStep(JNIEnv *env, jobject thiz) {
+Java_dev_skymux_engine_SkyMuxBridge_recordStep(JNIEnv *env, jobject thiz) {
     (void)env;
     (void)thiz;
     return (jint)skymux_record_step();
 }
 
 JNIEXPORT void JNICALL
-Java_dev_skymux_SkyMuxBridge_stopRecording(JNIEnv *env, jobject thiz) {
+Java_dev_skymux_engine_SkyMuxBridge_stopRecording(JNIEnv *env, jobject thiz) {
     (void)env;
     (void)thiz;
     skymux_record_stop();
