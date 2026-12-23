@@ -207,9 +207,13 @@ see from the answer whether it was saved.
 Packing is off until someone turns it on. The client then asks for pages that nobody tapped: stories
 linked from saved pages and, with a second choice, front pages of sites opened often. The relay can
 read them, and learns from the requests which sites someone returns to. The count behind that choice
-holds site origins and days, stays in the folder of saved pages, and is deleted when the choice is
-turned off. Links come from pages that the relay wrote, so the client puts each one through the same
-check for secrets as a typed address, and follows only links to the same site, one step deep. A
+holds site origins and days, stays in the folder of saved pages, and is deleted when the choice or
+packing is turned off. IP addresses, names that only work on a private network and names that look
+random are not counted. Links come from pages that the relay wrote, so the client puts each one through the same
+check for secrets as a typed address, and follows only links to the same site, one step deep. It leaves out
+addresses with words such as `unsubscribe`, `delete` or `confirm`, because opening one can do
+something that nobody asked for. That goes by words, so it can miss one. The relay sends no cookies,
+so what such a link can do is limited to what its address alone allows. A
 website can choose which of its own pages are packed, within 12 per page and the limits on number and
 size. On a phone, another app could ask for a page to be loaded later, as it could already ask for one
 to be saved; the choices, the list and the space used are shown only in the SkyMux app.

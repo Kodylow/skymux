@@ -4,7 +4,7 @@
 //! This is one file beside the saved pages. It never leaves the device. What the relay sees is the
 //! addresses of the pages that it is asked to load.
 
-use crate::saved::{now, SavedPage, SavedPages};
+use crate::saved::{now, PageKind, SavedPage, SavedPages};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -12,7 +12,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
-use url::Url;
+use url::{Host, Url};
 
 const FILE: &str = "pack.json";
 const DAY: u64 = 24 * 60 * 60;
@@ -29,6 +29,18 @@ const MAX_SKIPPED: usize = 500;
 const LATER_FOR: u64 = 14 * DAY;
 const FIRST_RETRY: u64 = 30;
 const LAST_RETRY: u64 = 60 * 60;
+/// Endings of names that only work inside a home or an office.
+const PRIVATE_ENDINGS: [&str; 9] = [
+    ".local",
+    ".localhost",
+    ".internal",
+    ".intranet",
+    ".private",
+    ".corp",
+    ".home",
+    ".lan",
+    ".home.arpa",
+];
 
 /// Protects the file from two changes at once in this process.
 static CHANGING: Mutex<()> = Mutex::new(());
@@ -44,6 +56,25 @@ pub struct PackChoices {
     /// Remember which sites are opened often, on this device only, and pack their front pages.
     pub sites: bool,
     pub mobile_data: bool,
+}
+
+impl PackChoices {
+    /// Whether opened sites are counted. Their choice is out of sight while packing is off.
+    fn counts_sites(self) -> bool {
+        self.is_on && self.sites
+    }
+
+    /// Whether SkyMux may load a page of this kind by itself. `is_metered` is `None` where nobody
+    /// has said whether data costs money.
+    pub(crate) fn allow(self, kind: PageKind, is_metered: Option<bool>) -> bool {
+        let is_wanted = match kind {
+            PageKind::Picked => true,
+            PageKind::Later => return true,
+            PageKind::Visited => self.sites,
+            PageKind::Linked => self.links,
+        };
+        self.is_on && is_wanted && is_metered.is_some_and(|costs| !costs || self.mobile_data)
+    }
 }
 
 /// A page to load as soon as there is a connection.
@@ -123,8 +154,11 @@ impl PackList {
         if choices != self.choices {
             self.pack_soon();
         }
-        if !choices.sites {
+        if !choices.counts_sites() {
             self.sites.clear();
+        }
+        if !choices.is_on {
+            self.skipped.clear();
         }
         self.choices = choices;
     }
@@ -209,7 +243,8 @@ impl PackList {
     /// Whether noting a visit to `site` now would change anything.
     pub(crate) fn wants_visit(&self, site: &str) -> bool {
         let today = now() / DAY;
-        self.choices.sites && self.sites.get(site).and_then(|days| days.last()) != Some(&today)
+        let last_day = self.sites.get(site).and_then(|days| days.last());
+        self.choices.counts_sites() && last_day != Some(&today)
     }
 
     /// Remember that someone opened a site today. Keeps the site, never the page.
@@ -268,9 +303,24 @@ pub enum PackChange {
     RemovePacked,
 }
 
-/// The site of an address, such as `https://example.com`.
-pub(crate) fn site_of(url: &Url) -> String {
-    url.origin().ascii_serialization()
+/// Whether part of a host name looks made up by a machine, as in a private preview or sharing link.
+fn is_random(label: &str) -> bool {
+    let digits = label.bytes().filter(u8::is_ascii_digit).count();
+    let letters = label.bytes().filter(u8::is_ascii_alphabetic).count();
+    digits >= 3 && letters >= 1 && digits + letters >= 16 && !label.starts_with("xn--")
+}
+
+/// The site of an address, such as `https://example.com`. `None` for one that the relay should not
+/// hear of without being asked: a device or service at home or at work, or a name like a secret.
+pub(crate) fn public_site(url: &Url) -> Option<String> {
+    let Some(Host::Domain(host)) = url.host() else {
+        return None;
+    };
+    let host = host.trim_end_matches('.');
+    let is_private = !host.contains('.')
+        || PRIVATE_ENDINGS.iter().any(|end| host.ends_with(end))
+        || host.split('.').any(is_random);
+    (!is_private).then(|| url.origin().ascii_serialization())
 }
 
 /// What the folder `saved` holds, and what SkyMux packs there.
@@ -323,10 +373,15 @@ mod tests {
         list.note_visit("https://a.b");
         assert!(list.sites.is_empty(), "nobody allowed this");
 
-        list.choose(PackChoices {
+        let mut choices = PackChoices {
             sites: true,
             ..PackChoices::default()
-        });
+        };
+        list.choose(choices);
+        list.note_visit("https://a.b");
+        assert!(list.sites.is_empty(), "packing is off");
+        choices.is_on = true;
+        list.choose(choices);
         let today = now() / DAY;
         list.note_visit("https://a.b");
         list.note_visit("https://a.b");
@@ -339,8 +394,34 @@ mod tests {
         }
         assert_eq!(list.often(), ["https://often.example/"]);
 
-        list.choose(PackChoices::default());
-        assert!(list.sites.is_empty(), "kept after it was turned off");
+        list.skip("https://a.b/removed");
+        choices.is_on = false;
+        list.choose(choices);
+        assert!(list.sites.is_empty(), "kept after packing was turned off");
+        assert!(!list.skips("https://a.b/removed"));
+    }
+
+    #[test]
+    fn private_names_are_not_sites() {
+        let site = |url: &str| public_site(&Url::parse(url).unwrap());
+        for public in [
+            "https://www.example.com",
+            "https://24.example",
+            "http://xn--80aaagc0bmbd2ab4aeyf3d.example",
+        ] {
+            assert_eq!(site(&format!("{public}/a?b")).as_deref(), Some(public));
+        }
+        for private in [
+            "http://192.168.1.1/",
+            "http://[fe80::1]/",
+            "http://router/",
+            "https://wiki.corp.internal/",
+            "https://nas.local./",
+            "https://printer.home.arpa/",
+            "https://3f2b8c1e-9a47-4d55-8e21-0c6b7f9d1a2e.example.com/",
+        ] {
+            assert_eq!(site(private), None, "{private}");
+        }
     }
 
     #[test]

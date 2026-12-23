@@ -364,6 +364,15 @@ pub extern "C" fn skymux_network_event(event: i32) {
     });
 }
 
+/// Tell the running engine whether data costs money on the current network. It packs pages by itself
+/// only after it was told so. Returns without blocking, and does nothing when the engine is stopped.
+#[no_mangle]
+pub extern "C" fn skymux_set_metered(is_metered: i32) {
+    ffi_guard("skymux_set_metered", (), || {
+        runtime::set_metered(is_metered != 0);
+    });
+}
+
 /// Measure the Wi-Fi this device is on and save the record in the folder `dir`. Blocks for about a
 /// minute, needs no running engine, and uses up to 35 MB. `context_json` is kept with the record
 /// and may be NULL.

@@ -7,7 +7,7 @@ use crate::common::{
 use skymux_client::direct::DirectAccelerator;
 use skymux_client::{
     change_pack_list, is_page_saved, pack_once, pack_status, wants_packing, ClientListenConfig,
-    ExpressLoader, Mode, PackChange, PackReport, PageKind, SavedPages,
+    Engine, ExpressLoader, Mode, PackChange, PackReport, PageKind, SavedPages,
 };
 use skymux_core::{CarrierPool, PoolConfig};
 use std::net::SocketAddr;
@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 /// Text that barely compresses, so that what crosses the link shows in the byte counters.
 fn noise(seed: u64) -> String {
@@ -308,13 +309,21 @@ async fn update_all_brings_every_page_up_to_date() {
 
 /// A site whose front page links to stories. Counts the requests for each address.
 async fn start_paper(stories: usize) -> (String, Arc<Mutex<Vec<String>>>) {
+    start_slow_paper(stories, Arc::new(Semaphore::new(Semaphore::MAX_PERMITS))).await
+}
+
+/// The same site, where every story takes a permit from `gate` to arrive.
+async fn start_slow_paper(
+    stories: usize,
+    gate: Arc<Semaphore>,
+) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let site = format!("http://{}", listener.local_addr().unwrap());
     let asked = Arc::new(Mutex::new(Vec::new()));
     let log = asked.clone();
     tokio::spawn(async move {
         while let Ok((mut sock, _)) = listener.accept().await {
-            let log = log.clone();
+            let (log, gate) = (log.clone(), gate.clone());
             tokio::spawn(async move {
                 let mut head = Vec::new();
                 while !head.ends_with(b"\r\n\r\n") {
@@ -324,6 +333,7 @@ async fn start_paper(stories: usize) -> (String, Arc<Mutex<Vec<String>>>) {
                 }
                 let head = String::from_utf8(head).unwrap();
                 let path = head.split(' ').nth(1).unwrap().to_string();
+                let is_story = path != "/";
                 let body = if path == "/" {
                     let link = |n| {
                         format!("<p><a href=/story/{n}>Story {n} has a headline that is long enough</a></p>")
@@ -337,6 +347,9 @@ async fn start_paper(stories: usize) -> (String, Arc<Mutex<Vec<String>>>) {
                     )
                 };
                 log.lock().unwrap().push(path);
+                if is_story {
+                    gate.acquire().await.unwrap().forget();
+                }
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
@@ -404,6 +417,62 @@ async fn a_computer_packs_the_stories_of_a_picked_page_by_itself() {
 }
 
 #[tokio::test]
+async fn turning_packing_off_ends_the_round() {
+    let gate = Arc::new(Semaphore::new(0));
+    let (front, asked) = start_slow_paper(12, gate.clone()).await;
+    let (device, _pool) = Device::boosted("pack-off", true).await;
+    let saved = SavedPages::new(&device.dir);
+    device.save(&front).await;
+    device.press_own("/pack", "on=on&links=on").await;
+    let stories = || asked.lock().unwrap().iter().filter(|p| *p != "/").count();
+    wait_for_pages(&saved, |_| stories() == 2).await;
+
+    device.press_own("/pack", "").await;
+    gate.add_permits(12);
+    // This starts only after the first round is over.
+    device.press_own("/pack", "on=on").await;
+    wait_for_pages(&saved, |s| pack_status(s).unwrap().packed_at > 0).await;
+    assert_eq!(stories(), 2, "went on after it was turned off");
+}
+
+#[tokio::test]
+async fn a_phones_engine_packs_only_once_it_knows_that_data_is_free() {
+    let (front, asked) = start_paper(2).await;
+    let (tmp, pool) = start_test_pool("pack-metered", loopback_egress_policy()).await;
+    let saved = SavedPages::new(tmp.join("pages")).unlisted();
+    let config = ClientListenConfig {
+        socks_listen: free_addr().await.to_string(),
+        http_listen: free_addr().await.to_string(),
+        accel_listen: None,
+        control_listen: None,
+        saved_pages: Some(saved.clone()),
+        ..ClientListenConfig::default()
+    };
+    let engine = Engine::start(pool, config).await.unwrap();
+    engine.save_page(&front, "Phone/1", "en").await.unwrap();
+    let change = |json: String| {
+        change_pack_list(&saved, serde_json::from_str(&json).unwrap()).unwrap();
+        engine.pack_list_changed();
+    };
+    // Each page asked for by hand arrives after the engine has looked at the choices.
+    change(r#"{"choices": {"is_on": true, "links": true}}"#.to_string());
+    for (n, is_metered) in [(1, None), (2, Some(true))] {
+        if let Some(is_metered) = is_metered {
+            engine.set_metered(is_metered);
+        }
+        change(format!(r#"{{"later": "{front}later/{n}"}}"#));
+        wait_for_pages(&saved, |s| count(s, PageKind::Later) == n).await;
+        assert_eq!(asked.lock().unwrap().len(), n + 1, "{is_metered:?}");
+    }
+    assert_eq!(pack_status(&saved).unwrap().packed_at, 0);
+
+    engine.set_metered(false);
+    wait_for_pages(&saved, |s| pack_status(s).unwrap().packed_at > 0).await;
+    assert_eq!(count(&saved, PageKind::Linked), 2);
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[tokio::test]
 async fn a_page_asked_for_without_a_connection_loads_once_there_is_one() {
     let (url, _site) = start_site(format!("<body><p>{}</p></body>", noise(6))).await;
     let (device, pool) = Device::boosted("pack-later", true).await;
@@ -447,7 +516,8 @@ async fn a_phone_packs_sites_it_opens_often_and_never_against_its_choices() {
     };
     let pack = || async {
         let (agent, language) = ("Phone/1".to_string(), "en".to_string());
-        pack_once(&pool, saved.clone(), ExpressLoader::Relay, agent, language)
+        let loader = ExpressLoader::Relay;
+        pack_once(&pool, saved.clone(), loader, agent, language, false)
             .await
             .unwrap()
     };
@@ -457,10 +527,10 @@ async fn a_phone_packs_sites_it_opens_often_and_never_against_its_choices() {
     change(r#"{"choices": {"is_on": true, "links": true, "sites": true}}"#.to_string()).unwrap();
     assert!(wants_packing(&saved, false));
     assert!(!wants_packing(&saved, true), "mobile data was not allowed");
-    change(format!(
-        r#"{{"visited": "{front}story/1?private=reading"}}"#
-    ))
-    .unwrap();
+    // An address without a public name, such as this test's site, is not counted.
+    for visited in [&*front, "https://paper.example/story/1?private=reading"] {
+        change(format!(r#"{{"visited": "{visited}"}}"#)).unwrap();
+    }
     let list = tmp.join("pages/pack.json");
     let text = std::fs::read_to_string(&list).unwrap();
     assert!(!text.contains("reading"), "kept more than the site: {text}");
@@ -470,7 +540,8 @@ async fn a_phone_packs_sites_it_opens_often_and_never_against_its_choices() {
     // Two more days.
     let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
     let site = front.trim_end_matches('/');
-    let today = json["sites"][site][0].as_u64().unwrap();
+    assert!(json["sites"].get(site).is_none(), "{text}");
+    let today = json["sites"]["https://paper.example"][0].as_u64().unwrap();
     json["sites"][site] = serde_json::json!([today - 2, today - 1, today]);
     std::fs::write(&list, json.to_string()).unwrap();
     let report = pack().await;

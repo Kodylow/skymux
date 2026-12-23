@@ -16,7 +16,7 @@ mod recent;
 mod save;
 mod sealed;
 
-use crate::pack_list::{pack_status, remove_packed, remove_page, site_of, Browser, PackList};
+use crate::pack_list::{pack_status, public_site, remove_packed, remove_page, Browser, PackList};
 use crate::saved::{PageKind, SavedPage, SavedPages, StoredPiece};
 use address::{read_address, relay_address, Address};
 use anyhow::Result;
@@ -343,7 +343,10 @@ impl LocalPages {
 
     /// Count a visit to the site, if its reader allows that.
     async fn note_visit(&self, saved: &SavedPages, url: &Url, browser: &Browser) -> Result<()> {
-        let (site, browser) = (site_of(url), browser.clone());
+        let Some(site) = public_site(url) else {
+            return Ok(());
+        };
+        let browser = browser.clone();
         let noted = on_disk(saved, move |s| {
             if !PackList::read(s).wants_visit(&site) {
                 return Ok(());

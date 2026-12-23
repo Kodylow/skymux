@@ -30,6 +30,8 @@ public final class SkyMuxCompanionViewModel {
     @Published public private(set) var offersExpress = false
     /// Pages that open without internet, newest first. Known only while SkyMux is on.
     @Published public private(set) var savedPages: [SkyMuxSavedPage] = []
+    /// `nil` until the running tunnel extension has answered.
+    @Published public private(set) var packList: SkyMuxPackList?
     @Published private var lastTrip: SkyMuxTrip?
 
     /// Shown before iOS asks for VPN permission, so the system prompt is not a surprise.
@@ -342,6 +344,32 @@ public final class SkyMuxCompanionViewModel {
         }
     }
 
+    // MARK: - Packing for a flight
+
+    /// Packing needs a server to load the pages.
+    public var offersPacking: Bool {
+        packList != nil && savedConfig != nil
+    }
+
+    public func loadPackList() {
+        updatePackList(after: .packList)
+    }
+
+    public func changePackList(_ change: SkyMuxPackChange) {
+        guard let message = change.message else { return }
+        updatePackList(after: message)
+        loadSavedPages()
+    }
+
+    private func updatePackList(after message: SkyMuxProviderMessage) {
+        guard isEngineRunning else { return }
+        tunnelController.send(message) { [weak self] data in
+            guard let self = self, self.isEngineRunning,
+                  let list = data.flatMap(SkyMuxPackList.decode) else { return }
+            self.packList = list
+        }
+    }
+
     /// One line about the last time SkyMux was on, while it is off.
     public var lastTripSummary: String? {
         state == .off ? lastTrip?.summary(now: now()) : nil
@@ -488,6 +516,7 @@ public final class SkyMuxCompanionViewModel {
         case .disconnected, .invalid:
             resetEngine()
             savedPages = []
+            packList = nil
             lastTrip = store.lastTrip()
             if restartAfterStop {
                 start()

@@ -163,8 +163,13 @@ public enum SkyMuxProviderMessage: Hashable {
     case savedPages
     /// Answered with the pages that are left.
     case removePage(String)
+    /// What SkyMux packs for a flight by itself.
+    case packList
+    /// JSON for `skymux_pack_change` in skymux.h. Answered with the list as it is then.
+    case changePackList(String)
 
     private static let removePrefix = "remove-page "
+    private static let changePrefix = "change-pack-list "
 
     public var text: String {
         switch self {
@@ -173,15 +178,19 @@ public enum SkyMuxProviderMessage: Hashable {
         case .speedCheck: return "speed-check"
         case .savedPages: return "saved-pages"
         case .removePage(let url): return Self.removePrefix + url
+        case .packList: return "pack-list"
+        case .changePackList(let json): return Self.changePrefix + json
         }
     }
 
     public init?(text: String) {
-        let plain: [SkyMuxProviderMessage] = [.status, .diagnostics, .speedCheck, .savedPages]
+        let plain: [SkyMuxProviderMessage] = [.status, .diagnostics, .speedCheck, .savedPages, .packList]
         if let message = plain.first(where: { $0.text == text }) {
             self = message
         } else if text.hasPrefix(Self.removePrefix) {
             self = .removePage(String(text.dropFirst(Self.removePrefix.count)))
+        } else if text.hasPrefix(Self.changePrefix) {
+            self = .changePackList(String(text.dropFirst(Self.changePrefix.count)))
         } else {
             return nil
         }

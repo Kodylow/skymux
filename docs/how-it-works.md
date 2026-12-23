@@ -89,15 +89,15 @@ On good Wi-Fi before you board, tap **Save for the flight** on an Express page, 
 
 ### Pack before a flight
 
-SkyMux can keep your saved pages ready by itself. This is off until you turn on **Pack for me**, on the Express page of a computer or under **Express pages** in the Android app. The relay loads every page it packs, so it can read them. Each of these is a choice of its own:
+SkyMux can keep your saved pages ready by itself. This is off until you turn on **Pack for me**, on the Express page of a computer, under **Express pages** in the Android app, or under **Pack before a flight** in the iPhone app. Turning it off, or one of the choices below, also ends a round in progress; the one or two pages that are already loading still arrive. The relay loads every page it packs, so it can read them. Each of these is a choice of its own:
 
-- **Stories your pages link to:** up to 12 from each saved page, from the same site only. SkyMux takes links that read like headlines and leaves out menus. It does not follow links any further.
-- **Sites you open often:** the front pages of up to 10 sites that you opened on at least 3 of the last 30 days, in Express or in the Android app's browser. The count holds site names and days, never pages, and stays on your device. The relay sees which pages it is asked to load. Turning this off deletes the count.
-- **Mobile data:** Android packs only on networks that it reports as free of charge, unless you allow others. A computer recognizes an iPhone's hotspot; other hotspots look like any Wi-Fi.
+- **Stories your pages link to:** up to 12 from each saved page, from the same site only. SkyMux takes links that read like headlines, prefers addresses that look like stories, and leaves out menus and links whose address says that they do something, such as unsubscribe. It does not follow links any further.
+- **Sites you open often:** the front pages of up to 10 sites that you opened on at least 3 of the last 30 days, in Express or in the Android app's browser. The count holds site names and days, never pages, and stays on your device. The relay sees which pages it is asked to load. Devices and services at home or at work, such as `192.168.1.1` or `wiki.corp.internal`, are not counted. Turning this or packing off deletes the count.
+- **Mobile data:** Android packs only on networks that it reports as free of charge, unless you allow others. An iPhone does the same, and also waits in Low Data Mode. A computer recognizes an iPhone's hotspot; other hotspots look like any Wi-Fi.
 
-SkyMux packs about every three hours. It skips connections with a delay of 350 ms or more, such as most satellite Wi-Fi, where the data is better spent on reading. Android can pack while SkyMux is off, and chooses the moment itself. A computer packs while `skymux connect` or the Mac app is on.
+SkyMux packs about every three hours. It skips connections with a delay of 350 ms or more, such as most satellite Wi-Fi, where the data is better spent on reading. Android can pack while SkyMux is off, and chooses the moment itself. A computer packs while `skymux connect` or the Mac app is on, and an iPhone while SkyMux is on with Boost.
 
-Packed pages have their own limit of 100 pages and about 50 MB. When it is reached, pages that nothing links to any more go first. Packing never removes a page that you saved yourself. A packed page that you remove does not come back.
+Packed pages have their own limit of 100 pages and about 50 MB. When it is reached, pages that nothing links to any more go first. Packing never removes a page that you saved yourself. A packed page that you remove does not come back, so your device remembers its address until you turn packing off.
 
 ## Read ahead
 

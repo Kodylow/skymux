@@ -121,6 +121,12 @@ pub(crate) fn pack_list_changed() {
     }
 }
 
+pub(crate) fn set_metered(is_metered: bool) {
+    if let Some((_, engine)) = running() {
+        engine.set_metered(is_metered);
+    }
+}
+
 pub(crate) fn stop() {
     let _lifecycle = lifecycle_lock();
     stop_running();

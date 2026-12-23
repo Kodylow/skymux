@@ -214,6 +214,15 @@ void skymux_pack_stop(void);
 void skymux_network_event(int32_t event);
 
 /**
+ * Tell the running engine whether data costs money on the current network (non-zero when it does).
+ * After this, the engine packs what was turned on with skymux_pack_change() by itself, over the
+ * connections it already has. Say it after every start and whenever the network changes. An app
+ * that calls skymux_pack() from its own background jobs should not call this. Does nothing when the
+ * engine is stopped.
+ */
+void skymux_set_metered(int32_t is_metered);
+
+/**
  * Measure the Wi-Fi this device is on (delay, lost packets, speed, open ports, UDP) and save
  * the record in the folder `dir`. Blocks for about a minute, so call it on a background thread.
  * Works while the engine is stopped, and uses up to 35 MB of data.

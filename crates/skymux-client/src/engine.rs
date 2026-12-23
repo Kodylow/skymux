@@ -15,7 +15,7 @@ use crate::proxy::express::{save_page, ExpressRoute, LocalPages, RecentPages, Sa
 use crate::proxy::http::handle_http;
 use crate::proxy::socks5::handle_socks5;
 use crate::proxy::{accept_loop, Route};
-use crate::saved::PageKind;
+use crate::saved::{PageKind, SavedPages};
 use anyhow::{anyhow, Context, Result};
 use skymux_core::{AbProbeRun, DeviceEvent};
 use skymux_net::{EgressPolicy, PerIpRateLimiter};
@@ -23,7 +23,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{watch, Notify, Semaphore};
 use tokio::task::JoinSet;
 use tokio_rustls::TlsAcceptor;
 use tracing::{info, warn};
@@ -40,6 +40,7 @@ pub struct Engine {
     probe_policy: Arc<EgressPolicy>,
     probe_timeout: Duration,
     pages: LocalPages,
+    is_metered: watch::Sender<Option<bool>>,
     servers: JoinSet<()>,
 }
 
@@ -103,11 +104,12 @@ impl Engine {
             recent: RecentPages::default(),
             list_changed: Arc::new(Notify::new()),
         };
-        if let (Mode::Relay(pool), Some(packer)) = (&mode, packer(&pages)) {
-            // A phone's app starts the packing, because only it knows whether data costs money.
-            let by_itself = packer.saved.is_listed();
+        // Only a phone keeps its list off the local page, and there the app has to say what data costs.
+        let is_computer = pages.saved.as_ref().is_some_and(SavedPages::is_listed);
+        let (is_metered, _) = watch::channel(is_computer.then_some(false));
+        if let (Mode::Relay(pool), Some(packer)) = (&mode, packer(&pages, &is_metered)) {
             let changed = pages.list_changed.clone();
-            servers.spawn(keep_packed(packer, pool.clone(), changed, by_itself));
+            servers.spawn(keep_packed(packer, pool.clone(), changed));
         }
         match &mode {
             Mode::Relay(pool) => {
@@ -165,6 +167,7 @@ impl Engine {
             probe_policy,
             probe_timeout: cfg.probe_timeout,
             pages,
+            is_metered,
             servers,
         })
     }
@@ -220,6 +223,13 @@ impl Engine {
         self.pages.list_changed.notify_one();
     }
 
+    /// Say whether data costs money on the current network. A phone's engine packs pages by itself
+    /// only after this, and stops when the answer changes to one that the reader's choices forbid.
+    pub fn set_metered(&self, is_metered: bool) {
+        self.is_metered.send_replace(Some(is_metered));
+        self.pack_list_changed();
+    }
+
     pub async fn device_event(&self, event: DeviceEvent) {
         if event == DeviceEvent::NetworkChanged {
             self.traffic.network_changed();
@@ -237,8 +247,9 @@ impl Engine {
     }
 }
 
-fn packer(pages: &LocalPages) -> Option<Packer> {
+fn packer(pages: &LocalPages, is_metered: &watch::Sender<Option<bool>>) -> Option<Packer> {
     Some(Packer {
+        is_metered: is_metered.subscribe(),
         route: pages.route.clone()?,
         saved: pages.saved.clone()?,
     })

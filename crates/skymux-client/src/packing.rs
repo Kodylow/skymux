@@ -7,7 +7,7 @@ mod links;
 
 use crate::config::ExpressLoader;
 use crate::lan_share::is_on_iphone_hotspot;
-use crate::pack_list::{remove_packed, site_of, Browser, PackChange, PackList};
+use crate::pack_list::{public_site, remove_packed, Browser, PackChange, PackList};
 use crate::proxy::express::{read_page_address, save_page, ExpressRoute, SaveError};
 use crate::saved::{PageKind, SavedPage, SavedPages};
 use anyhow::{anyhow, Result};
@@ -18,7 +18,7 @@ use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{watch, Notify, Semaphore};
 use tokio::task::JoinSet;
 use url::Url;
 
@@ -47,6 +47,9 @@ const USUAL_PAGE_BYTES: u64 = 200 * 1024;
 pub(crate) struct Packer {
     pub(crate) route: ExpressRoute,
     pub(crate) saved: SavedPages,
+    /// Whether data costs money on this network. `None` until a phone's app says so, because only
+    /// the app knows.
+    pub(crate) is_metered: watch::Receiver<Option<bool>>,
 }
 
 /// What came of a round of loading.
@@ -102,6 +105,16 @@ impl Packer {
 
     async fn change(&self, change: impl FnOnce(&mut PackList) + Send + 'static) -> io::Result<()> {
         self.on_disk(|saved| PackList::change(saved, change)).await
+    }
+
+    /// Whether `url` may still be loaded. Someone can turn packing off, or walk away from the Wi-Fi,
+    /// in the middle of a round.
+    async fn may_load(&self, url: &str, kind: PageKind) -> bool {
+        let Ok(list) = self.list().await else {
+            return false;
+        };
+        let is_wanted = kind != PageKind::Later || list.later.iter().any(|page| page.url == url);
+        is_wanted && list.choices.allow(kind, *self.is_metered.borrow())
     }
 
     async fn is_due(&self) -> io::Result<bool> {
@@ -163,9 +176,11 @@ impl Packer {
             report.add(more);
         }
         let problem = report.problem.clone();
+        let is_metered = *self.is_metered.borrow();
         self.change(move |list| {
-            // Something asked for meanwhile still has to be packed.
-            if list.changes == changes {
+            // Something asked for meanwhile still has to be packed, and so does what a network that
+            // costs money cut short.
+            if list.changes == changes && list.choices.allow(PageKind::Picked, is_metered) {
                 list.packed_at = crate::saved::now();
             }
             list.problem = problem;
@@ -257,8 +272,10 @@ impl Packer {
             let (slots, is_stopped) = (slots.clone(), is_stopped.clone());
             loads.spawn(async move {
                 let _slot = slots.acquire().await;
-                let is_full = kind.is_packed() && !packer.has_room(&url).await;
-                if is_full || is_stopped.load(Ordering::Relaxed) {
+                if is_stopped.load(Ordering::Relaxed)
+                    || !packer.may_load(&url, kind).await
+                    || (kind.is_packed() && !packer.has_room(&url).await)
+                {
                     return None;
                 }
                 let result = save_page(&packer.route, &packer.saved, &url, kind, &browser).await;
@@ -313,8 +330,8 @@ pub fn change_pack_list(saved: &SavedPages, change: PackChange) -> Result<()> {
         }
         PackChange::ForgetLater(url) => PackList::change(saved, |list| list.forget_later(&url))?,
         PackChange::Visited(url) => {
-            let site = site_of(&Url::parse(&read(&url)?)?);
-            if PackList::read(saved).wants_visit(&site) {
+            let site = public_site(&Url::parse(&read(&url)?)?);
+            if let Some(site) = site.filter(|site| PackList::read(saved).wants_visit(site)) {
                 PackList::change(saved, |list| list.note_visit(&site))?;
             }
         }
@@ -340,10 +357,15 @@ pub async fn pack_once(
     loader: ExpressLoader,
     user_agent: String,
     accept_language: String,
+    is_metered: bool,
 ) -> Result<PackReport> {
     let mut servers = JoinSet::new();
     let route = ExpressRoute::start(&mut servers, pool, loader)?;
-    let packer = Packer { route, saved };
+    let packer = Packer {
+        route,
+        saved,
+        is_metered: watch::channel(Some(is_metered)).1,
+    };
     let browser = Browser {
         user_agent,
         accept_language,
@@ -367,20 +389,15 @@ pub(crate) async fn is_good_link(pool: &CarrierPool) -> bool {
     pool.avg_rtt_ms().await < GOOD_LINK_MS
 }
 
-/// Load what people ask for as soon as there is a connection and, if `by_itself`, pack whenever
+/// Load what people ask for as soon as there is a connection, and pack whenever that is allowed and
 /// the connection is good. `changed` tells that the list has changed. Never returns.
-pub(crate) async fn keep_packed(
-    packer: Packer,
-    pool: Arc<CarrierPool>,
-    changed: Arc<Notify>,
-    by_itself: bool,
-) {
+pub(crate) async fn keep_packed(packer: Packer, pool: Arc<CarrierPool>, changed: Arc<Notify>) {
     loop {
         // Registered before looking, so that a change in between still counts.
         let change = changed.notified();
         tokio::pin!(change);
         change.as_mut().enable();
-        let next = match look(&packer, &pool, by_itself).await {
+        let next = match look(&packer, &pool).await {
             Ok(next) => next,
             Err(e) => {
                 tracing::debug!(error = %e, "cannot use the packing list");
@@ -397,13 +414,10 @@ pub(crate) async fn keep_packed(
 }
 
 /// Do what is due. Returns when to look again, or `None` when only a change can bring more work.
-async fn look(
-    packer: &Packer,
-    pool: &CarrierPool,
-    by_itself: bool,
-) -> io::Result<Option<Duration>> {
+async fn look(packer: &Packer, pool: &CarrierPool) -> io::Result<Option<Duration>> {
     let list = packer.list().await?;
-    let packs = by_itself && list.choices.is_on;
+    let is_metered = *packer.is_metered.borrow();
+    let packs = list.choices.allow(PageKind::Picked, is_metered);
     if !packs && list.next_due().is_none() {
         return Ok(None);
     }
