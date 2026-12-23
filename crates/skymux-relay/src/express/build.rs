@@ -9,6 +9,7 @@ use futures_util::StreamExt;
 use skymux_net::{EgressPolicy, Head};
 use skymux_proto::express::{ExpressReply, ExpressRequest};
 use skymux_proto::EdgeRequest;
+use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -22,6 +23,8 @@ const MAX_STYLESHEETS: usize = 16;
 /// Imports stand at the start of a stylesheet.
 const IMPORT_SCAN_BYTES: usize = 8 * 1024;
 const PARALLEL_FETCHES: usize = 8;
+/// Wait for another preview before sending a full image, which on a slow link would delay it.
+const PREVIEW_WAIT: Duration = Duration::from_millis(300);
 const MAX_CSS_BYTES: usize = 1024 * 1024;
 const RENDERED_TYPE: &str = "text/html; charset=utf-8";
 /// Text that compresses well costs the relay little and saves satellite time.
@@ -238,6 +241,7 @@ pub(super) async fn build(
         reason: reason.to_string(),
     };
     let known = Arc::new(Known::new(&req));
+    let previews = !req.is_for_later;
     let url = Url::parse(&req.url).map_err(|_| failed("That address is not valid."))?;
     let headers = [
         ("User-Agent", req.user_agent),
@@ -294,14 +298,34 @@ pub(super) async fn build(
             let resp = loaded.await?;
             on_cpu(move || {
                 let content_type = resp.header("content-type").to_ascii_lowercase();
-                Some(images::shrink(&content_type, resp.body)?.into_style(&slot))
+                let image = images::shrink(&content_type, resp.body)?;
+                let preview = image.preview.filter(|_| previews);
+                Some((
+                    preview.map(|p| p.into_style(&slot)),
+                    image.full.into_style(&slot),
+                ))
             })
             .await?
         }
     });
     let mut images = futures_util::stream::iter(images).buffer_unordered(PARALLEL_FETCHES);
-    while let Some(image) = images.next().await {
-        let Some(style) = image else { continue };
+    let mut full_images = VecDeque::new();
+    loop {
+        // A later rule wins, so an image replaces its preview.
+        let style = match tokio::time::timeout(PREVIEW_WAIT, images.next()).await {
+            Ok(Some(None)) => continue,
+            Ok(Some(Some((Some(preview), full)))) => {
+                full_images.push_back(full);
+                preview
+            }
+            Ok(Some(Some((None, full)))) => full,
+            // No more previews, or the next one takes long.
+            ended => match full_images.pop_front() {
+                Some(full) => full,
+                None if ended.is_ok() => break,
+                None => continue,
+            },
+        };
         let mut piece = Vec::new();
         known.write(style.as_bytes(), &mut piece);
         match out.add(&piece) {
