@@ -53,3 +53,5 @@ for scene in off failed boost server settings; do
   shoot "$scene" "$scene-largest-text"
 done
 echo "Saved screenshots to $OUT"
+
+swift check-screenshots.swift "$OUT"

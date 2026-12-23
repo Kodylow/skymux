@@ -29,6 +29,7 @@ let package = Package(
                 "SkyMuxApp.swift",
                 "Tests",
                 "build-ios-xcframework.sh",
+                "check-screenshots.swift",
                 "simulator-screenshots.sh",
                 "test-ios-validation.sh",
             ],
