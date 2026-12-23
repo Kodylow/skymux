@@ -112,7 +112,7 @@
     <string name="turn_on_boost">Turn on Boost</string>
     <string name="checking">Checking…</string>
     <string name="connect_server">Connect your server</string>
-    <string name="connect_server_text">On your server, run skymux pair-code. It prints a 6-digit code.</string>
+    <string name="connect_server_text">On your server, run skymux pair. It prints a 6-digit code.</string>
     <string name="server_address">Server address</string>
     <string name="server_address_hint" translatable="false">relay.example.com</string>
     <string name="server_code">6-digit code</string>
@@ -147,7 +147,7 @@
     <string name="error_address">That address doesn\'t look right. Try something like relay.example.com.</string>
     <string name="error_no_code">Enter the 6-digit code from your server.</string>
     <string name="error_code_length">The code has 6 digits.</string>
-    <string name="error_code_rejected">%1$s didn\'t accept that code. Codes work once and expire, so run skymux pair-code for a new one.</string>
+    <string name="error_code_rejected">%1$s didn\'t accept that code. Codes work once and expire, so run skymux pair for a new one.</string>
     <string name="error_too_many">Too many tries. Wait a few minutes, then try again.</string>
     <string name="error_unreachable">Couldn\'t reach %1$s. Close other VPN or proxy apps, then try again.</string>
     <string name="error_server">%1$s had a problem. Try again in a minute.</string>

@@ -43,24 +43,22 @@ Direct Mode does not start on Mac yet. [Details](docs/troubleshooting.md#direct-
 
 ### Linux, or any terminal
 
-Needs a relay, [Rust](https://rustup.rs) 1.88 or newer, and a C compiler.
+Needs [Rust](https://rustup.rs) 1.88 or newer, and a C compiler.
 
 ```bash
 git clone https://github.com/Kodylow/skymux
 cd skymux
 cargo build --release --bin skymux
-
-export SKYMUX_AUTH_TOKEN="your relay's token"
-./target/release/skymux client \
-  --relay wss://relay.example.com/mux \
-  --control-listen 127.0.0.1:19840
+./target/release/skymux connect
 ```
 
-Set your system or browser proxy to HTTP `127.0.0.1:8080`, or SOCKS5 `127.0.0.1:1080`. Open <http://127.0.0.1:19840> to see whether it is helping.
+This works without a relay. If you have one, connect to it once with a 6-digit code: `skymux connect 482-917 --relay https://relay.example.com`.
+
+Set your system or browser proxy to HTTP `127.0.0.1:8080`, or SOCKS5 `127.0.0.1:1080`. With a relay, open <http://127.0.0.1:19840> to see whether it is helping. If something doesn't work, run `skymux doctor`.
 
 ### iOS
 
-The app and its VPN extension are in [`mobile/ios`](mobile/ios), without an Xcode project, so there is nothing to install yet.
+There is no App Store version yet. To run it on your own iPhone you need a Mac with Xcode, Rust, XcodeGen and a paid Apple developer account. Run `./mobile/ios/build-app.sh project`, then open `mobile/ios/SkyMux.xcodeproj`.
 
 ### Just looking?
 

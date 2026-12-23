@@ -1,12 +1,12 @@
 //! Pure-Rust Automated Adversarial Security Judge for SkyMux (19 checks):
 //!  1. mTLS enforcement: client with untrusted CA is rejected by relay.
 //!  2. Default-deny SSRF/egress policy: relay without --allow-loopback rejects 127.0.0.1.
-//!  3. `skymux doctor` reports real RTT & honest OS congestion controller.
+//!  3. `skymux doctor` checks certificates, RTT and the OS congestion controller.
 //!  4. End-to-end TLS verification (`curl --cacert`) over SOCKS5 & HTTP CONNECT.
 //!  5. Live JSON telemetry `/status` returns live pool metrics.
 //!  6. Mixed-DNS, NAT64, IPv4-mapped IPv6, CGNAT, and metadata SSRF egress guard.
 //!  7. Plaintext `ws://` with bearer token is rejected by default.
-//!  8. Weak / low-entropy `relay-ws` bearer tokens are rejected.
+//!  8. Weak / low-entropy `relay` bearer tokens are rejected.
 //!  9. Frame OOM length cap & HTTP proxy oversized/flooded header `431` caps.
 //! 10. Control server DNS rebinding, duplicate-Host smuggling, and CSRF (`Origin`/`Sec-Fetch-Site`) blocks.
 //! 11. PAC file Host-header injection protection & response security headers.
@@ -57,7 +57,7 @@ impl Drop for ChildCleanup {
 
 /// Build a `skymux` subprocess command with all inherited `SKYMUX_*`
 /// environment variables removed so deployment/host secrets (such as
-/// `SKYMUX_AUTH_TOKEN`, `SKYMUX_CONTROL_AUTH_TOKEN`, or `SKYMUX_PROXY_AUTH`)
+/// `SKYMUX_AUTH_TOKEN`, `SKYMUX_CONTROL_TOKEN`, or `SKYMUX_PROXY_AUTH`)
 /// cannot conflict with or leak into security-judge test fixtures.
 pub(super) fn skymux_cmd(exe: &Path) -> Command {
     let mut cmd = Command::new(exe);

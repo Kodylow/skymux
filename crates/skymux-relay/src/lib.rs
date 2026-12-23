@@ -7,6 +7,7 @@ mod device_token;
 mod dns;
 mod downloads;
 mod edge;
+mod express;
 mod origin;
 mod pairing;
 mod pass_auth;

@@ -1,5 +1,5 @@
 mod args;
-mod bench_doctor;
+mod bench;
 mod config;
 mod connect;
 mod direct;
@@ -12,19 +12,15 @@ mod relay_http;
 mod saved;
 
 use anyhow::{anyhow, Context, Result};
-use args::{Cli, Cmd};
-use bench_doctor::{run_bench_load, run_bench_origin, run_mtls_doctor};
+use args::{Cli, Cmd, RelayArgs};
+use bench::{run_bench_load, run_bench_origin};
 use clap::Parser;
 use config::{
-    build_client_listen_config, build_relay_config, resolve_relay_ws_listen,
-    resolve_replit_run_port, resolve_secret_value,
+    build_relay_config, resolve_relay_ws_listen, resolve_replit_run_port, DEFAULT_CERT_RELAY_LISTEN,
 };
 use macos_proxy::handle_macos_proxy;
-use pairing::{run_pair, run_pair_code};
-use relay_http::RelayUrl;
-use skymux_client::run_client_listeners;
-use skymux_core::{CarrierPool, PoolConfig};
-use skymux_net::{build_client_tls_config, build_server_tls_config, generate_mtls_pki};
+use pairing::run_pair;
+use skymux_net::{build_server_tls_config, generate_mtls_pki};
 use skymux_relay::{run_relay, run_ws_relay, TrustedProxies};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -60,14 +56,7 @@ fn main() -> ExitCode {
 fn init_logging(cmd: &Cmd) {
     // The servers log to stdout, as they always have: the Mac app doesn't drain stderr while
     // SkyMux runs, so logging there could fill the pipe and stall it.
-    let is_server = matches!(
-        cmd,
-        Cmd::Client { .. }
-            | Cmd::Direct { .. }
-            | Cmd::Relay { .. }
-            | Cmd::RelayWs { .. }
-            | Cmd::ReplitRun { .. }
-    );
+    let is_server = matches!(cmd, Cmd::Connect(_) | Cmd::Relay(_) | Cmd::ReplitRun { .. });
     let default_level = if matches!(cmd, Cmd::Connect(_)) {
         "error"
     } else {
@@ -118,20 +107,31 @@ fn back_up_pki(dir: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(backup))
 }
 
-/// People paste the relay's web address; the engine wants the WebSocket one.
-fn websocket_address(relay: String) -> String {
-    if relay.starts_with("https://") || relay.starts_with("http://") {
-        RelayUrl::parse(&relay).map_or(relay, |url| url.ws_url())
+async fn run_relay_command(args: &RelayArgs) -> Result<()> {
+    let (listen, served) = if let Some(certs) = args.certs.get() {
+        let listen = args
+            .listen
+            .clone()
+            .unwrap_or_else(|| DEFAULT_CERT_RELAY_LISTEN.to_string());
+        let tls = build_server_tls_config(certs.ca_cert, certs.cert, certs.key)?;
+        let config = build_relay_config(args, listen.clone());
+        (listen, run_relay(config, tls).await)
     } else {
-        relay
+        let token = args.token.resolve()?.ok_or_else(|| {
+            anyhow!(
+                "a relay needs a secret token. Create one with: \
+                 export SKYMUX_AUTH_TOKEN=\"$(openssl rand -hex 32)\""
+            )
+        })?;
+        let listen = resolve_relay_ws_listen(args.listen.clone(), std::env::var("PORT"))?;
+        let mut config = build_relay_config(args, listen.clone());
+        config.trusted_proxies = TrustedProxies::from_env()?;
+        (listen, run_ws_relay(config, token).await)
+    };
+    match served {
+        Ok(()) => Ok(()),
+        Err(e) => Err(listen_error::explain(e, &[("--listen", &listen)]).await),
     }
-}
-
-fn missing_certs() -> anyhow::Error {
-    anyhow!(
-        "a relay given as host:port needs --ca-cert, --cert and --key. \
-         If yours uses a token, write it as wss://host/mux"
-    )
 }
 
 async fn run(cmd: Cmd) -> Result<()> {
@@ -165,238 +165,12 @@ async fn run(cmd: Cmd) -> Result<()> {
                 out_dir.display()
             );
         }
-        Cmd::Relay {
-            listen,
-            ca_cert,
-            cert,
-            key,
-            allow_loopback,
-            allow_private,
-            dns_cache_ttl,
-            priority_scheduling,
-            mss,
-            edge_ca_cert,
-            allow_edge_tls,
-            zero_knowledge,
-            limits,
-        } => {
-            let tls_cfg = build_server_tls_config(&ca_cert, &cert, &key)?;
-            let relay_cfg = build_relay_config(
-                listen,
-                allow_loopback,
-                allow_private,
-                dns_cache_ttl,
-                priority_scheduling,
-                mss,
-                edge_ca_cert,
-                allow_edge_tls,
-                zero_knowledge,
-                limits,
-            );
-            let listen = relay_cfg.listen_addr.clone();
-            if let Err(e) = run_relay(relay_cfg, tls_cfg).await {
-                return Err(listen_error::explain(e, &[("--listen", &listen)]).await);
-            }
-        }
-        Cmd::RelayWs {
-            listen,
-            auth_token,
-            auth_token_file,
-            allow_loopback,
-            allow_private,
-            dns_cache_ttl,
-            priority_scheduling,
-            mss,
-            edge_ca_cert,
-            allow_edge_tls,
-            zero_knowledge,
-            limits,
-        } => {
-            let resolved_auth_token =
-                resolve_secret_value(auth_token, auth_token_file, "auth-token")?.ok_or_else(
-                    || {
-                        anyhow!(
-                            "a relay needs a secret token. Create one with: export SKYMUX_AUTH_TOKEN=\"$(openssl rand -hex 32)\""
-                        )
-                    },
-                )?;
-            let listen_addr = resolve_relay_ws_listen(listen, std::env::var("PORT"))?;
-            let mut relay_cfg = build_relay_config(
-                listen_addr,
-                allow_loopback,
-                allow_private,
-                dns_cache_ttl,
-                priority_scheduling,
-                mss,
-                edge_ca_cert,
-                allow_edge_tls,
-                zero_knowledge,
-                limits,
-            );
-            relay_cfg.trusted_proxies = TrustedProxies::from_env()?;
-            let listen = relay_cfg.listen_addr.clone();
-            if let Err(e) = run_ws_relay(relay_cfg, resolved_auth_token).await {
-                return Err(listen_error::explain(e, &[("--listen", &listen)]).await);
-            }
-        }
-        Cmd::Client {
-            relay,
-            server_name,
-            ca_cert,
-            cert,
-            key,
-            auth_token,
-            auth_token_file,
-            allow_insecure_ws,
-            carriers,
-            socks_listen,
-            http_listen,
-            accel_listen,
-            control_listen,
-            proxy_auth,
-            proxy_auth_file,
-            control_auth_token,
-            control_auth_token_file,
-            control_tls_cert,
-            control_tls_key,
-            allow_insecure_control_http,
-            lan_share,
-            optimistic_open,
-            priority_scheduling,
-            blackhole_watchdog,
-        } => {
-            let resolved_auth_token =
-                resolve_secret_value(auth_token, auth_token_file, "auth-token")?;
-            let (listen_cfg, generated_session_auth) = build_client_listen_config(
-                socks_listen,
-                http_listen,
-                accel_listen,
-                control_listen,
-                proxy_auth,
-                proxy_auth_file,
-                control_auth_token,
-                control_auth_token_file,
-                control_tls_cert,
-                control_tls_key,
-                allow_insecure_control_http,
-                lan_share,
-            )?;
-            let relay = websocket_address(relay);
-            let is_ws = relay.starts_with("ws://") || relay.starts_with("wss://");
-            let pool_cfg = PoolConfig {
-                relay_addr: relay,
-                server_name,
-                num_carriers: carriers,
-                optimistic_open,
-                priority_scheduling,
-                blackhole_watchdog,
-                mss: Some(1280),
-                auth_token: resolved_auth_token,
-                allow_insecure_ws,
-                relay_spki_pin_sha256: None,
-            };
-            let pool = if is_ws {
-                CarrierPool::start_ws(pool_cfg)?
-            } else {
-                let ca = ca_cert.ok_or_else(missing_certs)?;
-                let c = cert.ok_or_else(missing_certs)?;
-                let k = key.ok_or_else(missing_certs)?;
-                let tls_cfg = build_client_tls_config(&ca, &c, &k)?;
-                CarrierPool::start(pool_cfg, tls_cfg)?
-            };
-            if generated_session_auth {
-                if let Some(ref auth) = listen_cfg.proxy_auth {
-                    eprintln!(
-                        "SkyMux LAN proxy authentication enabled (generated per-session credentials): username={} password={}",
-                        auth.username, auth.password
-                    );
-                }
-            }
-            let socks = listen_cfg.socks_listen.clone();
-            let http = listen_cfg.http_listen.clone();
-            let accel = listen_cfg.accel_listen.clone();
-            let control = listen_cfg.control_listen.clone();
-            if let Err(e) = run_client_listeners(pool, listen_cfg).await {
-                let mut listens = vec![("--socks-listen", &*socks), ("--http-listen", &*http)];
-                listens.extend(accel.as_deref().map(|a| ("--accel-listen", a)));
-                listens.extend(control.as_deref().map(|c| ("--control-listen", c)));
-                return Err(listen_error::explain(e, &listens).await);
-            }
-        }
-        Cmd::Direct {
-            socks_listen,
-            http_listen,
-            control_listen,
-        } => {
-            let res = direct::run_direct(
-                socks_listen.clone(),
-                http_listen.clone(),
-                control_listen.clone(),
-            )
-            .await;
-            if let Err(e) = res {
-                let mut listens = vec![
-                    ("--socks-listen", socks_listen.as_str()),
-                    ("--http-listen", http_listen.as_str()),
-                ];
-                listens.extend(control_listen.as_deref().map(|c| ("--control-listen", c)));
-                return Err(listen_error::explain(e, &listens).await);
-            }
-        }
-        Cmd::Doctor {
-            relay,
-            auth_token,
-            auth_token_file,
-            json,
-            server_name,
-            ca_cert,
-            cert,
-            key,
-        } => match (relay, ca_cert, cert, key) {
-            (Some(relay), Some(ca), Some(cert), Some(key)) => {
-                run_mtls_doctor(&relay, &server_name, &ca, &cert, &key).await?;
-            }
-            (relay, ..) => {
-                let token = resolve_secret_value(auth_token, auth_token_file, "auth-token")?;
-                doctor::run_doctor(relay, token, json).await?;
-            }
-        },
+        Cmd::Relay(args) => run_relay_command(&args).await?,
+        Cmd::Doctor(args) => doctor::run_doctor(&args).await?,
         Cmd::MacosProxy { action } => {
             handle_macos_proxy(action)?;
         }
-        Cmd::Pair {
-            relay,
-            server_name,
-            pki_dir,
-            auth_token,
-            auth_token_file,
-            carriers,
-            out,
-        } => {
-            run_pair(
-                relay,
-                server_name,
-                pki_dir,
-                auth_token,
-                auth_token_file,
-                carriers,
-                out,
-            )?;
-        }
-        Cmd::PairCode {
-            relay,
-            auth_token,
-            auth_token_file,
-        } => {
-            let tok = resolve_secret_value(auth_token, auth_token_file, "auth-token")?.ok_or_else(
-                || {
-                    anyhow!(
-                        "this needs the token the relay was started with. Set SKYMUX_AUTH_TOKEN, or use --auth-token-file"
-                    )
-                },
-            )?;
-            run_pair_code(relay.as_deref(), &tok).await?;
-        }
+        Cmd::Pair(args) => run_pair(args).await?,
         Cmd::BenchOrigin { listen } => run_bench_origin(&listen).await?,
         Cmd::BenchLoad {
             socks,
@@ -451,15 +225,6 @@ mod tests {
             assert!(!dir.join("ca.key").exists());
         }
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn web_addresses_become_websocket_addresses() {
-        assert_eq!(
-            websocket_address("https://r.example".into()),
-            "wss://r.example/mux"
-        );
-        assert_eq!(websocket_address("r.example:443".into()), "r.example:443");
     }
 }
 

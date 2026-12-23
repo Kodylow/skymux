@@ -1,18 +1,28 @@
 //! `skymux doctor`: checks each step between this computer and a working SkyMux, in order.
 
+use crate::args::DoctorArgs;
 use crate::listen_error::{running_status, DEFAULT_CONTROL_LISTEN};
 use crate::relay_http::{
     check_token, is_relay_health, send, validate_token, HttpError, RelayUrl, TokenVerdict,
 };
 use crate::saved;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
+use rustls_pki_types::ServerName;
 use serde::Serialize;
-use std::time::Instant;
-use tokio::net::TcpListener;
+use skymux_net::{build_client_tls_config, parse_server_name, tune_tcp_stream};
+use skymux_proto::{read_frame, write_frame, Frame, FrameType, PROTO_MAGIC};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
 
 /// Answers 204 with no body, so anything else means the network stepped in.
 const PORTAL_CHECK_HOST: &str = "http://connectivitycheck.gstatic.com";
 const PORTAL_CHECK_PATH: &str = "/generate_204";
+const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+const RELAY: &str = "Relay";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -59,28 +69,48 @@ impl Check {
     }
 }
 
-/// Runs every check and prints the results. Fails if any check found a problem.
-pub(crate) async fn run_doctor(
-    relay: Option<String>,
-    token: Option<String>,
-    json: bool,
-) -> Result<()> {
-    let target = match relay {
-        Some(raw) => {
-            let url = RelayUrl::parse(&raw)?;
-            let token = match token {
-                Some(t) => Some(t),
-                None => saved::load()?
-                    .filter(|s| RelayUrl::parse(&s.relay).is_ok_and(|u| u.ws_url() == url.ws_url()))
-                    .map(|s| s.auth_token),
-            };
-            Some((url, token))
-        }
-        None => match saved::load()? {
-            Some(s) => Some((RelayUrl::parse(&s.relay)?, Some(s.auth_token))),
-            None => None,
-        },
+/// How to reach the relay, and what to show it.
+enum Target {
+    None,
+    Token(RelayUrl, Option<String>),
+    Certs {
+        relay: String,
+        server_name: ServerName<'static>,
+        tls: Arc<rustls::ClientConfig>,
+    },
+}
+
+fn choose_target(args: &DoctorArgs) -> Result<Target> {
+    if let Some(certs) = args.certs.get() {
+        return Ok(Target::Certs {
+            relay: args
+                .relay
+                .clone()
+                .context("certificates need --relay host:port to say which relay they are for")?,
+            server_name: parse_server_name(&args.server_name)?,
+            tls: build_client_tls_config(certs.ca_cert, certs.cert, certs.key)?,
+        });
+    }
+    let saved = saved::load()?;
+    let Some(raw) = &args.relay else {
+        return Ok(match saved {
+            Some(s) => Target::Token(RelayUrl::parse(&s.relay)?, Some(s.auth_token)),
+            None => Target::None,
+        });
     };
+    let url = RelayUrl::parse(raw)?;
+    let token = args.token.resolve()?.or_else(|| {
+        saved
+            .filter(|s| RelayUrl::parse(&s.relay).is_ok_and(|u| u.ws_url() == url.ws_url()))
+            .map(|s| s.auth_token)
+    });
+    Ok(Target::Token(url, token))
+}
+
+/// Runs every check and prints the results. Fails if any check found a problem.
+pub(crate) async fn run_doctor(args: &DoctorArgs) -> Result<()> {
+    let target = choose_target(args)?;
+    let json = args.json;
 
     // Independent, and each can take seconds on a satellite link.
     let (internet, relay, local) = tokio::join!(
@@ -149,12 +179,88 @@ async fn check_internet(probe: &str) -> Check {
     }
 }
 
-async fn check_relay(target: Option<(RelayUrl, Option<String>)>) -> Vec<Check> {
-    const RELAY: &str = "Relay";
-    const TOKEN: &str = "Relay token";
-    let Some((url, token)) = target else {
-        return vec![Check::note(RELAY, "none saved. SkyMux works without one")];
+async fn check_relay(target: Target) -> Vec<Check> {
+    match target {
+        Target::None => vec![Check::note(RELAY, "none saved. SkyMux works without one")],
+        Target::Token(url, token) => check_token_relay(url, token).await,
+        Target::Certs {
+            relay,
+            server_name,
+            tls,
+        } => check_cert_relay(&relay, server_name, tls).await,
+    }
+}
+
+async fn check_cert_relay(
+    relay: &str,
+    server_name: ServerName<'static>,
+    tls: Arc<rustls::ClientConfig>,
+) -> Vec<Check> {
+    const CERTS: &str = "Certificates";
+    let started = Instant::now();
+    let tcp = match timeout(STEP_TIMEOUT, TcpStream::connect(relay)).await {
+        Ok(Ok(tcp)) => tcp,
+        failed => {
+            let detail = match failed {
+                Ok(Err(e)) => format!("can't reach {relay}: {e}"),
+                _ => format!("{relay} took too long to answer"),
+            };
+            return vec![Check::problem(
+                RELAY,
+                detail,
+                "Check the address, and that the relay is running",
+            )];
+        }
     };
+    let took = started.elapsed().as_millis();
+    let reached = Check::ok(RELAY, format!("{relay} answered in {took} ms"));
+    let tuning = tune_tcp_stream(&tcp, None);
+
+    // In TLS 1.3 a refused client certificate only shows once the relay fails to answer.
+    let ping = async {
+        let mut stream = TlsConnector::from(tls).connect(server_name, tcp).await?;
+        stream.write_all(PROTO_MAGIC).await?;
+        let sent = Instant::now();
+        write_frame(&mut stream, &Frame::ping(1, 0)).await?;
+        stream.flush().await?;
+        let answer = read_frame(&mut stream).await?;
+        anyhow::Ok((answer.frame_type, sent.elapsed()))
+    };
+    let certs = match timeout(STEP_TIMEOUT, ping).await {
+        Ok(Ok((FrameType::WrongVersion, _))) => Check::problem(
+            "Version",
+            "the relay runs another version of SkyMux",
+            "Update SkyMux here and on the relay to the same version",
+        ),
+        Ok(Ok((FrameType::Pong, delay))) => Check::ok(
+            CERTS,
+            format!(
+                "accepted, {} ms delay, {} congestion control",
+                delay.as_millis(),
+                tuning.congestion_control
+            ),
+        ),
+        Ok(Ok(_)) => Check::problem(
+            RELAY,
+            format!("{relay} didn't answer like a SkyMux relay"),
+            "Check the address, and that `skymux relay` is what runs there",
+        ),
+        Ok(Err(e)) => Check::problem(
+            CERTS,
+            format!("not accepted: {e:#}"),
+            "Use files from the same `skymux keygen` run as the relay, and --server-name for its name",
+        ),
+        Err(_) => Check::problem(
+            CERTS,
+            "the relay stopped answering",
+            "Run `skymux doctor` again",
+        ),
+    };
+    vec![reached, certs]
+}
+
+async fn check_token_relay(url: RelayUrl, token: Option<String>) -> Vec<Check> {
+    const TOKEN: &str = "Relay token";
     let at = url.authority();
     let started = Instant::now();
     let health = send(&url, "GET", "/health", &[], "").await;
@@ -168,7 +274,7 @@ async fn check_relay(target: Option<(RelayUrl, Option<String>)>) -> Vec<Check> {
                     "{at} answered, but not as a SkyMux relay (HTTP {})",
                     r.status
                 ),
-                "Check the address, and that `skymux relay-ws` is what runs there",
+                "Check the address, and that `skymux relay` is what runs there",
             )]
         }
         Err(e) => {
@@ -199,7 +305,7 @@ async fn check_relay(target: Option<(RelayUrl, Option<String>)>) -> Vec<Check> {
             ),
         ];
     }
-    let get_new = "Run `skymux pair-code` on the relay, then `skymux connect` with the new code";
+    let get_new = "Run `skymux pair` on the relay, then `skymux connect` with the new code";
     let verdict = match check_token(&url, &token).await {
         Ok(TokenVerdict::Accepted) => Check::ok(TOKEN, "accepted"),
         Ok(TokenVerdict::Rejected) => {
@@ -335,7 +441,7 @@ fn scutil_points_at_skymux(out: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncReadExt;
 
     /// Answers every connection with the same bytes.
     async fn server(answer: &'static str) -> String {
@@ -365,7 +471,7 @@ mod tests {
     #[tokio::test]
     async fn a_web_server_is_not_mistaken_for_a_relay() {
         let web = server("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi").await;
-        let checks = check_relay(Some((RelayUrl::parse(&web).unwrap(), None))).await;
+        let checks = check_relay(Target::Token(RelayUrl::parse(&web).unwrap(), None)).await;
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].outcome, Outcome::Problem);
     }

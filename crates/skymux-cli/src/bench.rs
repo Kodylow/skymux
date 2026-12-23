@@ -1,11 +1,7 @@
-use anyhow::{anyhow, Context, Result};
-use skymux_net::{build_client_tls_config, parse_server_name, tune_tcp_stream};
-use skymux_proto::PROTO_MAGIC;
-use std::path::Path;
-use std::time::{Duration, Instant};
+use anyhow::{anyhow, Result};
+use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
 
 pub(crate) async fn run_bench_origin(listen: &str) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(listen).await?;
@@ -166,64 +162,5 @@ pub(crate) async fn run_bench_load(
         "p95_ms": (p95 * 10.0).round() / 10.0,
     });
     println!("{out}");
-    Ok(())
-}
-
-/// Checks a relay that uses certificates, and prints one JSON report.
-pub(crate) async fn run_mtls_doctor(
-    relay: &str,
-    server_name: &str,
-    ca_cert: &Path,
-    cert: &Path,
-    key: &Path,
-) -> Result<()> {
-    let tls_cfg = build_client_tls_config(ca_cert, cert, key)?;
-    let sname = parse_server_name(server_name)?;
-    let t0 = Instant::now();
-    let tcp = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(relay))
-        .await
-        .with_context(|| format!("{relay} took too long to answer"))?
-        .with_context(|| {
-            format!("can't reach {relay}. Check the address and that the relay runs")
-        })?;
-    let tcp_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let tune = tune_tcp_stream(&tcp, Some(1280));
-
-    let t1 = Instant::now();
-    let connector = TlsConnector::from(tls_cfg);
-    let mut tls = tokio::time::timeout(Duration::from_secs(8), connector.connect(sname, tcp))
-        .await
-        .with_context(|| format!("{relay} took too long to start TLS"))?
-        .with_context(|| {
-            format!(
-                "{relay} isn't the relay these certificates are for (--server-name {server_name})"
-            )
-        })?;
-    let tls_ms = t1.elapsed().as_secs_f64() * 1000.0;
-
-    tls.write_all(PROTO_MAGIC).await?;
-    let ping = skymux_proto::Frame::ping(1, 12345);
-    let t2 = Instant::now();
-    skymux_proto::write_frame(&mut tls, &ping).await?;
-    tls.flush().await?;
-    let pong = tokio::time::timeout(Duration::from_secs(8), skymux_proto::read_frame(&mut tls))
-        .await
-        .with_context(|| format!("{relay} took too long to answer a ping"))?
-        .with_context(|| format!("{relay} didn't accept the client certificate"))?;
-    if pong.frame_type == skymux_proto::FrameType::WrongVersion {
-        anyhow::bail!("the relay runs another version of Skymux: update both to the same version");
-    }
-    let ping_ms = t2.elapsed().as_secs_f64() * 1000.0;
-
-    let report = serde_json::json!({
-        "ok": pong.frame_type == skymux_proto::FrameType::Pong,
-        "relay": relay,
-        "server_name": server_name,
-        "tcp_connect_ms": (tcp_ms * 10.0).round() / 10.0,
-        "mtls_handshake_ms": (tls_ms * 10.0).round() / 10.0,
-        "frame_ping_rtt_ms": (ping_ms * 10.0).round() / 10.0,
-        "socket_tuning": tune,
-    });
-    println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }

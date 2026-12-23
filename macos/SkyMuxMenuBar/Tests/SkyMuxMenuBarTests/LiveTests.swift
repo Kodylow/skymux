@@ -57,7 +57,7 @@ final class LiveTests: XCTestCase {
         try await waitFor("the proxy") { self.macUsesSkyMux() }
         let killed = Process()
         killed.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        killed.arguments = ["-9", "-f", "skymux direct"]
+        killed.arguments = ["-9", "-f", "skymux connect --direct"]
         try killed.run()
         killed.waitUntilExit()
         try await waitFor("reconnecting") { self.model.state == .reconnecting }
