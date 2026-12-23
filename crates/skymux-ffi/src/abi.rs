@@ -3,6 +3,7 @@ use crate::marshal::{
 };
 use crate::runtime::{self, BackendSnapshot};
 use skymux_client::DEFAULT_PROBE_URL;
+use skymux_core::DeviceEvent;
 use std::os::raw::c_char;
 
 /// Start the embedded SkyMux client daemon from a JSON config string.
@@ -101,6 +102,21 @@ pub unsafe extern "C" fn skymux_run_ab_probe(
 #[no_mangle]
 pub extern "C" fn skymux_last_error() -> *mut c_char {
     last_error_c_string()
+}
+
+/// Tell the running engine about a network or power change (`SKYMUX_NETWORK_*` and
+/// `SKYMUX_DEVICE_WOKE` in `skymux.h`). Returns without blocking; unknown values are ignored.
+#[no_mangle]
+pub extern "C" fn skymux_network_event(event: i32) {
+    ffi_guard("skymux_network_event", (), || {
+        let event = match event {
+            0 => DeviceEvent::NetworkLost,
+            1 => DeviceEvent::NetworkChanged,
+            2 => DeviceEvent::Woke,
+            _ => return,
+        };
+        runtime::device_event(event);
+    });
 }
 
 /// Stop the embedded SkyMux daemon and close all carriers.

@@ -1,16 +1,18 @@
 use crate::config::MAX_ALLOWED_DNS_CACHE_ENTRIES;
+use crate::origin::EdgeUpstream;
 use anyhow::{anyhow, Result};
+use futures_util::future::{BoxFuture, FutureExt, Shared};
 use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::{pem::PemObject, CertificateDer};
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::net::lookup_host;
-use tokio::sync::RwLock;
 
-pub(crate) fn build_edge_tls_config(extra_ca: Option<&PathBuf>) -> Result<Arc<ClientConfig>> {
+/// Origin-side TLS trust, plus the idle connections that edge requests reuse.
+pub(crate) fn build_edge_tls_config(extra_ca: Option<&PathBuf>) -> Result<Arc<EdgeUpstream>> {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     if let Some(path) = extra_ca {
@@ -25,96 +27,287 @@ pub(crate) fn build_edge_tls_config(extra_ca: Option<&PathBuf>) -> Result<Arc<Cl
             .with_safe_default_protocol_versions()?
             .with_root_certificates(roots)
             .with_no_client_auth();
-    Ok(Arc::new(cfg))
+    Ok(Arc::new(EdgeUpstream::new(Arc::new(cfg))))
 }
 
-type DnsCacheMap = HashMap<(String, u16), (Vec<SocketAddr>, Instant)>;
+type SharedLookup = Shared<BoxFuture<'static, std::result::Result<Arc<[IpAddr]>, Arc<str>>>>;
+type Resolver = dyn Fn(String) -> BoxFuture<'static, std::io::Result<Vec<IpAddr>>> + Send + Sync;
 
-pub(crate) struct DnsCache {
+struct DnsEntry {
+    ips: Arc<[IpAddr]>,
+    resolved_at: Instant,
+}
+
+#[derive(Default)]
+struct DnsState {
+    entries: HashMap<String, DnsEntry>,
+    /// Lookups in progress. A host leaves this map as soon as its lookup finishes.
+    inflight: HashMap<String, SharedLookup>,
+}
+
+struct DnsInner {
     ttl: Duration,
     max_entries: usize,
-    entries: RwLock<DnsCacheMap>,
+    resolver: Box<Resolver>,
+    state: Mutex<DnsState>,
+}
+
+/// Host lookup cache shared by tunnel opens and edge requests.
+///
+/// Concurrent lookups of one host always share a single query. Answers are kept only when the TTL
+/// is non-zero, so blind (zero-knowledge) relays, which run with a zero TTL, retain no host names.
+///
+/// Callers must check every returned address against the egress policy on every call: a cached
+/// answer is never proof that an address is allowed.
+pub(crate) struct DnsCache {
+    inner: Arc<DnsInner>,
 }
 
 impl DnsCache {
     pub(crate) fn new(ttl_secs: u64, max_entries: usize) -> Self {
-        Self {
-            ttl: Duration::from_secs(ttl_secs),
-            max_entries: max_entries.min(MAX_ALLOWED_DNS_CACHE_ENTRIES),
-            entries: RwLock::new(HashMap::new()),
-        }
+        Self::with_resolver(
+            Duration::from_secs(ttl_secs),
+            max_entries,
+            Box::new(|host| {
+                async move {
+                    let addrs = lookup_host((host.as_str(), 0)).await?;
+                    Ok(addrs.map(|a| a.ip()).collect())
+                }
+                .boxed()
+            }),
+        )
     }
 
-    pub(crate) async fn insert(&self, key: (String, u16), addrs: Vec<SocketAddr>) {
-        if self.ttl == Duration::ZERO || self.max_entries == 0 {
-            return;
+    fn with_resolver(ttl: Duration, max_entries: usize, resolver: Box<Resolver>) -> Self {
+        Self {
+            inner: Arc::new(DnsInner {
+                ttl,
+                max_entries: max_entries.min(MAX_ALLOWED_DNS_CACHE_ENTRIES),
+                resolver,
+                state: Mutex::new(DnsState::default()),
+            }),
         }
-        let now = Instant::now();
-        let mut map = self.entries.write().await;
-        if !map.contains_key(&key) && map.len() >= self.max_entries {
-            map.retain(|_, (_, exp)| *exp > now);
-            while map.len() >= self.max_entries {
-                if let Some(oldest_key) = map
-                    .iter()
-                    .min_by_key(|(_, (_, exp))| *exp)
-                    .map(|(k, _)| k.clone())
-                {
-                    map.remove(&oldest_key);
-                } else {
-                    break;
-                }
-            }
-        }
-        map.insert(key, (addrs, now + self.ttl));
     }
 
     pub(crate) async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
-        let key = (host.to_string(), port);
-        if self.ttl > Duration::ZERO && self.max_entries > 0 {
-            if let Some((addrs, exp)) = self.entries.read().await.get(&key) {
-                if Instant::now() < *exp {
-                    return Ok(addrs.clone());
+        let with_port = |ips: &[IpAddr]| ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(with_port(&[ip]));
+        }
+        let key = host.to_ascii_lowercase();
+        if let Some(ips) = self.inner.cached(&key) {
+            return Ok(with_port(&ips));
+        }
+        match self.inner.lookup(key).await {
+            Ok(ips) => Ok(with_port(&ips)),
+            Err(e) => Err(anyhow!("{e}")),
+        }
+    }
+}
+
+impl DnsInner {
+    fn state(&self) -> std::sync::MutexGuard<'_, DnsState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn retains_answers(&self) -> bool {
+        self.ttl > Duration::ZERO && self.max_entries > 0
+    }
+
+    /// A usable cached answer. One in the last quarter of its TTL is also refreshed in the
+    /// background, so hosts in active use never wait for a lookup again.
+    fn cached(self: &Arc<Self>, key: &str) -> Option<Arc<[IpAddr]>> {
+        if !self.retains_answers() {
+            return None;
+        }
+        let (ips, age) = {
+            let state = self.state();
+            let entry = state.entries.get(key)?;
+            (entry.ips.clone(), entry.resolved_at.elapsed())
+        };
+        if age >= self.ttl {
+            return None;
+        }
+        if age >= self.ttl.mul_f32(0.75) {
+            drop(self.lookup(key.to_string()));
+        }
+        Some(ips)
+    }
+
+    /// Join the lookup in progress for `key`, or start one. The lookup runs in its own task, so it
+    /// completes for the other waiters even if the caller that started it goes away.
+    fn lookup(self: &Arc<Self>, key: String) -> SharedLookup {
+        let mut state = self.state();
+        if let Some(pending) = state.inflight.get(&key) {
+            return pending.clone();
+        }
+        let inner = self.clone();
+        let host = key.clone();
+        let shared = async move {
+            let answer = (inner.resolver)(host.clone()).await;
+            let mut state = inner.state();
+            state.inflight.remove(&host);
+            match answer {
+                Ok(ips) if ips.is_empty() => {
+                    Err(format!("DNS lookup returned no addresses for {host}").into())
                 }
+                Ok(ips) => {
+                    let ips: Arc<[IpAddr]> = ips.into();
+                    if inner.retains_answers() {
+                        state.insert(host, ips.clone(), inner.max_entries, inner.ttl);
+                    }
+                    Ok(ips)
+                }
+                Err(e) => Err(e.to_string().into()),
             }
         }
-        let addrs: Vec<SocketAddr> = lookup_host((host, port)).await?.collect();
-        if addrs.is_empty() {
-            return Err(anyhow!(
-                "DNS lookup returned no addresses for {host}:{port}"
-            ));
+        .boxed()
+        .shared();
+        state.inflight.insert(key, shared.clone());
+        tokio::spawn(shared.clone());
+        shared
+    }
+}
+
+impl DnsState {
+    fn insert(&mut self, host: String, ips: Arc<[IpAddr]>, max_entries: usize, ttl: Duration) {
+        if !self.entries.contains_key(&host) && self.entries.len() >= max_entries {
+            self.entries.retain(|_, e| e.resolved_at.elapsed() < ttl);
+            while self.entries.len() >= max_entries {
+                let Some(oldest) = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, e)| e.resolved_at)
+                    .map(|(host, _)| host.clone())
+                else {
+                    break;
+                };
+                self.entries.remove(&oldest);
+            }
         }
-        self.insert(key, addrs.clone()).await;
-        Ok(addrs)
+        self.entries.insert(
+            host,
+            DnsEntry {
+                ips,
+                resolved_at: Instant::now(),
+            },
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Resolver that takes 20 ms and answers 93.184.216.N, where N counts the queries made.
+    fn counting_cache(ttl: Duration, max_entries: usize) -> (DnsCache, Arc<AtomicUsize>) {
+        let queries = Arc::new(AtomicUsize::new(0));
+        let q = queries.clone();
+        let cache = DnsCache::with_resolver(
+            ttl,
+            max_entries,
+            Box::new(move |host| {
+                let n = q.fetch_add(1, Ordering::SeqCst) + 1;
+                async move {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    if host == "missing.example" {
+                        return Err(std::io::Error::other("no such host"));
+                    }
+                    Ok(vec![IpAddr::from([93, 184, 216, n as u8])])
+                }
+                .boxed()
+            }),
+        );
+        (cache, queries)
+    }
 
     #[tokio::test]
     async fn dns_cache_enforces_max_entries_with_eviction() {
-        let cache = DnsCache::new(60, 2);
-        let addr: SocketAddr = "93.184.216.34:443".parse().unwrap();
-        cache
-            .insert(("a.example".to_string(), 443), vec![addr])
-            .await;
-        tokio::time::sleep(Duration::from_millis(5)).await;
-        cache
-            .insert(("b.example".to_string(), 443), vec![addr])
-            .await;
-        tokio::time::sleep(Duration::from_millis(5)).await;
-        cache
-            .insert(("c.example".to_string(), 443), vec![addr])
-            .await;
-
-        let map = cache.entries.read().await;
-        assert_eq!(map.len(), 2);
+        let (cache, _) = counting_cache(Duration::from_secs(60), 2);
+        for host in ["a.example", "b.example", "c.example"] {
+            cache.resolve(host, 443).await.unwrap();
+        }
+        let state = cache.inner.state();
+        assert_eq!(state.entries.len(), 2);
         assert!(
-            !map.contains_key(&("a.example".to_string(), 443)),
-            "earliest-expiring entry should be evicted"
+            !state.entries.contains_key("a.example"),
+            "oldest entry should be evicted"
         );
-        assert!(map.contains_key(&("b.example".to_string(), 443)));
-        assert!(map.contains_key(&("c.example".to_string(), 443)));
+    }
+
+    #[tokio::test]
+    async fn one_answer_serves_every_port_and_letter_case() {
+        let (cache, queries) = counting_cache(Duration::from_secs(60), 8);
+        let https = cache.resolve("Example.com", 443).await.unwrap();
+        let http = cache.resolve("example.com", 80).await.unwrap();
+        assert_eq!(https, vec!["93.184.216.1:443".parse().unwrap()]);
+        assert_eq!(http, vec!["93.184.216.1:80".parse().unwrap()]);
+        assert_eq!(queries.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn blind_mode_shares_concurrent_lookups_but_retains_nothing() {
+        let (cache, queries) = counting_cache(Duration::ZERO, 8);
+        let lookups = (0..10).map(|_| cache.resolve("example.com", 443));
+        for r in futures_util::future::join_all(lookups).await {
+            r.unwrap();
+        }
+        assert_eq!(queries.load(Ordering::SeqCst), 1);
+        {
+            let state = cache.inner.state();
+            assert!(state.entries.is_empty() && state.inflight.is_empty());
+        }
+        cache.resolve("example.com", 443).await.unwrap();
+        assert_eq!(queries.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn lookup_survives_the_caller_that_started_it() {
+        let (cache, queries) = counting_cache(Duration::from_secs(60), 8);
+        let impatient =
+            tokio::time::timeout(Duration::from_millis(1), cache.resolve("example.com", 443));
+        assert!(impatient.await.is_err());
+        cache.resolve("example.com", 443).await.unwrap();
+        assert_eq!(queries.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn failures_reach_every_waiter_and_are_not_cached() {
+        let (cache, queries) = counting_cache(Duration::from_secs(60), 8);
+        let (a, b) = tokio::join!(
+            cache.resolve("missing.example", 443),
+            cache.resolve("missing.example", 443)
+        );
+        assert!(a.is_err() && b.is_err());
+        assert_eq!(queries.load(Ordering::SeqCst), 1);
+        assert!(cache.resolve("missing.example", 443).await.is_err());
+        assert_eq!(queries.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn active_hosts_refresh_before_expiry_and_expired_answers_are_not_served() {
+        let (cache, queries) = counting_cache(Duration::from_millis(400), 8);
+        cache.resolve("example.com", 443).await.unwrap();
+
+        tokio::time::sleep(Duration::from_millis(320)).await;
+        let early = cache.resolve("example.com", 443).await.unwrap();
+        assert_eq!(early, vec!["93.184.216.1:443".parse().unwrap()]);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(queries.load(Ordering::SeqCst), 2, "refreshed ahead");
+
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        let late = cache.resolve("example.com", 443).await.unwrap();
+        assert_eq!(late, vec!["93.184.216.3:443".parse().unwrap()]);
+    }
+
+    #[tokio::test]
+    async fn ip_literals_skip_the_resolver() {
+        let (cache, queries) = counting_cache(Duration::from_secs(60), 8);
+        assert_eq!(
+            cache.resolve("::1", 443).await.unwrap(),
+            vec!["[::1]:443".parse().unwrap()]
+        );
+        assert_eq!(queries.load(Ordering::SeqCst), 0);
     }
 }

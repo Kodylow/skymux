@@ -4,8 +4,8 @@ mod marshal;
 mod runtime;
 
 pub use abi::{
-    skymux_diagnostics_json, skymux_free_string, skymux_last_error, skymux_run_ab_probe,
-    skymux_start, skymux_status_json, skymux_stop,
+    skymux_diagnostics_json, skymux_free_string, skymux_last_error, skymux_network_event,
+    skymux_run_ab_probe, skymux_start, skymux_status_json, skymux_stop,
 };
 
 #[cfg(test)]
@@ -119,6 +119,9 @@ mod tests {
     fn null_inputs_and_probe_when_stopped_are_safe() {
         let _guard = lock_ffi_tests();
         skymux_stop();
+        for event in [-1, 0, 1, 2, 3] {
+            skymux_network_event(event);
+        }
         assert_eq!(unsafe { skymux_start(std::ptr::null()) }, -1);
         unsafe { skymux_free_string(std::ptr::null_mut()) };
         let probe_ptr = unsafe { skymux_run_ab_probe(std::ptr::null(), 3) };
@@ -174,5 +177,50 @@ mod tests {
         );
 
         skymux_stop();
+    }
+
+    fn direct_config(socks: u16, http: u16) -> CString {
+        CString::new(format!(
+            r#"{{"mode":"direct","socks_listen":"127.0.0.1:{socks}","http_listen":"127.0.0.1:{http}"}}"#
+        ))
+        .unwrap()
+    }
+
+    fn accepts_connections(port: u16) -> bool {
+        (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+        })
+    }
+
+    #[test]
+    fn restarting_a_running_engine_keeps_the_proxy_ports_open() {
+        let _guard = lock_ffi_tests();
+        let ports: Vec<u16> = {
+            let held = [0, 0].map(|p| std::net::TcpListener::bind(("127.0.0.1", p)).unwrap());
+            held.iter()
+                .map(|l| l.local_addr().unwrap().port())
+                .collect()
+        };
+        let cfg = direct_config(ports[0], ports[1]);
+        for _ in 0..3 {
+            assert_eq!(unsafe { skymux_start(cfg.as_ptr()) }, 0);
+            // Long enough for listeners that lost a bind race to have exited.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(ports.iter().all(|p| accepts_connections(*p)));
+        }
+        skymux_stop();
+    }
+
+    #[test]
+    fn start_fails_when_a_proxy_port_is_taken() {
+        let _guard = lock_ffi_tests();
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let cfg = direct_config(0, port);
+        assert_ne!(unsafe { skymux_start(cfg.as_ptr()) }, 0);
+        let err = take_last_error().unwrap_or_default();
+        assert!(err.contains("cannot listen on"), "unexpected error: {err}");
+        assert!(skymux_status_json().is_null());
     }
 }
