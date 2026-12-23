@@ -61,64 +61,8 @@ jobs:
           [ "$cargo_status" -eq 0 ] || { echo "::error::cargo build failed"; exit 1; }
           [ "$swift_status" -eq 0 ] || { echo "::error::swift build failed"; exit 1; }
 
-      - name: Assemble SkyMux.app bundle (with bundled skymux CLI)
-        run: |
-          set -euo pipefail
-          APP="dist/SkyMux.app"
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-
-          cp macos/SkyMuxMenuBar/.build/release/SkyMuxMenuBar "$APP/Contents/MacOS/SkyMuxMenuBar"
-          cp target/release/skymux "$APP/Contents/MacOS/skymux"
-          chmod +x "$APP/Contents/MacOS/SkyMuxMenuBar" "$APP/Contents/MacOS/skymux"
-
-          VERSION="$(cargo pkgid --locked -p skymux-proto | sed 's/.*[#@]//')"
-
-          cat > "$APP/Contents/Info.plist" <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleName</key>
-            <string>SkyMux</string>
-            <key>CFBundleDisplayName</key>
-            <string>SkyMux</string>
-            <key>CFBundleIdentifier</key>
-            <string>dev.skymux.menubar</string>
-            <key>CFBundleVersion</key>
-            <string>${VERSION}</string>
-            <key>CFBundleShortVersionString</key>
-            <string>${VERSION}</string>
-            <key>CFBundleExecutable</key>
-            <string>SkyMuxMenuBar</string>
-            <key>CFBundlePackageType</key>
-            <string>APPL</string>
-            <key>LSMinimumSystemVersion</key>
-            <string>13.0</string>
-            <key>LSUIElement</key>
-            <true/>
-            <key>CFBundleURLTypes</key>
-            <array>
-              <dict>
-                <key>CFBundleURLName</key>
-                <string>dev.skymux.menubar</string>
-                <key>CFBundleURLSchemes</key>
-                <array>
-                  <string>skymux</string>
-                </array>
-              </dict>
-            </array>
-            <key>NSHighResolutionCapable</key>
-            <true/>
-          </dict>
-          </plist>
-          EOF
-
-          # Ad-hoc sign so Apple Silicon macOS launches cleanly without corrupted signature errors
-          codesign --force --deep --sign - "$APP"
-
-          mkdir -p release-assets
-          (cd dist && zip -qry ../release-assets/skymux-macos-arm64.zip SkyMux.app)
-          ls -lh release-assets/
+      - name: Assemble, sign and zip SkyMux.app (with bundled skymux CLI)
+        run: ./macos/package-app.sh
 
       - name: Upload macOS app
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
