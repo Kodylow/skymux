@@ -15,6 +15,8 @@ The demo sends traffic over a simulated 600 ms satellite link and freezes a conn
 
 To run a relay in the workspace instead, also set `SKYMUX_MODE` to `relay-ws`.
 
+To publish the privacy policy at `/privacy`, set `SKYMUX_SUPPORT_EMAIL` in **Tools > Secrets** to a contact address. Until then the page returns 404 and the website does not link to it.
+
 ## Modes
 
 Set `SKYMUX_MODE` to choose one.

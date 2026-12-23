@@ -8,6 +8,12 @@ use tracing::warn;
 const LANDING_HTML: &str = include_str!("../landing.html");
 const PRICING_HTML: &str = include_str!("assets/pricing.html");
 const CHECKOUT_SUCCESS_HTML: &str = include_str!("assets/checkout_success.html");
+const PRIVACY_HTML: &str = include_str!("assets/privacy.html");
+
+/// Contact address on `/privacy`. The page and every link to it stay hidden until this is set,
+/// so a policy without a contact is never published.
+const SUPPORT_EMAIL_ENV: &str = "SKYMUX_SUPPORT_EMAIL";
+const PRIVACY_LINK_SLOT: &str = "<!--privacy-link-->";
 
 /// Returns `true` if the HTTP path belongs to SkyMux's pure-Rust landing & anonymous billing routes.
 pub fn is_billing_path(path: &str) -> bool {
@@ -15,6 +21,7 @@ pub fn is_billing_path(path: &str) -> bool {
         path,
         "/landing"
             | "/pricing"
+            | "/privacy"
             | "/checkout/success"
             | "/checkout/cancel"
             | "/api/billing/plans"
@@ -45,12 +52,21 @@ pub async fn handle_billing_request(
         ("GET", "/landing") => (
             "200 OK",
             "text/html; charset=utf-8",
-            LANDING_HTML.as_bytes().to_vec(),
+            with_privacy_link(LANDING_HTML, support_email().is_some()),
         ),
+        ("GET" | "HEAD", "/privacy") => match support_email() {
+            Some(_) if method == "HEAD" => ("200 OK", "text/html; charset=utf-8", Vec::new()),
+            Some(email) => (
+                "200 OK",
+                "text/html; charset=utf-8",
+                privacy_page(&email).into_bytes(),
+            ),
+            None => json_response(error("404 Not Found", "Not found")),
+        },
         ("GET", "/pricing") | ("GET", "/checkout/cancel") => (
             "200 OK",
             "text/html; charset=utf-8",
-            PRICING_HTML.as_bytes().to_vec(),
+            with_privacy_link(PRICING_HTML, support_email().is_some()),
         ),
         ("GET", "/checkout/success") => (
             "200 OK",
@@ -86,6 +102,36 @@ pub async fn handle_billing_request(
         }
         _ => json_response(error("404 Not Found", "Not found")),
     }
+}
+
+fn support_email() -> Option<String> {
+    parse_support_email(&std::env::var(SUPPORT_EMAIL_ENV).ok()?)
+}
+
+/// Accepts plain addresses only. The value goes into HTML, so anything unusual is refused.
+fn parse_support_email(raw: &str) -> Option<String> {
+    let email = raw.trim();
+    let (local, domain) = email.split_once('@')?;
+    let plain = |s: &str, extra: &[u8]| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
+    };
+    (plain(local, b"._+-") && plain(domain, b".-") && domain.contains('.'))
+        .then(|| email.to_string())
+}
+
+fn privacy_page(email: &str) -> String {
+    PRIVACY_HTML.replace("{{SUPPORT_EMAIL}}", email)
+}
+
+fn with_privacy_link(page: &str, published: bool) -> Vec<u8> {
+    let link = if published {
+        r#"<a href="/privacy">Privacy</a>"#
+    } else {
+        ""
+    };
+    page.replace(PRIVACY_LINK_SLOT, link).into_bytes()
 }
 
 type ApiResponse = (&'static str, Value);
@@ -438,5 +484,38 @@ mod tests {
         );
         let local = headers(&[("host", "127.0.0.1:5000")]);
         assert_eq!(origin_for(&local, ""), "http://127.0.0.1:5000");
+    }
+
+    #[test]
+    fn support_email_must_be_a_plain_address() {
+        assert_eq!(
+            parse_support_email(" help+wifi@skymux.example \n").as_deref(),
+            Some("help+wifi@skymux.example")
+        );
+        for bad in [
+            "",
+            "help",
+            "@a.b",
+            "a@b",
+            "a@b@c.d",
+            "\"><b>@a.b",
+            "a b@c.d",
+        ] {
+            assert_eq!(parse_support_email(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_privacy_policy_is_published_only_with_a_contact() {
+        let policy = privacy_page("help@skymux.example");
+        assert!(policy.contains("mailto:help@skymux.example"));
+        assert!(!policy.contains("{{") && !policy.contains("[DATE]"));
+
+        for page in [LANDING_HTML, PRICING_HTML] {
+            let linked = String::from_utf8(with_privacy_link(page, true)).unwrap();
+            assert!(linked.contains("href=\"/privacy\""));
+            let hidden = String::from_utf8(with_privacy_link(page, false)).unwrap();
+            assert!(!hidden.contains("/privacy") && !hidden.contains(PRIVACY_LINK_SLOT));
+        }
     }
 }

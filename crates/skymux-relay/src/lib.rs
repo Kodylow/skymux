@@ -8,6 +8,7 @@ mod edge;
 mod pairing;
 mod stream;
 mod ws_http;
+mod ws_io;
 
 #[cfg(test)]
 mod carrier_tests;
