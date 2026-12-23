@@ -1,6 +1,7 @@
 package dev.skymux
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Color
@@ -1039,7 +1040,11 @@ class MainActivity : AppCompatActivity() {
         if (data.host.equals("activate", ignoreCase = true)) {
             val code = data.getQueryParameter("code")?.trim().orEmpty()
             if (code.isNotEmpty()) {
-                activateAnonymousCode(code)
+                confirmDeepLink(
+                    title = "Use this SkyMux pass?",
+                    message = "A link wants to replace the relay on this phone with a pass on $DEFAULT_RELAY_HOST.",
+                    action = "Use Pass",
+                ) { activateAnonymousCode(code) }
             }
             return
         }
@@ -1049,16 +1054,35 @@ class MainActivity : AppCompatActivity() {
         val code = data.getQueryParameter("code")?.filter { it.isDigit() }.orEmpty()
         val relayParam = data.getQueryParameter("relay")?.trim().orEmpty()
         val host = if (relayParam.isNotEmpty()) normalizeRelayHost(relayParam) else currentRelayHost()
-        if (host.isNotEmpty()) {
+        if (host.isEmpty()) return
+        confirmDeepLink(
+            title = "Pair with $host?",
+            message = "This phone's traffic will go through $host, which can see the sites you visit. " +
+                "Continue only if you or someone you trust runs this relay.",
+            action = "Pair",
+        ) {
             pairRelayHostInput.setText(host)
             pairRelayHostLabel.text = "Relay: $host  ·  Change"
+            if (code.length == 6) {
+                settingsVisible = true
+                settingsCard.visibility = View.VISIBLE
+                pairCodeInput.setText(code)
+                claimPairingCode(host, code)
+            }
         }
-        if (code.length == 6) {
-            settingsVisible = true
-            settingsCard.visibility = View.VISIBLE
-            pairCodeInput.setText(code)
-            claimPairingCode(host, code)
-        }
+    }
+
+    /**
+     * Any web page or app can open a `skymux://` link, and acting on one reroutes all traffic.
+     * Nothing from a link may take effect until the person has seen where it leads and agreed.
+     */
+    private fun confirmDeepLink(title: String, message: String, action: String, onConfirm: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton(action) { _, _ -> onConfirm() }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun currentRelayHost(): String {

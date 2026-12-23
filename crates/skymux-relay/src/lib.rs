@@ -3,9 +3,11 @@ pub mod billing;
 mod carrier;
 mod config;
 mod debug_reports;
+mod device_token;
 mod dns;
 mod edge;
 mod pairing;
+mod pass_auth;
 mod stream;
 mod ws_http;
 

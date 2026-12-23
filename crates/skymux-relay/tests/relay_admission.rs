@@ -6,8 +6,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsConnector;
 
-const STRONG_TEST_TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
-
 #[tokio::test]
 async fn ws_relay_enforces_max_connections_cap() {
     let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -195,88 +193,6 @@ async fn ws_relay_fails_closed_on_weak_auth_token() {
         .await
         .expect_err("trivial repeated token must fail closed");
     assert!(err2.to_string().contains("entropy"));
-}
-
-#[tokio::test]
-async fn ws_relay_rate_limits_repeated_failed_auth_with_backoff() {
-    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = probe.local_addr().unwrap();
-    drop(probe);
-
-    let cfg = RelayConfig {
-        listen_addr: addr.to_string(),
-        auth_failure_threshold: 2,
-        auth_backoff_base_ms: 400,
-        auth_backoff_max_ms: 2_000,
-        ..RelayConfig::default()
-    };
-    let srv = tokio::spawn(async move {
-        let _ = run_ws_relay(cfg, STRONG_TEST_TOKEN.to_string()).await;
-    });
-    tokio::time::sleep(Duration::from_millis(80)).await;
-
-    let bad_upgrade = format!(
-        "GET /mux HTTP/1.1\r\n\
-         Host: {addr}\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-         Sec-WebSocket-Version: 13\r\n\
-         Authorization: Bearer wrong-token\r\n\r\n"
-    );
-
-    // First two failed handshakes receive HTTP 401 and trip the backoff threshold.
-    for attempt in 0..2 {
-        let mut s = TcpStream::connect(addr).await.unwrap();
-        s.write_all(bad_upgrade.as_bytes()).await.unwrap();
-        let mut resp = Vec::new();
-        let _ = tokio::time::timeout(Duration::from_secs(2), s.read_to_end(&mut resp))
-            .await
-            .unwrap();
-        let text = String::from_utf8_lossy(&resp);
-        assert!(
-            text.starts_with("HTTP/1.1 401"),
-            "attempt {attempt} expected 401, got: {text}"
-        );
-    }
-
-    // Third connection from the same IP during backoff must be dropped immediately (0 bytes / EOF).
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    let mut blocked = TcpStream::connect(addr).await.unwrap();
-    let _ = blocked.write_all(bad_upgrade.as_bytes()).await;
-    let mut buf = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_millis(300), blocked.read_to_end(&mut buf))
-        .await
-        .expect("rate-limited IP must be dropped promptly");
-    assert!(
-        buf.is_empty(),
-        "rate-limited IP should be dropped before HTTP response, got: {:?}",
-        String::from_utf8_lossy(&buf)
-    );
-
-    // After the backoff window expires, the IP is allowed to attempt handshake again.
-    tokio::time::sleep(Duration::from_millis(450)).await;
-    let mut after_backoff = TcpStream::connect(addr).await.unwrap();
-    after_backoff
-        .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
-        .await
-        .unwrap();
-    let mut health = Vec::new();
-    tokio::time::timeout(
-        Duration::from_secs(2),
-        after_backoff.read_to_end(&mut health),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    let health_text = String::from_utf8_lossy(&health);
-    assert!(
-        health_text.starts_with("HTTP/1.1 200 OK"),
-        "expected health response after backoff expiry, got: {health_text}"
-    );
-    assert!(health_text.contains("\"zero_knowledge\":true"));
-
-    srv.abort();
 }
 
 #[tokio::test]

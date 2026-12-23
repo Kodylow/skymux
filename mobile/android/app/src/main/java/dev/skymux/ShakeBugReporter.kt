@@ -97,7 +97,7 @@ class ShakeBugReporter(
         }
 
         val infoText = TextView(activity).apply {
-            text = "Send an anonymized error report so we can fix this fast. Tokens, IPs, and emails are stripped before sending."
+            text = "Send an anonymized error report so we can fix this fast. Tokens, IP addresses, relay names, and emails are stripped. Your device model and airline are included."
             textSize = 13f
             setTextColor(Color.parseColor("#CBD5E1"))
             setPadding(0, 0, 0, dp(10))
