@@ -127,7 +127,7 @@ android {
         }
     }
 
-    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/browser").get().asFile)
+    sourceSets["main"].assets.directories.add(layout.buildDirectory.dir("generated/browser").get().asFile.path)
 
     externalNativeBuild {
         cmake {
@@ -143,7 +143,7 @@ android {
 }
 
 // The browser screen picks links with the same script as the desktop extension.
-val copyLinksJs by tasks.registering(Copy::class) {
+val copyLinksJs = tasks.register<Copy>("copyLinksJs") {
     from(rootProject.layout.projectDirectory.file("../../extension/links.js"))
     into(layout.buildDirectory.dir("generated/browser"))
 }
