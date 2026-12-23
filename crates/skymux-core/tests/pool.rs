@@ -20,11 +20,21 @@ const WAIT: Duration = Duration::from_secs(10);
 struct RelayCarrier(TlsStream<TcpStream>);
 
 impl RelayCarrier {
+    /// Read the next frame, answering any pings that come first.
     async fn recv(&mut self) -> Frame {
-        tokio::time::timeout(WAIT, read_frame(&mut self.0))
-            .await
-            .expect("pool should send another frame")
-            .expect("carrier should stay open")
+        loop {
+            let frame = tokio::time::timeout(WAIT, read_frame(&mut self.0))
+                .await
+                .expect("pool should send another frame")
+                .expect("carrier should stay open");
+            if frame.frame_type != FrameType::Ping {
+                return frame;
+            }
+            write_frame(&mut self.0, &Frame::pong(frame.payload))
+                .await
+                .unwrap();
+            self.0.flush().await.unwrap();
+        }
     }
 
     async fn send(&mut self, frame_type: FrameType, sid: u32, payload: &'static [u8]) {
@@ -263,8 +273,8 @@ async fn watchdog_replaces_only_the_carrier_that_went_silent() {
     // Find the end that holds the stream and leave it open but silent. The other answers pings.
     let mut silent = None;
     for (i, carrier) in carriers.iter_mut().enumerate() {
-        let open = tokio::time::timeout(Duration::from_millis(50), read_frame(&mut carrier.0));
-        if matches!(open.await, Ok(Ok(f)) if f.frame_type == FrameType::Open) {
+        let open = tokio::time::timeout(Duration::from_millis(50), carrier.expect(FrameType::Open));
+        if open.await.is_ok() {
             silent = Some(i);
             break;
         }
