@@ -9,6 +9,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- Set up your own relay with one command. It gets its own HTTPS certificate, needs no domain name,
+  and ends with a pairing code. Run it again to upgrade without pairing your devices again.
+- Android: share a link to SkyMux and choose "Open in Express", or use Express pages on the home screen
+  when your server allows them.
 - Express pages: open `http://127.0.0.1:8080/` and type an address, and the relay loads that page on
   the ground and sends one small copy, text first. The relay can read pages opened this way, and
   only those, so it must be started with `--express-pages`.
@@ -20,12 +24,18 @@ command-line options, the relay protocol or the C interface; a patch version won
   and `GET /debug/proxy` suggests its value to the operator.
 - The status says why SkyMux can't connect: the relay refused the pass, couldn't be reached, or
   failed the security check.
+- The dashboard has a box that opens a page in Express, in a new tab.
 - The Mac app opens a page in Express from its menu, and "Open in Express" in the Services menu
   opens a link from any app.
+- The iPhone app opens Express pages from its main screen while Boost is on.
 - Every release archive includes the licences of the open-source libraries SkyMux is built from.
 
 ### Changed
 
+- Problem reports survive a server restart when it has a database. They are deleted after 30 days,
+  and one can be deleted sooner by its reference.
+- Unknown addresses on the relay show a "page not found" page instead of a success message.
+- The website loads with less data, and browsers can keep its pages for ten minutes.
 - The website sends the apps itself, so a download starts sooner on slow Wi-Fi, and shows the
   install steps while it runs.
 - The Android download is much smaller. It no longer installs on Chromebooks or emulators with
@@ -37,6 +47,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 - A refused pairing code now says whether it is unknown, expired, already used or cancelled, and
   one person's wrong guesses no longer cancel everyone's codes.
 - The Flight Deck demo moved from `/` to `/flight-deck`.
+- `deploy/flight-day-setup.sh` is gone. Use `deploy/install.sh` for a relay and
+  `deploy/share-from-laptop.sh` to share a laptop's connection.
 - Building from source needs Rust 1.88 or newer. Earlier versions already failed to build the
   locked dependencies; the requirement is now stated.
 - `skymux --version` and diagnostic reports show the release version. Every earlier release

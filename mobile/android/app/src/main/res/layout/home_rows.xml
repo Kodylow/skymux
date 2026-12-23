@@ -72,6 +72,16 @@
         </dev.skymux.RowView>
 
         <dev.skymux.RowView
+            android:id="@+id/express_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:icon="@drawable/ic_page"
+            android:title="@string/express"
+            android:summary="@string/express_summary"
+            android:visibility="gone"
+            app:opensScreen="true" />
+
+        <dev.skymux.RowView
             android:id="@+id/speed_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
