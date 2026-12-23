@@ -1,8 +1,8 @@
 name: CI
 
-# Covers the same ground as scripts/gate.sh, split into parallel jobs. It runs on every pull
-# request with no path filter, because the tests and security checks also read the Android, iOS
-# and deploy files.
+# Covers the same ground as scripts/gate.sh, split into two jobs. It runs on every pull request with
+# no path filter, because the tests and security checks also read the Android, iOS and deploy files.
+# Both jobs stop early when scripts/ci-needed.sh finds nothing to test.
 on:
   push:
     branches: [main]
@@ -32,19 +32,44 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - id: needed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          answer="$(./scripts/ci-needed.sh)"
+          echo "Run the checks: $answer" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "answer=${answer%%:*}" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/rust
+        if: steps.needed.outputs.answer == 'yes'
         with:
           components: clippy,rustfmt
           targets: aarch64-linux-android
           cache-key: lint
       - run: cargo fmt --all --check
+        if: steps.needed.outputs.answer == 'yes'
       - run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
+        if: steps.needed.outputs.answer == 'yes'
       # devices.yml builds and runs the phone apps, but only every few hours and only on main.
       - name: The engine compiles for Android
+        if: steps.needed.outputs.answer == 'yes'
         run: |
           bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CC_aarch64_linux_android="$bin/aarch64-linux-android29-clang" AR_aarch64_linux_android="$bin/llvm-ar"
           cargo check --locked -p skymux-ffi --target aarch64-linux-android
+      # New advisories also turn up without a change here. devices.yml looks for those.
+      - id: dependencies
+        if: steps.needed.outputs.answer == 'yes'
+        run: |
+          git diff --quiet HEAD^1 HEAD -- '*Cargo.toml' Cargo.lock deny.toml .github || echo "changed=true" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        if: steps.dependencies.outputs.changed || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        with:
+          tool: cargo-deny@0.22.3
+          fallback: none
+      - name: Dependency licenses and advisories
+        if: steps.dependencies.outputs.changed || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        run: cargo deny --locked --all-features check
 
   test:
     name: Tests, C interface and security checks
@@ -54,40 +79,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - id: needed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          answer="$(./scripts/ci-needed.sh)"
+          echo "Run the checks: $answer" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "answer=${answer%%:*}" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/rust
+        if: steps.needed.outputs.answer == 'yes'
         with:
           cache-key: test
-      - name: Compile tests
-        run: cargo test --locked --workspace --no-run
-      - name: Run tests
-        run: cargo test --locked --workspace --no-fail-fast
-      - name: Build the CLI and C library
-        run: cargo build --locked --workspace
-      - name: C interface check
-        run: |
-          gcc -O2 eval/test_ffi.c -I crates/skymux-ffi/include -L target/debug \
-            -Wl,-rpath,"$PWD/target/debug" -lskymux_ffi -o "$RUNNER_TEMP/skymux_test_ffi"
-          ./target/debug/skymux-dev ffi-check --harness "$RUNNER_TEMP/skymux_test_ffi"
-      - name: Security checks
-        run: ./target/debug/skymux-dev security-check
+      - run: ./scripts/gate.sh --tests
+        if: steps.needed.outputs.answer == 'yes'
       # eval-geo exits 0 even when requests fail, so check its counts. Timings aren't checked:
       # shared runners are too noisy.
       - name: Every request succeeds over a simulated satellite link
+        if: steps.needed.outputs.answer == 'yes'
         run: |
           ./target/debug/skymux-dev eval-geo --out "$RUNNER_TEMP/geo.json"
           jq -e '[.[] | objects | select(has("ok")) | .ok | split("/")] | length > 0 and all(.[0] == .[1])' \
             "$RUNNER_TEMP/geo.json"
-
-  dependencies:
-    name: Dependency licenses and advisories
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
-        with:
-          tool: cargo-deny@0.22.3
-          fallback: none
-      - run: cargo deny --locked --all-features check
