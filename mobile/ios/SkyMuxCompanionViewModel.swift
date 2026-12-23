@@ -24,6 +24,8 @@ public final class SkyMuxCompanionViewModel {
     @Published public private(set) var edgeEnabled = false
     @Published public private(set) var engine: SkyMuxEngineStatus?
     @Published public private(set) var lastFailureDetail: String?
+    /// The server in use offers Express pages.
+    @Published public private(set) var offersExpress = false
 
     /// Shown before iOS asks for VPN permission, so the system prompt is not a surprise.
     @Published public var isExplainingPermission = false
@@ -47,6 +49,7 @@ public final class SkyMuxCompanionViewModel {
     private let tunnelController: SkyMuxTunnelControlling
     private let pairingClient: SkyMuxPairingClaiming
     private let networkCheck: SkyMuxNetworkChecking
+    private let checkExpress: (String, @escaping (Bool) -> Void) -> Void
     private let now: () -> Date
 
     // Published because the switch and status polling depend on them even when `state` stays the same.
@@ -65,6 +68,7 @@ public final class SkyMuxCompanionViewModel {
     private var isCheckingNetwork = false
     private var failedNetworkChecks = 0
     private var lastNetworkCheck: Date?
+    private var expressCheckedFor: String?
 
     /// Status requests that may go unanswered in a row before the engine counts as stuck.
     static let silentAfterRequests = 5
@@ -74,12 +78,14 @@ public final class SkyMuxCompanionViewModel {
         tunnelController: SkyMuxTunnelControlling,
         pairingClient: SkyMuxPairingClaiming = SkyMuxPairingClient(),
         networkCheck: SkyMuxNetworkChecking = SkyMuxNetworkCheck(),
+        checkExpress: @escaping (String, @escaping (Bool) -> Void) -> Void = SkyMuxExpress.check,
         now: @escaping () -> Date = Date.init
     ) {
         self.store = store
         self.tunnelController = tunnelController
         self.pairingClient = pairingClient
         self.networkCheck = networkCheck
+        self.checkExpress = checkExpress
         self.now = now
         self.tunnel = tunnelController.status
 
@@ -478,6 +484,8 @@ public final class SkyMuxCompanionViewModel {
         network = nil
         failedNetworkChecks = 0
         lastNetworkCheck = nil
+        expressCheckedFor = nil
+        offersExpress = false
         isCheckingSpeed = false
         speedCheck = nil
         speedCheckFailed = false
@@ -498,6 +506,17 @@ public final class SkyMuxCompanionViewModel {
         ).state
         if next != state {
             state = next
+        }
+        checkExpressOnce()
+    }
+
+    /// Ask each time Boost comes up, because the server's operator can change the setting.
+    private func checkExpressOnce() {
+        guard state == .boost, let relay = savedConfig?.relay, expressCheckedFor != relay else { return }
+        expressCheckedFor = relay
+        checkExpress(relay) { [weak self] offered in
+            guard let self = self, self.expressCheckedFor == relay else { return }
+            self.offersExpress = offered
         }
     }
 }
