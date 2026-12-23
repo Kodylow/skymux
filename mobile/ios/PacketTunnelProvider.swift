@@ -13,89 +13,35 @@ import SkyMuxFFI
 ///   before starting the embedded engine.
 /// - Relay auth tokens are loaded exclusively from iOS Keychain; plaintext `auth_token`
 ///   values in `providerConfiguration` or `UserDefaults` are rejected.
+/// - Status is answered over `handleAppMessage`, so no control port is opened on the phone.
 final class PacketTunnelProvider: NEPacketTunnelProvider {
+    private let messageQueue = DispatchQueue(
+        label: "dev.skymux.PacketTunnel.messages",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         let cfg = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration ?? [:]
-
-        // Never accept plaintext bearer tokens via providerConfiguration; they must live in Keychain.
-        do {
-            try SkyMuxValidator.validateProviderConfiguration(cfg)
-        } catch let err as SkyMuxConfigError {
-            completionHandler(err.asNSError())
-            return
-        } catch {
-            completionHandler(error)
-            return
-        }
-
-        let appGroup = (cfg["app_group"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let keychainAccessGroup = (cfg["keychain_access_group"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let store = SkyMuxCredentialStore(
-            appGroupIdentifier: appGroup,
-            keychainAccessGroup: keychainAccessGroup
+            appGroupIdentifier: Self.trimmed(cfg["app_group"]),
+            keychainAccessGroup: Self.trimmed(cfg["keychain_access_group"])
         )
 
-        let config: SkyMuxPairingConfig
         do {
-            config = try store.resolveTunnelStartConfig(providerConfiguration: cfg)
-        } catch let err as SkyMuxConfigError {
-            completionHandler(err.asNSError())
-            return
+            try startEngine(payload: enginePayload(providerConfiguration: cfg, store: store))
         } catch {
-            completionHandler(error)
+            store.recordTunnelFailure(error)
+            completionHandler((error as? SkyMuxConfigError)?.asNSError() ?? error)
             return
         }
 
-        let payload: [String: Any]
-        do {
-            payload = try SkyMuxValidator.buildEnginePayload(config: config)
-        } catch let err as SkyMuxConfigError {
-            completionHandler(err.asNSError())
-            return
-        } catch {
-            completionHandler(error)
-            return
-        }
-
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let json = String(data: data, encoding: .utf8) else {
-            completionHandler(NSError(
-                domain: "dev.skymux.PacketTunnel",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Failed to serialize SkyMux engine configuration."]
-            ))
-            return
-        }
-
-        let rc = json.withCString { skymux_start($0) }
-        guard rc == 0 else {
-            let detail = Self.lastEngineError() ?? "SkyMux native engine failed to start (rc=\(rc))"
-            completionHandler(NSError(
-                domain: "dev.skymux.PacketTunnel",
-                code: Int(rc),
-                userInfo: [NSLocalizedDescriptionKey: detail]
-            ))
-            return
-        }
-
-        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
-        let proxy = NEProxySettings()
-        proxy.httpEnabled = true
-        proxy.httpServer = NEProxyServer(address: "127.0.0.1", port: 8080)
-        proxy.httpsEnabled = true
-        proxy.httpsServer = NEProxyServer(address: "127.0.0.1", port: 8080)
-        proxy.matchDomains = [""]
-        proxy.exceptionList = [
-            "localhost", "127.0.0.1", "*.local",
-            "captive.apple.com", "*.gogoinflight.com", "*.viasat.com", "*.panasonic.aero"
-        ]
-        settings.proxySettings = proxy
-
-        setTunnelNetworkSettings(settings) { err in
-            if err != nil {
+        setTunnelNetworkSettings(Self.networkSettings()) { error in
+            if let error = error {
                 skymux_stop()
+                store.recordTunnelFailure(error)
             }
-            completionHandler(err)
+            completionHandler(error)
         }
     }
 
@@ -104,9 +50,69 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         completionHandler()
     }
 
-    private static func lastEngineError() -> String? {
-        guard let ptr = skymux_last_error() else { return nil }
-        defer { skymux_free_string(ptr) }
-        return String(cString: ptr)
+    override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
+        guard let completionHandler = completionHandler else { return }
+        let message = String(data: messageData, encoding: .utf8).flatMap(SkyMuxProviderMessage.init(rawValue:))
+        // A speed check takes many seconds, so it must not hold up status answers.
+        messageQueue.async {
+            let answer: String?
+            switch message {
+            case .status: answer = Self.takeString(skymux_status_json())
+            case .diagnostics: answer = Self.takeString(skymux_diagnostics_json())
+            case .speedCheck: answer = Self.takeString(skymux_run_ab_probe(nil, 3))
+            case nil: answer = nil
+            }
+            completionHandler(answer.map { Data($0.utf8) })
+        }
+    }
+
+    private func enginePayload(
+        providerConfiguration cfg: [String: Any],
+        store: SkyMuxCredentialStore
+    ) throws -> [String: Any] {
+        // Never accept plaintext bearer tokens via providerConfiguration; they must live in Keychain.
+        try SkyMuxValidator.validateProviderConfiguration(cfg)
+        if cfg[SkyMuxProviderConfigurationBuilder.keyMode] as? String == SkyMuxConnectionMode.direct.rawValue {
+            return SkyMuxValidator.buildDirectEnginePayload()
+        }
+        return try SkyMuxValidator.buildEnginePayload(
+            config: store.resolveTunnelStartConfig(providerConfiguration: cfg)
+        )
+    }
+
+    private func startEngine(payload: [String: Any]) throws {
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+        let rc = json.withCString { skymux_start($0) }
+        guard rc == 0 else {
+            let detail = Self.takeString(skymux_last_error()) ?? "SkyMux native engine failed to start (rc=\(rc))"
+            throw NSError(
+                domain: SkyMuxConfigError.errorDomain,
+                code: Int(rc),
+                userInfo: [NSLocalizedDescriptionKey: detail]
+            )
+        }
+    }
+
+    private static func networkSettings() -> NEPacketTunnelNetworkSettings {
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
+        let proxy = NEProxySettings()
+        proxy.httpEnabled = true
+        proxy.httpServer = NEProxyServer(address: "127.0.0.1", port: 8080)
+        proxy.httpsEnabled = true
+        proxy.httpsServer = NEProxyServer(address: "127.0.0.1", port: 8080)
+        proxy.matchDomains = [""]
+        proxy.exceptionList = SkyMuxTunnelSettings.bypassHosts
+        settings.proxySettings = proxy
+        return settings
+    }
+
+    private static func trimmed(_ value: Any?) -> String? {
+        (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func takeString(_ pointer: UnsafeMutablePointer<CChar>?) -> String? {
+        guard let pointer = pointer else { return nil }
+        defer { skymux_free_string(pointer) }
+        return String(cString: pointer)
     }
 }

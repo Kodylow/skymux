@@ -1,6 +1,9 @@
 // swift-tools-version: 5.9
 import PackageDescription
 
+// The app, the tunnel extension and these tests all compile the same files in this folder.
+// PacketTunnelProvider.swift needs the Rust library and SkyMuxApp.swift holds @main, so
+// test-ios-validation.sh type-checks those two against the iOS SDK instead.
 let package = Package(
     name: "SkyMuxIOSCore",
     platforms: [
@@ -16,7 +19,31 @@ let package = Package(
     targets: [
         .target(
             name: "SkyMuxIOSCore",
-            path: "Sources/SkyMuxIOSCore"
+            path: ".",
+            exclude: [
+                "FFIModule",
+                "HostApp-Info.plist",
+                "HostApp.entitlements",
+                "PacketTunnel.entitlements",
+                "PacketTunnelProvider.swift",
+                "SkyMuxApp.swift",
+                "Tests",
+                "build-ios-xcframework.sh",
+                "simulator-screenshots.sh",
+                "test-ios-validation.sh",
+            ],
+            sources: [
+                "SkyColor.swift",
+                "SkyMuxCompanionViewModel.swift",
+                "SkyMuxCredentialStore.swift",
+                "SkyMuxHomeView.swift",
+                "SkyMuxPairing.swift",
+                "SkyMuxPresentation.swift",
+                "SkyMuxPreview.swift",
+                "SkyMuxSheets.swift",
+                "SkyMuxTunnelManager.swift",
+                "SkyMuxTunnelSettings.swift",
+            ]
         ),
         .testTarget(
             name: "SkyMuxIOSCoreTests",

@@ -20,6 +20,19 @@
     <string>1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>dev.skymux.pair</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>skymux</string>
+            </array>
+        </dict>
+    </array>
+    <key>UILaunchScreen</key>
+    <dict/>
     <key>AppIdentifierPrefix</key>
     <string>$(AppIdentifierPrefix)</string>
     <key>SkyMuxAppGroupIdentifier</key>

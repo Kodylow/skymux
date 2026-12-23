@@ -14,6 +14,7 @@ public enum SkyMuxConfigError: Error, LocalizedError, Equatable {
     case invalidRelay(String)
     case invalidServerName(String)
     case invalidAuthToken(String)
+    case invalidSpkiPin(String)
     case plaintextAuthTokenForbidden
     case invalidPemCertificate(String)
     case invalidPemPrivateKey
@@ -21,6 +22,10 @@ public enum SkyMuxConfigError: Error, LocalizedError, Equatable {
     case missingPkiFile(String)
     case pkiStorageError(String)
     case keychainError(Int32)
+
+    public static let errorDomain = "dev.skymux.PacketTunnel"
+    /// Codes below belong to saved settings; anything else came from iOS or the engine.
+    public static let codeRange = 1001...1014
 
     public var errorDescription: String? {
         switch self {
@@ -35,6 +40,8 @@ public enum SkyMuxConfigError: Error, LocalizedError, Equatable {
         case .invalidServerName(let detail):
             return detail
         case .invalidAuthToken(let detail):
+            return detail
+        case .invalidSpkiPin(let detail):
             return detail
         case .plaintextAuthTokenForbidden:
             return "Plaintext auth_token in providerConfiguration is forbidden; store auth tokens in Keychain."
@@ -68,16 +75,25 @@ public enum SkyMuxConfigError: Error, LocalizedError, Equatable {
         case .missingPkiFile: return 1011
         case .pkiStorageError: return 1012
         case .keychainError: return 1013
+        case .invalidSpkiPin: return 1014
         }
     }
 
     public func asNSError() -> NSError {
         NSError(
-            domain: "dev.skymux.PacketTunnel",
+            domain: Self.errorDomain,
             code: errorCode,
             userInfo: [NSLocalizedDescriptionKey: errorDescription ?? "SkyMux configuration error"]
         )
     }
+}
+
+/// How the tunnel reaches the internet.
+public enum SkyMuxConnectionMode: String, Equatable {
+    /// Runs entirely on this iPhone. Needs no server.
+    case direct
+    /// Sends traffic through a paired relay ("Boost" in the interface).
+    case relay
 }
 
 /// Validated SkyMux tunnel configuration loaded from Keychain + UserDefaults + private PKI directory.
@@ -87,23 +103,32 @@ public struct SkyMuxPairingConfig: Equatable {
     public let authToken: String?
     public let pkiDir: String
     public let edgeEnabled: Bool
+    public let relaySpkiPin: String?
 
     public init(
         relay: String,
         serverName: String,
         authToken: String?,
         pkiDir: String,
-        edgeEnabled: Bool = false
+        edgeEnabled: Bool = false,
+        relaySpkiPin: String? = nil
     ) {
         self.relay = relay
         self.serverName = serverName
         self.authToken = authToken
         self.pkiDir = pkiDir
         self.edgeEnabled = edgeEnabled
+        self.relaySpkiPin = relaySpkiPin
     }
 
     public var isWss: Bool {
         relay.lowercased().hasPrefix("wss://")
+    }
+
+    /// The server's host name, without scheme, port or path.
+    public var hostLabel: String {
+        let url = isWss ? relay : "tcp://\(relay)"
+        return URLComponents(string: url)?.host ?? relay
     }
 }
 
@@ -215,7 +240,6 @@ public enum SkyMuxValidator {
     public static let defaultSocksListen = "127.0.0.1:1080"
     public static let defaultHttpListen = "127.0.0.1:8080"
     public static let defaultAccelListen = "127.0.0.1:8081"
-    public static let defaultControlListen = "127.0.0.1:19840"
 
     public static let fileCaCert = "ca.crt"
     public static let fileClientCert = "client.crt"
@@ -393,8 +417,32 @@ public enum SkyMuxValidator {
         return pem
     }
 
+    /// Normalize a relay certificate pin to `sha256/<base64>`. Returns `nil` when no pin is given.
+    public static func validateSpkiPin(_ raw: String?) throws -> String? {
+        let pin = trim(raw ?? "")
+        guard !pin.isEmpty else { return nil }
+        let lower = pin.lowercased()
+        let encoded = lower.hasPrefix("sha256/") || lower.hasPrefix("sha256:") ? String(pin.dropFirst(7)) : pin
+        guard !containsControlOrWhitespace(pin),
+              let digest = Data(base64Encoded: encoded), digest.count == 32 else {
+            throw SkyMuxConfigError.invalidSpkiPin("relay_spki_pin_sha256 must be sha256/ followed by a base64 SHA-256 digest")
+        }
+        return "sha256/\(digest.base64EncodedString())"
+    }
+
+    /// Build the `skymux_start` payload for Direct Mode, which needs no relay or credentials.
+    public static func buildDirectEnginePayload() -> [String: Any] {
+        [
+            "mode": SkyMuxConnectionMode.direct.rawValue,
+            "socks_listen": defaultSocksListen,
+            "http_listen": defaultHttpListen
+        ]
+    }
+
     /// Build the JSON payload dictionary for `skymux_start`.
     ///
+    /// Never opens the control listener: it has no authentication, and any app on the phone could
+    /// reach it. The app reads status through `NETunnelProviderSession` messages instead.
     /// Omits `accel_listen` unless `config.edgeEnabled` is explicitly `true`.
     public static func buildEnginePayload(config: SkyMuxPairingConfig) throws -> [String: Any] {
         let relay = try validateRelay(config.relay)
@@ -405,13 +453,15 @@ public enum SkyMuxValidator {
             "server_name": serverName,
             "carriers": defaultCarriers,
             "socks_listen": defaultSocksListen,
-            "http_listen": defaultHttpListen,
-            "control_listen": defaultControlListen
+            "http_listen": defaultHttpListen
         ]
 
         if relay.lowercased().hasPrefix("wss://") {
             let token = try validateAuthToken(config.authToken ?? "")
             payload["auth_token"] = token
+            if let pin = try validateSpkiPin(config.relaySpkiPin) {
+                payload["relay_spki_pin_sha256"] = pin
+            }
         } else {
             let pkiDir = trim(config.pkiDir)
             guard !pkiDir.isEmpty else {
@@ -459,6 +509,10 @@ public final class SkyMuxCredentialStore {
     public static let keyServerName = "server_name"
     public static let keyEdgeEnabled = "edge_enabled"
     public static let keyLegacyAuthToken = "auth_token"
+    public static let keySpkiPin = "relay_spki_pin_sha256"
+    public static let keyMode = "connection_mode"
+    public static let keyTunnelFailureCode = "tunnel_failure_code"
+    public static let keyTunnelFailureDetail = "tunnel_failure_detail"
 
     private let defaults: UserDefaults
     private let tokenStore: SkyMuxTokenStore
@@ -511,6 +565,41 @@ public final class SkyMuxCredentialStore {
         defaults.set(enabled, forKey: Self.keyEdgeEnabled)
     }
 
+    /// The chosen mode. Falls back to Direct Mode whenever no relay is saved.
+    public func connectionMode() -> SkyMuxConnectionMode {
+        guard hasRelay else { return .direct }
+        return defaults.string(forKey: Self.keyMode) == SkyMuxConnectionMode.direct.rawValue ? .direct : .relay
+    }
+
+    public func setConnectionMode(_ mode: SkyMuxConnectionMode) {
+        defaults.set(mode.rawValue, forKey: Self.keyMode)
+    }
+
+    private var hasRelay: Bool {
+        !(defaults.string(forKey: Self.keyRelay) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Record why the tunnel extension could not start. iOS only tells the app that the tunnel
+    /// stopped, so the extension leaves the reason in the shared App Group.
+    public func recordTunnelFailure(_ error: Error) {
+        let error = (error as? SkyMuxConfigError)?.asNSError() ?? error as NSError
+        defaults.set(error.code, forKey: Self.keyTunnelFailureCode)
+        defaults.set(error.localizedDescription, forKey: Self.keyTunnelFailureDetail)
+    }
+
+    /// Return and clear the failure recorded by the tunnel extension.
+    public func takeTunnelFailure() -> NSError? {
+        guard let detail = defaults.string(forKey: Self.keyTunnelFailureDetail) else { return nil }
+        let code = defaults.integer(forKey: Self.keyTunnelFailureCode)
+        defaults.removeObject(forKey: Self.keyTunnelFailureCode)
+        defaults.removeObject(forKey: Self.keyTunnelFailureDetail)
+        return NSError(
+            domain: SkyMuxConfigError.errorDomain,
+            code: code,
+            userInfo: [NSLocalizedDescriptionKey: detail]
+        )
+    }
+
     /// Load the relay auth token directly from Keychain (never UserDefaults).
     public func loadAuthTokenFromKeychain() throws -> String? {
         if defaults.object(forKey: Self.keyLegacyAuthToken) != nil {
@@ -539,11 +628,20 @@ public final class SkyMuxCredentialStore {
             throw SkyMuxConfigError.invalidRelay("relay is required")
         }
         let relay = try SkyMuxValidator.validateRelay(relayRaw)
-        let serverNameRaw = (obj["server_name"] as? String) ?? SkyMuxValidator.defaultServerName
+        let isWss = relay.lowercased().hasPrefix("wss://")
+        let serverNameRaw = (obj["server_name"] as? String)
+            ?? (isWss ? URLComponents(string: relay)?.host : nil)
+            ?? SkyMuxValidator.defaultServerName
 
-        if relay.lowercased().hasPrefix("wss://") {
+        if isWss {
             let authTokenRaw = (obj["auth_token"] as? String) ?? ""
-            return try saveWsPairing(relayRaw: relay, serverNameRaw: serverNameRaw, authTokenRaw: authTokenRaw)
+            let pinRaw = (obj[Self.keySpkiPin] as? String) ?? (obj["spki_pin_sha256"] as? String)
+            return try saveWsPairing(
+                relayRaw: relay,
+                serverNameRaw: serverNameRaw,
+                authTokenRaw: authTokenRaw,
+                spkiPinRaw: pinRaw
+            )
         } else {
             guard let caCertPem = obj["ca_cert_pem"] as? String else {
                 throw SkyMuxConfigError.invalidPemCertificate("ca_cert_pem")
@@ -568,7 +666,8 @@ public final class SkyMuxCredentialStore {
     public func saveWsPairing(
         relayRaw: String,
         serverNameRaw: String,
-        authTokenRaw: String
+        authTokenRaw: String,
+        spkiPinRaw: String? = nil
     ) throws -> SkyMuxPairingConfig {
         let relay = try SkyMuxValidator.validateRelay(relayRaw)
         guard relay.lowercased().hasPrefix("wss://") else {
@@ -576,11 +675,18 @@ public final class SkyMuxCredentialStore {
         }
         let serverName = try SkyMuxValidator.validateServerName(serverNameRaw)
         let authToken = try SkyMuxValidator.validateAuthToken(authTokenRaw)
+        let spkiPin = try SkyMuxValidator.validateSpkiPin(spkiPinRaw)
 
         try tokenStore.saveAuthToken(authToken)
         defaults.removeObject(forKey: Self.keyLegacyAuthToken)
         defaults.set(relay, forKey: Self.keyRelay)
         defaults.set(serverName, forKey: Self.keyServerName)
+        if let spkiPin = spkiPin {
+            defaults.set(spkiPin, forKey: Self.keySpkiPin)
+        } else {
+            defaults.removeObject(forKey: Self.keySpkiPin)
+        }
+        setConnectionMode(.relay)
         clearMtlsKeyMaterial()
 
         return SkyMuxPairingConfig(
@@ -588,7 +694,8 @@ public final class SkyMuxCredentialStore {
             serverName: serverName,
             authToken: authToken,
             pkiDir: pkiDirURL.path,
-            edgeEnabled: isEdgeEnabled()
+            edgeEnabled: isEdgeEnabled(),
+            relaySpkiPin: spkiPin
         )
     }
 
@@ -618,6 +725,8 @@ public final class SkyMuxCredentialStore {
         defaults.removeObject(forKey: Self.keyLegacyAuthToken)
         defaults.set(relay, forKey: Self.keyRelay)
         defaults.set(serverName, forKey: Self.keyServerName)
+        defaults.removeObject(forKey: Self.keySpkiPin)
+        setConnectionMode(.relay)
 
         return SkyMuxPairingConfig(
             relay: relay,
@@ -649,7 +758,8 @@ public final class SkyMuxCredentialStore {
             serverName: serverName,
             authToken: authToken,
             pkiDir: pkiDirURL.path,
-            edgeEnabled: isEdgeEnabled()
+            edgeEnabled: isEdgeEnabled(),
+            relaySpkiPin: defaults.string(forKey: Self.keySpkiPin)
         )
     }
 
@@ -660,6 +770,7 @@ public final class SkyMuxCredentialStore {
 
         if relay.lowercased().hasPrefix("wss://") {
             _ = try SkyMuxValidator.validateAuthToken(config.authToken ?? "")
+            _ = try SkyMuxValidator.validateSpkiPin(config.relaySpkiPin)
         } else {
             let pkiDir = config.pkiDir.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !pkiDir.isEmpty else {
@@ -716,7 +827,8 @@ public final class SkyMuxCredentialStore {
             serverName: serverName,
             authToken: authToken,
             pkiDir: pkiDir,
-            edgeEnabled: edgeEnabled
+            edgeEnabled: edgeEnabled,
+            relaySpkiPin: (providerConfiguration[Self.keySpkiPin] as? String) ?? stored?.relaySpkiPin
         )
         try validateForTunnelStart(resolved)
         return resolved
@@ -725,6 +837,8 @@ public final class SkyMuxCredentialStore {
     public func clearAll() throws {
         defaults.removeObject(forKey: Self.keyRelay)
         defaults.removeObject(forKey: Self.keyServerName)
+        defaults.removeObject(forKey: Self.keySpkiPin)
+        defaults.removeObject(forKey: Self.keyMode)
         defaults.removeObject(forKey: Self.keyLegacyAuthToken)
         try tokenStore.deleteAuthToken()
         clearMtlsKeyMaterial()

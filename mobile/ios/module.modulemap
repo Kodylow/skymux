@@ -1,4 +1,0 @@
-module SkyMuxFFI {
-    header "../../crates/skymux-ffi/include/skymux.h"
-    export *
-}

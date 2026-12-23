@@ -320,7 +320,7 @@ final class SkyMuxIOSCoreTests: XCTestCase {
         XCTAssertEqual(payload["carriers"] as? Int, SkyMuxValidator.defaultCarriers)
         XCTAssertEqual(payload["socks_listen"] as? String, SkyMuxValidator.defaultSocksListen)
         XCTAssertEqual(payload["http_listen"] as? String, SkyMuxValidator.defaultHttpListen)
-        XCTAssertEqual(payload["control_listen"] as? String, SkyMuxValidator.defaultControlListen)
+        XCTAssertNil(payload["control_listen"], "the unauthenticated control port must stay closed on iPhone")
         XCTAssertNil(payload["accel_listen"], "accel_listen must be omitted when edgeEnabled is false")
         XCTAssertNil(payload["ca_cert_path"])
         XCTAssertNil(payload["cert_path"])
@@ -760,5 +760,57 @@ final class SkyMuxIOSCoreTests: XCTestCase {
                 "server_name": "relay.example.com",
             ])
         }
+    }
+
+    // MARK: - Modes, certificate pin and tunnel failures
+
+    func testModeFollowsTheSavedServer() throws {
+        XCTAssertEqual(store.connectionMode(), .direct)
+        store.setConnectionMode(.relay)
+        XCTAssertEqual(store.connectionMode(), .direct, "Boost needs a server")
+
+        try store.saveWsPairing(relayRaw: "wss://relay.example.com", serverNameRaw: "relay.example.com", authTokenRaw: "t")
+        XCTAssertEqual(store.connectionMode(), .relay)
+        store.setConnectionMode(.direct)
+        XCTAssertEqual(store.connectionMode(), .direct)
+        try store.clearAll()
+        XCTAssertEqual(store.connectionMode(), .direct)
+    }
+
+    func testDirectPayloadCarriesNoServerOrControlPort() {
+        let payload = SkyMuxValidator.buildDirectEnginePayload()
+        XCTAssertEqual(Set(payload.keys), ["mode", "socks_listen", "http_listen"])
+        XCTAssertEqual(payload["mode"] as? String, "direct")
+    }
+
+    func testCertificatePinReachesTheEngineAndIsNeverSilentlyDropped() throws {
+        let digest = Data(repeating: 7, count: 32).base64EncodedString()
+        try store.importPairingBundle(jsonString: """
+        {"relay":"wss://relay.example.com/mux","auth_token":"t","relay_spki_pin_sha256":"SHA256:\(digest)"}
+        """)
+        let config = try XCTUnwrap(try store.loadConfig())
+        XCTAssertEqual(config.serverName, "relay.example.com")
+        let provider = try SkyMuxProviderConfigurationBuilder.buildProviderConfiguration(
+            config: config, appGroupIdentifier: nil, keychainAccessGroup: nil
+        )
+        XCTAssertNil(provider["auth_token"])
+        let payload = try SkyMuxValidator.buildEnginePayload(
+            config: store.resolveTunnelStartConfig(providerConfiguration: provider)
+        )
+        XCTAssertEqual(payload["relay_spki_pin_sha256"] as? String, "sha256/\(digest)")
+
+        XCTAssertThrowsError(try store.importPairingBundle(jsonString: """
+        {"relay":"wss://other.example.com/mux","auth_token":"t","relay_spki_pin_sha256":"sha256/short"}
+        """))
+        XCTAssertEqual(try store.loadConfig()?.relay, "wss://relay.example.com/mux", "a bad pin must change nothing")
+    }
+
+    func testTunnelFailureCrossesFromExtensionToApp() {
+        XCTAssertNil(store.takeTunnelFailure())
+        store.recordTunnelFailure(SkyMuxConfigError.missingConfiguration)
+        let failure = store.takeTunnelFailure()
+        XCTAssertEqual(failure?.code, 1001)
+        XCTAssertEqual(failure.map { SkyMuxIssue.startFailure($0).remedy }, .connectServer)
+        XCTAssertNil(store.takeTunnelFailure())
     }
 }
