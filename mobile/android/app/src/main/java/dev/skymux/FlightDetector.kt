@@ -1,12 +1,29 @@
 package dev.skymux
 
+import android.net.Network
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.Callable
+import java.util.concurrent.ExecutorCompletionService
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+
+/** What kind of Wi-Fi the phone is on, as far as the evidence goes. */
+enum class CabinWifi {
+    /** An airline portal reported a flight, or the network belongs to an in-flight provider. */
+    FLIGHT,
+
+    /** A satellite provider that also serves homes and ships, so not proof of a flight. */
+    SATELLITE,
+
+    NONE,
+}
 
 data class FlightContext(
     val airline: String? = null,
@@ -17,6 +34,19 @@ data class FlightContext(
     val rawOrg: String? = null,
     val isGeoSatellite: Boolean = false,
 ) {
+    val cabinWifi: CabinWifi
+        get() = when {
+            !airline.isNullOrBlank() || provider in FlightDetector.AVIATION_PROVIDERS -> CabinWifi.FLIGHT
+            isGeoSatellite -> CabinWifi.SATELLITE
+            else -> CabinWifi.NONE
+        }
+
+    /** Short name for notifications, such as "Southwest WN 1234", or null when unknown. */
+    fun flightLabel(): String? {
+        val name = airline?.takeIf { it.isNotBlank() } ?: return null
+        return listOfNotNull(name, flightNumber?.takeIf { it.isNotBlank() }).joinToString(" ")
+    }
+
     fun summaryBadge(): String {
         val parts = mutableListOf<String>()
         if (!airline.isNullOrBlank()) {
@@ -35,13 +65,13 @@ data class FlightContext(
             parts.add(rawOrg)
         }
         if (parts.isEmpty()) {
-            return "Network detected · Ready"
+            return "No flight detected"
         }
         return parts.joinToString(" · ")
     }
 
     fun recommendation(): String = when {
-        isGeoSatellite -> "GEO satellite detected — 8× Relay Mode recommended"
+        isGeoSatellite -> "Slow satellite Wi-Fi detected — Relay Mode recommended"
         provider?.contains("Starlink", ignoreCase = true) == true -> "Starlink LEO detected — low latency link"
         !airline.isNullOrBlank() -> "In-flight Wi-Fi detected — run A/B Test to compare Direct vs Relay"
         else -> ""
@@ -58,221 +88,273 @@ data class FlightContext(
     }
 }
 
+/** Outcome of one check. [conclusive] is false when a slow link hid the answer. */
+internal data class FlightCheck(val flight: FlightContext, val conclusive: Boolean)
+
 /**
  * Zero-permission in-flight airline, flight telemetry, and satellite provider detector.
  *
- * Probes public onboard cabin JSON endpoints (Southwest, Delta, United, American, Intelsat/Gogo)
- * and the egress ASN in parallel with strict 1.5-2s timeouts.
+ * Asks the public cabin endpoints (Southwest, Delta, United, American, Intelsat/Gogo) for flight
+ * data and looks up who runs the network. An airline is reported only when its portal returns
+ * actual flight data, because some of these hosts also answer from the ground.
  */
 object FlightDetector {
-    private const val ONBOARD_TIMEOUT_MS = 1600
-    private const val ASN_TIMEOUT_MS = 2200
+    private const val PORTAL_TIMEOUT_MS = 2_500
+    private const val PORTAL_DEADLINE_MS = 4_000L
 
-    fun detect(): FlightContext {
-        val pool = Executors.newFixedThreadPool(6)
+    // A new HTTPS request takes about four round trips, which is 2.4 s or more over a GEO satellite.
+    private const val PROVIDER_TIMEOUT_MS = 4_000
+    private const val PROVIDER_DEADLINE_MS = 8_000L
+    private const val LINK_CHECK_DEADLINE_MS = 10_000L
+
+    /** Above any normal ground link, below the ~600 ms physical floor of a GEO satellite. */
+    private const val SATELLITE_RTT_MS = 450L
+    private const val MAX_BODY_BYTES = 65_536
+    private const val LINK_CHECK_URL = "https://connectivitycheck.gstatic.com/generate_204"
+
+    private const val PROVIDER_GOGO = "Gogo"
+    private const val PROVIDER_PANASONIC = "Panasonic Avionics GEO"
+    private const val PROVIDER_ANUVU = "Anuvu / Global Eagle GEO"
+
+    /** Providers whose networks exist for aircraft. Viasat, Hughes and Starlink also serve homes. */
+    internal val AVIATION_PROVIDERS = setOf(PROVIDER_GOGO, PROVIDER_PANASONIC, PROVIDER_ANUVU)
+
+    internal class Portal(val url: String, val parse: (JSONObject) -> FlightContext?)
+
+    internal val PORTALS = listOf(
+        Portal("https://getconnected.southwestwifi.com/current.json", ::parseSouthwest),
+        Portal("https://wifi.delta.com/api/flight-data") { parseSimple("Delta", it) },
+        Portal("https://www.unitedwifi.com/portal/r/getAllSessionData", ::parseUnited),
+        Portal("https://www.aainflight.com/api/v1/connectivity/viasat/flight") { parseSimple("American", it) },
+        Portal("https://wifi.inflightinternet.com/abp/v2/statusTray", ::parseIntelsatGogo),
+    )
+
+    /** Airline sign-in and portal hosts that must be reached directly, never through the tunnel. */
+    val PORTAL_BYPASS_HOSTS: List<String> = listOf(
+        "southwestwifi.com",
+        "deltawifi.com",
+        "wifi.delta.com",
+        "unitedwifi.com",
+        "wifi.united.com",
+        "aainflight.com",
+        "alaskawifi.com",
+        "flyfi.com",
+        "fly-fi.com",
+        "gogoinflight.com",
+        "inflightinternet.com",
+        "wifionboard.com",
+        "inflight-wifi.com",
+        "lufthansa-flynet.com",
+        "viasat.com",
+        "panasonic.aero",
+        "pacwisp.net",
+        "inflight.onair.aero",
+    ).flatMap { listOf(it, "*.$it") } + "connectivitycheck.gstatic.com"
+
+    /** Check run while the app is open. */
+    fun detect(): FlightContext = check(network = null, nameProvider = true).flight
+
+    /** Check on [network] while the app is closed, where the provider's name has no use. */
+    internal fun detectInBackground(network: Network): FlightCheck = check(network, nameProvider = false)
+
+    /**
+     * The provider lookup sends the phone's address to ipinfo.io, so it runs only after a portal has
+     * reported a flight or when the link is as slow as a satellite. Ordinary connections skip it.
+     */
+    private fun check(network: Network?, nameProvider: Boolean): FlightCheck {
+        val pool = Executors.newFixedThreadPool(PORTALS.size + 1)
         return try {
-            val onboardFutures = listOf(
-                pool.submit(Callable { probeSouthwest() }),
-                pool.submit(Callable { probeDelta() }),
-                pool.submit(Callable { probeUnited() }),
-                pool.submit(Callable { probeAmerican() }),
-                pool.submit(Callable { probeIntelsatGogo() }),
-            )
-            val asnFuture = pool.submit(Callable { probeEgressProvider() })
+            val rtt = pool.submit(Callable { measureRoundTripMs(network) })
+            val flight = probePortals(pool, network)
+            if (flight != null && !nameProvider) return FlightCheck(combine(flight, null), conclusive = true)
 
-            var flight: FlightContext? = null
-            for (f in onboardFutures) {
-                try {
-                    val res = f.get(2200, TimeUnit.MILLISECONDS)
-                    if (res != null && flight == null) {
-                        flight = res
-                    }
-                } catch (_: Throwable) {
-                }
+            if (flight == null) {
+                val rttMs = rtt.getOrNull(LINK_CHECK_DEADLINE_MS)
+                // No reply at all means offline or a sign-in page, where a lookup would fail too.
+                if (rttMs == null) return FlightCheck(FlightContext(), conclusive = false)
+                if (rttMs < SATELLITE_RTT_MS) return FlightCheck(FlightContext(), conclusive = true)
             }
-
-            val asnInfo = try {
-                asnFuture.get(2600, TimeUnit.MILLISECONDS)
-            } catch (_: Throwable) {
-                null
-            }
-
-            val base = flight ?: FlightContext()
-            val provider = asnInfo?.first ?: base.provider
-            val rawOrg = asnInfo?.second
-            val isGeo = isGeoProvider(provider, rawOrg) || (base.airline != null && provider?.contains("Starlink", true) != true)
-
-            base.copy(
-                provider = provider,
-                rawOrg = rawOrg,
-                isGeoSatellite = isGeo,
-            )
+            val provider = pool.submit(Callable { probeEgressProvider(network) }).getOrNull(PROVIDER_DEADLINE_MS)
+            FlightCheck(combine(flight, provider), conclusive = flight != null || provider != null)
         } finally {
             pool.shutdownNow()
         }
     }
 
-    private fun fetchJson(urlStr: String, timeoutMs: Int): JSONObject? {
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                instanceFollowRedirects = false
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "SkyMux/0.6")
-            }
-            if (conn.responseCode !in 200..299) return null
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            if (body.length > 65_536) return null
-            JSONObject(body)
-        } catch (_: Throwable) {
-            null
-        } finally {
-            try {
-                conn?.disconnect()
-            } catch (_: Throwable) {
-            }
+    internal fun combine(flight: FlightContext?, lookup: Pair<String?, String?>?): FlightContext {
+        val base = flight ?: FlightContext()
+        val provider = lookup?.first ?: base.provider
+        return base.copy(
+            provider = provider,
+            rawOrg = lookup?.second,
+            isGeoSatellite = provider?.endsWith(" GEO") == true,
+        )
+    }
+
+    private fun <T> Future<T>.getOrNull(timeoutMs: Long): T? = try {
+        get(timeoutMs, TimeUnit.MILLISECONDS)
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Returns as soon as one portal reports a flight, and gives up on all of them together. */
+    private fun probePortals(pool: ExecutorService, network: Network?): FlightContext? {
+        val done = ExecutorCompletionService<FlightContext?>(pool)
+        for (portal in PORTALS) {
+            done.submit { fetchJson(portal.url, PORTAL_TIMEOUT_MS, network)?.let(portal.parse) }
+        }
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(PORTAL_DEADLINE_MS)
+        repeat(PORTALS.size) {
+            val finished = done.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS) ?: return null
+            finished.getOrNull(0)?.let { return it }
+        }
+        return null
+    }
+
+    private fun open(url: String, timeoutMs: Int, network: Network?): HttpURLConnection {
+        val target = URL(url)
+        val conn = network?.openConnection(target) ?: target.openConnection()
+        return (conn as HttpURLConnection).apply {
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
+            instanceFollowRedirects = false
+            useCaches = false
+            setRequestProperty("User-Agent", "SkyMux/0.6")
         }
     }
 
-    private fun probeSouthwest(): FlightContext? {
-        val j = fetchJson("https://getconnected.southwestwifi.com/current.json", ONBOARD_TIMEOUT_MS)
-            ?: return null
-        val alt = parseIntFlexible(j.opt("altVal") ?: j.opt("altitude"))
-        val orig = j.optString("orig", "").ifBlank { j.optString("origin", "") }.trim()
-        val dest = j.optString("dest", "").ifBlank { j.optString("destination", "") }.trim()
-        val route = if (orig.isNotEmpty() && dest.isNotEmpty()) "$orig→$dest" else null
-        val flightNum = j.optString("flightNumber", "")
-            .ifBlank { j.optString("flight_number", "") }
-            .ifBlank { j.optString("fltNum", "") }
-            .trim()
-            .takeIf { it.isNotEmpty() }
-            ?.let { if (it.startsWith("WN", ignoreCase = true)) it else "WN $it" }
-        return FlightContext(
-            airline = "Southwest",
-            flightNumber = flightNum,
-            route = route,
-            altitudeFt = alt,
-        )
+    private fun fetchJson(url: String, timeoutMs: Int, network: Network?): JSONObject? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = open(url, timeoutMs, network)
+            conn.setRequestProperty("Accept", "application/json")
+            if (conn.responseCode !in 200..299) return null
+            conn.inputStream.use(::readBounded)?.let(::JSONObject)
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
     }
 
-    private fun probeDelta(): FlightContext? {
-        val j = fetchJson("https://wifi.delta.com/api/flight-data", ONBOARD_TIMEOUT_MS) ?: return null
-        val flightNum = j.optString("flightNumber", "").trim().takeIf { it.isNotEmpty() }
-        val orig = j.optString("origin", "").trim()
-        val dest = j.optString("destination", "").trim()
-        val route = if (orig.isNotEmpty() && dest.isNotEmpty()) "$orig→$dest" else null
-        val alt = parseIntFlexible(j.opt("altitude"))
-        return FlightContext(
-            airline = "Delta",
-            flightNumber = flightNum,
-            route = route,
-            altitudeFt = alt,
-        )
+    internal fun readBounded(input: InputStream): String? {
+        val out = ByteArrayOutputStream()
+        val chunk = ByteArray(8_192)
+        while (true) {
+            val n = input.read(chunk)
+            if (n < 0) return out.toString(Charsets.UTF_8.name())
+            out.write(chunk, 0, n)
+            if (out.size() > MAX_BODY_BYTES) return null
+        }
     }
 
-    private fun probeUnited(): FlightContext? {
-        val j = fetchJson("https://www.unitedwifi.com/portal/r/getAllSessionData", ONBOARD_TIMEOUT_MS)
-            ?: return null
+    /**
+     * Times the second request on one kept-alive connection. Satellite gear answers TCP handshakes
+     * locally, so only an encrypted reply from the far end shows the real distance.
+     */
+    private fun measureRoundTripMs(network: Network?): Long? {
+        var elapsedMs: Long? = null
+        repeat(2) {
+            val started = System.nanoTime()
+            try {
+                val conn = open(LINK_CHECK_URL, PROVIDER_TIMEOUT_MS, network)
+                if (conn.responseCode != HttpURLConnection.HTTP_NO_CONTENT) return null
+                conn.inputStream.close()
+            } catch (_: Exception) {
+                return null
+            }
+            elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+        }
+        return elapsedMs
+    }
+
+    /** Android's optString turns a JSON null into the text "null", so read values through here. */
+    private fun JSONObject.text(vararg keys: String): String? = keys.firstNotNullOfOrNull { key ->
+        opt(key)?.takeIf { it != JSONObject.NULL }?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun flight(
+        airline: String,
+        number: String?,
+        origin: String?,
+        destination: String?,
+        altitude: Any?,
+        provider: String? = null,
+    ): FlightContext? {
+        val route = if (origin != null && destination != null) "$origin→$destination" else null
+        val altitudeFt = parseIntFlexible(altitude)
+        if (number == null && route == null && (altitudeFt ?: 0) <= 0) return null
+        return FlightContext(airline, number, route, altitudeFt, provider)
+    }
+
+    internal fun parseSouthwest(j: JSONObject): FlightContext? = flight(
+        airline = "Southwest",
+        number = j.text("flightNumber", "flight_number", "fltNum")
+            ?.let { if (it.startsWith("WN", ignoreCase = true)) it else "WN $it" },
+        origin = j.text("orig", "origin"),
+        destination = j.text("dest", "destination"),
+        altitude = j.opt("altVal") ?: j.opt("altitude"),
+    )
+
+    internal fun parseSimple(airline: String, j: JSONObject): FlightContext? =
+        flight(airline, j.text("flightNumber"), j.text("origin"), j.text("destination"), j.opt("altitude"))
+
+    internal fun parseUnited(j: JSONObject): FlightContext? {
         val flifo = j.optJSONObject("flifo") ?: j
-        val flightNum = flifo.optString("flightNumber", "").trim().takeIf { it.isNotEmpty() }
-        val orig = flifo.optString("originAirportCode", "").trim()
-        val dest = flifo.optString("destinationAirportCode", "").trim()
-        val route = if (orig.isNotEmpty() && dest.isNotEmpty()) "$orig→$dest" else null
-        val alt = parseIntFlexible(flifo.opt("altitudeFt") ?: flifo.opt("altitude"))
-        return FlightContext(
+        return flight(
             airline = "United",
-            flightNumber = flightNum,
-            route = route,
-            altitudeFt = alt,
+            number = flifo.text("flightNumber"),
+            origin = flifo.text("originAirportCode"),
+            destination = flifo.text("destinationAirportCode"),
+            altitude = flifo.opt("altitudeFt") ?: flifo.opt("altitude"),
         )
     }
 
-    private fun probeAmerican(): FlightContext? {
-        val j = fetchJson("https://www.aainflight.com/api/v1/connectivity/viasat/flight", ONBOARD_TIMEOUT_MS)
-            ?: return null
-        val flightNum = j.optString("flightNumber", "").trim().takeIf { it.isNotEmpty() }
-        val orig = j.optString("origin", "").trim()
-        val dest = j.optString("destination", "").trim()
-        val route = if (orig.isNotEmpty() && dest.isNotEmpty()) "$orig→$dest" else null
-        val alt = parseIntFlexible(j.opt("altitude"))
-        return FlightContext(
-            airline = "American",
-            flightNumber = flightNum,
-            route = route,
-            altitudeFt = alt,
-        )
-    }
-
-    private fun probeIntelsatGogo(): FlightContext? {
-        val j = fetchJson("https://wifi.inflightinternet.com/abp/v2/statusTray", ONBOARD_TIMEOUT_MS)
-            ?: return null
-        val resp = j.optJSONObject("Response") ?: j
-        val info = resp.optJSONObject("flightInfo") ?: return null
-        val airlineCode = info.optString("airlineCode", "").trim()
-        val flightNum = info.optString("flightNumberInfo", "").trim().takeIf { it.isNotEmpty() }
-        val orig = info.optString("departureAirportCode", "").trim()
-        val dest = info.optString("destinationAirportCode", "").trim()
-        val route = if (orig.isNotEmpty() && dest.isNotEmpty()) "$orig→$dest" else null
-        val alt = parseIntFlexible(info.opt("altitude"))
-        val airlineName = when (airlineCode.uppercase(Locale.US)) {
+    internal fun parseIntelsatGogo(j: JSONObject): FlightContext? {
+        val info = (j.optJSONObject("Response") ?: j).optJSONObject("flightInfo") ?: return null
+        val airline = when (val code = info.text("airlineCode")?.uppercase(Locale.US)) {
+            null -> "In-Flight"
             "AS" -> "Alaska"
             "DL" -> "Delta"
             "AA" -> "American"
             "AC" -> "Air Canada"
-            else -> if (airlineCode.isNotEmpty()) airlineCode else "In-Flight"
+            else -> code
         }
-        return FlightContext(
-            airline = airlineName,
-            flightNumber = flightNum,
-            route = route,
-            altitudeFt = alt,
-            provider = "Intelsat / Gogo GEO",
+        return flight(
+            airline = airline,
+            number = info.text("flightNumberInfo"),
+            origin = info.text("departureAirportCode"),
+            destination = info.text("destinationAirportCode"),
+            altitude = info.opt("altitude"),
+            provider = PROVIDER_GOGO,
         )
     }
 
-    private fun probeEgressProvider(): Pair<String?, String?>? {
-        val j = fetchJson("https://ipinfo.io/json", ASN_TIMEOUT_MS) ?: return null
-        val org = j.optString("org", "").trim().takeIf { it.isNotEmpty() } ?: return null
-        val mapped = classifyProvider(org)
-        return Pair(mapped, org)
+    private fun probeEgressProvider(network: Network?): Pair<String?, String?>? {
+        val org = fetchJson("https://ipinfo.io/json", PROVIDER_TIMEOUT_MS, network)?.text("org") ?: return null
+        return Pair(classifyProvider(org), org)
     }
 
+    /** [org] looks like "AS7155 Viasat Communications Inc.". */
     internal fun classifyProvider(org: String): String? {
         val lower = org.lowercase(Locale.US)
+        val asn = lower.substringBefore(' ')
         return when {
-            lower.contains("as7155") || lower.contains("viasat") -> "Viasat GEO"
-            lower.contains("as26415") || lower.contains("as395954") || lower.contains("anuvu") || lower.contains("global eagle") -> "Anuvu / Global Eagle GEO"
-            lower.contains("as36195") || lower.contains("gogo") || lower.contains("intelsat") -> "Intelsat / Gogo GEO"
-            lower.contains("as36924") || lower.contains("panasonic") -> "Panasonic Avionics GEO"
-            lower.contains("as14593") || lower.contains("starlink") || lower.contains("spacex") -> "Starlink LEO"
-            lower.contains("hughes") -> "HughesNet GEO"
-            lower.contains("inmarsat") -> "Inmarsat GEO"
+            asn == "as7155" || "viasat" in lower -> "Viasat GEO"
+            "anuvu" in lower || "global eagle" in lower -> PROVIDER_ANUVU
+            asn == "as11167" || "gogo business aviation" in lower || "gogo llc" in lower -> PROVIDER_GOGO
+            "intelsat" in lower -> "Intelsat GEO"
+            asn == "as64294" || "panasonic avionics" in lower -> PROVIDER_PANASONIC
+            asn == "as14593" || "starlink" in lower || "spacex" in lower -> "Starlink LEO"
+            "hughes network" in lower || "hughesnet" in lower -> "HughesNet GEO"
+            "inmarsat" in lower -> "Inmarsat GEO"
             else -> null
         }
     }
 
-    private fun isGeoProvider(provider: String?, rawOrg: String?): Boolean {
-        val text = "${provider.orEmpty()} ${rawOrg.orEmpty()}".lowercase(Locale.US)
-        return text.contains("geo") ||
-            text.contains("viasat") ||
-            text.contains("anuvu") ||
-            text.contains("global eagle") ||
-            text.contains("intelsat") ||
-            text.contains("gogo") ||
-            text.contains("panasonic") ||
-            text.contains("inmarsat") ||
-            text.contains("hughes")
-    }
-
-    private fun parseIntFlexible(value: Any?): Int? {
-        if (value == null || value == JSONObject.NULL) return null
-        return when (value) {
-            is Number -> value.toInt()
-            is String -> value.replace(",", "").trim().toDoubleOrNull()?.toInt()
-            else -> null
-        }
+    internal fun parseIntFlexible(value: Any?): Int? = when (value) {
+        is Number -> value.toInt()
+        is String -> value.replace(",", "").trim().toDoubleOrNull()?.toInt()
+        else -> null
     }
 }
