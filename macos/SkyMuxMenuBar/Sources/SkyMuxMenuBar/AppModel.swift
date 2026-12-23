@@ -222,7 +222,7 @@ final class AppModel: ObservableObject {
 
     private func announce(_ text: String) {
         NSAccessibility.post(
-            element: NSApp.mainWindow ?? NSApp as Any,
+            element: NSApp as Any,
             notification: .announcementRequested,
             userInfo: [
                 .announcement: text,

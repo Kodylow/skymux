@@ -89,13 +89,14 @@ struct BoostService {
         config.timeoutIntervalForRequest = 10
         // An empty dictionary means "no proxy". Leaving it out would use the Mac's
         // settings, which point at SkyMux while it is on.
-        config.connectionProxyDictionary = httpPort.map {
-            [
+        config.connectionProxyDictionary = [:]
+        if let httpPort {
+            config.connectionProxyDictionary = [
                 kCFNetworkProxiesHTTPSEnable as String: 1,
                 kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
-                kCFNetworkProxiesHTTPSPort as String: Int($0),
+                kCFNetworkProxiesHTTPSPort as String: Int(httpPort),
             ]
-        } ?? [:]
+        }
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
         let start = ContinuousClock.now
