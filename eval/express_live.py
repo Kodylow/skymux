@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Open well-known public pages through Express and report which come out readable.
 
-    eval/express_live.py path/to/skymux path/to/chromium report-folder [page...]
+    eval/express_live.py path/to/skymux path/to/chrome-headless-shell report-folder [page...]
 
 Runs a relay and a client on this machine. Opens each page once with a relay that runs scripts and
 once with one that doesn't, one page at a time. The report folder gets a table, the pages and

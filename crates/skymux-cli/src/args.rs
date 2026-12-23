@@ -330,7 +330,8 @@ pub(crate) struct RelayArgs {
         value_parser = clap::builder::FalseyValueParser::new()
     )]
     pub(crate) express_pages: bool,
-    /// Chromium that runs the scripts of Express pages which are blank without them (Linux only)
+    /// The `chrome-headless-shell` that runs the scripts of Express pages which are blank without
+    /// them (Linux only)
     #[arg(
         long,
         env = "SKYMUX_EXPRESS_BROWSER",

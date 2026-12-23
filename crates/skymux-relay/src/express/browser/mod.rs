@@ -1,6 +1,6 @@
 //! Runs a page's scripts, for pages that show nothing without them.
 //!
-//! Every page gets a headless Chromium of its own, which lives a few seconds and is then killed, so
+//! Every page gets a headless Chromium (the `chrome-headless-shell` build) of its own, which lives a few seconds and is then killed, so
 //! nothing passes from one page or person to another. The browser has no network (see [`jail`]).
 //! It asks this module for each thing the page wants, and the module loads it the way it loads
 //! everything else: through the egress policy, and with no cookies of the reader's.
@@ -136,7 +136,11 @@ pub async fn prepare(mut config: RelayConfig) -> RelayConfig {
     match check(program).await {
         Ok(()) => info!("Express can run scripts"),
         Err(e) => {
-            warn!("Express cannot run scripts, so pages that need them open directly: {e:#}");
+            warn!(
+                "Express cannot run scripts, so pages that need them open directly: {e:#}. \
+                 It needs chrome-headless-shell, because a full Chromium does not start without \
+                 opening a socket"
+            );
             config.express_browser = None;
         }
     }
