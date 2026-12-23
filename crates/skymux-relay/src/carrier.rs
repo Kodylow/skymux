@@ -537,7 +537,7 @@ where
                     // The client sends nothing more on this stream, so its queue has no reader.
                     let (tx, _) = mpsc::channel(1);
                     let flow = StreamFlow::new();
-                    let reader = express::PageReader {
+                    let lane = express::Lane {
                         sid,
                         hi_tx: hi_tx.clone(),
                         lo_tx: lo_tx.clone(),
@@ -546,7 +546,7 @@ where
                     };
                     let (origin, map_ref) = (origin.clone(), streams.clone());
                     let abort = stream_tasks.spawn(async move {
-                        reader.run(frame.payload, origin).await;
+                        lane.run(frame.payload, origin).await;
                         map_ref.lock().await.remove(&sid);
                     });
                     if let Some(prev) = map.insert(sid, StreamHandle { tx, abort, flow }) {
