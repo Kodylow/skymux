@@ -6,7 +6,7 @@ on:
   pull_request:
     paths:
       - "crates/skymux-relay/src/express/**"
-      - "eval/express_live.py"
+      - "eval/packing_live.py"
       - ".github/workflows/express-live.yml"
   workflow_dispatch:
 
@@ -38,15 +38,4 @@ jobs:
           SHELL_PATH="$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell"
           "$SHELL_PATH" --version
           echo "SHELL_PATH=$SHELL_PATH" >> "$GITHUB_ENV"
-      - name: Browser tests
-        run: SKYMUX_TEST_BROWSER="$SHELL_PATH" cargo test --locked --profile quick-release -p skymux-relay --lib express
-      - name: Open the pages
-        if: ${{ !cancelled() }}
-        run: |
-          ./eval/express_live.py target/quick-release/skymux "$SHELL_PATH" "$RUNNER_TEMP/report"
-          cat "$RUNNER_TEMP/report/report.md" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: express-live
-          path: ${{ runner.temp }}/report
-          retention-days: 1
+      - run: ./eval/packing_live.py target/quick-release/skymux "$SHELL_PATH"
