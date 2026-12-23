@@ -63,11 +63,13 @@ targets:
     sources:
       - path: ExpressAction
         excludes: [Info.plist]
-      - SkyMuxCredentialStore.swift
-      - SkyMuxExpress.swift
-      - SkyMuxNetworkCheck.swift
-      - SkyMuxTunnelManager.swift
-      - SkyMuxTunnelSettings.swift
+      - path: .
+        includes:
+          - SkyMuxCredentialStore.swift
+          - SkyMuxExpress.swift
+          - SkyMuxNetworkCheck.swift
+          - SkyMuxTunnelManager.swift
+          - SkyMuxTunnelSettings.swift
       - Resources/PrivacyInfo.xcprivacy
     settings:
       base:
