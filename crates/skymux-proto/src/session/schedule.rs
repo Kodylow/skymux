@@ -7,10 +7,11 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::link::{Lane, Link, Sent, FIRST_WINDOW, MIN_PIECE};
-use super::PROBE_PIECES;
 use crate::flow::ByteQueue;
 use crate::frame::{Frame, FrameType, HEADER_LEN};
 
+/// Pieces of padding that are enough to tell a slow link by, 24 KB in all.
+pub(super) const PROBE_PIECES: usize = 6;
 /// Streams that sent less than each of these go ahead of those that sent more.
 const LEVELS: [u64; 4] = [16 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024];
 /// Levels that belong to pages rather than large transfers.

@@ -40,8 +40,6 @@ const ACK_EVERY: usize = 64 * 1024;
 /// A stream that was quiet for this long starts over as a new one, because a connection that
 /// loaded a video a minute ago may be loading a page now.
 const QUIET: Duration = Duration::from_secs(1);
-/// Pieces of padding that are enough to tell a slow link by, 24 KB in all.
-const PROBE_PIECES: usize = 6;
 /// How often to try, because a lost packet spoils the result.
 const PROBES: usize = 2;
 /// Frames that may wait to be sent or acknowledged. Far more than any link holds, so the other end
