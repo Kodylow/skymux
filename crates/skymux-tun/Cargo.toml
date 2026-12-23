@@ -16,6 +16,7 @@ publish = false
 [target.'cfg(unix)'.dependencies]
 anyhow.workspace = true
 libc = "0.2"
+ring.workspace = true
 skymux-client.workspace = true
 smoltcp = { version = "0.14", default-features = false, features = ["std", "async", "medium-ip", "proto-ipv4", "socket-tcp"] }
 tokio.workspace = true

@@ -48,6 +48,7 @@ impl CarrierPool {
             self.last_failure.clear();
             self.streams.forget_rtt();
             self.accepted.store(false, Ordering::Relaxed);
+            self.pause_calls();
             self.network_epoch.send_modify(|n| *n += 1);
             for c in self.all_carriers().await {
                 self.retire(&c).await;

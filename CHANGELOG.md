@@ -37,6 +37,11 @@ command-line options, the relay protocol or the C interface; a patch version won
 - Phones and computers use sealed Express by themselves when the relay has it and this version of
   SkyMux knows its image. No image is listed yet, so nothing changes until one has run on real
   hardware.
+- **Your own relay can carry calls from Android phones and repair their sound.** Voice packets travel
+  twice while packets are getting lost. On a simulated satellite link that loses 6% of packets, a
+  voice call lost 5% of its sound before, and now none. It needs an open UDP port: add `--calls` to
+  the install command, or start the relay with `--calls-listen`. SkyMux uses it only where the
+  network lets the call through by itself too, so an airline's block stays in force. See [Calls and video on bad Wi-Fi](docs/calls.md).
 - One person can no longer use up all of a sealed service: a relay gives each pass and
   each paired device at most six connections.
 

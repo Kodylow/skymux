@@ -44,7 +44,7 @@ Apps that obey Android's proxy setting use the proxy above. SkyMux carries the r
 | HTTPS | Sends it through the relay, or through Direct Mode without one. If no relay connection is ready within 2 seconds, it connects directly. |
 | Other TCP ports, such as mail | Connects directly, because relays accept only port 443 by default. |
 | QUIC (HTTP/3) | With a relay, refuses it, so the app switches to HTTPS over TCP, which the relay can carry. In Direct Mode it goes straight out. |
-| Calls and other UDP | Sends it straight out, because the relay carries only TCP. During a call, everything else leaves room for it in both directions. |
+| Calls and other UDP | Sends it straight out, or through a relay that [carries calls](calls.md) if the network lets the call through by itself too. During a call, everything else leaves room for it in both directions. |
 | Private addresses | Leaves them on the local network, so printers, casting and the plane's own film server keep working. |
 
 IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.

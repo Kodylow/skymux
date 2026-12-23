@@ -76,12 +76,13 @@ Run `cargo build --release --bin skymux --bin skymux-dev`, then `./target/releas
 ## Limits
 
 - Relay Mode carries secure (`https://`) sites. Plain `http://` pages do not load through a relay with default settings.
-- Only apps that use the system proxy are helped. Calls, games and other UDP traffic are not.
+- Only apps that use the system proxy are helped. The exception is Android, where SkyMux works for every app and [leaves room for calls](docs/calls.md).
 
 ## Guides
 
 - [How it works](docs/how-it-works.md)
 - [Run your own relay](docs/self-hosting.md)
+- [Calls and video on bad Wi-Fi](docs/calls.md)
 - [Read ahead in Chrome, Edge and the Android app](docs/read-ahead.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Benchmarks](docs/benchmarks.md)

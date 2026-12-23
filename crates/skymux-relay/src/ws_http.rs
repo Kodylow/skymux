@@ -132,7 +132,7 @@ pub async fn run_ws_relay(
             dns_ttl,
             config.effective_dns_cache_max_entries(),
         )),
-        sessions: Arc::default(),
+        sessions: Arc::new(Sessions::new(&config).await?),
         congestion_control: report_congestion_control(true),
         config: Arc::new(config),
     });
