@@ -11,7 +11,6 @@ use std::collections::VecDeque;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, SocketAddrV4};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::unix::AsyncFd;
@@ -180,19 +179,15 @@ impl Router {
             stream,
             destination,
         } = connection;
-        let (host, named): (Arc<str>, bool) = match self.names.destination(*destination.ip()) {
-            Destination::Name(name) => (name, true),
-            Destination::Address(ip) => (ip.to_string().into(), false),
+        let host: Arc<str> = match self.names.destination(*destination.ip()) {
+            Destination::Name(name) => name,
+            Destination::Address(ip) => ip.to_string().into(),
             Destination::Unknown => return,
         };
         let traffic = self.traffic.clone();
         tokio::spawn(async move {
-            let replied = stream.replied();
             if let Err(e) = traffic.carry(stream, &host, destination.port()).await {
                 debug!(error = %e, "app connection ended");
-            }
-            if named && destination.port() == HTTPS_PORT && !replied.load(Ordering::Relaxed) {
-                traffic.check_if_on_board(&host).await;
             }
         });
     }

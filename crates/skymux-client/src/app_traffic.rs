@@ -3,14 +3,20 @@
 use crate::app_stream::AppStream;
 use crate::direct::DirectAccelerator;
 use crate::pac::SIGN_IN_HOSTS;
+use crate::proxy::http::{HttpClient, PlainRequest};
 use crate::proxy::Route;
 use anyhow::Result;
-use skymux_core::CarrierPool;
+use skymux_core::{CarrierPool, MuxStream};
 use std::collections::HashSet;
+use std::io;
 use std::net::IpAddr;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::io::AsyncWrite;
+use tokio::net::TcpStream;
 
 /// How long an app waits for the relay before its connection goes directly instead.
 const RELAY_WAIT: Duration = Duration::from_secs(2);
@@ -21,8 +27,8 @@ const RELAY_RETRY_WAIT: Duration = Duration::from_millis(50);
 const RELAY_PORT: u16 = 443;
 const MAX_LEARNED: usize = 256;
 
-/// Carries app connections for a VPN, where every app is affected when the relay is down.
-/// A proxy can fail and leave the other apps alone, but this must fall back.
+/// Carries app connections on a phone, where SkyMux handles every app and so must never leave them
+/// offline. What the relay can't carry, or can't carry right now, goes directly.
 pub struct AppTraffic {
     relay: Option<Arc<CarrierPool>>,
     direct: Arc<DirectAccelerator>,
@@ -50,27 +56,9 @@ impl AppTraffic {
     }
 
     /// Connect an app to `host:port` and copy both ways until they finish.
-    pub async fn carry<S: AppStream>(&self, app: S, host: &str, port: u16) -> Result<()> {
-        let relayed = (port == RELAY_PORT || self.relay_takes_any_port) && !self.goes_direct(host);
-        if let Some(pool) = self.relay.as_ref().filter(|_| relayed) {
-            let wait = if self.relay_down.load(Ordering::Relaxed) {
-                RELAY_RETRY_WAIT
-            } else {
-                RELAY_WAIT
-            };
-            let opened = tokio::time::timeout(wait, pool.dial(host, port)).await;
-            self.relay_down
-                .store(!matches!(opened, Ok(Ok(_))), Ordering::Relaxed);
-            if let Ok(Ok(stream)) = opened {
-                let route = pool.clone();
-                return route.tunnel(app, Vec::new(), stream, host, port).await;
-            }
-        }
-        match self.direct.dial(host, port).await {
-            Ok(site) => {
-                let route = self.direct.clone();
-                route.tunnel(app, Vec::new(), site, host, port).await
-            }
+    pub async fn carry<S: AppStream>(self: Arc<Self>, app: S, host: &str, port: u16) -> Result<()> {
+        match self.dial(host, port).await {
+            Ok(conn) => self.tunnel(app, Vec::new(), conn, host, port).await,
             Err(e) => {
                 let (reader, writer) = app.into_halves();
                 S::reset(reader, writer);
@@ -89,10 +77,11 @@ impl AppTraffic {
         self.relay.is_some()
     }
 
-    /// Call when a connection closed before the server sent anything. If the host turns out to
-    /// be on board the plane, the app's next try goes there directly.
-    pub async fn check_if_on_board(&self, host: &str) {
-        if !self.uses_relay() || self.goes_direct(host) || !self.direct.is_on_board(host).await {
+    /// Called when a relayed connection closed before the server sent anything. If the host turns
+    /// out to be on board the plane, the app's next try goes there directly.
+    async fn check_if_on_board(&self, host: &str) {
+        // An address may be reached by the relay and a private service here, so only names count.
+        if host.parse::<IpAddr>().is_ok() || !self.direct.is_on_board(host).await {
             return;
         }
         let mut learned = self.learned.lock().unwrap_or_else(|e| e.into_inner());
@@ -122,5 +111,194 @@ impl AppTraffic {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .contains(host)
+    }
+}
+
+pub(crate) enum AppConn {
+    Relayed(MuxStream),
+    Direct(TcpStream),
+}
+
+impl Route for AppTraffic {
+    type Conn = AppConn;
+
+    fn express_pool(self: &Arc<Self>) -> Option<&Arc<CarrierPool>> {
+        self.relay.as_ref()
+    }
+
+    async fn dial(self: &Arc<Self>, host: &str, port: u16) -> Result<AppConn> {
+        let relayed = (port == RELAY_PORT || self.relay_takes_any_port) && !self.goes_direct(host);
+        if let Some(pool) = self.relay.as_ref().filter(|_| relayed) {
+            let wait = if self.relay_down.load(Ordering::Relaxed) {
+                RELAY_RETRY_WAIT
+            } else {
+                RELAY_WAIT
+            };
+            let opened = tokio::time::timeout(wait, pool.dial(host, port)).await;
+            self.relay_down
+                .store(!matches!(opened, Ok(Ok(_))), Ordering::Relaxed);
+            if let Ok(Ok(stream)) = opened {
+                return Ok(AppConn::Relayed(stream));
+            }
+        }
+        Ok(AppConn::Direct(self.direct.dial(host, port).await?))
+    }
+
+    async fn tunnel<S: AppStream>(
+        self: Arc<Self>,
+        app: S,
+        early: Vec<u8>,
+        conn: AppConn,
+        host: &str,
+        port: u16,
+    ) -> Result<()> {
+        match (conn, &self.relay) {
+            (AppConn::Relayed(stream), Some(pool)) => {
+                let replied = Arc::new(AtomicBool::new(false));
+                let app = Watched {
+                    app,
+                    replied: replied.clone(),
+                };
+                let result = pool.clone().tunnel(app, early, stream, host, port).await;
+                if !replied.load(Ordering::Relaxed) {
+                    self.check_if_on_board(host).await;
+                }
+                result
+            }
+            (AppConn::Direct(site), _) => {
+                let direct = self.direct.clone();
+                direct.tunnel(app, early, site, host, port).await
+            }
+            (AppConn::Relayed(_), None) => unreachable!("only a relay opens relayed connections"),
+        }
+    }
+
+    async fn plain_http(
+        self: Arc<Self>,
+        client: HttpClient,
+        request: PlainRequest,
+        conn: AppConn,
+    ) -> Result<()> {
+        match (conn, &self.relay) {
+            (AppConn::Relayed(stream), Some(pool)) => {
+                pool.clone().plain_http(client, request, stream).await
+            }
+            (AppConn::Direct(site), _) => {
+                self.direct.clone().plain_http(client, request, site).await
+            }
+            (AppConn::Relayed(_), None) => unreachable!("only a relay opens relayed connections"),
+        }
+    }
+}
+
+/// An app's connection that remembers whether the app was sent anything.
+struct Watched<S> {
+    app: S,
+    replied: Arc<AtomicBool>,
+}
+
+struct WatchedWriter<W> {
+    writer: W,
+    replied: Arc<AtomicBool>,
+}
+
+impl<S: AppStream> AppStream for Watched<S> {
+    type Reader = S::Reader;
+    type Writer = WatchedWriter<S::Writer>;
+
+    fn into_halves(self) -> (Self::Reader, Self::Writer) {
+        let (reader, writer) = self.app.into_halves();
+        let replied = self.replied;
+        (reader, WatchedWriter { writer, replied })
+    }
+
+    fn reset(reader: Self::Reader, writer: Self::Writer) {
+        S::reset(reader, writer.writer);
+    }
+}
+
+impl<W: AsyncWrite + Unpin> AsyncWrite for WatchedWriter<W> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.replied.store(true, Ordering::Relaxed);
+        Pin::new(&mut self.writer).poll_write(cx, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.writer).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.writer).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proxy::http::handle_http;
+    use skymux_core::PoolConfig;
+    use std::net::SocketAddr;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn site() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut app, _)) = listener.accept().await {
+                let mut request = [0; 1024];
+                let _ = app.read(&mut request).await;
+                let _ = app.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await;
+            }
+        });
+        address
+    }
+
+    async fn through_proxy(traffic: &Arc<AppTraffic>, request: &str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut app = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (proxy_side, _) = listener.accept().await.unwrap();
+        tokio::spawn(handle_http(proxy_side, traffic.clone(), None, None));
+        app.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        app.read_to_string(&mut reply).await.unwrap();
+        reply
+    }
+
+    #[tokio::test]
+    async fn apps_that_use_the_proxy_stay_online_without_the_relay() {
+        let nobody = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay_addr = format!("ws://{}/mux", nobody.local_addr().unwrap());
+        drop(nobody);
+        let pool = CarrierPool::start_ws(PoolConfig {
+            relay_addr,
+            server_name: "localhost".into(),
+            num_carriers: 2,
+            optimistic_open: true,
+            priority_scheduling: true,
+            blackhole_watchdog: true,
+            mss: None,
+            auth_token: Some("a-token-for-this-test".into()),
+            allow_insecure_ws: true,
+            relay_spki_pin_sha256: None,
+        })
+        .unwrap();
+        let direct = Arc::new(DirectAccelerator::new().allow_loopback());
+        let relay_first = Arc::new(AppTraffic::new(Some(pool), direct).relay_any_port());
+        let site = site().await;
+
+        let tunnel = format!("CONNECT {site} HTTP/1.1\r\n\r\nGET / HTTP/1.1\r\n\r\n");
+        let reply = through_proxy(&relay_first, &tunnel).await;
+        assert!(reply.ends_with("204 No Content\r\n\r\n"), "{reply}");
+
+        let plain = format!("GET http://{site}/ HTTP/1.1\r\nHost: {site}\r\n\r\n");
+        let reply = through_proxy(&relay_first, &plain).await;
+        assert!(reply.starts_with("HTTP/1.1 204"), "{reply}");
     }
 }
