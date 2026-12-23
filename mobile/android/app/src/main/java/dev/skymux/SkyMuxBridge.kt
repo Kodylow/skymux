@@ -12,10 +12,16 @@ object SkyMuxBridge {
         System.loadLibrary("skymux_jni")
     }
 
+    /** Values for [networkEvent]; they match `SKYMUX_NETWORK_*` and `SKYMUX_DEVICE_WOKE` in skymux.h. */
+    const val NETWORK_LOST = 0
+    const val NETWORK_CHANGED = 1
+    const val DEVICE_WOKE = 2
+
     external fun start(configJson: String): Int
     external fun statusJson(): String?
     external fun diagnosticsJson(): String?
     external fun runAbProbe(targetUrl: String?, rounds: Int): String?
     external fun lastError(): String?
+    external fun networkEvent(event: Int)
     external fun stop()
 }

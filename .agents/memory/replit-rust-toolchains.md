@@ -16,3 +16,8 @@ supported Rust version was 1.89.
 testing an upgrade. Do not assume the rolling stable channel works merely
 because rustup downloaded it. Keep project tool installations under the ignored
 workspace cache so they survive sandbox restarts without entering Git history.
+
+The loader error has a known workaround: reserve more static TLS space with
+`GLIBC_TUNABLES=glibc.rtld.optional_static_tls=131072` before starting `rustc`. It let a newer
+toolchain run in another Replit workspace. It has not been tried in this one, so check
+`rustc --version` with it set before you raise the pinned version.

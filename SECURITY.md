@@ -1,0 +1,38 @@
+# Security policy
+
+SkyMux carries people's traffic over networks they don't control, so reports are very welcome.
+
+## Report a vulnerability
+
+Use GitHub's private reporting: [open a private report](https://github.com/Kodylow/skymux/security/advisories/new).
+Only the maintainer and the people they invite can see it.
+
+Please don't use a public issue, pull request or discussion. If the link doesn't work for you, open
+an issue that says only that you need a private channel, with no details.
+
+Helpful things to include: the version (`skymux --version`) or commit, which part is affected, steps
+to reproduce it, and what an attacker could do. Test only against a relay you run yourself. Leave out
+real relay tokens, pairing codes and private keys.
+
+## Supported versions
+
+Fixes go into the latest release. Older versions don't get separate fixes.
+
+## What counts
+
+Examples of what we want to hear about:
+
+- Reading or changing someone's traffic, or weakening website encryption.
+- Using a relay without its token or certificate, or guessing a pairing code.
+- Making a relay reach private, loopback or cloud metadata addresses.
+- Reaching the local proxy or control page from another device or from a website.
+- Leaking tokens, keys or browsing destinations through logs, reports or storage.
+- Getting paid relay access without paying, or using someone else's account.
+
+These are known limits rather than vulnerabilities:
+
+- A relay operator can see which hosts and ports you connect to, though not the contents of HTTPS.
+- The optional Edge mode lets the relay read the requests sent through it. It is off by default.
+- Someone who already controls your unlocked device can read what SkyMux stores there.
+
+[threat_model.md](threat_model.md) has the full picture.

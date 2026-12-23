@@ -1,30 +1,40 @@
 ---
 name: skymux-eval
 description: >-
-  Run and interpret SkyMux's locked GEO outside judge, full head-to-head
-  satmux.py benchmark suite, C-FFI harness, and security gates.
+  Measure SkyMux over a simulated satellite link. Use before and after a change
+  meant to make it faster, and before writing any speed claim.
 ---
 
-# SkyMux Evaluation & Benchmark Discipline
+# Measuring SkyMux
 
-## Locked Outside Judge (`eval/run_eval.py`)
+```sh
+cargo build --release --locked -p skymux
+./target/release/skymux eval-geo --out generated-artifacts/geo_eval.json
+```
 
-- **Never modify `eval/run_eval.py`.** It is the locked 11-scenario (6 train / 5 held-out test) 600 ms GEO satellite judge used for apples-to-apples hillclimb tracking.
-- Always run against a freshly built release binary (`cargo gc build --release --bin skymux`).
+`eval-geo` runs SkyMux through a simulated satellite link inside one process. The JSON it writes
+includes the link profile it used. `skymux eval-geo --help` lists the current options, and the code is
+in `crates/skymux-eval`.
 
-## Full Head-to-Head Benchmark Suite (`eval/run_head_to_head.py`)
+## Comparing two versions
 
-- Runs **Direct GEO**, **Python `satmux.py`**, **SkyMux E2E-TLS**, and **SkyMux 1-RTT Zstd Edge** across all 9 workloads under the same 600 ms GEO simulator and loopback throughput harness:
-  1. Cold Origin TTFB
-  2. 12-Origin Cold Parallel Page Burst (with `:443` PEP burst resets)
-  3. 96 KB HTML/Code Payload over 2.5 Mbps GEO
-  4. Repeat Cacheable Asset (`Cache-Control: public, max-age=120`)
-  5. Interactive Latency under Dual 1 MB Bulk Downloads
-  6. Double Mid-Flight Carrier Blackhole (8 concurrent requests)
-  7. Quad-Blackhole + Dual 1 MB Bulk Torture (12 concurrent requests)
-  8. Parallel Loopback TLS Throughput (8 × 1.5 MB)
-  9. Runtime Memory RSS (Client / Relay MiB)
+1. Build both versions the same way, on the same machine. Leave `CARGO_INCREMENTAL` unset or 0: it can
+   change the speed of the release code.
+2. Alternate them, old then new, at least five times each, with nothing else running.
+3. Compare medians. If the two ranges overlap, report no measurable difference.
+4. Check that every request succeeded. A faster run with failures is a regression.
+5. Look at the scenarios you did not aim for, and report the ones that got worse.
 
-## Single Verification Gate
+Changing the simulator changes what the numbers mean. Do that in its own commit, and measure the old
+code again on the new simulator before you compare.
 
-Run `./scripts/gate.sh` to execute fmt, clippy (`-D warnings`), workspace unit + E2E tests, release build, C-FFI `gcc` harness, and `eval/security_check.py`.
+## Writing the claim
+
+Give the command, commit, machine, link profile, number of runs, and the numbers before and after.
+Say "simulated satellite link" unless it was measured on a flight.
+
+## Other checks in the same binary
+
+- `skymux security-check` runs the security checks.
+- `skymux ffi-check --harness PATH` runs the compiled C test. `scripts/gate.sh` shows how to build it.
+- `skymux bench-origin` and `skymux bench-load` measure throughput without the simulated delay.

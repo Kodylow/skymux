@@ -6,7 +6,10 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use zeroize::Zeroize;
 
+/// Unknown keys are errors: a misspelled `relay_spki_pin_sha256` would otherwise turn relay
+/// pinning off without anyone noticing.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct FfiConfig {
     #[serde(default)]
     pub(crate) mode: Option<String>,
@@ -24,7 +27,7 @@ pub(crate) struct FfiConfig {
     pub(crate) auth_token: Option<String>,
     #[serde(default)]
     pub(crate) allow_insecure_ws: bool,
-    #[serde(default, alias = "spki_pin_sha256")]
+    #[serde(default)]
     pub(crate) relay_spki_pin_sha256: Option<String>,
     #[serde(default = "default_carriers")]
     pub(crate) carriers: usize,
@@ -250,6 +253,13 @@ mod tests {
                 "expected loopback error for {bad}, got: {err}"
             );
         }
+    }
+
+    #[test]
+    fn misspelled_relay_pin_is_rejected_instead_of_ignored() {
+        let cfg = r#"{"relay": "wss://relay.example.com/ws", "spki_pin_sha256": "sha256/x"}"#;
+        let err = parse_start_plan(cfg).err().expect("unknown key must fail");
+        assert!(err.to_string().contains("spki_pin_sha256"), "got: {err}");
     }
 
     #[test]

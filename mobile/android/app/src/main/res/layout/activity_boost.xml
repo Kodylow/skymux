@@ -1,0 +1,316 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One screen, one section at a time: see BoostActivity.Section. -->
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <include
+        layout="@layout/message"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="0dp"
+        android:layout_marginBottom="16dp" />
+
+    <LinearLayout
+        android:id="@+id/section_choose"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            style="@style/Text.Body.Muted"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/boost_about" />
+
+        <Button
+            android:id="@+id/buy"
+            style="@style/Button.Main"
+            android:layout_marginTop="24dp"
+            android:text="@string/buy_pass" />
+
+        <Button
+            android:id="@+id/own_server"
+            style="@style/Button.Quiet"
+            android:layout_marginTop="12dp"
+            android:text="@string/use_own_server" />
+
+        <Button
+            android:id="@+id/have_code"
+            style="@style/Button.Text"
+            android:layout_marginTop="8dp"
+            android:text="@string/have_pass_code" />
+
+        <TextView
+            android:id="@+id/pass_terms"
+            style="@style/Text.Small"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/pass_terms" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/section_pass"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            style="@style/Text.Body.Strong"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:layout_marginBottom="8dp"
+            android:labelFor="@+id/pass_code"
+            android:text="@string/pass_code" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/input"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/pass_code"
+                style="@style/Input"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:background="@null"
+                android:hint="@string/pass_code_hint"
+                android:imeOptions="actionDone|flagNoPersonalizedLearning"
+                android:importantForAutofill="no"
+                android:inputType="textNoSuggestions|textVisiblePassword"
+                android:maxLines="1" />
+
+            <Button
+                android:id="@+id/paste_pass"
+                style="@style/Button.Text"
+                android:layout_width="wrap_content"
+                android:text="@string/paste" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/use_pass"
+            style="@style/Button.Main"
+            android:layout_marginTop="24dp"
+            android:text="@string/turn_on_boost" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/section_server"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            style="@style/Text.Body.Muted"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/connect_server_text" />
+
+        <TextView
+            style="@style/Text.Body.Strong"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:layout_marginBottom="8dp"
+            android:labelFor="@+id/server_address"
+            android:text="@string/server_address" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/input"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/server_address"
+                style="@style/Input"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:background="@null"
+                android:hint="@string/server_address_hint"
+                android:imeOptions="actionNext|flagNoPersonalizedLearning"
+                android:importantForAutofill="no"
+                android:inputType="textUri"
+                android:maxLines="1" />
+        </LinearLayout>
+
+        <TextView
+            style="@style/Text.Body.Strong"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:layout_marginBottom="8dp"
+            android:labelFor="@+id/server_code"
+            android:text="@string/server_code" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/input"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/server_code"
+                style="@style/Input"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:background="@null"
+                android:imeOptions="actionDone|flagNoPersonalizedLearning"
+                android:importantForAutofill="no"
+                android:inputType="textNoSuggestions|textVisiblePassword"
+                android:maxLines="1" />
+
+            <Button
+                android:id="@+id/paste_server"
+                style="@style/Button.Text"
+                android:layout_width="wrap_content"
+                android:text="@string/paste" />
+        </LinearLayout>
+
+        <TextView
+            style="@style/Text.Small"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/server_code_help" />
+
+        <Button
+            android:id="@+id/use_server"
+            style="@style/Button.Main"
+            android:layout_marginTop="24dp"
+            android:text="@string/connect_server" />
+
+        <TextView
+            android:id="@+id/replaces"
+            style="@style/Text.Small"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/section_waiting"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            style="@style/Text.Body.Muted"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/waiting_text" />
+
+        <TextView
+            android:id="@+id/pending_code"
+            style="@style/Text.Body"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/input"
+            android:padding="16dp"
+            android:textIsSelectable="true"
+            android:typeface="monospace" />
+
+        <Button
+            android:id="@+id/copy_pending"
+            style="@style/Button.Text"
+            android:layout_marginTop="4dp"
+            android:text="@string/copy" />
+
+        <Button
+            android:id="@+id/check_payment"
+            style="@style/Button.Main"
+            android:layout_marginTop="16dp"
+            android:text="@string/check_now" />
+
+        <Button
+            android:id="@+id/open_payment"
+            style="@style/Button.Quiet"
+            android:layout_marginTop="12dp"
+            android:text="@string/open_payment" />
+
+        <Button
+            android:id="@+id/forget_purchase"
+            style="@style/Button.Text"
+            android:layout_marginTop="8dp"
+            android:text="@string/forget_purchase" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/section_ready"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <dev.skymux.ValueView
+            android:id="@+id/ready_server"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/card"
+            android:paddingStart="16dp"
+            android:paddingTop="12dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="12dp" />
+
+        <LinearLayout
+            android:id="@+id/ready_pass"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                style="@style/Text.Body.Strong"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="24dp"
+                android:text="@string/your_pass_code" />
+
+            <TextView
+                android:id="@+id/ready_code"
+                style="@style/Text.Body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/input"
+                android:padding="16dp"
+                android:textIsSelectable="true"
+                android:typeface="monospace" />
+
+            <Button
+                android:id="@+id/copy_ready"
+                style="@style/Button.Text"
+                android:layout_marginTop="4dp"
+                android:text="@string/copy" />
+
+            <TextView
+                style="@style/Text.Small"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/keep_pass_code" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/use_different"
+            style="@style/Button.Quiet"
+            android:layout_marginTop="24dp"
+            android:text="@string/use_different" />
+
+        <Button
+            android:id="@+id/remove_boost"
+            style="@style/Button.Text"
+            android:layout_marginTop="8dp"
+            android:text="@string/remove_boost"
+            android:textColor="@color/sky_danger" />
+    </LinearLayout>
+</merge>

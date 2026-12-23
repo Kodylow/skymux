@@ -1,13 +1,26 @@
+use std::io::{self, IoSlice};
+
 use anyhow::{anyhow, Context, Result};
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::{Buf, BufMut, Bytes, BytesMut};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_MAGIC: &[u8; 4] = b"SKM1";
+/// Names the protocol version. Change it with any incompatible change to the wire format.
+pub const PROTO_MAGIC: &[u8; 4] = b"SKM2";
 pub const HEADER_LEN: usize = 9; // 1B frame_type + 4B stream_id + 4B payload_len
 pub const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
 pub const MAX_CHUNK_LEN: usize = 64 * 1024;
+/// The credit every stream starts with in each direction. Both ends must agree on it.
 pub const DEFAULT_STREAM_WINDOW: u32 = 1024 * 1024;
+/// Slots in each carrier's bulk queue. Streams take turns for a slot, so a short queue keeps one
+/// large transfer from putting its whole backlog ahead of the others.
+pub const BULK_QUEUE_FRAMES: usize = 16;
+
+/// How much [`FrameReader`] asks the transport for at a time.
+const READ_CHUNK: usize = 64 * 1024;
+/// Payloads shorter than this are copied out of the read buffer, so that a queue of small frames
+/// cannot keep whole read buffers alive.
+const MIN_SHARED_PAYLOAD: usize = 4 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -23,6 +36,8 @@ pub enum FrameType {
     EdgeReq = 9,
     EdgeResp = 10,
     EdgeRespZstd = 11,
+    /// The relay speaks another protocol version, which the payload names. It then hangs up.
+    WrongVersion = 12,
 }
 
 impl FrameType {
@@ -39,6 +54,7 @@ impl FrameType {
             9 => Ok(Self::EdgeReq),
             10 => Ok(Self::EdgeResp),
             11 => Ok(Self::EdgeRespZstd),
+            12 => Ok(Self::WrongVersion),
             other => Err(anyhow!("unknown frame type: {other}")),
         }
     }
@@ -112,6 +128,10 @@ impl Frame {
         Self::new(FrameType::WindowUpdate, stream_id, buf.freeze())
     }
 
+    pub fn parse_window_update(payload: &[u8]) -> Option<u32> {
+        payload.try_into().ok().map(u32::from_be_bytes)
+    }
+
     pub fn encode(&self) -> Bytes {
         let mut buf = BytesMut::with_capacity(HEADER_LEN + self.payload.len());
         buf.put_u8(self.frame_type as u8);
@@ -122,14 +142,51 @@ impl Frame {
     }
 }
 
-pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &Frame) -> Result<()> {
+fn encode_header(frame: &Frame) -> [u8; HEADER_LEN] {
     let mut hdr = [0u8; HEADER_LEN];
     hdr[0] = frame.frame_type as u8;
     hdr[1..5].copy_from_slice(&frame.stream_id.to_be_bytes());
     hdr[5..9].copy_from_slice(&(frame.payload.len() as u32).to_be_bytes());
-    w.write_all(&hdr).await?;
+    hdr
+}
+
+/// Returns the frame type, stream id, and payload length, rejecting oversized payloads.
+fn decode_header(hdr: &[u8; HEADER_LEN]) -> Result<(FrameType, u32, usize)> {
+    let frame_type = FrameType::from_u8(hdr[0])?;
+    let stream_id = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]);
+    let len = u32::from_be_bytes([hdr[5], hdr[6], hdr[7], hdr[8]]) as usize;
+    if len > MAX_FRAME_LEN {
+        return Err(anyhow!("frame payload too large: {len} > {MAX_FRAME_LEN}"));
+    }
+    Ok((frame_type, stream_id, len))
+}
+
+pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &Frame) -> Result<()> {
+    w.write_all(&encode_header(frame)).await?;
     if !frame.payload.is_empty() {
         w.write_all(&frame.payload).await?;
+    }
+    Ok(())
+}
+
+/// Writes `frames` in order with vectored writes, without copying payloads into a staging buffer.
+/// The caller flushes.
+pub async fn write_frames<W: AsyncWrite + Unpin>(w: &mut W, frames: &[Frame]) -> io::Result<()> {
+    let headers: Vec<_> = frames.iter().map(encode_header).collect();
+    let mut slices = Vec::with_capacity(frames.len() * 2);
+    for (header, frame) in headers.iter().zip(frames) {
+        slices.push(IoSlice::new(header));
+        if !frame.payload.is_empty() {
+            slices.push(IoSlice::new(&frame.payload));
+        }
+    }
+    let mut unwritten = &mut slices[..];
+    while !unwritten.is_empty() {
+        let n = w.write_vectored(unwritten).await?;
+        if n == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        IoSlice::advance_slices(&mut unwritten, n);
     }
     Ok(())
 }
@@ -137,12 +194,7 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &Frame) -> Res
 pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Frame> {
     let mut hdr = [0u8; HEADER_LEN];
     r.read_exact(&mut hdr).await?;
-    let frame_type = FrameType::from_u8(hdr[0])?;
-    let stream_id = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]);
-    let len = u32::from_be_bytes([hdr[5], hdr[6], hdr[7], hdr[8]]) as usize;
-    if len > MAX_FRAME_LEN {
-        return Err(anyhow!("frame payload too large: {len} > {MAX_FRAME_LEN}"));
-    }
+    let (frame_type, stream_id, len) = decode_header(&hdr)?;
     let mut payload = vec![0u8; len];
     if len > 0 {
         r.read_exact(&mut payload).await?;
@@ -152,6 +204,66 @@ pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Frame> {
         stream_id,
         payload: Bytes::from(payload),
     })
+}
+
+/// Reads frames through its own buffer, so `R` needs no buffering of its own.
+///
+/// Large payloads are slices of the read buffer rather than copies.
+pub struct FrameReader<R> {
+    inner: R,
+    buf: BytesMut,
+}
+
+impl<R: AsyncRead + Unpin> FrameReader<R> {
+    pub fn new(inner: R) -> Self {
+        Self {
+            inner,
+            buf: BytesMut::new(),
+        }
+    }
+
+    /// Whether the next [`read_frame`](Self::read_frame) can return without reading from `R`.
+    pub fn has_buffered_frame(&self) -> bool {
+        self.buf
+            .first_chunk::<HEADER_LEN>()
+            .is_some_and(|hdr| match decode_header(hdr) {
+                Ok((_, _, len)) => self.buf.len() >= HEADER_LEN + len,
+                Err(_) => true,
+            })
+    }
+
+    /// Reads the next frame. Cancel safe: a partly received frame stays buffered.
+    pub async fn read_frame(&mut self) -> Result<Frame> {
+        loop {
+            let mut frame_len = HEADER_LEN;
+            if let Some(hdr) = self.buf.first_chunk::<HEADER_LEN>() {
+                let (frame_type, stream_id, len) = decode_header(hdr)?;
+                frame_len += len;
+                if self.buf.len() >= frame_len {
+                    self.buf.advance(HEADER_LEN);
+                    let payload = if len < MIN_SHARED_PAYLOAD {
+                        let copy = Bytes::copy_from_slice(&self.buf[..len]);
+                        self.buf.advance(len);
+                        copy
+                    } else {
+                        self.buf.split_to(len).freeze()
+                    };
+                    return Ok(Frame {
+                        frame_type,
+                        stream_id,
+                        payload,
+                    });
+                }
+            }
+            if self.buf.capacity() < frame_len || self.buf.capacity() == self.buf.len() {
+                let missing = frame_len - self.buf.len();
+                self.buf.reserve(missing.max(READ_CHUNK));
+            }
+            if self.inner.read_buf(&mut self.buf).await? == 0 {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -211,5 +323,41 @@ mod tests {
             .unwrap();
         drop(e);
         assert!(read_frame(&mut f).await.is_err());
+    }
+    #[tokio::test]
+    async fn frame_reader_reassembles_frames_split_at_any_boundary() {
+        let frames: Vec<_> = [0, 1, MIN_SHARED_PAYLOAD, 3 * READ_CHUNK, 10, READ_CHUNK]
+            .into_iter()
+            .zip(1..)
+            .map(|(len, sid)| Frame::new(FrameType::Data, sid, vec![sid as u8; len]))
+            .collect();
+        // A pipe this small forces partial vectored writes and frames that span many reads.
+        for pipe in [7, 1000, 1 << 20] {
+            let (mut tx, rx) = tokio::io::duplex(pipe);
+            let sent = frames.clone();
+            let writer = tokio::spawn(async move { write_frames(&mut tx, &sent).await });
+            let mut reader = FrameReader::new(rx);
+            for expected in &frames {
+                let got = reader.read_frame().await.unwrap();
+                assert_eq!(got.stream_id, expected.stream_id);
+                assert_eq!(got.payload, expected.payload);
+            }
+            writer.await.unwrap().unwrap();
+            assert!(reader.read_frame().await.is_err(), "EOF ends the stream");
+        }
+    }
+
+    #[tokio::test]
+    async fn frame_reader_rejects_invalid_and_truncated_frames() {
+        let too_long = (MAX_FRAME_LEN as u32 + 1).to_be_bytes();
+        let [a, b, c, d] = too_long;
+        let cases: [&[u8]; 3] = [
+            &[0xFF, 0, 0, 0, 1, 0, 0, 0, 0],
+            &[FrameType::Data as u8, 0, 0, 0, 1, a, b, c, d],
+            &[FrameType::Data as u8, 0, 0, 0, 1, 0, 0, 0, 10, 1, 2],
+        ];
+        for wire in cases {
+            assert!(FrameReader::new(wire).read_frame().await.is_err());
+        }
     }
 }

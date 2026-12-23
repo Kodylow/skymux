@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,22 @@ pub fn normalize_peer_ip(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
         IpAddr::V4(v4) => IpAddr::V4(v4),
+    }
+}
+
+/// Key under which a peer is rate limited.
+///
+/// IPv4 peers are keyed by address. IPv6 peers are keyed by their /64, because a single
+/// subscriber controls at least that many addresses and could otherwise take a fresh one
+/// for every attempt.
+#[inline]
+pub fn rate_limit_key(ip: IpAddr) -> IpAddr {
+    match normalize_peer_ip(ip) {
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+        }
+        v4 => v4,
     }
 }
 
@@ -100,7 +116,7 @@ impl PerIpRateLimiter {
     }
 
     pub(crate) fn is_currently_limited_at(&self, peer_ip: IpAddr, now: Instant) -> bool {
-        let key = normalize_peer_ip(peer_ip);
+        let key = rate_limit_key(peer_ip);
         let map = match self.buckets.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -116,7 +132,7 @@ impl PerIpRateLimiter {
     }
 
     pub(crate) fn check_and_record_at(&self, peer_ip: IpAddr, now: Instant) -> Result<(), u64> {
-        let key = normalize_peer_ip(peer_ip);
+        let key = rate_limit_key(peer_ip);
         let mut map = match self.buckets.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -163,7 +179,7 @@ fn prune_expired(timestamps: &mut VecDeque<Instant>, now: Instant, window: Durat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::net::Ipv4Addr;
 
     #[test]
     fn constant_time_eq_handles_equal_unequal_empty_and_length_mismatch() {
@@ -194,6 +210,22 @@ mod tests {
         assert_eq!(normalize_peer_ip(v4), v4);
         assert_eq!(normalize_peer_ip(mapped), v4);
         assert_eq!(normalize_peer_ip(pure_v6), pure_v6);
+    }
+
+    #[test]
+    fn ipv6_peers_in_one_64_share_a_rate_limit() {
+        let limiter = PerIpRateLimiter::new(1, Duration::from_secs(10), 16);
+        let t0 = Instant::now();
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert!(limiter
+            .check_and_record_at(ip("2606:4700:0:1::1"), t0)
+            .is_ok());
+        assert!(limiter
+            .check_and_record_at(ip("2606:4700:0:1:dead:beef::2"), t0)
+            .is_err());
+        assert!(limiter
+            .check_and_record_at(ip("2606:4700:0:2::1"), t0)
+            .is_ok());
     }
 
     #[test]

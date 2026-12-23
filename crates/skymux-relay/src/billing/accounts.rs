@@ -1,284 +1,195 @@
-use super::stripe_client::build_rustls_client_config;
+use super::ledger::AnonAccountRecord;
 use super::{now_unix_secs, BillingService};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use ring::digest::{digest, SHA256};
-use tokio_postgres::NoTls;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 use tracing::warn;
 
-const ACTIVE_TOKEN_CACHE_TTL_SECS: u64 = 30;
+const ACTIVE_CACHE_TTL_SECS: u64 = 30;
+/// Short, so a buyer who tried to connect just before paying is let in quickly afterwards.
+const INACTIVE_CACHE_TTL_SECS: u64 = 5;
+const MAX_CACHED_CODES: usize = 4096;
+const LEASE_RECHECK: Duration = Duration::from_secs(30);
+/// Connections one code may hold at once. A client opens 12, and dropped ones can linger for
+/// 90 seconds, so this leaves room for several devices on a bad link but stops public sharing.
+pub(crate) const MAX_CONNECTIONS_PER_CODE: usize = 96;
+/// `SKYMUX` plus 128 bits of hex: the only shape the website and apps generate.
+const CODE_HEX_DIGITS: usize = 32;
 
-#[derive(Debug, Clone)]
-pub struct AnonAccountRecord {
-    pub anon_id_hash: String,
-    pub plan_tier: String,
-    pub active_until_unix: Option<i64>,
-    pub stripe_session_id: Option<String>,
-    pub stripe_subscription_id: Option<String>,
+fn normalize_code(raw_code: &str) -> String {
+    raw_code
+        .trim()
+        .to_ascii_uppercase()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect()
 }
 
 /// Deterministic SHA-256 hash of a Mullvad-style anonymous account code.
 pub fn hash_anon_code(raw_code: &str) -> String {
-    let normalized: String = raw_code
-        .trim()
-        .to_ascii_uppercase()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
-    let input = format!("skymux-anon-v1:{normalized}");
+    let input = format!("skymux-anon-v1:{}", normalize_code(raw_code));
     let d = digest(&SHA256, input.as_bytes());
     d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Validates that a user-supplied anonymous account code matches the `SKYMUX-...` format
-/// accepted by `/mux` relay auth so a user can never pay for an unusable code.
+/// Checks that a code is a full 128-bit `SKYMUX-...` code, so nobody can pay for a mistyped code
+/// or for a short one that a stranger could guess.
 pub fn is_valid_anon_code_format(raw_code: &str) -> bool {
     let trimmed = raw_code.trim();
-    trimmed.len() >= 16
-        && trimmed.len() <= 64
-        && trimmed.to_ascii_uppercase().starts_with("SKYMUX-")
-        && trimmed
+    if trimmed.len() > 64
+        || !trimmed
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return false;
+    }
+    let normalized = normalize_code(trimmed);
+    let Some(hex) = normalized.strip_prefix("SKYMUX") else {
+        return false;
+    };
+    let distinct = hex.bytes().collect::<std::collections::HashSet<_>>().len();
+    hex.len() == CODE_HEX_DIGITS && hex.bytes().all(|b| b.is_ascii_hexdigit()) && distinct >= 4
+}
+
+#[derive(Default)]
+pub(crate) struct AccessCache {
+    /// `anon_id_hash -> (active_until_unix, cached_at_unix)`
+    entries: HashMap<String, (i64, u64)>,
+}
+
+impl AccessCache {
+    fn fresh(&self, hash: &str, now: u64) -> Option<bool> {
+        let &(until, cached_at) = self.entries.get(hash)?;
+        let active = until > now as i64;
+        let ttl = if active {
+            ACTIVE_CACHE_TTL_SECS
+        } else {
+            INACTIVE_CACHE_TTL_SECS
+        };
+        (now.saturating_sub(cached_at) < ttl).then_some(active)
+    }
+
+    fn insert(&mut self, hash: String, until: i64, now: u64) {
+        if self.entries.len() >= MAX_CACHED_CODES {
+            // Made-up codes must not push out paying ones.
+            self.entries.retain(|_, (until, _)| *until > now as i64);
+            if self.entries.len() >= MAX_CACHED_CODES {
+                self.entries.clear();
+            }
+        }
+        self.entries.insert(hash, (until, now));
+    }
+}
+
+/// Permission for one relay connection, bought with a pass. Dropping it frees its slot.
+pub struct PassLease {
+    billing: Arc<BillingService>,
+    anon_id_hash: String,
+}
+
+impl PassLease {
+    /// Resolves when the pass has expired or was refunded.
+    pub async fn ended(&self) {
+        loop {
+            tokio::time::sleep(LEASE_RECHECK).await;
+            if !self.billing.is_active_hash(&self.anon_id_hash).await {
+                return;
+            }
+        }
+    }
+}
+
+impl Drop for PassLease {
+    fn drop(&mut self) {
+        let mut open = lock(&self.billing.open_connections);
+        if let Some(count) = open.get_mut(&self.anon_id_hash) {
+            *count -= 1;
+            if *count == 0 {
+                open.remove(&self.anon_id_hash);
+            }
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl BillingService {
-    async fn connect_pg(&self) -> Result<Option<tokio_postgres::Client>> {
-        let Some(url) = self.db_url.as_deref() else {
-            return Ok(None);
-        };
-        let use_tls = !url.contains("sslmode=disable");
-        if use_tls {
-            let tls_cfg = build_rustls_client_config();
-            let tls = tokio_postgres_rustls::MakeRustlsConnect::new(tls_cfg);
-            let (client, conn) = tokio_postgres::connect(url, tls)
-                .await
-                .context("PostgreSQL TLS connect failed")?;
-            tokio::spawn(async move {
-                if let Err(e) = conn.await {
-                    warn!(error = %e, "postgres TLS connection ended");
-                }
-            });
-            Ok(Some(client))
-        } else {
-            let (client, conn) = tokio_postgres::connect(url, NoTls)
-                .await
-                .context("PostgreSQL connect failed")?;
-            tokio::spawn(async move {
-                if let Err(e) = conn.await {
-                    warn!(error = %e, "postgres connection ended");
-                }
-            });
-            Ok(Some(client))
+    pub async fn account(&self, anon_id_hash: &str) -> Result<AnonAccountRecord> {
+        self.ledger.account(anon_id_hash).await
+    }
+
+    /// Admits one relay connection if `raw_token` is an account code with time left on it.
+    pub async fn admit(self: &Arc<Self>, raw_token: &str) -> Option<PassLease> {
+        if !is_valid_anon_code_format(raw_token) {
+            return None;
+        }
+        let anon_id_hash = hash_anon_code(raw_token);
+        if !self.is_active_hash(&anon_id_hash).await {
+            return None;
+        }
+        {
+            let mut open = lock(&self.open_connections);
+            let count = open.entry(anon_id_hash.clone()).or_insert(0);
+            if *count >= MAX_CONNECTIONS_PER_CODE {
+                return None;
+            }
+            *count += 1;
+        }
+        Some(PassLease {
+            billing: self.clone(),
+            anon_id_hash,
+        })
+    }
+
+    async fn is_active_hash(&self, anon_id_hash: &str) -> bool {
+        let now = now_unix_secs();
+        if let Some(active) = lock(&self.access_cache).fresh(anon_id_hash, now) {
+            return active;
+        }
+        match self.ledger.account(anon_id_hash).await {
+            Ok(record) => {
+                let until = record.active_until_unix.unwrap_or(0);
+                lock(&self.access_cache).insert(anon_id_hash.to_string(), until, now);
+                until > now as i64
+            }
+            Err(e) => {
+                // A database hiccup must not cut off someone whose paid time we already saw.
+                warn!(error = %e, "could not check a pass; using the last known expiry");
+                lock(&self.access_cache)
+                    .entries
+                    .get(anon_id_hash)
+                    .is_some_and(|&(until, _)| until > now as i64)
+            }
         }
     }
 
-    pub async fn ensure_schema(&self) -> Result<()> {
-        let Some(client) = self.connect_pg().await? else {
-            return Ok(());
-        };
-        client
-            .batch_execute(
-                "CREATE TABLE IF NOT EXISTS public.anon_accounts (
-                    anon_id_hash TEXT PRIMARY KEY,
-                    plan_tier TEXT NOT NULL DEFAULT 'free',
-                    active_until TIMESTAMPTZ,
-                    stripe_session_id TEXT,
-                    stripe_subscription_id TEXT,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                );",
-            )
+    pub(crate) fn forget_cached_access(&self, anon_id_hash: &str) {
+        lock(&self.access_cache).entries.remove(anon_id_hash);
+    }
+}
+
+#[cfg(test)]
+impl BillingService {
+    /// Records a one-hour pass as if it had been paid for, and returns its code.
+    pub(crate) async fn sell_test_pass(&self) -> String {
+        use crate::billing::ledger::{Grant, Term};
+        let (code, hash) = self.generate_anon_code().unwrap();
+        self.ledger
+            .record_grant(Grant {
+                grant_id: format!("cs_{hash}"),
+                anon_id_hash: hash.clone(),
+                plan_tier: "flight_pass".to_string(),
+                payment_intent: Some(format!("pi_{hash}")),
+                granted_at: now_unix_secs() as i64,
+                term: Term::Duration { secs: 3600 },
+            })
             .await
-            .context("failed to ensure public.anon_accounts table")?;
-        Ok(())
-    }
-
-    pub async fn create_or_touch_anon_account(
-        &self,
-        anon_id_hash: &str,
-    ) -> Result<AnonAccountRecord> {
-        if let Some(client) = self.connect_pg().await? {
-            let row = client
-                .query_one(
-                    "INSERT INTO public.anon_accounts (anon_id_hash)
-                     VALUES ($1)
-                     ON CONFLICT (anon_id_hash) DO UPDATE SET updated_at = NOW()
-                     RETURNING anon_id_hash, plan_tier,
-                               EXTRACT(EPOCH FROM active_until)::BIGINT AS active_until_unix,
-                               stripe_session_id, stripe_subscription_id",
-                    &[&anon_id_hash],
-                )
-                .await?;
-            return Ok(AnonAccountRecord {
-                anon_id_hash: row.get(0),
-                plan_tier: row.get(1),
-                active_until_unix: row.get(2),
-                stripe_session_id: row.get(3),
-                stripe_subscription_id: row.get(4),
-            });
-        }
-
-        let mut map = self.mem_fallback.lock().await;
-        let rec = map
-            .entry(anon_id_hash.to_string())
-            .or_insert_with(|| AnonAccountRecord {
-                anon_id_hash: anon_id_hash.to_string(),
-                plan_tier: "free".to_string(),
-                active_until_unix: None,
-                stripe_session_id: None,
-                stripe_subscription_id: None,
-            });
-        Ok(rec.clone())
-    }
-
-    pub async fn get_anon_account(&self, anon_id_hash: &str) -> Result<Option<AnonAccountRecord>> {
-        if let Some(client) = self.connect_pg().await? {
-            let opt = client
-                .query_opt(
-                    "SELECT anon_id_hash, plan_tier,
-                            EXTRACT(EPOCH FROM active_until)::BIGINT AS active_until_unix,
-                            stripe_session_id, stripe_subscription_id
-                     FROM public.anon_accounts
-                     WHERE anon_id_hash = $1",
-                    &[&anon_id_hash],
-                )
-                .await?;
-            return Ok(opt.map(|row| AnonAccountRecord {
-                anon_id_hash: row.get(0),
-                plan_tier: row.get(1),
-                active_until_unix: row.get(2),
-                stripe_session_id: row.get(3),
-                stripe_subscription_id: row.get(4),
-            }));
-        }
-
-        let map = self.mem_fallback.lock().await;
-        Ok(map.get(anon_id_hash).cloned())
-    }
-
-    /// Returns `true` if `raw_token` is a `SKYMUX-...` anonymous account code with an active paid plan.
-    pub async fn is_active_anon_token(&self, raw_token: &str) -> bool {
-        let trimmed = raw_token.trim();
-        if !trimmed.to_ascii_uppercase().starts_with("SKYMUX-") || trimmed.len() < 16 {
-            return false;
-        }
-        let hash = hash_anon_code(trimmed);
-        let now_u64 = now_unix_secs();
-        let now = now_u64 as i64;
-        {
-            let cache = self.active_token_cache.lock().await;
-            if let Some(&(active_until, cached_at)) = cache.get(&hash) {
-                if now_u64.saturating_sub(cached_at) < ACTIVE_TOKEN_CACHE_TTL_SECS {
-                    return active_until > now;
-                }
-            }
-        }
-        match self.get_anon_account(&hash).await {
-            Ok(Some(rec)) => {
-                let until = rec.active_until_unix.unwrap_or(0);
-                let mut cache = self.active_token_cache.lock().await;
-                if cache.len() >= 1024 {
-                    cache.clear();
-                }
-                cache.insert(hash, (until, now_u64));
-                until > now
-            }
-            _ => false,
-        }
-    }
-
-    pub async fn revoke_anon_plan(&self, anon_id_hash: &str) -> Result<()> {
-        {
-            let mut cache = self.active_token_cache.lock().await;
-            cache.remove(anon_id_hash);
-        }
-        if let Some(client) = self.connect_pg().await? {
-            client
-                .execute(
-                    "UPDATE public.anon_accounts
-                     SET plan_tier = 'free', active_until = NOW(), updated_at = NOW()
-                     WHERE anon_id_hash = $1",
-                    &[&anon_id_hash],
-                )
-                .await?;
-            return Ok(());
-        }
-        let mut map = self.mem_fallback.lock().await;
-        if let Some(rec) = map.get_mut(anon_id_hash) {
-            rec.plan_tier = "free".to_string();
-            rec.active_until_unix = Some(now_unix_secs() as i64);
-        }
-        Ok(())
-    }
-
-    pub async fn activate_anon_plan(
-        &self,
-        anon_id_hash: &str,
-        plan_tier: &str,
-        active_until_unix: i64,
-        stripe_session_id: Option<&str>,
-        stripe_subscription_id: Option<&str>,
-    ) -> Result<AnonAccountRecord> {
-        if let Some(client) = self.connect_pg().await? {
-            let until_f64 = active_until_unix as f64;
-            let row = client
-                .query_one(
-                    "INSERT INTO public.anon_accounts (
-                        anon_id_hash, plan_tier, active_until,
-                        stripe_session_id, stripe_subscription_id, updated_at
-                     )
-                     VALUES ($1, $2, to_timestamp($3), $4, $5, NOW())
-                     ON CONFLICT (anon_id_hash) DO UPDATE SET
-                        plan_tier = EXCLUDED.plan_tier,
-                        active_until = GREATEST(
-                            COALESCE(public.anon_accounts.active_until, NOW()),
-                            EXCLUDED.active_until
-                        ),
-                        stripe_session_id = COALESCE(EXCLUDED.stripe_session_id, public.anon_accounts.stripe_session_id),
-                        stripe_subscription_id = COALESCE(EXCLUDED.stripe_subscription_id, public.anon_accounts.stripe_subscription_id),
-                        updated_at = NOW()
-                     RETURNING anon_id_hash, plan_tier,
-                               EXTRACT(EPOCH FROM active_until)::BIGINT AS active_until_unix,
-                               stripe_session_id, stripe_subscription_id",
-                    &[
-                        &anon_id_hash,
-                        &plan_tier,
-                        &until_f64,
-                        &stripe_session_id,
-                        &stripe_subscription_id,
-                    ],
-                )
-                .await?;
-            return Ok(AnonAccountRecord {
-                anon_id_hash: row.get(0),
-                plan_tier: row.get(1),
-                active_until_unix: row.get(2),
-                stripe_session_id: row.get(3),
-                stripe_subscription_id: row.get(4),
-            });
-        }
-
-        let mut map = self.mem_fallback.lock().await;
-        let now = now_unix_secs() as i64;
-        let rec = map
-            .entry(anon_id_hash.to_string())
-            .or_insert_with(|| AnonAccountRecord {
-                anon_id_hash: anon_id_hash.to_string(),
-                plan_tier: "free".to_string(),
-                active_until_unix: None,
-                stripe_session_id: None,
-                stripe_subscription_id: None,
-            });
-        rec.plan_tier = plan_tier.to_string();
-        let prev = rec.active_until_unix.unwrap_or(now);
-        rec.active_until_unix = Some(prev.max(active_until_unix));
-        if let Some(sid) = stripe_session_id {
-            rec.stripe_session_id = Some(sid.to_string());
-        }
-        if let Some(sub) = stripe_subscription_id {
-            rec.stripe_subscription_id = Some(sub.to_string());
-        }
-        Ok(rec.clone())
+            .unwrap();
+        code
     }
 }
 
@@ -294,5 +205,72 @@ mod tests {
         assert_eq!(h1, h2);
         assert!(is_valid_sha256_hex(&h1));
         assert_ne!(h1, hash_anon_code("SKYMUX-ABCD-1235"));
+    }
+
+    #[test]
+    fn only_full_strength_codes_are_accepted() {
+        let (code, _) = BillingService::new_with_db_url(None)
+            .generate_anon_code()
+            .unwrap();
+        assert!(is_valid_anon_code_format(&code));
+        assert!(is_valid_anon_code_format(&code.to_lowercase()));
+        for weak in [
+            "short",
+            "SKYMUX-MYVACATION",
+            "SKYMUX-0000-0000-0000-0000-0000-0000-0000-0000",
+            "NOTSKYMUX-1234-5678-9012",
+            &code[..code.len() - 1],
+        ] {
+            assert!(!is_valid_anon_code_format(weak), "{weak}");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_code_cannot_hold_unlimited_connections() {
+        let svc = Arc::new(BillingService::new_with_db_url(None));
+        let code = svc.sell_test_pass().await;
+        let mut leases = Vec::new();
+        for _ in 0..MAX_CONNECTIONS_PER_CODE {
+            leases.push(svc.admit(&code).await.expect("within the limit"));
+        }
+        assert!(svc.admit(&code).await.is_none());
+        leases.pop();
+        assert!(svc.admit(&code).await.is_some());
+        drop(leases);
+        assert!(lock(&svc.open_connections).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn open_connection_ends_after_a_refund() {
+        let svc = Arc::new(BillingService::new_with_db_url(None));
+        let code = svc.sell_test_pass().await;
+        let lease = svc.admit(&code).await.unwrap();
+        let still_open = tokio::time::timeout(Duration::from_secs(300), lease.ended()).await;
+        assert!(still_open.is_err());
+
+        let hash = hash_anon_code(&code);
+        for changed in svc
+            .ledger
+            .record_refund(&format!("pi_{hash}"))
+            .await
+            .unwrap()
+        {
+            svc.forget_cached_access(&changed);
+        }
+        tokio::time::timeout(Duration::from_secs(60), lease.ended())
+            .await
+            .expect("refunded pass must disconnect");
+    }
+
+    #[tokio::test]
+    async fn database_outage_keeps_known_passes_and_refuses_unknown_ones() {
+        // Nothing listens on port 1, so every query fails.
+        let url = "postgres://x@127.0.0.1:1/x?sslmode=disable".to_string();
+        let svc = Arc::new(BillingService::new_with_db_url(Some(url)));
+        let (code, hash) = svc.generate_anon_code().unwrap();
+        assert!(svc.admit(&code).await.is_none());
+        let now = now_unix_secs();
+        lock(&svc.access_cache).insert(hash, now as i64 + 600, now - 120);
+        assert!(svc.admit(&code).await.is_some());
     }
 }

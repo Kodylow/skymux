@@ -1,0 +1,50 @@
+# How SkyMux works
+
+## Why airplane Wi-Fi feels slow
+
+A geostationary satellite sits about 22,236 miles up, so one round trip takes roughly 600 ms. Opening a secure site normally takes several round trips in a row: look up the address, connect, agree on encryption, then ask for the page. That is about two seconds before anything appears.
+
+Two other things make it worse. A large download can hold up everything queued behind it. And a connection can freeze during a satellite handover without being closed, so the browser waits until it gives up.
+
+## Relay Mode
+
+```mermaid
+flowchart LR
+    Apps["Browser and apps"] --> Proxy["SkyMux on your device<br/>HTTP 8080, SOCKS5 1080"]
+    Proxy -->|"several open connections<br/>over satellite"| Relay["Your relay<br/>on the ground"]
+    Relay --> Web["Websites"]
+```
+
+SkyMux runs a small proxy on your device and keeps several encrypted connections, called *carriers*, open to the relay. The phone and Mac apps use 8. The command line uses 12 unless you set `--carriers`.
+
+| Problem | What SkyMux does |
+| --- | --- |
+| Connecting to each site costs a round trip | It sends the request to connect and the site's first encrypted message together. The relay looks up the address and connects from the ground. |
+| Downloads hold up small requests | The first 8 KiB each request sends goes ahead of bulk data. |
+| A connection freezes silently | It checks each carrier every 750 ms, and replaces one that has been silent for at least 1.6 seconds, or 2.3 times its usual delay if that is longer. New requests carry on over the others, but a download in progress on that carrier is cut off. |
+| A new request gets stuck | It sends the site's first encrypted message on two carriers and uses whichever answers first. |
+
+There are two kinds of relay connection:
+
+- **WebSocket** (`wss://`), signed in with a token. It looks like ordinary HTTPS on port 443 and works behind any web host.
+- **mTLS**, signed in with certificates you generate. It needs a server where you control the port.
+
+## Direct Mode
+
+Direct Mode uses no relay. It remembers site addresses and refreshes them in the background. If a connection takes too long to open, it starts another and uses the first to succeed. That helps when Wi-Fi drops packets. We have measured no speedup when nothing is lost. It does not make downloads faster, cannot remove the satellite's delay and cannot rescue a page that stalls halfway. [Measured results](benchmarks.md#direct-mode).
+
+## What the relay can see
+
+- Website encryption runs from your browser to the site. The relay passes the encrypted data along and does not decrypt it.
+- The relay does see each site's name and port, the timing and the amount of data. With default settings it does not log them.
+- By default it connects only to port 443 on public addresses. It refuses private networks, loopback and cloud metadata addresses.
+
+**Edge mode is the exception.** An optional faster path (`--accel-listen` on the client, `--allow-edge-tls` on the relay) has the relay fetch pages itself, so the relay can read those requests and replies. It is off by default. `--allow-edge-tls` also lifts the port limit, lets the relay remember site addresses for 60 seconds, and allows logging of addresses. Use it only on a relay you run yourself.
+
+## What is stored on your device
+
+- Android encrypts the relay token with Android Keystore.
+- iOS and macOS keep it in the Keychain.
+- On the command line, pass it with `SKYMUX_AUTH_TOKEN` or `--auth-token-file`, so it does not show in the process list.
+
+The local proxy listens only on your own device unless you [share it](self-hosting.md#share-one-connection-with-other-devices). See the [threat model](../threat_model.md) for the full security design.

@@ -1,59 +1,106 @@
 name: Build Android APK
 
+# Version tags go through release.yml, which calls this workflow with release: true.
 on:
   push:
     branches: [main]
-    tags:
-      - "v*"
-  pull_request:
-    paths:
-      - "crates/**"
+    paths: &paths
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
+      - "crates/skymux-ffi/**"
+      - "crates/skymux-client/**"
+      - "crates/skymux-core/**"
+      - "crates/skymux-proto/**"
+      - "!crates/*/tests/**"
       - "mobile/android/**"
+      - ".github/actions/rust/**"
       - ".github/workflows/android-apk.yml"
+  pull_request:
+    paths: *paths
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: Require release signing and also build the Google Play bundle.
+        type: boolean
+        default: false
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+      ANDROID_KEYSTORE_PASSWORD:
+      ANDROID_KEY_ALIAS:
+      ANDROID_KEY_PASSWORD:
+
+concurrency:
+  group: ${{ github.workflow }}-android-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Exact versions, so the same commit builds the same way later.
+  NDK_VERSION: 27.3.13750724
+  CMAKE_VERSION: 3.22.1
+  CARGO_NDK_VERSION: 4.1.2
 
 jobs:
   android-apk:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Set up Rust + Android targets
-        uses: dtolnay/rust-toolchain@stable
+      # Falls back to the newest older cache, so editing one Gradle file doesn't make every open
+      # pull request download everything again. Only main saves.
+      - name: Restore the Gradle cache
+        id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &gradle-paths |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('mobile/android/**/*.gradle.kts', 'mobile/android/gradle.properties', 'mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+
+      - uses: ./.github/actions/rust
         with:
           targets: aarch64-linux-android,x86_64-linux-android
+          cache-key: android
 
+      # Does nothing when the restored cache already holds this version.
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: cargo install cargo-ndk --locked --version "$CARGO_NDK_VERSION"
+
+      - name: Install the pinned NDK and CMake
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -d "$ANDROID_HOME/ndk/$NDK_VERSION" ] || missing+=("ndk;$NDK_VERSION")
+          [ -d "$ANDROID_HOME/cmake/$CMAKE_VERSION" ] || missing+=("cmake;$CMAKE_VERSION")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            # sdkmanager closing its input early must not fail the step through pipefail.
+            (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "${missing[@]}" >/dev/null
+          fi
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
 
       - name: Build libskymux_ffi.so (arm64-v8a + x86_64)
-        run: |
-          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          NDK_DIR="$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -n 1)"
-          if [ -z "$NDK_DIR" ]; then
-            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006"
-            NDK_DIR="$SDK/ndk/27.1.12297006"
-          fi
-          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "cmake;3.22.1" "platforms;android-34" "build-tools;34.0.0" >/dev/null
-          echo "Using NDK: $NDK_DIR"
-          ANDROID_NDK_HOME="$NDK_DIR" ./mobile/android/build-android-lib.sh
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.9
+        run: ./mobile/android/build-android-lib.sh
 
       - name: Prepare Android release signing (optional)
         id: signing
         env:
+          RELEASE: ${{ inputs.release }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -67,6 +114,10 @@ jobs:
           [ -n "$ANDROID_KEY_PASSWORD" ] && count=$((count + 1))
 
           if [ "$count" -eq 0 ]; then
+            if [ "$RELEASE" = "true" ]; then
+              echo "::error::A release needs the ANDROID_* signing secrets."
+              exit 1
+            fi
             echo "Signing secrets not configured; building unsigned release APK."
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -85,21 +136,23 @@ jobs:
           echo "signed=true" >> "$GITHUB_OUTPUT"
           echo "Android release signing configured."
 
-      - name: Run Android unit tests and assemble release & debug APKs
+      # The debug APK is only a fallback for builds that can't be signed.
+      - name: Run unit tests and assemble the APK
         env:
           ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          cd mobile/android
-          ./gradlew testReleaseUnitTest assembleRelease assembleDebug
+          DEBUG_TASK: ${{ steps.signing.outputs.signed != 'true' && 'assembleDebug' || '' }}
+        working-directory: mobile/android
+        run: ./gradlew --build-cache --parallel testDebugUnitTest assembleRelease ${DEBUG_TASK:+"$DEBUG_TASK"}
 
-      - name: Remove temporary release keystore
-        if: always() && steps.signing.outputs.keystore_path != ''
-        env:
-          KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
-        run: rm -f "$KEYSTORE_PATH"
+      - name: Save the Gradle cache
+        if: github.event_name != 'pull_request' && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *gradle-paths
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
       - name: Verify R8 preserved SkyMuxBridge JNI symbols in release APK
         run: |
@@ -116,66 +169,36 @@ jobs:
           fi
           "$APKSIGNER" verify --verbose mobile/android/app/build/outputs/apk/release/app-release.apk
 
-      - name: Upload R8 release mapping artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: skymux-android-release-mapping
-          path: mobile/android/app/build/outputs/mapping/release/mapping.txt
-          if-no-files-found: error
-          retention-days: 90
-
-      - name: Upload signed release APK artifact
-        if: steps.signing.outputs.signed == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: skymux-android-release-apk
-          path: mobile/android/app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
-          retention-days: 90
-
-      - name: Upload sideloadable debug APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: skymux-android-debug-apk
-          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Publish GitHub Release on version tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Build and check the signed Google Play bundle
+        if: inputs.release
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          SIGNED: ${{ steps.signing.outputs.signed }}
-        run: |
-          set -euo pipefail
-          STAGE="$RUNNER_TEMP/release-assets"
-          mkdir -p "$STAGE"
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./mobile/android/build-play-bundle.sh
 
-          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk \
-            "$STAGE/skymux-${TAG}-android-debug.apk"
-          cp mobile/android/app/build/outputs/mapping/release/mapping.txt \
-            "$STAGE/skymux-${TAG}-r8-mapping.txt"
+      - name: Remove temporary release keystore
+        if: always() && steps.signing.outputs.keystore_path != ''
+        env:
+          KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+        run: rm -f "$KEYSTORE_PATH"
 
-          if [ "$SIGNED" = "true" ]; then
-            cp mobile/android/app/build/outputs/apk/release/app-release.apk \
-              "$STAGE/skymux-${TAG}-android-release.apk"
-            INSTALL_NOTE="Download **skymux-${TAG}-android-release.apk** (signed release build, R8-minified) directly on your Android device."
-          else
-            cp mobile/android/app/build/outputs/apk/debug/app-debug.apk \
-              "$STAGE/skymux-${TAG}-android-sideload.apk"
-            INSTALL_NOTE="Download **skymux-${TAG}-android-sideload.apk** directly on your Android device (signed with the Android debug key for immediate sideloading; configure ANDROID_KEYSTORE_* repo secrets to publish a Play-signed release APK)."
-          fi
+      - name: Upload APK and R8 mapping
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skymux-android
+          path: |
+            mobile/android/app/build/outputs/apk/**/*.apk
+            mobile/android/app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
+          retention-days: ${{ inputs.release && 90 || 14 }}
 
-          (cd "$STAGE" && sha256sum skymux-* > SHA256SUMS.txt)
-
-          NOTES="$(printf '## SkyMux %s (Android)\n\n%s\n\nIncludes `arm64-v8a` and `x86_64` `libskymux_ffi.so` with verified JNI symbols and `SHA256SUMS.txt`.\n' "$TAG" "$INSTALL_NOTE")"
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$STAGE"/* --clobber
-            gh release edit "$TAG" --notes "$NOTES"
-          else
-            gh release create "$TAG" "$STAGE"/* \
-              --title "SkyMux ${TAG}" \
-              --notes "$NOTES"
-          fi
+      - name: Upload Google Play bundle
+        if: inputs.release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skymux-android-play-bundle
+          path: mobile/android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 90

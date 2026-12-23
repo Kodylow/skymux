@@ -1,10 +1,19 @@
 use super::accounts::{hash_anon_code, is_valid_anon_code_format};
-use super::{now_unix_secs, BillingService};
+use super::checkout::{is_checkout_session_id, CheckoutError, SessionOutcome};
+use super::webhook::WebhookError;
+use super::BillingService;
+use serde_json::{json, Value};
 use tracing::warn;
 
 const LANDING_HTML: &str = include_str!("../landing.html");
 const PRICING_HTML: &str = include_str!("assets/pricing.html");
 const CHECKOUT_SUCCESS_HTML: &str = include_str!("assets/checkout_success.html");
+const PRIVACY_HTML: &str = include_str!("assets/privacy.html");
+
+/// Contact address on `/privacy`. The page and every link to it stay hidden until this is set,
+/// so a policy without a contact is never published.
+const SUPPORT_EMAIL_ENV: &str = "SKYMUX_SUPPORT_EMAIL";
+const PRIVACY_LINK_SLOT: &str = "<!--privacy-link-->";
 
 /// Returns `true` if the HTTP path belongs to SkyMux's pure-Rust landing & anonymous billing routes.
 pub fn is_billing_path(path: &str) -> bool {
@@ -12,12 +21,14 @@ pub fn is_billing_path(path: &str) -> bool {
         path,
         "/landing"
             | "/pricing"
+            | "/privacy"
             | "/checkout/success"
             | "/checkout/cancel"
             | "/api/billing/plans"
             | "/api/billing/anon-account"
             | "/api/billing/checkout"
             | "/api/billing/claim-session"
+            | "/api/billing/cancel"
             | "/api/billing/status"
             | "/api/stripe/webhook"
     )
@@ -29,7 +40,7 @@ pub async fn handle_billing_request(
     peer_ip: std::net::IpAddr,
     method: &str,
     path: &str,
-    query: &str,
+    _query: &str,
     headers: &[(String, String)],
     body: &[u8],
 ) -> (&'static str, &'static str, Vec<u8>) {
@@ -41,314 +52,342 @@ pub async fn handle_billing_request(
         ("GET", "/landing") => (
             "200 OK",
             "text/html; charset=utf-8",
-            LANDING_HTML.as_bytes().to_vec(),
+            with_privacy_link(LANDING_HTML, support_email().is_some()),
         ),
+        ("GET" | "HEAD", "/privacy") => match support_email() {
+            Some(_) if method == "HEAD" => ("200 OK", "text/html; charset=utf-8", Vec::new()),
+            Some(email) => (
+                "200 OK",
+                "text/html; charset=utf-8",
+                privacy_page(&email).into_bytes(),
+            ),
+            None => json_response(error("404 Not Found", "Not found")),
+        },
         ("GET", "/pricing") | ("GET", "/checkout/cancel") => (
             "200 OK",
             "text/html; charset=utf-8",
-            PRICING_HTML.as_bytes().to_vec(),
+            with_privacy_link(PRICING_HTML, support_email().is_some()),
         ),
         ("GET", "/checkout/success") => (
             "200 OK",
             "text/html; charset=utf-8",
             CHECKOUT_SUCCESS_HTML.as_bytes().to_vec(),
         ),
-        ("GET", "/api/billing/plans") => match billing.list_or_seed_plans(false).await {
-            Ok(plans) => {
-                let list: Vec<serde_json::Value> = plans.iter().map(|p| p.to_json()).collect();
-                let payload = serde_json::json!({
-                    "ok": true,
-                    "zero_pii": true,
-                    "plans": list,
-                })
-                .to_string();
-                (
-                    "200 OK",
-                    "application/json",
-                    format!("{payload}\n").into_bytes(),
-                )
+        ("GET", "/api/billing/plans") => json_response(plans(billing).await),
+        ("POST", "/api/stripe/webhook") => json_response(webhook(billing, headers, body).await),
+        ("GET", "/api/billing/status") => {
+            let allowed = billing.read_rate_limit.check_and_record(peer_ip).is_ok();
+            json_response(if allowed {
+                status(billing, headers).await
+            } else {
+                too_many_requests()
+            })
+        }
+        ("POST", "/api/billing/anon-account") => json_response(anon_account(billing)),
+        (
+            "POST",
+            "/api/billing/checkout" | "/api/billing/claim-session" | "/api/billing/cancel",
+        ) => {
+            if billing.write_rate_limit.check_and_record(peer_ip).is_err() {
+                return json_response(too_many_requests());
             }
+            let Ok(request) = serde_json::from_slice::<Value>(body) else {
+                return json_response(error("400 Bad Request", "Invalid JSON body"));
+            };
+            json_response(match path {
+                "/api/billing/checkout" => checkout(billing, headers, &request).await,
+                "/api/billing/cancel" => cancel(billing, &request).await,
+                _ => claim_session(billing, &request).await,
+            })
+        }
+        _ => json_response(error("404 Not Found", "Not found")),
+    }
+}
+
+fn support_email() -> Option<String> {
+    parse_support_email(&std::env::var(SUPPORT_EMAIL_ENV).ok()?)
+}
+
+/// Accepts plain addresses only. The value goes into HTML, so anything unusual is refused.
+fn parse_support_email(raw: &str) -> Option<String> {
+    let email = raw.trim();
+    let (local, domain) = email.split_once('@')?;
+    let plain = |s: &str, extra: &[u8]| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
+    };
+    (plain(local, b"._+-") && plain(domain, b".-") && domain.contains('.'))
+        .then(|| email.to_string())
+}
+
+fn privacy_page(email: &str) -> String {
+    PRIVACY_HTML.replace("{{SUPPORT_EMAIL}}", email)
+}
+
+fn with_privacy_link(page: &str, published: bool) -> Vec<u8> {
+    let link = if published {
+        r#"<a href="/privacy">Privacy</a>"#
+    } else {
+        ""
+    };
+    page.replace(PRIVACY_LINK_SLOT, link).into_bytes()
+}
+
+type ApiResponse = (&'static str, Value);
+
+const INVALID_CODE: &str = "That code is incomplete. Paste the full SKYMUX-... code.";
+const TRY_AGAIN: &str = "Something went wrong on our side. Please try again in a moment.";
+
+fn json_response((status, body): ApiResponse) -> (&'static str, &'static str, Vec<u8>) {
+    (status, "application/json", format!("{body}\n").into_bytes())
+}
+
+/// `message` is shown to buyers. Internal details belong in the log, never here.
+fn error(status: &'static str, message: &str) -> ApiResponse {
+    (status, json!({ "ok": false, "error": message }))
+}
+
+fn too_many_requests() -> ApiResponse {
+    error(
+        "429 Too Many Requests",
+        "Too many billing requests; retry shortly",
+    )
+}
+
+async fn plans(billing: &BillingService) -> ApiResponse {
+    match billing.list_or_seed_plans(false).await {
+        Ok(plans) => {
+            let list: Vec<Value> = plans.iter().map(|p| p.to_json()).collect();
+            (
+                "200 OK",
+                json!({ "ok": true, "zero_pii": true, "plans": list }),
+            )
+        }
+        Err(e) => {
+            warn!(error = %e, "failed to list Stripe plans");
+            error(
+                "502 Bad Gateway",
+                "Plans are unavailable right now. Please try again in a moment.",
+            )
+        }
+    }
+}
+
+/// Creates a code without storing anything. It gets a database row once it is paid for.
+fn anon_account(billing: &BillingService) -> ApiResponse {
+    match billing.generate_anon_code() {
+        Ok((code, hash)) => (
+            "200 OK",
+            json!({
+                "ok": true,
+                "account_code": code,
+                "anon_id_prefix": &hash[..12],
+                "zero_pii": true,
+                "warning": "Save this code on your device. SkyMux stores only its SHA-256 hash and cannot recover lost codes."
+            }),
+        ),
+        Err(e) => {
+            warn!(error = %e, "could not generate an account code");
+            error("500 Internal Server Error", TRY_AGAIN)
+        }
+    }
+}
+
+async fn checkout(
+    billing: &BillingService,
+    headers: &[(String, String)],
+    request: &Value,
+) -> ApiResponse {
+    let Some(price_id) = request.get("price_id").and_then(Value::as_str) else {
+        return error("400 Bad Request", "price_id is required");
+    };
+    let existing = request
+        .get("account_code")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let (raw_code, newly_generated) = match existing {
+        Some(code) if is_valid_anon_code_format(code) => (code.to_string(), false),
+        Some(_) => return error("400 Bad Request", INVALID_CODE),
+        None => match billing.generate_anon_code() {
+            Ok((code, _)) => (code, true),
             Err(e) => {
-                warn!(error = %e, "failed to list Stripe plans");
-                let payload = serde_json::json!({
-                    "ok": false,
-                    "error": e.to_string(),
-                })
-                .to_string();
-                (
-                    "502 Bad Gateway",
-                    "application/json",
-                    format!("{payload}\n").into_bytes(),
-                )
+                warn!(error = %e, "could not generate an account code");
+                return error("500 Internal Server Error", TRY_AGAIN);
             }
         },
-        ("POST", "/api/billing/anon-account") => {
-            if !billing.check_write_rate_limit(peer_ip).await {
-                return (
-                    "429 Too Many Requests",
-                    "application/json",
-                    b"{\"ok\":false,\"error\":\"Too many billing requests; retry shortly\"}\n"
-                        .to_vec(),
-                );
+    };
+    let anon_id_hash = hash_anon_code(&raw_code);
+    let origin = public_origin(headers);
+    match billing
+        .create_anonymous_checkout(&anon_id_hash, price_id, &origin)
+        .await
+    {
+        Ok((url, session_id)) => {
+            let mut body = json!({
+                "ok": true,
+                "url": url,
+                "session_id": session_id,
+                "anon_id_prefix": &anon_id_hash[..12],
+                "zero_pii": true,
+            });
+            if newly_generated {
+                body["account_code"] = Value::String(raw_code);
             }
-            match billing.generate_anon_code() {
-                Ok((code, hash)) => {
-                    if let Err(e) = billing.create_or_touch_anon_account(&hash).await {
-                        warn!(error = %e, "failed to persist anon account hash");
-                        return (
-                            "503 Service Unavailable",
-                            "application/json",
-                            b"{\"ok\":false,\"error\":\"Temporary storage error; please retry\"}\n"
-                                .to_vec(),
-                        );
-                    }
-                    let payload = serde_json::json!({
-                        "ok": true,
-                        "account_code": code,
-                        "anon_id_prefix": &hash[..12],
-                        "zero_pii": true,
-                        "warning": "Save this code on your device. SkyMux stores only its SHA-256 hash and cannot recover lost codes."
-                    })
-                    .to_string();
-                    (
-                        "200 OK",
-                        "application/json",
-                        format!("{payload}\n").into_bytes(),
-                    )
-                }
-                Err(e) => (
-                    "500 Internal Server Error",
-                    "application/json",
-                    serde_json::json!({ "ok": false, "error": e.to_string() })
-                        .to_string()
-                        .into_bytes(),
-                ),
-            }
+            ("200 OK", body)
         }
-        ("POST", "/api/billing/checkout") => {
-            if !billing.check_write_rate_limit(peer_ip).await {
-                return (
-                    "429 Too Many Requests",
-                    "application/json",
-                    b"{\"ok\":false,\"error\":\"Too many billing requests; retry shortly\"}\n"
-                        .to_vec(),
-                );
-            }
-            let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(body) else {
-                return (
-                    "400 Bad Request",
-                    "application/json",
-                    b"{\"ok\":false,\"error\":\"Invalid JSON body\"}\n".to_vec(),
-                );
-            };
-            let Some(price_id) = parsed.get("price_id").and_then(|v| v.as_str()) else {
-                return (
-                    "400 Bad Request",
-                    "application/json",
-                    b"{\"ok\":false,\"error\":\"price_id is required\"}\n".to_vec(),
-                );
-            };
-            let (raw_code, newly_generated) = match parsed
-                .get("account_code")
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-            {
-                Some(existing) => {
-                    if !is_valid_anon_code_format(existing) {
-                        return (
-                            "400 Bad Request",
-                            "application/json",
-                            b"{\"ok\":false,\"error\":\"Invalid account_code format (expected SKYMUX-...)\"}\n"
-                                .to_vec(),
-                        );
-                    }
-                    (existing.to_string(), false)
-                }
-                None => match billing.generate_anon_code() {
-                    Ok((c, _)) => (c, true),
-                    Err(e) => {
-                        return (
-                            "500 Internal Server Error",
-                            "application/json",
-                            serde_json::json!({ "ok": false, "error": e.to_string() })
-                                .to_string()
-                                .into_bytes(),
-                        );
-                    }
-                },
-            };
-            let anon_id_hash = hash_anon_code(&raw_code);
-            let origin = infer_public_origin(headers);
-
-            match billing
-                .create_anonymous_checkout(&anon_id_hash, price_id, &origin)
-                .await
-            {
-                Ok((url, session_id)) => {
-                    let mut resp = serde_json::json!({
-                        "ok": true,
-                        "url": url,
-                        "session_id": session_id,
-                        "anon_id_prefix": &anon_id_hash[..12],
-                        "zero_pii": true,
-                    });
-                    if newly_generated {
-                        resp["account_code"] = serde_json::Value::String(raw_code);
-                    }
-                    (
-                        "200 OK",
-                        "application/json",
-                        format!("{resp}\n").into_bytes(),
-                    )
-                }
-                Err(e) => {
-                    warn!(error = %e, "checkout creation failed");
-                    (
-                        "502 Bad Gateway",
-                        "application/json",
-                        serde_json::json!({ "ok": false, "error": e.to_string() })
-                            .to_string()
-                            .into_bytes(),
-                    )
-                }
-            }
-        }
-        ("POST", "/api/billing/claim-session") => {
-            let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(body) else {
-                return (
-                    "400 Bad Request",
-                    "application/json",
-                    b"{\"ok\":false,\"error\":\"Invalid JSON body\"}\n".to_vec(),
-                );
-            };
-            let Some(session_id) = parsed.get("session_id").and_then(|v| v.as_str()) else {
-                return (
-                    "400 Bad Request",
-                    "application/json",
-                    b"{\"ok\":false,\"error\":\"session_id is required\"}\n".to_vec(),
-                );
-            };
-            match billing.verify_and_activate_session(session_id).await {
-                Ok(rec) => {
-                    let payload = serde_json::json!({
-                        "ok": true,
-                        "activated": true,
-                        "plan_tier": rec.plan_tier,
-                        "active_until_unix": rec.active_until_unix,
-                        "anon_id_prefix": &rec.anon_id_hash[..12],
-                        "zero_pii": true,
-                    })
-                    .to_string();
-                    (
-                        "200 OK",
-                        "application/json",
-                        format!("{payload}\n").into_bytes(),
-                    )
-                }
-                Err(e) => (
-                    "402 Payment Required",
-                    "application/json",
-                    serde_json::json!({ "ok": false, "error": e.to_string() })
-                        .to_string()
-                        .into_bytes(),
-                ),
-            }
-        }
-        ("GET", "/api/billing/status") => {
-            let code = headers
-                .iter()
-                .find(|(k, _)| k == "x-skymux-account")
-                .map(|(_, v)| v.as_str())
-                .or_else(|| query_param(query, "code"));
-            let Some(raw_code) = code.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-                return (
-                    "400 Bad Request",
-                    "application/json",
-                    b"{\"ok\":false,\"error\":\"Provide X-SkyMux-Account header or ?code=\"}\n"
-                        .to_vec(),
-                );
-            };
-            let anon_id_hash = hash_anon_code(raw_code);
-            match billing.get_anon_account(&anon_id_hash).await {
-                Ok(Some(rec)) => {
-                    let now = now_unix_secs() as i64;
-                    let active = rec.active_until_unix.map(|u| u > now).unwrap_or(false);
-                    let payload = serde_json::json!({
-                        "ok": true,
-                        "active": active,
-                        "plan_tier": if active { rec.plan_tier } else { "free".to_string() },
-                        "active_until_unix": rec.active_until_unix,
-                        "anon_id_prefix": &anon_id_hash[..12],
-                        "zero_pii": true,
-                    })
-                    .to_string();
-                    (
-                        "200 OK",
-                        "application/json",
-                        format!("{payload}\n").into_bytes(),
-                    )
-                }
-                Ok(None) => {
-                    let payload = serde_json::json!({
-                        "ok": true,
-                        "active": false,
-                        "plan_tier": "free",
-                        "active_until_unix": serde_json::Value::Null,
-                        "anon_id_prefix": &anon_id_hash[..12],
-                        "zero_pii": true,
-                    })
-                    .to_string();
-                    (
-                        "200 OK",
-                        "application/json",
-                        format!("{payload}\n").into_bytes(),
-                    )
-                }
-                Err(e) => (
-                    "500 Internal Server Error",
-                    "application/json",
-                    serde_json::json!({ "ok": false, "error": e.to_string() })
-                        .to_string()
-                        .into_bytes(),
-                ),
-            }
-        }
-        ("POST", "/api/stripe/webhook") => {
-            let sig = headers
-                .iter()
-                .find(|(k, _)| k == "stripe-signature")
-                .map(|(_, v)| v.as_str())
-                .unwrap_or("");
-            if sig.is_empty() {
-                return (
-                    "400 Bad Request",
-                    "application/json",
-                    b"{\"ok\":false,\"error\":\"Missing Stripe-Signature\"}\n".to_vec(),
-                );
-            }
-            match billing.handle_stripe_webhook(body, sig).await {
-                Ok(()) => (
-                    "200 OK",
-                    "application/json",
-                    b"{\"received\":true}\n".to_vec(),
-                ),
-                Err(e) => {
-                    warn!(error = %e, "Stripe webhook verification failed");
-                    (
-                        "400 Bad Request",
-                        "application/json",
-                        b"{\"ok\":false,\"error\":\"Webhook verification failed\"}\n".to_vec(),
-                    )
-                }
-            }
-        }
-        _ => (
-            "404 Not Found",
-            "application/json",
-            b"{\"ok\":false,\"error\":\"Not found\"}\n".to_vec(),
+        Err(CheckoutError::UnknownPlan) => error(
+            "400 Bad Request",
+            "That plan is no longer available. Reload the page and pick again.",
         ),
+        Err(CheckoutError::AlreadySubscribed) => error(
+            "409 Conflict",
+            "This code already has an active subscription, so there is nothing more to buy.",
+        ),
+        Err(CheckoutError::NotReady(reason)) => {
+            warn!(reason, "checkout is closed until payment setup is complete");
+            error(
+                "503 Service Unavailable",
+                "Passes are not on sale right now. You have not been charged.",
+            )
+        }
+        Err(CheckoutError::Failed(e)) => {
+            warn!(error = %e, "checkout creation failed");
+            error(
+                "502 Bad Gateway",
+                "Checkout could not be opened. You have not been charged. Please try again.",
+            )
+        }
     }
+}
+
+async fn claim_session(billing: &BillingService, request: &Value) -> ApiResponse {
+    let Some(session_id) = request
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|id| is_checkout_session_id(id))
+    else {
+        return error("400 Bad Request", "A valid session_id is required");
+    };
+    match billing.claim_session(session_id).await {
+        Ok(SessionOutcome::Granted(record)) if record.is_active() => (
+            "200 OK",
+            json!({
+                "ok": true,
+                "activated": true,
+                "plan_tier": record.plan_tier,
+                "active_until_unix": record.active_until_unix,
+                "anon_id_prefix": &record.anon_id_hash[..12],
+                "zero_pii": true,
+            }),
+        ),
+        Ok(SessionOutcome::Granted(_)) => error(
+            "402 Payment Required",
+            "This pass has ended or was refunded.",
+        ),
+        Ok(SessionOutcome::NotPaidYet) => pending(
+            "402 Payment Required",
+            "Your payment is still processing. The pass starts as soon as it clears.",
+        ),
+        Ok(SessionOutcome::NotSkyMux) => {
+            error("404 Not Found", "That payment is not for a SkyMux pass.")
+        }
+        Err(e) => {
+            warn!(error = %e, "could not confirm a checkout session");
+            pending(
+                "503 Service Unavailable",
+                "We could not confirm your payment yet. If you paid, your pass will still start.",
+            )
+        }
+    }
+}
+
+/// A failure that is worth asking about again in a few seconds.
+fn pending(status: &'static str, message: &str) -> ApiResponse {
+    (
+        status,
+        json!({ "ok": false, "pending": true, "error": message }),
+    )
+}
+
+async fn cancel(billing: &BillingService, request: &Value) -> ApiResponse {
+    let code = request.get("account_code").and_then(Value::as_str);
+    let Some(code) = code.filter(|c| is_valid_anon_code_format(c)) else {
+        return error("400 Bad Request", INVALID_CODE);
+    };
+    match billing.cancel_subscription(&hash_anon_code(code)).await {
+        Ok(true) => ("200 OK", json!({ "ok": true, "canceled": true })),
+        Ok(false) => error("404 Not Found", "This code has no active subscription."),
+        Err(e) => {
+            warn!(error = %e, "could not cancel a subscription");
+            error(
+                "502 Bad Gateway",
+                "The subscription was not canceled. Please try again in a moment.",
+            )
+        }
+    }
+}
+
+async fn status(billing: &BillingService, headers: &[(String, String)]) -> ApiResponse {
+    let code = header(headers, "x-skymux-account")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(code) = code else {
+        return error("400 Bad Request", "Provide the X-SkyMux-Account header");
+    };
+    let anon_id_hash = hash_anon_code(code);
+    match billing.account(&anon_id_hash).await {
+        Ok(record) => {
+            let active = record.is_active();
+            (
+                "200 OK",
+                json!({
+                    "ok": true,
+                    "active": active,
+                    "plan_tier": if active { record.plan_tier.as_str() } else { "free" },
+                    "active_until_unix": record.active_until_unix,
+                    "anon_id_prefix": &anon_id_hash[..12],
+                    "zero_pii": true,
+                }),
+            )
+        }
+        Err(e) => {
+            warn!(error = %e, "could not read a pass");
+            error("503 Service Unavailable", TRY_AGAIN)
+        }
+    }
+}
+
+async fn webhook(
+    billing: &BillingService,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> ApiResponse {
+    let Some(signature) = header(headers, "stripe-signature") else {
+        return error("400 Bad Request", "Missing Stripe-Signature");
+    };
+    match billing.handle_stripe_webhook(body, signature).await {
+        Ok(()) => ("200 OK", json!({ "received": true })),
+        Err(WebhookError::Rejected(e)) => {
+            warn!(error = %e, "rejected a Stripe webhook");
+            error("400 Bad Request", "Webhook verification failed")
+        }
+        Err(WebhookError::Unprocessed(e)) => {
+            warn!(error = %e, "could not process a Stripe webhook; Stripe will resend it");
+            error(
+                "500 Internal Server Error",
+                "Webhook could not be processed",
+            )
+        }
+    }
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
 }
 
 fn sanitize_host_header(raw: &str) -> Option<String> {
@@ -366,47 +405,43 @@ fn sanitize_host_header(raw: &str) -> Option<String> {
     }
 }
 
-fn infer_public_origin(headers: &[(String, String)]) -> String {
-    let host = headers
-        .iter()
-        .find(|(k, _)| k == "x-forwarded-host")
-        .and_then(|(_, v)| sanitize_host_header(v))
-        .or_else(|| {
-            headers
-                .iter()
-                .find(|(k, _)| k == "host")
-                .and_then(|(_, v)| sanitize_host_header(v))
-        })
-        .or_else(|| {
-            std::env::var("REPLIT_DOMAINS")
-                .ok()
-                .and_then(|d| d.split(',').next().and_then(sanitize_host_header))
-        })
-        .unwrap_or_else(|| "skymux.replit.app".to_string());
-    let proto = headers
-        .iter()
-        .find(|(k, _)| k == "x-forwarded-proto")
-        .map(|(_, v)| v.split(',').next().unwrap_or(v).trim())
-        .filter(|p| matches!(*p, "http" | "https"))
-        .unwrap_or(
-            if host.starts_with("127.0.0.1") || host.starts_with("localhost") {
-                "http"
-            } else {
-                "https"
-            },
-        );
-    format!("{proto}://{host}")
+/// The site buyers return to after paying.
+///
+/// `SKYMUX_PUBLIC_ORIGIN` wins. On Replit only the app's own domains are accepted, so a forged
+/// Host header cannot send a paid buyer's session to another site.
+fn public_origin(headers: &[(String, String)]) -> String {
+    let configured = std::env::var("SKYMUX_PUBLIC_ORIGIN").ok();
+    if let Some(origin) = configured
+        .as_deref()
+        .map(|o| o.trim().trim_end_matches('/'))
+        .filter(|o| o.starts_with("https://"))
+    {
+        return origin.to_string();
+    }
+    let own_domains = std::env::var("REPLIT_DOMAINS").unwrap_or_default();
+    origin_for(headers, &own_domains)
 }
 
-fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            if k == key {
-                return Some(v);
-            }
-        }
-    }
-    None
+fn origin_for(headers: &[(String, String)], own_domains: &str) -> String {
+    let own: Vec<String> = own_domains
+        .split(',')
+        .filter_map(sanitize_host_header)
+        .collect();
+    let requested = ["x-forwarded-host", "host"]
+        .iter()
+        .find_map(|name| header(headers, name).and_then(sanitize_host_header));
+    let host = match (requested, own.first()) {
+        (Some(host), None) => host,
+        (Some(host), Some(_)) if own.contains(&host) => host,
+        (_, Some(first)) => first.clone(),
+        (None, None) => "skymux.replit.app".to_string(),
+    };
+    let is_local = host.starts_with("127.0.0.1") || host.starts_with("localhost");
+    let proto = header(headers, "x-forwarded-proto")
+        .map(|v| v.split(',').next().unwrap_or(v).trim())
+        .filter(|p| matches!(*p, "http" | "https"))
+        .unwrap_or(if is_local { "http" } else { "https" });
+    format!("{proto}://{host}")
 }
 
 #[cfg(test)]
@@ -426,5 +461,61 @@ mod tests {
         assert_eq!(sanitize_host_header("evil.com/path"), None);
         assert_eq!(sanitize_host_header("evil.com\r\nX-Inject: 1"), None);
         assert_eq!(sanitize_host_header("user@evil.com"), None);
+    }
+
+    fn headers(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn buyers_only_return_to_our_own_domains() {
+        let forged = headers(&[("host", "evil.example")]);
+        assert_eq!(
+            origin_for(&forged, "skymux.replit.app,skymux.dev"),
+            "https://skymux.replit.app"
+        );
+        let own = headers(&[("host", "skymux.dev")]);
+        assert_eq!(
+            origin_for(&own, "skymux.replit.app,skymux.dev"),
+            "https://skymux.dev"
+        );
+        let local = headers(&[("host", "127.0.0.1:5000")]);
+        assert_eq!(origin_for(&local, ""), "http://127.0.0.1:5000");
+    }
+
+    #[test]
+    fn support_email_must_be_a_plain_address() {
+        assert_eq!(
+            parse_support_email(" help+wifi@skymux.example \n").as_deref(),
+            Some("help+wifi@skymux.example")
+        );
+        for bad in [
+            "",
+            "help",
+            "@a.b",
+            "a@b",
+            "a@b@c.d",
+            "\"><b>@a.b",
+            "a b@c.d",
+        ] {
+            assert_eq!(parse_support_email(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_privacy_policy_is_published_only_with_a_contact() {
+        let policy = privacy_page("help@skymux.example");
+        assert!(policy.contains("mailto:help@skymux.example"));
+        assert!(!policy.contains("{{") && !policy.contains("[DATE]"));
+
+        for page in [LANDING_HTML, PRICING_HTML] {
+            let linked = String::from_utf8(with_privacy_link(page, true)).unwrap();
+            assert!(linked.contains("href=\"/privacy\""));
+            let hidden = String::from_utf8(with_privacy_link(page, false)).unwrap();
+            assert!(!hidden.contains("/privacy") && !hidden.contains(PRIVACY_LINK_SLOT));
+        }
     }
 }
