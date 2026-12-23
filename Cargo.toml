@@ -10,10 +10,17 @@ members = [
     "crates/skymux-ffi",
 ]
 
+# `version` is the only place a release number is written by hand. Everything else (the CLI, the
+# relay, the apps, the packages) reads it from here; see `scripts/version.sh`.
 [workspace.package]
-version = "0.1.0"
+version = "0.7.0"
 edition = "2021"
+rust-version = "1.88"
 license = "MIT"
+authors = ["SkyMux Contributors"]
+repository = "https://github.com/Kodylow/skymux"
+homepage = "https://github.com/Kodylow/skymux"
+readme = "README.md"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -27,6 +34,11 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-pki-types = { version = "1.9", features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+skymux-client = { path = "crates/skymux-client", version = "0.7.0" }
+skymux-core = { path = "crates/skymux-core", version = "0.7.0" }
+skymux-eval = { path = "crates/skymux-eval", version = "0.7.0" }
+skymux-proto = { path = "crates/skymux-proto", version = "0.7.0" }
+skymux-relay = { path = "crates/skymux-relay", version = "0.7.0" }
 socket2 = "0.5"
 tokio = { version = "1", features = ["full"] }
 tokio-postgres = "0.7"
@@ -38,3 +50,27 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 webpki-roots = "0.26"
 zeroize = "1"
 zstd = "0.13"
+
+# Measurements behind these profiles: Rust 1.97.0, 4 cores, 2026-12-23.
+
+# Panics keep file and line numbers. Without the rest of the debug info, target/debug is half the
+# size (4.0 GB to 2.0 GB after Clippy, tests and edits) and test programs link faster.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Full debug info, for stepping through code: cargo build --profile debugging
+[profile.debugging]
+inherits = "dev"
+debug = true
+
+[profile.debugging.package."*"]
+debug = true
+
+# Optimized builds while iterating. An edit to the relay's carrier code rebuilds in about 15 s
+# instead of 31 s, but the code can be slower than release: take benchmark numbers from release.
+[profile.quick-release]
+inherits = "release"
+incremental = true

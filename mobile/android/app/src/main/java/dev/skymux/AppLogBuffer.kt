@@ -16,8 +16,8 @@ import java.util.TimeZone
 /**
  * In-memory ring buffer + crash catcher + strict PII redactor for Shake-to-Report debugging.
  *
- * Strips bearer tokens, auth secrets, IPv4 addresses (except loopback/VPN local), and emails
- * before anything is displayed or sent to the relay's `/debug/report` inbox.
+ * Strips relay tokens, pass codes, private keys, relay hostnames, IP addresses (except
+ * loopback/VPN local), and emails before anything is displayed or sent to the relay's `/debug/report` inbox.
  */
 object AppLogBuffer {
     private const val MAX_LINES = 200
@@ -104,6 +104,14 @@ object AppLogBuffer {
 
     fun redactSensitive(input: String): String {
         var s = input
+        // Redact PEM private keys
+        s = s.replace(
+            Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)"),
+            "[REDACTED_KEY]",
+        )
+        // Redact per-device relay tokens and paid pass codes: both are credentials
+        s = s.replace(Regex("(?i)skd1\\.[0-9a-f]+(\\.[0-9a-f]+)?"), "[REDACTED_TOKEN]")
+        s = s.replace(Regex("(?i)SKYMUX-[0-9A-F]{4}(-[0-9A-F]{1,4})+"), "[REDACTED_PASS]")
         // Redact Bearer tokens
         s = s.replace(Regex("(?i)Bearer\\s+[A-Za-z0-9._\\-+/=]{8,}"), "Bearer [REDACTED]")
         // Redact auth_token JSON fields
@@ -112,6 +120,15 @@ object AppLogBuffer {
         s = s.replace(Regex("\\b[0-9a-fA-F]{32,}\\b"), "[REDACTED_HEX]")
         // Redact emails
         s = s.replace(Regex("[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]")
+        // Redact hostnames in URLs and in DNS errors: they identify a self-hosted relay
+        s = s.replace(Regex("(?i)\\b(wss?|https?)://[^\\s\"'/?#]+"), "$1://[REDACTED_HOST]")
+        s = s.replace(Regex("(?i)resolve host \"[^\"]+\""), "resolve host \"[REDACTED_HOST]\"")
+        // Redact non-loopback IPv6 addresses. Clock times also use colons but have only two.
+        s = s.replace(Regex("(?i)(?<![0-9a-z:])[0-9a-f:]*:[0-9a-f:]*:[0-9a-f:]*(?![0-9a-z])")) { m ->
+            val text = m.value
+            val looksLikeIpv6 = text.contains("::") || text.count { it == ':' } == 7
+            if (looksLikeIpv6 && text != "::1" && text != "::") "[REDACTED_IP]" else text
+        }
         // Redact non-loopback IPv4 addresses
         s = s.replace(Regex("\\b(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})\\b")) { m ->
             val ip = m.value
@@ -131,7 +148,9 @@ object AppLogBuffer {
         userNote: String?,
     ): JSONObject {
         val ffiStatus = try {
-            SkyMuxBridge.statusJson()?.let { JSONObject(redactSensitive(it)) }
+            SkyMuxBridge.statusJson()?.let { raw ->
+                JSONObject(redactSensitive(raw)).apply { remove("relay_addr") }
+            }
         } catch (t: Throwable) {
             JSONObject().put("bridge_error", redactSensitive(t.toString()))
         }
@@ -160,7 +179,7 @@ object AppLogBuffer {
             put("last_error", lastError?.let { redactSensitive(it) } ?: JSONObject.NULL)
             put("ffi_last_error", ffiErr ?: JSONObject.NULL)
             put("ffi_status", ffiStatus ?: JSONObject.NULL)
-            put("flight_context", flightContext?.toJson() ?: JSONObject.NULL)
+            put("flight_context", flightContext?.toAnonymousJson() ?: JSONObject.NULL)
             put("user_note", userNote?.trim()?.takeIf { it.isNotEmpty() }?.let { redactSensitive(it).take(500) } ?: JSONObject.NULL)
             put("last_crash", readLastCrash(context) ?: JSONObject.NULL)
             put("app_logs", appLogs)

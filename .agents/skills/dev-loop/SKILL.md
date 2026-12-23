@@ -14,9 +14,9 @@ Measure, remove work, then measure again. Add a cache only for work that has to 
 Time these on one machine, with nothing else running:
 
 - **Cold:** empty `target/`, `cargo test --workspace --locked --no-run`.
-- **Edit:** a real content change, then the same command. Do it at the bottom of the graph
-  (`skymux-proto`), in the middle (`skymux-core`) and at the top (`skymux-cli`). `touch` is not an
-  edit.
+- **Edit:** change code that runs, then the same command. Do it at the bottom of the graph
+  (`skymux-proto`), in the middle (`skymux-core`) and at the top (`skymux`). `touch`, a
+  comment or an unused function is not an edit: the compiler skips most of the work.
 - **No change:** the same command again.
 - **Run:** the tests with nothing to rebuild.
 
@@ -54,10 +54,15 @@ so treat small gaps as noise. Measure again before you rely on a row.
 | Change | Before | After |
 |---|---|---|
 | `debug = "line-tables-only"`, dependencies `debug = false`: cold test build | 40 s, 3.3 GB | 28 s, 1.3 GB |
-| The same: edit `skymux-proto`, rebuild tests | 4.7 s | 2.6 s |
-| Dev build in place of release after a `skymux-proto` edit | 25.8 s | 2.4 s |
-| `CARGO_INCREMENTAL=1` on that release build (not for benchmarks) | 25.8 s | 2.0 to 2.6 s |
 | Built test programs started together, not in turn | 10.3 s | 3.1 s |
+
+From pull request 35, on the same Rust version and core count, after an edit to the relay's
+`carrier.rs`:
+
+| Change | Before | After |
+|---|---|---|
+| Check after an edit: `gate.sh --fast`, with no release build | 40 to 44 s | 10 s |
+| Optimized rebuild: `--profile quick-release` in place of `--release` | 31.6 s | 14 to 16 s |
 
 Starting test programs together first exposed tests that raced for ports: 3 of 12 runs failed. With
 the ports fixed (pull request 16), 20 of 20 passed. If failures return, use the `writing-tests` skill.
@@ -65,4 +70,5 @@ the ports fixed (pull request 16), 20 of 20 passed. If failures return, use the 
 Tried and not worth it:
 
 - `opt-level = 1` for dependencies: the cold build went from 28 s to 62 s and tests ran no faster.
+- The mold linker: no faster than LLD, which Rust already uses on Linux.
 - One combined test program for `skymux-client`: edit time stayed within the spread.

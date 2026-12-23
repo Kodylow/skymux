@@ -21,7 +21,7 @@ SkyMux runs a small proxy on your device and keeps several encrypted connections
 | --- | --- |
 | Connecting to each site costs a round trip | It sends the request to connect and the site's first encrypted message together. The relay looks up the address and connects from the ground. |
 | Downloads hold up small requests | The first 8 KiB each request sends goes ahead of bulk data. |
-| A connection freezes silently | It checks each carrier every 750 ms, and replaces one that has been silent for at least 1.6 seconds, or 2.3 times its usual delay if that is longer. |
+| A connection freezes silently | It checks each carrier every 750 ms, and replaces one that has been silent for at least 1.6 seconds, or 2.3 times its usual delay if that is longer. New requests carry on over the others, but a download in progress on that carrier is cut off. |
 | A new request gets stuck | It sends the site's first encrypted message on two carriers and uses whichever answers first. |
 
 There are two kinds of relay connection:
@@ -31,7 +31,7 @@ There are two kinds of relay connection:
 
 ## Direct Mode
 
-Direct Mode uses no relay. It keeps site addresses in memory for 3 minutes, and if a connection takes longer than 400 ms to open, starts a second attempt and uses the first to succeed. It cannot remove the satellite's delay or rescue a page that stalls halfway. We have not measured how much it helps.
+Direct Mode uses no relay. It remembers site addresses and refreshes them in the background. If a connection takes too long to open, it starts another and uses the first to succeed. That helps when Wi-Fi drops packets. We have measured no speedup when nothing is lost. It does not make downloads faster, cannot remove the satellite's delay and cannot rescue a page that stalls halfway. [Measured results](benchmarks.md#direct-mode).
 
 ## What the relay can see
 

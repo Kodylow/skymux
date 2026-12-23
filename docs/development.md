@@ -6,10 +6,14 @@ You need [rustup](https://rustup.rs) and a C compiler. The project is tested wit
 
 ```bash
 cargo build --release --bin skymux
-RUSTUP_TOOLCHAIN=1.89.0 ./scripts/gate.sh
+./scripts/gate.sh
 ```
 
-`gate.sh` runs formatting, Clippy, all Rust tests, the release build, a C test of the mobile library, and the security checks. The first run also installs Rust 1.89 and `cargo-gc` into `.cache/`. Run it before you open a pull request.
+`gate.sh` runs formatting, Clippy, all Rust tests, a C test of the mobile library, and the security checks. Run it before you open a pull request. It needs a C compiler and the Rust version in `rust-toolchain.toml`, which rustup installs for you. On Replit it installs Rust 1.89 and `cargo-gc` into `.cache/` instead.
+
+While editing, `./scripts/gate.sh --fast` takes seconds and tests only the crates your change can affect. Before a release, `./scripts/gate.sh --release` tests the C library and security on the release build.
+
+For optimized builds while iterating, `cargo build --profile quick-release` rebuilds in about half the time. Take benchmark numbers from `--release`. To step through code in a debugger, use `cargo build --profile debugging`.
 
 ## See it running
 
@@ -26,7 +30,7 @@ The [GitHub workflows](../.github/workflows) build the Android and Mac apps, and
 | App | Build | Needs |
 | --- | --- | --- |
 | Android | `./mobile/android/build-android-lib.sh`, then `./gradlew assembleDebug` in `mobile/android` | JDK 17, Android SDK 34 and NDK, `cargo-ndk`, the two Rust Android targets |
-| macOS | `cargo build --release -p skymux-cli`, `swift build -c release --package-path macos/SkyMuxMenuBar`, then `./macos/package-app.sh` | macOS 13 and Swift |
+| macOS | `cargo build --release -p skymux`, `swift build -c release --package-path macos/SkyMuxMenuBar`, then `./macos/package-app.sh` | macOS 13 and Swift |
 | iOS tests | `./mobile/ios/test-ios-validation.sh` | Swift 5.9 |
 | iOS project | `./mobile/ios/build-app.sh project` | Xcode, Rust and `brew install xcodegen` |
 | iOS build check | `./mobile/ios/build-app.sh check` | The same |

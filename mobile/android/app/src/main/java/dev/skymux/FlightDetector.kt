@@ -86,6 +86,16 @@ data class FlightContext(
         put("raw_org", rawOrg ?: JSONObject.NULL)
         put("is_geo_satellite", isGeoSatellite)
     }
+
+    /**
+     * The subset that is safe in a report described as anonymous. A flight number or route next
+     * to the report's timestamp narrows the sender to one cabin, so neither is included.
+     */
+    fun toAnonymousJson(): JSONObject = JSONObject().apply {
+        put("airline", airline ?: JSONObject.NULL)
+        put("provider", provider ?: JSONObject.NULL)
+        put("is_geo_satellite", isGeoSatellite)
+    }
 }
 
 /** Outcome of one check. [conclusive] is false when a slow link hid the answer. */

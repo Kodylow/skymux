@@ -1,3 +1,4 @@
+import Network
 import NetworkExtension
 import Foundation
 import SkyMuxFFI
@@ -20,6 +21,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         qos: .userInitiated,
         attributes: .concurrent
     )
+    private var pathMonitor: NWPathMonitor?
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         let cfg = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration ?? [:]
@@ -36,18 +38,42 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
 
-        setTunnelNetworkSettings(Self.networkSettings()) { error in
+        setTunnelNetworkSettings(Self.networkSettings()) { [weak self] error in
             if let error = error {
                 skymux_stop()
                 store.recordTunnelFailure(error)
+            } else {
+                self?.watchNetwork()
             }
             completionHandler(error)
         }
     }
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
+        pathMonitor?.cancel()
+        pathMonitor = nil
         skymux_stop()
         completionHandler()
+    }
+
+    override func wake() {
+        skymux_network_event(SkyMuxNetworkEvent.usableAgain.rawValue)
+    }
+
+    /// Tell the engine about network changes, so it recovers at once and not after a timeout.
+    private func watchNetwork() {
+        var tracker = SkyMuxNetworkTracker()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { path in
+            // Leave out `.other`: that is this tunnel itself.
+            let interfaces = path.availableInterfaces.filter { $0.type != .other }.map(\.name)
+            let network = "\(interfaces) \(path.gateways)"
+            if let event = tracker.event(isUsable: path.status == .satisfied, network: network) {
+                skymux_network_event(event.rawValue)
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "dev.skymux.PacketTunnel.network"))
+        pathMonitor = monitor
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {

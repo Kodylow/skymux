@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <LinearLayout
+        android:id="@+id/form"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <TextView
+            style="@style/Text.Body.Muted"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/report_intro" />
+
+        <TextView
+            style="@style/Text.Body.Strong"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:layout_marginBottom="8dp"
+            android:labelFor="@+id/note"
+            android:text="@string/report_note" />
+
+        <EditText
+            android:id="@id/note"
+            style="@style/Input"
+            android:gravity="top"
+            android:inputType="textCapSentences|textMultiLine"
+            android:maxLength="500"
+            android:minLines="3" />
+
+        <TextView
+            style="@style/Text.Small"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/report_contents" />
+
+        <Button
+            android:id="@+id/preview_toggle"
+            style="@style/Button.Text"
+            android:layout_width="wrap_content"
+            android:layout_marginStart="-20dp"
+            android:text="@string/report_show" />
+
+        <TextView
+            android:id="@+id/preview"
+            style="@style/Text.Small"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/input"
+            android:padding="12dp"
+            android:textIsSelectable="true"
+            android:typeface="monospace"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <include layout="@layout/message" />
+
+    <TextView
+        android:id="@+id/sent"
+        style="@style/Text.Body"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:accessibilityLiveRegion="polite"
+        android:textIsSelectable="true"
+        android:visibility="gone" />
+
+    <Button
+        android:id="@+id/send"
+        style="@style/Button.Main"
+        android:layout_marginTop="24dp"
+        android:text="@string/report_send" />
+
+    <Button
+        android:id="@+id/share"
+        style="@style/Button.Text"
+        android:layout_marginTop="8dp"
+        android:text="@string/report_share" />
+</merge>

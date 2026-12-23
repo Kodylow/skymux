@@ -1,19 +1,31 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::Duration;
+use tokio::time::Instant;
 
 use anyhow::{anyhow, Result};
-use skymux_proto::Frame;
+use skymux_proto::flow::{RecvWindow, SendCredit};
+use skymux_proto::{Frame, FrameType};
 use tokio::sync::{mpsc, oneshot, Mutex, MutexGuard};
 
 use crate::metrics::CarrierSnapshot;
+use crate::pool::power::Activity;
 use crate::stream::StreamEvent;
 
 pub(crate) struct StreamEntry {
     pub(crate) rx_tx: mpsc::Sender<StreamEvent>,
     pub(crate) open_ok: Option<oneshot::Sender<bool>>,
     pub(crate) got_first_byte: bool,
+    pub(crate) send_credit: Arc<SendCredit>,
+    pub(crate) recv_window: Arc<RecvWindow>,
+}
+
+impl Drop for StreamEntry {
+    fn drop(&mut self) {
+        // The stream is over, so a sender still waiting for credit must wake and find that out.
+        self.send_credit.close();
+    }
 }
 
 pub(crate) struct LoadState {
@@ -35,11 +47,13 @@ pub struct Carrier {
     pub(crate) lo_tx: mpsc::Sender<Frame>,
     pub(crate) priority_scheduling: bool,
     pub(crate) streams: Mutex<HashMap<u32, StreamEntry>>,
+    pub(crate) min_rtt_ms: AtomicU32,
     pub(crate) load: Mutex<LoadState>,
     /// Traffic counted since the last [`Carrier::settle_load`].
     pub(crate) unsettled_bytes: AtomicU64,
     pub(crate) bytes_tx: Arc<AtomicU64>,
     pub(crate) bytes_rx: Arc<AtomicU64>,
+    pub(crate) activity: Arc<Activity>,
     pub(crate) cancel_tx: Mutex<Option<oneshot::Sender<()>>>,
 }
 
@@ -50,6 +64,11 @@ impl Carrier {
 
     pub fn is_healthy(&self) -> bool {
         self.alive.load(Ordering::Relaxed) && self.healthy.load(Ordering::Relaxed)
+    }
+
+    /// The lowest round trip seen, which leaves out time spent in queues.
+    pub(crate) fn min_rtt(&self) -> Duration {
+        Duration::from_millis(u64::from(self.min_rtt_ms.load(Ordering::Relaxed)))
     }
 
     /// Counts `n` bytes of traffic without touching the clock or the load lock.
@@ -92,6 +111,9 @@ impl Carrier {
     pub async fn send_frame(&self, frame: Frame, high_priority: bool) -> Result<()> {
         if !self.is_alive() {
             return Err(anyhow!("carrier {} is closed", self.id));
+        }
+        if frame.frame_type != FrameType::Ping {
+            self.activity.record_traffic();
         }
         let n = frame.payload.len() + skymux_proto::HEADER_LEN;
         self.count_traffic(n);
