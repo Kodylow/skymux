@@ -488,6 +488,13 @@ mod tests {
             "Flight Deck must include the Cabin Wi-Fi LAN Proxy Sharing panel with IP auto-detection"
         );
 
+        assert!(
+            !FLIGHT_DECK_HTML.contains("src=\"http")
+                && !FLIGHT_DECK_HTML.contains("href=\"http")
+                && !FLIGHT_DECK_HTML.contains("@import"),
+            "Flight Deck must load nothing from the network, so it works without internet"
+        );
+
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {

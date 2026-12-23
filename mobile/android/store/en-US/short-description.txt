@@ -1,0 +1,1 @@
+Steadier Wi-Fi on planes. Retries slow connections and routes around stalls.
