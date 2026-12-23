@@ -13,6 +13,6 @@ pub use metrics::{
     AbProbeModeStats, AbProbeRun, CarrierSnapshot, ConnectFailure, ConnectFailureReason,
     DiagnosticBundle, DiagnosticEvent, PoolMetrics,
 };
-pub use pool::CarrierPool;
+pub use pool::{CarrierPool, DeviceEvent};
 pub use redaction::scrub_endpoint_identifiers;
 pub use stream::{MuxStream, StreamEvent};

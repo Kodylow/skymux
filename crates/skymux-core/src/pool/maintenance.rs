@@ -1,9 +1,11 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Result;
 use skymux_proto::Frame;
+use tokio::task::JoinError;
+use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 use crate::carrier::{Carrier, LoadState};
@@ -31,33 +33,48 @@ const LEADER_HEAD_START: Duration = Duration::from_secs(5);
 /// address blocked.
 const REJECTED_FIRST_RETRY: Duration = Duration::from_secs(60);
 const REJECTED_RETRY: Duration = Duration::from_secs(330);
-/// Quiet period after a stalled carrier recovers, before a spare is dialed for it again.
+/// Quiet period after a spare turned out not to be needed.
 const FALSE_ALARM_COOLDOWN: Duration = Duration::from_secs(10);
-const EVICT_AFTER_MIN: Duration = Duration::from_millis(1600);
-/// Keeps one absurd RTT sample from making a carrier impossible to evict.
-const EVICT_AFTER_MAX: Duration = Duration::from_secs(8);
+/// Longest gap between heartbeats while an answer is outstanding.
+const HEARTBEAT: Duration = Duration::from_millis(750);
+/// Bounds on giving up, so that one odd RTT sample can neither kill a carrier early nor
+/// keep a dead one.
+const DEAD_MIN: Duration = Duration::from_secs(3);
+const DEAD_MAX: Duration = Duration::from_secs(10);
+/// Hedged requests need two carriers that answer.
+const MIN_ANSWERING: usize = 2;
+/// Acknowledged bytes between two looks that prove an upload is moving. Pings alone stay
+/// well under it: a proxy on the aircraft can acknowledge those while the satellite link
+/// behind it is down.
+const UPLOAD_PROGRESS: u64 = 4096;
 
 /// What an unanswered ping says about a carrier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Stall {
     None,
-    /// Late enough to steer new pages elsewhere and dial a spare.
-    Suspect,
-    /// Late enough to give up on.
+    /// Later than the usual round trip varies. New pages go elsewhere.
+    Late,
+    /// Too late for one lost packet, resent, to explain. Time for a replacement.
+    Lost,
+    /// Too late for two losses in a row. The streams on it are given up.
     Dead,
 }
 
-/// How long a ping may go unanswered, with nothing else arriving, before each verdict.
-fn stall_limits(st: &LoadState) -> (Duration, Duration) {
-    let dead = Duration::from_millis((st.ewma_rtt_ms * 2.3) as u64)
-        .clamp(EVICT_AFTER_MIN, EVICT_AFTER_MAX);
-    let suspect = if st.rtt_sampled {
-        Duration::from_millis((st.ewma_rtt_ms * 1.5).max(st.ewma_rtt_ms + 250.0) as u64).min(dead)
-    } else {
-        // Without a measured RTT a slow link and a dead one look the same.
-        dead
-    };
-    (suspect, dead)
+/// How long a ping may go unanswered, with no other sign of life, before each verdict.
+/// Everything follows the carrier's own round trip and how much it varies.
+fn stall_limits(st: &LoadState) -> [(Stall, Duration); 3] {
+    let ms = |ms: f64| Duration::from_secs_f64(ms.clamp(0.0, 60_000.0) / 1000.0);
+    let (rtt, slack) = (st.ewma_rtt_ms, 4.0 * st.rtt_var_ms);
+    // TCP notices a lost ping when the answer to the next one overtakes it, one
+    // heartbeat and one round trip later, and resending takes another round trip.
+    let resent = ms(2.5 * rtt + slack) + HEARTBEAT;
+    let dead = (2 * resent).clamp(DEAD_MIN, DEAD_MAX);
+    let late = ms(rtt + slack.max(rtt / 2.0).max(250.0));
+    [
+        (Stall::Late, late.min(dead)),
+        (Stall::Lost, resent.min(dead)),
+        (Stall::Dead, dead),
+    ]
 }
 
 /// The verdict at `now`, and how long until it could get worse.
@@ -66,14 +83,14 @@ fn stall_state(st: &LoadState, now: Instant) -> (Stall, Option<Duration>) {
         return (Stall::None, None);
     };
     let quiet = now.saturating_duration_since(sent_at.max(st.last_rx));
-    let (suspect, dead) = stall_limits(st);
-    if quiet >= dead {
-        (Stall::Dead, None)
-    } else if quiet >= suspect {
-        (Stall::Suspect, Some(dead - quiet))
-    } else {
-        (Stall::None, Some(suspect - quiet))
+    let mut verdict = Stall::None;
+    for (stall, limit) in stall_limits(st) {
+        if quiet < limit {
+            return (verdict, Some(limit - quiet));
+        }
+        verdict = stall;
     }
+    (verdict, None)
 }
 
 /// Reconnect wait after `failures` consecutive failures, before jitter.
@@ -100,8 +117,7 @@ impl CarrierPool {
         let mut best = None;
         for c in all {
             let (ld, rtt) = c.current_load().await;
-            let stalled =
-                self.config.blackhole_watchdog && self.stall_of(&c).await.0 >= Stall::Suspect;
+            let stalled = self.is_stalled(&c).await;
             // Counted from the stream table: a hedged leg that loses is removed from it
             // without ever seeing a first byte, which `inflight_opens` does not notice.
             let unanswered = c
@@ -139,71 +155,155 @@ impl CarrierPool {
     }
 
     async fn stall_of(&self, c: &Carrier) -> (Stall, Option<Duration>) {
-        stall_state(&*c.load.lock().await, Instant::now())
+        if !self.config.blackhole_watchdog {
+            return (Stall::None, None);
+        }
+        let mut st = c.load.lock().await;
+        let now = Instant::now();
+        if let Some(acked) = c.acked_bytes() {
+            if acked >= st.acked_bytes + UPLOAD_PROGRESS {
+                st.last_rx = now;
+            }
+            st.acked_bytes = st.acked_bytes.max(acked);
+        }
+        stall_state(&st, now)
     }
 
-    /// Time between heartbeats.
-    fn heartbeat_interval(&self) -> Duration {
-        if self.config.blackhole_watchdog {
-            Duration::from_millis(750)
-        } else {
-            Duration::from_secs(12)
+    /// Whether `c` is dead or late enough that new requests should avoid it.
+    pub(super) async fn is_stalled(&self, c: &Carrier) -> bool {
+        !c.is_alive() || self.stall_of(c).await.0 >= Stall::Late
+    }
+
+    pub(super) async fn all_stalled(&self, carriers: &[Arc<Carrier>]) -> bool {
+        for c in carriers {
+            if !self.is_stalled(c).await {
+                return false;
+            }
         }
+        true
+    }
+
+    /// Return when the next heartbeat is due.
+    async fn heartbeat(&self) {
+        if !self.config.blackhole_watchdog {
+            return tokio::time::sleep(Duration::from_secs(12)).await;
+        }
+        self.activity.wait_active().await;
+        if !self.awaiting_pong().await {
+            self.activity.wait_idle().await;
+        }
+    }
+
+    async fn awaiting_pong(&self) -> bool {
+        for c in self.all_carriers().await {
+            if c.is_alive() && c.load.lock().await.pending_ping_sent.is_some() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Carriers in use, then those being drained.
+    async fn all_carriers(&self) -> Vec<Arc<Carrier>> {
+        let mut all: Vec<_> = self.carriers.read().await.values().cloned().collect();
+        all.extend(self.draining.lock().await.iter().cloned());
+        all
     }
 
     pub(super) async fn keepalive_and_watchdog_loop(&self) {
+        enum Wake {
+            Heartbeat,
+            Early,
+            Verdict,
+        }
         let mut seq: u64 = 0;
-        let mut next_ping = Instant::now() + self.heartbeat_interval();
         let mut next_verdict: Option<Instant> = None;
+        let mut heartbeat = Box::pin(self.heartbeat());
         loop {
-            let wake_at = next_verdict.map_or(next_ping, |v| v.min(next_ping));
-            let woken = tokio::select! {
-                () = tokio::time::sleep_until(wake_at.into()) => false,
-                () = self.heartbeat_wake.notified() => true,
+            let verdict_due = async {
+                match next_verdict {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
             };
-            let ping_due = Instant::now() >= next_ping;
-            if ping_due {
-                next_ping = Instant::now() + self.heartbeat_interval();
+            let wake = tokio::select! {
+                () = &mut heartbeat => Wake::Heartbeat,
+                () = self.heartbeat_wake.notified() => Wake::Early,
+                () = verdict_due => Wake::Verdict,
+            };
+            if matches!(wake, Wake::Heartbeat) {
+                heartbeat.set(self.heartbeat());
             }
-            next_verdict = None;
-            let list: Vec<Arc<Carrier>> = self.carriers.read().await.values().cloned().collect();
-            for c in list {
-                if !c.is_alive() {
-                    continue;
-                }
-                if self.config.blackhole_watchdog {
-                    let (stall, worsens_in) = self.stall_of(&c).await;
-                    if stall == Stall::Dead {
-                        self.evict_stalled(&c).await;
-                        continue;
-                    }
-                    if stall == Stall::Suspect {
-                        self.stalled[c.id - 1].notify_one();
-                    }
-                    if let Some(after) = worsens_in {
-                        let at = Instant::now() + after;
-                        next_verdict = Some(next_verdict.map_or(at, |v| v.min(at)));
-                    }
-                }
+            next_verdict = self.judge_carriers().await;
+            for c in self.all_carriers().await {
                 // An early wake only pings carriers that have no answer on the way, so
                 // a burst of wakes stays under the relay's ping limit.
-                let unprobed = c.load.lock().await.pending_ping_sent.is_none();
-                if ping_due || (woken && unprobed) {
-                    seq += 1;
-                    let sent_ms = self.started_at.elapsed().as_millis() as u64;
-                    let _ = c.send_frame(Frame::ping(seq, sent_ms), true).await;
-                    let mut st = c.load.lock().await;
-                    if st.pending_ping_sent.is_none() {
-                        let now = Instant::now();
-                        st.pending_ping_sent = Some(now);
-                        if self.config.blackhole_watchdog {
-                            let at = now + stall_limits(&st).0;
-                            next_verdict = Some(next_verdict.map_or(at, |v| v.min(at)));
-                        }
+                let ping = match wake {
+                    Wake::Heartbeat => true,
+                    Wake::Early => c.load.lock().await.pending_ping_sent.is_none(),
+                    Wake::Verdict => false,
+                };
+                if !ping || !c.is_alive() {
+                    continue;
+                }
+                seq += 1;
+                let sent_ms = self.started_at.elapsed().as_millis() as u64;
+                let _ = c.send_frame(Frame::ping(seq, sent_ms), true).await;
+                let mut st = c.load.lock().await;
+                if st.pending_ping_sent.is_none() {
+                    let now = Instant::now();
+                    st.pending_ping_sent = Some(now);
+                    if self.config.blackhole_watchdog {
+                        let at = now + stall_limits(&st)[0].1;
+                        next_verdict = Some(next_verdict.map_or(at, |v| v.min(at)));
                     }
                 }
             }
         }
+    }
+
+    /// Act on every carrier's verdict, and return when the next one is due.
+    async fn judge_carriers(&self) -> Option<Instant> {
+        let mut next: Option<Instant> = None;
+        let mut stalled = Vec::new();
+        let mut answering = 0;
+        for c in self.all_carriers().await {
+            if !c.is_alive() {
+                continue;
+            }
+            let (stall, worsens_in) = self.stall_of(&c).await;
+            if let Some(after) = worsens_in {
+                let at = Instant::now() + after;
+                next = Some(next.map_or(at, |v| v.min(at)));
+            }
+            match stall {
+                Stall::None => answering += 1,
+                Stall::Late | Stall::Lost => stalled.push((c.id, stall)),
+                Stall::Dead => self.evict_stalled(&c).await,
+            }
+        }
+        // Drained carriers are only kept for the streams still on them.
+        let mut finished = Vec::new();
+        for c in self.draining.lock().await.iter() {
+            if c.streams.lock().await.is_empty() {
+                finished.push(c.clone());
+            }
+        }
+        for c in finished {
+            self.retire(&c).await;
+        }
+        if !stalled.is_empty() {
+            // Requests sent on stalled carriers may want to try another one.
+            self.carriers_changed.notify_waiters();
+        }
+        for (id, stall) in stalled {
+            // One quiet carrier is probably resending a lost packet, and pages can use
+            // the others. When nearly all are quiet, the link moved: replace them now.
+            if stall >= Stall::Lost || answering < MIN_ANSWERING {
+                self.stalled[id - 1].notify_one();
+            }
+        }
+        next
     }
 
     async fn evict_stalled(&self, c: &Arc<Carrier>) {
@@ -226,7 +326,7 @@ impl CarrierPool {
         let (idx, rtt_ms) = (carrier.id, carrier.current_load().await.1);
         self.carriers.write().await.insert(idx, carrier);
         info!(carrier = idx, rtt_ms = rtt_ms as u64, "carrier ready");
-        self.carrier_ready.notify_waiters();
+        self.carriers_changed.notify_waiters();
         // A WebSocket relay has checked the token by now, so the other slots can dial. An
         // mTLS relay may still refuse the certificate: they wait for its first answer.
         if is_ws_url(&self.config.relay_addr) {
@@ -246,6 +346,18 @@ impl CarrierPool {
         {
             carriers.remove(&carrier.id);
         }
+        drop(carriers);
+        self.draining
+            .lock()
+            .await
+            .retain(|c| !Arc::ptr_eq(c, carrier));
+        self.carriers_changed.notify_waiters();
+    }
+
+    /// Take `carrier` out of use but leave its streams a chance to recover.
+    async fn drain(&self, carrier: Arc<Carrier>) {
+        self.draining.lock().await.push(carrier.clone());
+        self.carriers.write().await.remove(&carrier.id);
     }
 
     /// The relay answered a ping, so it is reachable and accepts this device.
@@ -262,7 +374,7 @@ impl CarrierPool {
 
     /// React to the device waking up or changing network.
     ///
-    /// Pings every carrier at once and wakes sleeping reconnects. With
+    /// Pings every quiet carrier at once and wakes sleeping reconnects. With
     /// `sockets_lost`, also drops every carrier and in-progress dial, because sockets
     /// bound to a network that is gone only fail after long timeouts.
     pub async fn network_changed(&self, sockets_lost: bool) {
@@ -270,9 +382,8 @@ impl CarrierPool {
             self.forget_relay_addrs().await;
             self.last_failure.clear();
             self.accepted.store(false, Ordering::Relaxed);
-            let all: Vec<Arc<Carrier>> = self.carriers.read().await.values().cloned().collect();
             self.network_epoch.send_modify(|n| *n += 1);
-            for c in all {
+            for c in self.all_carriers().await {
                 self.retire(&c).await;
             }
         }
@@ -280,7 +391,7 @@ impl CarrierPool {
         self.heartbeat_wake.notify_one();
     }
 
-    pub(super) async fn maintain_carrier(&self, idx: usize) {
+    pub(super) async fn maintain_carrier(self: &Arc<Self>, idx: usize) {
         let mut failures = 0;
         let mut network = self.network_epoch.subscribe();
         // A link that is already connected, or being dialed, to replace a dying carrier.
@@ -300,8 +411,12 @@ impl CarrierPool {
                     } else {
                         rejected_waits = 0;
                     }
+                    let dial = async {
+                        self.activity.wait_online().await;
+                        self.dial_link().await
+                    };
                     tokio::select! {
-                        res = self.dial_link() => res,
+                        res = dial => res,
                         _ = network.changed() => {
                             failures = 0;
                             continue;
@@ -332,7 +447,7 @@ impl CarrierPool {
                     self.last_failure.record(e);
                     if self.last_failure.is_rejected() {
                         // Waiting pages fail now instead of at their deadline.
-                        self.carrier_ready.notify_waiters();
+                        self.carriers_changed.notify_waiters();
                     }
                 }
                 self.record_event("carrier_disconnect", Some(idx), format!("{e}"))
@@ -348,21 +463,27 @@ impl CarrierPool {
     }
 
     /// Serve `link` until its carrier dies. If the carrier stalls, dial a spare while
-    /// waiting to see whether it recovers, and return the spare if it did not: a
-    /// handoff then costs the detection time or the dial time, not both in sequence.
-    async fn serve_with_spare(&self, idx: usize, link: Link) -> (Result<()>, Option<Link>) {
-        let serving = self.serve_link(idx, link);
-        tokio::pin!(serving);
-        let mut cooldown_until = Instant::now();
+    /// waiting to see whether it recovers. If it has not when the spare connects, return
+    /// the spare and leave the old carrier draining: new pages move over at once, and a
+    /// download that was only waiting for a lost packet still finishes.
+    async fn serve_with_spare(
+        self: &Arc<Self>,
+        idx: usize,
+        link: Link,
+    ) -> (Result<()>, Option<Link>) {
+        let pool = self.clone();
+        let mut serving = tokio::spawn(async move { pool.serve_link(idx, link).await });
+        let ended = |res: Result<Result<()>, JoinError>| res.unwrap_or_else(|e| Err(e.into()));
+        let mut quiet_until = Instant::now();
         loop {
             tokio::select! {
-                res = &mut serving => return (res, None),
+                res = &mut serving => return (ended(res), None),
                 () = self.stalled[idx - 1].notified() => {}
             }
             let Some(carrier) = self.carriers.read().await.get(&idx).cloned() else {
                 continue;
             };
-            if Instant::now() < cooldown_until || self.stall_of(&carrier).await.0 < Stall::Suspect {
+            if Instant::now() < quiet_until || !self.is_stalled(&carrier).await {
                 continue;
             }
             let mut network = self.network_epoch.subscribe();
@@ -370,22 +491,22 @@ impl CarrierPool {
             tokio::pin!(dialing);
             let spare = tokio::select! {
                 res = &mut serving => {
-                    // Evicted while the spare was on its way: keep waiting for that one.
+                    // It died while the spare was on its way: keep waiting for that one.
                     let spare = tokio::select! {
                         spare = &mut dialing => spare.ok(),
                         _ = network.changed() => None,
                     };
-                    return (res, spare);
+                    return (ended(res), spare);
                 }
                 spare = &mut dialing => spare,
             };
             match spare {
-                Ok(spare) if self.stall_of(&carrier).await.0 >= Stall::Suspect => {
-                    // A new connection got through while this one stayed silent.
-                    self.evict_stalled(&carrier).await;
-                    return (serving.await, Some(spare));
+                Ok(spare) if self.is_stalled(&carrier).await => {
+                    self.drain(carrier).await;
+                    return (Ok(()), Some(spare));
                 }
-                _ => cooldown_until = Instant::now() + FALSE_ALARM_COOLDOWN,
+                Ok(_) => quiet_until = Instant::now() + FALSE_ALARM_COOLDOWN,
+                Err(_) => quiet_until = Instant::now() + BACKOFF_FLOOR_REPEATED,
             }
         }
     }
@@ -469,38 +590,40 @@ impl CarrierPool {
 mod tests {
     use super::*;
 
-    fn load(
-        rtt_ms: f64,
-        sampled: bool,
-        ping_age_ms: u64,
-        rx_age_ms: u64,
-        now: Instant,
-    ) -> LoadState {
-        LoadState {
+    /// The verdict on a carrier with a settled 600 ms round trip, by ping age.
+    fn verdict(var_ms: f64, ping_age_ms: u64, rx_age_ms: u64) -> Stall {
+        let now = Instant::now() + Duration::from_secs(60);
+        let st = LoadState {
             bytes: 0.0,
             ts: now,
-            ewma_rtt_ms: rtt_ms,
-            rtt_sampled: sampled,
+            ewma_rtt_ms: 600.0,
+            rtt_var_ms: var_ms,
+            rtt_sampled: true,
             last_rx: now - Duration::from_millis(rx_age_ms),
+            acked_bytes: 0,
             pending_ping_sent: Some(now - Duration::from_millis(ping_age_ms)),
             congestion_control: String::new(),
-        }
+        };
+        stall_state(&st, now).0
     }
 
     #[test]
-    fn stall_verdicts_follow_the_measured_rtt() {
-        let now = Instant::now() + Duration::from_secs(60);
-        let verdict =
-            |rtt, sampled, ping, rx| stall_state(&load(rtt, sampled, ping, rx, now), now).0;
-        assert_eq!(verdict(600.0, true, 850, 1500), Stall::None);
-        assert_eq!(verdict(600.0, true, 950, 1500), Stall::Suspect);
-        assert_eq!(verdict(600.0, true, 1650, 1700), Stall::Dead);
-        // Other frames are still arriving: the pong is only queued behind them.
-        assert_eq!(verdict(600.0, true, 5000, 100), Stall::None);
-        // No measured RTT yet: no early suspicion.
-        assert_eq!(verdict(100.0, false, 1500, 1500), Stall::None);
-        // A corrupt sample cannot make a carrier immortal.
-        assert_eq!(verdict(600_000.0, true, 8000, 8000), Stall::Dead);
+    fn a_lost_packet_makes_a_carrier_late_but_not_lost() {
+        assert_eq!(verdict(15.0, 850, 1500), Stall::None);
+        assert_eq!(verdict(15.0, 950, 1500), Stall::Late);
+        // Lost, noticed with the next heartbeat's answer, and resent: 750 + 600 + 600 ms.
+        assert_eq!(verdict(15.0, 2100, 2500), Stall::Late);
+        assert_eq!(verdict(15.0, 2400, 2500), Stall::Lost);
+        assert_eq!(verdict(15.0, 4500, 5000), Stall::Lost);
+        assert_eq!(verdict(15.0, 4700, 5000), Stall::Dead);
+    }
+
+    #[test]
+    fn verdicts_allow_for_a_varying_or_busy_link() {
+        assert_eq!(verdict(300.0, 1700, 2500), Stall::None);
+        assert_eq!(verdict(1e9, 10_000, 10_000), Stall::Dead);
+        // Other data is still arriving: the pong is only queued behind it.
+        assert_eq!(verdict(15.0, 5000, 100), Stall::None);
     }
 
     #[test]

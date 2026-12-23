@@ -232,6 +232,37 @@ async fn page_opened_during_a_handoff_survives_losing_every_carrier() {
 }
 
 #[tokio::test]
+async fn download_cut_off_by_a_dead_carrier_fails_instead_of_ending() {
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut s, _) = origin.accept().await.unwrap();
+        s.write_all(b"half a file").await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let (dir, pool) = start_test_pool("cut-off", loopback_egress_policy()).await;
+    let http = free_addr().await;
+    let listen = ClientListenConfig {
+        socks_listen: "127.0.0.1:0".to_string(),
+        http_listen: http.to_string(),
+        accel_listen: None,
+        control_listen: None,
+        ..ClientListenConfig::default()
+    };
+    tokio::spawn(run_client_listeners(pool.clone(), listen));
+    wait_for_answer(&pool, 1).await;
+    let mut s = TcpStream::connect(http).await.unwrap();
+    s.write_all(format!("GET http://{origin_addr}/ HTTP/1.0\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    s.read_exact(&mut [0u8; 11]).await.unwrap();
+    pool.network_changed(true).await;
+    let err = s.read(&mut [0u8; 1]).await.expect_err("looked complete");
+    assert_eq!(err.kind(), std::io::ErrorKind::ConnectionReset);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn server_that_speaks_first_is_heard() {
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin_addr = origin.local_addr().unwrap();

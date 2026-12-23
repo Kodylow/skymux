@@ -9,14 +9,15 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::net::SocketAddr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
-use skymux_proto::tune_tcp_stream;
+use skymux_proto::{tune_tcp_stream, SendQueue};
 use tokio::io::BufReader;
 use tokio::net::TcpStream;
+use tokio::time::Instant;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -50,6 +51,7 @@ pub(super) struct Link {
     io: LinkIo,
     rtt_ms: f64,
     congestion_control: String,
+    send_queue: SendQueue,
 }
 
 enum LinkIo {
@@ -80,6 +82,7 @@ impl CarrierPool {
             .clone()
             .ok_or_else(|| anyhow!("missing mTLS client config"))?;
         let (tcp, congestion_control, t0) = self.dial_tcp(&self.config.relay_addr).await?;
+        let send_queue = SendQueue::of(tcp.get_ref())?;
         let tls = tokio::time::timeout(
             HANDSHAKE_TIMEOUT,
             TlsConnector::from(tls_config).connect(self.server_name.clone(), tcp),
@@ -91,6 +94,7 @@ impl CarrierPool {
             // TCP and TLS 1.3 take one round trip each.
             rtt_ms: rtt_estimate(t0, 2),
             congestion_control,
+            send_queue,
         })
     }
 
@@ -109,6 +113,7 @@ impl CarrierPool {
         // With Nagle on, a small frame waits for the previous one to be acknowledged,
         // so an OPEN followed by a ClientHello costs one extra round trip per page.
         let (tcp, _, t0) = self.dial_tcp(&target).await?;
+        let send_queue = SendQueue::of(tcp.get_ref())?;
         let connector = self
             .tls_config
             .clone()
@@ -124,6 +129,7 @@ impl CarrierPool {
             // TCP, TLS 1.3 and the HTTP upgrade take one round trip each.
             rtt_ms: rtt_estimate(t0, if plaintext { 2 } else { 3 }),
             congestion_control: "wss-tls13".to_string(),
+            send_queue,
         })
     }
 
@@ -188,14 +194,15 @@ impl CarrierPool {
             io,
             rtt_ms,
             congestion_control,
+            send_queue,
         } = link;
         match io {
             LinkIo::Tls(tls) => {
-                self.run_carrier_io(idx, *tls, rtt_ms, congestion_control)
+                self.run_carrier_io(idx, *tls, rtt_ms, congestion_control, send_queue)
                     .await
             }
             LinkIo::Ws(ws) => {
-                self.run_carrier_io(idx, *ws, rtt_ms, congestion_control)
+                self.run_carrier_io(idx, *ws, rtt_ms, congestion_control, send_queue)
                     .await
             }
         }
@@ -319,7 +326,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn black_holed_first_address_costs_one_stagger() {
         let addrs = ["[2001:db8::1]:1", "192.0.2.1:1"].map(addr);
-        let t0 = tokio::time::Instant::now();
+        let t0 = Instant::now();
         let won = race_connect(&addrs, false, |a| async move {
             if a.is_ipv6() {
                 std::future::pending::<()>().await;
@@ -335,7 +342,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn lost_syn_is_repeated_before_the_dial_times_out() {
         let tries = AtomicUsize::new(0);
-        let t0 = tokio::time::Instant::now();
+        let t0 = Instant::now();
         let won = race_connect(&[addr("192.0.2.1:1")], true, |a| {
             let nth = tries.fetch_add(1, Ordering::Relaxed);
             async move {
@@ -353,7 +360,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn refused_everywhere_fails_without_waiting() {
         let addrs = ["[2001:db8::1]:1", "192.0.2.1:1"].map(addr);
-        let t0 = tokio::time::Instant::now();
+        let t0 = Instant::now();
         let res: std::io::Result<()> = race_connect(&addrs, false, |_| async {
             Err(Error::from(ErrorKind::ConnectionRefused))
         })

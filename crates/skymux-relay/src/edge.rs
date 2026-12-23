@@ -1,16 +1,19 @@
 use crate::config::RelayConfig;
 use crate::dns::DnsCache;
+use crate::origin::{EdgeUpstream, OriginRequest};
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
-use rustls::ClientConfig;
-use skymux_proto::{parse_server_name, EdgeRequest, EgressPolicy, Frame, FrameType};
+use skymux_proto::{EdgeRequest, EgressPolicy, Frame, FrameType};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use tokio_rustls::TlsConnector;
+
+/// On web text, level 9 output is 8 to 11% smaller than level 3 for about 1 ms more CPU per 100 KB.
+/// The satellite hop is thousands of times slower than that, so the bytes are worth it.
+const ZSTD_LEVEL: i32 = 9;
+/// Larger responses are compressed off the async workers, so they cannot delay other streams.
+const INLINE_COMPRESS_MAX_BYTES: usize = 64 * 1024;
 
 pub(crate) fn edge_error_frame(sid: u32, status: u16, msg: &str) -> Frame {
     let body = format!(
@@ -108,7 +111,7 @@ fn parse_edge_url(url: &str) -> Result<(bool, String, u16, String)> {
     Ok((https, host, port, path))
 }
 
-fn build_edge_http_request(req: &EdgeRequest) -> Result<(bool, String, u16, Vec<u8>)> {
+fn build_edge_http_request(req: &EdgeRequest) -> Result<OriginRequest> {
     if req.method.len() > 32 || !is_http_token(&req.method) {
         return Err(anyhow!("invalid HTTP method in edge request"));
     }
@@ -130,7 +133,7 @@ fn build_edge_http_request(req: &EdgeRequest) -> Result<(bool, String, u16, Vec<
             }
         });
     let mut raw_req = format!(
-        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+        "{} {} HTTP/1.1\r\nHost: {}\r\n",
         req.method, path, origin_host_header
     );
     for (k, v) in &req.headers {
@@ -163,9 +166,22 @@ fn build_edge_http_request(req: &EdgeRequest) -> Result<(bool, String, u16, Vec<
         raw_req.push_str(&format!("Content-Length: {}\r\n", req.body.len()));
     }
     raw_req.push_str("\r\n");
-    let mut req_bytes = raw_req.into_bytes();
-    req_bytes.extend_from_slice(&req.body);
-    Ok((https, host, port, req_bytes))
+    let mut bytes = raw_req.into_bytes();
+    bytes.extend_from_slice(&req.body);
+    Ok(OriginRequest {
+        https,
+        host,
+        port,
+        host_header: origin_host_header,
+        bytes,
+        is_head: req.method == "HEAD",
+        replayable: req.body.is_empty()
+            && matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS"),
+        authenticated: req
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("authorization")),
+    })
 }
 
 /// Every resolved IP address for a target host must satisfy the egress policy.
@@ -182,24 +198,12 @@ pub(crate) fn select_allowed_addr(
     Ok(addrs[0])
 }
 
-async fn read_bounded<R: AsyncRead + Unpin>(reader: &mut R, max_bytes: usize) -> Result<Vec<u8>> {
-    let mut buf = Vec::with_capacity(max_bytes.min(16 * 1024));
-    let limit = (max_bytes as u64).saturating_add(1);
-    reader.take(limit).read_to_end(&mut buf).await?;
-    if buf.len() > max_bytes {
-        return Err(anyhow!(
-            "origin response exceeded maximum allowed size of {max_bytes} bytes"
-        ));
-    }
-    Ok(buf)
-}
-
 pub(crate) async fn run_edge_request(
     sid: u32,
     payload: Bytes,
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
-    edge_tls: Arc<ClientConfig>,
+    edge_tls: Arc<EdgeUpstream>,
     hi_tx: mpsc::Sender<Frame>,
 ) {
     let deadline = Duration::from_secs(config.edge_request_timeout_secs.max(1));
@@ -219,7 +223,7 @@ async fn run_edge_request_inner(
     payload: Bytes,
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
-    edge_tls: Arc<ClientConfig>,
+    edge_tls: Arc<EdgeUpstream>,
     hi_tx: mpsc::Sender<Frame>,
 ) {
     let req: EdgeRequest = match serde_json::from_slice(&payload) {
@@ -235,130 +239,108 @@ async fn run_edge_request_inner(
             return;
         }
     };
-    let (https, host, port, req_bytes) = match build_edge_http_request(&req) {
+    let origin_req = match build_edge_http_request(&req) {
         Ok(v) => v,
         Err(e) => {
             let _ = hi_tx.send(edge_error_frame(sid, 400, &e.to_string())).await;
             return;
         }
     };
-    let addrs =
-        match tokio::time::timeout(Duration::from_secs(6), dns_cache.resolve(&host, port)).await {
-            Ok(Ok(a)) => a,
-            Ok(Err(e)) => {
-                let _ = hi_tx
-                    .send(edge_error_frame(sid, 502, &format!("DNS failed: {e}")))
-                    .await;
-                return;
-            }
-            Err(_) => {
-                let _ = hi_tx
-                    .send(edge_error_frame(sid, 504, "DNS lookup timed out"))
-                    .await;
-                return;
-            }
-        };
-    let target_addr = match select_allowed_addr(&addrs, &config.egress_policy) {
-        Ok(addr) => addr,
+    let addrs = match tokio::time::timeout(
+        Duration::from_secs(6),
+        dns_cache.resolve(&origin_req.host, origin_req.port),
+    )
+    .await
+    {
+        Ok(Ok(a)) => a,
+        Ok(Err(e)) => {
+            let _ = hi_tx
+                .send(edge_error_frame(sid, 502, &format!("DNS failed: {e}")))
+                .await;
+            return;
+        }
         Err(_) => {
             let _ = hi_tx
-                .send(edge_error_frame(
-                    sid,
-                    403,
-                    "blocked by relay SSRF egress policy",
-                ))
+                .send(edge_error_frame(sid, 504, "DNS lookup timed out"))
                 .await;
             return;
         }
     };
-
-    let tcp =
-        match tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(target_addr)).await {
-            Ok(Ok(s)) => s,
-            _ => {
-                let _ = hi_tx
-                    .send(edge_error_frame(sid, 502, "origin connect failed"))
-                    .await;
-                return;
-            }
-        };
-    let _ = tcp.set_nodelay(true);
+    // Checked on every request, cached answer or not, before any address or idle connection is used.
+    if select_allowed_addr(&addrs, &config.egress_policy).is_err() {
+        let _ = hi_tx
+            .send(edge_error_frame(
+                sid,
+                403,
+                "blocked by relay SSRF egress policy",
+            ))
+            .await;
+        return;
+    }
 
     let max_resp = config.effective_max_edge_response_bytes();
-    let fetch_res: Result<Vec<u8>> = if https {
-        let sn = match parse_server_name(&host) {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = hi_tx.send(edge_error_frame(sid, 400, &e.to_string())).await;
-                return;
-            }
-        };
-        let connector = TlsConnector::from(edge_tls);
-        match tokio::time::timeout(Duration::from_secs(8), connector.connect(sn, tcp)).await {
-            Ok(Ok(mut tls)) => {
-                let write_res = tokio::time::timeout(Duration::from_secs(8), async {
-                    tls.write_all(&req_bytes).await?;
-                    tls.flush().await
-                })
-                .await;
-                match write_res {
-                    Ok(Ok(())) => match tokio::time::timeout(
-                        Duration::from_secs(10),
-                        read_bounded(&mut tls, max_resp),
-                    )
-                    .await
-                    {
-                        Ok(res) => res,
-                        Err(_) => Err(anyhow!("origin TLS read timed out")),
-                    },
-                    Ok(Err(_)) => Err(anyhow!("origin TLS write failed")),
-                    Err(_) => Err(anyhow!("origin TLS write timed out")),
-                }
-            }
-            _ => Err(anyhow!("origin TLS handshake failed")),
-        }
-    } else {
-        let mut tcp = tcp;
-        let write_res = tokio::time::timeout(Duration::from_secs(8), async {
-            tcp.write_all(&req_bytes).await?;
-            tcp.flush().await
-        })
-        .await;
-        match write_res {
-            Ok(Ok(())) => match tokio::time::timeout(
-                Duration::from_secs(10),
-                read_bounded(&mut tcp, max_resp),
-            )
-            .await
-            {
-                Ok(res) => res,
-                Err(_) => Err(anyhow!("origin TCP read timed out")),
-            },
-            Ok(Err(_)) => Err(anyhow!("origin TCP write failed")),
-            Err(_) => Err(anyhow!("origin TCP write timed out")),
-        }
-    };
-
-    let resp_bytes = match fetch_res {
-        Ok(b) => b,
+    let resp_bytes = match edge_tls.fetch(&origin_req, &addrs, max_resp).await {
+        Ok(b) => Bytes::from(b),
         Err(e) => {
             let _ = hi_tx.send(edge_error_frame(sid, 502, &e.to_string())).await;
             return;
         }
     };
+    let _ = hi_tx.send(compress_response(sid, resp_bytes).await).await;
+}
 
-    // Wire-speed Zstd compression over the satellite pipe when payload shrinks!
-    let frame = if resp_bytes.len() >= 256 {
-        match zstd::bulk::compress(&resp_bytes, 3) {
-            Ok(compressed) if compressed.len() + 16 < resp_bytes.len() => {
-                Frame::new(FrameType::EdgeRespZstd, sid, Bytes::from(compressed))
+/// Media, fonts and archives that zstd cannot shrink further, or a body the origin encoded itself.
+fn is_already_compressed(resp: &[u8]) -> bool {
+    let head_end = resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(resp.len());
+    let head = String::from_utf8_lossy(&resp[..head_end]).to_ascii_lowercase();
+    head.lines()
+        .skip(1)
+        .filter_map(|l| l.split_once(':'))
+        .any(|(name, value)| {
+            let value = value.trim();
+            match name {
+                "content-encoding" => value != "identity",
+                "content-type" => {
+                    let raw_image = ["image/svg", "image/bmp", "image/x-icon", "image/vnd"];
+                    (value.starts_with("image/") && !raw_image.iter().any(|t| value.starts_with(t)))
+                        || [
+                            "video/",
+                            "audio/",
+                            "font/woff",
+                            "application/font-woff",
+                            "application/zip",
+                            "application/gzip",
+                        ]
+                        .iter()
+                        .any(|t| value.starts_with(t))
+                }
+                _ => false,
             }
-            _ => Frame::new(FrameType::EdgeResp, sid, Bytes::from(resp_bytes)),
-        }
+        })
+}
+
+async fn compress_response(sid: u32, resp: Bytes) -> Frame {
+    if resp.len() < 256 || is_already_compressed(&resp) {
+        return Frame::new(FrameType::EdgeResp, sid, resp);
+    }
+    let compressed = if resp.len() <= INLINE_COMPRESS_MAX_BYTES {
+        zstd::bulk::compress(&resp, ZSTD_LEVEL).ok()
     } else {
-        Frame::new(FrameType::EdgeResp, sid, Bytes::from(resp_bytes))
+        let raw = resp.clone();
+        tokio::task::spawn_blocking(move || zstd::bulk::compress(&raw, ZSTD_LEVEL).ok())
+            .await
+            .ok()
+            .flatten()
     };
-    let _ = hi_tx.send(frame).await;
+    match compressed {
+        Some(c) if c.len() + 16 < resp.len() => {
+            Frame::new(FrameType::EdgeRespZstd, sid, Bytes::from(c))
+        }
+        _ => Frame::new(FrameType::EdgeResp, sid, resp),
+    }
 }
 
 #[cfg(test)]
@@ -366,6 +348,7 @@ mod tests {
     use super::*;
     use crate::dns::build_edge_tls_config;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     #[test]
@@ -382,11 +365,11 @@ mod tests {
             ],
             body: b"hello".to_vec(),
         };
-        let (https, host, port, raw) = build_edge_http_request(&valid).unwrap();
-        assert!(!https);
-        assert_eq!(host, "example.com");
-        assert_eq!(port, 80);
-        let raw_str = String::from_utf8(raw).unwrap();
+        let built = build_edge_http_request(&valid).unwrap();
+        assert!(!built.https && !built.replayable);
+        assert_eq!(built.host, "example.com");
+        assert_eq!(built.port, 80);
+        let raw_str = String::from_utf8(built.bytes).unwrap();
         assert!(raw_str.starts_with("POST /submit?a=1 HTTP/1.1\r\nHost: example.com\r\n"));
         assert!(raw_str.contains("X-Custom: ok-value\r\n"));
         assert!(raw_str.contains("Content-Length: 5\r\n"));
@@ -485,15 +468,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_bounded_rejects_oversized_responses() {
-        let exact = vec![b'x'; 128];
-        let mut cur = std::io::Cursor::new(exact.clone());
-        let got = read_bounded(&mut cur, 128).await.unwrap();
-        assert_eq!(got.len(), 128);
-
-        let oversized = vec![b'y'; 129];
-        let mut cur_big = std::io::Cursor::new(oversized);
-        assert!(read_bounded(&mut cur_big, 128).await.is_err());
+    async fn compresses_text_but_leaves_encoded_media_alone() {
+        let resp = |ctype: &str| {
+            let mut raw = format!("HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\n\r\n").into_bytes();
+            raw.extend(std::iter::repeat_n(b'a', 100 * 1024));
+            Bytes::from(raw)
+        };
+        for text in ["text/html; charset=utf-8", "image/svg+xml"] {
+            let raw = resp(text);
+            let frame = compress_response(7, raw.clone()).await;
+            assert_eq!(frame.frame_type, FrameType::EdgeRespZstd, "{text}");
+            assert_eq!(
+                zstd::bulk::decompress(&frame.payload, raw.len()).unwrap(),
+                raw
+            );
+        }
+        for media in ["image/webp", "font/woff2"] {
+            let frame = compress_response(7, resp(media)).await;
+            assert_eq!(frame.frame_type, FrameType::EdgeResp, "{media}");
+        }
     }
 
     #[tokio::test]

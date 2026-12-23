@@ -2,11 +2,14 @@ mod connect;
 mod failure;
 mod io;
 mod maintenance;
+pub(crate) mod power;
+
+pub use power::DeviceEvent;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
@@ -14,7 +17,9 @@ use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
 use skymux_proto::{Frame, FrameType};
 use tokio::sync::{mpsc, oneshot, watch, Mutex, Notify, RwLock};
+use tokio::time::Instant;
 
+use self::power::Activity;
 use crate::carrier::{Carrier, StreamEntry};
 use crate::config::{validate_ws_transport_security, PoolConfig};
 use crate::metrics::{AbProbeRun, DiagnosticBundle, DiagnosticEvent, PoolMetrics};
@@ -27,6 +32,8 @@ use failure::LastFailure;
 
 /// How long a new request waits for a carrier when none is healthy.
 const OPEN_DEADLINE: Duration = Duration::from_secs(8);
+/// How long a request already sent keeps looking for a second chance.
+const RESCUE_DEADLINE: Duration = Duration::from_secs(30);
 
 pub struct CarrierPool {
     pub(super) config: PoolConfig,
@@ -45,8 +52,10 @@ pub struct CarrierPool {
     pub(super) bytes_rx: Arc<AtomicU64>,
     pub(super) started_at: Instant,
     started_at_unix_ms: u64,
-    /// Signalled whenever a carrier becomes usable.
-    pub(super) carrier_ready: Notify,
+    /// Carriers that stalled and were replaced, kept while their streams may still recover.
+    pub(super) draining: Mutex<Vec<Arc<Carrier>>>,
+    /// Signalled when carriers become usable, stall or are given up on.
+    pub(super) carriers_changed: Notify,
     /// Bumped to cut reconnect waits short.
     pub(super) redial: watch::Sender<u64>,
     /// Bumped when the device changes network, to abandon dials bound to the old one.
@@ -59,6 +68,7 @@ pub struct CarrierPool {
     pub(super) last_failure: LastFailure,
     /// The relay has answered a ping since the pool started or the network changed.
     pub(super) accepted: AtomicBool,
+    pub(super) activity: Arc<Activity>,
     events: Mutex<VecDeque<DiagnosticEvent>>,
     ab_probes: Mutex<VecDeque<AbProbeRun>>,
 }
@@ -121,7 +131,8 @@ impl CarrierPool {
             bytes_rx: Arc::new(AtomicU64::new(0)),
             started_at: Instant::now(),
             started_at_unix_ms,
-            carrier_ready: Notify::new(),
+            draining: Mutex::default(),
+            carriers_changed: Notify::new(),
             redial: watch::Sender::new(0),
             network_epoch: watch::Sender::new(0),
             heartbeat_wake: Notify::new(),
@@ -129,6 +140,7 @@ impl CarrierPool {
             known_addrs: Mutex::default(),
             last_failure: LastFailure::default(),
             accepted: AtomicBool::new(false),
+            activity: Arc::new(Activity::new()),
             events: Mutex::new(VecDeque::with_capacity(256)),
             ab_probes: Mutex::new(VecDeque::with_capacity(32)),
         });
@@ -271,9 +283,9 @@ impl CarrierPool {
     }
 
     pub async fn open_stream(&self, host: &str, port: u16) -> Result<MuxStream> {
-        let deadline = tokio::time::Instant::now() + OPEN_DEADLINE;
+        let deadline = Instant::now() + OPEN_DEADLINE;
         loop {
-            let carrier = self.wait_for_carrier(deadline).await?;
+            let carrier = self.wait_for_carrier(deadline, &[]).await?;
             // An error means the OPEN never left this device, so another carrier can
             // take it. Each failure retires a carrier, so this cannot spin.
             let Ok((stream, ok_rx)) = self.open_on(carrier, host, port).await else {
@@ -293,15 +305,41 @@ impl CarrierPool {
         }
     }
 
-    /// The best healthy carrier, waiting for one to connect if there is none.
-    async fn wait_for_carrier(&self, deadline: tokio::time::Instant) -> Result<Arc<Carrier>> {
+    /// Open a stream to rescue requests waiting on `stuck` carriers. Waits until all of
+    /// those have stalled or died and another carrier is answering.
+    pub async fn open_rescue(
+        &self,
+        stuck: &[Arc<Carrier>],
+        host: &str,
+        port: u16,
+    ) -> Result<MuxStream> {
+        let deadline = Instant::now() + RESCUE_DEADLINE;
+        loop {
+            let carrier = self.wait_for_carrier(deadline, stuck).await?;
+            if let Ok((stream, _)) = self.open_on(carrier, host, port).await {
+                return Ok(stream);
+            }
+        }
+    }
+
+    /// The best healthy carrier, waiting for one to connect if there is none. With
+    /// `stuck` carriers, first waits for all of them to stall and takes one that has not.
+    async fn wait_for_carrier(
+        &self,
+        deadline: Instant,
+        stuck: &[Arc<Carrier>],
+    ) -> Result<Arc<Carrier>> {
         loop {
             // Register before looking, so a carrier that connects in between still wakes us.
-            let ready = self.carrier_ready.notified();
+            let ready = self.carriers_changed.notified();
             tokio::pin!(ready);
             ready.as_mut().enable();
-            if let Some(c) = self.pick_carrier(None).await {
-                return Ok(c);
+            if self.all_stalled(stuck).await {
+                if let Some(c) = self.pick_carrier(None).await {
+                    if stuck.is_empty() || !self.is_stalled(&c).await {
+                        return Ok(c);
+                    }
+                }
             }
             if self.last_failure.is_rejected() {
                 return Err(anyhow!("the relay rejected this pass"));
@@ -344,8 +382,7 @@ impl CarrierPool {
         carrier.streams.lock().await.insert(sid, entry);
         carrier.inflight_opens.fetch_add(1, Ordering::Relaxed);
         if let Err(e) = carrier.send_frame(frame, true).await {
-            carrier.streams.lock().await.remove(&sid);
-            carrier.inflight_opens.fetch_sub(1, Ordering::Relaxed);
+            carrier.remove_stream(sid).await;
             // The writer is gone, so nothing else can be sent on this carrier either.
             self.retire(carrier).await;
             return Err(e);
@@ -380,7 +417,7 @@ impl CarrierPool {
                 .await
                 .ok_or_else(|| anyhow!("no healthy carrier available for edge request"))?,
             None => {
-                self.wait_for_carrier(tokio::time::Instant::now() + OPEN_DEADLINE)
+                self.wait_for_carrier(Instant::now() + OPEN_DEADLINE, &[])
                     .await?
             }
         };

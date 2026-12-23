@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 
 use anyhow::{anyhow, Result};
-use skymux_proto::Frame;
+use skymux_proto::{Frame, FrameType, SendQueue};
 use tokio::sync::{mpsc, oneshot, Mutex, MutexGuard};
+use tokio::time::Instant;
 
 use crate::metrics::CarrierSnapshot;
+use crate::pool::power::Activity;
 use crate::stream::StreamEvent;
 
 pub(crate) struct StreamEntry {
@@ -22,19 +23,27 @@ pub(crate) struct LoadState {
     pub(crate) ewma_rtt_ms: f64,
     /// False until a pong arrives; before that `ewma_rtt_ms` is guessed from the dial.
     pub(crate) rtt_sampled: bool,
+    /// Smoothed deviation of the RTT samples from `ewma_rtt_ms`.
+    pub(crate) rtt_var_ms: f64,
+    /// When the relay last showed signs of life: a frame, or a bulk upload being acknowledged.
     pub(crate) last_rx: Instant,
+    /// Most bytes ever seen acknowledged by the other end of the TCP connection.
+    pub(crate) acked_bytes: u64,
     pub(crate) pending_ping_sent: Option<Instant>,
     pub(crate) congestion_control: String,
 }
 
 impl LoadState {
     pub(crate) fn record_rtt_sample(&mut self, sample_ms: f64) {
-        self.ewma_rtt_ms = if self.rtt_sampled {
-            0.7 * self.ewma_rtt_ms + 0.3 * sample_ms
+        if self.rtt_sampled {
+            let off = (sample_ms - self.ewma_rtt_ms).abs();
+            self.rtt_var_ms = 0.75 * self.rtt_var_ms + 0.25 * off;
+            self.ewma_rtt_ms = 0.7 * self.ewma_rtt_ms + 0.3 * sample_ms;
         } else {
-            sample_ms
-        };
-        self.rtt_sampled = true;
+            self.rtt_var_ms = sample_ms / 2.0;
+            self.ewma_rtt_ms = sample_ms;
+            self.rtt_sampled = true;
+        }
     }
 }
 
@@ -53,6 +62,11 @@ pub struct Carrier {
     pub(crate) unsettled_bytes: AtomicU64,
     pub(crate) bytes_tx: Arc<AtomicU64>,
     pub(crate) bytes_rx: Arc<AtomicU64>,
+    pub(crate) activity: Arc<Activity>,
+    /// Bytes of frames handed to the socket.
+    pub(crate) written_bytes: AtomicU64,
+    /// Taken when the carrier dies, because it keeps the socket open.
+    pub(crate) send_queue: std::sync::Mutex<Option<SendQueue>>,
     pub(crate) cancel_tx: Mutex<Option<oneshot::Sender<()>>>,
 }
 
@@ -106,6 +120,9 @@ impl Carrier {
         if !self.is_alive() {
             return Err(anyhow!("carrier {} is closed", self.id));
         }
+        if frame.frame_type != FrameType::Ping {
+            self.activity.record_traffic();
+        }
         let n = frame.payload.len() + skymux_proto::HEADER_LEN;
         self.count_traffic(n);
         self.bytes_tx.fetch_add(n as u64, Ordering::Relaxed);
@@ -119,9 +136,24 @@ impl Carrier {
             .map_err(|_| anyhow!("carrier {} write queue closed", self.id))
     }
 
+    fn lock_send_queue(&self) -> std::sync::MutexGuard<'_, Option<SendQueue>> {
+        self.send_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Frame bytes the other end of the TCP connection has acknowledged, slightly
+    /// underestimated because TLS overhead is not counted as written.
+    pub(crate) fn acked_bytes(&self) -> Option<u64> {
+        let queued = self.lock_send_queue().as_ref()?.unacked_bytes()?;
+        let written = self.written_bytes.load(Ordering::Relaxed);
+        Some(written.saturating_sub(queued))
+    }
+
     pub async fn mark_dead(&self) {
         self.alive.store(false, Ordering::Relaxed);
         self.healthy.store(false, Ordering::Relaxed);
+        drop(self.lock_send_queue().take());
         if let Some(tx) = self.cancel_tx.lock().await.take() {
             let _ = tx.send(());
         }

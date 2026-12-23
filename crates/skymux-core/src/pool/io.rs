@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 
 use anyhow::{anyhow, Result};
-use skymux_proto::{write_frames, Frame, FrameReader, FrameType, MAX_CHUNK_LEN};
+use skymux_proto::{write_frames, Frame, FrameReader, FrameType, SendQueue, MAX_CHUNK_LEN};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::time::Instant;
 
 use crate::carrier::{Carrier, LoadState};
 use crate::stream::StreamEvent;
@@ -22,6 +22,7 @@ impl CarrierPool {
         stream: S,
         initial_rtt: f64,
         congestion_control: String,
+        send_queue: SendQueue,
     ) -> Result<()>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -49,7 +50,9 @@ impl CarrierPool {
                 bytes: 0.0,
                 ts: Instant::now(),
                 ewma_rtt_ms: initial_rtt,
+                rtt_var_ms: initial_rtt / 2.0,
                 rtt_sampled: false,
+                acked_bytes: 0,
                 last_rx: Instant::now(),
                 pending_ping_sent: None,
                 congestion_control,
@@ -57,6 +60,9 @@ impl CarrierPool {
             unsettled_bytes: AtomicU64::new(0),
             bytes_tx: self.bytes_tx.clone(),
             bytes_rx: self.bytes_rx.clone(),
+            activity: self.activity.clone(),
+            written_bytes: AtomicU64::new(0),
+            send_queue: std::sync::Mutex::new(Some(send_queue)),
             cancel_tx: Mutex::new(Some(cancel_tx)),
         });
 
@@ -101,6 +107,12 @@ impl CarrierPool {
                 if write_frames(&mut wr, &batch).await.is_err() || wr.flush().await.is_err() {
                     break;
                 }
+                let written: usize = batch
+                    .iter()
+                    .map(|f| f.payload.len() + skymux_proto::HEADER_LEN)
+                    .sum();
+                c_wr.written_bytes
+                    .fetch_add(written as u64, Ordering::Relaxed);
                 batch.clear();
                 drop(c_wr.settle_load().await);
             }
@@ -145,6 +157,7 @@ impl CarrierPool {
                         }
                     }
                     FrameType::Data => {
+                        c_rd.activity.record_traffic();
                         let rx_tx = {
                             let mut streams = c_rd.streams.lock().await;
                             if let Some(entry) = streams.get_mut(&frame.stream_id) {

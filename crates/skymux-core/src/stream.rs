@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -53,6 +54,14 @@ impl MuxStream {
     /// or the destination having closed the stream.
     pub fn carrier_alive(&self) -> bool {
         self.carrier.is_alive()
+    }
+
+    pub fn carrier(&self) -> &Arc<Carrier> {
+        &self.carrier
+    }
+
+    pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<StreamEvent>> {
+        self.rx.poll_recv(cx)
     }
 
     pub async fn recv(&mut self) -> Option<StreamEvent> {
@@ -114,15 +123,14 @@ impl MuxStream {
 
 impl Drop for MuxStream {
     fn drop(&mut self) {
-        if !self.closed {
-            let carrier = self.carrier.clone();
-            let sid = self.stream_id;
-            tokio::spawn(async move {
-                carrier.remove_stream(sid).await;
+        let (carrier, sid, closed) = (self.carrier.clone(), self.stream_id, self.closed);
+        tokio::spawn(async move {
+            carrier.remove_stream(sid).await;
+            if !closed {
                 let _ = carrier
                     .send_frame(Frame::new(FrameType::Rst, sid, Bytes::new()), true)
                     .await;
-            });
-        }
+            }
+        });
     }
 }
