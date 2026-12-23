@@ -29,6 +29,7 @@ targets:
         buildPhase: resources
     dependencies:
       - target: PacketTunnel
+      - target: ExpressAction
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.skymux.app
@@ -54,6 +55,25 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.skymux.app.PacketTunnel
         INFOPLIST_FILE: PacketTunnel-Info.plist
         CODE_SIGN_ENTITLEMENTS: PacketTunnel.entitlements
+  # "Open in Express" in Safari's share sheet.
+  ExpressAction:
+    type: app-extension
+    platform: iOS
+    # The same Swift files are type-checked by test-ios-validation.sh.
+    sources:
+      - path: ExpressAction
+        excludes: [Info.plist]
+      - SkyMuxCredentialStore.swift
+      - SkyMuxExpress.swift
+      - SkyMuxNetworkCheck.swift
+      - SkyMuxTunnelManager.swift
+      - SkyMuxTunnelSettings.swift
+      - Resources/PrivacyInfo.xcprivacy
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.skymux.app.ExpressAction
+        INFOPLIST_FILE: ExpressAction/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 schemes:
   SkyMux:
     build:

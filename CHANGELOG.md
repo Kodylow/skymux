@@ -23,7 +23,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 - The dashboard has a box that opens a page in Express, in a new tab.
 - The Mac app opens a page in Express from its menu, and "Open in Express" in the Services menu
   opens a link from any app.
-- The iPhone app opens Express pages from its main screen while Boost is on.
+- The iPhone app opens Express pages from its main screen while Boost is on, and "Open in Express" in
+  Safari's share sheet opens the page you are on.
 - Every release archive includes the licences of the open-source libraries SkyMux is built from.
 
 ### Changed

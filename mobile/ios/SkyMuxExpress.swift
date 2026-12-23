@@ -9,6 +9,48 @@ public enum SkyMuxExpress {
     /// The engine's own page with an address box, served by its local HTTP proxy.
     public static let addressBoxURL = URL(string: "http://\(SkyMuxValidator.defaultHttpListen)/")!
 
+    /// What "Open in Express" in Safari does with a page.
+    enum Outcome: Equatable {
+        case open(URL)
+        case notAWebPage
+        case boostIsOff
+
+        /// What Action.js gets: the page to open, or what to tell the person.
+        var scriptArguments: [String: String] {
+            switch self {
+            case .open(let page):
+                return ["page": page.absoluteString]
+            case .notAWebPage:
+                return ["message": "Express opens web pages only."]
+            case .boostIsOff:
+                return ["message": "Turn on Boost in SkyMux first, then try again."]
+            }
+        }
+    }
+
+    /// Decide what to do with a page's address. Completes on the main queue.
+    static func open(_ address: String, completion: @escaping (Outcome) -> Void) {
+        guard let page = pageURL(for: address) else {
+            completion(.notAWebPage)
+            return
+        }
+        // Without this, Safari would swap the page for "cannot connect" while SkyMux is off.
+        SkyMuxHTTP.send(URLRequest(url: addressBoxURL), timeout: 3) { status, _ in
+            completion(status == 200 ? .open(page) : .boostIsOff)
+        }
+    }
+
+    /// Where the engine serves the Express copy of a web page.
+    static func pageURL(for address: String) -> URL? {
+        // Escapes "&", "+" and "#" too, or the rest of the address would be lost.
+        let unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        guard let scheme = URL(string: address)?.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let escaped = address.addingPercentEncoding(withAllowedCharacters: unreserved) else {
+            return nil
+        }
+        return URL(string: "\(addressBoxURL.absoluteString)page?url=\(escaped)")
+    }
+
     /// Ask the server whether its operator turned Express pages on. Completes on the main queue.
     public static func check(relay: String, completion: @escaping (Bool) -> Void) {
         guard let url = healthURL(relay: relay) else {
