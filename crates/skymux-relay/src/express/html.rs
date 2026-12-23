@@ -70,7 +70,7 @@ impl Slot {
     /// Comes from the address, not from the image's place in the page, so a new image at the top
     /// doesn't change the text around all the others.
     pub(super) fn id(&self) -> String {
-        format!("{:x}", piece_id(self.url.as_str().as_bytes()))
+        format!("{:x}", piece_id(&[0; 16], self.url.as_str().as_bytes()))
     }
 }
 

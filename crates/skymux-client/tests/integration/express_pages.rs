@@ -47,7 +47,8 @@ async fn start_site() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
                     }
                 }
                 let head = String::from_utf8(head).unwrap();
-                let (kind, body) = match head.split(' ').nth(1).unwrap() {
+                let path = head.split(' ').nth(1).unwrap();
+                let (kind, body) = match path.split('?').next().unwrap() {
                     "/news" => (
                         "text/html; charset=latin1",
                         &b"<head><link rel=stylesheet href=/s.css></head><body><h1 class=big>Caf\xe9</h1>\
@@ -241,4 +242,22 @@ async fn a_page_arrives_whole_when_connections_freeze_under_it() {
         1,
         "the site was loaded again"
     );
+}
+
+#[tokio::test]
+async fn the_next_page_of_a_site_costs_less() {
+    let (site, _) = start_site().await;
+    let (_tmp, pool) = start_test_pool("express-recent", loopback_egress_policy()).await;
+    let browser = Browser::over(pool.clone()).await;
+    let mut pages = Vec::new();
+    let mut costs = Vec::new();
+    // The site answers every address under /long with the same text.
+    for path in ["/long?first", "/long?second"] {
+        let before = pool.metrics().await.bytes_rx;
+        let page = browser.express(&format!("http://{site}{path}")).await;
+        costs.push(pool.metrics().await.bytes_rx - before);
+        pages.push(page.split_once("Open the full page").unwrap().1.to_string());
+    }
+    assert!(pages[0].contains("</body>") && pages[0] == pages[1]);
+    assert!(costs[1] * 10 < costs[0] * 8, "{costs:?}");
 }

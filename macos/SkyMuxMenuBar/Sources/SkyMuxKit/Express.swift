@@ -30,6 +30,13 @@ public enum Express {
         return nil
     }
 
+    /// Whether the helper has pages it can open without a connection.
+    public static func hasSavedPages(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+        let folder = home.appendingPathComponent(".config/skymux/pages").path
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+        return files.contains { $0.hasSuffix(".page") }
+    }
+
     /// Where a server says what it offers, from the address the helper connects to.
     public static func healthURL(server: String) -> URL? {
         guard var parts = URLComponents(string: server), parts.host != nil else { return nil }

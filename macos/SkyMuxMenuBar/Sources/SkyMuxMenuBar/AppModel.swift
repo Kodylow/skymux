@@ -51,6 +51,9 @@ final class AppModel: ObservableObject {
     /// The server that said it offers Express pages.
     @Published private var expressServer: String?
 
+    @Published private var hasSavedPages = false
+    private var lookForSavedPages: () -> Bool = { Express.hasSavedPages() }
+
     @Published private(set) var boostServer: BoostServer?
     /// The server used before this one. Its secret is still in the Keychain.
     @Published private(set) var previousServer: BoostServer?
@@ -373,6 +376,7 @@ final class AppModel: ObservableObject {
             await checkPass()
         }
         Task { await checkExpress() }
+        hasSavedPages = lookForSavedPages()
     }
 
     // MARK: Express pages
@@ -380,6 +384,9 @@ final class AppModel: ObservableObject {
     private var isBoosting: Bool { session.boost && (state == .boost || state == .slow) }
 
     var offersExpress: Bool { isBoosting && expressServer != nil && expressServer == boostServer?.url }
+
+    /// Saved pages open without Boost and without internet, which is when people need them.
+    var offersSavedPages: Bool { hasSavedPages && !offersExpress && session.isActive }
 
     /// Nil when the server couldn't be asked.
     @discardableResult
@@ -399,6 +406,8 @@ final class AppModel: ObservableObject {
         let link = Express.link(in: text)
         if link == nil {
             problem = .expressNeedsLink
+        } else if !isBoosting, session.isActive, lookForSavedPages() {
+            // The helper opens it if it is saved, and otherwise offers the full page.
         } else if !isBoosting {
             problem = .expressNeedsBoost
         } else if await checkExpress() == false {
@@ -668,6 +677,7 @@ extension AppModel {
         model.page = page
         model.boostServer = boost
         model.pass = pass
+        model.lookForSavedPages = { false }
         if state.isSwitchOn {
             _ = model.session.turnOn(boost: boost != nil && state == .boost, now: Date())
             if let status { _ = model.session.helperReported(status, now: Date()) }
@@ -677,6 +687,7 @@ extension AppModel {
 
     func previewBoost(_ server: BoostServer) { useBoost(server, pass: nil) }
     func previewLastTrip(_ trip: Trip) { lastTrip = trip }
+    func previewSavedPages() { hasSavedPages = true }
     func previewExpress() { expressServer = boostServer?.url }
     func previewSpeedCheck(_ result: SpeedCheckState) { speedCheck = result }
 }
