@@ -26,11 +26,13 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 
 **When you run a speed check.** SkyMux loads a small test page from Cloudflare, which sees your IP address or the relay's.
 
-**When you send a problem report.** Nothing is sent unless you tap Send. The report goes to skymux.replit.app, even if you use your own server. A report contains the app version, device model, Android version, network and flight details, recent app and system log lines, the last crash, and any note you add. SkyMux removes access tokens, email addresses and IP addresses it recognises, and you can see exactly what will be sent before you send it. The SkyMux server holds the 50 most recent reports in memory. They are lost when it restarts.
+**When you record a Wi-Fi network.** SkyMux exchanges small packets with Cloudflare and Google, checks which services answer at Cloudflare, Google and GitHub, and downloads and uploads test data at Cloudflare. Each of them sees your IP address. The recording holds the measurements, the time and, in the Android app, the airline or internet provider if SkyMux knows it. It stays on your device until you share or delete it.
+
+**When you send a problem report.** Nothing is sent unless you tap Send. The report goes to skymux.replit.app, even if you use your own server. A report contains the app version, device model, Android version, network and flight details, recent app and system log lines, the last crash, and any note you add. SkyMux removes access tokens, email addresses and IP addresses it recognises, and you can see exactly what will be sent before you send it. The SkyMux server keeps a report for up to 30 days, and never more than the 500 most recent, then deletes it.
 
 ## Sharing
 
-We do not sell your data or use it for advertising. The companies that receive some of it are our hosting provider (Replit), Stripe for payments, and ipinfo.io, Cloudflare, Google and airline Wi-Fi services as described above. We may also disclose data if the law requires it.
+We do not sell your data or use it for advertising. The companies that receive some of it are our hosting provider (Replit), Stripe for payments, and ipinfo.io, Cloudflare, Google, GitHub and airline Wi-Fi services as described above. We may also disclose data if the law requires it.
 
 ## Security
 
@@ -38,7 +40,7 @@ Connections to the relay are encrypted with TLS. The SkyMux server stores pass c
 
 ## Your choices
 
-Leave Boost off to keep traffic away from the relay. Uninstall the app to erase everything stored on the device. To have a pass record deleted, contact us and include the pass code, because we have no name or email to find it by. Deleting the record ends the pass.
+Leave Boost off to keep traffic away from the relay. Uninstall the app to erase everything stored on the device. To have a pass record deleted, contact us and include the pass code, because we have no name or email to find it by. Deleting the record ends the pass. To have a problem report deleted sooner, contact us with the reference shown after you sent it.
 
 ## Children
 

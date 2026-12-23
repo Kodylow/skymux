@@ -2,7 +2,7 @@
 
 ## Try the demo
 
-Click **Run**. The first run installs Rust 1.89, so it takes longer. When it is ready, Preview shows the SkyMux website on port 5000, with the dashboard at `/flight-deck`.
+Click **Run**. The first run installs Rust, so it takes longer. When it is ready, Preview shows the SkyMux website on port 5000, with the dashboard at `/flight-deck`.
 
 The demo sends traffic over a simulated 600 ms satellite link and freezes a connection now and then, so you can watch SkyMux recover. It does not speed up your own browsing.
 
@@ -10,12 +10,26 @@ The demo sends traffic over a simulated 600 ms satellite link and freezes a conn
 
 1. In **Tools > Secrets**, set `SKYMUX_AUTH_TOKEN` to the output of `openssl rand -hex 32`.
 2. Publish the project on a Reserved VM. With the token set, a published project starts as a relay.
-3. Open `https://your-app.replit.app/health`. The reply starts with `{"ok":true`.
-4. [Connect your devices](docs/self-hosting.md#4-connect-your-devices) using that address.
+3. Open `https://your-app.replit.app/health`. The reply contains `"ok":true`.
+4. [Connect your devices](docs/self-hosting.md#connect-your-devices) using that address.
 
 To run a relay in the workspace instead, also set `SKYMUX_MODE` to `relay-ws`.
 
 To publish the privacy policy at `/privacy`, set `SKYMUX_SUPPORT_EMAIL` in **Tools > Secrets** to a contact address. Until then the page returns 404 and the website does not link to it.
+
+### Read and delete problem reports
+
+Reports people send from the apps are stored in the project's PostgreSQL database, so add one in Replit before you publish. Without a database they are lost at every restart. They are deleted after 30 days, and only the 500 newest are kept.
+
+```bash
+curl -H "Authorization: Bearer $SKYMUX_AUTH_TOKEN" https://your-app.replit.app/debug/reports
+```
+
+If someone asks you to delete theirs, use the reference they saw after sending it:
+
+```bash
+curl -X DELETE -H "Authorization: Bearer $SKYMUX_AUTH_TOKEN" https://your-app.replit.app/debug/reports/BUG-1A2B3C4D
+```
 
 ### Tell your users apart
 

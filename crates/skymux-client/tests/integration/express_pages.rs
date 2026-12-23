@@ -1,9 +1,10 @@
 //! Express pages end to end: browser request, client, relay and site.
 
 use crate::common::{
-    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url, serve, start_test_pool,
+    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url, start_engine,
+    start_test_pool,
 };
-use skymux_client::{run_client_listeners, ClientListenConfig};
+use skymux_client::ClientListenConfig;
 use skymux_net::EgressPolicy;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -64,7 +65,7 @@ impl Browser {
             control_listen: None,
             ..ClientListenConfig::default()
         };
-        serve(run_client_listeners(pool, config)).await;
+        start_engine(pool, config).await;
         Self(http)
     }
 
@@ -94,7 +95,7 @@ async fn a_page_arrives_whole_and_the_site_learns_nothing_extra() {
     assert!(page.contains("; sandbox allow-top-navigation-by-user-activation\r\n"));
     assert!(page.contains(">Café</h1>"), "{page}");
     assert!(page.contains(".big{color:red}") && !page.contains(".gone"));
-    assert!(page.contains(".skymux-i0{content:url(data:image/svg+xml;base64,"));
+    assert!(page.contains("{content:url(data:image/svg+xml;base64,"));
     assert!(!page.contains("<script"));
     let next = percent_encode_url(&format!("http://{site}/two"));
     assert!(page.contains(&format!("/page?url={next}")), "{page}");

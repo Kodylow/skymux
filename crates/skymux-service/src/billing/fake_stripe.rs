@@ -105,7 +105,7 @@ impl Shop {
             .collect();
         let ip = "203.0.113.9".parse().unwrap();
         let (status, _, body) =
-            handle_billing_request(&self.svc, ip, method, path, "", &headers, body).await;
+            handle_billing_request(&self.svc, ip, method, path, &headers, body).await;
         let text = String::from_utf8(body).unwrap();
         assert!(!text.contains("secret detail"), "leaked: {text}");
         (

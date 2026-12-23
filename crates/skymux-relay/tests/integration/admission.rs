@@ -1,7 +1,8 @@
 use crate::common::{free_addr, serve, MtlsRelay};
 use skymux_proto::{read_frame, write_frame, Frame, FrameType, PROTO_MAGIC};
-use skymux_relay::{run_ws_relay, RelayConfig};
+use skymux_relay::{run_ws_relay, NoApp, RelayConfig};
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -17,7 +18,12 @@ async fn ws_relay_enforces_max_connections_cap() {
         max_connections: 1,
         ..RelayConfig::default()
     };
-    serve(run_ws_relay(cfg, STRONG_TEST_TOKEN.to_string())).await;
+    serve(run_ws_relay(
+        cfg,
+        STRONG_TEST_TOKEN.to_string(),
+        Arc::new(NoApp),
+    ))
+    .await;
 
     // First connection holds the single permit (doesn't send anything yet, stays in peek timeout).
     // Connections are accepted in the order they were made, so no wait is needed.
@@ -114,12 +120,12 @@ async fn ws_relay_fails_closed_on_weak_auth_token() {
         listen_addr: "127.0.0.1:0".to_string(),
         ..RelayConfig::default()
     };
-    let err = run_ws_relay(cfg.clone(), "too-short".to_string())
+    let err = run_ws_relay(cfg.clone(), "too-short".to_string(), Arc::new(NoApp))
         .await
         .expect_err("short token must fail closed");
     assert!(err.to_string().contains("too short"));
 
-    let err2 = run_ws_relay(cfg, "a".repeat(48))
+    let err2 = run_ws_relay(cfg, "a".repeat(48), Arc::new(NoApp))
         .await
         .expect_err("trivial repeated token must fail closed");
     assert!(err2.to_string().contains("entropy"));

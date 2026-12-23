@@ -90,6 +90,10 @@ pub struct PassLease {
 }
 
 impl PassLease {
+    pub(crate) fn pass_hash(&self) -> &str {
+        &self.anon_id_hash
+    }
+
     /// Resolves when the pass has expired or was refunded.
     pub async fn ended(&self) {
         loop {

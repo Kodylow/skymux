@@ -1,8 +1,9 @@
 //! End-to-end checks of what a paired device may do, over real sockets.
 
 use crate::common::{free_addr, serve};
-use skymux_relay::{run_ws_relay, RelayConfig, TrustedProxies};
+use skymux_relay::{run_ws_relay, NoApp, RelayConfig, TrustedProxies};
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -28,7 +29,12 @@ impl Relay {
             trusted_proxies: proxies.parse::<TrustedProxies>().unwrap(),
             ..RelayConfig::default()
         };
-        serve(run_ws_relay(cfg, OPERATOR_TOKEN.to_string())).await;
+        serve(run_ws_relay(
+            cfg,
+            OPERATOR_TOKEN.to_string(),
+            Arc::new(NoApp),
+        ))
+        .await;
         Self { addr }
     }
 
@@ -100,7 +106,7 @@ async fn paired_device_can_connect_but_holds_no_operator_powers() {
     let upgraded = relay.upgrade(&device, "203.0.113.1").await;
     assert!(upgraded.starts_with("HTTP/1.1 101"), "got: {upgraded}");
 
-    for admin in ["POST /pair/issue", "GET /debug/reports", "GET /debug/proxy"] {
+    for admin in ["POST /pair/issue", "GET /debug/proxy"] {
         let refused = relay.http(admin, &device, "203.0.113.1", "").await;
         assert!(refused.starts_with("HTTP/1.1 401"), "{admin}: {refused}");
     }
@@ -120,7 +126,7 @@ async fn rejected_tunnel_sign_ins_never_block_pages_or_valid_clients_at_the_addr
             let refused = relay.upgrade(expired, CABIN).await;
             assert!(refused.starts_with("HTTP/1.1 401"), "got: {refused}");
         }
-        let page = relay.http("GET /pricing", "", CABIN, "").await;
+        let page = relay.http("GET /health", "", CABIN, "").await;
         assert!(page.starts_with("HTTP/1.1 200"), "got: {page}");
     }
     let valid = relay.upgrade(OPERATOR_TOKEN, CABIN).await;
@@ -139,7 +145,7 @@ async fn pairing_guesses_are_limited_per_client_and_leave_everything_else_open()
     let limited = relay.http("POST /pair/claim", "", GUESSER, guess).await;
     assert!(limited.starts_with("HTTP/1.1 429"), "got: {limited}");
 
-    let page = relay.http("GET /pricing", "", GUESSER, "").await;
+    let page = relay.http("GET /health", "", GUESSER, "").await;
     assert!(page.starts_with("HTTP/1.1 200"), "got: {page}");
     let operator = relay
         .http("POST /pair/issue", OPERATOR_TOKEN, GUESSER, "")

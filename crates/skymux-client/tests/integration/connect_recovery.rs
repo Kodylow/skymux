@@ -1,15 +1,16 @@
 //! What the pool does when connecting fails, and how it reports it.
 
 use crate::common::{
-    free_addr, http_get_raw, loopback_egress_policy, serve, start_test_pool, status_line,
+    free_addr, http_get_raw, loopback_egress_policy, serve, start_engine, start_test_pool,
+    status_line,
 };
 use rustls::HandshakeKind;
-use skymux_client::{run_client_listeners, ClientListenConfig};
+use skymux_client::ClientListenConfig;
 use skymux_core::{CarrierPool, ConnectFailureReason, PoolConfig};
 use skymux_net::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
 };
-use skymux_relay::{run_relay, run_ws_relay, RelayConfig};
+use skymux_relay::{run_relay, run_ws_relay, NoApp, RelayConfig};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -98,6 +99,7 @@ async fn rejected_token_is_reported_without_getting_the_address_blocked() {
             ..RelayConfig::default()
         },
         TOKEN.to_string(),
+        Arc::new(NoApp),
     ))
     .await;
     let get = format!("GET /healthz HTTP/1.1\r\nHost: {relay}\r\nConnection: close\r\n\r\n");
@@ -217,7 +219,7 @@ async fn page_opened_during_a_handoff_survives_losing_every_carrier() {
         control_listen: None,
         ..ClientListenConfig::default()
     };
-    serve(run_client_listeners(pool.clone(), listen)).await;
+    start_engine(pool.clone(), listen).await;
     wait_for_answer(&pool, 8).await;
 
     freeze();
@@ -256,7 +258,7 @@ async fn download_cut_off_by_a_dead_carrier_fails_instead_of_ending() {
         control_listen: None,
         ..ClientListenConfig::default()
     };
-    serve(run_client_listeners(pool.clone(), listen)).await;
+    start_engine(pool.clone(), listen).await;
     wait_for_answer(&pool, 1).await;
     let mut s = TcpStream::connect(http).await.unwrap();
     s.write_all(format!("GET http://{origin_addr}/ HTTP/1.0\r\n\r\n").as_bytes())
@@ -287,7 +289,7 @@ async fn server_that_speaks_first_is_heard() {
         control_listen: None,
         ..ClientListenConfig::default()
     };
-    serve(run_client_listeners(pool.clone(), listen)).await;
+    start_engine(pool.clone(), listen).await;
     wait_for_answer(&pool, 1).await;
     let mut s = TcpStream::connect(http).await.unwrap();
     s.write_all(format!("CONNECT {origin_addr} HTTP/1.1\r\n\r\n").as_bytes())

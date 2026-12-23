@@ -1,0 +1,34 @@
+[package]
+name = "skymux-service"
+version.workspace = true
+edition.workspace = true
+description = "What a SkyMux relay offers besides tunnels: the website, paid passes and problem reports"
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["satellite", "relay", "billing", "stripe"]
+categories = ["web-programming::http-server"]
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+ring.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde_json.workspace = true
+skymux-net.workspace = true
+skymux-relay.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+tokio-postgres-rustls.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

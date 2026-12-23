@@ -7,7 +7,6 @@ use crate::control::{
     StatusResponse,
 };
 use crate::pac::proxy_pac;
-use crate::probe::runners::run_ab_probe_with_policy_deadline_and_auth;
 use crate::probe::url::{
     parse_probe_query, parse_probe_url, resolve_and_validate_probe_target_with_deadline,
 };
@@ -211,16 +210,16 @@ where
             .await
         }
         "/status" => {
-            let m = state.pool.metrics().await;
+            let status = state.mode.status().await;
             let lan_ips = resolve_lan_share_ips(&state);
             let resp = StatusResponse {
-                metrics: m,
+                status,
                 lan_share: LanShareStatus {
                     enabled: state.lan_share_enabled,
-                    proxy_auth_enabled: state.proxy_auth.is_some(),
-                    socks_port: state.socks_proxy_port,
-                    http_port: state.http_proxy_port,
-                    accel_port: state.accel_proxy_port,
+                    proxy_auth_enabled: state.proxies.auth.is_some(),
+                    socks_port: state.proxies.socks.port(),
+                    http_port: state.proxies.http.port(),
+                    accel_port: state.proxies.accel.map(|a| a.port()),
                     lan_ips,
                 },
             };
@@ -228,8 +227,7 @@ where
             write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
         }
         "/metrics" => {
-            let m = state.pool.metrics().await;
-            let body = serde_json::to_string_pretty(&m)?;
+            let body = serde_json::to_string_pretty(&state.mode.status().await)?;
             write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
         }
         "/lan-share/credentials" => {
@@ -256,13 +254,13 @@ where
             let lan_ips = resolve_lan_share_ips(&state);
             let resp = LanShareCredentialsResponse {
                 enabled: state.lan_share_enabled,
-                proxy_auth_enabled: state.proxy_auth.is_some(),
-                socks_port: state.socks_proxy_port,
-                http_port: state.http_proxy_port,
-                accel_port: state.accel_proxy_port,
+                proxy_auth_enabled: state.proxies.auth.is_some(),
+                socks_port: state.proxies.socks.port(),
+                http_port: state.proxies.http.port(),
+                accel_port: state.proxies.accel.map(|a| a.port()),
                 lan_ips,
-                username: state.proxy_auth.as_deref().map(|a| a.username.as_str()),
-                password: state.proxy_auth.as_deref().map(|a| a.password.as_str()),
+                username: state.proxies.auth.as_deref().map(|a| a.username.as_str()),
+                password: state.proxies.auth.as_deref().map(|a| a.password.as_str()),
             };
             let mut body = serde_json::to_string_pretty(&resp)?;
             let res =
@@ -271,18 +269,18 @@ where
             res
         }
         "/diagnostics/bundle" => {
-            let mut bundle = state.pool.diagnostic_bundle().await;
+            let mut report = state.mode.diagnostics().await;
             scrub_diagnostic_bundle(
-                &mut bundle,
-                state.proxy_auth.as_deref(),
+                &mut report.bundle,
+                state.proxies.auth.as_deref(),
                 state.auth_token.as_deref().map(String::as_str),
             );
-            let body = serde_json::to_string_pretty(&bundle)?;
+            let body = serde_json::to_string_pretty(&report)?;
             write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
         }
         "/diagnostics/probe" => handle_diagnostics_probe(&mut stream, &method, query, &state).await,
         "/proxy.pac" => {
-            let pac = proxy_pac(&host_header, state.http_proxy_port);
+            let pac = proxy_pac(&host_header, state.proxies.http.port());
             write_control_response(
                 &mut stream,
                 "200 OK",
@@ -398,15 +396,12 @@ where
 
     let probe_result = match tokio::time::timeout(
         deadline.saturating_duration_since(Instant::now()),
-        run_ab_probe_with_policy_deadline_and_auth(
-            &state.pool,
-            &state.socks_addr,
-            state.accel_addr.as_deref(),
+        state.mode.speed_test(
+            &state.proxies,
             &target_url,
             rounds,
             &state.probe_egress_policy,
             deadline,
-            state.proxy_auth.as_deref(),
         ),
     )
     .await
