@@ -33,13 +33,8 @@ pub(super) struct Answer {
 }
 
 impl Answer {
-    /// Read a page for `word`, which is in lower case. `source` is the page as the site sent it. If
-    /// that has the word nowhere, not even in a script, the site sends everyone the same page and
-    /// its sentences are no results.
-    pub(super) fn read(html: &[u8], source: &[u8], word: &str) -> Self {
-        let is_for_word = String::from_utf8_lossy(source)
-            .to_lowercase()
-            .contains(word);
+    /// Read a page for `word`, which is in lower case.
+    pub(super) fn read(html: &[u8], word: &str) -> Self {
         let html = String::from_utf8_lossy(html).to_lowercase();
         let body = html.find("<body").map_or(&*html, |at| &html[at..]);
         let mut answer = Self {
@@ -48,15 +43,18 @@ impl Answer {
         };
         for (_, text) in body.split('<').filter_map(|part| part.split_once('>')) {
             answer.mentions += text.matches(word).count();
-            answer.sentences +=
-                usize::from(is_for_word && text.trim().chars().count() >= SENTENCE_CHARS);
+            answer.sentences += usize::from(text.trim().chars().count() >= SENTENCE_CHARS);
         }
         answer
     }
 
-    /// Some sites find things that use other words, so sentences count too.
     pub(super) fn has_results(self) -> bool {
-        self.mentions >= ENOUGH_MENTIONS || self.sentences >= ENOUGH_SENTENCES
+        self.mentions >= ENOUGH_MENTIONS
+    }
+
+    /// Whether it has something to read, which may be results that use other words.
+    pub(super) fn may_have_results(self) -> bool {
+        self.sentences >= ENOUGH_SENTENCES
     }
 }
 
@@ -81,17 +79,14 @@ mod tests {
     #[test]
     fn only_what_a_reader_sees_counts() {
         let html = b"<title>plane</title><body><a href=/plane>A Plane</a><input value=plane> plane";
-        assert_eq!(Answer::read(html, html, "plane").mentions, 2);
-        assert_eq!(Answer::read(b"", b"", "plane").mentions, 0);
+        assert_eq!(Answer::read(html, "plane").mentions, 2);
+        assert_eq!(Answer::read(b"", "plane").mentions, 0);
     }
 
     #[test]
     fn results_may_use_other_words() {
         let story = "<p>Its return is part of wider efforts to rebuild the country's airports.";
-        let has_results = |html: &str| {
-            let source = format!("<script>search('Plane')</script>{html}");
-            Answer::read(html.as_bytes(), source.as_bytes(), "plane").has_results()
-        };
+        let has_results = |html: &str| Answer::read(html.as_bytes(), "plane").may_have_results();
         assert!(has_results(&format!("<body>{}", story.repeat(5))));
         assert!(!has_results(&format!("<body>{}", story.repeat(2))));
         assert!(!has_results(&format!(
