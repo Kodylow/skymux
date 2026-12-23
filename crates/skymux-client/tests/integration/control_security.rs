@@ -1,8 +1,6 @@
-mod common;
-
-use common::{
-    free_addr, http_get_raw, https_request_raw, loopback_egress_policy, start_test_pool,
-    start_test_pool_with_addr, status_line,
+use crate::common::{
+    free_addr, http_get_raw, https_request_raw, serve, start_test_pool, start_test_pool_with_addr,
+    status_line,
 };
 use skymux_client::{run_client_listeners, ClientListenConfig};
 use skymux_proto::{build_https_client_tls_config, build_https_server_tls_config, EgressPolicy};
@@ -12,102 +10,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 #[tokio::test]
-async fn control_api_enforces_bearer_auth_and_scrubs_diagnostic_bundle() {
+async fn control_server_requires_auth_and_scrubs_diagnostic_bundle() {
     let (tmp, relay_addr, pool) =
-        start_test_pool_with_addr("ctrl-auth-scrub", loopback_egress_policy()).await;
-
-    let socks_addr = free_addr().await;
-    let http_addr = free_addr().await;
-    let ctrl_addr = free_addr().await;
-
+        start_test_pool_with_addr("ctrl-auth", EgressPolicy::default()).await;
     pool.record_event(
         "carrier_disconnect",
         Some(1),
         "failed to connect to secret-relay.internal:8443 (10.20.30.40)",
     )
     .await;
-
-    let pool_l = pool.clone();
-    tokio::spawn(async move {
-        let _ = run_client_listeners(
-            pool_l,
-            ClientListenConfig {
-                socks_listen: socks_addr.to_string(),
-                http_listen: http_addr.to_string(),
-                accel_listen: None,
-                control_listen: Some(ctrl_addr.to_string()),
-                control_auth_token: Some("ctrl-secret-token".to_string()),
-                ..ClientListenConfig::default()
-            },
-        )
-        .await;
-    });
-    tokio::time::sleep(Duration::from_millis(250)).await;
-
-    // Non-sensitive endpoints stay accessible without auth.
-    let health = String::from_utf8_lossy(
-        &http_get_raw(
-            ctrl_addr,
-            "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        )
-        .await,
-    )
-    .into_owned();
-    assert!(health.starts_with("HTTP/1.1 200 OK"));
-
-    // Sensitive endpoints reject missing or wrong Bearer token with 401.
-    for path in ["/status", "/metrics", "/diagnostics/bundle"] {
-        let unauth = String::from_utf8_lossy(
-            &http_get_raw(
-                ctrl_addr,
-                &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
-            )
-            .await,
-        )
-        .into_owned();
-        assert!(
-            unauth.starts_with("HTTP/1.1 401 Unauthorized"),
-            "{path} without token should return 401, got: {unauth}"
-        );
-
-        let wrong = String::from_utf8_lossy(
-            &http_get_raw(
-                ctrl_addr,
-                &format!(
-                    "GET {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer wrong\r\nConnection: close\r\n\r\n"
-                ),
-            )
-            .await,
-        )
-        .into_owned();
-        assert!(
-            wrong.starts_with("HTTP/1.1 401 Unauthorized"),
-            "{path} with wrong token should return 401, got: {wrong}"
-        );
-    }
-
-    // Valid Bearer token succeeds and returns scrubbed diagnostic events + redacted relay_addr.
-    let bundle_resp = String::from_utf8_lossy(
-        &http_get_raw(
-            ctrl_addr,
-            "GET /diagnostics/bundle HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer ctrl-secret-token\r\nConnection: close\r\n\r\n",
-        )
-        .await,
-    )
-    .into_owned();
-    assert!(bundle_resp.starts_with("HTTP/1.1 200 OK"));
-    assert!(!bundle_resp.contains(&relay_addr.to_string()));
-    assert!(!bundle_resp.contains("secret-relay.internal"));
-    assert!(!bundle_resp.contains("10.20.30.40"));
-    assert!(bundle_resp.contains("<redacted-endpoint>"));
-    assert!(bundle_resp.contains("<redacted-ip>"));
-
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[tokio::test]
-async fn control_server_requires_auth_for_public_bind_and_protects_sensitive_routes() {
-    let (tmp, pool) = start_test_pool("ctrl-auth", EgressPolicy::default()).await;
 
     // 1) Refuses to bind non-loopback control address without control_auth_token
     let err = run_client_listeners(
@@ -149,22 +60,18 @@ async fn control_server_requires_auth_for_public_bind_and_protects_sensitive_rou
     let http_addr = free_addr().await;
     let ctrl_addr = free_addr().await;
     let token = "test-control-secret-token-42";
-    let pool_l = pool.clone();
-    tokio::spawn(async move {
-        let _ = run_client_listeners(
-            pool_l,
-            ClientListenConfig {
-                socks_listen: socks_addr.to_string(),
-                http_listen: http_addr.to_string(),
-                accel_listen: None,
-                control_listen: Some(ctrl_addr.to_string()),
-                control_auth_token: Some(token.to_string()),
-                ..ClientListenConfig::default()
-            },
-        )
-        .await;
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    serve(run_client_listeners(
+        pool.clone(),
+        ClientListenConfig {
+            socks_listen: socks_addr.to_string(),
+            http_listen: http_addr.to_string(),
+            accel_listen: None,
+            control_listen: Some(ctrl_addr.to_string()),
+            control_auth_token: Some(token.to_string()),
+            ..ClientListenConfig::default()
+        },
+    ))
+    .await;
 
     // Public routes remain accessible without auth
     for route in ["/", "/health", "/proxy.pac"] {
@@ -226,6 +133,18 @@ async fn control_server_requires_auth_for_public_bind_and_protects_sensitive_rou
             "expected 200 with valid Bearer token for {route}, got {}",
             status_line(&ok)
         );
+        if route == "/diagnostics/bundle" {
+            let bundle = String::from_utf8_lossy(&ok);
+            for secret in [
+                relay_addr.to_string().as_str(),
+                "secret-relay.internal",
+                "10.20.30.40",
+            ] {
+                assert!(!bundle.contains(secret), "bundle leaked {secret}");
+            }
+            assert!(bundle.contains("<redacted-endpoint>"));
+            assert!(bundle.contains("<redacted-ip>"));
+        }
     }
 
     // GET /diagnostics/probe is rejected with 405 Method Not Allowed
@@ -251,22 +170,18 @@ async fn control_server_blocks_dns_rebinding_hosts_and_cross_site_csrf() {
     let socks_addr = free_addr().await;
     let http_addr = free_addr().await;
     let ctrl_addr = free_addr().await;
-    let pool_l = pool.clone();
-    tokio::spawn(async move {
-        let _ = run_client_listeners(
-            pool_l,
-            ClientListenConfig {
-                socks_listen: socks_addr.to_string(),
-                http_listen: http_addr.to_string(),
-                accel_listen: None,
-                control_listen: Some(ctrl_addr.to_string()),
-                control_auth_token: None,
-                ..ClientListenConfig::default()
-            },
-        )
-        .await;
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    serve(run_client_listeners(
+        pool.clone(),
+        ClientListenConfig {
+            socks_listen: socks_addr.to_string(),
+            http_listen: http_addr.to_string(),
+            accel_listen: None,
+            control_listen: Some(ctrl_addr.to_string()),
+            control_auth_token: None,
+            ..ClientListenConfig::default()
+        },
+    ))
+    .await;
 
     let assert_sec_headers = |raw: &[u8], label: &str| {
         let resp = String::from_utf8_lossy(raw);
@@ -361,26 +276,19 @@ async fn control_server_enforces_rate_limit_connection_cap_and_total_header_dead
     let socks_addr = free_addr().await;
     let http_addr = free_addr().await;
     let ctrl_addr = free_addr().await;
-    let pool_l = pool.clone();
-    tokio::spawn(async move {
-        let _ = run_client_listeners(
-            pool_l,
-            ClientListenConfig {
-                socks_listen: socks_addr.to_string(),
-                http_listen: http_addr.to_string(),
-                accel_listen: None,
-                control_listen: Some(ctrl_addr.to_string()),
-                control_auth_token: Some("direct-secret-token".to_string()),
-                control_max_concurrent_connections: 2,
-                control_rate_limit_max_requests: 3,
-                control_rate_limit_window: Duration::from_secs(10),
-                control_header_timeout: Duration::from_millis(250),
-                ..ClientListenConfig::default()
-            },
-        )
-        .await;
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    serve(run_client_listeners(
+        pool.clone(),
+        ClientListenConfig {
+            socks_listen: socks_addr.to_string(),
+            http_listen: http_addr.to_string(),
+            accel_listen: None,
+            control_listen: Some(ctrl_addr.to_string()),
+            control_auth_token: Some("direct-secret-token".to_string()),
+            control_header_timeout: Duration::from_millis(100),
+            ..ClientListenConfig::default()
+        },
+    ))
+    .await;
 
     let assert_sec_headers = |raw: &[u8], label: &str| {
         let resp = String::from_utf8_lossy(raw);
@@ -417,7 +325,7 @@ async fn control_server_enforces_rate_limit_connection_cap_and_total_header_dead
             disconnected = true;
             break;
         }
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
         if trickle_start.elapsed() > Duration::from_millis(900) {
             break;
         }
@@ -438,12 +346,31 @@ async fn control_server_enforces_rate_limit_connection_cap_and_total_header_dead
         trickle_start.elapsed()
     );
     drop(slow_client);
-    tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // 2) Concurrent connection cap rejects excess connections with 503 and recovers cleanly
+    // The remaining checks hold idle connections open, so they use a second server whose header
+    // deadline cannot expire in the middle of them.
+    let ctrl_addr = free_addr().await;
+    serve(run_client_listeners(
+        pool.clone(),
+        ClientListenConfig {
+            socks_listen: free_addr().await.to_string(),
+            http_listen: free_addr().await.to_string(),
+            accel_listen: None,
+            control_listen: Some(ctrl_addr.to_string()),
+            control_auth_token: Some("direct-secret-token".to_string()),
+            control_max_concurrent_connections: 2,
+            control_rate_limit_max_requests: 3,
+            control_rate_limit_window: Duration::from_secs(60),
+            control_header_timeout: Duration::from_secs(30),
+            ..ClientListenConfig::default()
+        },
+    ))
+    .await;
+
+    // 2) Concurrent connection cap rejects excess connections with 503 and recovers cleanly.
+    //    Connections are accepted in the order they were made, so no wait is needed.
     let hold1 = TcpStream::connect(ctrl_addr).await.unwrap();
     let hold2 = TcpStream::connect(ctrl_addr).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
 
     let overflow = http_get_raw(
         ctrl_addr,
@@ -459,15 +386,21 @@ async fn control_server_enforces_rate_limit_connection_cap_and_total_header_dead
 
     drop(hold1);
     drop(hold2);
-    tokio::time::sleep(Duration::from_millis(50)).await;
 
     // 3) Unauthenticated per-IP flood is throttled with 429 + Retry-After + strict headers
+    let status_req = "GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    let recover_deadline = Instant::now() + Duration::from_secs(3);
     for i in 0..3 {
-        let resp = http_get_raw(
-            ctrl_addr,
-            "GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-        )
-        .await;
+        // Requests turned away by the connection cap never reach the rate limiter, so retrying
+        // until the held connections are released does not use up the limit.
+        let resp = loop {
+            let resp = http_get_raw(ctrl_addr, status_req).await;
+            if !status_line(&resp).starts_with("HTTP/1.1 503") || Instant::now() > recover_deadline
+            {
+                break resp;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        };
         assert!(
             status_line(&resp).starts_with("HTTP/1.1 401 Unauthorized"),
             "unauthenticated request #{i} should reach 401 before limit, got {}",
@@ -535,24 +468,20 @@ async fn control_server_https_tls_protects_authenticated_endpoints_and_requires_
     )
     .await;
 
-    let pool_l = pool.clone();
-    tokio::spawn(async move {
-        let _ = run_client_listeners(
-            pool_l,
-            ClientListenConfig {
-                socks_listen: socks_addr.to_string(),
-                http_listen: http_addr.to_string(),
-                accel_listen: None,
-                control_listen: Some(ctrl_bind),
-                control_auth_token: Some(token.to_string()),
-                control_tls: Some(ctrl_srv_tls),
-                allow_insecure_control_http: false,
-                ..ClientListenConfig::default()
-            },
-        )
-        .await;
-    });
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    serve(run_client_listeners(
+        pool.clone(),
+        ClientListenConfig {
+            socks_listen: socks_addr.to_string(),
+            http_listen: http_addr.to_string(),
+            accel_listen: None,
+            control_listen: Some(ctrl_bind),
+            control_auth_token: Some(token.to_string()),
+            control_tls: Some(ctrl_srv_tls),
+            allow_insecure_control_http: false,
+            ..ClientListenConfig::default()
+        },
+    ))
+    .await;
 
     // 3) Plaintext HTTP request to TLS control listener must NOT yield a valid HTTP response
     let plain_resp = http_get_raw(

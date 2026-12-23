@@ -1,8 +1,6 @@
 //! End-to-end checks of what the opt-in edge gateway may and may not reuse.
 
-mod common;
-
-use common::{free_addr, http_get_raw, loopback_egress_policy, start_test_pool};
+use crate::common::{free_addr, http_get_raw, loopback_egress_policy, serve, start_test_pool};
 use skymux_client::{run_client_listeners, ClientListenConfig};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -92,10 +90,7 @@ impl Gateway {
             control_listen: None,
             ..ClientListenConfig::default()
         };
-        tokio::spawn(async move {
-            let _ = run_client_listeners(pool, config).await;
-        });
-        tokio::time::sleep(Duration::from_millis(350)).await;
+        serve(run_client_listeners(pool, config)).await;
         Self {
             accel,
             origin,
