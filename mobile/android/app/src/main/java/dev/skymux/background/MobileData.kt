@@ -60,16 +60,27 @@ internal class MobileData(context: Context) {
     /** The person changed the limit, so the engine needs a new allowance. */
     private var isLimitNew = false
 
-    /** This app is outside its own VPN, so this is the network beneath it. */
-    private val defaultNetwork = object : ConnectivityManager.NetworkCallback() {
+    /** Wi-Fi networks that reach the internet, the newest last. Only the handler's thread uses it. */
+    private val workingWifi = LinkedHashSet<Network>()
+
+    /**
+     * Asks for Wi-Fi by name. The app's default network is no help, because while SkyMux is on
+     * Android names the VPN there, which reports Wi-Fi too but can't be checked for a plane.
+     */
+    private val wifiNetworks = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            val works = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            wifiIs(network.takeIf { works })
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                workingWifi.add(network)
+            } else {
+                workingWifi.remove(network)
+            }
+            wifiIs(workingWifi.lastOrNull())
         }
 
-        override fun onLost(network: Network) = wifiIs(null)
+        override fun onLost(network: Network) {
+            workingWifi.remove(network)
+            wifiIs(workingWifi.lastOrNull())
+        }
     }
 
     private val flightModeReceiver = object : BroadcastReceiver() {
@@ -80,9 +91,14 @@ internal class MobileData(context: Context) {
 
     fun attach() {
         try {
-            connectivity.registerDefaultNetworkCallback(defaultNetwork, handler)
+            // Unless told otherwise, a request leaves out VPNs.
+            val wanted = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            connectivity.registerNetworkCallback(wanted, wifiNetworks, handler)
         } catch (e: RuntimeException) {
-            Log.w(TAG, "Can't see the phone's network, so mobile data stays unused", e)
+            Log.w(TAG, "Can't see the phone's Wi-Fi, so mobile data stays unused", e)
         }
         val changes = IntentFilter(Intent.ACTION_AIRPLANE_MODE_CHANGED)
         changes.addAction(ConnectivityManager.ACTION_RESTRICT_BACKGROUND_CHANGED)
@@ -99,7 +115,7 @@ internal class MobileData(context: Context) {
         plan.ignoreChoices()
         app.unregisterReceiver(flightModeReceiver)
         try {
-            connectivity.unregisterNetworkCallback(defaultNetwork)
+            connectivity.unregisterNetworkCallback(wifiNetworks)
         } catch (_: IllegalArgumentException) {
             // Registration failed in attach.
         }
@@ -132,6 +148,7 @@ internal class MobileData(context: Context) {
         if (network == wifi) return
         wifiLostAt = if (network == null && given != null) SystemClock.elapsedRealtime() else null
         wifi = network
+        Log.i(TAG, "Working Wi-Fi: network $network")
         nextCheckAt = 0
         update()
     }

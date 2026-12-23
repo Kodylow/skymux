@@ -185,7 +185,7 @@ object FlightDetector {
                 }
                 conn.inputStream.close()
             } catch (e: Exception) {
-                Log.i(TAG, "No answer to the link check on $network", e)
+                Log.i(TAG, "No answer to the link check on $network: $e")
                 return null
             }
             elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)

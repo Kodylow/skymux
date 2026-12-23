@@ -52,6 +52,7 @@ class SkyMuxVpnService : VpnService() {
         private var wasValidated = false
 
         override fun onAvailable(network: Network) {
+            Log.i(TAG, "The phone uses network $network")
             // The first network is the one the engine started on, so only later ones are a move.
             if (current != null && current != network) {
                 notifyEngine(SkyMuxBridge.NETWORK_CHANGED)

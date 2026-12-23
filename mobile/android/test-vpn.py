@@ -330,6 +330,7 @@ def mobile_data_helps_only_while_it_may(_):
         assert used() == before, f"{before} bytes became {used()} in flight mode"
     finally:
         shell("cmd connectivity airplane-mode disable; svc wifi enable")
+        print(shell("logcat -d -s MobileData FlightDetector SkyMuxVpnService | tail -40"))
         leave_settings()
     wait_for("On with Boost", 60, lambda: title() == "On with Boost")
     every_app_is_online(20)
@@ -427,7 +428,7 @@ def explain_failure():
     print("\n".join(shell("logcat -d -b crash").splitlines()[-25:]))
     print(shell("dumpsys activity activities | grep -m 3 ResumedActivity"))
     print(shell("ip -br addr | grep UP; dumpsys connectivity | grep -m 12 NetworkAgentInfo"))
-    print(shell("logcat -d -s MobileData FlightDetector | tail -60; dumpsys connectivity requests | grep -i cellular | grep skymux | cut -c1-400"))
+    print(shell("dumpsys connectivity requests | grep -i cellular | grep skymux | cut -c1-400"))
     print(shell("logcat -d -t 4000 | grep -iE 'skymux|DEBUG  |vpn|FATAL|ActivityTaskManager' | grep -vE 'AppsFilter|Ims|Satellite' | cut -c1-260 | tail -80"))
     print("::endgroup::", flush=True)
 
