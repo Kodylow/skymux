@@ -55,6 +55,10 @@ Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address
 - Scripts never run. A page that is blank without them opens directly instead.
 - The relay keeps a page in memory while it is being sent and for 30 seconds after, so that a dropped connection can pick up where it stopped. It writes nothing to disk and does not log the address.
 
+## Read ahead
+
+An optional [extension for Chrome and Edge](read-ahead.md) loads the page you are likely to open next while you read. The browser loads it through SkyMux with its encryption intact, so the relay learns the same as for any visit: the site's name and the amount of data.
+
 ## What is stored on your device
 
 - Android encrypts the relay token with Android Keystore.

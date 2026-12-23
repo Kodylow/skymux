@@ -1,0 +1,119 @@
+// Which links on a page are safe to load early, and which one the reader is likely to open next.
+// Shared by the content script and the tests, so it only adds one name to its own world.
+globalThis.SkyMuxLinks = (() => {
+  // Opening one of these could change something: sign the reader out, buy, delete, send.
+  const ACTIONS = new Set(
+    `logout logoff signout signoff login logon signin signup register auth oauth oauth2 sso session
+    cart basket checkout buy purchase pay payment donate booking reserve
+    add remove delete destroy cancel edit update create new save submit post send reply
+    confirm verify activate deactivate enable disable approve reject accept decline
+    subscribe unsubscribe follow unfollow vote upvote downvote like unlike hide flag report share invite join leave
+    download export print install switch toggle set reset revoke redirect out goto random
+    admin account settings preferences password api ajax rpc graphql webhook
+    abmelden ausloggen warenkorb kasse loeschen deconnexion panier supprimer salir carrito eliminar
+    sair carrinho excluir esci carrello elimina uitloggen winkelwagen verwijderen logga utloggning`.split(/\s+/),
+  );
+  const ACTION_PHRASES = /(?:log|sign)[-_ ]?(?:out|off|in|up)|cerrar[-_ ]?sesi|(?:one|1)[-_ ]?click/i;
+  const ACTION_KEYS =
+    /^(?:action|act|do|op|cmd|command|method|_method|task|token|_token|csrf\w*|nonce|_wpnonce|sig|signature|key|code|state|ticket|sid|sessionid|add-to-cart|replytocom)$/i;
+  const NOT_A_PAGE = /\.(?!html?$|php$|aspx?$|jsp$|cgi$|shtml$)[a-z][a-z0-9]{1,4}$/i;
+  // A longer path part is a headline such as "how-to-cancel-a-flight-and-get-paid".
+  const TITLE_WORDS = 5;
+
+  const words = (text) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+  function isAction(text) {
+    const parts = words(text);
+    if (parts.length >= TITLE_WORDS) return ACTIONS.has(parts[0]) && ACTIONS.has(parts[1]);
+    return ACTION_PHRASES.test(text) || parts.some((word) => ACTIONS.has(word));
+  }
+
+  function decode(text) {
+    try {
+      return decodeURIComponent(text);
+    } catch {
+      return null;
+    }
+  }
+
+  /** The address to load for `href`, or null when it must not be loaded before a real click. */
+  function safeUrl(href, pageUrl) {
+    let url, page;
+    try {
+      page = new URL(pageUrl);
+      url = new URL(href, page);
+    } catch {
+      return null;
+    }
+    if (url.protocol !== "https:" || url.origin !== page.origin || url.username || url.password) return null;
+    url.hash = "";
+    page.hash = "";
+    if (url.href === page.href) return null;
+
+    const path = decode(url.pathname);
+    if (path === null || NOT_A_PAGE.test(path)) return null;
+    if (path.split("/").some((part) => part && isAction(part))) return null;
+    for (const [key, value] of url.searchParams) {
+      if (ACTION_KEYS.test(key) || isAction(key) || isAction(value)) return null;
+      if (/^(?=.*\d)[\w-]{20,}$/.test(value)) return null; // A one-time or signed link.
+    }
+    return url.href;
+  }
+
+  /** The same check for a link on the page, using what the page says about it as well. */
+  function safeLink(link, pageUrl) {
+    if (!link.href || typeof link.href !== "string") return null;
+    if (link.hasAttribute("download") || (link.target && link.target !== "_self")) return null;
+    if (/\b(?:nofollow|external)\b/i.test(link.rel)) return null;
+    if (link.getAttribute("role") && link.getAttribute("role") !== "link") return null;
+    if (link.closest("form, [contenteditable]")) return null;
+    for (const name of link.getAttributeNames()) {
+      if (/^(?:onclick|ping|data-(?:method|confirm|remote|turbo-method)|hx-|aria-haspopup)/.test(name)) return null;
+    }
+    const label = `${link.getAttribute("aria-label") ?? ""} ${link.title}`.trim() || link.textContent.slice(0, 200);
+    if (isAction(label)) return null;
+    return safeUrl(link.href, pageUrl);
+  }
+
+  const NEXT = /^(?:next(?: (?:page|chapter|article|story|part))?|older(?: posts)?|continue(?: reading)?)\W*$/i;
+  const ENOUGH = 40;
+
+  function score(link, rect, view) {
+    if (/\bnext\b/i.test(link.rel) || NEXT.test(link.textContent.trim())) return 100;
+    if (rect.bottom <= 0 || rect.top >= view.height || rect.right <= 0 || rect.left >= view.width) return 0;
+    if (link.closest("nav, header, footer, aside, [role=navigation], [role=banner], [role=contentinfo]")) {
+      // Stories often have their own <header>; only the page's own one is a menu.
+      if (!link.closest("article, h1, h2, h3")) return 0;
+    }
+    const heading = link.closest("h1, h2, h3, h4") ?? link.querySelector("h1, h2, h3, h4");
+    const text = link.textContent.trim();
+    // Many sites don't mark headlines as headings, so large, sentence-length links count too.
+    if (heading ? text.length < 12 : text.split(/\s+/).length < 5) return 0;
+    const inner = heading ?? [...link.querySelectorAll("*")].find((part) => part.textContent.trim() === text) ?? link;
+    const size = parseFloat(getComputedStyle(inner).fontSize) || 16;
+    if (!heading && size < 18) return 0;
+    // Bigger headlines first, then the ones higher on the screen.
+    return 25 + Math.min(size, 48) + 10 * (1 - Math.max(0, rect.top) / view.height);
+  }
+
+  /** Up to `limit` addresses worth loading without a sign from the reader, most likely first. */
+  function likelyNext(document, limit = 5) {
+    const view = { width: innerWidth, height: innerHeight };
+    const best = new Map();
+    for (const link of [...document.links].slice(0, 1500)) {
+      const rect = link.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) continue;
+      const points = score(link, rect, view);
+      if (points < ENOUGH) continue;
+      const url = safeLink(link, document.location.href);
+      if (url && points > (best.get(url) ?? 0)) best.set(url, points);
+    }
+    return [...best].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([url]) => url);
+  }
+
+  /** Pages that take a password or a card number are left alone. */
+  const isPrivate = (document) =>
+    document.querySelector('input[type=password], input[autocomplete^="cc-"], input[autocomplete="one-time-code"]') !== null;
+
+  return { safeUrl, safeLink, likelyNext, isPrivate };
+})();

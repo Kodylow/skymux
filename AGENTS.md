@@ -17,6 +17,7 @@ on top.
 - `crates/skymux-cli`: the `skymux` command.
 - `crates/skymux-eval`: the satellite simulator, benchmark and security checks.
 - `mobile/android`, `mobile/ios`, `macos/SkyMuxMenuBar`: the native apps.
+- `extension/`: the read-ahead extension for Chrome and Edge, in plain JavaScript with no build step.
 - `deploy/`: relay container and service files. `threat_model.md`: what SkyMux defends against.
 
 ## Build and test

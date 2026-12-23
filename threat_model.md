@@ -76,6 +76,10 @@ mode from `SKYMUX_MODE`/deployment env:
   bearer token plus TLS for the control API.
 - **Web page or app → `skymux://` links** — anyone can open one. The app only
   fills in a form from it, and the person decides whether to continue.
+- **Web page → read-ahead extension** — every page can choose its links, so a page can make
+  the browser load another page of the same site, which it could already do itself. The
+  extension takes nothing else from a page, never runs its code, and reads only the byte
+  counter from the control API.
 - **Relay → origin servers** — the SSRF boundary. `EgressPolicy` must block
   loopback, RFC1918, CGNAT, link-local/metadata, IPv6 ULA/link-local, and
   IPv4-mapped-IPv6 on both tunnel opens (`run_target_stream`) and edge requests
@@ -157,6 +161,9 @@ Unauthenticated callers still share the relay's connection cap with signed-in us
 
 ## Known Gaps
 
+- The read-ahead extension loads links before a person clicks them. It skips addresses and labels
+  that suggest an action, but a site that changes something on a plain, innocent-looking link would
+  be triggered.
 - The mTLS relay still backs off by address alone, so someone on the same cabin Wi-Fi
   can keep other devices from connecting by sending junk handshakes.
 - mTLS client certificates cannot be revoked individually, and generated certificates
