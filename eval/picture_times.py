@@ -1,4 +1,4 @@
-"""picture_times.py BEFORE AFTER LINK PART PARTS [local]: when a phone's screen is complete, in Chrome, over a simulated link. Each build twice, after a warm-up load."""
+"""picture_times.py BEFORE AFTER LINK PART PARTS [local]: when a phone's screen is complete, in Chrome, over a simulated link. Each build twice, after a warm-up load that does not count."""
 import base64, io, json, os, pathlib, subprocess, sys, tempfile, threading, time, urllib.parse
 import numpy as np
 from PIL import Image
