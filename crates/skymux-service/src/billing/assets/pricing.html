@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SkyMux pricing</title>
+<title>SkyMux Boost pricing</title>
 <meta name="description" content="SkyMux is free. Boost costs $4.99 for 24 hours or $14.99 a month, or nothing on your own server.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ef5429' d='M1 5L31 3L17 30L15 17L5 19L11 14Z'/%3E%3C/svg%3E">
 <style>
@@ -26,10 +26,10 @@ summary{display:flex;align-items:center;justify-content:space-between;gap:16px;m
 .qa{margin-top:64px}.qa h2{margin-bottom:8px}
 footer{display:flex;flex-wrap:wrap;gap:0 24px;margin-top:48px}footer a{display:flex;align-items:center;min-height:44px}
 main{padding-top:24px}.lead{font-size:1.25rem;margin:12px 0 32px}
-.plans{display:grid;grid-template-columns:1fr 1fr;gap:24px}.plan{background:var(--soft);border-radius:12px;padding:32px}.plan .btn{width:100%;margin-top:24px}.plan .btn:not(.main){background:var(--field)}
+.plans{display:grid;grid-template-columns:1fr 1fr;gap:24px}.plan{background:var(--soft);border-radius:12px;padding:32px}.plan{display:flex;flex-direction:column}.plan .btn{margin-top:auto}.plan .muted{margin-bottom:24px}.plan .btn:not(.main){background:var(--field)}
 .price b{margin-right:8px;font-size:3.5rem;line-height:1.2;font-weight:800;letter-spacing:-.04em}
 .msg{border-radius:10px;padding:12px 16px;margin-top:16px}.warn{background:var(--warn)}.bad{background:var(--bad)}
-#have{margin-top:48px}label{font-weight:650}.line{display:flex;gap:8px;margin:8px 0}
+#proof,#have{margin-top:48px}#proof p{margin-top:12px}.bar{display:flex;justify-content:space-between;margin-top:12px}.bar+i{display:block;height:12px;margin-top:4px;background:var(--edge)}.bar+.ours{width:67.2%;background:var(--ink)}label{font-weight:650}.line{display:flex;gap:8px;margin:8px 0}
 input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--edge);border-radius:10px;background:var(--field);color:var(--ink);font:1rem ui-monospace,SFMono-Regular,Menlo,monospace}::placeholder{color:var(--muted);opacity:1}
 #codeSays{min-height:1.5rem}#cancel{margin-top:8px;color:var(--danger)}
 @media(max-width:767px){.plans{grid-template-columns:1fr;gap:16px}.plan{padding:24px}.qa{margin-top:40px}}
@@ -40,19 +40,26 @@ input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--e
 <header><a class="brand" href="/"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M1 5L31 3L17 30L15 17L5 19L11 14Z"/></svg>SkyMux</a>
 <nav aria-label="Main"><a href="/pricing">Pricing</a><a href="https://github.com/Kodylow/skymux" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg></a></nav></header>
 <main>
-<h1>Pricing</h1>
-<p class="lead muted">The <a href="/">SkyMux app</a> is free. Boost is a paid option that uses several connections at once, so one stall does not stop a page.</p>
+<h1>Get Boost for your next flight</h1>
+<p class="lead muted">New sites start loading sooner. If one connection freezes, seven others carry on. Boost runs in the <a href="/">SkyMux app</a>.</p>
 <div class="plans">
-<div class="plan"><h2>Flight Pass</h2><p class="price"><b id="p-flight_pass">$4.99</b> for 24 hours</p><p class="muted">Starts when you pay. Does not renew.</p><button class="btn main" data-tier="flight_pass">Buy Flight Pass</button></div>
-<div class="plan"><h2>Monthly</h2><p class="price"><b id="p-pro">$14.99</b> a month</p><p class="muted">Renews until you cancel.</p><button class="btn" data-tier="pro">Subscribe to Monthly</button></div>
+<div class="plan"><h2>Flight Pass</h2><p class="price"><b id="p-flight_pass">$4.99</b> for 24 hours</p><p class="muted">Covers every flight you take in that time, on your phone and Mac. Starts when you pay, so buy it on board. Does not renew.</p><button class="btn main" data-tier="flight_pass">Buy Flight Pass</button></div>
+<div class="plan"><h2>Monthly</h2><p class="price"><b id="p-pro">$14.99</b> a month</p><p class="muted">Costs less than <span id="passes">4</span> Flight Passes. Renews until you cancel on this page.</p><button class="btn" data-tier="pro">Subscribe to Monthly</button></div>
 </div>
 <div id="note" class="msg" role="status" hidden></div>
+<section id="proof">
+<h2>New sites answered 0.6 seconds sooner in our test</h2>
+<div class="bar"><span>Without SkyMux</span><b>1.8 s</b></div><i></i>
+<div class="bar"><span>With Boost</span><b>1.2 s</b></div><i class="ours"></i>
+<p class="muted">This was a simulated satellite link. Flights vary. <a href="https://github.com/Kodylow/skymux/blob/main/docs/benchmarks.md">See how we tested</a></p>
+</section>
 <form id="have"><label for="code">Pass code</label>
 <div class="line"><input id="code" placeholder="SKYMUX-…" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="codeSays"><button class="btn">Check pass</button></div>
 <p id="codeSays" role="status"></p>
 <button id="cancel" class="btn" type="button" hidden></button></form>
 <section class="qa">
 <h2>Questions</h2>
+<details><summary>Will everything be faster?</summary><p>No. Boost helps most when sites open or connections freeze. Large downloads can be slower when the Wi‑Fi loses data.</p></details>
 <details><summary>How do I cancel Monthly?</summary><p>Enter your pass code above, choose Check pass, then Cancel subscription.</p></details>
 <details><summary>What if I lose my pass code?</summary><p>We cannot recover it. Save it when you get it.</p></details>
 <details><summary>What does SkyMux store about me?</summary><p>A scrambled copy of your pass code, the pass type, its dates and the Stripe reference that connects it to your payment. We do not store your name, email or card. While you use Boost, the server also sees your internet address and the names of the sites you connect to. It cannot read secure (https) pages.</p></details>
@@ -90,6 +97,7 @@ api('plans').then(d => {
   if (!d.ok || !d.plans?.length) return;
   const by = {};
   for (const p of d.plans) if (!by[p.plan_tier]) by[p.plan_tier] = p;
+  if (by.flight_pass && by.pro) $('passes').textContent = Math.floor(by.pro.unit_amount / by.flight_pass.unit_amount) + 1;
   for (const tier in names) if (by[tier]) $('p-' + tier).textContent =
     new Intl.NumberFormat('en-US', { style: 'currency', currency: by[tier].currency || 'usd' }).format(by[tier].unit_amount / 100);
 }).catch(() => {});
@@ -145,7 +153,7 @@ $('have').onsubmit = async e => {
   try { await show(typed); } catch { says.textContent = 'Could not check the code. Check the Wi‑Fi, then try again.'; }
 };
 
-// Two taps: the first explains what happens, the second does it.
+// The first tap explains, the second cancels.
 function offerCancel(c, until) {
   const b = $('cancel'), says = $('codeSays');
   let sure = false;
