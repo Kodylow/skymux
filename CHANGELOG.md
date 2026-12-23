@@ -5,6 +5,16 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
+## [Unreleased]
+
+### Added
+
+- Switch back to the Boost server you used before, on Android and Mac, without a new code.
+- After a trip, Android and Mac show how long SkyMux was on and how many stuck connections it
+  replaced. This stays on your device.
+- The Mac app says so when you join plane Wi-Fi, and turns SkyMux on with one click. It asks five
+  airline pages whether you are on a flight. You can turn this off in Settings.
+
 ## [0.7.0] - 2026-12-23
 
 SkyMux is now one switch in every app, works without a relay, and says On only when pages really
