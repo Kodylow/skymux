@@ -317,19 +317,28 @@ impl CarrierPool {
         next
     }
 
+    /// Give up on a dead carrier and the streams on it.
     async fn evict_stalled(&self, c: &Arc<Carrier>) {
+        let drained = self.draining.lock().await.iter().any(|d| Arc::ptr_eq(d, c));
+        if !drained {
+            self.record_eviction(c).await;
+        }
+        self.retire(c).await;
+    }
+
+    /// Count a stalled carrier going out of use. One that is drained first counts then.
+    async fn record_eviction(&self, c: &Carrier) {
         warn!(
             carrier = c.id,
-            "blackhole watchdog evicting stalled carrier"
+            "blackhole watchdog replacing stalled carrier"
         );
         self.blackhole_evictions.fetch_add(1, Ordering::Relaxed);
         self.record_event(
             "blackhole_evict",
             Some(c.id),
-            "watchdog evicted stalled carrier",
+            "watchdog replaced stalled carrier",
         )
         .await;
-        self.retire(c).await;
     }
 
     /// Make a connected carrier available to new streams.
@@ -367,6 +376,7 @@ impl CarrierPool {
 
     /// Take `carrier` out of use but leave its streams a chance to recover.
     async fn drain(&self, carrier: Arc<Carrier>) {
+        self.record_eviction(&carrier).await;
         self.draining.lock().await.push(carrier.clone());
         self.carriers.write().await.remove(&carrier.id);
     }
