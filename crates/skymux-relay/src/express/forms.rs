@@ -1,0 +1,378 @@
+//! Lets a page's search boxes work in Express, and keeps every other form from sending anything.
+//!
+//! The relay reads what is typed into a form that Express sends, because it loads the answer. So
+//! only a form that looks like a public search works: it is sent as an address, and asks for
+//! nothing about the person. This goes by names and types, so it can take a harmless form for a
+//! private one. The client also withholds typed text that looks private.
+
+use super::sources::{attribute, web_url};
+use lol_html::html_content::{ContentType, Element};
+use skymux_proto::express::piece_id;
+use std::cell::Cell;
+use std::rc::Rc;
+use url::Url;
+
+/// Forms after this many do nothing.
+const MAX_FORMS: usize = 20;
+/// Hidden fields that the search box under the bar passes on.
+const MAX_HIDDEN: usize = 20;
+/// Forms that say where they work. Pages repeat their sign-up form.
+const MAX_NOTES: usize = 3;
+
+/// Usual names of the field that holds the words to search for.
+const SEARCH_FIELDS: [&str; 10] = [
+    "q", "s", "k", "p", "wd", "text", "term", "terms", "kw", "words",
+];
+const SEARCH_WORDS: [&str; 4] = ["search", "query", "keyword", "find"];
+/// Anywhere in a field's name, label or hint, these mean it asks for something about the person.
+const PERSONAL_WORDS: [&str; 21] = [
+    "passw",
+    "passcode",
+    "passport",
+    "e-mail",
+    "email",
+    "cvv",
+    "cvc",
+    "iban",
+    "ssn",
+    "social security",
+    "birth",
+    "login",
+    "username",
+    "user name",
+    "first name",
+    "firstname",
+    "last name",
+    "lastname",
+    "surname",
+    "confirmation",
+    "booking",
+];
+/// So do these, except in a search, where they can be what a shop sells.
+const PERSONAL_OR_GOODS: [&str; 4] = ["phone", "mobile", "card", "member"];
+/// Attributes that would send a form elsewhere or in another way than its own say.
+const REDIRECTING: [&str; 6] = [
+    "form",
+    "formaction",
+    "formmethod",
+    "formtarget",
+    "formenctype",
+    "autofocus",
+];
+
+struct Form {
+    /// Where it sends a search. `None` when it is sent in another way or nowhere.
+    action: Option<Url>,
+    is_search: bool,
+    is_personal: bool,
+    /// Name of the first field to type in.
+    field: Option<String>,
+    hidden: Vec<(String, String)>,
+}
+
+impl Form {
+    fn works(&self) -> Option<(&Url, &str)> {
+        let (action, field) = (self.action.as_ref()?, self.field.as_deref()?);
+        (self.is_search && !self.is_personal).then_some((action, field))
+    }
+}
+
+/// The place of the form that a field now belongs to.
+pub(super) type OpenForm = Rc<Cell<Option<usize>>>;
+
+/// The forms of one page, in order.
+pub(super) struct Forms {
+    found: Vec<Form>,
+    /// Marks places to fill in once a form has been seen whole. No page can hold its own mark.
+    mark: String,
+    /// Whether the page has a place for a password.
+    pub(super) has_password: bool,
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;")
+}
+
+fn hidden_field(name: &str, value: &str) -> String {
+    let (name, value) = (escape(name), escape(value));
+    format!("<input type=\"hidden\" name=\"{name}\" value=\"{value}\">")
+}
+
+fn has_any(text: &str, words: &[&str]) -> bool {
+    words.iter().any(|word| text.contains(word))
+}
+
+impl Forms {
+    pub(super) fn new(source: &str) -> Self {
+        Self {
+            found: Vec::new(),
+            mark: format!("skymux-{:x}", piece_id(source.as_bytes())),
+            has_password: false,
+        }
+    }
+
+    /// Where a search box of the relay's own goes, if the page has a search.
+    pub(super) fn search_mark(&self) -> String {
+        format!("<!--{}-->", self.mark)
+    }
+
+    fn form_mark(&self, place: usize) -> String {
+        format!("<!--{}-{place}-->", self.mark)
+    }
+
+    fn action_mark(&self, place: usize) -> String {
+        format!("action=\"{}-{place}\"", self.mark)
+    }
+
+    pub(super) fn rewrite_form(&mut self, el: &mut Element, base: &Url, open: &OpenForm) {
+        let read = |name: &str| attribute(el, name).unwrap_or_default().to_ascii_lowercase();
+        let is_get = matches!(read("method").trim(), "" | "get");
+        let is_search = read("role") == "search";
+        let action = attribute(el, "action").and_then(|action| web_url(base, &action));
+        for name in ["method", "action", "enctype", "target", "accept-charset"] {
+            el.remove_attribute(name);
+        }
+        let place = self.found.len();
+        if place == MAX_FORMS {
+            open.set(None);
+            return;
+        }
+        let path = action.as_ref().map(|url| url.path().to_ascii_lowercase());
+        self.found.push(Form {
+            is_search: is_search || path.is_some_and(|path| has_any(&path, &SEARCH_WORDS)),
+            action: action.filter(|_| is_get),
+            is_personal: false,
+            field: None,
+            hidden: Vec::new(),
+        });
+        // Both fail only for names that are not valid.
+        let _ = el.set_attribute("action", &format!("{}-{place}", self.mark));
+        el.prepend(&self.form_mark(place), ContentType::Html);
+        open.set(Some(place));
+        let open = open.clone();
+        let _ = el.on_end_tag(Box::new(move |_| {
+            open.set(None);
+            Ok(())
+        }));
+    }
+
+    /// For anything that a form sends: `input`, `select`, `textarea` and `button`.
+    pub(super) fn rewrite_field(&mut self, el: &mut Element, open: &OpenForm) {
+        for name in REDIRECTING {
+            el.remove_attribute(name);
+        }
+        let read = |name: &str| attribute(el, name).unwrap_or_default();
+        let tag = el.tag_name();
+        let kind = match tag.as_str() {
+            "input" => read("type").trim().to_ascii_lowercase(),
+            _ => tag,
+        };
+        let name = read("name");
+        let is_button = matches!(
+            &*kind,
+            "button" | "submit" | "reset" | "image" | "checkbox" | "radio" | "select"
+        );
+        let form = open.get().and_then(|place| self.found.get_mut(place));
+        if kind == "hidden" {
+            if let Some(form) = form.filter(|f| !name.is_empty() && f.hidden.len() < MAX_HIDDEN) {
+                form.hidden.push((name, read("value")));
+            }
+            return;
+        }
+        if is_button {
+            return;
+        }
+        let lower = name.to_ascii_lowercase();
+        let is_search =
+            kind == "search" || SEARCH_FIELDS.contains(&&*lower) || has_any(&lower, &SEARCH_WORDS);
+        let about = [lower, read("id"), read("autocomplete")];
+        let hints = [read("placeholder"), read("aria-label")];
+        let about = [about.concat(), hints.concat()].map(|text| text.to_ascii_lowercase());
+        let is_main = form
+            .as_ref()
+            .is_some_and(|f| f.is_search && f.field.is_none());
+        let goods = if is_search || is_main {
+            &about[..1]
+        } else {
+            &about[..]
+        };
+        let is_personal = matches!(&*kind, "password" | "email" | "tel" | "file")
+            || about.iter().any(|text| has_any(text, &PERSONAL_WORDS))
+            || goods.iter().any(|text| has_any(text, &PERSONAL_OR_GOODS));
+        self.has_password |= kind == "password";
+        if is_personal {
+            if let Some(form) = form {
+                form.is_personal = true;
+            }
+            // Whatever form the browser takes it to belong to, it is not sent.
+            el.remove_attribute("name");
+            let _ = el.set_attribute("disabled", "");
+            return;
+        }
+        let Some(form) = form.filter(|_| !name.is_empty()) else {
+            return;
+        };
+        // A large box is for a message, except where it is for a search.
+        form.is_personal |= kind == "textarea" && !is_search;
+        form.is_search |= is_search;
+        form.field.get_or_insert(name);
+    }
+
+    /// Fill in the marks, now that every form is known. `address` is the page's own.
+    pub(super) fn finish(&self, html: &[u8], address: &Url) -> Vec<u8> {
+        let mut html = String::from_utf8_lossy(html).into_owned();
+        let search = self
+            .found
+            .iter()
+            .find_map(|form| Some((form, form.works()?)));
+        let search = search.map(|(form, (action, field))| search_box(form, action, field));
+        html = html.replacen(&self.search_mark(), &search.unwrap_or_default(), 1);
+        let mut notes = 0;
+        for (place, form) in self.found.iter().enumerate() {
+            let (action, start) = match form.works() {
+                Some((action, _)) => ("action=\"/find\"", hidden_field("url", action.as_str())),
+                None if form.field.is_some() || form.is_personal => {
+                    notes += 1;
+                    let note = if notes <= MAX_NOTES {
+                        note(address)
+                    } else {
+                        String::new()
+                    };
+                    ("", note)
+                }
+                None => ("", String::new()),
+            };
+            html = html.replacen(&self.action_mark(place), action, 1);
+            html = html.replacen(&self.form_mark(place), &start, 1);
+        }
+        html.into_bytes()
+    }
+}
+
+/// Under a form that does not work here.
+fn note(address: &Url) -> String {
+    let address = escape(address.as_str());
+    format!(
+        "<p style=\"margin:4px 0;font:15px/1.4 system-ui\"><a href=\"{address}\" \
+         style=\"color:#0b7268;text-decoration:underline\">Open the full page to use this form</a></p>"
+    )
+}
+
+/// The page's search as one line under the client's bar. Pages often hide theirs behind a button
+/// that needs a script.
+fn search_box(form: &Form, action: &Url, field: &str) -> String {
+    let host = action.host_str().unwrap_or_default();
+    let host = escape(host.strip_prefix("www.").unwrap_or(host));
+    let hidden = form
+        .hidden
+        .iter()
+        .map(|(name, value)| hidden_field(name, value));
+    let hidden: String = hidden.collect();
+    // `all:revert` undoes what the page's own styles do to its fields.
+    format!(
+        "<form action=\"/find\" style=\"all:revert;display:flex;gap:8px;margin:0;padding:0 16px 12px;\
+         background:#ddf3ef\">{}{hidden}<input type=\"search\" name=\"{}\" required \
+         placeholder=\"Search {host}\" aria-label=\"Search {host}\" style=\"all:revert;flex:1;min-width:0;\
+         box-sizing:border-box;padding:8px 12px;font:16px/1.4 system-ui;color:#0f1b2d;background:#fff;\
+         border:1px solid #0b7268;border-radius:8px\"><button style=\"all:revert;padding:8px 16px;\
+         font:600 16px/1.4 system-ui;color:#fff;background:#0b7268;border:0;border-radius:8px\">\
+         Search</button></form>",
+        hidden_field("url", action.as_str()),
+        escape(field),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::html::simplify;
+    use url::Url;
+
+    /// The page's body once its forms are done.
+    fn body(html: &str) -> String {
+        let base = Url::parse("https://shop.example/a?b=1&c=2").unwrap();
+        let mut page = simplify(format!("<body>{html}").as_bytes(), "", &base).unwrap();
+        page.finish_forms();
+        let html = String::from_utf8(page.html).unwrap();
+        assert_eq!(
+            html.matches("<!--").count(),
+            1,
+            "only the bar's mark: {html}"
+        );
+        html
+    }
+
+    #[test]
+    fn searches_are_sent_through_the_client() {
+        for form in [
+            "<form action=/s><input name=q></form>",
+            "<form action='/s?old=1' method=GET><input type=search name=x formaction=//evil.example></form>",
+            "<form action=/search target=_blank><input type=text name=x><select name=in></select></form>",
+            "<form action=/s role=search><input name=x placeholder='Phones'></form>",
+            "<form action=/s><textarea name=q placeholder='Phones'></textarea></form>",
+        ] {
+            let html = body(&format!("{form}<form id=after></form>"));
+            assert_eq!(html.matches("action=\"/find\"").count(), 2, "{html}");
+            let address = "name=\"url\" value=\"https://shop.example/s";
+            assert_eq!(html.matches(address).count(), 2, "{html}");
+            assert!(html.contains("placeholder=\"Search shop.example\""), "{html}");
+            for gone in ["evil", "_blank", "Open the full page"] {
+                assert!(!html.contains(gone), "{html}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_search_under_the_bar_keeps_hidden_fields() {
+        let html = body(
+            "<form action=/s><input type=hidden name=lang value='a&quot;b&amp;c'><input name=q></form>",
+        );
+        let field = "<input type=\"hidden\" name=\"lang\" value=\"a&quot;b&amp;c\">";
+        assert!(html.contains(field), "{html}");
+    }
+
+    #[test]
+    fn other_forms_send_nothing() {
+        for form in [
+            "<form action=/search method=post><input name=q></form>",
+            "<form action=/search><input name=q><input type=password name=pw></form>",
+            "<form action=/search><input name=q><input name=x placeholder='Your phone'></form>",
+            "<form action=/subscribe><input type=email name=q></form>",
+            "<form action=/find-booking><input name=code placeholder='Confirmation number'></form>",
+            "<form action=/contact role=search><input name=x><textarea name=message></textarea></form>",
+            "<form action=/feedback><input name=x></form>",
+            "<form><input name=q></form>",
+            "<form action=javascript:x()><input name=q></form>",
+        ] {
+            let html = body(form);
+            assert!(!html.contains("/find\"") && !html.contains("action="), "{html}");
+            assert!(html.contains("Open the full page to use this form"), "{html}");
+            assert!(html.contains("href=\"https://shop.example/a?b=1&amp;c=2\""), "{html}");
+        }
+    }
+
+    #[test]
+    fn private_fields_never_have_a_name() {
+        let html = body(
+            "<form action=/s><input name=q></form><div><input type=password name=pw form=f>\
+             <input name=card-number></div>",
+        );
+        assert!(
+            !html.contains("name=pw") && !html.contains("card-number"),
+            "{html}"
+        );
+        assert_eq!(html.matches("disabled").count(), 2, "{html}");
+    }
+
+    #[test]
+    fn sign_in_pages_are_noticed() {
+        let base = Url::parse("https://a.example/").unwrap();
+        let is_sign_in = |html: &str| simplify(html.as_bytes(), "", &base).unwrap().is_sign_in();
+        let form = "<form><input name=user><input type=password></form>";
+        assert!(is_sign_in(&format!("<body>{form}")));
+        let story = "word ".repeat(200);
+        assert!(!is_sign_in(&format!("<body>{story}{form}")));
+        assert!(!is_sign_in("<body>Hello"));
+    }
+}

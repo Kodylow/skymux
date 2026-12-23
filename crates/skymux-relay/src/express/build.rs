@@ -79,7 +79,8 @@ pub(super) async fn build(
         debug!("a page opens directly: {} {content_type}", resp.status);
         return Err(original);
     }
-    let Some(mut page) = readable_page(url, resp, content_type, &loader).await else {
+    let page = readable_page(url, resp, content_type, &loader).await;
+    let Some(mut page) = page.filter(|page| !page.is_sign_in()) else {
         return Err(original);
     };
 
@@ -238,4 +239,5 @@ fn add_styles(page: &mut Page, stylesheets: &[Bytes]) {
     }
     let css = css::drop_unused_variables(css, &String::from_utf8_lossy(&page.html));
     page.add_css(&css);
+    page.finish_forms();
 }

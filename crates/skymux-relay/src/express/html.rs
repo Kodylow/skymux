@@ -1,5 +1,6 @@
 //! Rewrites a page's HTML so that it needs nothing else, and lists what must be sent with it.
 
+use super::forms::{Forms, OpenForm};
 use super::pieces::BAR_MARK;
 use super::sources::{attribute, image_source, is_tracker, pick_srcset, web_url};
 use encoding_rs::Encoding;
@@ -44,6 +45,8 @@ const MAX_REWRITER_MEMORY: usize = 256 * 1024;
 pub(super) struct Page {
     pub(super) html: Vec<u8>,
     pub(super) parts: Parts,
+    forms: Forms,
+    address: Url,
 }
 
 #[derive(Default)]
@@ -89,6 +92,17 @@ impl Page {
     pub(super) fn wants_scripts(&self) -> bool {
         let text = self.text();
         self.parts.has_scripts && text.prose < MIN_PROSE_CHARS && text.all < INDEX_CHARS
+    }
+
+    /// True when the page is mainly for signing in, which works only on the full page.
+    pub(super) fn is_sign_in(&self) -> bool {
+        let text = self.text();
+        self.forms.has_password && text.prose < MIN_PROSE_CHARS && text.all < INDEX_CHARS
+    }
+
+    /// Turn on the page's searches. What this adds is not part of the page's own text.
+    pub(super) fn finish_forms(&mut self) {
+        self.html = self.forms.finish(&self.html, &self.address);
     }
 
     /// How much there is to read.
@@ -310,6 +324,8 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
     // The last `<source>` seen, for an `<img>` that has no address of its own.
     let picture = RefCell::new(None);
     let parts = RefCell::new(Parts::default());
+    let forms = RefCell::new(Forms::new(&source));
+    let open_form = OpenForm::default();
     let mut html = Vec::with_capacity(source.len());
     let mut rewriter = HtmlRewriter::new(
         Settings {
@@ -385,6 +401,14 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
                     rewrite_link(el, &base.borrow());
                     Ok(())
                 }),
+                element!("form", |el| {
+                    forms.borrow_mut().rewrite_form(el, &base.borrow(), &open_form);
+                    Ok(())
+                }),
+                element!("input, select, textarea, button", |el| {
+                    forms.borrow_mut().rewrite_field(el, &open_form);
+                    Ok(())
+                }),
                 element!("link", |el| {
                     let rel = el.get_attribute("rel").unwrap_or_default();
                     let print = el.get_attribute("media").is_some_and(|m| m == "print");
@@ -412,7 +436,8 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
                     Ok(())
                 }),
                 element!("body", |el| {
-                    el.prepend(BAR_MARK, ContentType::Html);
+                    let marks = format!("{BAR_MARK}{}", forms.borrow().search_mark());
+                    el.prepend(&marks, ContentType::Html);
                     Ok(())
                 }),
             ],
@@ -437,7 +462,12 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
     }
     rewriter.end().ok()?;
     let parts = parts.into_inner();
-    Some(Page { html, parts })
+    Some(Page {
+        html,
+        parts,
+        forms: forms.into_inner(),
+        address: address.clone(),
+    })
 }
 
 #[cfg(test)]

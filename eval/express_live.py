@@ -4,9 +4,11 @@
     eval/express_live.py path/to/skymux path/to/chrome-headless-shell report-folder [page...]
 
 Runs a relay and a client on this machine and opens each page once, one at a time. The report folder
-gets a table with the relay's reasons, the pages and pictures of them. A site's answer to a data center can differ from its answer to a person at home.
+gets a table with the relay's reasons, the pages and pictures of them. Where a page has a search, it
+is used once. A site's answer to a data center can differ from its answer to a person at home.
 """
 
+import html
 import html.parser
 import os
 import pathlib
@@ -81,6 +83,7 @@ REFUSAL = re.compile(
 )
 # Enough for a few sentences. Shorter pages than this are mostly refusals or empty shells.
 READABLE_CHARACTERS = 400
+SEARCH_FOR = "airplane"
 
 
 class Text(html.parser.HTMLParser):
@@ -141,9 +144,12 @@ def start(skymux, folder, port, browser):
     return f"http://127.0.0.1:{port + 2}", [relay, client], log
 
 
-def load(client, page):
-    """The outcome, the seconds it took and the page."""
-    address = f"{client}/page?url={urllib.parse.quote(page, safe='')}"
+def page_address(client, page):
+    return f"{client}/page?url={urllib.parse.quote(page, safe='')}"
+
+
+def load(address):
+    """The outcome, the seconds it took and what came."""
     headers = {
         "User-Agent": PHONE,
         "Accept-Language": "en-US,en;q=0.9",
@@ -160,6 +166,43 @@ def load(client, page):
     except OSError as problem:
         return f"error: {problem}", time.monotonic() - started, b""
     return status, time.monotonic() - started, body
+
+
+class SearchBox(html.parser.HTMLParser):
+    """The fields of the search under the client's bar, which is the first form of a page."""
+
+    def __init__(self):
+        super().__init__()
+        self.fields, self.is_open = [], False
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "form":
+            self.is_open = attrs.get("action") == "/find" and not self.fields
+        elif tag == "input" and self.is_open:
+            self.fields.append((attrs.get("name"), attrs.get("value", SEARCH_FOR)))
+
+    def handle_endtag(self, tag):
+        self.is_open = self.is_open and tag != "form"
+
+
+def search(client, body):
+    """What came of searching the page, or nothing when it has no search."""
+    box = SearchBox()
+    box.feed(body.decode("utf-8", "replace"))
+    if not box.fields:
+        return ""
+    _, _, step = load(f"{client}/find?{urllib.parse.urlencode(box.fields)}")
+    found = re.search(r'content="0;url=([^"]+)"', step.decode())
+    if not found:
+        return "search failed"
+    to = html.unescape(found[1])
+    if not to.startswith("/page?"):
+        return "search opens directly"
+    status, seconds, answer = load(client + to)
+    verdict, detail = judge(status, answer)
+    count = detail.lower().count(SEARCH_FOR) and "names it"
+    return f"search {verdict} in {seconds:.1f} s, {detail.split(':')[0]} {count or ''}".strip()
 
 
 def judge(status, body):
@@ -208,12 +251,19 @@ def main():
     rows, verdicts, seen = [], Counter(), len(log.read_text())
     try:
         for page in pages:
-            status, seconds, body = load(client, page)
+            mark = len(log.read_text().splitlines()) if "mark" not in dir() else mark
+            status, seconds, body = load(page_address(client, page))
             verdict, detail = judge(status, body)
             verdicts[verdict] += 1
             why, seen = reasons(log, seen)
-            rows.append([page, verdict, f"{seconds:.1f} s", detail, why])
+            searched = search(client, body) if status == 200 else ""
+            rows.append([page, verdict, f"{seconds:.1f} s", detail, searched, why])
+            seen = len(log.read_text())
             print(" | ".join(rows[-1]), flush=True)
+            if any(x in page for x in ("bsky", "archive.org", "mastodon", "docsify")):  # DIAG
+                text = log.read_text()
+                print("\n".join("DIAG" + l.split("DIAG", 1)[1] for l in text.splitlines()[mark:] if "DIAG" in l), flush=True)
+            mark = len(log.read_text().splitlines())
             if status == 200:
                 name = re.sub(r"\W+", "-", page.split("//")[1])[:60].strip("-")
                 file = report / f"{name}.html"
@@ -224,7 +274,7 @@ def main():
             process.terminate()
     total = f"Of {len(pages)} pages: " + ", ".join(f"{n} {v}" for v, n in verdicts.most_common()) + "."
     print(total)
-    table = ["| Page | Result | Time | What came | What the relay said |", "| --- " * 5 + "|"]
+    table = ["| Page | Result | Time | What came | Search | What the relay said |", "| --- " * 6 + "|"]
     table += ["| " + " | ".join(cell.replace("|", "\\|") for cell in row) + " |" for row in rows]
     (report / "report.md").write_text("\n".join([total, "", *table, ""]))
 

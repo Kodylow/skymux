@@ -8,6 +8,7 @@
 //! connection, and SkyMux loads what changed while it is being read.
 
 mod address;
+mod find;
 mod page;
 mod receive;
 mod save;
@@ -16,7 +17,7 @@ mod sealed;
 use crate::saved::{SavedPage, SavedPages, StoredPiece};
 use address::{read_address, relay_address, Address};
 use anyhow::Result;
-use page::{describe_age, escape, live_bar, local_link, notice, saved_bar, send_stored};
+use page::{describe_age, escape, live_bar, local_link, notice, page_head, saved_bar, send_stored};
 use page::{KnownPieces, Output, PageWriter};
 pub(crate) use receive::ExpressRoute;
 use receive::{receive_page, Reader};
@@ -54,7 +55,10 @@ const NO_SERVER_SAVE: &str = "Saving and updating pages needs one. Saved pages s
 /// address, so a website cannot reach these pages by pointing its own name at this device.
 pub(super) fn is_for_us(target: &str, headers: &[String], local: SocketAddr) -> bool {
     let path = target.split('?').next().unwrap_or("");
-    if !matches!(path, "/" | "/page" | "/save" | "/remove" | "/update") {
+    if !matches!(
+        path,
+        "/" | "/page" | "/find" | "/save" | "/remove" | "/update"
+    ) {
         return false;
     }
     let host = header(headers, "host");
@@ -225,6 +229,7 @@ impl LocalPages {
                     let Some(answer) = opened else { return Ok(()) };
                     Some(answer)
                 }
+                "/find" => find::go_to_answer(query),
                 "/save" if !typed.is_empty() && self.saved.is_some() => Some(ask_to_save(&typed)),
                 "/" | "/page" => Some(self.home("SkyMux Express", HOME_MESSAGE).await),
                 _ => None,
@@ -352,7 +357,9 @@ impl LocalPages {
             let key = relay_address(&url);
             if let Some((info, pieces)) = on_disk(saved, move |s| s.load(&key)).await? {
                 let copy = (info, pieces);
-                self.open_saved(local, saved, &url, copy, &reader).await?;
+                let head = page_head(header(headers, "host"));
+                self.open_saved(local, head, saved, &url, copy, &reader)
+                    .await?;
                 return Ok(None);
             }
         }
@@ -369,7 +376,9 @@ impl LocalPages {
             return Ok(Some(page.render()));
         };
         let bar = live_bar(&url, self.saved.is_some());
-        let mut page = PageWriter::new(Output::Browser { local, bar }, KnownPieces::default())?;
+        let head = page_head(header(headers, "host"));
+        let browser = Output::Browser { local, head, bar };
+        let mut page = PageWriter::new(browser, KnownPieces::default())?;
         let address = relay_address(&url);
         let received = receive_page(&mut page, route, &address, &reader, Vec::new(), GIVE_UP);
         Ok(received.await?.as_ref().map(|reply| match reply {
@@ -392,12 +401,13 @@ impl LocalPages {
     async fn open_saved(
         &self,
         local: &mut TcpStream,
+        head: String,
         saved: &SavedPages,
         url: &Url,
         (info, pieces): (SavedPage, Vec<StoredPiece>),
         reader: &Reader,
     ) -> Result<()> {
-        let sent = send_stored(local, &pieces, &saved_bar(url, &info)).await;
+        let sent = send_stored(local, head, &pieces, &saved_bar(url, &info)).await;
         let Some(route) = self.route.as_ref().filter(|_| info.age() >= FRESH_FOR) else {
             return sent;
         };
