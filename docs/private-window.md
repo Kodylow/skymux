@@ -16,7 +16,7 @@ A browser learns what a page needs only from what has arrived, one round trip af
 2. asks the sites for those files, over connections that only your computer can read, before the page itself has arrived.
 3. lets the relay start connections to the page's other hosts with a first message that your computer made. Your computer finishes them. The relay never has a key.
 
-When the page has arrived, SkyMux stops guessing and cancels the files that the browser doesn't ask for.
+When the page has arrived, SkyMux stops guessing and cancels style sheets that the page does not use.
 
 ## What the relay can see
 

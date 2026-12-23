@@ -40,8 +40,7 @@ use url::Url;
 const EARLY_CONNECTIONS: usize = 6;
 /// How long an answer waits for the browser. Slow links take this long for a page.
 const KEPT: Duration = Duration::from_secs(60);
-/// How long after a page the browser asks for the files that the page names. It finds them at once,
-/// but is busy.
+/// How long after a page the browser asks for its styles. It finds them at once, but is busy.
 const ASKS_WITHIN: Duration = Duration::from_millis(700);
 /// Files whose address the browser had, so that it probably still has them. When full, all are
 /// forgotten, which costs a few files twice.
@@ -167,10 +166,8 @@ impl Ahead {
         let (ahead, site) = (self.clone(), site.to_string());
         tokio::spawn(async move {
             tokio::time::sleep(ASKS_WITHIN).await;
-            // Browsers take their time with images.
-            ahead.give_up(&site, |file| {
-                !matches!(file.kind, FileKind::Font | FileKind::Image)
-            });
+            // Browsers hold back scripts and images until the styles are there.
+            ahead.give_up(&site, |file| file.kind == FileKind::Style);
         });
     }
 
