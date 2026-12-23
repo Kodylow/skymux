@@ -79,7 +79,8 @@ pub(super) async fn build(
         debug!("a page opens directly: {} {content_type}", resp.status);
         return Err(original);
     }
-    let Some(mut page) = readable_page(url, resp, content_type, &loader).await else {
+    let page = readable_page(url, resp, content_type, &loader).await;
+    let Some(mut page) = page.filter(|page| !page.is_sign_in()) else {
         return Err(original);
     };
 
@@ -162,7 +163,7 @@ pub(super) async fn readable_page(
     loader: &Loader,
 ) -> Option<Page> {
     let (address, body) = (url.clone(), resp.body.clone());
-    let plain = on_cpu(move || html::simplify(&body, &content_type, &address)).await??;
+    let mut plain = on_cpu(move || html::simplify(&body, &content_type, &address)).await??;
     let program = loader.origin.config.express_browser.clone();
     let Some(program) = program.filter(|_| plain.wants_scripts()) else {
         return (!plain.needs_scripts()).then_some(plain);
@@ -183,7 +184,10 @@ pub(super) async fn readable_page(
     let after = finished.as_ref().map(|page| page.text().all);
     debug!("scripts took a page from {before} characters to {after:?}");
     match finished {
-        Some(page) if page.text().all >= plain.text().all && !page.is_empty() => Some(page),
+        Some(mut page) if page.text().all >= plain.text().all && !page.is_empty() => {
+            page.keep_search_of(&mut plain);
+            Some(page)
+        }
         _ => (!plain.needs_scripts()).then_some(plain),
     }
 }
@@ -238,4 +242,5 @@ fn add_styles(page: &mut Page, stylesheets: &[Bytes]) {
     }
     let css = css::drop_unused_variables(css, &String::from_utf8_lossy(&page.html));
     page.add_css(&css);
+    page.finish_forms();
 }

@@ -44,7 +44,12 @@
     return found && found[1];
   };
 
+  const absolute = (address) => {
+    try { return new URL(address, document.baseURI).href; } catch { return ""; }
+  };
+
   let nodes = 0;
+  const copiedForms = new Set();
   const copyChildren = (from, to) => {
     for (const child of from) {
       const copied = copy(child);
@@ -91,6 +96,11 @@
       // Things still waiting to fade in.
       if (+style.opacity < 0.1 && node.textContent.trim().length > 40) element.style.opacity = "1";
     }
+    if (node.tagName === "FORM") {
+      copiedForms.add(node);
+      const action = node.getAttribute("action");
+      if (action) element.setAttribute("action", absolute(action));
+    }
     // Absolute, because a <base> does not survive.
     if (node.tagName === "A" && !/^(#|$)/.test(node.getAttribute("href") || "")) {
       element.setAttribute("href", node.href);
@@ -105,6 +115,19 @@
   };
 
   const page = copy(document.documentElement);
+  // Searches that a button would open. The relay offers them in a place of its own.
+  const hidden = document.createElement("div");
+  hidden.setAttribute("style", "display:none!important");
+  for (const form of [...document.querySelectorAll("form[action]")].slice(0, 20)) {
+    if (copiedForms.has(form) || !form.getAttribute("action")) continue;
+    const kept = form.cloneNode(false);
+    kept.setAttribute("action", absolute(form.getAttribute("action")));
+    if (form.closest("[role=search]")) kept.setAttribute("role", "search");
+    for (const field of form.querySelectorAll("input,textarea")) kept.append(field.cloneNode(false));
+    hidden.append(kept);
+  }
+  const body = page.querySelector("body");
+  if (body && hidden.firstChild) body.append(hidden);
   const sheet = document.createElement("style");
   sheet.textContent = styles.join("\n");
   (page.querySelector("head") || page).append(sheet);

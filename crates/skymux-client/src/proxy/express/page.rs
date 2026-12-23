@@ -11,13 +11,18 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use url::Url;
 
-/// Every page shares this address, so nothing in one may run, submit or load anything.
-const PAGE_HEAD: &str = "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\n\
-    Content-Type: text/html; charset=utf-8\r\n\
-    Content-Security-Policy: default-src 'none'; img-src data:; style-src 'unsafe-inline'; \
-    form-action 'none'; base-uri 'none'; frame-ancestors 'none'; \
-    sandbox allow-top-navigation-by-user-activation\r\n\
-    Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
+/// Every page shares this address, so nothing in one may run or load anything. Its forms can only
+/// ask this proxy for a search. `host` is the proxy's own address as the browser knows it.
+pub(super) fn page_head(host: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\n\
+         Content-Type: text/html; charset=utf-8\r\n\
+         Content-Security-Policy: default-src 'none'; img-src data:; style-src 'unsafe-inline'; \
+         form-action http://{host}/find; base-uri 'none'; frame-ancestors 'none'; \
+         sandbox allow-forms allow-top-navigation-by-user-activation\r\n\
+         Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+    )
+}
 const CUT_SHORT: &str = "<p style=\"padding:12px 16px;font:15px/1.4 system-ui;background:#fff1d9;\
     color:#0f1b2d\">The connection dropped before the rest of this page arrived. \
     Reload to try again.</p>";
@@ -84,10 +89,11 @@ pub(super) fn notice(text: &str, link: Option<(&str, &str)>) -> String {
 /// Send a page that is on this device.
 pub(super) async fn send_stored(
     local: &mut TcpStream,
+    head: String,
     pieces: &[StoredPiece],
     bar: &str,
 ) -> Result<()> {
-    let mut page = PAGE_HEAD.as_bytes().to_vec();
+    let mut page = head.into_bytes();
     for piece in pieces {
         page.extend_from_slice(piece.as_deref().unwrap_or(bar.as_bytes()));
     }
@@ -123,6 +129,7 @@ impl<'a> KnownPieces<'a> {
 pub(super) enum Output<'a> {
     Browser {
         local: &'a mut TcpStream,
+        head: String,
         bar: String,
         /// The pieces that went to the browser.
         seen: Vec<Vec<u8>>,
@@ -193,9 +200,14 @@ impl<'a> PageWriter<'a> {
                 Piece::Bar => None,
             };
             match &mut self.output {
-                Output::Browser { local, bar, seen } => {
+                Output::Browser {
+                    local,
+                    head,
+                    bar,
+                    seen,
+                } => {
                     if !std::mem::replace(&mut self.is_started, true) {
-                        local.write_all(PAGE_HEAD.as_bytes()).await?;
+                        local.write_all(head.as_bytes()).await?;
                     }
                     local
                         .write_all(content.as_deref().unwrap_or(bar.as_bytes()))
