@@ -1,0 +1,29 @@
+name: Page overlap (experiment)
+
+on:
+  push:
+    branches: [claude/project-thread-iuwh6u]
+    paths: ["eval/page_overlap.py", ".github/workflows/page-overlap.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  overlap:
+    name: Compare pages of one site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: express-live
+      - run: cargo build --locked --profile quick-release --bin skymux
+      - name: Get the browser
+        run: |
+          VERSION="$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/LATEST_RELEASE_STABLE)"
+          curl -fsSL -o shell.zip "https://storage.googleapis.com/chrome-for-testing-public/$VERSION/linux64/chrome-headless-shell-linux64.zip"
+          unzip -q shell.zip -d "$RUNNER_TEMP"
+      - run: python3 eval/page_overlap.py target/quick-release/skymux "$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell" "$RUNNER_TEMP/report"
