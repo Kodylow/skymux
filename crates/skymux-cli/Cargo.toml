@@ -16,10 +16,6 @@ categories = ["command-line-utilities", "network-programming"]
 name = "skymux"
 path = "src/main.rs"
 
-[features]
-# Experimental QUIC carrier. See docs/quic-experiment.md.
-quic = ["dep:skymux-quic", "skymux-core/quic", "skymux-relay/quic"]
-
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
@@ -32,7 +28,6 @@ skymux-client.workspace = true
 skymux-core.workspace = true
 skymux-eval.workspace = true
 skymux-proto.workspace = true
-skymux-quic = { workspace = true, optional = true }
 skymux-relay.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true

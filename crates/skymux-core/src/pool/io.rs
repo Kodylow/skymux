@@ -44,10 +44,6 @@ impl CarrierPool {
         idx: usize,
         connector: Option<&TlsConnector>,
     ) -> Result<()> {
-        #[cfg(feature = "quic")]
-        if let Some(res) = self.run_quic_carrier(idx).await {
-            return res;
-        }
         let t0 = Instant::now();
         if is_ws_url(&self.config.relay_addr) {
             validate_ws_transport_security(&self.config)?;
@@ -96,7 +92,7 @@ impl CarrierPool {
             .await
     }
 
-    pub(super) async fn run_carrier_io<S>(
+    async fn run_carrier_io<S>(
         &self,
         idx: usize,
         stream: S,

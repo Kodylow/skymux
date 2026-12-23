@@ -261,10 +261,6 @@ pub(crate) enum Cmd {
         /// Force blind zero-knowledge mode (enabled by default unless --allow-edge-tls is set)
         #[arg(long, env = "SKYMUX_ZERO_KNOWLEDGE", default_value_t = false)]
         zero_knowledge: bool,
-        /// Experimental: also accept QUIC carriers on this UDP address (ip:port)
-        #[cfg(feature = "quic")]
-        #[arg(long, env = "SKYMUX_QUIC_LISTEN")]
-        quic_listen: Option<String>,
         #[command(flatten)]
         limits: RelayLimitsArgs,
     },
@@ -383,11 +379,6 @@ pub(crate) enum Cmd {
         /// Replace connections that stop answering
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         blackhole_watchdog: bool,
-        /// Experimental: prefer QUIC to an mTLS relay started with --quic-listen on the same port,
-        /// falling back to TCP carriers when the network blocks UDP
-        #[cfg(feature = "quic")]
-        #[arg(long, env = "SKYMUX_QUIC", default_value_t = false)]
-        quic: bool,
     },
 
     /// Run Direct Mode: steadier Wi-Fi with no relay (local DNS cache + retried connections)

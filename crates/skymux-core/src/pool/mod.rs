@@ -1,13 +1,6 @@
 mod io;
 mod maintenance;
 pub(crate) mod power;
-#[cfg(feature = "quic")]
-mod quic;
-#[cfg(not(feature = "quic"))]
-mod quic {
-    /// Never built without the `quic` feature.
-    pub(super) enum QuicGate {}
-}
 
 pub use power::DeviceEvent;
 
@@ -52,13 +45,11 @@ pub struct CarrierPool {
     pub(super) activity: Arc<Activity>,
     events: Mutex<VecDeque<DiagnosticEvent>>,
     ab_probes: Mutex<VecDeque<AbProbeRun>>,
-    #[cfg_attr(not(feature = "quic"), allow(dead_code))]
-    quic: Option<quic::QuicGate>,
 }
 
 impl CarrierPool {
     pub fn start(config: PoolConfig, tls_config: Arc<ClientConfig>) -> Result<Arc<Self>> {
-        Self::start_inner(config, Some(tls_config), None)
+        Self::start_inner(config, Some(tls_config))
     }
 
     /// Start a carrier pool targeting a WebSocket (`ws://` or `wss://`) relay such as a Replit Reserved VM.
@@ -85,14 +76,10 @@ impl CarrierPool {
             }
             None => None,
         };
-        Self::start_inner(config, tls_cfg, None)
+        Self::start_inner(config, tls_cfg)
     }
 
-    fn start_inner(
-        config: PoolConfig,
-        tls_config: Option<Arc<ClientConfig>>,
-        quic: Option<quic::QuicGate>,
-    ) -> Result<Arc<Self>> {
+    fn start_inner(config: PoolConfig, tls_config: Option<Arc<ClientConfig>>) -> Result<Arc<Self>> {
         validate_ws_transport_security(&config)?;
         let server_name = skymux_proto::parse_server_name(&config.server_name)
             .unwrap_or_else(|_| ServerName::try_from("localhost").unwrap());
@@ -120,7 +107,6 @@ impl CarrierPool {
             activity: Arc::new(Activity::new()),
             events: Mutex::new(VecDeque::with_capacity(256)),
             ab_probes: Mutex::new(VecDeque::with_capacity(32)),
-            quic,
         });
 
         for idx in 1..=pool.config.num_carriers {

@@ -178,8 +178,6 @@ async fn run(cmd: Cmd) -> Result<()> {
             edge_ca_cert,
             allow_edge_tls,
             zero_knowledge,
-            #[cfg(feature = "quic")]
-            quic_listen,
             limits,
         } => {
             let tls_cfg = build_server_tls_config(&ca_cert, &cert, &key)?;
@@ -196,22 +194,6 @@ async fn run(cmd: Cmd) -> Result<()> {
                 limits,
             );
             let listen = relay_cfg.listen_addr.clone();
-            #[cfg(feature = "quic")]
-            if let Some(listen_addr) = quic_listen {
-                let quic_cfg = skymux_relay::RelayConfig {
-                    listen_addr,
-                    ..relay_cfg.clone()
-                };
-                let quic = skymux_relay::run_quic_relay(
-                    quic_cfg,
-                    tls_cfg.clone(),
-                    skymux_quic::QuicTuning::default(),
-                );
-                if let Err(e) = tokio::try_join!(run_relay(relay_cfg, tls_cfg), quic) {
-                    return Err(listen_error::explain(e, &[("--listen", &listen)]).await);
-                }
-                return Ok(());
-            }
             if let Err(e) = run_relay(relay_cfg, tls_cfg).await {
                 return Err(listen_error::explain(e, &[("--listen", &listen)]).await);
             }
@@ -282,8 +264,6 @@ async fn run(cmd: Cmd) -> Result<()> {
             optimistic_open,
             priority_scheduling,
             blackhole_watchdog,
-            #[cfg(feature = "quic")]
-            quic,
         } => {
             let resolved_auth_token =
                 resolve_secret_value(auth_token, auth_token_file, "auth-token")?;
@@ -302,12 +282,6 @@ async fn run(cmd: Cmd) -> Result<()> {
                 lan_share,
             )?;
             let relay = websocket_address(relay);
-            #[cfg(feature = "quic")]
-            let quic_settings = quic.then(|| skymux_quic::QuicSettings {
-                relay_addr: relay.clone(),
-                connections: 2,
-                tuning: skymux_quic::QuicTuning::default(),
-            });
             let is_ws = relay.starts_with("ws://") || relay.starts_with("wss://");
             let pool_cfg = PoolConfig {
                 relay_addr: relay,
@@ -322,24 +296,13 @@ async fn run(cmd: Cmd) -> Result<()> {
                 relay_spki_pin_sha256: None,
             };
             let pool = if is_ws {
-                #[cfg(feature = "quic")]
-                if quic {
-                    return Err(anyhow!("--quic needs an mTLS relay, not a WebSocket one"));
-                }
                 CarrierPool::start_ws(pool_cfg)?
             } else {
                 let ca = ca_cert.ok_or_else(missing_certs)?;
                 let c = cert.ok_or_else(missing_certs)?;
                 let k = key.ok_or_else(missing_certs)?;
                 let tls_cfg = build_client_tls_config(&ca, &c, &k)?;
-                #[cfg(feature = "quic")]
-                let pool = match quic_settings {
-                    Some(settings) => CarrierPool::start_with_quic(pool_cfg, tls_cfg, settings)?,
-                    None => CarrierPool::start(pool_cfg, tls_cfg)?,
-                };
-                #[cfg(not(feature = "quic"))]
-                let pool = CarrierPool::start(pool_cfg, tls_cfg)?;
-                pool
+                CarrierPool::start(pool_cfg, tls_cfg)?
             };
             if generated_session_auth {
                 if let Some(ref auth) = listen_cfg.proxy_auth {

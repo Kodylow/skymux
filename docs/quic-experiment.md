@@ -1,6 +1,6 @@
 # QUIC carriers: experiment and verdict
 
-**Verdict: keep it off, and get BBR onto every relay instead.** Against a relay with BBR, QUIC nearly
+**Verdict: don't ship it yet. Get BBR onto every relay first.** Against a relay with BBR, QUIC nearly
 doubles download speed on a 20 Mbps link that loses packets and answers the first request 0.6 s
 sooner, but pages load at most about 20% faster. That does not pay for a second transport.
 
@@ -8,8 +8,8 @@ sooner, but pages load at most about 20% faster. That does not pay for a second 
 3 to 120 times faster on a 20 Mbps link, because its congestion control runs inside SkyMux and needs nothing from the
 kernel.
 
-The code is in `crates/skymux-quic`, `skymux-relay/src/quic.rs` and `skymux-core/src/pool/quic.rs`,
-behind the `quic` cargo feature. Default builds contain none of it.
+The QUIC code is not on main. The working version is commit [dcddfa0](https://github.com/Kodylow/skymux/commit/dcddfa0cd8f586592d6ca488682a6e9b2f6acdb3),
+behind a `quic` cargo feature. This page records what it did, and the choice is open to change.
 
 ## Why BBR matters most
 
@@ -128,7 +128,7 @@ One download, two QUIC connections, 20 Mbps:
    themselves. They cannot do that for QUIC. On such a network, compare the TCP column at 0% loss
    with the QUIC column at 1% or 3%: most of the advantage over BBR disappears.
    [Published measurements](https://arxiv.org/abs/2202.08228) of QUIC over real geostationary links
-   found poor goodput for this reason.
+   found poor goodput, and note that such repair does not work for QUIC.
 3. **The hosted relay probably cannot use it.** Replit's
    [port documentation](https://docs.replit.com/replit-workspace/ports.md) describes HTTP ports only
    and does not mention UDP. QUIC therefore works only with a self-hosted mTLS relay.
@@ -143,6 +143,7 @@ running well below the link speed, or if a relay has to live on a host without B
 ## Trying it
 
 ```sh
+git fetch origin pull/47/head && git checkout dcddfa0
 cargo build --release -p skymux --features quic
 
 # Relay: also open the UDP port in the firewall
@@ -168,6 +169,17 @@ Known gaps: QUIC connections are counted separately from TCP ones in the relay's
 failed QUIC handshakes are not rate limited per address (UDP source addresses can be forged), and one
 stalled upload can hold up other uploads on the same connection.
 
+### Supporting token relays
+
+The prototype only works with relays reached as `host:port` with client certificates. For relays
+reached over `wss://` it would also need:
+
+1. A host that passes UDP to the relay. This is the one that cannot be coded around.
+2. A certificate the relay owns, because the platform in front of it usually ends TLS. The relay can
+   generate one and put its fingerprint in the pairing data, next to the UDP address to dial.
+3. The access token or pass sent on the first QUIC stream, checked by the same code and limits as the
+   WebSocket sign-in.
+
 ## Reproducing the numbers
 
 `skymux eval-geo` cannot drop packets because it proxies TCP. `lossy_link` puts the client and relay
@@ -175,6 +187,9 @@ in separate network namespaces and forwards raw packets between them, with 300 m
 loss in both directions, one round trip of queue, and an uplink a quarter as fast (at least 1 Mbps).
 It needs Linux, root, and `tcp_bbr` loaded. The first command lets it emulate a host without BBR, and
 changes a system-wide setting until reboot (`echo "reno bbr"` into the same file undoes it).
+
+On main, `lossy_link` measures the TCP carriers, and its cells are written `8:bbr` and `8:cubic`. For
+the QUIC rows, check out dcddfa0 as above and use the cells below.
 
 ```sh
 echo "reno cubic" | sudo tee /proc/sys/net/ipv4/tcp_allowed_congestion_control
@@ -186,5 +201,5 @@ $L --out dead-path.jsonl --mbps 20 --loss 0,1 --cells tcp:8:bbr,quic:1:satellite
 $L --out udp-blocked.jsonl --mbps 20 --loss 0 --cells tcp:8:bbr,quic:2:satellite --block-udp
 ```
 
-Measured on 2026-12-22 (Pacific) with main as of ab919e1, on a 4-core Linux 6.18 cloud VM. The 7% runs came later, on 34fd10f. All 580 runs completed. Each line
-of output is one run in JSON.
+Measured on 2026-12-22 (Pacific) with main as of ab919e1, on a 4-core Linux 6.18 cloud VM. The 7%
+runs came later, on 34fd10f. All 580 runs completed. Each line of output is one run in JSON.

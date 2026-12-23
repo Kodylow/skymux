@@ -13,7 +13,6 @@ use anyhow::{Context, Result};
 pub const CLIENT_IP: Ipv4Addr = Ipv4Addr::new(10, 90, 0, 1);
 pub const RELAY_IP: Ipv4Addr = Ipv4Addr::new(10, 90, 0, 2);
 const MTU: usize = 1500;
-const IPPROTO_UDP: u8 = 17;
 
 fn check(rc: i32) -> io::Result<i32> {
     if rc < 0 {
@@ -128,7 +127,6 @@ pub struct LinkProfile {
     pub up_mbps: f64,
     /// Independent drop probability per packet, applied in each direction.
     pub loss: f64,
-    pub block_udp: bool,
     pub seed: u64,
 }
 
@@ -171,12 +169,9 @@ impl Link {
         }
     }
 
-    fn admit(&self, packet: &[u8], profile: &LinkProfile, downlink: bool) -> bool {
+    fn admit(&self, packet: &[u8], downlink: bool) -> bool {
         // TUN devices also emit IPv6 router solicitations.
         if packet[0] >> 4 != 4 {
-            return false;
-        }
-        if profile.block_udp && packet[9] == IPPROTO_UDP {
             return false;
         }
         let ports = usize::from(packet[0] & 0x0f) * 4 + if downlink { 2 } else { 0 };
@@ -215,7 +210,7 @@ impl Link {
                 let n = unsafe { libc::read(from, buf.as_mut_ptr().cast(), buf.len()) };
                 let Ok(n) = usize::try_from(n) else { break };
                 let packet = &buf[..n];
-                if n < 20 || !self.admit(packet, profile, downlink) {
+                if n < 20 || !self.admit(packet, downlink) {
                     continue;
                 }
                 let start = link_free_at.max(now);

@@ -11,8 +11,7 @@ use skymux_core::{CarrierPool, MuxStream, PoolConfig, StreamEvent};
 use skymux_proto::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, EgressPolicy,
 };
-use skymux_quic::{QuicSettings, QuicTuning};
-use skymux_relay::{run_quic_relay, run_relay, RelayConfig};
+use skymux_relay::{run_relay, RelayConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -28,12 +27,11 @@ const BULK_WINDOW: Duration = Duration::from_secs(12);
 const SMALL_BYTES: u32 = 2_000;
 
 const USAGE: &str = "usage:
-  lossy_link cell --transport tcp|quic --carriers N --cc CC --loss PCT --mbps N --seed N
-                  [--block-udp] [--blackhole]
+  lossy_link cell --carriers N --cc bbr|cubic --loss PCT --mbps N --seed N [--blackhole]
   lossy_link matrix --out FILE [--seeds N] [--jobs N] [--mbps A,B] [--loss A,B]
-                    [--cells tcp:8:bbr,quic:2:bbr,...] [--block-udp] [--blackhole]
+                    [--cells 8:bbr,8:cubic] [--blackhole]
 
---cc is bbr or cubic for tcp, and satellite, bbr, cubic or newreno for quic.";
+A cell is CARRIERS:CC. CC is what the kernels at both ends use.";
 
 pub fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -83,22 +81,18 @@ impl Options {
 fn run_matrix(opts: &Options) -> Result<()> {
     let seeds: u64 = opts.or("seeds", "5").parse()?;
     let jobs: usize = opts.or("jobs", "12").parse()?;
-    let cells = opts.or(
-        "cells",
-        "tcp:8:bbr,tcp:8:cubic,quic:1:bbr,quic:2:bbr,quic:2:cubic,quic:2:newreno",
-    );
+    let cells = opts.or("cells", "8:bbr,8:cubic");
     let mut work = Vec::new();
     for seed in 1..=seeds {
         for mbps in opts.or("mbps", "2.5,20").split(',') {
             for loss in opts.or("loss", "0,1,3").split(',') {
                 for cell in cells.split(',') {
                     let parts: Vec<&str> = cell.split(':').collect();
-                    let [transport, carriers, cc] = parts[..] else {
+                    let [carriers, cc] = parts[..] else {
                         bail!("bad cell {cell:?}\n{USAGE}");
                     };
                     let mut args = vec!["cell".to_string()];
                     for (key, value) in [
-                        ("transport", transport),
                         ("carriers", carriers),
                         ("cc", cc),
                         ("loss", loss),
@@ -108,10 +102,8 @@ fn run_matrix(opts: &Options) -> Result<()> {
                         args.push(format!("--{key}"));
                         args.push(value.to_string());
                     }
-                    for flag in ["block-udp", "blackhole"] {
-                        if opts.flag(flag) {
-                            args.push(format!("--{flag}"));
-                        }
+                    if opts.flag("blackhole") {
+                        args.push("--blackhole".to_string());
                     }
                     work.push(args);
                 }
@@ -156,25 +148,15 @@ fn run_matrix(opts: &Options) -> Result<()> {
 // ---------------------------------------------------------------- one cell
 
 fn run_cell(opts: &Options) -> Result<()> {
-    let transport = opts.get("transport")?.to_string();
     let cc = opts.get("cc")?.to_string();
     let carriers: usize = opts.get("carriers")?.parse()?;
     let loss: f64 = opts.get("loss")?.parse()?;
     let mbps: f64 = opts.get("mbps")?.parse()?;
     let seed: u64 = opts.get("seed")?.parse()?;
     let blackhole = opts.flag("blackhole");
-    let quic = match transport.as_str() {
-        "quic" => Some(QuicTuning {
-            congestion_control: cc.parse()?,
-            ..QuicTuning::default()
-        }),
-        "tcp" => None,
-        _ => bail!(USAGE),
-    };
-    let tcp_cc = if quic.is_none() { cc.as_str() } else { "bbr" };
     ensure!(
-        matches!(tcp_cc, "bbr" | "cubic"),
-        "TCP cells support bbr and cubic"
+        matches!(cc.as_str(), "bbr" | "cubic"),
+        "--cc is bbr or cubic"
     );
 
     skymux_proto::install_crypto_provider();
@@ -194,32 +176,25 @@ fn run_cell(opts: &Options) -> Result<()> {
 
     let (tun_tx, tun_rx) = mpsc::channel();
     let relay_tun = tun_tx.clone();
-    let relay_cc = tcp_cc.to_string();
+    let relay_cc = cc.clone();
     std::thread::spawn(move || {
         let res = (|| {
             let ns = Namespace::enter(RELAY_IP, &relay_cc)?;
             relay_tun.send((true, ns.tun))?;
-            ns.runtime.block_on(relay_side(server_tls, quic))
+            ns.runtime.block_on(relay_side(server_tls))
         })();
         eprintln!("relay side stopped: {res:?}");
         std::process::exit(1);
     });
 
     let (go_tx, go_rx) = mpsc::channel::<Arc<Link>>();
-    let client_cc = tcp_cc.to_string();
+    let client_cc = cc.clone();
     let client = std::thread::spawn(move || {
         let ns = Namespace::enter(CLIENT_IP, &client_cc)?;
         tun_tx.send((false, ns.tun))?;
         let link = go_rx.recv()?;
-        let settings = quic.map(|tuning| QuicSettings {
-            relay_addr: format!("{RELAY_IP}:{RELAY_PORT}"),
-            connections: carriers,
-            tuning,
-        });
-        // A QUIC pool still has eight slots, so its TCP fallback matches the TCP pool.
-        let slots = if quic.is_some() { 8 } else { carriers };
         ns.runtime
-            .block_on(client_side(client_tls, slots, settings, link, blackhole))
+            .block_on(client_side(client_tls, carriers, link, blackhole))
     });
 
     let (first, second) = (tun_rx.recv()?, tun_rx.recv()?);
@@ -236,7 +211,6 @@ fn run_cell(opts: &Options) -> Result<()> {
             down_mbps: mbps,
             up_mbps: (mbps / 4.0).max(1.0),
             loss: loss / 100.0,
-            block_udp: opts.flag("block-udp"),
             seed,
         },
     );
@@ -245,10 +219,7 @@ fn run_cell(opts: &Options) -> Result<()> {
         .join()
         .map_err(|_| anyhow!("client side panicked"))??;
     let fields = report.as_object_mut().context("report is an object")?;
-    fields.insert(
-        "transport".into(),
-        format!("{transport}{carriers}-{cc}").into(),
-    );
+    fields.insert("transport".into(), format!("tcp{carriers}-{cc}").into());
     fields.insert("loss_pct".into(), loss.into());
     fields.insert("mbps".into(), mbps.into());
     fields.insert("seed".into(), seed.into());
@@ -256,7 +227,7 @@ fn run_cell(opts: &Options) -> Result<()> {
     Ok(())
 }
 
-async fn relay_side(tls: Arc<rustls::ServerConfig>, quic: Option<QuicTuning>) -> Result<()> {
+async fn relay_side(tls: Arc<rustls::ServerConfig>) -> Result<()> {
     let origin = TcpListener::bind(("127.0.0.1", ORIGIN_PORT)).await?;
     tokio::spawn(async move {
         while let Ok((mut conn, _)) = origin.accept().await {
@@ -281,13 +252,6 @@ async fn relay_side(tls: Arc<rustls::ServerConfig>, quic: Option<QuicTuning>) ->
         },
         ..RelayConfig::default()
     };
-    if let Some(tuning) = quic {
-        let (config, tls) = (config.clone(), tls.clone());
-        tokio::spawn(async move {
-            let res = run_quic_relay(config, tls, tuning).await;
-            eprintln!("QUIC relay stopped: {res:?}");
-        });
-    }
     run_relay(config, tls).await
 }
 
@@ -360,27 +324,22 @@ async fn receive(stream: &mut MuxStream, size: u32, start: Instant) -> Option<Du
 
 async fn client_side(
     tls: Arc<rustls::ClientConfig>,
-    slots: usize,
-    quic: Option<QuicSettings>,
+    carriers: usize,
     link: Arc<Link>,
     blackhole: bool,
 ) -> Result<serde_json::Value> {
-    let expected = quic.as_ref().map_or(slots, |q| q.connections);
     let mut config = PoolConfig::default();
     config.relay_addr = format!("{RELAY_IP}:{RELAY_PORT}");
-    config.num_carriers = slots;
+    config.num_carriers = carriers;
     config.optimistic_open = true;
     config.priority_scheduling = true;
     config.blackhole_watchdog = true;
     let start = Instant::now();
-    let pool = match quic {
-        Some(settings) => CarrierPool::start_with_quic(config, tls, settings)?,
-        None => CarrierPool::start(config, tls)?,
-    };
+    let pool = CarrierPool::start(config, tls)?;
 
     // Launch to first response, as a user opening one small page would see it.
     let first = fetch(&pool, SMALL_BYTES).await?;
-    while pool.metrics().await.live_carriers < expected && start.elapsed().as_secs() < 15 {
+    while pool.metrics().await.live_carriers < carriers && start.elapsed().as_secs() < 15 {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     tokio::time::sleep(Duration::from_secs(1)).await;

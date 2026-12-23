@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "crates/skymux-proto",
-    "crates/skymux-quic",
     "crates/skymux-core",
     "crates/skymux-relay",
     "crates/skymux-client",
@@ -29,8 +28,6 @@ base64 = "0.22"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
-quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
-quinn-proto = { version = "0.11", default-features = false }
 rcgen = "0.13"
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -41,7 +38,6 @@ skymux-client = { path = "crates/skymux-client", version = "0.7.0" }
 skymux-core = { path = "crates/skymux-core", version = "0.7.0" }
 skymux-eval = { path = "crates/skymux-eval", version = "0.7.0" }
 skymux-proto = { path = "crates/skymux-proto", version = "0.7.0" }
-skymux-quic = { path = "crates/skymux-quic", version = "0.7.0" }
 skymux-relay = { path = "crates/skymux-relay", version = "0.7.0" }
 socket2 = "0.5"
 tokio = { version = "1", features = ["full"] }

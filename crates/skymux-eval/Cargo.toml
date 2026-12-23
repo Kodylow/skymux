@@ -25,9 +25,7 @@ tokio-rustls.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-skymux-core = { workspace = true, features = ["quic"] }
-skymux-quic.workspace = true
-skymux-relay = { workspace = true, features = ["quic"] }
+skymux-core.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2"
