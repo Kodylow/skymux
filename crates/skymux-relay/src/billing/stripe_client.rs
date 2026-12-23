@@ -185,10 +185,7 @@ async fn https_request(
 
 fn decode_chunked_body(mut input: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    loop {
-        let Some(pos) = input.windows(2).position(|w| w == b"\r\n") else {
-            break;
-        };
+    while let Some(pos) = input.windows(2).position(|w| w == b"\r\n") {
         let len_str = std::str::from_utf8(&input[..pos])
             .unwrap_or("")
             .split(';')
