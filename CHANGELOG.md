@@ -72,6 +72,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 - Turning on Boost, or changing networks, could now and then freeze everything that goes through the
   server until SkyMux was turned off and on. The app still said "On with Boost".
+- Express pages of sites whose style sheet loads Google Fonts before other style sheets could lose
+  those other styles.
 
 ## [0.7.0] - 2026-12-23
 
