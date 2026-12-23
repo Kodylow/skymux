@@ -169,8 +169,8 @@ Unauthenticated callers still share the relay's connection cap with signed-in us
   can keep other devices from connecting by sending junk handshakes.
 - mTLS client certificates cannot be revoked individually, and generated certificates
   effectively never expire. Losing one means generating a new CA.
-- Direct Mode resolves names itself and applies no address policy. A website can point
-  its own name at a loopback address, and the browser cannot tell because it only sees
-  the proxy.
+- Direct Mode never connects to this device. It does follow a site name to a private address on
+  ports 80 and 443, because airline sign-in pages live there, so a website can point its own name
+  at a web server on the local network.
 - `--lan-share` credentials cross the cabin Wi-Fi in clear text (HTTP Basic, SOCKS5).
 - Any app on the same device can use the loopback proxy ports.

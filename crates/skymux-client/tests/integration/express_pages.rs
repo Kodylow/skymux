@@ -1,9 +1,10 @@
 //! Express pages end to end: browser request, client, relay and site.
 
 use crate::common::{
-    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url, serve, start_test_pool,
+    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url, start_engine,
+    start_test_pool,
 };
-use skymux_client::{run_client_listeners, ClientListenConfig};
+use skymux_client::ClientListenConfig;
 use skymux_net::EgressPolicy;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -64,7 +65,7 @@ impl Browser {
             control_listen: None,
             ..ClientListenConfig::default()
         };
-        serve(run_client_listeners(pool, config)).await;
+        start_engine(pool, config).await;
         Self(http)
     }
 

@@ -1,7 +1,7 @@
 //! Requests through the relay's local HTTP proxy arrive whole and at the right server.
 
-use crate::common::{free_addr, loopback_egress_policy, serve, start_test_pool};
-use skymux_client::{run_client_listeners, ClientListenConfig};
+use crate::common::{free_addr, loopback_egress_policy, start_engine, start_test_pool};
+use skymux_client::ClientListenConfig;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -27,7 +27,7 @@ async fn bytes_sent_with_the_request_head_are_not_lost() {
         control_listen: None,
         ..ClientListenConfig::default()
     };
-    serve(run_client_listeners(pool, listen)).await;
+    start_engine(pool, listen).await;
 
     for connect in [true, false] {
         let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();

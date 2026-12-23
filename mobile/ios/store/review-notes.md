@@ -15,8 +15,8 @@ Paste the text below into App Store Connect, under App Review Information. Repla
 > 2. Open Safari and load any site. Return to SkyMux and run the speed check.
 > 3. To test Boost, copy the setup bundle below. In SkyMux, open Settings, tap "Connect your server", then paste it.
 >
-> Setup bundle: [PASTE THE OUTPUT OF `skymux pair`]
+> Setup bundle: [PASTE THE OUTPUT OF `skymux pair --bundle`]
 >
 > **Data:** we receive nothing from the app. The relay used for review is ours and keeps no history of sites visited.
 
-A 6-digit code lasts 5 minutes, so don't give reviewers one. Run a relay for the review with its own token, make the bundle with `skymux pair`, and turn the relay off after approval.
+A 6-digit code lasts 5 minutes, so don't give reviewers one. Run a relay for the review with its own token, make the bundle with `skymux pair --bundle`, and turn the relay off after approval.

@@ -1,8 +1,8 @@
 use crate::common::{
-    free_addr, http_get_raw, https_request_raw, serve, start_test_pool, start_test_pool_with_addr,
-    status_line,
+    free_addr, http_get_raw, https_request_raw, start_engine, start_test_pool,
+    start_test_pool_with_addr, status_line,
 };
-use skymux_client::{run_client_listeners, ClientListenConfig};
+use skymux_client::{ClientListenConfig, Engine};
 use skymux_net::{build_https_client_tls_config, build_https_server_tls_config, EgressPolicy};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ async fn control_server_requires_auth_and_scrubs_diagnostic_bundle() {
     .await;
 
     // 1) Refuses to bind non-loopback control address without control_auth_token
-    let err = run_client_listeners(
+    let err = Engine::start(
         pool.clone(),
         ClientListenConfig {
             socks_listen: "127.0.0.1:0".to_string(),
@@ -33,14 +33,15 @@ async fn control_server_requires_auth_and_scrubs_diagnostic_bundle() {
         },
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert!(
         err.to_string().contains("control_auth_token"),
         "expected missing control_auth_token error, got: {err}"
     );
 
     // 2) Refuses empty/whitespace control_auth_token
-    let err_empty = run_client_listeners(
+    let err_empty = Engine::start(
         pool.clone(),
         ClientListenConfig {
             socks_listen: "127.0.0.1:0".to_string(),
@@ -52,7 +53,8 @@ async fn control_server_requires_auth_and_scrubs_diagnostic_bundle() {
         },
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert!(err_empty.to_string().contains("must not be empty"));
 
     // 3) Start control server with explicit Bearer token
@@ -60,7 +62,7 @@ async fn control_server_requires_auth_and_scrubs_diagnostic_bundle() {
     let http_addr = free_addr().await;
     let ctrl_addr = free_addr().await;
     let token = "test-control-secret-token-42";
-    serve(run_client_listeners(
+    start_engine(
         pool.clone(),
         ClientListenConfig {
             socks_listen: socks_addr.to_string(),
@@ -70,7 +72,7 @@ async fn control_server_requires_auth_and_scrubs_diagnostic_bundle() {
             control_auth_token: Some(token.to_string()),
             ..ClientListenConfig::default()
         },
-    ))
+    )
     .await;
 
     // Public routes remain accessible without auth
@@ -170,7 +172,7 @@ async fn control_server_blocks_dns_rebinding_hosts_and_cross_site_csrf() {
     let socks_addr = free_addr().await;
     let http_addr = free_addr().await;
     let ctrl_addr = free_addr().await;
-    serve(run_client_listeners(
+    start_engine(
         pool.clone(),
         ClientListenConfig {
             socks_listen: socks_addr.to_string(),
@@ -180,7 +182,7 @@ async fn control_server_blocks_dns_rebinding_hosts_and_cross_site_csrf() {
             control_auth_token: None,
             ..ClientListenConfig::default()
         },
-    ))
+    )
     .await;
 
     let assert_sec_headers = |raw: &[u8], label: &str| {
@@ -276,7 +278,7 @@ async fn control_server_enforces_rate_limit_connection_cap_and_total_header_dead
     let socks_addr = free_addr().await;
     let http_addr = free_addr().await;
     let ctrl_addr = free_addr().await;
-    serve(run_client_listeners(
+    start_engine(
         pool.clone(),
         ClientListenConfig {
             socks_listen: socks_addr.to_string(),
@@ -287,7 +289,7 @@ async fn control_server_enforces_rate_limit_connection_cap_and_total_header_dead
             control_header_timeout: Duration::from_millis(100),
             ..ClientListenConfig::default()
         },
-    ))
+    )
     .await;
 
     let assert_sec_headers = |raw: &[u8], label: &str| {
@@ -350,7 +352,7 @@ async fn control_server_enforces_rate_limit_connection_cap_and_total_header_dead
     // The remaining checks hold idle connections open, so they use a second server whose header
     // deadline cannot expire in the middle of them.
     let ctrl_addr = free_addr().await;
-    serve(run_client_listeners(
+    start_engine(
         pool.clone(),
         ClientListenConfig {
             socks_listen: free_addr().await.to_string(),
@@ -364,7 +366,7 @@ async fn control_server_enforces_rate_limit_connection_cap_and_total_header_dead
             control_header_timeout: Duration::from_secs(30),
             ..ClientListenConfig::default()
         },
-    ))
+    )
     .await;
 
     // 2) Concurrent connection cap rejects excess connections with 503 and recovers cleanly.
@@ -431,7 +433,7 @@ async fn control_server_https_tls_protects_authenticated_endpoints_and_requires_
     let token = "wifi-cabin-hub-secret-token";
 
     // 1) Refuses non-loopback control bind with token but without TLS unless allow_insecure_control_http is set
-    let err = run_client_listeners(
+    let err = Engine::start(
         pool.clone(),
         ClientListenConfig {
             socks_listen: "127.0.0.1:0".to_string(),
@@ -445,7 +447,8 @@ async fn control_server_https_tls_protects_authenticated_endpoints_and_requires_
         },
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert!(
         err.to_string().contains("control_tls"),
         "expected missing control_tls error for non-loopback bind, got: {err}"
@@ -468,7 +471,7 @@ async fn control_server_https_tls_protects_authenticated_endpoints_and_requires_
     )
     .await;
 
-    serve(run_client_listeners(
+    start_engine(
         pool.clone(),
         ClientListenConfig {
             socks_listen: socks_addr.to_string(),
@@ -480,7 +483,7 @@ async fn control_server_https_tls_protects_authenticated_endpoints_and_requires_
             allow_insecure_control_http: false,
             ..ClientListenConfig::default()
         },
-    ))
+    )
     .await;
 
     // 3) Plaintext HTTP request to TLS control listener must NOT yield a valid HTTP response

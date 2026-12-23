@@ -10,7 +10,8 @@ use crate::geo_sim::{GeoLinkSimulator, LinkProfile};
 use crate::origin_fixtures::{generate_test_pki, OriginCluster};
 use crate::{current_exe_path, free_port, wait_port, TempDir};
 use anyhow::{ensure, Result};
-use skymux_client::direct::{run_direct_listeners, DirectAccelerator};
+use skymux_client::direct::DirectAccelerator;
+use skymux_client::{ClientListenConfig, Engine};
 use skymux_net::generate_mtls_pki;
 use std::path::Path;
 use std::process::Stdio;
@@ -96,13 +97,18 @@ pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
         GeoLinkSimulator::start("127.0.0.1", 0, "127.0.0.1", origin_ports[0], profile).await?;
     let direct_url = format!("https://127.0.0.1:{}/api", origin_sim.port());
     let direct_socks_port = free_port()?;
-    let direct_mode = tokio::spawn(run_direct_listeners(
+    let direct_mode = Engine::start(
         // The simulated link listens on this machine, which Direct Mode refuses to dial by default.
         Arc::new(DirectAccelerator::new().allow_loopback()),
-        format!("127.0.0.1:{direct_socks_port}"),
-        format!("127.0.0.1:{}", free_port()?),
-        None,
-    ));
+        ClientListenConfig {
+            socks_listen: format!("127.0.0.1:{direct_socks_port}"),
+            http_listen: "127.0.0.1:0".to_string(),
+            accel_listen: None,
+            control_listen: None,
+            ..ClientListenConfig::default()
+        },
+    )
+    .await?;
     let socks_port = free_port()?;
     let http_port = free_port()?;
     let accel_port = free_port()?;
@@ -235,7 +241,7 @@ pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
     }
     let _ = relay.start_kill();
     let _ = tokio::time::timeout(Duration::from_secs(3), relay.wait()).await;
-    direct_mode.abort();
+    drop(direct_mode);
     sim.stop();
     origin_sim.stop();
     cluster.stop();

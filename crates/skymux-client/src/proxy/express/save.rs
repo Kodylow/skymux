@@ -14,6 +14,8 @@ const ATTEMPTS: u32 = 1;
 /// Why a page was not saved. An earlier copy of it is left as it was.
 #[derive(Debug)]
 pub enum SaveError {
+    /// SkyMux runs without a relay, or has nowhere to keep pages.
+    NoRelay,
     NotAnAddress,
     /// The address may hold a secret, which the relay must not see.
     PrivateAddress,
@@ -31,6 +33,7 @@ pub enum SaveError {
 impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::NoRelay => "Saving a page needs a SkyMux server.",
             Self::NotAnAddress => "That is not a web address.",
             Self::PrivateAddress => {
                 "This link may hold a secret, such as a sign-in code, so SkyMux does not send it to the server."

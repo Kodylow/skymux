@@ -1,10 +1,11 @@
 //! Pages saved for the flight: save on good Wi-Fi, open without a connection, load only changes.
 
 use crate::common::{
-    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url, serve, start_test_pool,
+    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url, start_engine,
+    start_test_pool,
 };
-use skymux_client::direct::{run_direct_listeners, DirectAccelerator};
-use skymux_client::{is_page_saved, run_client_listeners, ClientListenConfig, SavedPages};
+use skymux_client::direct::DirectAccelerator;
+use skymux_client::{is_page_saved, ClientListenConfig, Mode, SavedPages};
 use skymux_core::{CarrierPool, PoolConfig};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -71,7 +72,7 @@ impl Device {
         (device, pool)
     }
 
-    async fn listen(&self, pool: Arc<CarrierPool>, is_listed: bool) {
+    async fn listen(&self, mode: impl Into<Mode>, is_listed: bool) {
         let saved = SavedPages::new(&self.dir);
         let config = ClientListenConfig {
             socks_listen: free_addr().await.to_string(),
@@ -81,7 +82,7 @@ impl Device {
             saved_pages: Some(if is_listed { saved } else { saved.unlisted() }),
             ..ClientListenConfig::default()
         };
-        serve(run_client_listeners(pool, config)).await;
+        start_engine(mode, config).await;
     }
 
     async fn get(&self, path: &str) -> String {
@@ -194,18 +195,13 @@ async fn a_saved_page_opens_without_a_connection_or_a_relay() {
     device.save(&url).await;
     device.age_pages();
 
-    let http = free_addr().await;
-    serve(run_direct_listeners(
-        Arc::new(DirectAccelerator::new()),
-        free_addr().await.to_string(),
-        http.to_string(),
-        Some(SavedPages::new(&device.dir)),
-    ))
-    .await;
     let direct = Device {
-        http,
+        http: free_addr().await,
         dir: device.dir.clone(),
     };
+    direct
+        .listen(Arc::new(DirectAccelerator::new()), true)
+        .await;
     let copy = direct.open(&url).await;
     assert!(copy.contains(&noise(2)) && copy.contains("Saved 1 hour ago"));
     assert!(!copy.contains("newer version"));

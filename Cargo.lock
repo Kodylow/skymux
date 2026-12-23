@@ -1676,6 +1676,7 @@ name = "skymux-ffi"
 version = "0.7.0"
 dependencies = [
  "anyhow",
+ "rustls",
  "serde",
  "serde_json",
  "skymux-client",

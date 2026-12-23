@@ -1,6 +1,7 @@
 //! Direct Mode on its own, for `eval/direct_bench.py`.
-//! Usage: `direct_proxy <socks_addr> <http_addr> [allow-loopback]`; prints the metrics JSON when stdin closes.
-use skymux_client::direct::{run_direct_listeners, DirectAccelerator};
+//! Usage: `direct_proxy <socks_addr> <http_addr> [allow-loopback]`; prints the status JSON when stdin closes.
+use skymux_client::direct::DirectAccelerator;
+use skymux_client::{ClientListenConfig, Engine};
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 
@@ -14,13 +15,15 @@ async fn main() -> anyhow::Result<()> {
         Some("allow-loopback") => DirectAccelerator::new().allow_loopback(),
         _ => DirectAccelerator::new(),
     };
-    let accel = Arc::new(accel);
-    let mut stdin = tokio::io::stdin();
-    let mut sink = Vec::new();
-    tokio::select! {
-        r = run_direct_listeners(accel.clone(), socks, http, None) => r?,
-        r = stdin.read_to_end(&mut sink) => { r?; }
-    }
-    println!("{}", serde_json::to_string(&accel.metrics())?);
+    let listen = ClientListenConfig {
+        socks_listen: socks,
+        http_listen: http,
+        accel_listen: None,
+        control_listen: None,
+        ..ClientListenConfig::default()
+    };
+    let engine = Engine::start(Arc::new(accel), listen).await?;
+    tokio::io::stdin().read_to_end(&mut Vec::new()).await?;
+    println!("{}", serde_json::to_string(&engine.status().await)?);
     Ok(())
 }
