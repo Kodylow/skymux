@@ -4,7 +4,7 @@ mod maintenance;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
@@ -12,6 +12,7 @@ use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
 use skymux_proto::{Frame, FrameType};
 use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
+use tokio::time::Instant;
 
 use crate::carrier::{Carrier, StreamEntry};
 use crate::config::{validate_ws_transport_security, PoolConfig};

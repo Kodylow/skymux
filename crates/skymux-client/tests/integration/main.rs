@@ -1,0 +1,9 @@
+//! Client integration tests, built as one program so they link once and run in parallel.
+
+mod common;
+
+mod control_security;
+mod e2e_tunnel;
+mod lan_proxy_auth;
+mod probes_ssrf;
+mod ws_relay;

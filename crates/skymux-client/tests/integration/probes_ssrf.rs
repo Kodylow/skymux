@@ -1,7 +1,6 @@
-mod common;
-
-use common::{
-    free_addr, http_get_raw, percent_encode_url, start_test_origin, start_test_pool, status_line,
+use crate::common::{
+    free_addr, http_get_raw, percent_encode_url, serve, start_test_origin, start_test_pool,
+    status_line,
 };
 use skymux_client::{
     probe_http_via_edge_pinned, probe_http_via_socks_with_policy, run_client_listeners,
@@ -14,6 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::{watch, Notify};
 
 #[tokio::test]
 async fn diagnostics_probe_rejects_ssrf_targets_and_excessive_rounds() {
@@ -25,21 +25,17 @@ async fn diagnostics_probe_rejects_ssrf_targets_and_excessive_rounds() {
     let accel_addr = free_addr().await;
     let ctrl_addr = free_addr().await;
 
-    let pool_l = pool.clone();
-    tokio::spawn(async move {
-        let _ = run_client_listeners(
-            pool_l,
-            ClientListenConfig {
-                socks_listen: socks_addr.to_string(),
-                http_listen: http_addr.to_string(),
-                accel_listen: Some(accel_addr.to_string()),
-                control_listen: Some(ctrl_addr.to_string()),
-                ..ClientListenConfig::default()
-            },
-        )
-        .await;
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    serve(run_client_listeners(
+        pool.clone(),
+        ClientListenConfig {
+            socks_listen: socks_addr.to_string(),
+            http_listen: http_addr.to_string(),
+            accel_listen: Some(accel_addr.to_string()),
+            control_listen: Some(ctrl_addr.to_string()),
+            ..ClientListenConfig::default()
+        },
+    ))
+    .await;
 
     // Blocked destinations: loopback, cloud metadata, private IPv4/IPv6, CGNAT, IPv4-mapped IPv6
     let blocked_targets = vec![
@@ -120,6 +116,10 @@ async fn diagnostics_probe_blocks_ssrf_redirects_and_bounds_concurrency() {
     let edge_trap_hits = Arc::new(AtomicUsize::new(0));
     let socks_trap_bg = socks_trap_hits.clone();
     let edge_trap_bg = edge_trap_hits.clone();
+    // "/slow" reports each request and answers only once the test opens the gate.
+    let slow_started = Arc::new(Notify::new());
+    let slow_started_bg = slow_started.clone();
+    let (open_slow_gate, slow_gate) = watch::channel(false);
     tokio::spawn(async move {
         loop {
             let Ok((mut s, _)) = listener.accept().await else {
@@ -127,6 +127,8 @@ async fn diagnostics_probe_blocks_ssrf_redirects_and_bounds_concurrency() {
             };
             let socks_hits = socks_trap_bg.clone();
             let edge_hits = edge_trap_bg.clone();
+            let slow_started = slow_started_bg.clone();
+            let mut slow_gate = slow_gate.clone();
             tokio::spawn(async move {
                 let mut buf = [0u8; 2048];
                 let Ok(n) = s.read(&mut buf).await else {
@@ -174,7 +176,8 @@ async fn diagnostics_probe_blocks_ssrf_redirects_and_bounds_concurrency() {
                         "HTTP/1.1 302 Found\r\nLocation: /ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     }
                     "/slow" => {
-                        tokio::time::sleep(Duration::from_millis(350)).await;
+                        slow_started.notify_one();
+                        let _ = slow_gate.wait_for(|open| *open).await;
                         "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nslow"
                     }
                     _ => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
@@ -190,23 +193,19 @@ async fn diagnostics_probe_blocks_ssrf_redirects_and_bounds_concurrency() {
     let accel_addr = free_addr().await;
     let ctrl_addr = free_addr().await;
 
-    let pool_l = pool.clone();
-    tokio::spawn(async move {
-        let _ = run_client_listeners(
-            pool_l,
-            ClientListenConfig {
-                socks_listen: socks_addr.to_string(),
-                http_listen: http_addr.to_string(),
-                accel_listen: Some(accel_addr.to_string()),
-                control_listen: Some(ctrl_addr.to_string()),
-                probe_egress_policy: loopback_only_policy,
-                max_concurrent_probes: 1,
-                ..ClientListenConfig::default()
-            },
-        )
-        .await;
-    });
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    serve(run_client_listeners(
+        pool.clone(),
+        ClientListenConfig {
+            socks_listen: socks_addr.to_string(),
+            http_listen: http_addr.to_string(),
+            accel_listen: Some(accel_addr.to_string()),
+            control_listen: Some(ctrl_addr.to_string()),
+            probe_egress_policy: loopback_only_policy,
+            max_concurrent_probes: 1,
+            ..ClientListenConfig::default()
+        },
+    ))
+    .await;
 
     // 1) Redirects to metadata, private IPv4, private IPv6 (direct & tunneled), and redirect loops are rejected with 403
     for path in [
@@ -256,8 +255,9 @@ async fn diagnostics_probe_blocks_ssrf_redirects_and_bounds_concurrency() {
         let req = req.clone();
         async move { http_get_raw(ctrl_addr, &req).await }
     });
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    slow_started.notified().await;
     let r2 = http_get_raw(ctrl_addr, &req).await;
+    open_slow_gate.send_replace(true);
     let r1 = r1.await.unwrap();
 
     assert!(
@@ -334,20 +334,17 @@ async fn edge_probe_pins_validated_ip_preserves_host_and_respects_relay_policy()
     let socks_ok = free_addr().await;
     let http_ok = free_addr().await;
     let accel_ok = free_addr().await;
-    tokio::spawn(async move {
-        let _ = run_client_listeners(
-            pool_ok,
-            ClientListenConfig {
-                socks_listen: socks_ok.to_string(),
-                http_listen: http_ok.to_string(),
-                accel_listen: Some(accel_ok.to_string()),
-                control_listen: None,
-                ..ClientListenConfig::default()
-            },
-        )
-        .await;
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    serve(run_client_listeners(
+        pool_ok,
+        ClientListenConfig {
+            socks_listen: socks_ok.to_string(),
+            http_listen: http_ok.to_string(),
+            accel_listen: Some(accel_ok.to_string()),
+            control_listen: None,
+            ..ClientListenConfig::default()
+        },
+    ))
+    .await;
 
     let parsed_divergent = ParsedProbeUrl {
         host: "client-only-dns.invalid".to_string(),
@@ -383,20 +380,17 @@ async fn edge_probe_pins_validated_ip_preserves_host_and_respects_relay_policy()
     let socks_strict = free_addr().await;
     let http_strict = free_addr().await;
     let accel_strict = free_addr().await;
-    tokio::spawn(async move {
-        let _ = run_client_listeners(
-            pool_strict,
-            ClientListenConfig {
-                socks_listen: socks_strict.to_string(),
-                http_listen: http_strict.to_string(),
-                accel_listen: Some(accel_strict.to_string()),
-                control_listen: None,
-                ..ClientListenConfig::default()
-            },
-        )
-        .await;
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    serve(run_client_listeners(
+        pool_strict,
+        ClientListenConfig {
+            socks_listen: socks_strict.to_string(),
+            http_listen: http_strict.to_string(),
+            accel_listen: Some(accel_strict.to_string()),
+            control_listen: None,
+            ..ClientListenConfig::default()
+        },
+    ))
+    .await;
 
     let strict_res = probe_http_via_edge_pinned(
         &accel_strict.to_string(),
@@ -479,24 +473,20 @@ async fn diagnostics_probe_enforces_total_deadline_on_trickling_origin_and_stall
     let http_addr = free_addr().await;
     let accel_addr = free_addr().await;
     let ctrl_addr = free_addr().await;
-    let pool_l = pool.clone();
-    tokio::spawn(async move {
-        let _ = run_client_listeners(
-            pool_l,
-            ClientListenConfig {
-                socks_listen: socks_addr.to_string(),
-                http_listen: http_addr.to_string(),
-                accel_listen: Some(accel_addr.to_string()),
-                control_listen: Some(ctrl_addr.to_string()),
-                probe_egress_policy: loopback_policy.clone(),
-                max_concurrent_probes: 1,
-                probe_timeout: Duration::from_millis(350),
-                ..ClientListenConfig::default()
-            },
-        )
-        .await;
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    serve(run_client_listeners(
+        pool.clone(),
+        ClientListenConfig {
+            socks_listen: socks_addr.to_string(),
+            http_listen: http_addr.to_string(),
+            accel_listen: Some(accel_addr.to_string()),
+            control_listen: Some(ctrl_addr.to_string()),
+            probe_egress_policy: loopback_policy.clone(),
+            max_concurrent_probes: 1,
+            probe_timeout: Duration::from_millis(350),
+            ..ClientListenConfig::default()
+        },
+    ))
+    .await;
 
     let t0 = Instant::now();
     let trickle_enc = percent_encode_url(&format!("http://{origin_addr}/trickle"));
@@ -556,7 +546,7 @@ async fn diagnostics_probe_enforces_total_deadline_on_trickling_origin_and_stall
             allow_private: false,
             allowed_ports: None,
         },
-        Instant::now() + Duration::from_millis(250),
+        Instant::now() + Duration::from_millis(50),
     )
     .await;
     assert!(
@@ -633,23 +623,19 @@ async fn diagnostics_probe_succeeds_when_proxies_bind_ipv6_wildcard() {
     let ctrl_addr = free_addr().await;
     let auth = ProxyAuth::new("cabin", "high-entropy-ipv6-secret-99").unwrap();
 
-    let pool_l = pool.clone();
-    tokio::spawn(async move {
-        let _ = run_client_listeners(
-            pool_l,
-            ClientListenConfig {
-                socks_listen: "[::]:0".to_string(),
-                http_listen: "[::]:0".to_string(),
-                accel_listen: Some("[::]:0".to_string()),
-                control_listen: Some(ctrl_addr.to_string()),
-                proxy_auth: Some(auth),
-                probe_egress_policy: loopback_policy,
-                ..ClientListenConfig::default()
-            },
-        )
-        .await;
-    });
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    serve(run_client_listeners(
+        pool.clone(),
+        ClientListenConfig {
+            socks_listen: "[::]:0".to_string(),
+            http_listen: "[::]:0".to_string(),
+            accel_listen: Some("[::]:0".to_string()),
+            control_listen: Some(ctrl_addr.to_string()),
+            proxy_auth: Some(auth),
+            probe_egress_policy: loopback_policy,
+            ..ClientListenConfig::default()
+        },
+    ))
+    .await;
 
     let target_url = format!("http://{origin_addr}/nostore");
     let enc_url = percent_encode_url(&target_url);
