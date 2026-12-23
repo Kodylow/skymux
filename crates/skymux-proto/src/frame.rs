@@ -48,6 +48,8 @@ pub enum FrameType {
     /// `Ack` for a silent carrier, sent on another one: nothing arrives there any more, so the
     /// other end should not use it until it hears from it.
     LaneStalled = 17,
+    /// Asks for an Express page. See [`crate::express`].
+    ExpressReq = 18,
 }
 
 impl FrameType {
@@ -70,6 +72,7 @@ impl FrameType {
             15 => Ok(Self::LaneClosed),
             16 => Ok(Self::SessionLost),
             17 => Ok(Self::LaneStalled),
+            18 => Ok(Self::ExpressReq),
             other => Err(anyhow!("unknown frame type: {other}")),
         }
     }
@@ -108,7 +111,7 @@ pub struct Open {
 pub struct Frame {
     pub frame_type: FrameType,
     pub stream_id: u32,
-    /// Where a `Data` or `Fin` frame belongs in its stream. For `Open` and `WindowUpdate`, the
+    /// Where a `Data` or `Fin` frame belongs in its stream. For `Open`, `ExpressReq` and `WindowUpdate`, the
     /// offset up to which the other end may send. For `Ack`, `LaneClosed` and
     /// `LaneStalled`, a count of frames.
     pub offset: u64,
@@ -193,6 +196,14 @@ impl Frame {
         Self {
             offset: DEFAULT_STREAM_WINDOW.into(),
             ..Self::new(FrameType::Open, stream_id, buf.freeze())
+        }
+    }
+
+    /// Opens a stream that an Express page arrives on. See [`crate::express`].
+    pub fn express(stream_id: u32, request: Bytes) -> Self {
+        Self {
+            offset: DEFAULT_STREAM_WINDOW.into(),
+            ..Self::new(FrameType::ExpressReq, stream_id, request)
         }
     }
 

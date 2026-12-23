@@ -1,9 +1,12 @@
 use crate::marshal::{
-    c_str_to_str, ffi_guard, free_c_string, into_raw_c_string, last_error_c_string, set_last_error,
+    ascii_json, c_str_to_str, ffi_guard, free_c_string, into_raw_c_string, last_error_c_string,
+    set_last_error,
 };
-use crate::runtime::{self, BackendSnapshot};
-use skymux_client::DEFAULT_PROBE_URL;
+use crate::record;
+use crate::runtime;
+use skymux_client::{is_page_saved, SaveError, SavedPages, DEFAULT_PROBE_URL};
 use skymux_core::DeviceEvent;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::raw::c_char;
 
 /// Start the embedded SkyMux client daemon from a JSON config string.
@@ -29,6 +32,42 @@ pub unsafe extern "C" fn skymux_start(config_json: *const c_char) -> i32 {
         match runtime::start(c_str) {
             Ok(()) => 0,
             Err(e) => {
+                set_last_error(format!("{e:#}"));
+                -3
+            }
+        }
+    })
+}
+
+/// Carry the packets of a VPN interface through the running engine.
+/// Returns 0 on success, non-zero on failure (call `skymux_last_error` for details).
+///
+/// # Safety
+/// `fd` must be negative or an open file descriptor that nothing else will use or close: this
+/// function takes ownership of it in every case. `options_json` must be either NULL or a valid,
+/// NUL-terminated UTF-8 C string readable for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_attach_tun(fd: i32, options_json: *const c_char) -> i32 {
+    ffi_guard("skymux_attach_tun", -99, || {
+        if fd < 0 {
+            set_last_error("invalid VPN file descriptor");
+            return -1;
+        }
+        let fd = OwnedFd::from_raw_fd(fd);
+        if options_json.is_null() {
+            set_last_error("options_json pointer was NULL");
+            return -1;
+        }
+        let options = match c_str_to_str(options_json) {
+            Ok(s) => s,
+            Err(e) => {
+                set_last_error(format!("invalid UTF-8 options_json: {e}"));
+                return -2;
+            }
+        };
+        match runtime::attach_tun(fd, options) {
+            Ok(()) => 0,
+            Err(e) => {
                 set_last_error(e.to_string());
                 -3
             }
@@ -36,11 +75,11 @@ pub unsafe extern "C" fn skymux_start(config_json: *const c_char) -> i32 {
     })
 }
 
-/// Return live PoolMetrics as a newly allocated UTF-8 JSON string (free with `skymux_free_string`).
+/// Return the live status, with the same fields in both modes, as a newly allocated UTF-8 JSON string (free with `skymux_free_string`).
 #[no_mangle]
 pub extern "C" fn skymux_status_json() -> *mut c_char {
     ffi_guard("skymux_status_json", std::ptr::null_mut(), || {
-        runtime::serialize_backend_snapshot(BackendSnapshot::Status)
+        runtime::status_json()
             .map(into_raw_c_string)
             .unwrap_or(std::ptr::null_mut())
     })
@@ -52,7 +91,7 @@ pub extern "C" fn skymux_status_json() -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn skymux_diagnostics_json() -> *mut c_char {
     ffi_guard("skymux_diagnostics_json", std::ptr::null_mut(), || {
-        runtime::serialize_backend_snapshot(BackendSnapshot::Diagnostics)
+        runtime::diagnostics_json()
             .map(into_raw_c_string)
             .unwrap_or(std::ptr::null_mut())
     })
@@ -88,11 +127,122 @@ pub unsafe extern "C" fn skymux_run_ab_probe(
         };
         let rounds = if rounds == 0 { 3usize } else { rounds as usize };
 
-        match runtime::run_ab_probe_json(&url, rounds) {
+        match runtime::speed_test_json(&url, rounds) {
             Ok(json) => into_raw_c_string(json),
             Err(e) => {
                 set_last_error(e.to_string());
                 std::ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Read a string argument, noting an error when it is NULL or not UTF-8.
+///
+/// # Safety
+/// `ptr` must be NULL or a valid, NUL-terminated C string readable for `'a`.
+unsafe fn read_arg<'a>(name: &str, ptr: *const c_char) -> Option<&'a str> {
+    if ptr.is_null() {
+        set_last_error(format!("{name} was NULL"));
+        return None;
+    }
+    c_str_to_str(ptr)
+        .map_err(|e| set_last_error(format!("invalid UTF-8 {name}: {e}")))
+        .ok()
+}
+
+/// Save the page at `url` on this device, or bring its saved copy up to date. Returns
+/// `SKYMUX_SAVE_OK` or another `SKYMUX_SAVE_*` value; `skymux_last_error` then has a sentence.
+///
+/// # Safety
+/// Every argument must be NULL or a valid, NUL-terminated C string readable for the duration of
+/// this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_save_page(
+    url: *const c_char,
+    user_agent: *const c_char,
+    accept_language: *const c_char,
+) -> i32 {
+    ffi_guard("skymux_save_page", -99, || {
+        let (Some(url), Some(user_agent), Some(accept_language)) = (
+            read_arg("url", url),
+            read_arg("user_agent", user_agent),
+            read_arg("accept_language", accept_language),
+        ) else {
+            return -1;
+        };
+        let Err(error) = runtime::save_page(url, user_agent, accept_language) else {
+            return 0;
+        };
+        set_last_error(error.to_string());
+        match error {
+            SaveError::NoRelay => 1,
+            SaveError::NotAnAddress => 2,
+            SaveError::PrivateAddress => 3,
+            SaveError::TurnedOff => 4,
+            SaveError::NoSimpleVersion => 5,
+            SaveError::NotLoaded(_) => 6,
+            SaveError::Full => 7,
+            SaveError::Storage(_) => 8,
+        }
+    })
+}
+
+/// Return the pages saved in the folder `dir` as a newly allocated JSON array, newest first (free
+/// with `skymux_free_string`), or NULL on error. Works without a running engine.
+///
+/// # Safety
+/// `dir` must be NULL or a valid, NUL-terminated C string readable for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_saved_pages_json(dir: *const c_char) -> *mut c_char {
+    ffi_guard("skymux_saved_pages_json", std::ptr::null_mut(), || {
+        let Some(dir) = read_arg("dir", dir) else {
+            return std::ptr::null_mut();
+        };
+        let pages = SavedPages::new(dir).list().map_err(|e| e.to_string());
+        match pages.and_then(|p| serde_json::to_string(&p).map_err(|e| e.to_string())) {
+            Ok(json) => into_raw_c_string(ascii_json(&json)),
+            Err(e) => {
+                set_last_error(format!("cannot read saved pages: {e}"));
+                std::ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Return 1 when the page at `url` is saved in the folder `dir`, 0 when it is not, or a negative
+/// number for a bad argument. Works without a running engine.
+///
+/// # Safety
+/// Both arguments must be NULL or valid, NUL-terminated C strings readable for the duration of
+/// this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_is_page_saved(dir: *const c_char, url: *const c_char) -> i32 {
+    ffi_guard("skymux_is_page_saved", -99, || {
+        let (Some(dir), Some(url)) = (read_arg("dir", dir), read_arg("url", url)) else {
+            return -1;
+        };
+        i32::from(is_page_saved(&SavedPages::new(dir), url))
+    })
+}
+
+/// Remove a saved page from the folder `dir`. Returns 0, also when it was not there, or non-zero
+/// on error. Works without a running engine.
+///
+/// # Safety
+/// Both arguments must be NULL or valid, NUL-terminated C strings readable for the duration of
+/// this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_remove_saved_page(dir: *const c_char, url: *const c_char) -> i32 {
+    ffi_guard("skymux_remove_saved_page", -99, || {
+        let (Some(dir), Some(url)) = (read_arg("dir", dir), read_arg("url", url)) else {
+            return -1;
+        };
+        match SavedPages::new(dir).remove(url) {
+            Ok(_) => 0,
+            Err(e) => {
+                set_last_error(format!("cannot remove the saved page: {e}"));
+                -2
             }
         }
     })
@@ -119,6 +269,58 @@ pub extern "C" fn skymux_network_event(event: i32) {
     });
 }
 
+/// Measure the Wi-Fi this device is on and save the record in the folder `dir`. Blocks for about a
+/// minute, needs no running engine, and uses up to 35 MB. `context_json` is kept with the record
+/// and may be NULL.
+///
+/// Returns a newly allocated UTF-8 JSON string (free with `skymux_free_string`): either
+/// `{"record": {…}}`, or `{"error": "<code>"}` with `sign_in`, `offline`, `stopped`, `busy`,
+/// `storage` or `failed`. NULL only for invalid arguments.
+///
+/// # Safety
+/// `dir` must be NULL or a valid, NUL-terminated UTF-8 C string readable for the duration of this
+/// call, and so must `context_json`.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_record_wifi(
+    dir: *const c_char,
+    context_json: *const c_char,
+) -> *mut c_char {
+    ffi_guard("skymux_record_wifi", std::ptr::null_mut(), || {
+        if dir.is_null() {
+            set_last_error("dir pointer was NULL");
+            return std::ptr::null_mut();
+        }
+        let context = if context_json.is_null() {
+            Ok("null")
+        } else {
+            c_str_to_str(context_json)
+        };
+        let (Ok(dir), Ok(context)) = (c_str_to_str(dir), context) else {
+            set_last_error("invalid UTF-8 argument");
+            return std::ptr::null_mut();
+        };
+        match serde_json::from_str(context) {
+            Ok(context) => into_raw_c_string(record::run(dir.as_ref(), context).to_string()),
+            Err(e) => {
+                set_last_error(format!("invalid context_json: {e}"));
+                std::ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Which step of 1 to 6 a recording is at, or 0 when there is none.
+#[no_mangle]
+pub extern "C" fn skymux_record_step() -> i32 {
+    record::step()
+}
+
+/// Stop the recording in progress. Nothing is saved.
+#[no_mangle]
+pub extern "C" fn skymux_record_stop() {
+    ffi_guard("skymux_record_stop", (), record::stop);
+}
+
 /// Stop the embedded SkyMux daemon and close all carriers.
 #[no_mangle]
 pub extern "C" fn skymux_stop() {
@@ -126,7 +328,7 @@ pub extern "C" fn skymux_stop() {
 }
 
 /// Free a string returned by `skymux_status_json`, `skymux_diagnostics_json`,
-/// `skymux_run_ab_probe`, or `skymux_last_error`.
+/// `skymux_run_ab_probe`, `skymux_saved_pages_json`, `skymux_record_wifi`, or `skymux_last_error`.
 ///
 /// # Safety
 /// `ptr` must be NULL or a pointer previously returned by this library

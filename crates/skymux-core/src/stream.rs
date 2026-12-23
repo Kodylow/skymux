@@ -78,19 +78,18 @@ impl StreamTable {
         Duration::from_millis(if ms == u32::MAX { 600 } else { ms.into() })
     }
 
-    /// Opens a stream. The receiver learns whether the relay reached `host`.
+    /// Opens a stream with the frame that `request` makes for its id. The receiver learns whether
+    /// the relay reached the destination.
     pub(crate) fn open(
         self: &Arc<Self>,
-        host: &str,
-        port: u16,
+        request: impl FnOnce(u32) -> Frame,
     ) -> (MuxStream, oneshot::Receiver<bool>) {
         let id = self.next_id();
         let (opened, reached) = oneshot::channel();
         let window = DEFAULT_STREAM_WINDOW.into();
-        let open = Frame::open(id, host, port);
         let stream = Arc::new(Stream {
             recv: RecvHalf::new(window),
-            send: self.outbox.stream(id, window, Some(open)),
+            send: self.outbox.stream(id, window, Some(request(id))),
             opened: Mutex::new(Some(opened)),
         });
         lock(&self.streams).insert(id, stream.clone());

@@ -199,3 +199,58 @@ impl SendQueue {
         None
     }
 }
+
+/// What the kernel has counted on one TCP connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TcpCounters {
+    pub bytes_sent: u64,
+    /// Sent again because an acknowledgement did not come.
+    pub bytes_resent: u64,
+    /// Segments with data that arrived.
+    pub segments_received: u32,
+    /// Of those, how many came after a gap. None at all means nothing was lost on the way here.
+    pub segments_after_gap: u32,
+}
+
+/// `None` where the platform does not report them.
+pub fn tcp_counters(stream: &TcpStream) -> Option<TcpCounters> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::AsRawFd;
+        // Offsets in the kernel's `struct tcp_info`, which only ever grows at the end.
+        const DATA_SEGS_IN: usize = 152;
+        const BYTES_SENT: usize = 200;
+        const BYTES_RETRANS: usize = 208;
+        const RCV_OOOPACK: usize = 224;
+        let mut info = [0u8; 256];
+        let mut len = info.len() as libc::socklen_t;
+        // SAFETY: the descriptor is open while `stream` is borrowed, and the kernel writes at
+        // most `len` bytes to a buffer of that size.
+        let rc = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                libc::TCP_INFO,
+                info.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
+        // Kernels before 5.4 return less.
+        if rc != 0 || (len as usize) < RCV_OOOPACK + 4 {
+            return None;
+        }
+        let u32_at = |at: usize| u32::from_ne_bytes(std::array::from_fn(|i| info[at + i]));
+        let u64_at = |at: usize| u64::from_ne_bytes(std::array::from_fn(|i| info[at + i]));
+        Some(TcpCounters {
+            bytes_sent: u64_at(BYTES_SENT),
+            bytes_resent: u64_at(BYTES_RETRANS),
+            segments_received: u32_at(DATA_SEGS_IN),
+            segments_after_gap: u32_at(RCV_OOOPACK),
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = stream;
+        None
+    }
+}

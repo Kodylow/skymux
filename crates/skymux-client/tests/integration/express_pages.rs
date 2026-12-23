@@ -1,0 +1,175 @@
+//! Express pages end to end: browser request, client, relay and site.
+
+use crate::common::{
+    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url, start_engine,
+    start_test_pool,
+};
+use skymux_client::ClientListenConfig;
+use skymux_net::EgressPolicy;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+/// A site with a page, its parts, and an app that is blank without scripts. Records every request.
+async fn start_site() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let log = log.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    if sock.read_buf(&mut head).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                }
+                let head = String::from_utf8(head).unwrap();
+                let (kind, body) = match head.split(' ').nth(1).unwrap() {
+                    "/news" => (
+                        "text/html; charset=latin1",
+                        &b"<head><link rel=stylesheet href=/s.css></head><body><h1 class=big>Caf\xe9</h1>\
+                          <img src=/i.svg><img src=http://10.0.0.1/x.png><script src=/a.js></script>\
+                          <a href=/two>next</a><img src=/i.svg></body>"[..],
+                    ),
+                    "/s.css" => ("text/css", &b".big{color:red}.gone{color:blue}"[..]),
+                    "/i.svg" => ("image/svg+xml", &b"<svg xmlns='http://www.w3.org/2000/svg'/>"[..]),
+                    "/app" => ("text/html", &b"<body><div id=root></div><script>x</script></body>"[..]),
+                    _ => ("text/plain", &b"plain"[..]),
+                };
+                log.lock().unwrap().push(head);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nSet-Cookie: id=1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(&[head.as_bytes(), body].concat()).await;
+            });
+        }
+    });
+    (addr, requests)
+}
+
+struct Browser(SocketAddr);
+
+impl Browser {
+    async fn new(tag: &str, egress: EgressPolicy) -> Self {
+        let (_tmp, pool) = start_test_pool(tag, egress).await;
+        let http = free_addr().await;
+        let config = ClientListenConfig {
+            socks_listen: free_addr().await.to_string(),
+            http_listen: http.to_string(),
+            accel_listen: None,
+            control_listen: None,
+            ..ClientListenConfig::default()
+        };
+        start_engine(pool, config).await;
+        Self(http)
+    }
+
+    async fn get(&self, path: &str, extra: &str) -> String {
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Test/1\r\nCookie: secret=1\r\n\
+             Referer: http://elsewhere.example/\r\nAccept-Language: da\r\n{extra}\r\n",
+            self.0
+        );
+        String::from_utf8(http_get_raw(self.0, &req).await).unwrap()
+    }
+
+    async fn express(&self, url: &str) -> String {
+        let path = format!("/page?url={}", percent_encode_url(url));
+        self.get(&path, "Sec-Fetch-Dest: document\r\n").await
+    }
+}
+
+#[tokio::test]
+async fn a_page_arrives_whole_and_the_site_learns_nothing_extra() {
+    let (site, requests) = start_site().await;
+    let browser = Browser::new("express-page", loopback_egress_policy()).await;
+    let page = browser.express(&format!("http://{site}/news")).await;
+
+    assert!(page.starts_with("HTTP/1.1 200 OK\r\n"), "{page}");
+    assert!(page.contains("Content-Security-Policy: default-src 'none'; img-src data:;"));
+    assert!(page.contains("; sandbox allow-top-navigation-by-user-activation\r\n"));
+    assert!(page.contains(">Café</h1>"), "{page}");
+    assert!(page.contains(".big{color:red}") && !page.contains(".gone"));
+    assert!(page.contains("{content:url(data:image/svg+xml;base64,"));
+    assert!(!page.contains("<script"));
+    let next = percent_encode_url(&format!("http://{site}/two"));
+    assert!(page.contains(&format!("/page?url={next}")), "{page}");
+    assert!(page.contains("Open the full page</a>"));
+    assert!(!page.contains("connection dropped"));
+
+    let requests = requests.lock().unwrap();
+    let mut paths: Vec<_> = requests.iter().map(|r| r.split(' ').nth(1)).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, [Some("/i.svg"), Some("/news"), Some("/s.css")]);
+    for request in requests.iter() {
+        let lower = request.to_ascii_lowercase();
+        assert!(
+            !lower.contains("cookie") && !lower.contains("referer"),
+            "{request}"
+        );
+        assert!(request.contains("User-Agent: Test/1") && request.contains("Accept-Language: da"));
+    }
+}
+
+#[tokio::test]
+async fn pages_that_express_cannot_improve_open_directly() {
+    let (site, requests) = start_site().await;
+    let browser = Browser::new("express-direct", loopback_egress_policy()).await;
+    for path in ["/app", "/file"] {
+        let url = format!("http://{site}{path}");
+        let answer = browser.express(&url).await;
+        assert!(answer.starts_with("HTTP/1.1 302 "), "{answer}");
+        assert!(answer.contains(&format!("Location: {url}\r\n")), "{answer}");
+    }
+    let seen = requests.lock().unwrap().len();
+    let private = format!("http://{site}/news?access_token=1");
+    let answer = browser.express(&private).await;
+    assert!(
+        answer.contains(&format!("Location: {private}\r\n")),
+        "{answer}"
+    );
+    assert_eq!(
+        requests.lock().unwrap().len(),
+        seen,
+        "the relay saw a secret"
+    );
+}
+
+#[tokio::test]
+async fn private_networks_stay_out_of_reach() {
+    let (site, requests) = start_site().await;
+    let browser = Browser::new("express-egress", EgressPolicy::default()).await;
+    let answer = browser.express(&format!("http://{site}/news")).await;
+    assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
+    assert!(answer.contains("The SkyMux server does not connect to that address."));
+    assert!(answer.contains("Open the full page</a>"));
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_start_page_opens_and_other_sites_cannot_load_pages_unseen() {
+    let (site, requests) = start_site().await;
+    let browser = Browser::new("express-start", loopback_egress_policy()).await;
+    for path in ["/", "/page", "/page?url="] {
+        let start = browser.get(path, "").await;
+        assert!(start.starts_with("HTTP/1.1 200 OK\r\n"), "{start}");
+        assert!(start.contains("<form action=\"/page\">"));
+    }
+    let typo = browser.get("/page?url=weather+%22paris", "").await;
+    assert!(typo.starts_with("HTTP/1.1 400 "), "{typo}");
+    assert!(typo.contains("value=\"weather &quot;paris\""), "{typo}");
+
+    let hidden = format!("/page?url=http://{site}/news");
+    for dest in ["image", "script", "iframe", "empty"] {
+        let answer = browser
+            .get(&hidden, &format!("Sec-Fetch-Dest: {dest}\r\n"))
+            .await;
+        assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
+    }
+    assert!(requests.lock().unwrap().is_empty());
+}

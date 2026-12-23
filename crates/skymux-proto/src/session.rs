@@ -70,7 +70,7 @@ pub fn is_counted(frame_type: FrameType) -> bool {
     use FrameType::*;
     matches!(
         frame_type,
-        Open | OpenOk | Data | Fin | Rst | WindowUpdate | LaneClosed | LaneStalled
+        Open | ExpressReq | OpenOk | Data | Fin | Rst | WindowUpdate | LaneClosed | LaneStalled
     )
 }
 
@@ -171,6 +171,11 @@ impl Link {
         };
         ((fits * gain) as usize).max(MIN_BULK)
     }
+}
+
+/// Whether a frame opens the stream it names.
+fn opens_stream(frame_type: FrameType) -> bool {
+    matches!(frame_type, FrameType::Open | FrameType::ExpressReq)
 }
 
 struct Item {
@@ -588,7 +593,7 @@ impl State {
         self.forget_bytes(&item.frame);
         if let Some(stream) = self.streams.get_mut(&item.frame.stream_id) {
             match item.frame.frame_type {
-                FrameType::Open => stream.open = None,
+                FrameType::Open | FrameType::ExpressReq => stream.open = None,
                 FrameType::Data | FrameType::Fin => stream.in_flight -= 1,
                 _ => {}
             }
@@ -651,7 +656,7 @@ impl State {
         let frame = item.frame.clone();
         if needs_open {
             self.put_open(lane, sid, now, out);
-        } else if frame.frame_type == FrameType::Open {
+        } else if opens_stream(frame.frame_type) {
             if let Some((_, lanes)) = self.streams.get_mut(&sid).and_then(|s| s.open.as_mut()) {
                 if !lanes.contains(&lane) {
                     lanes.push(lane);
@@ -702,7 +707,7 @@ impl State {
         };
         let of_stream = matches!(
             item.frame.frame_type,
-            FrameType::Data | FrameType::Fin | FrameType::Open
+            FrameType::Data | FrameType::Fin | FrameType::Open | FrameType::ExpressReq
         );
         if !of_stream || self.streams.contains_key(&item.frame.stream_id) {
             return true;
@@ -810,8 +815,11 @@ impl State {
                     continue;
                 }
                 let frame = frame.clone();
-                let id = self.add(frame, true);
-                self.eager.push_back(id);
+                let small = frame.payload.len() as u64 <= EAGER_BYTES;
+                let id = self.add(frame, small);
+                if small {
+                    self.eager.push_back(id);
+                }
                 return Some(id);
             } else {
                 continue;
@@ -846,7 +854,7 @@ impl State {
             FrameType::Data | FrameType::Fin => {
                 known && item.frame.offset < LEVELS[PAGE_LEVELS - 1]
             }
-            FrameType::Open => known,
+            FrameType::Open | FrameType::ExpressReq => known,
             _ => true,
         }
     }

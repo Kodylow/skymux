@@ -12,14 +12,16 @@ use skymux_net::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
     EgressPolicy,
 };
+use skymux_proto::session::is_counted;
 use skymux_proto::{
     read_frame, write_frame, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN, PROTO_MAGIC,
 };
-use skymux_relay::{run_relay, run_ws_relay, RelayConfig};
+use skymux_relay::{run_relay, run_ws_relay, NoApp, RelayConfig};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::task::{ready, Poll};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
@@ -255,12 +257,23 @@ async fn open(wr: &mut Writer, sid: u32, origin: SocketAddr, mode: u8) -> Result
     Ok(())
 }
 
+/// Frames between two acknowledgements.
+const ACK_EVERY: u64 = 2;
+
 /// Read `until`, returning (data bytes received in the measured window, pong latencies).
-async fn drain(rd: &mut Reader, from: Instant, until: Instant) -> Result<(u64, Vec<Duration>)> {
+async fn drain(
+    rd: &mut Reader,
+    from: Instant,
+    until: Instant,
+    counted: watch::Sender<u64>,
+) -> Result<(u64, Vec<Duration>)> {
     let mut bytes = 0;
     let mut pongs = Vec::new();
     while let Ok(frame) = tokio::time::timeout_at(until.into(), read_frame(rd)).await {
         let frame = frame?;
+        if is_counted(frame.frame_type) {
+            counted.send_modify(|n| *n += 1);
+        }
         match frame.frame_type {
             FrameType::Data if Instant::now() >= from => bytes += frame.payload.len() as u64,
             FrameType::Pong => {
@@ -304,18 +317,28 @@ async fn download(
         }
         wr.flush().await?;
         tasks.push(tokio::spawn(async move {
+            let (counted, mut to_ack) = watch::channel(0);
             let pinger = tokio::spawn(async move {
-                let mut seq = 0;
+                let (mut seq, mut acked) = (0, 0);
+                let mut ping = tokio::time::interval(Duration::from_millis(60));
                 loop {
-                    tokio::time::sleep(Duration::from_millis(60)).await;
-                    write_frame(&mut wr, &Frame::ping(monotonic_ns(), seq)).await?;
+                    let frame = tokio::select! {
+                        _ = ping.tick() => {
+                            seq += 1;
+                            Frame::ping(monotonic_ns(), seq)
+                        }
+                        changed = to_ack.wait_for(|n| *n >= acked + ACK_EVERY) => {
+                            acked = *changed?;
+                            Frame::ack(0, acked)
+                        }
+                    };
+                    write_frame(&mut wr, &frame).await?;
                     wr.flush().await?;
-                    seq += 1;
                 }
                 #[allow(unreachable_code)]
                 Ok::<(), anyhow::Error>(())
             });
-            let res = drain(&mut rd, from, until).await;
+            let res = drain(&mut rd, from, until, counted).await;
             pinger.abort();
             res
         }));
@@ -442,7 +465,7 @@ async fn serve(transport: &str, addr: &str, pki: &Path) -> Result<()> {
         ..RelayConfig::default()
     };
     if transport == "ws" {
-        run_ws_relay(config, TOKEN.to_string()).await
+        run_ws_relay(config, TOKEN.to_string(), Arc::new(NoApp)).await
     } else {
         let tls = build_server_tls_config(
             &pki.join("ca.crt"),

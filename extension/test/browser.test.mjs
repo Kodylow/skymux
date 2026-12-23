@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import { describe, test as nodeTest } from "node:test";
+import { chromePath, sleep, start, until } from "./browser.mjs";
+
+const story = (title, more = "") =>
+  `<!doctype html><title>${title}</title><main><h1>${title}</h1><p>Text.</p>${more}</main>`;
+const headline = (path, text, size) => `<h2 style="font-size:${size}px"><a href="${path}">${text}</a></h2>`;
+const HOME = story(
+  "Home",
+  headline("/logout", "Sign out of the news site", 60) +
+    headline("/big-story", "The biggest story of the day", 40) +
+    headline("/second-story", "Another story worth reading", 30) +
+    headline("/third-story", "A third story further down", 24) +
+    `<p><a id="small" href="/small-link">a small link in the text</a></p>`,
+);
+const PAGES = {
+  "/": HOME,
+  "/strict": { body: HOME, headers: { "content-security-policy": "default-src 'none'; script-src 'self'" } },
+  "/form": HOME + "<input type=password>",
+  "/swaps": HOME + `<script>document.addEventListener("click", (e) => { e.preventDefault(); history.pushState(0, "", e.target.href); });</script>`,
+  "/big-story": story("Big story"),
+  "/second-story": story("Second story"),
+  "/third-story": story("Third story"),
+  "/small-link": { body: story("Small link"), wait: 1500 },
+};
+
+const options = { skip: !chromePath() && "set CHROME to a Chromium that accepts --load-extension", timeout: 60_000 };
+const test = (name, run) =>
+  nodeTest(name, options, async () => {
+    const browser = await start(PAGES);
+    try {
+      await run(browser);
+    } finally {
+      await browser.stop();
+    }
+  });
+
+describe("in Chromium", { concurrency: 3 }, () => {
+  test("loads the two likeliest pages, never sign-out, and shows one at once when opened", async (browser) => {
+    await browser.open("/");
+    await until(() => browser.early().length === 2, "two pages");
+    assert.deepEqual(browser.early(), ["/big-story", "/second-story"]);
+    await sleep(4000);
+    assert.equal(browser.early().length, 2, "no third page");
+
+    await browser.click('a[href="/big-story"]');
+    const opened = "document.title === 'Big story' && performance.getEntriesByType('navigation')[0].activationStart > 0";
+    await until(() => browser.evaluate(opened), "the page that was loaded ahead");
+    await until(async () => (await browser.totals()).opened === 1, "the count of opened pages");
+    const { loaded, bytes } = await browser.totals();
+    assert.equal(loaded, 2);
+    assert.ok(bytes > 0);
+    assert.equal(browser.requests.filter(({ path }) => path === "/big-story").length, 1, "loaded once");
+    assert.ok(!browser.requests.some(({ path }) => path === "/logout"));
+
+    // Back on the front page, the story just read isn't guessed again.
+    await browser.open("/?again");
+    await until(() => browser.early().length === 4, "two more pages");
+    assert.deepEqual(browser.early().slice(2), ["/second-story", "/third-story"]);
+  });
+
+  test("works on a site that allows no scripts but its own", async (browser) => {
+    await browser.open("/strict");
+    await until(() => browser.early().includes("/big-story"), "a page");
+  });
+
+  test("waits while SkyMux is off or the connection is busy, and stops when turned off", async (browser) => {
+    browser.skymux.busy = true;
+    await browser.open("/");
+    await sleep(5000);
+    assert.deepEqual(browser.early(), []);
+    browser.skymux.busy = false;
+    await until(() => browser.early().length, "a page once the connection is quiet");
+
+    await browser.inWorker("chrome.storage.local.set({ on: false })");
+    const before = browser.early().length;
+    await browser.open("/?off");
+    await sleep(4000);
+    await browser.inWorker("chrome.storage.local.set({ on: true })");
+    browser.skymux.on = false;
+    await browser.open("/?no-skymux");
+    await sleep(4000);
+    assert.ok(browser.early().length <= before + 1, `nothing new: ${browser.early()}`);
+    const settled = browser.early().length;
+    await sleep(1000);
+    assert.equal(browser.early().length, settled);
+  });
+
+  test("loads the link under the pointer, and leaves pages with a password box alone", async (browser) => {
+    const pointAt = "document.querySelector('#small').dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))";
+    await browser.open("/form");
+    await sleep(1500);
+    await browser.evaluate(pointAt);
+    await sleep(3500);
+    assert.deepEqual(browser.early(), []);
+    await browser.open("/");
+    await until(() => browser.evaluate("location.pathname === '/' && document.readyState === 'complete'"), "the front page");
+    await sleep(300);
+    await browser.evaluate(pointAt);
+    await until(() => browser.early()[0] === "/small-link", "the link under the pointer");
+
+    // Opened before its first bytes arrive, it still counts as a right guess.
+    await browser.click("#small");
+    await until(async () => (await browser.totals())?.opened === 1, "the count of opened pages");
+    assert.equal((await browser.totals()).loaded, 1);
+  });
+
+  test("stops guessing on a site where guesses keep being wrong, or that swaps pages itself", async (browser) => {
+    for (let visit = 0; visit < 4; visit++) {
+      const before = browser.early().length;
+      await browser.open(`/?visit=${visit}`);
+      await until(() => browser.early().length > before, `visit ${visit}`);
+    }
+    await browser.open("/?visit=last");
+    await sleep(1500);
+    const before = browser.early().length;
+    await sleep(4000);
+    assert.equal(browser.early().length, before);
+
+    await browser.inWorker("chrome.storage.session.clear()");
+    await browser.open("/swaps");
+    await until(() => browser.early().length > before, "a guess on the page that swaps itself");
+    await browser.click('a[href="/third-story"]');
+    await until(() => browser.inWorker("chrome.storage.session.get('swaps').then(({ swaps }) => swaps?.['news.test'])"), "the site to be noticed");
+  });
+});

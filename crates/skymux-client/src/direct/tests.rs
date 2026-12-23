@@ -1,7 +1,9 @@
 use super::dial::{attempt_order, Attempt, MAX_HEDGE_DELAY};
 use super::dns::{DNS_FRESH, DNS_PRIVATE_TTL, DNS_STALE};
-use super::listeners::{handle_direct_http_proxy, read_head};
 use super::{DirectAccelerator, Resolver};
+use crate::proxy::http::handle_http;
+use crate::proxy::read_proxy_head;
+use crate::proxy::socks5::handle_socks5;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -58,7 +60,7 @@ async fn origin(name: &'static str) -> (u16, Arc<AtomicUsize>) {
             tokio::spawn(async move {
                 let (rd, mut wr) = stream.into_split();
                 let mut rd = BufReader::new(rd);
-                while let Ok(Some((line, headers))) = read_head(&mut rd).await {
+                while let Ok(Some((line, headers))) = read_proxy_head(&mut rd).await {
                     let len = headers
                         .iter()
                         .find_map(|h| h.strip_prefix("Content-Length: "))
@@ -85,7 +87,7 @@ async fn proxied_client(accel: &Arc<DirectAccelerator>) -> TcpStream {
         .await
         .unwrap();
     let (server, _) = listener.accept().await.unwrap();
-    tokio::spawn(handle_direct_http_proxy(server, accel.clone()));
+    tokio::spawn(handle_http(server, accel.clone(), None, None));
     client
 }
 
@@ -117,6 +119,36 @@ async fn connect_delivers_bytes_sent_along_with_the_request() {
     assert!(got.starts_with("HTTP/1.1 200 Connection Established\r\n\r\n"));
     // Counted while the tunnel is still open.
     assert!(accel.metrics().bytes_rx > 0);
+}
+
+#[tokio::test]
+async fn socks5_connects_by_name_and_reports_a_failed_dial() {
+    let (port, _) = origin("a").await;
+    let (accel, _) = with_dns(MAX_HEDGE_DELAY, localhost_dns());
+    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_port = free.local_addr().unwrap().port();
+    drop(free);
+    for (port, code) in [(port, 0), (closed_port, 4)] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        tokio::spawn(handle_socks5(server, accel.clone(), None));
+        let mut hello = b"\x05\x01\x00\x05\x01\x00\x03\x06a.test".to_vec();
+        hello.extend_from_slice(&port.to_be_bytes());
+        client.write_all(&hello).await.unwrap();
+        let mut reply = [0; 12];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(reply, [5, 0, 5, code, 0, 1, 0, 0, 0, 0, 0, 0]);
+        if code == 0 {
+            client
+                .write_all(b"GET /socks HTTP/1.1\r\n\r\n")
+                .await
+                .unwrap();
+            read_until(&mut client, "a /socks ").await;
+        }
+    }
 }
 
 #[tokio::test]

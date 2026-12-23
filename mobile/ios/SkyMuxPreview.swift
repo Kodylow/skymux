@@ -44,6 +44,7 @@ enum SkyMuxPreview {
             store: store,
             tunnelController: tunnel,
             networkCheck: network,
+            checkExpress: { _, completion in completion(true) },
             now: { clock }
         )
 

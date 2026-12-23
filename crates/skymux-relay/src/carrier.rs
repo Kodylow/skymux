@@ -1,7 +1,8 @@
 use crate::auth::{IpAuthRateLimiter, WindowCounter};
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
-use crate::edge::{edge_error_frame, run_edge_request};
+use crate::edge::{edge_error_frame, run_edge_request, OriginFetcher};
+use crate::express::{self, Owner};
 use crate::origin::EdgeUpstream;
 use crate::session::{Membership, Opened, Sessions};
 use crate::stream::run_target_stream;
@@ -207,7 +208,8 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
                 Ok(Ok(tls)) => {
                     auth_limiter.record_success(peer_ip).await;
                     if let Err(e) =
-                        handle_carrier(tls, edge_tls, config.clone(), dns_cache, sessions).await
+                        handle_carrier(tls, edge_tls, config.clone(), dns_cache, sessions, None)
+                            .await
                     {
                         if !config.zero_knowledge {
                             debug!(%peer, error = %e, "carrier ended");
@@ -240,12 +242,14 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
     }
 }
 
+/// `pass_hash` tells who is at the other end, if they came with a pass.
 pub(crate) async fn handle_carrier<S>(
     stream: S,
     edge_tls: Arc<EdgeUpstream>,
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
     sessions: Arc<Sessions>,
+    pass_hash: Option<String>,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -275,6 +279,7 @@ where
     let session = membership.session.clone();
     let outbox = session.outbox.clone();
     let lane = membership.lane;
+    let owner = pass_hash.map_or(Owner::Session(session.number), Owner::Pass);
 
     let writing = outbox.clone();
     let mut writer_task = tokio::spawn(async move {
@@ -316,6 +321,11 @@ where
     let edge_sem = Arc::new(Semaphore::new(
         config.effective_max_edge_requests_per_carrier(),
     ));
+    let origin = OriginFetcher {
+        config: config.clone(),
+        dns_cache: dns_cache.clone(),
+        upstream: edge_tls,
+    };
     let mut edge_tasks = tokio::task::JoinSet::new();
     let mut ping_limiter = WindowCounter::new(config.max_pings_per_sec);
     let mut frame_pacer = FramePacer::new(config.max_frames_per_sec);
@@ -349,7 +359,7 @@ where
                     let sid = frame.stream_id;
                     let open = frame.parse_open().ok();
                     let opened = match &open {
-                        Some(open) => session.open(sid, open, &config),
+                        Some(open) => session.open(sid, open.limit, &config),
                         None => Opened::Refused,
                     };
                     match (opened, open) {
@@ -403,14 +413,28 @@ where
                         continue;
                     };
                     let payload = frame.payload;
-                    let cfg = config.clone();
-                    let dns = dns_cache.clone();
-                    let etls = edge_tls.clone();
+                    let origin = origin.clone();
                     let hi = edge_tx.clone();
                     edge_tasks.spawn(async move {
                         let _edge_permit = edge_permit;
-                        run_edge_request(sid, payload, cfg, dns, etls, hi).await;
+                        run_edge_request(sid, payload, origin, hi).await;
                     });
+                }
+                FrameType::ExpressReq => {
+                    let sid = frame.stream_id;
+                    match session.open(sid, frame.offset, &config) {
+                        Opened::New(stream) => {
+                            let work = express::serve(
+                                stream,
+                                frame.payload,
+                                origin.clone(),
+                                owner.clone(),
+                            );
+                            session.run(sid, work);
+                        }
+                        Opened::Refused => outbox.send(Frame::rst(sid)),
+                        Opened::Known => {}
+                    }
                 }
                 _ => {}
             }

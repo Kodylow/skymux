@@ -39,7 +39,7 @@ Android SDK and NDK, and the Mac and iPhone apps need Xcode.
 Two rules are strict:
 
 - **Speed claims need evidence.** Give the exact command and the numbers before and after, usually
-  from `./target/release/skymux eval-geo`.
+  from `./target/release/skymux-dev eval-geo`.
 - **Website encryption stays end to end.** The relay must not see inside HTTPS, and it must keep
   refusing private network addresses. [threat_model.md](threat_model.md) explains why.
 

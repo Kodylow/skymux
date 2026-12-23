@@ -25,6 +25,24 @@ on:
       - ".github/workflows/macos-release.yml"
   workflow_dispatch:
   workflow_call:
+    inputs:
+      release:
+        description: Sign and notarize with the Apple secrets, if they are set.
+        type: boolean
+        default: false
+    # Without these, the app is signed ad hoc and other Macs block its first launch. RELEASING.md
+    # says where each one comes from.
+    secrets:
+      APPLE_CERTIFICATE_BASE64:
+        required: false
+      APPLE_CERTIFICATE_PASSWORD:
+        required: false
+      NOTARY_KEY_BASE64:
+        required: false
+      NOTARY_KEY_ID:
+        required: false
+      NOTARY_ISSUER_ID:
+        required: false
 
 concurrency:
   group: ${{ github.workflow }}-macos-${{ github.ref }}
@@ -63,65 +81,65 @@ jobs:
           [ "$cargo_status" -eq 0 ] || { echo "::error::cargo build failed"; exit 1; }
           [ "$swift_status" -eq 0 ] || { echo "::error::swift build failed"; exit 1; }
 
-      - name: Assemble SkyMux.app bundle (with bundled skymux CLI)
+      # Never on a pull request, so unmerged code can't reach the keys.
+      - name: Prepare Apple signing (optional)
+        id: signing
+        if: inputs.release && github.event_name != 'pull_request'
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY_BASE64: ${{ secrets.NOTARY_KEY_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
         run: |
           set -euo pipefail
-          APP="dist/SkyMux.app"
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          missing=()
+          for name in APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD NOTARY_KEY_BASE64 NOTARY_KEY_ID NOTARY_ISSUER_ID; do
+            [ -n "${!name}" ] || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -eq 5 ]; then
+            echo "::warning::No Apple signing secrets, so other Macs will block the app's first launch."
+            exit 0
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing Apple signing secrets: ${missing[*]}"
+            exit 1
+          fi
 
-          cp macos/SkyMuxMenuBar/.build/release/SkyMuxMenuBar "$APP/Contents/MacOS/SkyMuxMenuBar"
-          cp target/release/skymux "$APP/Contents/MacOS/skymux"
-          chmod +x "$APP/Contents/MacOS/SkyMuxMenuBar" "$APP/Contents/MacOS/skymux"
-          cp THIRD_PARTY_LICENSES.md "$APP/Contents/Resources/"
+          umask 077
+          keys="$RUNNER_TEMP/apple"
+          keychain="$keys/release.keychain-db"
+          mkdir "$keys"
+          echo "keys=$keys" >> "$GITHUB_OUTPUT"
+          printf '%s' "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$keys/certificate.p12"
+          printf '%s' "$NOTARY_KEY_BASE64" | base64 --decode > "$keys/notary.p8"
+          password="$(openssl rand -hex 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$keys/certificate.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          # Lets codesign use the key without a password prompt.
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -n 1)"
+          [ -n "$identity" ] || { echo "::error::The certificate isn't a valid Developer ID Application certificate."; exit 1; }
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
 
-          VERSION="$(./scripts/version.sh)"
+      - name: Assemble, sign and zip SkyMux.app (with bundled skymux CLI)
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ steps.signing.outputs.identity }}
+          NOTARY_KEY_PATH: ${{ steps.signing.outputs.keys }}/notary.p8
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: ./macos/package-app.sh
 
-          cat > "$APP/Contents/Info.plist" <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleName</key>
-            <string>SkyMux</string>
-            <key>CFBundleDisplayName</key>
-            <string>SkyMux</string>
-            <key>CFBundleIdentifier</key>
-            <string>dev.skymux.menubar</string>
-            <key>CFBundleVersion</key>
-            <string>${VERSION}</string>
-            <key>CFBundleShortVersionString</key>
-            <string>${VERSION}</string>
-            <key>CFBundleExecutable</key>
-            <string>SkyMuxMenuBar</string>
-            <key>CFBundlePackageType</key>
-            <string>APPL</string>
-            <key>LSMinimumSystemVersion</key>
-            <string>13.0</string>
-            <key>LSUIElement</key>
-            <true/>
-            <key>CFBundleURLTypes</key>
-            <array>
-              <dict>
-                <key>CFBundleURLName</key>
-                <string>dev.skymux.menubar</string>
-                <key>CFBundleURLSchemes</key>
-                <array>
-                  <string>skymux</string>
-                </array>
-              </dict>
-            </array>
-            <key>NSHighResolutionCapable</key>
-            <true/>
-          </dict>
-          </plist>
-          EOF
-
-          # Ad-hoc sign so Apple Silicon macOS launches cleanly without corrupted signature errors
-          codesign --force --deep --sign - "$APP"
-
-          mkdir -p release-assets
-          (cd dist && zip -qry ../release-assets/skymux-macos-arm64.zip SkyMux.app)
-          ls -lh release-assets/
+      - name: Remove the Apple signing keys
+        if: always() && steps.signing.outputs.keys != ''
+        env:
+          KEYS: ${{ steps.signing.outputs.keys }}
+        run: |
+          security delete-keychain "$KEYS/release.keychain-db" || true
+          rm -rf "$KEYS"
 
       - name: Upload macOS app
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,4 +1,4 @@
-// Renders the Google Play icon and feature graphic from the launcher icon's paths.
+// Renders the Google Play graphics and the iPhone and Mac icons from the launcher icon's paths.
 // Usage: node render.cjs   (needs Playwright with Chromium)
 const { chromium } = require('playwright');
 const path = require('path');
@@ -16,6 +16,12 @@ const mark = `
 const sky = 'radial-gradient(circle at 50% 39%, #132544, #0B1426 50%, #060B14)';
 
 const pages = [
+  // The App Store rejects icons with transparency, and rounds the corners itself.
+  { file: '../../../ios/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png', width: 1024, height: 1024, html:
+    `<body style="margin:0;background:${sky}"><svg width="1024" height="1024" viewBox="18 18 72 72">${mark}</svg>` },
+  // Mac icons bring their own rounded shape and margin.
+  { file: '../../../../macos/AppIcon.png', width: 1024, height: 1024, transparent: true, html:
+    `<body style="margin:0"><div style="position:absolute;inset:100px;border-radius:185px;overflow:hidden;background:${sky}"><svg width="824" height="824" viewBox="18 18 72 72">${mark}</svg></div>` },
   { file: 'icon-512.png', width: 512, height: 512, html:
     `<body style="margin:0;background:${sky}"><svg width="512" height="512" viewBox="18 18 72 72">${mark}</svg>` },
   { file: 'feature-1024x500.png', width: 1024, height: 500, html:
@@ -29,10 +35,10 @@ const pages = [
 
 (async () => {
   const browser = await chromium.launch();
-  for (const { file, width, height, html } of pages) {
+  for (const { file, width, height, html, transparent } of pages) {
     const page = await browser.newPage({ viewport: { width, height } });
     await page.setContent(html);
-    await page.screenshot({ path: path.join(__dirname, file) });
+    await page.screenshot({ path: path.join(__dirname, file), omitBackground: Boolean(transparent) });
   }
   await browser.close();
 })();

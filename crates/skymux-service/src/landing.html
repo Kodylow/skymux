@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SkyMux: airplane Wi‑Fi that keeps working</title>
+<meta name="description" content="A free app for Android and Mac that gets airplane Wi-Fi past the stalls that leave pages hanging. No account, no email.">
+<meta name="theme-color" content="#f4f7fa" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#090d16" media="(prefers-color-scheme:dark)">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%230d9488' d='M12 2.5l8.5 17-6.7-3.3L12 21l-1.8-4.8-6.7 3.3z'/%3E%3C/svg%3E">
+<style>
+/* Size budget: tests/web_pages.rs */
+:root{color-scheme:light dark;--bg:#f4f7fa;--surface:#fff;--surface-2:#e9eef4;--ink:#0f1b2d;--ink-muted:#4b5b70;--line:#d5dde6;--control-line:#6f7f93;--accent:#0b7268;--on-accent:#fff;--accent-soft:#ddf3ef}
+@media(prefers-color-scheme:dark){:root{--bg:#090d16;--surface:#111a2e;--surface-2:#1b2740;--ink:#f8fafc;--ink-muted:#a3b1c6;--line:#24324b;--control-line:#7285a0;--accent:#2dd4bf;--on-accent:#06231f;--accent-soft:#10312f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.5rem system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:1080px;margin:0 auto;padding:0 24px}
+a{color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.skip{position:absolute;left:-999px}.skip:focus{left:24px;top:8px;background:var(--surface);padding:12px}
+h1,h2,h3,p,ul,dl,dd{margin:0}
+h1{font-size:2.5rem;line-height:2.75rem;letter-spacing:-.02em;text-wrap:balance}
+h2{font-size:1.75rem;line-height:2.125rem;letter-spacing:-.01em}
+h3{font-size:1.25rem;line-height:1.625rem;font-weight:600}
+.muted{color:var(--ink-muted)}
+.small{font-size:.875rem;line-height:1.25rem}
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;min-height:72px}
+.brand{display:flex;align-items:center;gap:8px;font-size:1.25rem;font-weight:700}
+.brand svg{width:24px;fill:var(--accent)}
+nav{display:flex;flex-wrap:wrap;gap:8px;margin-right:-12px}
+nav a{display:flex;align-items:center;min-height:44px;padding:0 12px;color:var(--ink);text-decoration:none}
+nav a:hover{text-decoration:underline}
+.hero{display:grid;grid-template-columns:1fr 340px;gap:48px;align-items:center;padding:48px 0}
+.hero>div:first-child{max-width:540px}
+.lead{font-size:1.125rem;line-height:1.75rem;margin:16px 0 24px}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:52px;padding:8px 24px;border-radius:12px;font-weight:600;text-decoration:none;text-align:center;background:var(--surface-2);color:var(--ink)}
+.btn.main{background:var(--accent);color:var(--on-accent)}
+.btn:hover{text-decoration:underline}
+#why{margin-top:12px}
+.phone{background:var(--surface);border:1px solid var(--line);border-radius:32px;padding:24px;text-align:center}
+.switch{appearance:none;border:0;padding:0;cursor:pointer;display:block;position:relative;border-radius:999px;background:var(--control-line);transition:background .2s}
+.switch::after{content:"";position:absolute;border-radius:50%;background:#fff;transition:transform .2s cubic-bezier(.2,0,0,1)}
+.switch[aria-checked=true]{background:var(--accent)}
+.switch[aria-checked=true]::after{background:var(--on-accent)}
+#power{width:120px;height:64px;margin:32px auto 24px}
+#power::after{width:52px;height:52px;left:6px;top:6px}
+#power[aria-checked=true]::after{transform:translateX(56px)}
+#boost{width:52px;height:32px;flex:none}
+#boost::after{width:24px;height:24px;left:4px;top:4px}
+#boost[aria-checked=true]::after{transform:translateX(20px)}
+.state{font-size:1.75rem;line-height:2.125rem;font-weight:700}
+.row{display:flex;align-items:center;justify-content:space-between;gap:16px;text-align:left;border-top:1px solid var(--line);margin-top:24px;padding-top:16px}
+.row b{display:block;font-weight:600}
+section{padding:48px 0;border-top:1px solid var(--line)}
+section>h2+*{margin-top:24px}
+.three,.two{display:grid;gap:32px;grid-template-columns:repeat(3,1fr)}
+.two{grid-template-columns:1fr 1fr;gap:16px}
+.three p,.card p{margin-top:8px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:24px}
+.card .btn{width:100%;margin-top:16px}
+details{border-bottom:1px solid var(--line)}
+summary{cursor:pointer;font-weight:600;padding:16px 0}
+details p{padding-bottom:16px;max-width:680px}
+ol{margin:8px 0;padding-left:20px}li{margin-bottom:8px}
+.card details{border:0;margin-top:8px}.card summary{padding:12px 0}
+footer{display:flex;flex-wrap:wrap;gap:0 24px;border-top:1px solid var(--line);padding:24px 0 48px}
+footer a{display:flex;align-items:center;min-height:44px}
+@media(max-width:800px){.hero{grid-template-columns:1fr;padding:24px 0 48px;gap:32px}.three,.two{grid-template-columns:1fr;gap:24px}.phone{width:100%;max-width:340px;margin:0 auto}}
+@media(max-width:480px){h1{font-size:2.125rem;line-height:2.5rem}.hero .btn{width:100%}}
+@media(prefers-reduced-motion:reduce){*,::after{transition:none!important}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="wrap">
+<header>
+  <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l8.5 17-6.7-3.3L12 21l-1.8-4.8-6.7 3.3z"/></svg>SkyMux</div>
+  <nav aria-label="Main"><a href="/pricing">Pricing</a><a href="https://github.com/Kodylow/skymux">GitHub</a></nav>
+</header>
+<main id="main">
+<div class="hero">
+  <div>
+    <h1>Airplane Wi‑Fi that keeps working</h1>
+    <p class="lead muted">SkyMux is a free app for Android and Mac. Join the plane’s Wi‑Fi, turn SkyMux on, and it works around the stalls that leave pages hanging.</p>
+    <a id="get" class="btn main" href="#download">Download free</a>
+    <p id="why" class="small muted">No account. No email. Install it before you fly.</p>
+    <div id="next" role="status"></div>
+  </div>
+  <div class="phone" role="group" aria-label="Try the SkyMux switch">
+    <p class="small muted">Try it</p>
+    <button id="power" class="switch" role="switch" aria-checked="true" aria-label="SkyMux"></button>
+    <div role="status">
+      <p id="state" class="state">On</p>
+      <p id="says" class="muted">Working on this Wi‑Fi.</p>
+    </div>
+    <div class="row"><span><b id="bl">Boost</b><span class="small muted">Several connections at once</span></span>
+      <button id="boost" class="switch" role="switch" aria-checked="false" aria-labelledby="bl"></button></div>
+  </div>
+</div>
+
+<section aria-labelledby="h-how">
+  <h2 id="h-how">Why pages hang, and what helps</h2>
+  <div class="three">
+    <div><h3>The satellite is far away</h3><p class="muted">On many planes every request takes over half a second to go up and back. SkyMux remembers site addresses, so it asks fewer times.</p></div>
+    <div><h3>Connections freeze</h3><p class="muted">A stuck connection can leave a page waiting with no error. SkyMux starts a second try early and gives up on dead ones sooner.</p></div>
+    <div><h3>Boost spreads the risk</h3><p class="muted">Boost sends your traffic over eight connections through a SkyMux server. If one freezes, the others carry on. <a href="/pricing">See prices</a></p></div>
+  </div>
+</section>
+
+<section id="download" aria-labelledby="h-get">
+  <h2 id="h-get">Download SkyMux</h2>
+  <div class="two">
+    <div class="card"><h3>Android</h3><p class="muted">Android 10 or newer. 11 MB.</p>
+      <a class="btn" id="android" href="/download/skymux-android.apk">Download for Android</a>
+      <details><summary>Opening it the first time</summary><ol class="muted"><li>Open the file from your notifications or Downloads.</li><li>If Android asks, allow your browser to install apps, then go back and tap Install.</li><li>Open SkyMux, turn it on, and allow the VPN request. That is how it handles your phone’s traffic.</li></ol></details></div>
+    <div class="card"><h3>Mac</h3><p class="muted">macOS 13 or newer, with Apple silicon (M1 or later). 5 MB.</p>
+      <a class="btn" id="mac" href="/download/skymux-macos-arm64.zip">Download for Mac</a>
+      <details><summary>Opening it the first time</summary><ol class="muted"><li>Open the zip file, then move SkyMux to Applications.</li><li>Open SkyMux. Apple has not checked this app yet, so macOS blocks it the first time.</li><li>Go to System Settings, Privacy &amp; Security, and choose Open Anyway.</li></ol></details></div>
+  </div>
+  <p class="small muted" style="margin-top:16px">There is no iPhone or Windows app yet. For Linux, or to run your own server, <a href="https://github.com/Kodylow/skymux#readme">see the guide</a>. <a href="https://github.com/Kodylow/skymux/releases">All downloads</a></p>
+</section>
+
+<section aria-labelledby="h-num">
+  <h2 id="h-num">What we measured</h2>
+  <p class="lead" style="margin:24px 0 0;max-width:720px">On a simulated 600 ms satellite link, new secure connections through a relay start in about <b>1.2 seconds instead of 1.8</b>.</p>
+  <p class="small muted" style="margin-top:16px;max-width:720px">A relay is the server Boost uses. Without Boost, a first visit to a site was no faster in this test. This was a simulation, not a flight, so yours will vary. The app has a speed check for your own Wi‑Fi. <a href="https://github.com/Kodylow/skymux/blob/main/docs/benchmarks.md">How we test</a></p>
+</section>
+
+<section aria-labelledby="h-faq">
+  <h2 id="h-faq">Questions</h2>
+  <div>
+    <details><summary>Do I still need to pay for the plane’s Wi‑Fi?</summary><p class="muted">Yes, if your airline charges for it. SkyMux improves a connection you already have. Sign in to the Wi‑Fi first, then turn SkyMux on.</p></details>
+    <details><summary>Can SkyMux see what I do?</summary><p class="muted">Not on secure (https) sites. Pages, passwords and messages stay encrypted between you and the site. With Boost on, the server does see which site names you connect to, because it has to reach them for you. With Boost off, none of your browsing goes through our server.</p></details>
+    <details><summary>What does the app send on its own?</summary><p class="muted">To tell whether you are on a flight, the Android app checks a few airline Wi‑Fi pages and may ask ipinfo.io which internet provider you are using. Those services see your internet address. A problem report is sent only when you choose. It goes to skymux.replit.app. It includes your device model, flight and network details, recent app logs and your note.</p></details>
+    <details><summary>Does it speed up everything?</summary><p class="muted">No. It helps browsers and most apps that load over the web. Video calls and some games use a different kind of connection that SkyMux does not carry yet.</p></details>
+  </div>
+</section>
+</main>
+<footer class="small"><a href="/pricing">Pricing</a><!--privacy-link--><a href="https://github.com/Kodylow/skymux">Source code</a><a href="https://github.com/Kodylow/skymux/issues">Report a problem</a></footer>
+</div>
+<script>
+const $ = id => document.getElementById(id), ua = navigator.userAgent;
+// Point the main button at the right file; without a match it scrolls to both.
+const ios = /iPhone|iPad/.test(ua) || (/Mac/.test(ua) && navigator.maxTouchPoints > 1);
+const pick = /Android/.test(ua) ? 'android' : /Mac/.test(ua) && !ios ? 'mac' : '';
+if (pick) {
+  $('get').href = $(pick).href;
+  $('get').textContent = $(pick).textContent;
+  // Show the next steps in place while the file downloads.
+  $('get').onclick = () => {
+    if ($('next').childElementCount) return;
+    $('why').textContent = 'Downloading. You can leave this page open. Next:';
+    $('next').append($(pick).nextElementSibling.querySelector('ol').cloneNode(true));
+  };
+}
+if (pick === 'mac') $('why').textContent = 'Free, for Macs with Apple silicon. No account. No email.';
+if (ios) $('why').textContent = 'There is no iPhone or iPad app yet. SkyMux runs on Android and Mac.';
+
+const on = b => b.getAttribute('aria-checked') === 'true', set = (b, v) => b.setAttribute('aria-checked', v);
+function show() {
+  const p = on($('power')), b = on($('boost'));
+  $('state').textContent = !p ? 'Off' : b ? 'On with Boost' : 'On';
+  $('says').textContent = !p ? 'Turn on for steadier Wi‑Fi.' : b ? 'Using several connections at once.' : 'Working on this Wi‑Fi.';
+}
+$('power').onclick = () => { set($('power'), !on($('power'))); if (!on($('power'))) set($('boost'), false); show(); };
+$('boost').onclick = () => { set($('boost'), !on($('boost'))); if (on($('boost'))) set($('power'), true); show(); };
+</script>
+</body>
+</html>

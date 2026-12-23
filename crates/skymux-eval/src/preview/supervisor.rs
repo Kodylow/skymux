@@ -2,7 +2,7 @@
 
 use super::demo::{run_geo_demo, run_local_demo};
 use super::policy::{resolve_mode, PreviewExposure, RunMode};
-use crate::current_exe_path;
+use crate::skymux_path;
 use anyhow::{anyhow, Result};
 use std::time::Duration;
 use tokio::process::{Child, Command};
@@ -66,16 +66,14 @@ impl Drop for ChildGuard {
 
 /// Arguments for the supervised relay. The auth token is deliberately not among them: any
 /// local user can read a process's arguments, so it travels in the environment instead.
-pub(crate) fn build_relay_ws_args(port: u16, allow_edge_tls: bool) -> Vec<String> {
+pub(crate) fn build_relay_args(port: u16, allow_edge_tls: bool) -> Vec<String> {
     let mut args = vec![
-        "relay-ws".to_string(),
+        "relay".to_string(),
         "--listen".to_string(),
         format!("0.0.0.0:{port}"),
     ];
     if allow_edge_tls {
         args.push("--allow-edge-tls".to_string());
-    } else {
-        args.push("--zero-knowledge".to_string());
     }
     args
 }
@@ -91,7 +89,6 @@ pub async fn run_replit_supervisor(port: u16, mode_override: Option<String>) -> 
         .filter(|s| !s.is_empty());
     let control_auth_token = std::env::var("SKYMUX_CONTROL_TOKEN")
         .ok()
-        .or_else(|| std::env::var("SKYMUX_CONTROL_AUTH_TOKEN").ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let exposure = if is_deployment {
@@ -101,7 +98,7 @@ pub async fn run_replit_supervisor(port: u16, mode_override: Option<String>) -> 
     };
 
     let mode = resolve_mode(mode_env.as_deref(), is_deployment, auth_token.is_some())?;
-    let exe = current_exe_path()?;
+    let exe = skymux_path()?;
 
     match mode {
         RunMode::RelayWs => {
@@ -112,7 +109,7 @@ pub async fn run_replit_supervisor(port: u16, mode_override: Option<String>) -> 
             let allow_edge_tls = std::env::var("SKYMUX_ALLOW_EDGE_TLS")
                 .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
                 .unwrap_or(false);
-            let args = build_relay_ws_args(port, allow_edge_tls);
+            let args = build_relay_args(port, allow_edge_tls);
             if allow_edge_tls {
                 println!(
                     "SkyMux WebSocket relay listening on 0.0.0.0:{port} (Edge TLS opt-in enabled)"
@@ -128,7 +125,7 @@ pub async fn run_replit_supervisor(port: u16, mode_override: Option<String>) -> 
                 .status()
                 .await?;
             if !status.success() {
-                return Err(anyhow!("skymux relay-ws exited with {status}"));
+                return Err(anyhow!("skymux relay exited with {status}"));
             }
             Ok(())
         }

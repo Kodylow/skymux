@@ -6,6 +6,9 @@ import android.os.Looper
 import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** True while Boost has a working connection. */
+internal val EngineStatus?.canReachServer: Boolean get() = this != null && !direct && healthy > 0
+
 /** Reads the engine's status without blocking the main thread, which it can do while starting. */
 internal object Engine {
     private val main = Handler(Looper.getMainLooper())

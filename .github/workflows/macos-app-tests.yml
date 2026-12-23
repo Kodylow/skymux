@@ -1,0 +1,43 @@
+name: Test macOS app
+
+on:
+  pull_request:
+    paths:
+      - "macos/**"
+      - "crates/skymux-cli/src/macos_proxy.rs"
+      - ".github/workflows/macos-app-tests.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: macos-app-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-26
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build skymux
+        run: cargo build -p skymux
+
+      - name: App tests, screenshots and live proxy round trip
+        working-directory: macos/SkyMuxMenuBar
+        env:
+          SKYMUX_SCREENSHOTS: ${{ github.workspace }}/screenshots
+          SKYMUX_LIVE_TESTS: "1"
+          SKYMUX_BIN: ${{ github.workspace }}/target/debug/skymux
+        run: swift test
+
+      - name: Crash safety on this Mac
+        if: success() || failure()
+        run: macos/SkyMuxMenuBar/scripts/check-crash-safety.sh target/debug/skymux
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-screenshots
+          path: screenshots

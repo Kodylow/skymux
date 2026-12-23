@@ -79,6 +79,15 @@ async fn check_frame_oom_cap() -> Result<()> {
     Ok(())
 }
 
+/// One named check from `skymux doctor --json`.
+fn doctor_check(stdout: &[u8], name: &str) -> Result<serde_json::Value> {
+    let report: serde_json::Value = serde_json::from_slice(stdout)?;
+    report["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|c| c["name"] == name).cloned())
+        .ok_or_else(|| anyhow!("doctor has no {name} check: {report}"))
+}
+
 pub(super) async fn run_transport_checks(
     exe: &Path,
     pki_good: &Path,
@@ -124,11 +133,13 @@ pub(super) async fn run_transport_checks(
             &pki_rogue.join("client.crt").to_string_lossy(),
             "--key",
             &pki_rogue.join("client.key").to_string_lossy(),
+            "--json",
         ])
         .output()
         .await?;
     ensure!(
-        !rogue.status.success(),
+        doctor_check(&rogue.stdout, "Relay")?["outcome"] == "ok"
+            && doctor_check(&rogue.stdout, "Certificates")?["outcome"] == "problem",
         "FAIL: untrusted client cert was accepted!"
     );
     println!("SEC 1 (mTLS rejects untrusted client cert): PASS");
@@ -138,7 +149,7 @@ pub(super) async fn run_transport_checks(
     let http_strict = free_port()?;
     let cli_strict = skymux_cmd(exe)
         .args([
-            "client",
+            "connect",
             "--relay",
             &format!("127.0.0.1:{strict_port}"),
             "--server-name",
@@ -155,6 +166,8 @@ pub(super) async fn run_transport_checks(
             &format!("127.0.0.1:{socks_strict}"),
             "--http-listen",
             &format!("127.0.0.1:{http_strict}"),
+            "--control-listen",
+            &format!("127.0.0.1:{}", free_port()?),
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -225,18 +238,19 @@ pub(super) async fn run_transport_checks(
             &pki_good.join("client.crt").to_string_lossy(),
             "--key",
             &pki_good.join("client.key").to_string_lossy(),
+            "--json",
         ])
         .output()
         .await?;
-    ensure!(doc.status.success(), "skymux doctor failed");
-    let doc_json: serde_json::Value = serde_json::from_slice(&doc.stdout)?;
-    ensure!(doc_json["ok"] == true, "doctor returned ok != true");
+    // Only the relay's own checks: the exit code also covers this machine's internet access.
+    let certs = doctor_check(&doc.stdout, "Certificates")?;
+    ensure!(
+        certs["outcome"] == "ok",
+        "doctor rejected good certificates: {certs}"
+    );
     println!(
-        "SEC 3 (skymux doctor mTLS + honest CC report): PASS (cc={}, ping_ms={})",
-        doc_json["socket_tuning"]["congestion_control"]
-            .as_str()
-            .unwrap_or("unknown"),
-        doc_json["frame_ping_rtt_ms"]
+        "SEC 3 (skymux doctor mTLS report): PASS ({})",
+        certs["detail"]
     );
 
     let socks_ok = free_port()?;
@@ -244,7 +258,7 @@ pub(super) async fn run_transport_checks(
     let ctrl_ok = free_port()?;
     let cli_ok = skymux_cmd(exe)
         .args([
-            "client",
+            "connect",
             "--relay",
             &format!("127.0.0.1:{open_port}"),
             "--server-name",
@@ -334,44 +348,43 @@ pub(super) async fn run_transport_checks(
     // --- Check 7: Plaintext ws:// with bearer token rejected by default ---
     let ws_plain = skymux_cmd(exe)
         .args([
-            "client",
+            "connect",
             "--relay",
-            "ws://127.0.0.1:1/mux",
+            "ws://192.0.2.1/mux",
             "--socks-listen",
             &format!("127.0.0.1:{}", free_port()?),
             "--http-listen",
+            &format!("127.0.0.1:{}", free_port()?),
+            "--control-listen",
             &format!("127.0.0.1:{}", free_port()?),
         ])
         .env("SKYMUX_AUTH_TOKEN", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789")
         .output()
         .await?;
     ensure!(
-        !ws_plain.status.success(),
+        !ws_plain.status.success()
+            && String::from_utf8_lossy(&ws_plain.stderr).contains("without encryption"),
         "FAIL: client allowed bearer token over plaintext ws://!"
     );
     println!("SEC 7 (plaintext ws:// bearer token rejected by default): PASS");
 
-    // --- Check 8: Weak / low-entropy relay-ws auth tokens rejected ---
+    // --- Check 8: Weak / low-entropy relay auth tokens rejected ---
     for weak in [
         "short",
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "test-token-123456789012345678901234",
     ] {
         let w = skymux_cmd(exe)
-            .args([
-                "relay-ws",
-                "--listen",
-                &format!("127.0.0.1:{}", free_port()?),
-            ])
+            .args(["relay", "--listen", &format!("127.0.0.1:{}", free_port()?)])
             .env("SKYMUX_AUTH_TOKEN", weak)
             .output()
             .await?;
         ensure!(
             !w.status.success(),
-            "FAIL: relay-ws accepted weak auth token {weak:?}"
+            "FAIL: relay accepted weak auth token {weak:?}"
         );
     }
-    println!("SEC 8 (weak/low-entropy relay-ws auth tokens rejected): PASS");
+    println!("SEC 8 (weak/low-entropy relay auth tokens rejected): PASS");
 
     // --- Check 9: Frame OOM cap & HTTP proxy oversized/flooded header 431 caps ---
     check_frame_oom_cap().await?;

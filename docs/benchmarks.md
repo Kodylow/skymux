@@ -1,51 +1,47 @@
 # Benchmarks
 
-Every speed claim in this repository should point to a command and its result. These were measured on 23 December 2026 at commit `51c67d9`, on a 4-core Linux cloud machine.
+Every speed claim in this repository should point to a command and its result. Unless a section says otherwise, these were measured on 23 December 2026 at commit `bf65060`, on a 4-core Linux cloud machine with Linux's usual buffer limits.
 
 ## With and without SkyMux
 
 On a simulated 600 ms satellite link, new secure connections through a relay start in about 1.2 seconds instead of 1.8.
 
-A simulator adds satellite delay (600–640 ms, plus jitter) and limits bandwidth. `curl` fetches small pages from local test sites over real TLS, first directly and then through SkyMux with a relay. Each number is the median of three runs of the typical request.
+`skymux-bench` sends real network packets over a link that adds 600 ms per round trip and limits speed to 20 Mbps down and 5 Mbps up. It runs each test through a relay, through Direct Mode and without SkyMux. These are medians of three runs. No request in the table failed.
 
-| Test | Without | With a relay |
-| --- | ---: | ---: |
-| Pages one at a time (`tr_cold_single_ttfb`) | 1,835 ms | 1,215 ms |
-| Several pages in a row (`te_sequential_navigation`) | 1,880 ms | 1,269 ms |
+| Test | Without | Direct Mode | Relay |
+| --- | ---: | ---: | ---: |
+| First connection to a site, first reply | 1.80 s | 1.81 s | 1.21 s |
+| Second connection to it, first reply | 1.80 s | 1.20 s | 1.21 s |
+| First connection, 1% of packets lost | 1.80 s | 1.81 s | 1.21 s |
+| Page of 12 files, 32 KB each | 2.70 s | 2.70 s | 2.63 s |
+| Same page at 2.5 Mbps | 3.20 s | 3.20 s | 2.60 s |
+| 16 MB download | 9.9 Mbps | 9.9 Mbps | 11.6 Mbps |
+| Same download, 1% of packets lost | 7.8 Mbps | 7.8 Mbps | 6.8 Mbps |
 
 The saving is about one satellite round trip per new connection.
 
 What this does not show:
 
-- It is a simulator. Nothing here was measured on a plane.
-- The test also resets and freezes some connections on purpose. The rates are invented, so do not quote how many requests finish with and without SkyMux.
-- Large downloads can be slower through a relay than without one.
-- Direct Mode showed no speedup in this test: 1.80 seconds with and without it. [The test below](#direct-mode) adds lost packets.
+- It is a simulator. Nothing here was measured on a plane, and the loss rate is an assumption.
+- SkyMux does not make downloads faster in general. The relay was ahead on a clean link and behind on one that loses packets.
+- A download is lost if its connection freezes. In all three tries it stopped with an error about 7 seconds later. New requests carried on.
+- Browsers often keep connections open or start spare ones, so they gain less than this test, which opens a new connection each time.
+- Eight downloads at once, with each connection limited to 2.5 Mbps, ran at 3.1 to 8.9 Mbps through a relay and a steady 6.7 without one.
 
 ### Repeat it
 
-The test program was removed from the main branch, so these commands take it from history. They need Python 3, `curl` and `openssl`. Run them from the repository root.
+It needs Linux and root, and takes about four minutes. Nothing leaves the machine.
 
 ```bash
-cargo build --release --bin skymux
-
-mkdir -p /tmp/skymux-judge
-for f in run_eval geo_sim origin_fixtures; do
-  git show b3541861:eval/$f.py > /tmp/skymux-judge/$f.py
-done
-# The test sites are not on port 443, which a relay refuses by default
-perl -pi -e 's/"--allow-loopback",/"--allow-loopback", "--allow-edge-tls",/' \
-  /tmp/skymux-judge/run_eval.py
-
-unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
-python3 /tmp/skymux-judge/run_eval.py --system direct
-python3 /tmp/skymux-judge/run_eval.py --system skymux_rs \
-  --skymux-bin "$PWD/target/release/skymux"
+cargo build --release -p skymux-eval --bin skymux-bench
+sudo ./target/release/skymux-bench satellite 3 results.json
 ```
+
+The first line it prints shows the machine's buffer limits. Compare runs only where those match. These used 212992, the usual Linux value.
 
 ## Direct Mode
 
-Measured on 23 December 2026 on the same kind of machine. Two isolated networks are joined by a link that adds delay and drops packets, and real kernel TCP runs across it. Each number is the time to open a connection. "Without" is a client that races addresses the way browsers do.
+This test looks only at opening connections. It was measured on 23 December 2026 on the same kind of machine, for [pull request 27](https://github.com/Kodylow/skymux/pull/27). Two isolated networks are joined by a link that adds delay and drops packets, and real kernel TCP runs across it. Each number is the time to open a connection. "Without" is a client that races addresses the way browsers do.
 
 | Situation | Without | With |
 | --- | ---: | ---: |
@@ -71,19 +67,21 @@ sudo python3 eval/direct_bench.py after=target/release/examples/direct_proxy
 
 ## Quick check
 
-`skymux eval-geo` runs four requests per test on a 600 ms, 2.5 Mbps link. It now also reports the same request without SkyMux and through Direct Mode; the results below are from before that was added.
+`skymux-dev eval-geo` runs four requests per test on a 600 ms, 2.5 Mbps link. Its link is simpler than the one above, so use it to check that SkyMux works, not to compare download speeds.
 
 ```bash
-./target/release/skymux eval-geo
+./target/release/skymux-dev eval-geo
 ```
 
 | Test | Median of each run |
 | --- | --- |
-| Normal path, website encryption untouched | 1,226, 1,212, 1,225 ms |
-| Edge mode, where the relay can read the request | 614, 620, 618 ms |
-| Normal path after two connections freeze | 1,229, 1,224, 1,226 ms |
+| Without SkyMux | 1,815, 1,815, 1,812 ms |
+| Direct Mode, first visit | 1,850, 1,849, 1,840 ms |
+| Relay, website encryption untouched | 1,233, 1,222, 1,241 ms |
+| Relay, after two connections freeze | 1,222, 1,234, 1,222 ms |
+| Edge mode, where the relay can read the request | 610, 625, 615 ms |
 
-In the second run, one of the four requests after the freeze failed. The other 11 succeeded.
+All requests succeeded. The command does not report a failure when some don't, so check that every `ok` says `4/4`.
 
 ## Updating these numbers
 

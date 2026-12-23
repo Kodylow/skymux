@@ -1,11 +1,10 @@
 use crate::common::{
-    free_addr, http_get_raw, percent_encode_url, serve, start_test_origin, start_test_pool,
+    free_addr, http_get_raw, percent_encode_url, start_engine, start_test_origin, start_test_pool,
     status_line,
 };
 use skymux_client::{
     probe_http_via_edge_pinned, probe_http_via_socks_with_policy, run_ab_probe_with_policy,
-    run_client_listeners, validate_egress_addrs, ClientListenConfig, ParsedProbeUrl, ProbeError,
-    ProxyAuth,
+    validate_egress_addrs, ClientListenConfig, ParsedProbeUrl, ProbeError, ProxyAuth,
 };
 use skymux_net::EgressPolicy;
 use std::net::SocketAddr;
@@ -26,7 +25,7 @@ async fn diagnostics_probe_rejects_ssrf_targets_and_excessive_rounds() {
     let accel_addr = free_addr().await;
     let ctrl_addr = free_addr().await;
 
-    serve(run_client_listeners(
+    start_engine(
         pool.clone(),
         ClientListenConfig {
             socks_listen: socks_addr.to_string(),
@@ -35,7 +34,7 @@ async fn diagnostics_probe_rejects_ssrf_targets_and_excessive_rounds() {
             control_listen: Some(ctrl_addr.to_string()),
             ..ClientListenConfig::default()
         },
-    ))
+    )
     .await;
 
     // Blocked destinations: loopback, cloud metadata, private IPv4/IPv6, CGNAT, IPv4-mapped IPv6
@@ -194,7 +193,7 @@ async fn diagnostics_probe_blocks_ssrf_redirects_and_bounds_concurrency() {
     let accel_addr = free_addr().await;
     let ctrl_addr = free_addr().await;
 
-    serve(run_client_listeners(
+    start_engine(
         pool.clone(),
         ClientListenConfig {
             socks_listen: socks_addr.to_string(),
@@ -205,7 +204,7 @@ async fn diagnostics_probe_blocks_ssrf_redirects_and_bounds_concurrency() {
             max_concurrent_probes: 1,
             ..ClientListenConfig::default()
         },
-    ))
+    )
     .await;
 
     // 1) Redirects to metadata, private IPv4, private IPv6 (direct & tunneled), and redirect loops are rejected with 403
@@ -335,7 +334,7 @@ async fn edge_probe_pins_validated_ip_preserves_host_and_respects_relay_policy()
     let socks_ok = free_addr().await;
     let http_ok = free_addr().await;
     let accel_ok = free_addr().await;
-    serve(run_client_listeners(
+    start_engine(
         pool_ok,
         ClientListenConfig {
             socks_listen: socks_ok.to_string(),
@@ -344,7 +343,7 @@ async fn edge_probe_pins_validated_ip_preserves_host_and_respects_relay_policy()
             control_listen: None,
             ..ClientListenConfig::default()
         },
-    ))
+    )
     .await;
 
     let parsed_divergent = ParsedProbeUrl {
@@ -382,7 +381,7 @@ async fn edge_probe_pins_validated_ip_preserves_host_and_respects_relay_policy()
     let socks_strict = free_addr().await;
     let http_strict = free_addr().await;
     let accel_strict = free_addr().await;
-    serve(run_client_listeners(
+    start_engine(
         pool_strict,
         ClientListenConfig {
             socks_listen: socks_strict.to_string(),
@@ -391,7 +390,7 @@ async fn edge_probe_pins_validated_ip_preserves_host_and_respects_relay_policy()
             control_listen: None,
             ..ClientListenConfig::default()
         },
-    ))
+    )
     .await;
 
     let strict_res = probe_http_via_edge_pinned(
@@ -475,7 +474,7 @@ async fn diagnostics_probe_enforces_total_deadline_on_trickling_origin_and_stall
     let http_addr = free_addr().await;
     let accel_addr = free_addr().await;
     let ctrl_addr = free_addr().await;
-    serve(run_client_listeners(
+    start_engine(
         pool.clone(),
         ClientListenConfig {
             socks_listen: socks_addr.to_string(),
@@ -487,7 +486,7 @@ async fn diagnostics_probe_enforces_total_deadline_on_trickling_origin_and_stall
             probe_timeout: Duration::from_millis(350),
             ..ClientListenConfig::default()
         },
-    ))
+    )
     .await;
 
     let t0 = Instant::now();
@@ -626,7 +625,7 @@ async fn diagnostics_probe_succeeds_when_proxies_bind_ipv6_wildcard() {
     let ctrl_addr = free_addr().await;
     let auth = ProxyAuth::new("cabin", "high-entropy-ipv6-secret-99").unwrap();
 
-    serve(run_client_listeners(
+    start_engine(
         pool.clone(),
         ClientListenConfig {
             socks_listen: "[::]:0".to_string(),
@@ -637,7 +636,7 @@ async fn diagnostics_probe_succeeds_when_proxies_bind_ipv6_wildcard() {
             probe_egress_policy: loopback_policy,
             ..ClientListenConfig::default()
         },
-    ))
+    )
     .await;
 
     let target_url = format!("http://{origin_addr}/nostore");
@@ -709,8 +708,7 @@ async fn comparison_reports_a_relay_that_refuses_the_port_as_failed_not_fast() {
         control_listen: None,
         ..ClientListenConfig::default()
     };
-    tokio::spawn(run_client_listeners(pool.clone(), listen));
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    start_engine(pool.clone(), listen).await;
 
     let run = run_ab_probe_with_policy(
         &pool,

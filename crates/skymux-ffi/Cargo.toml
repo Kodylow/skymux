@@ -17,10 +17,12 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 anyhow.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 skymux-client.workspace = true
 skymux-core.workspace = true
 skymux-net.workspace = true
+skymux-tun.workspace = true
 tokio.workspace = true
 zeroize.workspace = true

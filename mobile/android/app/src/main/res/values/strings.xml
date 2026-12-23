@@ -82,9 +82,47 @@
 
     <!-- Asked before Android\'s own VPN prompt. Wording: store/vpn-disclosure.md -->
     <string name="consent_title">Let SkyMux handle your Wi‑Fi traffic?</string>
-    <string name="consent_body">SkyMux uses Android\'s VPN permission to pass your apps\' web traffic through SkyMux on this phone. That is how it retries slow connections.\n\nWith Boost off, SkyMux connects straight to each site and sends nothing about your browsing to us.\n\nWith Boost on, your traffic also goes through a relay server. The relay can see which sites you connect to and how much data moves, but not what is on pages that use HTTPS. We don\'t keep a history of the sites you visit or sell your data.</string>
+    <string name="consent_body">SkyMux uses Android\'s VPN permission to pass your apps\' internet traffic through SkyMux on this phone. That is how it retries slow connections.\n\nWith Boost off, SkyMux connects straight to each site and sends nothing about your browsing to us.\n\nWith Boost on, most of that traffic also goes through a relay server. Calls go straight out. The relay can see which sites you connect to and how much data moves, but not what is on pages that use HTTPS, unless you open one in Express. We don\'t keep a history of the sites you visit or sell your data.</string>
     <string name="consent_accept">Accept</string>
     <string name="consent_decline">Not now</string>
+
+    <!-- Express pages -->
+    <string name="express">Express pages</string>
+    <string name="express_summary">Text first, for slow Wi‑Fi</string>
+    <string name="express_share">Open in Express</string>
+    <string name="express_notice">Your server loads the page and sends one small copy, text first. It can read that page, so don\'t use this for private links. It never gets your sign-ins.</string>
+    <string name="express_needs_boost">Express pages need Boost to be on.</string>
+    <string name="express_no_link">There\'s no link in what you shared.</string>
+    <string name="express_ready">Opens as one small copy, text first.</string>
+    <string name="express_open">Open in Express</string>
+    <string name="express_saved_needs_on">This page is saved on your phone. Turn on SkyMux to open it.</string>
+    <string name="express_enter_address">Enter an address</string>
+    <string name="express_full_page">Open the full page</string>
+
+    <!-- Pages saved for the flight -->
+    <string name="save_share">Save for the flight</string>
+    <string name="saved_title">Saved for your flight</string>
+    <string name="saved_help">Share a link to SkyMux and choose “Save for the flight” while you have good Wi‑Fi. Saved pages open even with no internet.</string>
+    <string name="saved_needs_on">Turn on SkyMux to open your saved pages.</string>
+    <string name="saved_page_summary">%1$s · %2$s · %3$s</string>
+    <string name="saving">Saving… This can take up to a minute.</string>
+    <string name="saved">Saved. It opens even with no internet, while SkyMux is on.</string>
+    <string name="update_all">Update all</string>
+    <string name="updating">Updating… %1$d of %2$d done.</string>
+    <string name="updated_all">Every saved page is up to date.</string>
+    <string name="updated_some">Updated %1$d of %2$d. The others keep their older copy.</string>
+    <string name="remove_page">Remove %1$s</string>
+    <string name="remove_page_title">Remove this page?</string>
+    <string name="remove_page_text">To get it back, you\'ll need a connection.</string>
+    <string name="save_needs_boost">Saving a page needs Boost to be on.</string>
+    <string name="save_not_an_address">That link isn\'t a web page.</string>
+    <string name="save_private">This link may hold a sign-in or another secret, so SkyMux didn\'t send it to the server.</string>
+    <string name="save_turned_off">Your server doesn\'t allow Express pages, so it can\'t save this one.</string>
+    <string name="save_only_in_full">This page only works in full, so it can\'t be saved.</string>
+    <string name="save_not_loaded">The page didn\'t load. Try again on better Wi‑Fi.</string>
+    <string name="save_full">100 pages are saved already. Remove one first.</string>
+    <string name="save_storage">Your phone couldn\'t store the page. Free up some space, then try again.</string>
+    <string name="save_other">The page couldn\'t be saved. Try again.</string>
 
     <!-- Boost setup -->
     <string name="boost_about">Sends your traffic over several connections at once. It helps most on slow, crowded Wi‑Fi.</string>
@@ -100,7 +138,7 @@
     <string name="turn_on_boost">Turn on Boost</string>
     <string name="checking">Checking…</string>
     <string name="connect_server">Connect your server</string>
-    <string name="connect_server_text">On your server, run skymux pair-code. It prints a 6-digit code.</string>
+    <string name="connect_server_text">On your server, run skymux pair. It prints a 6-digit code.</string>
     <string name="server_address">Server address</string>
     <string name="server_address_hint" translatable="false">relay.example.com</string>
     <string name="server_code">6-digit code</string>
@@ -135,7 +173,7 @@
     <string name="error_address">That address doesn\'t look right. Try something like relay.example.com.</string>
     <string name="error_no_code">Enter the 6-digit code from your server.</string>
     <string name="error_code_length">The code has 6 digits.</string>
-    <string name="error_code_rejected">%1$s didn\'t accept that code. Codes work once and expire, so run skymux pair-code for a new one.</string>
+    <string name="error_code_rejected">%1$s didn\'t accept that code. Codes work once and expire, so run skymux pair for a new one.</string>
     <string name="error_too_many">Too many tries. Wait a few minutes, then try again.</string>
     <string name="error_unreachable">Couldn\'t reach %1$s. Close other VPN or proxy apps, then try again.</string>
     <string name="error_server">%1$s had a problem. Try again in a minute.</string>
@@ -159,6 +197,41 @@
     <string name="turn_on_skymux">Turn on SkyMux</string>
     <string name="seconds">%1$s s</string>
     <string name="milliseconds">%1$d ms</string>
+
+    <!-- Recording the Wi-Fi -->
+    <string name="record_wifi">Record this Wi‑Fi</string>
+    <string name="record_intro">Measures delay, lost data, speed and what this Wi‑Fi blocks, with or without SkyMux on. It takes about a minute and uses up to 35 MB. The result stays on this phone until you share it.</string>
+    <string name="record_keep_open">This takes about a minute. Keep this screen open.</string>
+    <string name="record_start">Start recording</string>
+    <string name="record_stop">Stop</string>
+    <string name="record_again">Record again</string>
+    <string name="record_no_wifi">Join the plane\'s Wi‑Fi and sign in, then try again.</string>
+    <string name="record_offline">Nothing on the internet answered. Check the Wi‑Fi, then try again.</string>
+    <string name="record_storage">This phone couldn\'t save the recording. Free up some space, then try again.</string>
+    <string name="record_failed">The recording didn\'t work. Close SkyMux, open it, and try again.</string>
+    <string name="record_step_connect">Reaching the internet…</string>
+    <string name="record_step_ports">Checking what is blocked…</string>
+    <string name="record_step_packets">Counting lost data…</string>
+    <string name="record_step_download">Timing a download…</string>
+    <string name="record_step_download_many">Timing eight downloads at once…</string>
+    <string name="record_step_upload">Timing an upload…</string>
+    <string name="record_lost">Lost data</string>
+    <string name="record_lost_short">%1$s lost</string>
+    <string name="record_download">Download</string>
+    <string name="record_upload">Upload</string>
+    <string name="record_udp">UDP</string>
+    <string name="record_works">Works</string>
+    <string name="record_blocked">Blocked</string>
+    <string name="record_blocked_ports">Blocked ports</string>
+    <string name="record_unknown">Not measured</string>
+    <string name="record_none">None</string>
+    <string name="record_percent">%1$s%%</string>
+    <string name="record_mbps">%1$s Mbps</string>
+    <string name="record_saved">Recordings</string>
+    <string name="record_share">Share recordings</string>
+    <string name="record_subject">SkyMux Wi‑Fi recordings</string>
+    <string name="record_delete">Delete all recordings</string>
+    <string name="record_delete_title">Delete all recordings?</string>
 
     <!-- Details -->
     <string name="details_off">Turn SkyMux on to see live numbers.</string>

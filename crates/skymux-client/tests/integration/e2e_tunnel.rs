@@ -1,5 +1,7 @@
-use crate::common::{free_addr, http_get_raw, serve, start_test_origin, wait_for_carriers};
-use skymux_client::{run_client_listeners, ClientListenConfig};
+use crate::common::{
+    free_addr, http_get_raw, serve, start_engine, start_test_origin, wait_for_carriers,
+};
+use skymux_client::ClientListenConfig;
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_net::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, EgressPolicy,
@@ -66,7 +68,7 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
     )
     .unwrap();
     wait_for_carriers(&pool).await;
-    serve(run_client_listeners(
+    start_engine(
         pool.clone(),
         ClientListenConfig {
             socks_listen: socks_addr.to_string(),
@@ -75,7 +77,7 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
             control_listen: Some(ctrl_addr.to_string()),
             ..ClientListenConfig::default()
         },
-    ))
+    )
     .await;
 
     // 1) 256 KiB HTTP proxy stream byte-for-byte FIFO integrity under priority scheduling
@@ -140,7 +142,7 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
     let pac_str = String::from_utf8_lossy(&pac_resp);
     assert!(pac_str.contains("FindProxyForURL"));
     assert!(pac_str.contains("captive.apple.com"));
-    assert!(pac_str.contains("*.gogoinflight.com"));
+    assert!(pac_str.contains("gogoinflight.com"));
     assert!(pac_str.contains(&format!("PROXY 192.168.1.42:{}", http_addr.port())));
 
     // 5) Normal local loopback Flight Deck routes still work without a token

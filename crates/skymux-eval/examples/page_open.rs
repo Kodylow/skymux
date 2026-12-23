@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{ensure, Result};
-use skymux_client::{run_client_listeners, ClientListenConfig};
+use skymux_client::{ClientListenConfig, Engine};
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_eval::geo_sim::{GeoLinkSimulator, LinkProfile};
 use skymux_eval::{free_port, wait_port, TempDir};
@@ -42,6 +42,7 @@ struct Bench {
     origin_port: u16,
     seed: u64,
     sim: Option<GeoLinkSimulator>,
+    engine: Option<Engine>,
 }
 
 impl Bench {
@@ -102,6 +103,7 @@ impl Bench {
             origin_port,
             seed,
             sim: None,
+            engine: None,
         };
         bench.link_up().await?;
         let pool = CarrierPool::start(
@@ -130,11 +132,7 @@ impl Bench {
             control_listen: None,
             ..ClientListenConfig::default()
         };
-        tokio::spawn(run_client_listeners(pool, listen));
-        ensure!(
-            wait_port(bench.socks_port, Duration::from_secs(5)).await,
-            "proxy did not start"
-        );
+        bench.engine = Some(Engine::start(pool, listen).await?);
         Ok(bench)
     }
 

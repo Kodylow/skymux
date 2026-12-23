@@ -341,7 +341,7 @@ impl CarrierPool {
     /// does.
     pub async fn open_stream(&self, host: &str, port: u16) -> Result<MuxStream> {
         self.wait_for_carrier().await?;
-        let (mut stream, reached) = self.streams.open(host, port);
+        let (mut stream, reached) = self.streams.open(|id| Frame::open(id, host, port));
         self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
         if !self.config.optimistic_open {
             match tokio::time::timeout(Duration::from_secs(10), reached).await {
@@ -376,6 +376,15 @@ impl CarrierPool {
                 .await
                 .map_err(|_| anyhow!("no healthy carriers available"))?;
         }
+    }
+
+    /// Ask the relay for an Express page. The answer arrives as `Data` and `Fin`. See
+    /// [`skymux_proto::express`].
+    pub async fn open_express(&self, request: Bytes) -> Result<MuxStream> {
+        self.wait_for_carrier().await?;
+        let (stream, _) = self.streams.open(|id| Frame::express(id, request));
+        self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
+        Ok(stream)
     }
 
     pub fn record_hedged_failover(&self) {

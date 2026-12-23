@@ -1,9 +1,10 @@
 use crate::carrier::handle_carrier;
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
-use crate::edge::run_edge_request;
+use crate::edge::{run_edge_request, OriginFetcher};
 use bytes::Bytes;
 use skymux_net::EgressPolicy;
+use skymux_proto::session::is_counted;
 use skymux_proto::{
     write_frame, EdgeRequest, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN, PROTO_MAGIC,
 };
@@ -58,7 +59,7 @@ async fn carrier_enforces_per_carrier_edge_concurrency_limit() {
     let edge_tls = build_edge_tls_config(None).unwrap();
 
     let carrier_task = tokio::spawn(async move {
-        let _ = handle_carrier(server_io, edge_tls, cfg, dns, Arc::default()).await;
+        let _ = handle_carrier(server_io, edge_tls, cfg, dns, Arc::default(), None).await;
     });
 
     client_io.write_all(PROTO_MAGIC).await.unwrap();
@@ -156,9 +157,11 @@ async fn edge_workers_respect_end_to_end_deadline_and_reclaim_on_carrier_disconn
         run_edge_request(
             1,
             payload.clone(),
-            deadline_cfg,
-            dns.clone(),
-            edge_tls.clone(),
+            OriginFetcher {
+                config: deadline_cfg,
+                dns_cache: dns.clone(),
+                upstream: edge_tls.clone(),
+            },
             hi_tx,
         ),
     )
@@ -193,6 +196,7 @@ async fn edge_workers_respect_end_to_end_deadline_and_reclaim_on_carrier_disconn
             cfg.clone(),
             dns.clone(),
             Arc::default(),
+            None,
         ));
 
         client_io.write_all(PROTO_MAGIC).await.unwrap();
@@ -254,7 +258,7 @@ async fn zero_knowledge_default_blocks_edge_requests() {
     let edge_tls = build_edge_tls_config(None).unwrap();
 
     let carrier_task = tokio::spawn(async move {
-        let _ = handle_carrier(server_io, edge_tls, cfg, dns, Arc::default()).await;
+        let _ = handle_carrier(server_io, edge_tls, cfg, dns, Arc::default(), None).await;
     });
 
     client_io.write_all(PROTO_MAGIC).await.unwrap();
@@ -318,6 +322,7 @@ async fn carrier_evicts_idle_connection_and_reclaims_stream_tasks() {
         cfg,
         dns,
         Arc::default(),
+        None,
     ));
 
     client_io.write_all(PROTO_MAGIC).await.unwrap();
@@ -374,6 +379,7 @@ async fn carrier_evicts_ping_flood_and_slows_frame_flood() {
         cfg,
         dns.clone(),
         Arc::default(),
+        None,
     ));
 
     client_io.write_all(PROTO_MAGIC).await.unwrap();
@@ -405,6 +411,7 @@ async fn carrier_evicts_ping_flood_and_slows_frame_flood() {
         cfg2,
         dns,
         Arc::default(),
+        None,
     ));
 
     client_io2.write_all(PROTO_MAGIC).await.unwrap();
@@ -444,6 +451,7 @@ async fn carrier_evicts_stalled_non_reading_client_under_backpressure() {
         cfg,
         dns,
         Arc::default(),
+        None,
     ));
 
     let writer = tokio::spawn(async move {
@@ -507,6 +515,7 @@ async fn carrier_evicts_stalled_stream_when_origin_stops_reading() {
         cfg,
         dns,
         Arc::default(),
+        None,
     ));
 
     client_io.write_all(PROTO_MAGIC).await.unwrap();
@@ -589,6 +598,7 @@ async fn saturating_small_frame_upload_still_gets_timely_pongs() {
         Arc::new(RelayConfig::default()),
         dns,
         Arc::default(),
+        None,
     ));
 
     let (mut rd, mut wr) = client.into_split();
@@ -655,6 +665,7 @@ async fn carrier_with_unread_origin(origin_bytes: usize) -> (tokio::io::DuplexSt
         config,
         Arc::new(DnsCache::new(0, 16)),
         Arc::default(),
+        None,
     ));
     client_io.write_all(PROTO_MAGIC).await.unwrap();
     let open = Frame::open(9, &origin_addr.ip().to_string(), origin_addr.port());
@@ -666,6 +677,18 @@ async fn next_frame(io: &mut tokio::io::DuplexStream) -> Option<Frame> {
     read.ok().map(Result::unwrap)
 }
 
+/// Acknowledges everything until nothing more comes, and returns how many bytes of data that was.
+/// `counted` is the number of frames acknowledged so far.
+async fn receive_all(io: &mut tokio::io::DuplexStream, counted: &mut u64) -> usize {
+    let mut received = 0;
+    while let Some(frame) = next_frame(io).await {
+        *counted += u64::from(is_counted(frame.frame_type));
+        received += frame.payload.len();
+        write_frame(io, &Frame::ack(0, *counted)).await.unwrap();
+    }
+    received
+}
+
 #[tokio::test]
 async fn relay_sends_no_more_than_the_client_granted() {
     const WINDOW: usize = DEFAULT_STREAM_WINDOW as usize;
@@ -673,10 +696,8 @@ async fn relay_sends_no_more_than_the_client_granted() {
     let (mut client_io, open) = carrier_with_unread_origin(TOTAL).await;
     write_frame(&mut client_io, &open).await.unwrap();
 
-    let mut received = 0;
-    while let Some(frame) = next_frame(&mut client_io).await {
-        received += frame.payload.len();
-    }
+    let mut counted = 0;
+    let mut received = receive_all(&mut client_io, &mut counted).await;
     assert!(
         (WINDOW..WINDOW + MAX_CHUNK_LEN).contains(&received),
         "{received}"
@@ -684,9 +705,7 @@ async fn relay_sends_no_more_than_the_client_granted() {
 
     let grant = Frame::window_update(9, TOTAL as u64);
     write_frame(&mut client_io, &grant).await.unwrap();
-    while let Some(frame) = next_frame(&mut client_io).await {
-        received += frame.payload.len();
-    }
+    received += receive_all(&mut client_io, &mut counted).await;
     assert_eq!(received, TOTAL);
 }
 
@@ -727,6 +746,7 @@ async fn client_on_another_version_is_told_the_relays_version() {
         Arc::new(RelayConfig::default()),
         Arc::new(DnsCache::new(0, 16)),
         Arc::default(),
+        None,
     ));
     client_io.write_all(b"SKM0").await.unwrap();
     let reply = next_frame(&mut client_io).await.unwrap();

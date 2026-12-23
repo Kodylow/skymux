@@ -9,23 +9,64 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- An extension for Chrome and Edge that loads the page you are likely to open next while you read.
+  Pages stay encrypted all the way to the site. It shows the data it used and has an off switch.
+- Set up your own relay with one command. It gets its own HTTPS certificate, needs no domain name,
+  and ends with a pairing code. Run it again to upgrade without pairing your devices again.
+- Android: share a link and choose "Save for the flight", then open, update or remove saved pages from
+  Express pages on the home screen.
+- Android: share a link to SkyMux and choose "Open in Express", or use Express pages on the home screen
+  when your server allows them.
+- Express pages: open `http://127.0.0.1:8080/` and type an address, and the relay loads that page on
+  the ground and sends one small copy, text first. The relay can read pages opened this way, and
+  only those, so it must be started with `--express-pages`.
+- Save pages for the flight: `http://127.0.0.1:8080/` and every Express page can save a page on this
+  device. It then opens at once, even without Wi-Fi or a relay, and SkyMux loads only what changed.
 - The relay serves the SkyMux landing page at `/`, with interactive previews of the Android and
   Mac apps.
 - `SKYMUX_TRUSTED_PROXIES` lets a relay behind an HTTPS front end limit sign-in attempts per user,
   and `GET /debug/proxy` suggests its value to the operator.
 - The status says why SkyMux can't connect: the relay refused the pass, couldn't be reached, or
   failed the security check.
+- `skymux record`, and "Record this Wi-Fi" in the Android app, measure a flight's Wi-Fi in about a
+  minute: delay, lost packets, speed, blocked ports and whether UDP works. They need no relay, and
+  the results stay on the device until you share them.
+- The dashboard has a box that opens a page in Express, in a new tab.
+- The Mac app opens a page in Express from its menu, and "Open in Express" in the Services menu
+  opens a link from any app.
+- `skymux connect --whole-mac` sends all of a Mac's traffic through SkyMux and puts the Mac's own
+  proxy settings back when SkyMux stops.
+- `skymux connect` says when the relay stops answering and when it is back.
+- The iPhone app opens Express pages from its main screen while Boost is on.
 - Every release archive includes the licences of the open-source libraries SkyMux is built from.
+- Direct Mode on a computer has the same dashboard, speed check, problem report and Wi-Fi sharing
+  as a relay connection.
 
 ### Changed
 
+- On Android, SkyMux now covers every app. Before, apps that ignore Android's proxy setting got no
+  help. With Boost, HTTPS from every app goes through the relay, and address lookups are answered on
+  the phone. Calls and other traffic go straight out.
+- The status that apps and scripts read has the same fields in both modes, plus `mode`.
+- Problem reports survive a server restart when it has a database. They are deleted after 30 days,
+  and one can be deleted sooner by its reference.
+- Unknown addresses on the relay show a "page not found" page instead of a success message.
+- The website loads with less data, and browsers can keep its pages for ten minutes.
+- The website sends the apps itself, so a download starts sooner on slow Wi-Fi, and shows the
+  install steps while it runs.
+- The Android download is much smaller. It no longer installs on Chromebooks or emulators with
+  Intel or AMD chips.
 - A paused or slow download no longer holds up everything else on its connection, and pages open
   sooner while a large download runs.
+- The command line is smaller. `skymux connect` replaces `client` and `direct`, `relay` also covers
+  `relay-ws`, and `pair` replaces `pair-code`. The old names are gone.
 - The relay protocol changed. Update the relay and every device together; if they don't match, the
   device reports it.
 - A refused pairing code now says whether it is unknown, expired, already used or cancelled, and
   one person's wrong guesses no longer cancel everyone's codes.
 - The Flight Deck demo moved from `/` to `/flight-deck`.
+- `deploy/flight-day-setup.sh` is gone. Use `deploy/install.sh` for a relay and
+  `deploy/share-from-laptop.sh` to share a laptop's connection.
 - Building from source needs Rust 1.88 or newer. Earlier versions already failed to build the
   locked dependencies; the requirement is now stated.
 - `skymux --version` and diagnostic reports show the release version. Every earlier release

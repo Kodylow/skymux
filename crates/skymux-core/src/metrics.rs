@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::time::{Instant, SystemTime};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CarrierSnapshot {
@@ -30,7 +31,7 @@ pub struct ConnectFailure {
     pub at_unix_ms: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PoolMetrics {
     pub relay_addr: String,
     pub target_carriers: usize,
@@ -99,4 +100,25 @@ pub struct DiagnosticBundle {
     pub metrics: PoolMetrics,
     pub ab_probes: Vec<AbProbeRun>,
     pub events: Vec<DiagnosticEvent>,
+}
+
+impl DiagnosticBundle {
+    /// A report on this device with no events or speed tests in it.
+    pub fn new(started_at: Instant, metrics: PoolMetrics) -> Self {
+        let uptime = started_at.elapsed();
+        let since_1970 = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
+        Self {
+            schema: "skymux-diagnostics-v1".to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            started_at_unix_ms: since_1970.saturating_sub(uptime).as_millis() as u64,
+            uptime_secs: uptime.as_secs(),
+            metrics,
+            ab_probes: Vec::new(),
+            events: Vec::new(),
+        }
+    }
 }

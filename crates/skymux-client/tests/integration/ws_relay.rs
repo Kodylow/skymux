@@ -4,7 +4,8 @@ use crate::common::{
     free_addr, loopback_egress_policy, serve, start_test_origin, wait_for_carriers,
 };
 use skymux_core::{CarrierPool, PoolConfig, StreamEvent};
-use skymux_relay::{run_ws_relay, RelayConfig};
+use skymux_relay::{run_ws_relay, NoApp, RelayConfig};
+use std::sync::Arc;
 use std::time::Duration;
 
 const TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
@@ -29,7 +30,7 @@ async fn ws_relay_carries_concurrent_streams_without_corruption() {
         egress_policy: loopback_egress_policy(),
         ..RelayConfig::default()
     };
-    serve(run_ws_relay(relay_cfg, TOKEN.to_string())).await;
+    serve(run_ws_relay(relay_cfg, TOKEN.to_string(), Arc::new(NoApp))).await;
     let pool = CarrierPool::start_ws(ws_pool_config(relay_addr, TOKEN)).unwrap();
     wait_for_carriers(&pool).await;
 
@@ -73,7 +74,7 @@ async fn ws_relay_never_admits_a_pool_with_the_wrong_token() {
         listen_addr: relay_addr.to_string(),
         ..RelayConfig::default()
     };
-    serve(run_ws_relay(relay_cfg, TOKEN.to_string())).await;
+    serve(run_ws_relay(relay_cfg, TOKEN.to_string(), Arc::new(NoApp))).await;
     let pool = CarrierPool::start_ws(ws_pool_config(relay_addr, "wrong-token")).unwrap();
 
     // Both carriers report a rejected connection, and neither becomes usable.

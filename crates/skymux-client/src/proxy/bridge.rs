@@ -1,25 +1,59 @@
-use anyhow::Result;
-use skymux_core::{MuxStream, StreamEvent};
-use skymux_proto::MAX_CHUNK_LEN;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::net::TcpStream;
+//! Relay Mode's route: each connection is a stream over the carriers.
 
-/// Close the app's connection with a reset. An ordinary close would make a download that
-/// was cut off look complete.
-fn reset_local(rd: OwnedReadHalf, wr: OwnedWriteHalf) {
-    if let Ok(local) = rd.reunite(wr) {
-        let _ = local.set_zero_linger();
+use super::http::{HttpClient, PlainRequest};
+use super::Route;
+use crate::app_stream::AppStream;
+use anyhow::Result;
+use skymux_core::{CarrierPool, MuxStream, StreamEvent};
+use skymux_proto::MAX_CHUNK_LEN;
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+impl Route for CarrierPool {
+    type Conn = MuxStream;
+
+    fn express_pool(self: &Arc<Self>) -> Option<&Arc<CarrierPool>> {
+        Some(self)
+    }
+
+    async fn dial(self: &Arc<Self>, host: &str, port: u16) -> Result<MuxStream> {
+        self.open_stream(host, port).await
+    }
+
+    async fn tunnel<S: AppStream>(
+        self: Arc<Self>,
+        local: S,
+        early: Vec<u8>,
+        conn: MuxStream,
+        _host: &str,
+        _port: u16,
+    ) -> Result<()> {
+        let first = (!early.is_empty()).then_some(early);
+        bridge_stream(local, conn, first).await
+    }
+
+    /// Everything after this request goes to the same server, but the app may send its next one
+    /// for another host on this connection. Asking the server to close keeps requests apart.
+    async fn plain_http(
+        self: Arc<Self>,
+        client: HttpClient,
+        request: PlainRequest,
+        conn: MuxStream,
+    ) -> Result<()> {
+        let mut first = request.head(true).into_bytes();
+        let (local, early) = client.into_parts()?;
+        first.extend_from_slice(&early);
+        bridge_stream(local, conn, Some(first)).await
     }
 }
 
 /// Moves bytes between an app's connection and a stream until both are done.
-pub(crate) async fn bridge_stream(
-    local: TcpStream,
+async fn bridge_stream<S: AppStream>(
+    local: S,
     mut mux: MuxStream,
     initial_payload: Option<Vec<u8>>,
 ) -> Result<()> {
-    let (mut l_rd, mut l_wr) = local.into_split();
+    let (mut l_rd, mut l_wr) = local.into_halves();
     if let Some(init) = initial_payload {
         mux.send_data(&init).await?;
     }
@@ -42,7 +76,7 @@ pub(crate) async fn bridge_stream(
                     }
                     Some(StreamEvent::EdgeResp(_)) | Some(StreamEvent::EdgeRespZstd(_)) => {}
                     Some(StreamEvent::Rst) | None => {
-                        reset_local(l_rd, l_wr);
+                        S::reset(l_rd, l_wr);
                         break;
                     }
                 }

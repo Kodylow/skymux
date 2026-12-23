@@ -1,0 +1,5 @@
+#!/bin/sh
+# Succeeds when phones can use this relay: valid certificate, HTTPS and relay all working.
+# On an app platform there is no certificate here, because the platform provides HTTPS.
+[ -e /data/site ] || exec curl -fsS -m 5 -o /dev/null "http://127.0.0.1:${PORT:-8080}/health"
+exec curl -fsS -m 5 -o /dev/null --connect-to ::127.0.0.1:8443 "https://$(cat /data/site)/health"

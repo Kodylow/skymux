@@ -6,9 +6,10 @@
 use crate::config::RelayConfig;
 use skymux_proto::flow::RecvHalf;
 use skymux_proto::session::{Outbox, SendHalf};
-use skymux_proto::{Frame, Join, Open, DEFAULT_STREAM_WINDOW};
+use skymux_proto::{Frame, Join, DEFAULT_STREAM_WINDOW};
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::task::AbortHandle;
@@ -71,13 +72,17 @@ pub(crate) enum Opened {
 }
 
 pub(crate) struct Session {
+    /// Tells it apart from every other session of this relay.
+    pub(crate) number: u64,
     pub(crate) outbox: Arc<Outbox>,
     streams: Mutex<Streams>,
 }
 
 impl Session {
     fn new(config: &RelayConfig) -> Arc<Self> {
+        static NEXT_NUMBER: AtomicU64 = AtomicU64::new(0);
         Arc::new(Self {
+            number: NEXT_NUMBER.fetch_add(1, Ordering::Relaxed),
             outbox: Outbox::new(MAX_MEMORY, config.priority_scheduling),
             streams: Mutex::default(),
         })
@@ -95,7 +100,7 @@ impl Session {
         self.lock().has_ended(sid)
     }
 
-    pub(crate) fn open(&self, sid: u32, open: &Open, config: &RelayConfig) -> Opened {
+    pub(crate) fn open(&self, sid: u32, limit: u64, config: &RelayConfig) -> Opened {
         let mut streams = self.lock();
         if streams.live.contains_key(&sid) || streams.has_ended(sid) {
             return Opened::Known;
@@ -106,7 +111,7 @@ impl Session {
         }
         let stream = Arc::new(RelayStream {
             id: sid,
-            send: self.outbox.stream(sid, open.limit, None),
+            send: self.outbox.stream(sid, limit, None),
             recv: RecvHalf::new(DEFAULT_STREAM_WINDOW.into()),
             outbox: self.outbox.clone(),
         });

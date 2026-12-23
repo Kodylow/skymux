@@ -44,7 +44,7 @@ struct SkyMuxServerSheet: View {
                     .font(.title3.monospacedDigit())
                     .modifier(SkyMuxPlainTyping(keyboard: .digits))
             }
-            Text("Run skymux pair-code on your server to get a code. It lasts 5 minutes. iOS may ask to add a VPN when you connect.")
+            Text("Run skymux pair on your server to get a code. It lasts 5 minutes. iOS may ask to add a VPN when you connect.")
                 .font(.subheadline)
                 .foregroundColor(SkyColor.inkMuted)
 
@@ -232,7 +232,7 @@ private struct SkyMuxDataNote: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Without Boost, SkyMux connects straight to each site and sends us nothing about your browsing.")
-            Text("With Boost, your server can see which sites you connect to, but not what is on secure pages.")
+            Text("With Boost, your server can see which sites you connect to, but not what is on secure pages, unless you open one in Express.")
             SkyMuxPrivacyLink()
         }
         .font(.subheadline)

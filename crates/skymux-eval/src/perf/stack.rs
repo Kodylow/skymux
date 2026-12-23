@@ -9,19 +9,19 @@ use crate::{free_port, TempDir};
 use anyhow::{anyhow, ensure, Context, Result};
 use rustls::client::Resumption;
 use rustls::ClientConfig;
-use skymux_client::direct::{run_direct_listeners, DirectAccelerator};
-use skymux_client::{run_client_listeners, ClientListenConfig};
+use skymux_client::direct::DirectAccelerator;
+use skymux_client::{ClientListenConfig, Engine};
 use skymux_core::{CarrierPool, PoolConfig, PoolMetrics};
 use skymux_net::{
     build_client_tls_config, build_https_client_tls_config, build_https_server_tls_config,
     build_server_tls_config, EgressPolicy,
 };
-use skymux_relay::{run_relay, run_ws_relay, RelayConfig};
+use skymux_relay::{run_relay, run_ws_relay, NoApp, RelayConfig};
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio_rustls::TlsAcceptor;
 
@@ -51,8 +51,8 @@ pub struct Stack {
     _relay: Runtime,
     _origin: Runtime,
     pool: Arc<CarrierPool>,
-    socks: SocketAddr,
-    direct_mode_socks: SocketAddr,
+    relay_mode: Engine,
+    direct_mode: Engine,
     origin_plain: SocketAddr,
     sites: Vec<SocketAddr>,
     direct_ip: Ipv4Addr,
@@ -129,14 +129,16 @@ impl Stack {
         relay.spawn(async move {
             let res = match transport {
                 Transport::Mtls => run_relay(relay_config, relay_tls).await,
-                Transport::PlainWs => run_ws_relay(relay_config, WS_TOKEN.to_string()).await,
+                Transport::PlainWs => {
+                    run_ws_relay(relay_config, WS_TOKEN.to_string(), Arc::new(NoApp)).await
+                }
             };
             if let Err(e) = res {
                 eprintln!("benchmark relay stopped: {e:#}");
             }
         });
 
-        // The options `skymux client` uses by default, apart from the pool size.
+        // The options `skymux connect` uses by default, apart from the pool size.
         let mut pool_config = PoolConfig::default();
         pool_config.server_name = "localhost".to_string();
         pool_config.num_carriers = CARRIERS;
@@ -153,30 +155,23 @@ impl Stack {
         }
         let client = runtime(Side::Client, client_ns.clone())?;
         let client_tls = build_client_tls_config(&pki.ca_crt, &client_crt, &client_key)?;
-        let (pool, socks, direct_mode_socks) = run_on(&client, async move {
+        let (pool, relay_mode, direct_mode) = run_on(&client, async move {
             // Let the relay bind first, so that no carrier starts out in reconnect backoff.
             tokio::time::sleep(Duration::from_millis(100)).await;
             let pool = match transport {
                 Transport::Mtls => CarrierPool::start(pool_config, client_tls)?,
                 Transport::PlainWs => CarrierPool::start_ws(pool_config)?,
             };
-            let [socks, http, direct_socks, direct_http] = free_ports_here().await?;
             let listen = ClientListenConfig {
-                socks_listen: socks.to_string(),
-                http_listen: http.to_string(),
+                socks_listen: "127.0.0.1:0".to_string(),
+                http_listen: "127.0.0.1:0".to_string(),
                 accel_listen: None,
                 control_listen: None,
                 ..ClientListenConfig::default()
             };
-            tokio::spawn(run_client_listeners(pool.clone(), listen));
-            tokio::spawn(run_direct_listeners(
-                Arc::new(DirectAccelerator::new()),
-                direct_socks.to_string(),
-                direct_http.to_string(),
-            ));
-            listening(socks).await?;
-            listening(direct_socks).await?;
-            Ok((pool, socks, direct_socks))
+            let relay_mode = Engine::start(pool.clone(), listen.clone()).await?;
+            let direct_mode = Engine::start(Arc::new(DirectAccelerator::new()), listen).await?;
+            Ok((pool, relay_mode, direct_mode))
         })?;
 
         let mut tls = (*build_https_client_tls_config(&pki.ca_crt)?).clone();
@@ -188,8 +183,8 @@ impl Stack {
             _relay: relay,
             _origin: origin,
             pool,
-            socks,
-            direct_mode_socks,
+            relay_mode,
+            direct_mode,
             origin_plain: (Ipv4Addr::LOCALHOST, origin_plain).into(),
             sites,
             direct_ip: relay_ip,
@@ -224,7 +219,7 @@ impl Stack {
 
     pub fn via_skymux(&self, tls: bool) -> Route {
         Route {
-            socks: Some(self.socks),
+            socks: Some(self.relay_mode.proxies().socks),
             origin: if tls {
                 self.sites[0]
             } else {
@@ -251,7 +246,7 @@ impl Stack {
     /// Through Direct Mode, SkyMux's proxy that works without a relay.
     pub fn via_direct_mode(&self, tls: bool) -> Route {
         Route {
-            socks: Some(self.direct_mode_socks),
+            socks: Some(self.direct_mode.proxies().socks),
             ..self.direct(tls)
         }
     }
@@ -280,31 +275,6 @@ impl Stack {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-}
-
-/// Four different free ports in the calling thread's namespace.
-async fn free_ports_here() -> Result<[SocketAddr; 4]> {
-    let mut held = Vec::new();
-    for _ in 0..4 {
-        held.push(TcpListener::bind("127.0.0.1:0").await?);
-    }
-    Ok([
-        held[0].local_addr()?,
-        held[1].local_addr()?,
-        held[2].local_addr()?,
-        held[3].local_addr()?,
-    ])
-}
-
-/// Wait until something accepts connections at `addr`.
-async fn listening(addr: SocketAddr) -> Result<()> {
-    for _ in 0..100 {
-        if TcpStream::connect(addr).await.is_ok() {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    Err(anyhow!("nothing listens on {addr}"))
 }
 
 fn runtime(side: Side, ns: ThreadNs) -> Result<Runtime> {
