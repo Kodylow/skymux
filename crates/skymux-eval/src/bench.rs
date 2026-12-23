@@ -97,7 +97,8 @@ pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
     let direct_url = format!("https://127.0.0.1:{}/api", origin_sim.port());
     let direct_socks_port = free_port()?;
     let direct_mode = tokio::spawn(run_direct_listeners(
-        Arc::new(DirectAccelerator::new()),
+        // The simulated link listens on this machine, which Direct Mode refuses to dial by default.
+        Arc::new(DirectAccelerator::new().allow_loopback()),
         format!("127.0.0.1:{direct_socks_port}"),
         format!("127.0.0.1:{}", free_port()?),
     ));
