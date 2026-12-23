@@ -216,6 +216,18 @@ async fn redirects_and_more_requests_than_run_at_once_are_followed() {
 }
 
 #[tokio::test]
+async fn a_page_that_starts_slowly_gets_its_time() {
+    let Some((program, _disk)) = program().await else {
+        return;
+    };
+    let script = "setTimeout(() => document.body.append('Here at last'), 3000);";
+    let page = format!("<body><script>{script}</script></body>");
+    let (url, _) = site(&[("/", "text/html", &page)]).await;
+    let page = rendered(&program, &url).await.unwrap();
+    assert!(page.html.contains("Here at last"), "{}", page.html);
+}
+
+#[tokio::test]
 async fn a_page_that_never_finishes_is_ended() {
     let Some((program, _disk)) = program().await else {
         return;

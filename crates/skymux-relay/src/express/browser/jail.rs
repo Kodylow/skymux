@@ -205,13 +205,19 @@ impl Jailed {
             ])?;
         let rules = file_rules(&program, &folder.0)?;
         let filters = system_call_filters()?;
+        // Where the machine allows less already, raising it would be refused.
+        let limits = LIMITS.map(|(resource, most)| {
+            let allowed = rustix::process::getrlimit(resource).maximum;
+            let limit = Some(allowed.map_or(most, |allowed| allowed.min(most)));
+            let limit = Rlimit {
+                current: limit,
+                maximum: limit,
+            };
+            (resource, limit)
+        });
         let confine = move || {
-            for (resource, most) in LIMITS {
-                let limit = Rlimit {
-                    current: Some(most),
-                    maximum: Some(most),
-                };
-                rustix::process::setrlimit(resource, limit)?;
+            for (resource, limit) in &limits {
+                rustix::process::setrlimit(*resource, *limit)?;
             }
             let apply = |filter: &BpfProgram| seccompiler::apply_filter(filter);
             filters.iter().try_for_each(apply).map_err(|e| match e {
