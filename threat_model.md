@@ -43,6 +43,9 @@ mode from `SKYMUX_MODE`/deployment env:
   operator token; rotate it and pair them again.
 - **Pass codes** (`SKYMUX-…`) — bearer credentials for the paid relay. The relay
   stores only a SHA-256 hash.
+- **Session ids** — 128 random bits that each running client sends on all its carriers, after
+  signing in and inside TLS. A signed-in caller who knows another device's id could take over or
+  end its streams, so the id is never logged and the relay never tells it to anyone.
 - **Problem reports** — what people send from the apps, scrubbed of credentials and
   stored without the sender's address. Kept in PostgreSQL when `DATABASE_URL` is set,
   otherwise in memory. Deleted after 30 days, and only the 500 newest are kept.
@@ -205,6 +208,9 @@ not tunnels, to others.
 
 Request sizes, connection counts and the total time to send a request are bounded.
 Unauthenticated callers still share the relay's connection cap with signed-in users.
+When a device disappears, its streams stay open for 60 seconds so that it can continue them.
+Each session keeps at most about 64 MiB of unacknowledged data and the same number of streams per
+carrier as while connected.
 
 ## Known Gaps
 

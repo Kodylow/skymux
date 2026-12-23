@@ -1,125 +1,256 @@
-//! Per-stream credit, so one stalled stream never blocks the others on its carrier.
+//! The receiving side of a stream.
 //!
-//! Every stream starts with [`DEFAULT_STREAM_WINDOW`] bytes of credit each way. The receiver grants
-//! more with `WindowUpdate` as it drains data, and the sender stops when its credit runs out.
+//! Every byte has an offset, so a stream's pieces may arrive over any carrier, in any order and
+//! more than once. The receiver names the offset up to which it has room, so one stream that
+//! nobody reads fills its own window and blocks nothing else.
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::collections::{BTreeMap, VecDeque};
+use std::future::poll_fn;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use tokio::sync::Notify;
+use bytes::{Bytes, BytesMut};
 
 use crate::frame::{DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN};
-
-/// The least credit a `Data` frame uses. It bounds how many tiny frames fit in a window.
-const MIN_FRAME_COST: usize = 256;
-/// Frames that fit in `window` bytes of credit, plus the one that may overshoot it.
-const fn frames_in(window: u32) -> usize {
-    (window as usize + MAX_CHUNK_LEN) / MIN_FRAME_COST
-}
 
 /// The smallest window a receiver shrinks to on a slow link.
 const MIN_RECV_WINDOW: u32 = 256 * 1024;
 /// The largest window a receiver grows to: 600 ms at about 110 Mbps.
 pub const MAX_RECV_WINDOW: u32 = 8 * 1024 * 1024;
-/// Queue slots that hold any `Data` a peer within [`MAX_RECV_WINDOW`] can send, with spare slots
-/// for the frames that end a stream.
-pub const RECV_QUEUE_FRAMES: usize = frames_in(MAX_RECV_WINDOW) + 8;
+/// Chunks shorter than this are joined, so that tiny writes cannot cost far more memory than
+/// their bytes.
+const SMALL_CHUNK: usize = 4 * 1024;
+/// Frames that may wait for an earlier one.
+const MAX_GAPS: usize = 4096;
 
-/// Credit used by a `Data` frame with this many payload bytes.
-pub fn frame_cost(payload_len: usize) -> u32 {
-    payload_len.clamp(MIN_FRAME_COST, u32::MAX as usize) as u32
+/// Consecutive bytes of a stream.
+#[derive(Debug, Default)]
+pub(crate) struct ByteQueue {
+    /// Offset of the first byte.
+    start: u64,
+    len: usize,
+    chunks: VecDeque<Bytes>,
+    /// Small writes collected into the chunk that follows `chunks`.
+    tail: BytesMut,
 }
 
-/// The sending side of one stream's window.
-///
-/// A sender may send one frame of up to [`MAX_CHUNK_LEN`] bytes whenever any credit is left, so
-/// frames are never split to fit.
-#[derive(Debug)]
-pub struct SendCredit {
-    available: AtomicI64,
-    closed: AtomicBool,
-    changed: Notify,
+impl ByteQueue {
+    pub(crate) fn start(&self) -> u64 {
+        self.start
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn end(&self) -> u64 {
+        self.start + self.len as u64
+    }
+
+    fn close_tail(&mut self) {
+        if !self.tail.is_empty() {
+            self.chunks.push_back(self.tail.split().freeze());
+        }
+    }
+
+    pub(crate) fn push(&mut self, bytes: Bytes) {
+        self.len += bytes.len();
+        if bytes.len() < SMALL_CHUNK {
+            self.tail.extend_from_slice(&bytes);
+            if self.tail.len() >= SMALL_CHUNK {
+                self.close_tail();
+            }
+        } else {
+            self.close_tail();
+            self.chunks.push_back(bytes);
+        }
+    }
+
+    fn pop(&mut self) -> Option<Bytes> {
+        if self.chunks.is_empty() {
+            self.close_tail();
+        }
+        let chunk = self.chunks.pop_front()?;
+        self.start += chunk.len() as u64;
+        self.len -= chunk.len();
+        Some(chunk)
+    }
+
+    /// The next bytes, `max` at most.
+    pub(crate) fn take(&mut self, max: usize) -> Option<Bytes> {
+        let mut chunk = self.pop()?;
+        if chunk.len() > max {
+            let rest = chunk.split_off(max);
+            self.start -= rest.len() as u64;
+            self.len += rest.len();
+            self.chunks.push_front(rest);
+        }
+        Some(chunk)
+    }
 }
 
-impl SendCredit {
-    pub fn new(window: u32) -> Self {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Received {
+    Data(Bytes),
+    /// The other end sent everything.
+    Fin,
+    /// The stream ended early.
+    Rst,
+}
+
+/// The peer sent more than it was allowed to, or contradicted itself.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Violation;
+
+struct RecvState {
+    /// Bytes in order that nobody read yet. Its end is how much arrived without a gap.
+    ready: ByteQueue,
+    /// Frames that arrived ahead of an earlier one, by offset.
+    early: BTreeMap<u64, Bytes>,
+    end: Option<u64>,
+    reset: bool,
+    /// The reader has seen how the stream ended.
+    over: bool,
+    limit: u64,
+    reader: Option<Waker>,
+}
+
+impl RecvState {
+    fn wake(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            reader.wake();
+        }
+    }
+}
+
+/// The receiving direction of a stream. One task reads; any carrier may deliver.
+pub struct RecvHalf {
+    state: Mutex<RecvState>,
+}
+
+impl RecvHalf {
+    pub fn new(limit: u64) -> Self {
         Self {
-            available: AtomicI64::new(i64::from(window)),
-            closed: AtomicBool::new(false),
-            changed: Notify::new(),
+            state: Mutex::new(RecvState {
+                ready: ByteQueue::default(),
+                early: BTreeMap::new(),
+                end: None,
+                reset: false,
+                over: false,
+                limit,
+                reader: None,
+            }),
         }
     }
 
-    /// Waits until a frame may be sent. Cancel safe; only one task may wait at a time.
-    pub async fn ready(&self) {
-        while !self.closed.load(Ordering::Acquire) && self.available.load(Ordering::Acquire) <= 0 {
-            self.changed.notified().await;
+    fn lock(&self) -> MutexGuard<'_, RecvState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes a `Data` frame from any carrier. Repeated bytes are dropped.
+    pub fn data(&self, offset: u64, mut bytes: Bytes) -> Result<(), Violation> {
+        let mut st = self.lock();
+        let end = offset.checked_add(bytes.len() as u64).ok_or(Violation)?;
+        if end > st.limit + MAX_CHUNK_LEN as u64 || st.end.is_some_and(|fin| end > fin) {
+            return Err(Violation);
         }
-    }
-
-    pub fn consume(&self, payload_len: usize) {
-        self.available
-            .fetch_sub(i64::from(frame_cost(payload_len)), Ordering::AcqRel);
-    }
-
-    pub fn grant(&self, credit: u32) {
-        self.available
-            .fetch_add(i64::from(credit), Ordering::AcqRel);
-        self.changed.notify_one();
-    }
-
-    /// Releases a waiting sender because the stream is over.
-    pub fn close(&self) {
-        self.closed.store(true, Ordering::Release);
-        self.changed.notify_one();
-    }
-}
-
-/// The receiving side of one stream's window, shared by the carrier reader that queues frames and
-/// the consumer that drains them.
-#[derive(Debug)]
-pub struct RecvWindow {
-    granted: AtomicU64,
-    received: AtomicU64,
-    consumed: AtomicU64,
-}
-
-impl RecvWindow {
-    pub fn new(window: u32) -> Self {
-        Self {
-            granted: AtomicU64::new(u64::from(window)),
-            received: AtomicU64::new(0),
-            consumed: AtomicU64::new(0),
+        let next = st.ready.end();
+        if bytes.is_empty() || end <= next {
+            return Ok(());
         }
+        if offset > next {
+            if st.early.len() >= MAX_GAPS {
+                return Err(Violation);
+            }
+            let known = st.early.get(&offset).map_or(0, Bytes::len);
+            if bytes.len() > known {
+                st.early.insert(offset, bytes);
+            }
+            return Ok(());
+        }
+        st.ready.push(bytes.split_off((next - offset) as usize));
+        while let Some(entry) = st.early.first_entry() {
+            let next_early = *entry.key();
+            let bytes = entry.remove();
+            let next = st.ready.end();
+            if next_early > next {
+                st.early.insert(next_early, bytes);
+                break;
+            }
+            let repeated = (next - next_early) as usize;
+            if repeated < bytes.len() {
+                st.ready.push(bytes.slice(repeated..));
+            }
+        }
+        st.wake();
+        Ok(())
     }
 
-    /// Records an arriving frame. Returns false if the peer sent more than it was granted.
-    #[must_use]
-    pub fn receive(&self, payload_len: usize) -> bool {
-        let cost = u64::from(frame_cost(payload_len));
-        let received = self.received.fetch_add(cost, Ordering::AcqRel) + cost;
-        received <= self.granted.load(Ordering::Acquire) + MAX_CHUNK_LEN as u64
+    /// Takes a `Fin` frame.
+    pub fn fin(&self, len: u64) -> Result<(), Violation> {
+        let mut st = self.lock();
+        let furthest = match st.early.last_key_value() {
+            Some((offset, bytes)) => offset + bytes.len() as u64,
+            None => st.ready.end(),
+        };
+        if st.end.is_some_and(|end| end != len) || len < furthest {
+            return Err(Violation);
+        }
+        st.end = Some(len);
+        st.wake();
+        Ok(())
     }
 
-    pub fn consume(&self, payload_len: usize) {
-        self.consumed
-            .fetch_add(u64::from(frame_cost(payload_len)), Ordering::AcqRel);
+    /// The stream ended early. What arrived before can still be read.
+    pub fn reset(&self) {
+        let mut st = self.lock();
+        st.reset = true;
+        st.early.clear();
+        st.wake();
     }
 
-    /// The credit to grant so the peer has `target` bytes open, or `None` while the difference is
-    /// too small to be worth a frame.
-    pub fn grant_due(&self, target: u32) -> Option<u32> {
-        let open = self
-            .granted
-            .load(Ordering::Acquire)
-            .saturating_sub(self.consumed.load(Ordering::Acquire));
-        let missing = u64::from(target).saturating_sub(open) as u32;
-        (missing > 0 && missing >= target / 4).then_some(missing)
+    /// The next bytes, or how the stream ended, or `None` after that.
+    pub fn poll_next(&self, cx: &mut Context<'_>) -> Poll<Option<Received>> {
+        let mut st = self.lock();
+        if st.over {
+            return Poll::Ready(None);
+        }
+        if let Some(bytes) = st.ready.pop() {
+            return Poll::Ready(Some(Received::Data(bytes)));
+        }
+        let ended = if st.end == Some(st.ready.end()) {
+            Received::Fin
+        } else if st.reset {
+            Received::Rst
+        } else {
+            st.reader = Some(cx.waker().clone());
+            return Poll::Pending;
+        };
+        st.over = true;
+        Poll::Ready(Some(ended))
     }
 
-    /// Records a grant. Call it before the `WindowUpdate` can reach the peer.
-    pub fn record_grant(&self, credit: u32) {
-        self.granted.fetch_add(u64::from(credit), Ordering::AcqRel);
+    /// Cancel safe.
+    pub async fn next(&self) -> Option<Received> {
+        poll_fn(|cx| self.poll_next(cx)).await
+    }
+
+    /// The limit to send now to keep `window` bytes open, if it moved far enough to be worth it.
+    pub fn update_due(&self, window: u32) -> Option<u64> {
+        let mut st = self.lock();
+        let wanted = st.ready.start + u64::from(window);
+        if st.reset || st.end.is_some() || wanted < st.limit + u64::from(window / 4).max(1) {
+            return None;
+        }
+        st.limit = wanted;
+        Some(wanted)
+    }
+
+    /// Whether any part of the stream arrived.
+    pub fn has_started(&self) -> bool {
+        let st = self.lock();
+        st.ready.end() > 0 || st.end.is_some() || !st.early.is_empty()
     }
 }
 
@@ -179,10 +310,14 @@ mod tests {
 
     const RTT: Duration = Duration::from_millis(600);
 
-    async fn is_ready(credit: &SendCredit) -> bool {
-        tokio::time::timeout(Duration::from_millis(20), credit.ready())
-            .await
-            .is_ok()
+    async fn read_all(recv: &RecvHalf) -> (Vec<u8>, Received) {
+        let mut got = Vec::new();
+        loop {
+            match recv.next().await.unwrap() {
+                Received::Data(bytes) => got.extend_from_slice(&bytes),
+                ended => return (got, ended),
+            }
+        }
     }
 
     /// Target after 20 round trips on a link that delivers at most `link_bytes` per round trip.
@@ -197,57 +332,59 @@ mod tests {
         tuner.target()
     }
 
-    #[tokio::test]
-    async fn sender_stops_at_zero_credit_and_resumes_on_grant() {
-        let credit = SendCredit::new(1000);
-        credit.consume(999);
-        assert!(is_ready(&credit).await, "any credit left allows one frame");
-        credit.consume(MAX_CHUNK_LEN);
-        assert!(!is_ready(&credit).await);
-        credit.grant(1000);
-        assert!(
-            !is_ready(&credit).await,
-            "an overshoot must be repaid first"
+    #[test]
+    fn receiver_puts_frames_in_order_and_drops_repeats() {
+        let recv = RecvHalf::new(1000);
+        recv.data(3, Bytes::from_static(b"def")).unwrap();
+        recv.data(5, Bytes::from_static(b"fgh")).unwrap();
+        recv.fin(8).unwrap();
+        assert!(recv.lock().ready.len() == 0);
+        recv.data(0, Bytes::from_static(b"abcd")).unwrap();
+        recv.data(0, Bytes::from_static(b"abcd")).unwrap();
+        assert_eq!(&recv.lock().ready.pop().unwrap()[..], b"abcdefgh");
+    }
+
+    #[test]
+    fn receiver_allows_one_chunk_beyond_the_limit_and_rejects_more() {
+        let recv = RecvHalf::new(1000);
+        recv.data(999, vec![0; MAX_CHUNK_LEN].into()).unwrap();
+        assert_eq!(
+            recv.data(2000, vec![0; MAX_CHUNK_LEN].into()),
+            Err(Violation)
         );
-        credit.grant(MAX_CHUNK_LEN as u32);
-        assert!(is_ready(&credit).await);
+        assert_eq!(recv.data(u64::MAX, vec![0; 2].into()), Err(Violation));
+        assert_eq!(recv.fin(10), Err(Violation), "bytes beyond the end");
+    }
+
+    #[test]
+    fn scattered_frames_cannot_pile_up() {
+        let recv = RecvHalf::new(1 << 20);
+        let accepted = (1..)
+            .take_while(|i| recv.data(i * 2, vec![0].into()).is_ok())
+            .count();
+        assert_eq!(accepted, MAX_GAPS);
     }
 
     #[tokio::test]
-    async fn closing_releases_a_waiting_sender() {
-        let credit = SendCredit::new(0);
-        assert!(!is_ready(&credit).await);
-        credit.close();
-        assert!(is_ready(&credit).await);
+    async fn updates_are_batched_and_keep_the_window_open() {
+        let recv = RecvHalf::new(400_000);
+        recv.data(0, vec![0; 50_000].into()).unwrap();
+        assert!(recv.next().await.is_some());
+        assert_eq!(recv.update_due(400_000), None);
+        recv.data(50_000, vec![0; 60_000].into()).unwrap();
+        assert!(recv.next().await.is_some());
+        assert_eq!(recv.update_due(400_000), Some(510_000));
+        assert_eq!(recv.update_due(400_000), None);
+        assert_eq!(recv.update_due(200_000), None, "shrinking grants nothing");
     }
 
-    #[test]
-    fn receiver_allows_one_frame_of_overshoot_and_rejects_more() {
-        let window = RecvWindow::new(1000);
-        assert!(window.receive(999));
-        assert!(window.receive(MAX_CHUNK_LEN));
-        assert!(!window.receive(MAX_CHUNK_LEN));
-    }
-
-    #[test]
-    fn tiny_frames_cannot_outnumber_the_queue() {
-        let window = RecvWindow::new(MAX_RECV_WINDOW);
-        let accepted = (0..).take_while(|_| window.receive(1)).count();
-        assert!(accepted < RECV_QUEUE_FRAMES);
-    }
-
-    #[test]
-    fn grants_are_batched_and_restore_the_target() {
-        let window = RecvWindow::new(400_000);
-        assert!(window.receive(50_000));
-        window.consume(50_000);
-        assert_eq!(window.grant_due(400_000), None);
-        assert!(window.receive(60_000));
-        window.consume(60_000);
-        assert_eq!(window.grant_due(400_000), Some(110_000));
-        window.record_grant(110_000);
-        assert_eq!(window.grant_due(400_000), None);
-        assert_eq!(window.grant_due(200_000), None, "shrinking grants nothing");
+    #[tokio::test]
+    async fn reset_comes_after_the_bytes_before_it() {
+        let recv = RecvHalf::new(1000);
+        recv.data(0, Bytes::from_static(b"abc")).unwrap();
+        recv.reset();
+        assert_eq!(read_all(&recv).await, (b"abc".to_vec(), Received::Rst));
+        assert_eq!(recv.next().await, None);
     }
 
     #[test]

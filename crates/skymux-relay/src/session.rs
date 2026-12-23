@@ -1,0 +1,254 @@
+//! The relay's end of a session: the streams of one device, shared by its carriers.
+//!
+//! A stream lives as long as its device, not as long as any carrier. When all carriers are gone it
+//! waits a while for the device to come back.
+
+use crate::config::RelayConfig;
+use skymux_proto::flow::RecvHalf;
+use skymux_proto::session::{Outbox, SendHalf};
+use skymux_proto::{Frame, Join, DEFAULT_STREAM_WINDOW};
+use std::collections::{BTreeSet, HashMap};
+use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+use tokio::task::AbortHandle;
+
+/// Most bytes kept for one session, so a client that never acknowledges anything cannot fill the
+/// relay's memory.
+const MAX_MEMORY: usize = 64 * 1024 * 1024;
+/// Ended streams remembered in one session. See [`Streams::has_ended`].
+const MAX_ENDED: usize = 4096;
+
+pub(crate) struct RelayStream {
+    pub(crate) id: u32,
+    pub(crate) send: SendHalf,
+    pub(crate) recv: RecvHalf,
+    outbox: Arc<Outbox>,
+}
+
+impl RelayStream {
+    /// Sends a frame about this stream, ahead of data.
+    pub(crate) fn control(&self, frame: Frame) {
+        self.outbox.send(frame);
+    }
+
+    /// Lets the device send more, if enough was used up to be worth a frame.
+    pub(crate) fn open_window(&self) {
+        if let Some(limit) = self.recv.update_due(DEFAULT_STREAM_WINDOW) {
+            self.control(Frame::window_update(self.id, limit));
+        }
+    }
+}
+
+struct Live {
+    stream: Arc<RelayStream>,
+    task: Option<AbortHandle>,
+}
+
+#[derive(Default)]
+struct Streams {
+    live: HashMap<u32, Live>,
+    ended: BTreeSet<u32>,
+    /// Every stream up to here counts as ended.
+    ended_below: u32,
+    carriers: usize,
+}
+
+impl Streams {
+    /// A request to open a stream can arrive twice. Acting on it again could repeat a request
+    /// that the destination already handled, so an ended stream stays ended.
+    fn has_ended(&self, sid: u32) -> bool {
+        sid <= self.ended_below || self.ended.contains(&sid)
+    }
+}
+
+pub(crate) enum Opened {
+    /// Connect it to its destination, then call [`Session::run`].
+    New(Arc<RelayStream>),
+    /// A second copy of a request that was already handled.
+    Known,
+    Refused,
+}
+
+pub(crate) struct Session {
+    /// Tells it apart from every other session of this relay.
+    pub(crate) number: u64,
+    pub(crate) outbox: Arc<Outbox>,
+    streams: Mutex<Streams>,
+}
+
+impl Session {
+    fn new(config: &RelayConfig) -> Arc<Self> {
+        static NEXT_NUMBER: AtomicU64 = AtomicU64::new(0);
+        Arc::new(Self {
+            number: NEXT_NUMBER.fetch_add(1, Ordering::Relaxed),
+            outbox: Outbox::new(MAX_MEMORY, config.priority_scheduling),
+            streams: Mutex::default(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Streams> {
+        self.streams.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn get(&self, sid: u32) -> Option<Arc<RelayStream>> {
+        self.lock().live.get(&sid).map(|l| l.stream.clone())
+    }
+
+    pub(crate) fn has_ended(&self, sid: u32) -> bool {
+        self.lock().has_ended(sid)
+    }
+
+    pub(crate) fn open(&self, sid: u32, limit: u64, config: &RelayConfig) -> Opened {
+        let mut streams = self.lock();
+        if streams.live.contains_key(&sid) || streams.has_ended(sid) {
+            return Opened::Known;
+        }
+        let max_streams = config.max_streams_per_carrier * streams.carriers.max(1);
+        if streams.live.len() >= max_streams {
+            return Opened::Refused;
+        }
+        let stream = Arc::new(RelayStream {
+            id: sid,
+            send: self.outbox.stream(sid, limit, None),
+            recv: RecvHalf::new(DEFAULT_STREAM_WINDOW.into()),
+            outbox: self.outbox.clone(),
+        });
+        let live = Live {
+            stream: stream.clone(),
+            task: None,
+        };
+        streams.live.insert(sid, live);
+        Opened::New(stream)
+    }
+
+    /// Runs `work` for a new stream, which ends with it.
+    pub(crate) fn run(self: &Arc<Self>, sid: u32, work: impl Future<Output = ()> + Send + 'static) {
+        let session = self.clone();
+        let mut streams = self.lock();
+        let Some(live) = streams.live.get_mut(&sid) else {
+            return;
+        };
+        let task = tokio::spawn(async move {
+            work.await;
+            session.end(sid);
+        });
+        live.task = Some(task.abort_handle());
+    }
+
+    /// Ends a stream and closes its connection to the destination.
+    pub(crate) fn end(&self, sid: u32) {
+        let mut streams = self.lock();
+        streams.ended.insert(sid);
+        if streams.ended.len() > MAX_ENDED {
+            streams.ended_below = streams.ended.pop_first().unwrap_or_default();
+        }
+        let Some(live) = streams.live.remove(&sid) else {
+            return;
+        };
+        drop(streams);
+        live.stream.send.close();
+        live.stream.recv.reset();
+        if let Some(task) = live.task {
+            task.abort();
+        }
+    }
+
+    fn end_all(&self) {
+        let ids: Vec<u32> = self.lock().live.keys().copied().collect();
+        for sid in ids {
+            self.end(sid);
+        }
+    }
+}
+
+/// The sessions of all devices, by their secret id.
+#[derive(Default)]
+pub(crate) struct Sessions(Mutex<HashMap<[u8; 16], Arc<Session>>>);
+
+impl Sessions {
+    fn lock(&self) -> MutexGuard<'_, HashMap<[u8; 16], Arc<Session>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Adds a carrier to the session it names. Returns `None` if the device knew that session but
+    /// this relay does not.
+    pub(crate) fn join(
+        self: &Arc<Self>,
+        join: Join,
+        config: &Arc<RelayConfig>,
+    ) -> Option<Membership> {
+        let mut sessions = self.lock();
+        if join.known && !sessions.contains_key(&join.session) {
+            return None;
+        }
+        let session = sessions
+            .entry(join.session)
+            .or_insert_with(|| Session::new(config))
+            .clone();
+        session.lock().carriers += 1;
+        session.outbox.open_lane(join.lane);
+        Some(Membership {
+            session,
+            lane: join.lane,
+            joined: Some((self.clone(), join.session, config.stream_grace)),
+        })
+    }
+
+    fn leave(self: Arc<Self>, id: [u8; 16], session: Arc<Session>, grace: Duration) {
+        // Without a runtime the relay is shutting down.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let left = {
+            let mut streams = session.lock();
+            streams.carriers -= 1;
+            streams.carriers
+        };
+        if left > 0 {
+            return;
+        }
+        runtime.spawn(async move {
+            tokio::time::sleep(grace).await;
+            // Joining takes this lock too, so no carrier can slip in between.
+            let mut sessions = self.lock();
+            let current = sessions.get(&id).is_some_and(|s| Arc::ptr_eq(s, &session));
+            if current && session.lock().carriers == 0 {
+                sessions.remove(&id);
+                drop(sessions);
+                session.end_all();
+            }
+        });
+    }
+}
+
+/// A carrier's part in a session, given up when dropped.
+pub(crate) struct Membership {
+    pub(crate) session: Arc<Session>,
+    pub(crate) lane: u32,
+    joined: Option<(Arc<Sessions>, [u8; 16], Duration)>,
+}
+
+impl Membership {
+    /// A session for a carrier that joined none. It ends with the carrier.
+    pub(crate) fn private(config: &RelayConfig) -> Self {
+        let session = Session::new(config);
+        session.outbox.open_lane(0);
+        Self {
+            session,
+            lane: 0,
+            joined: None,
+        }
+    }
+}
+
+impl Drop for Membership {
+    fn drop(&mut self) {
+        self.session.outbox.close_lane(self.lane);
+        match self.joined.take() {
+            Some((sessions, id, grace)) => sessions.leave(id, self.session.clone(), grace),
+            None => self.session.end_all(),
+        }
+    }
+}

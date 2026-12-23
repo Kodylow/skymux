@@ -1,0 +1,297 @@
+use super::link::MIN_BULK;
+use super::schedule::EAGER_BYTES;
+use super::*;
+use crate::flow::{Received, RecvHalf};
+use crate::frame::MAX_CHUNK_LEN;
+
+const LINK: Duration = Duration::from_millis(300);
+
+/// Two ends joined by carriers that each take `LINK` one way.
+struct Pair {
+    near: Arc<Outbox>,
+    far: Arc<Outbox>,
+    recv: Arc<RecvHalf>,
+    opens: Arc<Mutex<usize>>,
+    copies: Arc<Mutex<usize>>,
+}
+
+impl Pair {
+    fn new() -> Self {
+        Self {
+            near: Outbox::new(1 << 24, true),
+            far: Outbox::new(1 << 24, true),
+            recv: Arc::new(RecvHalf::new(1 << 24)),
+            opens: Arc::default(),
+            copies: Arc::default(),
+        }
+    }
+
+    /// Adds a carrier that sends `rate` bytes a second. It works until `frozen_at`, and then
+    /// swallows everything.
+    fn lane(&self, lane: u32, rate: f64, frozen_at: Option<Instant>) {
+        self.near.open_lane(lane);
+        self.far.open_lane(lane);
+        self.pump(lane, rate, frozen_at, true);
+        self.pump(lane, rate, frozen_at, false);
+    }
+
+    fn pump(&self, lane: u32, rate: f64, frozen_at: Option<Instant>, forward: bool) {
+        let (from, to) = if forward {
+            (self.near.clone(), self.far.clone())
+        } else {
+            (self.far.clone(), self.near.clone())
+        };
+        let (recv, opens, copies) = (self.recv.clone(), self.opens.clone(), self.copies.clone());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(Instant, Frame)>();
+        tokio::spawn(async move {
+            let mut out = Vec::new();
+            while from.next(lane, &mut out).await {
+                for frame in out.drain(..) {
+                    let bytes = HEADER_LEN + frame.payload.len();
+                    tokio::time::sleep(Duration::from_secs_f64(bytes as f64 / rate)).await;
+                    let _ = tx.send((Instant::now() + LINK, frame));
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let mut opened = false;
+            while let Some((at, frame)) = rx.recv().await {
+                tokio::time::sleep_until(at).await;
+                if frozen_at.is_some_and(|f| Instant::now() >= f) {
+                    std::future::pending::<()>().await;
+                }
+                to.count_received(lane, &frame);
+                match frame.frame_type {
+                    FrameType::Ack => to.acknowledge(frame.stream_id, frame.offset),
+                    FrameType::LaneClosed => to.lane_closed(frame.stream_id, frame.offset),
+                    FrameType::LaneStalled => to.lane_stalled(frame.stream_id, frame.offset),
+                    FrameType::Open => {
+                        opened = true;
+                        *opens.lock().unwrap() += 1;
+                    }
+                    FrameType::Data => {
+                        assert!(opened || *opens.lock().unwrap() > 0, "data before OPEN");
+                        *copies.lock().unwrap() += frame.payload.len();
+                        recv.data(frame.offset, frame.payload).unwrap();
+                    }
+                    FrameType::Fin => recv.fin(frame.offset).unwrap(),
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    async fn receive(&self) -> Vec<u8> {
+        let mut got = Vec::new();
+        while let Some(Received::Data(bytes)) = self.recv.next().await {
+            got.extend_from_slice(&bytes);
+        }
+        got
+    }
+}
+
+fn body(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i % 251) as u8).collect()
+}
+
+async fn write(send: &SendHalf, bytes: &[u8]) {
+    for chunk in bytes.chunks(10_000) {
+        send.ready().await;
+        send.write(Bytes::copy_from_slice(chunk)).unwrap();
+    }
+    send.finish();
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_stream_uses_all_carriers_and_arrives_in_order() {
+    let pair = Pair::new();
+    for lane in 0..8 {
+        pair.lane(lane, 20_000.0, None);
+    }
+    let started = Instant::now();
+    let send = pair.near.stream(1, 1 << 24, Some(Frame::open(1, "a", 443)));
+    let sent = body(1_000_000);
+    let (got, ()) = tokio::join!(pair.receive(), write(&send, &sent));
+    assert!(got == sent, "bytes were lost, repeated or reordered");
+    // 50 s over one carrier.
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(9), "{took:?}");
+    let copies = *pair.copies.lock().unwrap() - sent.len();
+    assert!(
+        copies <= 2 * EAGER_BYTES as usize,
+        "{copies} bytes repeated"
+    );
+    send.finished().await;
+    let st = pair.near.lock();
+    assert_eq!((st.memory, st.items.len()), (0, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn frozen_carriers_cost_a_round_trip_not_the_stream() {
+    let pair = Pair::new();
+    let started = Instant::now();
+    for lane in 0..8 {
+        let frozen = (lane < 6).then(|| started + Duration::from_secs(3));
+        pair.lane(lane, 50_000.0, frozen);
+    }
+    let send = pair.near.stream(1, 1 << 24, Some(Frame::open(1, "a", 443)));
+    let sent = body(1_000_000);
+    let near = pair.near.clone();
+    let dying = async {
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        (0..3).for_each(|lane| near.close_lane(lane));
+    };
+    let (got, (), ()) = tokio::join!(pair.receive(), write(&send, &sent), dying);
+    assert!(got == sent, "bytes were lost, repeated or reordered");
+    send.finished().await;
+    assert!(started.elapsed() < Duration::from_secs(15));
+    let st = pair.near.lock();
+    assert_eq!((st.memory, st.items.len()), (0, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_message_arrives_on_time_though_its_carrier_froze() {
+    let pair = Pair::new();
+    let started = Instant::now();
+    // Whichever is asked first, one of the two is frozen from the start.
+    pair.lane(0, 1e6, Some(started));
+    pair.lane(1, 1e6, None);
+    let send = pair.near.stream(1, 1 << 20, Some(Frame::open(1, "a", 443)));
+    send.write(body(1500).into()).unwrap();
+    assert!(pair.recv.next().await.is_some());
+    assert!(started.elapsed() < Duration::from_millis(350));
+}
+
+#[tokio::test(start_paused = true)]
+async fn page_overtakes_a_download() {
+    let outbox = Outbox::new(1 << 24, true);
+    outbox.open_lane(0);
+    let download = outbox.stream(1, 1 << 24, None);
+    download.write(body(200_000).into()).unwrap();
+    let mut out = Vec::new();
+    for _ in 0..10 {
+        outbox.next(0, &mut out).await;
+    }
+    let page = outbox.stream(2, 1 << 24, None);
+    page.write(body(1000).into()).unwrap();
+    out.clear();
+    outbox.next(0, &mut out).await;
+    assert_eq!(out[0].stream_id, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sender_waits_for_room() {
+    let outbox = Outbox::new(1 << 20, true);
+    let send = outbox.stream(1, 1000, None);
+    let ready = || tokio::time::timeout(Duration::from_millis(200), send.ready());
+    send.write(body(1000).into()).unwrap();
+    assert!(ready().await.is_err(), "beyond the limit");
+    send.allow(1 << 30);
+    assert!(ready().await.is_ok());
+    send.write(body(MAX_QUEUED).into()).unwrap();
+    assert!(ready().await.is_err(), "too much waiting for a carrier");
+    let hog = outbox.stream(2, 1 << 30, None);
+    hog.write(body(1 << 20).into()).unwrap();
+    let other = outbox.stream(3, 1 << 30, None);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), other.ready())
+            .await
+            .is_err(),
+        "too much memory in use"
+    );
+    drop(hog);
+    other.ready().await;
+    send.close();
+    assert!(ready().await.is_ok());
+    assert!(send.write(Bytes::from_static(b"x")).is_err());
+}
+
+/// Everything `outbox` would send on `lane` without hearing anything back.
+async fn all_from(outbox: &Outbox, lane: u32) -> Vec<Frame> {
+    let mut all = Vec::new();
+    let mut out = Vec::new();
+    let wait = Duration::from_millis(10);
+    while tokio::time::timeout(wait, outbox.next(lane, &mut out))
+        .await
+        .is_ok()
+    {
+        all.append(&mut out);
+    }
+    all
+}
+
+#[tokio::test(start_paused = true)]
+async fn download_leaves_the_link_free_for_pages() {
+    let outbox = Outbox::new(1 << 24, true);
+    outbox.open_lane(0);
+    let download = outbox.stream(1, 1 << 24, None);
+    download.write(body(1 << 20).into()).unwrap();
+    let sent = all_from(&outbox, 0).await;
+    let bytes: usize = sent.iter().map(|f| f.payload.len()).sum();
+    // The first part counts as a page, because nobody can tell yet.
+    assert!(
+        (MIN_BULK..(256 << 10) + 2 * MAX_CHUNK_LEN).contains(&bytes),
+        "{bytes}"
+    );
+    let page = outbox.stream(2, 1 << 24, None);
+    page.write(body(50_000).into()).unwrap();
+    let sent = all_from(&outbox, 0).await;
+    assert!(sent.iter().all(|f| f.stream_id == 2));
+    assert_eq!(sent.iter().map(|f| f.payload.len()).sum::<usize>(), 50_000);
+}
+
+#[tokio::test(start_paused = true)]
+async fn small_replies_go_out_one_after_the_other() {
+    let outbox = Outbox::new(1 << 24, true);
+    outbox.open_lane(0);
+    let streams: Vec<_> = (1..=3)
+        .map(|id| {
+            let send = outbox.stream(id, 1 << 24, None);
+            send.write(body(15_000).into()).unwrap();
+            send
+        })
+        .collect();
+    let sent = all_from(&outbox, 0).await;
+    let order: Vec<u32> = sent.iter().map(|f| f.stream_id).collect();
+    assert!(order.is_sorted(), "{order:?}");
+    drop(streams);
+}
+
+#[tokio::test(start_paused = true)]
+async fn carrier_the_other_end_hears_nothing_from_is_avoided_until_it_speaks() {
+    let outbox = Outbox::new(1 << 24, true);
+    outbox.open_lane(0);
+    outbox.open_lane(1);
+    let first = outbox.stream(1, 1 << 24, None);
+    first.write(body(5000).into()).unwrap();
+    assert!(!all_from(&outbox, 0).await.is_empty());
+    outbox.lane_stalled(0, 0);
+    let second = outbox.stream(2, 1 << 24, None);
+    second.write(body(5000).into()).unwrap();
+    assert!(all_from(&outbox, 0).await.is_empty());
+    let ids: Vec<u32> = all_from(&outbox, 1)
+        .await
+        .iter()
+        .map(|f| f.stream_id)
+        .collect();
+    assert!(ids.contains(&1) && ids.contains(&2), "{ids:?}");
+    outbox.count_received(0, &Frame::ping(1, 1));
+    let third = outbox.stream(3, 1 << 24, None);
+    third.write(body(5000).into()).unwrap();
+    assert!(!all_from(&outbox, 0).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_end_that_acknowledges_nothing_cannot_fill_memory() {
+    let outbox = Outbox::new(1 << 24, true);
+    outbox.open_lane(1);
+    let mut out = Vec::new();
+    for sid in 0..=MAX_UNACKNOWLEDGED as u32 {
+        outbox.send(Frame::rst(sid));
+        if sid % 1000 == 0 {
+            assert!(outbox.next(1, &mut out).await);
+            out.clear();
+        }
+    }
+    assert!(!outbox.next(1, &mut out).await);
+}
