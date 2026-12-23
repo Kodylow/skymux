@@ -156,10 +156,12 @@ ask the client to load an address of its choice, or find out which pictures it h
 applies its usual egress rules to these requests. It gets the key with each request, but can load
 any address anyway.
 
-The browser asks for pictures as they come near the screen, so the relay, and the site when the
-relay asks it, can tell roughly how far someone scrolled in the first moments. The rest are loaded
-soon after, whether seen or not. Someone who only sees the encrypted link sees sizes and times, as
-with ordinary browsing. Sealed Express sends all pictures in the page, so it shows none of this.
+The relay sends a page's pictures without waiting for the browser, so a site sees the same requests
+whatever the reader does. The relay also learns which pictures the browser asks for, which depends
+on the size of the window and what the page hides. The browser asks when the page opens and not as
+someone scrolls, because browsers do not wait for scrolling on pages that may not run scripts. Someone who only
+sees the encrypted link sees sizes and times, as with ordinary browsing. Sealed Express sends all
+pictures in the page and asks for none.
 
 A page's form can reach only the proxy's `/find`, which the browser enforces through the page's
 content policy. The relay points a form there only if it is a search with one field to type in, sent

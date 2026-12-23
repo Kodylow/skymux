@@ -40,9 +40,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Faster
 
-- **Express pages load the pictures you can see first.** The browser asks for each picture as it
-  comes near the screen, and the rest follow quietly. Before, small previews of all of them came
-  first. Saved pages and sealed Express still carry every picture.
+- **Express pages load the pictures you can see first.** The relay sends
+  pictures in the order it guesses you will see them, and what your browser asks for moves to the
+  front. Before, small previews of all pictures came first, even of those in closed menus. Saved
+  pages and sealed Express work as before.
 - **A call no longer suffers from a download on the same Android phone.** SkyMux notices a call and
   leaves room for it in both directions. On a simulated satellite link with a download running, the
   call's added delay fell from about 200 ms to under 10 ms, and downloads slowed by about a fifth
