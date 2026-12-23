@@ -35,7 +35,8 @@ fn warn_untrusted_proxy() {
     WARNED.call_once(|| {
         warn!(
             "ignoring X-Forwarded-For from a proxy that is not trusted; if the relay runs behind \
-             one, list it in SKYMUX_TRUSTED_PROXIES so its users stop sharing one attempt limit"
+             one, list it in SKYMUX_TRUSTED_PROXIES so its users stop sharing one attempt limit. \
+             GET /debug/proxy with the operator token suggests the value"
         );
     });
 }
@@ -290,7 +291,12 @@ async fn handle_ws_relay_http(
         return;
     }
 
-    if method == "GET" && (path == "/debug/reports" || path == "/debug/latest") {
+    if method == "GET"
+        && matches!(
+            path.as_str(),
+            "/debug/reports" | "/debug/latest" | "/debug/proxy"
+        )
+    {
         let expected = format!("Bearer {auth_token}");
         let provided = headers
             .iter()
@@ -302,7 +308,20 @@ async fn handle_ws_relay_http(
             return;
         }
         auth_limiter.record_success(peer_ip).await;
-        let payload = if path == "/debug/latest" {
+        let payload = if path == "/debug/proxy" {
+            // Only ever describes the operator's own request, so no visitor's address shows.
+            let forwarded = headers
+                .iter()
+                .filter(|(k, _)| k == "x-forwarded-for")
+                .map(|(_, v)| v.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            let Ok(socket) = tcp.peer_addr() else { return };
+            config
+                .trusted_proxies
+                .explain(socket.ip(), &forwarded)
+                .to_string()
+        } else if path == "/debug/latest" {
             let latest = debug_store.latest().await.map(|r| r.to_json());
             serde_json::json!({ "ok": true, "report": latest }).to_string()
         } else {
@@ -374,14 +393,14 @@ async fn handle_ws_relay_http(
             }
         };
         let code = parsed.get("code").and_then(|v| v.as_str()).unwrap_or("");
-        if !pair_store.claim(code).await {
+        if let Err(refused) = pair_store.claim(code).await {
             claim_limiter.record_failure(peer_ip).await;
-            write_http_json(
-                tcp,
-                "401 Unauthorized",
-                "{\"ok\":false,\"error\":\"Invalid or expired pairing code\"}\n",
-            )
-            .await;
+            let payload = serde_json::json!({
+                "ok": false,
+                "error": refused.message(),
+                "reason": refused.reason(),
+            });
+            write_http_json(tcp, "401 Unauthorized", &format!("{payload}\n")).await;
             return;
         }
         claim_limiter.record_success(peer_ip).await;
@@ -496,7 +515,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
             };
             let head_raw = String::from_utf8_lossy(&peek_buf);
             let forwarded = forwarded_for(&head_raw);
-            if !forwarded.is_empty() && !config.trusted_proxies.contains(socket_ip) {
+            if !forwarded.is_empty() && !config.trusted_proxies.trusts(socket_ip) {
                 warn_untrusted_proxy();
             }
             let peer_ip = config.trusted_proxies.client_ip(socket_ip, &forwarded);

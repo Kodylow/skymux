@@ -60,8 +60,9 @@ mode from `SKYMUX_MODE`/deployment env:
   `POST /debug/report`.
 - **Front proxy → `relay-ws`** — TLS normally ends at a proxy, so every socket comes
   from one address. The relay believes `X-Forwarded-For` only from proxies listed in
-  `SKYMUX_TRUSTED_PROXIES` (addresses, CIDR ranges, or `private`). It takes the
-  right-most entry that is not itself a listed proxy. A listed proxy must append to or
+  `SKYMUX_TRUSTED_PROXIES` (addresses, CIDR ranges, or `private`), and takes the
+  right-most entry that is not itself a listed proxy. `hops:N` trusts a number of
+  proxies instead, which is only safe where clients cannot reach the relay directly. A listed proxy must append to or
   replace the header. With no list, the header is ignored and all users share one set
   of attempt limits; valid tokens and public pages still work, but junk pairing
   attempts can delay other people's pairing.
@@ -100,9 +101,11 @@ close that address to others: a failing pass backs off by pass and address toget
 and an address has a refilling budget of *different* unknown passes.
 
 Six-digit pairing codes are the weak secret. Each is random, single use, lives five
-minutes and dies after five wrong guesses, a 1 in 200,000 chance per code. Guesses are
-also limited per client. Someone who spends those five guesses can cancel a code that
-is waiting to be claimed; the operator then issues another.
+minutes and dies after twenty wrong guesses, a 1 in 50,000 chance per code. Guesses are
+also limited per client, to fewer than twenty in five minutes, so cancelling a waiting
+code takes more than one address. The relay says whether a code is unknown, expired,
+used or cancelled. That tells a guesser nothing useful, because a finished code never
+works again.
 
 ### Information Disclosure
 
