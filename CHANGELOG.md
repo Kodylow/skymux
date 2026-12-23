@@ -42,6 +42,9 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Faster
 
+- **Pages load much faster during an upload.** An upload also delays the reports about what has
+  arrived, and SkyMux took that for a full link and slowed the page down. On two simulated satellite
+  links, a heavy page during an upload now finishes in less than half of the time it took before.
 - **Pages finish sooner on links that lose a lot of data.** SkyMux no longer mistakes what waits
   behind a lost packet for a full link. On a simulated 2 Mbps satellite link that loses 6% of its
   packets, a heavy page finished about a tenth sooner.

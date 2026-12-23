@@ -11,7 +11,7 @@ use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use bytes::Bytes;
 use skymux_proto::session::{is_counted, Outbox};
@@ -78,7 +78,7 @@ fn run(streams: u32, lanes: u32, backlog: usize) -> (f64, f64) {
         }
         if unacknowledged.len() > backlog * sent.len() {
             for (lane, count) in unacknowledged.drain(..sent.len()) {
-                outbox.acknowledge(lane, count, Duration::ZERO);
+                outbox.acknowledge(lane, count, None);
             }
         }
     }
