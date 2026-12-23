@@ -29,8 +29,10 @@ is rejected.
 
 Do these in order. A crates.io version can't be replaced or deleted, so it comes last.
 
-1. Tag the merged commit. The release workflow builds the apps and archives and creates the GitHub
-   release.
+1. Tag the merged commit. The release workflow builds the apps, archives and relay image, creates the
+   GitHub release, then publishes the image as `ghcr.io/kodylow/skymux-relay`. After the first
+   release only, make that package public in its settings on GitHub, or `deploy/install.sh` can't
+   download it.
 
    ```bash
    git switch main && git pull
