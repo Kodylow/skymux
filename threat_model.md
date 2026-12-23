@@ -182,6 +182,13 @@ of that user can read them or open the list. On a phone, where any app can open 
 the list is served only to the SkyMux app; another app could still ask for one exact address and
 see from the answer whether it was saved.
 
+The client also keeps pieces of recent Express pages, in memory only and for up to an hour, and
+names them to the relay when the next page of the same site is opened. The relay learns nothing
+from the names that it did not know when it sent the pieces, and stores nothing for this. Another
+app on the device that can open the local address could guess from the loading time that a site was
+visited within the hour. Sealed Express names no pieces, because the size of the answer would show
+a repeat visit to whoever carries it.
+
 ### Elevation of Privilege / SSRF
 
 Every caller-influenced outbound connection from the relay, and every diagnostics
