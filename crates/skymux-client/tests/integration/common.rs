@@ -1,6 +1,6 @@
 use anyhow::Result;
 use skymux_core::{CarrierPool, PoolConfig};
-use skymux_proto::{
+use skymux_net::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
     EgressPolicy,
 };

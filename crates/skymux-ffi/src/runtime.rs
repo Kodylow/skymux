@@ -5,7 +5,7 @@ use skymux_client::{
     compare_with_direct, run_ab_probe, run_client_listeners, DEFAULT_PROBE_TIMEOUT,
 };
 use skymux_core::{CarrierPool, DeviceEvent};
-use skymux_proto::{build_client_tls_config, EgressPolicy};
+use skymux_net::{build_client_tls_config, EgressPolicy};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};

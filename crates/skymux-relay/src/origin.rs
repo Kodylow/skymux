@@ -125,7 +125,7 @@ impl EdgeUpstream {
             .map_err(|_| anyhow!("origin connect timed out"))??;
         let _ = tcp.set_nodelay(true);
         let io: Box<dyn OriginIo> = if req.https {
-            let name: ServerName<'static> = skymux_proto::parse_server_name(&req.host)?;
+            let name: ServerName<'static> = skymux_net::parse_server_name(&req.host)?;
             let handshake = TlsConnector::from(self.tls.clone()).connect(name, tcp);
             match tokio::time::timeout(STAGE_TIMEOUT, handshake).await {
                 Ok(Ok(tls)) => Box::new(tls),

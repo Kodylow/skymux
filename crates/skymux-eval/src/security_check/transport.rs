@@ -3,7 +3,8 @@
 use super::{send_raw_http, skymux_cmd, ChildCleanup};
 use crate::{free_port, wait_port};
 use anyhow::{anyhow, ensure, Result};
-use skymux_proto::{read_frame, EgressPolicy, MAX_FRAME_LEN};
+use skymux_net::EgressPolicy;
+use skymux_proto::{read_frame, MAX_FRAME_LEN};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::Stdio;

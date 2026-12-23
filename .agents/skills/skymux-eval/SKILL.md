@@ -16,6 +16,23 @@ cargo build --release --locked -p skymux
 includes the link profile it used. `skymux eval-geo --help` lists the current options, and the code is
 in `crates/skymux-eval`.
 
+It also sends the same requests without SkyMux and through Direct Mode. Its link ends every TCP
+connection locally, so it shows round trips saved but not slow start, socket buffer limits or loss
+recovery. For those, and for anything about throughput, use `skymux-bench`:
+
+```sh
+cargo build --release --locked -p skymux-eval --bin skymux-bench
+./target/release/skymux-bench loopback 5 loopback.json          # about 1 minute
+sudo ./target/release/skymux-bench satellite 3 satellite.json   # about 4 minutes, Linux only
+```
+
+- `loopback` gives throughput, CPU and allocations per byte for the relay and the client, and the time
+  to open a connection.
+- `satellite` sends real packets across a 600 ms link with a bottleneck, loss and frozen carriers.
+- Read the `failed` rows first.
+- Compare runs only where the recorded `rmem_max` and `wmem_max` match. Stock Linux has 212992, which
+  is what most relays run with.
+
 ## Comparing two versions
 
 1. Build both versions the same way, on the same machine. Leave `CARGO_INCREMENTAL` unset or 0: it can

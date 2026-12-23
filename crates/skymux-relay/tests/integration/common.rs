@@ -1,7 +1,7 @@
-use skymux_proto::{
+use skymux_net::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
-    PROTO_MAGIC,
 };
+use skymux_proto::PROTO_MAGIC;
 use skymux_relay::{run_relay, RelayConfig};
 use std::future::{poll_fn, Future};
 use std::net::SocketAddr;

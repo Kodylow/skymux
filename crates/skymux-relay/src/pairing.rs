@@ -1,5 +1,5 @@
 use anyhow::{anyhow, Result};
-use skymux_proto::security::constant_time_eq;
+use skymux_net::constant_time_eq;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 

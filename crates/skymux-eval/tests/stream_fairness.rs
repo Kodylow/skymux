@@ -11,7 +11,7 @@
 use skymux_core::{CarrierPool, MuxStream, PoolConfig, StreamEvent};
 use skymux_eval::geo_sim::{GeoLinkSimulator, LinkProfile};
 use skymux_eval::{free_port, wait_port, TempDir};
-use skymux_proto::{
+use skymux_net::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, EgressPolicy,
 };
 use skymux_relay::{run_relay, RelayConfig};

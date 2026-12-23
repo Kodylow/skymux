@@ -8,11 +8,13 @@
 use anyhow::{anyhow, bail, Context, Result};
 use bytes::Bytes;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use skymux_net::{
+    build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
+    EgressPolicy,
+};
 use skymux_proto::flow::SendCredit;
 use skymux_proto::{
-    build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
-    read_frame, write_frame, EgressPolicy, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN,
-    PROTO_MAGIC,
+    read_frame, write_frame, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN, PROTO_MAGIC,
 };
 use skymux_relay::{run_relay, run_ws_relay, RelayConfig};
 use std::net::SocketAddr;

@@ -4,9 +4,8 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
-use skymux_proto::{
-    write_frames, Frame, FrameReader, FrameType, SendQueue, BULK_QUEUE_FRAMES, MAX_CHUNK_LEN,
-};
+use skymux_net::SendQueue;
+use skymux_proto::{write_frames, Frame, FrameReader, FrameType, BULK_QUEUE_FRAMES, MAX_CHUNK_LEN};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, Mutex};
@@ -59,6 +58,7 @@ impl CarrierPool {
                 rtt_var_ms: initial_rtt / 2.0,
                 rtt_sampled: false,
                 acked_bytes: 0,
+                last_acked: Instant::now(),
                 last_rx: Instant::now(),
                 pending_ping_sent: None,
                 congestion_control,

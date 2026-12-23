@@ -20,6 +20,8 @@ plutil -replace CFBundleExecutable -string SkyMux "$APP/Info.plist"
 plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP/Info.plist"
 plutil -replace CFBundleName -string SkyMux "$APP/Info.plist"
 plutil -replace CFBundleDevelopmentRegion -string en "$APP/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$(../../scripts/version.sh)" "$APP/Info.plist"
+plutil -replace CFBundleVersion -string 1 "$APP/Info.plist"
 
 DEVICE="$(xcrun simctl list devices available -j | plutil -extract devices json -o - - |
   grep -oE '"name" ?: ?"iPhone [0-9]+"' | head -1 | cut -d'"' -f4)"

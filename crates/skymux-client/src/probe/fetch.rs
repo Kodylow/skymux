@@ -4,7 +4,7 @@ use crate::config::MAX_PROBE_RESPONSE_BYTES;
 use crate::probe::url::ParsedProbeUrl;
 use crate::probe::{remaining_timeout, ProbeError};
 use rustls::{ClientConfig, RootCertStore};
-use skymux_proto::parse_server_name;
+use skymux_net::parse_server_name;
 use std::io::ErrorKind;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};

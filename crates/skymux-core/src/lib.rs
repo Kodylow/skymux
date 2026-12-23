@@ -1,9 +1,9 @@
+mod activity;
 mod carrier;
 mod config;
 mod metrics;
 mod pool;
 mod redaction;
-pub mod spki;
 mod stream;
 mod ws_io;
 
