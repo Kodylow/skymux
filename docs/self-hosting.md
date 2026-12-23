@@ -42,7 +42,7 @@ Check it from another machine:
 curl https://relay.example.com/health
 ```
 
-The reply starts with `{"ok":true`.
+The reply contains `"ok":true`.
 
 ### Count each visitor separately
 

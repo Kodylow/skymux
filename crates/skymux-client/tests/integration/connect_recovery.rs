@@ -10,7 +10,7 @@ use skymux_core::{CarrierPool, ConnectFailureReason, PoolConfig};
 use skymux_net::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
 };
-use skymux_relay::{run_relay, run_ws_relay, RelayConfig};
+use skymux_relay::{run_relay, run_ws_relay, NoApp, RelayConfig};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -99,6 +99,7 @@ async fn rejected_token_is_reported_without_getting_the_address_blocked() {
             ..RelayConfig::default()
         },
         TOKEN.to_string(),
+        Arc::new(NoApp),
     ))
     .await;
     let get = format!("GET /healthz HTTP/1.1\r\nHost: {relay}\r\nConnection: close\r\n\r\n");

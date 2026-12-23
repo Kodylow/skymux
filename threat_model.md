@@ -13,6 +13,8 @@ Cargo workspace:
 - `skymux-core` — the client carrier pool / scheduler / metrics.
 - `skymux-relay` — the ground relay (`skymux relay`: a WebSocket relay with a token, or mTLS with certificates) that
   performs the actual egress to the public internet.
+- `skymux-service` — the website, paid passes and problem reports that `skymux relay` adds to it.
+  The relay checks the operator token before it hands over an operator-only request.
 - `skymux-client` — local SOCKS5 (`:1080`), HTTP CONNECT (`:8080`), 1-RTT Zstd
   "Edge" accelerator, and a local **control API** (`:19840`) that backs the
   Flight Deck dashboard.
@@ -84,8 +86,10 @@ mode from `SKYMUX_MODE`/deployment env:
 ## Scan Anchors
 
 - Internet entry points: `crates/skymux-eval/src/preview/` (Preview gateway) and
-  `crates/skymux-relay/src/ws_http.rs` (`run_ws_relay`).
-- Relay sign-in: `trusted_proxy.rs`, `device_token.rs`, `pass_auth.rs`, `pairing.rs`, `auth.rs`.
+  `crates/skymux-relay/src/ws_http.rs` (`run_ws_relay`), which passes other HTTP requests to
+  `crates/skymux-service/src/service.rs`.
+- Relay sign-in: `trusted_proxy.rs`, `device_token.rs`, `pairing.rs`, `auth.rs`, and `passes.rs` in
+  `skymux-service`.
 - SSRF enforcement: `crates/skymux-net/src/egress.rs`, applied by
   `select_allowed_addr` in the relay's `stream.rs` and `edge.rs`, and by the
   client's `probe/`.

@@ -42,7 +42,8 @@ The [GitHub workflows](../.github/workflows) build the Android and Mac apps, and
 | `crates/skymux-proto` | Message format and flow control |
 | `crates/skymux-net` | TLS setup, rules for allowed destinations, rate limits, socket tuning |
 | `crates/skymux-core` | Carriers, scheduling, freeze detection |
-| `crates/skymux-relay` | Relay, pairing codes, website and payments |
+| `crates/skymux-relay` | Relay and pairing codes |
+| `crates/skymux-service` | Website, passes, payments and problem reports |
 | `crates/skymux-client` | Local proxy, Direct Mode, dashboard |
 | `crates/skymux-cli` | The `skymux` command |
 | `crates/skymux-ffi` | Library used by the mobile apps |

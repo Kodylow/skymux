@@ -15,7 +15,11 @@
     },
     "skymux-relay": {
       "layer": "Tunnels",
-      "modules": [["trusted_proxy"], ["web"], ["public_tls"], ["db"], ["config"], ["auth"], ["ws_io"], ["origin"], ["dns"], ["edge"], ["express"], ["stream"], ["carrier"], ["debug_reports"], ["pairing"], ["billing"], ["pass_auth"], ["device_token"], ["downloads"], ["ws_http"]]
+      "modules": [["trusted_proxy"], ["config"], ["auth"], ["http"], ["app"], ["ws_io"], ["origin"], ["dns"], ["edge"], ["express"], ["stream"], ["carrier"], ["pairing"], ["device_token"], ["ws_http"]]
+    },
+    "skymux-service": {
+      "layer": "Features",
+      "modules": [["public_tls"], ["web"], ["db"], ["downloads"], ["reports"], ["billing"], ["passes"], ["service"]]
     },
     "skymux-client": {
       "layer": "Features",

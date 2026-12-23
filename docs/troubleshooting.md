@@ -3,7 +3,7 @@
 ## Nothing loads
 
 1. Turn SkyMux off and open any website. If the airline's sign-in page appears, sign in first, then turn SkyMux on.
-2. If the Wi-Fi works without SkyMux, check your relay: `curl https://relay.example.com/health` should answer with `{"ok":true`.
+2. If the Wi-Fi works without SkyMux, check your relay: `curl https://relay.example.com/health` should answer with `"ok":true`.
 3. If the relay does not answer, use Direct Mode on Android, or turn SkyMux off.
 
 If a laptop has no internet after SkyMux stops, its proxy is still set. Run `skymux macos-proxy off` on a Mac. Elsewhere, remove the proxy in your network settings.
