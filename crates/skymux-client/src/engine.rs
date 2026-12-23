@@ -15,6 +15,7 @@ use crate::proxy::express::{
 use crate::proxy::http::handle_http;
 use crate::proxy::socks5::handle_socks5;
 use crate::proxy::{accept_loop, Route};
+use crate::window::Window;
 use anyhow::{anyhow, Context, Result};
 use skymux_core::{AbProbeRun, DeviceEvent};
 use skymux_net::{EgressPolicy, PerIpRateLimiter};
@@ -30,6 +31,15 @@ use tracing::{info, warn};
 /// Direct Mode opens a socket for every connection. Through a relay they share a few.
 const MAX_DIRECT_CONNS: usize = 512;
 
+/// How a browser opens a window whose encryption ends in SkyMux.
+#[derive(Debug, Clone)]
+pub struct WindowAccess {
+    /// The window's proxy.
+    pub proxy: SocketAddr,
+    /// The hash of the one key that the browser has to accept, for this window only.
+    pub key_hash: String,
+}
+
 /// A running SkyMux. Dropping it closes every listener; connections already open carry on until
 /// they end or the runtime stops.
 pub struct Engine {
@@ -39,6 +49,7 @@ pub struct Engine {
     probe_policy: Arc<EgressPolicy>,
     probe_timeout: Duration,
     pages: LocalPages,
+    window: Option<WindowAccess>,
     servers: JoinSet<()>,
 }
 
@@ -64,6 +75,18 @@ impl Engine {
         let accel = match &cfg.accel_listen {
             Some(addr) => Some(bind_proxy("1-RTT Edge", addr, has_login).await?),
             None => None,
+        };
+        let window = match (&cfg.window_listen, &mode) {
+            (None, _) => None,
+            (Some(_), Mode::Direct(_)) => return Err(anyhow!("the SkyMux window needs a relay")),
+            (Some(addr), Mode::Relay(pool)) => {
+                let (listener, proxy) = bind(addr).await?;
+                if !is_loopback_ip(proxy.ip()) {
+                    return Err(anyhow!("the SkyMux window is only for this device"));
+                }
+                let ca = cfg.window_ca_cert.as_deref();
+                Some((listener, proxy, Arc::new(Window::new(pool.clone(), ca)?)))
+            }
         };
         let proxies = Proxies {
             socks: socks_addr,
@@ -117,6 +140,12 @@ impl Engine {
             saved: cfg.saved_pages,
             recent: RecentPages::default(),
         };
+        let window = window.map(|(listener, proxy, window)| {
+            let slots = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
+            spawn_http(&mut servers, &window, listener, &slots, &None, &pages);
+            let key_hash = window.key_hash().to_string();
+            WindowAccess { proxy, key_hash }
+        });
         match &mode {
             Mode::Relay(pool) => {
                 let slots = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
@@ -173,6 +202,7 @@ impl Engine {
             probe_policy,
             probe_timeout: cfg.probe_timeout,
             pages,
+            window,
             servers,
         })
     }
@@ -180,6 +210,11 @@ impl Engine {
     /// Where the proxies ended up, which matters when a port was given as 0.
     pub fn proxies(&self) -> &Proxies {
         &self.proxies
+    }
+
+    /// How to open the SkyMux window, if [`ClientListenConfig::window_listen`] is set.
+    pub fn window(&self) -> Option<&WindowAccess> {
+        self.window.as_ref()
     }
 
     /// Carries connections that reach SkyMux as packets instead of through its proxies.

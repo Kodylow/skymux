@@ -18,10 +18,10 @@ const MAX_REDIRECTS: usize = 5;
 const MAX_UNPACKED_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone)]
-pub(super) struct Response {
-    pub(super) status: u16,
+pub(crate) struct Response {
+    pub(crate) status: u16,
     pub(super) head: Head,
-    pub(super) body: Bytes,
+    pub(crate) body: Bytes,
 }
 
 impl Response {
@@ -43,7 +43,7 @@ impl Response {
         })
     }
 
-    pub(super) fn header(&self, name: &str) -> &str {
+    pub(crate) fn header(&self, name: &str) -> &str {
         self.head.header(name).unwrap_or("")
     }
 }
@@ -79,9 +79,9 @@ pub(super) struct BrowserRequest {
 /// Loads the parts of one page. It sends no cookies and nothing else about the reader except what
 /// the request names.
 #[derive(Clone)]
-pub(super) struct Loader {
-    pub(super) origin: OriginFetcher,
-    pub(super) headers: Vec<(String, String)>,
+pub(crate) struct Loader {
+    pub(crate) origin: OriginFetcher,
+    pub(crate) headers: Vec<(String, String)>,
 }
 
 impl Loader {
@@ -92,7 +92,7 @@ impl Loader {
     }
 
     /// Load `url`, following redirects. Returns the final URL, or a sentence for the reader.
-    pub(super) async fn load(
+    pub(crate) async fn load(
         &self,
         mut url: Url,
         max_bytes: usize,
@@ -163,7 +163,7 @@ impl Loader {
     }
 
     /// Load something the page can do without.
-    pub(super) async fn load_part(self, url: Url, max_bytes: usize) -> Option<Response> {
+    pub(crate) async fn load_part(self, url: Url, max_bytes: usize) -> Option<Response> {
         let loaded = tokio::time::timeout(PART_TIMEOUT, self.load(url, max_bytes)).await;
         let (_, resp) = loaded.ok()?.ok()?;
         (resp.status == 200).then_some(resp)

@@ -1,0 +1,176 @@
+//! Answers the requests of the browser window.
+
+use super::origins::{Body, BoxError, OriginError};
+use super::Window;
+use anyhow::Result;
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Body as _, Incoming};
+use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
+use hyper::http::request;
+use hyper::server::conn::http2;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use std::convert::Infallible;
+use std::sync::Arc;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Notify;
+use tracing::debug;
+
+/// Chrome's own limit for one connection to a site.
+const MAX_REQUESTS: u32 = 256;
+const UPLOAD_WINDOW: u32 = 1024 * 1024;
+const FAILED: &str = "<!doctype html><meta charset=utf-8><meta name=viewport \
+    content=\"width=device-width\"><title>Can't reach this site</title>\
+    <body style=\"font:16px system-ui;margin:15vh auto;max-width:30em;padding:0 1em\">\
+    <h1 style=\"font-size:1.4em\">Can't reach this site</h1>\
+    <p>SkyMux couldn't connect to it. Check the address and your connection, then reload.</p>";
+
+/// Between two connections of a request only. HTTP/2 has no such headers.
+const HOP_BY_HOP: [HeaderName; 6] = [
+    header::CONNECTION,
+    header::TRANSFER_ENCODING,
+    header::UPGRADE,
+    header::PROXY_AUTHENTICATE,
+    header::PROXY_AUTHORIZATION,
+    // Offers other ways to reach the site, which do not lead through SkyMux.
+    header::ALT_SVC,
+];
+
+/// One connection of the browser, to one host.
+struct Visit {
+    window: Arc<Window>,
+    host: String,
+    /// Asks the browser to connect again.
+    leave: Notify,
+}
+
+pub(super) async fn serve(
+    window: Arc<Window>,
+    browser: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    host: String,
+) -> Result<()> {
+    let visit = Arc::new(Visit {
+        window,
+        host,
+        leave: Notify::new(),
+    });
+    let answering = visit.clone();
+    let answer = service_fn(move |request| {
+        let visit = answering.clone();
+        async move { Ok::<_, Infallible>(visit.answer(request).await) }
+    });
+    let connection = http2::Builder::new(TokioExecutor::new())
+        .max_concurrent_streams(MAX_REQUESTS)
+        .initial_stream_window_size(UPLOAD_WINDOW)
+        .initial_connection_window_size(4 * UPLOAD_WINDOW)
+        .serve_connection(TokioIo::new(browser), answer);
+    tokio::pin!(connection);
+    tokio::select! {
+        ended = connection.as_mut() => return Ok(ended?),
+        () = visit.leave.notified() => connection.as_mut().graceful_shutdown(),
+    }
+    Ok(connection.await?)
+}
+
+fn has(headers: &HeaderMap, name: &str, value: &str) -> bool {
+    headers.get(name).is_some_and(|v| v == value)
+}
+
+fn page(status: StatusCode, text: &'static str) -> Response<Body> {
+    let body = Full::new(Bytes::from_static(text.as_bytes()));
+    let mut response = Response::new(body.map_err(|never| match never {}).boxed_unsync());
+    *response.status_mut() = status;
+    let html = HeaderValue::from_static("text/html; charset=utf-8");
+    response.headers_mut().insert(header::CONTENT_TYPE, html);
+    response
+}
+
+impl Visit {
+    async fn answer(&self, request: Request<Incoming>) -> Response<Body> {
+        if request.uri().host() != Some(&self.host) || request.method() == Method::CONNECT {
+            return page(StatusCode::MISDIRECTED_REQUEST, "");
+        }
+        let (mut head, body) = request.into_parts();
+        for name in HOP_BY_HOP {
+            head.headers.remove(name);
+        }
+        let is_page = head.method == Method::GET
+            && has(&head.headers, "sec-fetch-mode", "navigate")
+            && has(&head.headers, "sec-fetch-dest", "document");
+        let window = &self.window;
+        if is_page {
+            let (ahead, origins) = (&window.ahead, &window.origins);
+            ahead.page_opened(&self.host, &head.headers, origins);
+        } else if head.method == Method::GET {
+            if let Some(answer) = window
+                .ahead
+                .take(&head.uri.to_string(), &head.headers)
+                .await
+            {
+                return for_browser(answer);
+            }
+        }
+        // A site may close a connection just as it is used. Browsers ask again too.
+        let again = (head.method == Method::GET && body.is_end_stream()).then(|| head.clone());
+        let body = body.map_err(BoxError::from).boxed_unsync();
+        let url = head.uri.clone();
+        let answered = match (self.ask(head, body).await, again) {
+            (Err(OriginError::Failed(e)), Some(head)) => {
+                debug!("asking a site again: {e:#}");
+                let nothing = http_body_util::Empty::new();
+                let nothing = nothing.map_err(|never| match never {}).boxed_unsync();
+                self.ask(head, nothing).await
+            }
+            (answered, _) => answered,
+        };
+        match answered {
+            // The site wants to see for itself which browser this is.
+            Ok(answer) if is_page && has(answer.headers(), "cf-mitigated", "challenge") => {
+                self.leave_alone(&url)
+            }
+            Ok(answer) => for_browser(answer),
+            Err(OriginError::LeaveToBrowser) if is_page => self.leave_alone(&url),
+            Err(e) => {
+                debug!("a site did not answer: {e:?}");
+                if matches!(e, OriginError::LeaveToBrowser) {
+                    self.leave();
+                }
+                page(StatusCode::BAD_GATEWAY, FAILED)
+            }
+        }
+    }
+
+    async fn ask(&self, head: request::Parts, body: Body) -> Result<Response<Body>, OriginError> {
+        let request = Request::from_parts(head, body);
+        self.window.origins.send(&self.host, request).await
+    }
+
+    fn leave(&self) -> bool {
+        let is_new = self.window.left_alone().insert(self.host.clone());
+        self.leave.notify_one();
+        is_new
+    }
+
+    /// Has the browser open `url` again over a connection of its own.
+    fn leave_alone(&self, url: &hyper::Uri) -> Response<Body> {
+        let to = HeaderValue::try_from(url.to_string());
+        let (true, Ok(to)) = (self.leave(), to) else {
+            return page(StatusCode::BAD_GATEWAY, FAILED);
+        };
+        let mut response = page(StatusCode::TEMPORARY_REDIRECT, "");
+        response.headers_mut().insert(header::LOCATION, to);
+        let forget = HeaderValue::from_static("no-store");
+        response.headers_mut().insert(header::CACHE_CONTROL, forget);
+        response
+    }
+}
+
+fn for_browser(mut answer: Response<Body>) -> Response<Body> {
+    for name in HOP_BY_HOP {
+        answer.headers_mut().remove(name);
+    }
+    *answer.version_mut() = hyper::Version::HTTP_2;
+    answer
+}

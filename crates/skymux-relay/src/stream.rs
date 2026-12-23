@@ -1,6 +1,8 @@
+use crate::ahead;
 use crate::config::RelayConfig;
 use crate::dns::DnsCache;
-use crate::edge::select_allowed_addr;
+use crate::edge::{select_allowed_addr, OriginFetcher};
+use crate::owner::Owner;
 use crate::session::RelayStream;
 use bytes::{Bytes, BytesMut};
 use skymux_net::tune_tcp_stream;
@@ -13,7 +15,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::ReadHalf;
 use tokio::net::{TcpStream, ToSocketAddrs};
-use tracing::warn;
+use tracing::{debug, warn};
 
 const MIN_READ_LEN: usize = 16 * 1024;
 
@@ -48,7 +50,7 @@ pub(crate) async fn run_target_stream(
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
 ) {
-    let Some(mut target) = connect_target(&host, port, &config, &dns_cache).await else {
+    let Some(target) = connect_target(&host, port, &config, &dns_cache).await else {
         stream.control(Frame::rst(stream.id));
         return;
     };
@@ -56,6 +58,51 @@ pub(crate) async fn run_target_stream(
         stream.send.mark_as_page();
     }
     stream.control(Frame::new(FrameType::OpenOk, stream.id, Bytes::new()));
+    carry(&stream, target).await;
+}
+
+/// Answers a device that asks ahead, and carries the connection it wants, if any.
+pub(crate) async fn run_ahead_stream(
+    stream: Arc<RelayStream>,
+    session: u64,
+    owner: Owner,
+    origin: OriginFetcher,
+) {
+    stream.control(Frame::new(FrameType::OpenOk, stream.id, Bytes::new()));
+    match ahead::answer(&stream, session, owner, &origin).await {
+        Ok(None) => {
+            stream.send.finish();
+            stream.send.finished().await;
+        }
+        Ok(Some(wanted)) => {
+            let connected = connect_ahead(&stream, wanted, &origin).await;
+            match connected {
+                Some(target) => carry(&stream, target).await,
+                None => stream.control(Frame::rst(stream.id)),
+            }
+        }
+        Err(e) => {
+            debug!(error = %e, "asking ahead failed");
+            stream.control(Frame::rst(stream.id));
+        }
+    }
+}
+
+async fn connect_ahead(
+    stream: &RelayStream,
+    wanted: ahead::Connection,
+    origin: &OriginFetcher,
+) -> Option<TcpStream> {
+    let name = ahead::announcement(&wanted.host)?;
+    let (config, dns) = (&origin.config, &origin.dns_cache);
+    let mut target = connect_target(&wanted.host, 443, config, dns).await?;
+    target.write_all(&wanted.hello).await.ok()?;
+    stream.send.write(name).ok()?;
+    Some(target)
+}
+
+/// Moves bytes until either end is done with the stream.
+async fn carry(stream: &RelayStream, mut target: TcpStream) {
     let (t_rd, mut t_wr) = target.split();
 
     // Pump carrier -> target. Finishing (FIN or a dead origin) only closes this direction.

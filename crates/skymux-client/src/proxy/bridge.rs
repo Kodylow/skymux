@@ -47,7 +47,7 @@ impl Route for CarrierPool {
 }
 
 /// Moves bytes between an app's connection and a stream until both are done.
-pub(super) async fn bridge_stream<S: AppStream>(
+pub(crate) async fn bridge_stream<S: AppStream>(
     local: S,
     mut mux: MuxStream,
     initial_payload: Option<Vec<u8>>,

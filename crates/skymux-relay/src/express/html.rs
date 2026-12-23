@@ -161,7 +161,7 @@ fn text_length(html: &[u8]) -> TextLength {
 }
 
 /// The page as UTF-8, whatever encoding it came in.
-fn decode(body: &[u8], content_type: &str) -> String {
+pub(crate) fn decode(body: &[u8], content_type: &str) -> String {
     let label = |s: &str| {
         let at = s.to_ascii_lowercase().find("charset=")? + "charset=".len();
         let value = s[at..].trim_start_matches(['"', '\'', ' ']);

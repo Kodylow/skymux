@@ -10,14 +10,14 @@
 #[cfg_attr(not(target_os = "linux"), path = "no_browser.rs")]
 mod browser;
 mod build;
-mod cpu;
-mod css;
-mod html;
+pub(crate) mod cpu;
+pub(crate) mod css;
+pub(crate) mod html;
 mod images;
-mod loader;
+pub(crate) mod loader;
 mod pieces;
 mod sink;
-mod sources;
+pub(crate) mod sources;
 #[cfg(test)]
 mod tests;
 

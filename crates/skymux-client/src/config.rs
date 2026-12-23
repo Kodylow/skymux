@@ -3,6 +3,7 @@ use crate::saved::SavedPages;
 use rustls::ServerConfig;
 use skymux_net::{EgressPolicy, EnclaveTrust};
 use std::net::{IpAddr, Ipv4Addr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,6 +43,11 @@ pub struct ClientListenConfig {
     pub http_listen: String,
     pub accel_listen: Option<String>,
     pub control_listen: Option<String>,
+    /// A proxy for one browser window whose encryption ends in SkyMux on this device. See
+    /// [`Engine::window`](crate::Engine::window).
+    pub window_listen: Option<String>,
+    /// A file with certificates to trust besides the usual ones when it connects to websites.
+    pub window_ca_cert: Option<PathBuf>,
     /// Let the HTTP proxy connect directly whenever the relay is down or doesn't carry the port.
     /// For phones, where the proxy serves every app and a dead relay would cut them all off.
     pub http_falls_back: bool,
@@ -99,6 +105,8 @@ impl Default for ClientListenConfig {
             http_listen: "127.0.0.1:8080".to_string(),
             accel_listen: Some("127.0.0.1:8081".to_string()),
             control_listen: Some("127.0.0.1:19840".to_string()),
+            window_listen: None,
+            window_ca_cert: None,
             http_falls_back: false,
             saved_pages: None,
             express_loader: ExpressLoader::default(),

@@ -1,5 +1,6 @@
 //! The ground end of a SkyMux tunnel. Payments, pages and reports plug in through [`App`].
 
+mod ahead;
 mod app;
 mod auth;
 #[cfg(target_os = "linux")]

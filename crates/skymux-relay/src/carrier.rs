@@ -6,11 +6,12 @@ use crate::express;
 use crate::origin::EdgeUpstream;
 use crate::owner::Owner;
 use crate::session::{Membership, Opened, Sessions};
-use crate::stream::run_target_stream;
+use crate::stream::{run_ahead_stream, run_target_stream};
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use rustls::ServerConfig;
 use skymux_net::{tune_tcp_stream, HostCongestionControl};
+use skymux_proto::ahead::AHEAD_HOST;
 use skymux_proto::express::SEALED_HOST;
 use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, PROTO_MAGIC};
 use std::net::SocketAddr;
@@ -340,6 +341,11 @@ where
                     };
                     match (opened, open) {
                         // Frames that follow at once wait in the stream while it connects.
+                        (Opened::New(stream), Some(open)) if open.host == AHEAD_HOST => {
+                            let (owner, origin) = (owner.clone(), origin.clone());
+                            session
+                                .run(sid, run_ahead_stream(stream, session.number, owner, origin));
+                        }
                         (Opened::New(stream), Some(open)) => {
                             let slot = if open.host == SEALED_HOST {
                                 let Some(slot) = sessions.sealed.enter(&owner) else {

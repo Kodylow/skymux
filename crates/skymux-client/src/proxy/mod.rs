@@ -12,6 +12,7 @@ mod route;
 pub(crate) mod socks5;
 
 pub(crate) use accept::accept_loop;
+pub(crate) use bridge::bridge_stream;
 pub(crate) use head::read_proxy_head;
 pub(crate) use request::{Body, HttpClient, PlainRequest};
 pub(crate) use route::Route;

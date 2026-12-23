@@ -1,4 +1,5 @@
 mod args;
+mod browser_window;
 mod config;
 mod connect;
 mod doctor;

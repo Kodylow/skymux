@@ -213,6 +213,19 @@ pub(crate) struct ConnectArgs {
     /// Send this whole Mac's traffic through SkyMux, and put its proxy settings back at the end
     #[arg(long, conflicts_with_all = ["lan_share", "proxy_auth", "proxy_auth_file", "control_tls_cert"])]
     pub(crate) whole_mac: bool,
+    /// Open a browser window in which pages start sooner. Encryption ends in SkyMux on this
+    /// computer instead of in the browser, and the relay still can't read the pages
+    #[arg(long, conflicts_with = "direct")]
+    pub(crate) window: bool,
+    /// The browser to open the window with (Chrome, Edge, Brave or Chromium)
+    #[arg(long, value_name = "PATH", requires = "window", hide_short_help = true)]
+    pub(crate) window_browser: Option<PathBuf>,
+    /// Address for the window's own proxy (picked for you with --window)
+    #[arg(long, conflicts_with = "direct", hide_short_help = true)]
+    pub(crate) window_listen: Option<String>,
+    /// Trust the certificates in this file too when the window connects to websites
+    #[arg(long, value_name = "FILE", hide_short_help = true)]
+    pub(crate) window_ca_cert: Option<PathBuf>,
     /// Address for the SOCKS5 proxy
     #[arg(long, default_value = "127.0.0.1:1080")]
     pub(crate) socks_listen: String,

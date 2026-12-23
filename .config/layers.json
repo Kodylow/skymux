@@ -3,7 +3,7 @@
   "crates": {
     "skymux-proto": {
       "layer": "Contracts",
-      "modules": ["api", "express", "frame", "flow", "slots", "session"]
+      "modules": ["ahead", "api", "express", "frame", "flow", "slots", "session"]
     },
     "skymux-net": {
       "layer": "Foundations",
@@ -15,7 +15,7 @@
     },
     "skymux-relay": {
       "layer": "Tunnels",
-      "modules": ["trusted_proxy", "config", "auth", "http", "app", "ws_io", "vsock", "origin", "dns", "edge", "bridge", "owner", "session", "express", "sealed", "nitro", "stream", "carrier", "pairing", "device_token", "ws_http"]
+      "modules": ["trusted_proxy", "config", "auth", "http", "app", "ws_io", "vsock", "origin", "dns", "edge", "bridge", "owner", "session", "express", "ahead", "sealed", "nitro", "stream", "carrier", "pairing", "device_token", "ws_http"]
     },
     "skymux-service": {
       "layer": "Features",
@@ -23,7 +23,7 @@
     },
     "skymux-client": {
       "layer": "Features",
-      "modules": ["auth", "app_stream", "cache", "lan_share", "pac", "saved", "config", "proxy", "direct", "app_traffic", "probe", "recorder", "mode", "control", "engine"]
+      "modules": ["auth", "app_stream", "cache", "lan_share", "pac", "saved", "config", "proxy", "window", "direct", "app_traffic", "probe", "recorder", "mode", "control", "engine"]
     },
     "skymux-tun": {
       "layer": "Whole device",
@@ -39,7 +39,7 @@
     },
     "skymux-cli": {
       "layer": "Products",
-      "modules": ["private_file", "secret", "args", "macos_proxy", "relay_http", "saved", "config", "listen_error", "pairing", "record", "whole_mac", "doctor", "connect"]
+      "modules": ["private_file", "secret", "args", "macos_proxy", "relay_http", "saved", "config", "listen_error", "browser_window", "pairing", "record", "whole_mac", "doctor", "connect"]
     }
   },
   "apps": {

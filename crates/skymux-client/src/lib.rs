@@ -15,6 +15,7 @@ pub mod probe;
 mod proxy;
 pub mod recorder;
 pub mod saved;
+mod window;
 
 pub use app_stream::AppStream;
 pub use app_traffic::AppTraffic;
@@ -25,7 +26,7 @@ pub use config::{
     DEFAULT_CONTROL_RATE_LIMIT_WINDOW, DEFAULT_MAX_CONCURRENT_PROBES, DEFAULT_PROBE_TIMEOUT,
     DEFAULT_PROBE_URL, MAX_PROBE_REDIRECTS, MAX_PROBE_RESPONSE_BYTES, MAX_PROBE_ROUNDS,
 };
-pub use engine::Engine;
+pub use engine::{Engine, WindowAccess};
 pub use lan_share::detect_lan_ipv4_candidates;
 pub use mode::{Diagnostics, Mode, Proxies, Status};
 pub use probe::{

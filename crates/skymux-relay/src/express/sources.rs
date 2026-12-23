@@ -17,7 +17,7 @@ const LATE_SOURCES: [&str; 6] = [
 
 /// An attribute as the page meant it: the rewriter hands over the raw source, where `&` in an
 /// address is written `&amp;`.
-pub(super) fn attribute(el: &Element, name: &str) -> Option<String> {
+pub(crate) fn attribute(el: &Element, name: &str) -> Option<String> {
     let raw = el.get_attribute(name)?;
     if !raw.contains('&') {
         return Some(raw);
@@ -39,7 +39,7 @@ pub(super) fn attribute(el: &Element, name: &str) -> Option<String> {
     Some(value)
 }
 
-pub(super) fn web_url(base: &Url, href: &str) -> Option<Url> {
+pub(crate) fn web_url(base: &Url, href: &str) -> Option<Url> {
     let href = href.trim();
     let url = base.join(href).ok()?;
     (!href.is_empty() && matches!(url.scheme(), "http" | "https")).then_some(url)
@@ -140,7 +140,7 @@ pub(super) fn image_source(el: &Element, base: &Url) -> Option<Url> {
 }
 
 /// Whether an image is there to count readers. Loading it would tell on them and show nothing.
-pub(super) fn is_tracker(el: &Element) -> bool {
+pub(crate) fn is_tracker(el: &Element) -> bool {
     let tiny = |name| {
         let size = el
             .get_attribute(name)

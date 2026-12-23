@@ -1,6 +1,7 @@
 //! `skymux connect`: the one command that turns SkyMux on.
 
 use crate::args::ConnectArgs;
+use crate::browser_window::BrowserWindow;
 use crate::config::build_client_listen_config;
 use crate::listen_error;
 use crate::pairing::{claim_code, is_pair_code, parse_pair_link, DEFAULT_RELAY};
@@ -9,7 +10,7 @@ use crate::saved::{self, SavedRelay};
 use crate::whole_mac::WholeMac;
 use anyhow::{anyhow, Context, Result};
 use skymux_client::direct::DirectAccelerator;
-use skymux_client::{detect_lan_ipv4_candidates, ClientListenConfig, Engine};
+use skymux_client::{detect_lan_ipv4_candidates, ClientListenConfig, Engine, WindowAccess};
 use skymux_core::{CarrierPool, ConnectFailureReason, PoolConfig};
 use skymux_net::build_client_tls_config;
 use std::convert::Infallible;
@@ -77,12 +78,13 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
             Plan::CertRelay { address, tls } => {
                 let pool = CarrierPool::start(pool_config(&args, address.clone(), None), tls)?;
                 let mut engine = Engine::start(pool.clone(), listen).await?;
+                let window = engine.window().cloned();
                 let announce = async {
                     println!("Connecting to {address}…");
                     if !connected(&pool).await {
                         return refused_certificates(&address);
                     }
-                    match announce_on(&args, &pool, &address).await {}
+                    match announce_on(&args, &pool, &address, window.as_ref()).await {}
                 };
                 tokio::select! {
                     err = engine.stopped() => Err(err),
@@ -248,9 +250,10 @@ async fn run_token_relay(
 
     let pool = CarrierPool::start_ws(pool_config(args, url.ws_url(), Some(token.clone())))?;
     let mut engine = Engine::start(pool.clone(), listen).await?;
+    let window = engine.window().cloned();
     tokio::select! {
         err = engine.stopped() => Err(err),
-        err = announce_relay(args, &pool, &url, &token) => Err(err),
+        err = announce_relay(args, &pool, &url, &token, window.as_ref()) => Err(err),
     }
 }
 
@@ -260,6 +263,7 @@ async fn announce_relay(
     pool: &Arc<CarrierPool>,
     url: &RelayUrl,
     token: &str,
+    window: Option<&WindowAccess>,
 ) -> anyhow::Error {
     let at = url.authority();
     println!("Connecting to {at}…");
@@ -286,14 +290,20 @@ async fn announce_relay(
     if !connected(pool).await {
         return rejected(&at);
     }
-    match announce_on(args, pool, &at).await {}
+    match announce_on(args, pool, &at, window).await {}
 }
 
-async fn announce_on(args: &ConnectArgs, pool: &CarrierPool, at: &str) -> Infallible {
+async fn announce_on(
+    args: &ConnectArgs,
+    pool: &CarrierPool,
+    at: &str,
+    window: Option<&WindowAccess>,
+) -> Infallible {
     let delay = pool.avg_rtt_ms().await;
     println!("SkyMux is on, through {at} ({delay:.0} ms delay).");
     let whole_mac = turn_on_whole_mac(args);
     print_usage(args, whole_mac.is_some());
+    let _open = window.and_then(|access| open_window(args, access));
     report_outages(pool, at).await
 }
 
@@ -366,6 +376,27 @@ fn turn_on_whole_mac(args: &ConnectArgs) -> Option<WholeMac> {
         }
         Err(e) => {
             eprintln!("Couldn't change this Mac's proxy settings: {e:#}");
+            None
+        }
+    }
+}
+
+/// Keep the result: dropping it closes the window.
+fn open_window(args: &ConnectArgs, access: &WindowAccess) -> Option<BrowserWindow> {
+    if !args.window {
+        println!(
+            "Window proxy {}, which shows key {}",
+            access.proxy, access.key_hash
+        );
+        return None;
+    }
+    match BrowserWindow::open(access, args.window_browser.as_deref()) {
+        Ok(window) => {
+            println!("Opened a SkyMux window. It closes when SkyMux turns off.");
+            Some(window)
+        }
+        Err(e) => {
+            eprintln!("Couldn't open a SkyMux window: {e:#}");
             None
         }
     }

@@ -67,6 +67,11 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientLi
             http_listen,
             accel_listen,
             control_listen: Some(shared(&args.control_listen)),
+            window_listen: args
+                .window_listen
+                .clone()
+                .or_else(|| args.window.then(|| "127.0.0.1:0".to_string())),
+            window_ca_cert: args.window_ca_cert.clone(),
             saved_pages: saved::pages(),
             express_loader,
             proxy_auth,

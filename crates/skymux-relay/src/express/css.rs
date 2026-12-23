@@ -55,7 +55,7 @@ fn matching(selectors: &str, names: &HashSet<String>) -> Option<String> {
 }
 
 /// The stylesheets that `css` pulls in with `@import`, which may only stand at its start.
-pub(super) fn imports(css: &str) -> Vec<String> {
+pub(crate) fn imports(css: &str) -> Vec<String> {
     let css = strip_comments(css);
     let mut found = Vec::new();
     for statement in css.split(';').map(str::trim) {
