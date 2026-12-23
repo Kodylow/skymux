@@ -555,6 +555,7 @@ mod tests {
                 optimistic_open: true,
                 priority_scheduling: true,
                 blackhole_watchdog: true,
+                last_failure: None,
                 carriers: vec![],
             },
             ab_probes: vec![skymux_core::AbProbeRun {

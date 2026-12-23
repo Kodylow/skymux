@@ -64,11 +64,6 @@ impl Activity {
         }
     }
 
-    /// End the current heartbeat wait now.
-    fn wake(&self) {
-        self.wake.notify_one();
-    }
-
     /// Return once the device has a network, or after `MAX_OFFLINE_PAUSE`.
     pub(crate) async fn wait_online(&self) {
         let mut online = self.online.subscribe();
@@ -80,8 +75,7 @@ impl Activity {
         self.sleep_or_wake(ACTIVE_HEARTBEAT).await;
     }
 
-    /// Wait out an idle spell: until traffic resumes, `wake` is called, or the slow heartbeat is
-    /// due. Returns at once if traffic is still recent. Call this only when no heartbeat is
+    /// Wait out an idle spell: until traffic resumes or the slow heartbeat is due. Returns at once if traffic is still recent. Call this only when no heartbeat is
     /// unanswered, so that a stalled carrier is evicted just as quickly when idle.
     pub(crate) async fn wait_idle(&self) {
         self.idle.store(true, Ordering::SeqCst);
@@ -116,26 +110,13 @@ impl CarrierPool {
             }
             DeviceEvent::NetworkChanged => {
                 self.activity.online.send_replace(true);
-                let old: Vec<_> = self
-                    .carriers
-                    .write()
-                    .await
-                    .drain()
-                    .map(|(_, c)| c)
-                    .collect();
-                self.record_event(
-                    "network_changed",
-                    None,
-                    format!("replacing {} carriers", old.len()),
-                )
-                .await;
-                for carrier in old {
-                    carrier.mark_dead().await;
-                }
+                self.record_event("network_changed", None, "replacing every carrier")
+                    .await;
+                self.network_changed(true).await;
             }
             DeviceEvent::Woke => {
                 self.activity.online.send_replace(true);
-                self.activity.wake();
+                self.network_changed(false).await;
             }
         }
     }
@@ -169,17 +150,14 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn first_traffic_and_wake_both_end_an_idle_wait_at_once() {
-        let end_wait: [fn(&Activity); 2] = [Activity::record_traffic, Activity::wake];
-        for end in end_wait {
-            let activity = idle_activity().await;
-            let waker = activity.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                end(&waker);
-            });
-            assert_eq!(elapsed_ms(activity.wait_idle()).await, 3000);
-        }
+    async fn first_traffic_ends_an_idle_wait_at_once() {
+        let activity = idle_activity().await;
+        let browser = activity.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            browser.record_traffic();
+        });
+        assert_eq!(elapsed_ms(activity.wait_idle()).await, 3000);
     }
 
     #[tokio::test(start_paused = true)]

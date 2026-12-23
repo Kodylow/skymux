@@ -44,18 +44,22 @@ internal object SpeedCheck : LongTask<SpeedCheck.State>(State.Ready) {
         data object Ready : State
         data object Checking : State
         data object Failed : State
-        data class Finished(val result: SpeedResult) : State
+        data class Finished(val result: SpeedResult, val boosted: Boolean) : State
     }
 
-    private const val ROUNDS = 3
+    private const val BOOST_ROUNDS = 3
 
-    fun start() {
+    // Without Boost, SkyMux keeps a spare connection to a site it has just used, so a second load
+    // would look far quicker than a first visit really is.
+    private const val DIRECT_ROUNDS = 1
+
+    fun start(boosted: Boolean) {
         if (state == State.Checking) return
         run(during = State.Checking) {
-            val json = SkyMuxBridge.runAbProbe(null, ROUNDS)
+            val json = SkyMuxBridge.runAbProbe(null, if (boosted) BOOST_ROUNDS else DIRECT_ROUNDS)
             if (json == null) AppLogBuffer.log("SPEED", "Check failed: ${SkyMuxBridge.lastError()}")
             val result = SpeedResult.parse(json)
-            if (result == null) State.Failed else State.Finished(result)
+            if (result == null) State.Failed else State.Finished(result, boosted)
         }
     }
 
@@ -85,15 +89,19 @@ class SpeedCheckActivity : Page() {
     private fun render(state: SpeedCheck.State) {
         val button = findViewById<Button>(R.id.run)
         val intro = findViewById<TextView>(R.id.intro)
-        val boosted = FlightAssist.isOn() && CredentialStore(this).getMode() == CredentialStore.MODE_RELAY
+        val isOn = FlightAssist.isOn()
+        val boosted = CredentialStore(this).getMode() == CredentialStore.MODE_RELAY
         val finished = state is SpeedCheck.State.Finished
         findViewById<View>(R.id.result).show(finished)
-        if (state is SpeedCheck.State.Finished) showResult(state.result)
+        if (state is SpeedCheck.State.Finished) showResult(state)
 
-        if (!boosted && !finished) {
-            intro.setTextOrHide(getString(R.string.speed_needs_boost))
-            button.setText(if (CredentialStore(this).hasRelay()) R.string.turn_on_boost else R.string.get_boost)
-            button.setOnClickListener { finishWithBoost() }
+        if (!isOn && !finished) {
+            intro.setTextOrHide(getString(R.string.speed_needs_on))
+            button.setText(R.string.turn_on_skymux)
+            button.setOnClickListener {
+                startActivity(MainActivity.turnOnIntent(this))
+                finish()
+            }
             return
         }
         intro.setTextOrHide(
@@ -112,32 +120,25 @@ class SpeedCheckActivity : Page() {
         )
         button.setBackgroundResource(if (finished) R.drawable.button_quiet else R.drawable.button_main)
         button.setTextColor(getColor(if (finished) R.color.sky_ink else R.color.sky_on_accent))
-        button.setOnClickListener { SpeedCheck.start() }
+        button.setOnClickListener { if (FlightAssist.isOn()) SpeedCheck.start(boosted) else SpeedCheck.forget() }
     }
 
-    private fun finishWithBoost() {
-        val store = CredentialStore(this)
-        if (store.hasRelay()) {
-            store.setMode(CredentialStore.MODE_RELAY)
-            startActivity(MainActivity.turnOnIntent(this))
-        } else {
-            open(BoostActivity::class.java)
-        }
-        finish()
-    }
-
-    private fun showResult(result: SpeedResult) {
+    private fun showResult(finished: SpeedCheck.State.Finished) {
+        val result = finished.result
         findViewById<TextView>(R.id.verdict).setTextOrHide(
-            if (result.isBetter) {
-                getString(R.string.speed_better, String.format(Locale.getDefault(), "%.1f", result.ratio))
-            } else {
-                getString(R.string.speed_same)
+            when {
+                // One load each way shows that both work, but is too little to compare.
+                !finished.boosted -> getString(R.string.speed_loaded)
+                result.isBetter ->
+                    getString(R.string.speed_better, String.format(Locale.getDefault(), "%.1f", result.ratio))
+                else -> getString(R.string.speed_same)
             },
         )
         val longest = max(result.withoutMs, result.withMs)
         showTime(R.id.without, R.id.without_bar, R.string.speed_without, result.withoutMs, longest)
         showTime(R.id.with, R.id.with_bar, R.string.speed_with, result.withMs, longest)
-        findViewById<TextView>(R.id.note).text = getString(R.string.speed_note, result.rounds)
+        findViewById<TextView>(R.id.note).text =
+            if (finished.boosted) getString(R.string.speed_note, result.rounds) else getString(R.string.speed_note_direct)
     }
 
     private fun showTime(valueId: Int, barId: Int, label: Int, ms: Double, longest: Double) {

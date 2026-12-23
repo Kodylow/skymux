@@ -445,6 +445,39 @@ pub(crate) async fn run_ab_probe_with_policy_deadline_and_auth(
     deadline: Instant,
     proxy_auth: Option<&ProxyAuth>,
 ) -> std::result::Result<AbProbeRun, ProbeError> {
+    let run = compare_with_direct(
+        socks_addr, accel_addr, target_url, rounds, policy, deadline, proxy_auth,
+    )
+    .await?;
+    pool.record_ab_probe(run.clone()).await;
+    pool.record_event(
+        "ab_probe",
+        None,
+        format!(
+            "direct={}ms socks={}ms edge={}ms",
+            run.baseline_direct.p50_ms,
+            run.skymux_socks_e2e.p50_ms,
+            run.skymux_edge_1rtt
+                .as_ref()
+                .map(|e| e.p50_ms)
+                .unwrap_or(0.0)
+        ),
+    )
+    .await;
+    Ok(run)
+}
+
+/// Loads `target_url` straight from the network and through the local proxies, turn by turn.
+/// Needs no carrier pool, so it also works in Direct Mode.
+pub async fn compare_with_direct(
+    socks_addr: &str,
+    accel_addr: Option<&str>,
+    target_url: &str,
+    rounds: usize,
+    policy: &EgressPolicy,
+    deadline: Instant,
+    proxy_auth: Option<&ProxyAuth>,
+) -> std::result::Result<AbProbeRun, ProbeError> {
     if rounds == 0 || rounds > MAX_PROBE_ROUNDS {
         return Err(ProbeError::BadRequest(format!(
             "rounds must be between 1 and {MAX_PROBE_ROUNDS}"
@@ -539,7 +572,7 @@ pub(crate) async fn run_ab_probe_with_policy_deadline_and_auth(
         .unwrap_or_default()
         .as_millis() as u64;
 
-    let run = AbProbeRun {
+    Ok(AbProbeRun {
         ts_unix_ms,
         target_url: canonical_target,
         rounds,
@@ -548,21 +581,5 @@ pub(crate) async fn run_ab_probe_with_policy_deadline_and_auth(
         skymux_edge_1rtt,
         socks_vs_direct_speedup,
         edge_vs_direct_speedup,
-    };
-    pool.record_ab_probe(run.clone()).await;
-    pool.record_event(
-        "ab_probe",
-        None,
-        format!(
-            "direct={}ms socks={}ms edge={}ms",
-            run.baseline_direct.p50_ms,
-            run.skymux_socks_e2e.p50_ms,
-            run.skymux_edge_1rtt
-                .as_ref()
-                .map(|e| e.p50_ms)
-                .unwrap_or(0.0)
-        ),
-    )
-    .await;
-    Ok(run)
+    })
 }

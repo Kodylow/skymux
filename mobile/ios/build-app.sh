@@ -14,7 +14,7 @@ command="${1:-}"
 case "$command" in project | check | archive) ;; *) sed -n '4,11p' "$0" | cut -c3-; exit 2 ;; esac
 command -v xcodegen >/dev/null || { echo "error: run 'brew install xcodegen' first" >&2; exit 1; }
 
-SKYMUX_VERSION="$(cargo pkgid --locked -p skymux-ffi | sed 's/.*[#@]//')"
+SKYMUX_VERSION="$(../../scripts/version.sh)"
 if [ -z "${SKYMUX_BUILD:-}" ]; then
   if [ "$command" = archive ] && [ "$(git rev-parse --is-shallow-repository)" = true ]; then
     echo "error: this clone has no full history to count for the build number. Set SKYMUX_BUILD." >&2

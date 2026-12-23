@@ -31,8 +31,9 @@ fi
 rm -rf "$app" "$zip"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" release-assets
 install -m 755 macos/SkyMuxMenuBar/.build/release/SkyMuxMenuBar target/release/skymux "$app/Contents/MacOS/"
+cp THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"
 
-version="$(cargo pkgid --locked -p skymux-proto | sed 's/.*[#@]//')"
+version="$(scripts/version.sh)"
 cp macos/Info.plist "$app/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$version" "$app/Contents/Info.plist"

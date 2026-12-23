@@ -25,6 +25,8 @@ targets:
       - path: .
         includes: ["Sky*.swift"]
       - Resources
+      - path: ../../THIRD_PARTY_LICENSES.md
+        buildPhase: resources
     dependencies:
       - target: PacketTunnel
     settings:

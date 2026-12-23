@@ -57,6 +57,10 @@ internal enum class HomeState(
         action = R.string.state_permission_action, icon = R.drawable.ic_alert,
     ),
     OFF(R.string.state_off, R.string.state_off_text),
+    TAKEN_OVER(
+        R.string.state_taken_over, R.string.state_taken_over_text,
+        action = R.string.state_taken_over_action, icon = R.drawable.ic_alert,
+    ),
     SIGN_IN(
         R.string.state_sign_in, R.string.state_sign_in_text,
         action = R.string.state_sign_in_action, icon = R.drawable.ic_wifi_alert,
@@ -65,6 +69,10 @@ internal enum class HomeState(
     FAILED(
         R.string.state_failed, R.string.state_failed_text,
         action = R.string.state_failed_action, icon = R.drawable.ic_alert, failed = true,
+    ),
+    STUCK(
+        R.string.state_stuck, R.string.state_stuck_text,
+        action = R.string.state_stuck_action, icon = R.drawable.ic_alert, failed = true,
     ),
     BOOST_FAILED(
         R.string.state_boost_failed, R.string.state_boost_failed_text,
@@ -99,8 +107,11 @@ internal data class HomeInputs(
     val internet: Internet,
     val boost: Boolean,
     val engine: EngineStatus?,
+    /** Only checked without Boost, which has a server that answers for it. */
+    val pages: Pages = Pages.UNKNOWN,
     val waitingForSignIn: Boolean = false,
     val permissionRefused: Boolean = false,
+    val takenOver: Boolean = false,
     val passEnded: Boolean = false,
 )
 
@@ -127,6 +138,7 @@ internal class HomeStateTracker {
             when {
                 input.permissionRefused -> HomeState.PERMISSION
                 input.waitingForSignIn -> HomeState.SIGN_IN
+                input.takenOver -> HomeState.TAKEN_OVER
                 else -> HomeState.OFF
             }
         }
@@ -156,7 +168,12 @@ internal class HomeStateTracker {
             input.service == SkyMuxVpnService.State.CONNECTING || engine == null -> HomeState.CONNECTING
             input.boost && engine.direct -> HomeState.CONNECTING // Still switching over.
             input.boost -> boosting(now, engine, input.passEnded)
-            else -> withoutBoost(engine)
+            else -> when (input.pages) {
+                Pages.UNKNOWN -> HomeState.CONNECTING
+                Pages.NO_INTERNET -> HomeState.NO_INTERNET
+                Pages.STUCK -> HomeState.STUCK
+                Pages.LOADING -> withoutBoost(engine)
+            }
         }
     }
 

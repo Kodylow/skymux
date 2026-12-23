@@ -23,6 +23,9 @@
     <string name="state_permission_action">Allow</string>
     <string name="state_off">Off</string>
     <string name="state_off_text">Turn on for steadier Wi‑Fi.</string>
+    <string name="state_taken_over">SkyMux was turned off</string>
+    <string name="state_taken_over_text">Another VPN may have taken over. Only one can be on.</string>
+    <string name="state_taken_over_action">Turn back on</string>
     <string name="state_sign_in">Sign in to the Wi‑Fi first</string>
     <string name="state_sign_in_text">Open the airline\'s page, then come back.</string>
     <string name="state_sign_in_action">Open sign-in page</string>
@@ -31,10 +34,13 @@
     <string name="state_failed">SkyMux couldn\'t start</string>
     <string name="state_failed_text">Close other VPN or proxy apps, then try again.</string>
     <string name="state_failed_action">Try again</string>
+    <string name="state_stuck">Pages aren\'t loading</string>
+    <string name="state_stuck_text">This Wi‑Fi works without SkyMux, so turn it off to keep browsing.</string>
+    <string name="state_stuck_action">Turn off</string>
     <string name="state_boost_failed">Couldn\'t connect</string>
     <string name="state_boost_failed_text">Boost can\'t be reached from this Wi‑Fi.</string>
     <string name="state_boost_failed_action">Continue without Boost</string>
-    <string name="state_pass_ended">Your Flight Pass has ended</string>
+    <string name="state_pass_ended">Your pass has ended</string>
     <string name="state_pass_ended_text">SkyMux works without Boost too.</string>
     <string name="state_refused">Boost needs setting up again</string>
     <string name="state_refused_text">The server didn\'t accept this phone.</string>
@@ -58,7 +64,7 @@
     <string name="get_boost">Get Boost</string>
     <string name="boost_for_slow">For slow Wi‑Fi</string>
     <string name="boost_waiting">Waiting for payment</string>
-    <string name="boost_ended">Flight Pass ended</string>
+    <string name="boost_ended">Pass ended</string>
     <plurals name="hours_left">
         <item quantity="one">%d hour left</item>
         <item quantity="other">%d hours left</item>
@@ -83,6 +89,7 @@
     <!-- Boost setup -->
     <string name="boost_about">Sends your traffic over several connections at once. It helps most on slow, crowded Wi‑Fi.</string>
     <string name="buy_pass">Flight Pass · $4.99</string>
+    <string name="buy_monthly">Monthly · $14.99</string>
     <string name="use_own_server">Use your own server, free</string>
     <string name="have_pass_code">I have a pass code</string>
     <string name="use_pass_code">Use a pass code</string>
@@ -138,15 +145,18 @@
 
     <!-- Speed check -->
     <string name="speed_intro">Loads a small test page with and without SkyMux, and compares the times on this Wi‑Fi.</string>
-    <string name="speed_needs_boost">Speed check measures Boost, so Boost has to be on.</string>
+    <string name="speed_needs_on">SkyMux has to be on for this check.</string>
     <string name="speed_start">Start speed check</string>
     <string name="speed_again">Check again</string>
     <string name="speed_better">Pages start %1$s× sooner with SkyMux</string>
+    <string name="speed_loaded">Pages load both ways</string>
     <string name="speed_same">SkyMux isn\'t helping on this Wi‑Fi right now</string>
     <string name="speed_failed_text">The check couldn\'t be completed, because a test page didn\'t load. Close other VPN or proxy apps, then try again.</string>
     <string name="speed_without">Without SkyMux</string>
     <string name="speed_with">With SkyMux</string>
     <string name="speed_note">Middle result of %1$d page loads each way.</string>
+    <string name="speed_note_direct">One page load each way. Without Boost, SkyMux mostly helps when Wi‑Fi drops data, and one check can\'t show that.</string>
+    <string name="turn_on_skymux">Turn on SkyMux</string>
     <string name="seconds">%1$s s</string>
     <string name="milliseconds">%1$d ms</string>
 

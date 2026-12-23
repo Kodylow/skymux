@@ -393,14 +393,14 @@ async fn handle_ws_relay_http(
             }
         };
         let code = parsed.get("code").and_then(|v| v.as_str()).unwrap_or("");
-        if !pair_store.claim(code).await {
+        if let Err(refused) = pair_store.claim(code).await {
             claim_limiter.record_failure(peer_ip).await;
-            write_http_json(
-                tcp,
-                "401 Unauthorized",
-                "{\"ok\":false,\"error\":\"Invalid or expired pairing code\"}\n",
-            )
-            .await;
+            let payload = serde_json::json!({
+                "ok": false,
+                "error": refused.message(),
+                "reason": refused.reason(),
+            });
+            write_http_json(tcp, "401 Unauthorized", &format!("{payload}\n")).await;
             return;
         }
         claim_limiter.record_success(peer_ip).await;
