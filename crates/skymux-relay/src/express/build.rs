@@ -12,7 +12,7 @@ use crate::edge::OriginFetcher;
 use anyhow::anyhow;
 use bytes::Bytes;
 use futures_util::StreamExt;
-use skymux_proto::express::{picture_address, ExpressReply, ExpressRequest};
+use skymux_proto::express::{picture_address, picture_name, ExpressReply, ExpressRequest};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
@@ -77,7 +77,7 @@ pub(super) async fn build(
     let slots = std::mem::take(&mut page.parts.images);
     if let Some(key) = req.picture_key {
         for slot in &slots {
-            let (id, address) = (slot.id(), picture_address(&key, slot.url.as_str()));
+            let (id, address) = (slot.id(), picture_address(&key, slot.number()));
             let uses = [
                 (slot.content, "i", "content"),
                 (slot.background, "b", "background-image"),
@@ -89,7 +89,10 @@ pub(super) async fn build(
             }
         }
         page.parts.inline_css += UNLOADED_CSS;
-        *sink.pictures() = slots.iter().map(|slot| slot.url.to_string()).collect();
+        *sink.pictures() = slots
+            .iter()
+            .map(|slot| picture_name(&key, slot.number()))
+            .collect();
     }
     let stylesheets = std::mem::take(&mut page.parts.stylesheets);
     let description = page.missing_description();

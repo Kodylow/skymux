@@ -319,11 +319,8 @@ async fn pictures_follow_the_page_and_the_browser_asks_for_them() {
     assert_eq!(browser.get(&pictures[0], image).await, picture);
     assert_eq!(asked(), 1);
 
-    // A website can guess an address, but not the name in it.
-    let guess = format!(
-        "/picture?000000000000{}",
-        percent_encode_url(&format!("http://{site}/i.svg"))
-    );
+    // A website can work out the first half of an address, but not the name in the other.
+    let guess = format!("{}000000000000", &pictures[0][..pictures[0].len() - 12]);
     assert!(browser.get(&guess, image).await.starts_with("HTTP/1.1 403"));
     let script = browser
         .get(&pictures[0], "Sec-Fetch-Dest: script\r\n")
@@ -352,10 +349,7 @@ async fn pictures_follow_the_page_and_the_browser_asks_for_them() {
 
     // One that did not load is not asked for again, or a style could tell the site what the reader
     // does.
-    let gone = more
-        .split("url(/picture?")
-        .find(|rest| rest.contains("gone.png"));
-    let gone = format!("/picture?{}", gone.unwrap().split(')').next().unwrap());
+    let gone = self::pictures(&more).pop().unwrap();
     let before = requests.lock().unwrap().len();
     for _ in 0..2 {
         let answer = browser.get(&gone, image).await;

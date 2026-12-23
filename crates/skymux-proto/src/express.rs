@@ -41,9 +41,9 @@ pub struct ExpressRequest {
     /// Give pictures [`picture_address`]es under this key, and send them after the text as
     /// [`picture_piece`]s.
     pub picture_key: Option<[u8; 16]>,
-    /// The browser wants the picture at `url`, which moves to the front if the page `page_id` still
-    /// has to send it. There is no answer, and nothing is loaded that the page does not list.
-    pub is_picture: bool,
+    /// The browser wants the picture with this name, which moves to the front if the page `page_id`
+    /// still has to send it. There is no answer, and nothing is loaded that the page does not list.
+    pub wanted_picture: Option<u64>,
 }
 
 /// First byte of a piece that is a picture. No UTF-8 text contains it.
@@ -63,24 +63,23 @@ pub fn read_picture_piece(content: &[u8]) -> Option<(u64, &[u8])> {
     Some((u64::from_le_bytes(*name), picture))
 }
 
-/// Where a page's browser asks this device for the picture at `url`. The path starts with a name
-/// that only holders of the key can work out, so no website can find out which pictures this
-/// device has by asking for them.
-pub fn picture_address(key: &[u8; 16], url: &str) -> String {
-    let encoded: String = url::form_urlencoded::byte_serialize(url.as_bytes()).collect();
-    format!(
-        "{PICTURE_PATH}?{:012x}{encoded}",
-        piece_id(key, url.as_bytes())
-    )
+/// What the picture with this `id` is called under `key`. Only holders of the key can work it out, so
+/// no website can find out which pictures this device has by asking for them.
+pub fn picture_name(key: &[u8; 16], id: u64) -> u64 {
+    piece_id(key, &id.to_le_bytes())
 }
 
-/// The name and web address in what follows the `?` of a [`picture_address`], if the name fits the
-/// key.
-pub fn read_picture_address(key: &[u8; 16], query: &str) -> Option<(u64, String)> {
-    let (name, encoded) = query.split_at_checked(12)?;
-    let url = url::form_urlencoded::parse(encoded.as_bytes()).next()?.0;
-    let name = u64::from_str_radix(name, 16).ok()?;
-    (name == piece_id(key, url.as_bytes())).then(|| (name, url.into_owned()))
+/// Where a page's browser asks this device for the picture with this `id`.
+pub fn picture_address(key: &[u8; 16], id: u64) -> String {
+    format!("{PICTURE_PATH}?{id:012x}{:012x}", picture_name(key, id))
+}
+
+/// The name in what follows the `?` of a [`picture_address`], if it fits the key.
+pub fn read_picture_address(key: &[u8; 16], query: &str) -> Option<u64> {
+    let (id, name) = query.split_at_checked(12)?;
+    let read = |hex| u64::from_str_radix(hex, 16).ok();
+    let name = read(name)?;
+    (name == picture_name(key, read(id)?)).then_some(name)
 }
 
 pub const PICTURE_PATH: &str = "/picture";
@@ -217,12 +216,10 @@ mod tests {
 
     #[test]
     fn only_addresses_made_with_the_key_are_read() {
-        let url = "https://a.example/i.jpg?a=1&b=\"2\"";
-        let address = picture_address(&[1; 16], url);
+        let address = picture_address(&[1; 16], 7);
         let query = address.split_once('?').unwrap().1;
-        let name = piece_id(&[1; 16], url.as_bytes());
-        let read = read_picture_address(&[1; 16], query);
-        assert_eq!(read, Some((name, url.to_string())));
+        let name = picture_name(&[1; 16], 7);
+        assert_eq!(read_picture_address(&[1; 16], query), Some(name));
         assert_eq!(read_picture_address(&[2; 16], query), None);
 
         let piece = picture_piece(name, b"image/png\n1");

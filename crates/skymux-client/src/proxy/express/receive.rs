@@ -99,21 +99,21 @@ impl ExpressRoute {
     }
 }
 
-/// Tell the relay that the browser wants the picture at `url` now, if `page` has it.
-async fn ask_for_picture(route: &ExpressRoute, page: PageId, url: &str) {
+/// Tell the relay that the browser wants the picture with this name now, if `page` has it.
+async fn ask_for_picture(route: &ExpressRoute, page: PageId, name: u64) {
     if route.is_sealed() {
         return;
     }
     let request = ExpressRequest {
         page_id: page,
         offset: 0,
-        url: url.to_string(),
+        url: String::new(),
         user_agent: String::new(),
         accept_language: String::new(),
         is_for_later: false,
         known: Vec::new(),
         picture_key: None,
-        is_picture: true,
+        wanted_picture: Some(name),
     };
     if let Ok(mut stream) = route.load(&request).await {
         // Nothing follows but the end. If it gets lost, the picture still comes in its turn.
@@ -141,7 +141,7 @@ pub(super) async fn serve_picture(
 ) -> anyhow::Result<bool> {
     let key = pictures.key();
     let named = key.and_then(|key| read_picture_address(&key, query));
-    let Some((name, url)) = named else {
+    let Some(name) = named else {
         return Ok(false);
     };
     let place = pictures.place(name);
@@ -155,8 +155,8 @@ pub(super) async fn serve_picture(
             () = async {
                 let mut asks = JoinSet::new();
                 for page in pages.iter().copied() {
-                    let (route, url) = (route.clone(), url.clone());
-                    asks.spawn(async move { ask_for_picture(&route, page, &url).await });
+                    let route = route.clone();
+                    asks.spawn(async move { ask_for_picture(&route, page, name).await });
                 }
                 // Fails only without a sender, which is here.
                 let _ = arriving.wait_for(|now| now.is_disjoint(&pages)).await;
@@ -202,7 +202,7 @@ pub(super) async fn receive_page(
         is_for_later: page.is_kept(),
         known: page.known_ids(&page_id),
         picture_key: page.pictures().and_then(Pictures::key),
-        is_picture: false,
+        wanted_picture: None,
     };
     let _arriving = page.pictures().map(|pictures| pictures.expect(page_id));
     let mut heard = Instant::now();

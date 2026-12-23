@@ -33,9 +33,9 @@ pub(super) struct PageSink {
     /// How much of the document is on its way to the client.
     pub(super) read: watch::Sender<usize>,
     /// The pictures that come after the text, if the browser can ask for them.
-    pictures: Mutex<HashSet<String>>,
+    pictures: Mutex<HashSet<u64>>,
     /// Those that the browser has asked for.
-    pub(super) asked: watch::Sender<HashSet<String>>,
+    pub(super) asked: watch::Sender<HashSet<u64>>,
 }
 
 impl PageSink {
@@ -53,15 +53,14 @@ impl PageSink {
     }
 
     /// The pictures that come after the text.
-    pub(super) fn pictures(&self) -> MutexGuard<'_, HashSet<String>> {
+    pub(super) fn pictures(&self) -> MutexGuard<'_, HashSet<u64>> {
         self.pictures.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The browser wants this picture now. Asking for one that the page does not list does nothing.
-    pub(super) fn ask(&self, url: &str) {
-        if self.pictures().contains(url) {
-            self.asked
-                .send_if_modified(|asked| asked.insert(url.to_string()));
+    pub(super) fn ask(&self, name: u64) {
+        if self.pictures().contains(&name) {
+            self.asked.send_if_modified(|asked| asked.insert(name));
         }
     }
 

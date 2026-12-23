@@ -207,10 +207,10 @@ pub(crate) async fn serve(
     let sent = if !origin.config.express_pages {
         send_reply(&mut out, &ExpressReply::TurnedOff).await
     } else if let Ok(request) = request {
-        if request.is_picture {
+        if let Some(name) = request.wanted_picture {
             let page = pages().get(&request.page_id).cloned();
             if let Some(page) = page.filter(|page| page.owner == owner) {
-                page.ask(&request.url);
+                page.ask(name);
             }
             Ok(())
         } else {

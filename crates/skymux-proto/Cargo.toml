@@ -18,7 +18,6 @@ bytes.workspace = true
 ring.workspace = true
 serde.workspace = true
 smallvec.workspace = true
-url.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

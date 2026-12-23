@@ -111,7 +111,7 @@ mod tests {
             is_for_later: false,
             known,
             picture_key: None,
-            is_picture: false,
+            wanted_picture: None,
         };
         let mut wire = Vec::new();
         Known::new(&req).write_page(html, &mut wire);

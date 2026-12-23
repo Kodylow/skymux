@@ -9,14 +9,12 @@ use super::pieces::{Compressor, Known};
 use super::sink::PageSink;
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
-use skymux_proto::express::{picture_piece, piece_id};
+use skymux_proto::express::{picture_name, picture_piece};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use url::Url;
 
 const PARALLEL_FETCHES: usize = 8;
-/// Pictures held ready for the link. They can still change places.
-const MAX_READY: usize = 12;
 
 /// A picture's type, a line break and the picture, or nothing if it did not load.
 pub(super) async fn load(loader: Loader, url: Url) -> Vec<u8> {
@@ -62,27 +60,26 @@ pub(super) struct PictureQueue {
 impl PictureQueue {
     pub(super) async fn send(mut self, sink: &PageSink) {
         let hints: Vec<u8> = self.slots.iter().map(|slot| slot.hint).collect();
-        let urls: Vec<String> = self.slots.iter().map(|slot| slot.url.to_string()).collect();
+        let name = |slot: &Slot| picture_name(&self.key, slot.number());
+        let names: Vec<u64> = self.slots.iter().map(name).collect();
         let slots = std::mem::take(&mut self.slots);
+        // Always in the same order, or a site could learn from it what the browser asks for.
         let mut waiting: Vec<_> = slots.into_iter().map(|slot| slot.url).enumerate().collect();
+        waiting.sort_by_key(|(i, _)| turn(*i, false, None, hints[*i]));
+        let mut waiting = waiting.into_iter();
         let mut loading = FuturesUnordered::new();
         let mut ready: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
         let mut news = sink.asked.subscribe();
         loop {
-            let asked: HashSet<String> = news.borrow_and_update().clone();
-            let last_asked = urls.iter().rposition(|url| asked.contains(url));
-            let turn = |i: usize| turn(i, asked.contains(&urls[i]), last_asked, hints[i]);
+            let asked: HashSet<u64> = news.borrow_and_update().clone();
+            let last_asked = names.iter().rposition(|name| asked.contains(name));
+            let turn = |i: usize| turn(i, asked.contains(&names[i]), last_asked, hints[i]);
             // What is ready counts too, or pictures that nobody reads would fill the memory.
             let held = ready.values().map(Vec::len).sum();
             while loading.len() < PARALLEL_FETCHES && sink.has_room(held) {
-                let next = (0..waiting.len()).min_by_key(|at| turn(waiting[*at].0));
-                let is_wanted = |at: &usize| {
-                    ready.len() < MAX_READY || matches!(turn(waiting[*at].0), Turn::Asked(_))
-                };
-                let Some(next) = next.filter(is_wanted) else {
+                let Some((i, url)) = waiting.next() else {
                     break;
                 };
-                let (i, url) = waiting.swap_remove(next);
                 let loader = self.loader.clone();
                 loading.push(async move { (i, load(loader, url).await) });
             }
@@ -98,9 +95,8 @@ impl PictureQueue {
                     let Some((i, picture)) = next.and_then(|i| Some((i, ready.remove(&i)?))) else {
                         break;
                     };
-                    let name = piece_id(&self.key, urls[i].as_bytes());
                     let mut piece = Vec::new();
-                    self.known.write(&picture_piece(name, &picture), &mut piece);
+                    self.known.write(&picture_piece(names[i], &picture), &mut piece);
                     match self.out.add(&piece) {
                         Ok(bytes) if sink.has_room(bytes.len()) => sink.push(bytes),
                         // Full. What is there is a complete page with some pictures missing.

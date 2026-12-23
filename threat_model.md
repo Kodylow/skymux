@@ -151,16 +151,18 @@ with no scripts or network loads, and never passes on headers or a redirect to a
 non-web address from the relay. It answers only requests whose `Host` is that address and
 which a browser marks as opening a document. The exception is `/picture`, the only address a page
 may load from, which a browser must mark as an image. Each picture's address holds a name that the
-relay makes from its web address and a random key, new each time the client starts, so a website
+relay makes with a random key, new each time the client starts, so a website
 cannot find out which pictures the client holds.
 
 The relay loads the pictures that a page lists as soon as it sends the page, and nothing else: a
-request from the browser only changes their order. A picture that failed, or that no page is
+request from the browser only changes the order in which they are sent. A picture that failed, or that no page is
 bringing, is never loaded again for that page. Otherwise a site could hide a missing picture behind
 a style for `:hover` or a filled-in field, and learn when the reader moves the pointer or types.
-While pictures are loading, their order can still tell a site what the page hides at that window
-size and, in those first seconds, such a style can still move a picture forward. The requests stop
-when the reader leaves. The relay learns the same. Someone who only sees the encrypted link sees
+The relay
+always loads them in the same order, so what the browser asks for does not change what the site
+sees. The site can tell when the reader leaves before all are loaded, because the requests stop. A
+page with more than 4 MB of pictures loads at the pace of the reader's link. The relay learns which
+pictures the browser asks for. Someone who only sees the encrypted link sees
 sizes and times, as with ordinary browsing. Sealed Express sends all pictures in the page and asks
 for none.
 
