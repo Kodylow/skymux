@@ -1,4 +1,5 @@
 use std::io::{self, IoSlice};
+use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use bytes::{Buf, BufMut, Bytes, BytesMut};
@@ -175,6 +176,20 @@ impl Frame {
             offset: count,
             ..Self::new(FrameType::Ack, lane, Bytes::new())
         }
+    }
+
+    /// Adds to an `Ack` how long ago the last of those frames arrived, so that the other end can
+    /// tell this wait from one on the link.
+    pub fn held_for(mut self, held: Duration) -> Self {
+        let micros = u32::try_from(held.as_micros()).unwrap_or(u32::MAX);
+        self.payload = Bytes::copy_from_slice(&micros.to_be_bytes());
+        self
+    }
+
+    /// What `held_for` stored, or zero.
+    pub fn held(&self) -> Duration {
+        let micros = self.payload[..].try_into().map_or(0, u32::from_be_bytes);
+        Duration::from_micros(micros.into())
     }
 
     pub fn lane_closed(lane: u32, count: u64) -> Self {
