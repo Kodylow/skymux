@@ -3,50 +3,19 @@ name: Page bytes (experiment)
 on:
   push:
     branches: [claude/project-thread-iuwh6u]
-    paths: ["eval/crawl.py"]
+    paths: ["eval/page_view.py"]
 
 permissions:
   contents: read
 
 jobs:
-  crawl:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [0, 1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust
-        with:
-          cache-key: express-live
-      - run: cargo build --locked --profile quick-release --bin skymux
-      - name: Get the browser
-        run: |
-          VERSION="$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/LATEST_RELEASE_STABLE)"
-          curl -fsSL -o shell.zip "https://storage.googleapis.com/chrome-for-testing-public/$VERSION/linux64/chrome-headless-shell-linux64.zip"
-          unzip -q shell.zip -d "$RUNNER_TEMP"
-      - run: |
-          mkdir -p "$PWD/pages-${{ matrix.part }}"
-          SKYMUX_DUMP="$PWD/pages-${{ matrix.part }}" timeout 900 python3 eval/crawl.py target/quick-release/skymux "$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell" "$PWD/pages-${{ matrix.part }}" ${{ matrix.part }} 5 || true
-          ls "$PWD/pages-${{ matrix.part }}" | wc -l; du -sh "$PWD/pages-${{ matrix.part }}"
-      # Not an artifact: anyone could download other people's pages from a public repository.
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: pages-${{ matrix.part }}
-          key: pages-${{ github.run_id }}-${{ matrix.part }}
   measure:
-    needs: crawl
-    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        what: [text, images]
+        what: [view]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,24 +23,23 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: pages-0
-          key: pages-${{ github.run_id }}-0
+          key: pages-51398673128-0
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: pages-1
-          key: pages-${{ github.run_id }}-1
+          key: pages-51398673128-1
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: pages-2
-          key: pages-${{ github.run_id }}-2
+          key: pages-51398673128-2
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: pages-3
-          key: pages-${{ github.run_id }}-3
+          key: pages-51398673128-3
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: pages-4
-          key: pages-${{ github.run_id }}-4
+          key: pages-51398673128-4
       - run: |
-          pip install -q brotli pyppmd zstandard pillow ssimulacra2 numpy scipy
-          rustc -O -C target-cpu=x86-64-v3 eval/cm.rs -o cm
-          python3 eval/page_bytes.py ${{ matrix.what }} pages-0 pages-1 pages-2 pages-3 pages-4
+          pip install -q pillow playwright
+          python3 eval/page_view.py pages-0 pages-1 pages-2 pages-3 pages-4
