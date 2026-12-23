@@ -127,7 +127,7 @@ android {
         }
     }
 
-    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/browser"))
+    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/browser").get().asFile)
 
     externalNativeBuild {
         cmake {

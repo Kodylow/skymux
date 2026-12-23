@@ -25,7 +25,7 @@ env:
   CMAKE_VERSION: 3.22.1
   CARGO_NDK_VERSION: 4.1.2
   # Its WebView must be new enough to load whole pages early.
-  SYSTEM_IMAGE: system-images;android-36.1;google_apis_playstore;x86_64
+  SYSTEM_IMAGE: system-images;android-37.0;google_apis;x86_64
 
 jobs:
   android-browser:
@@ -61,7 +61,6 @@ jobs:
         run: |
           set -euo pipefail
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          "$sdkmanager" --list 2>/dev/null | grep -E '^ *system-images;android-3[6-9].*x86_64' || true
           (yes || true) | "$sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" emulator platform-tools "$SYSTEM_IMAGE" >/dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
