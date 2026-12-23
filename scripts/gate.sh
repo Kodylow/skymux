@@ -4,9 +4,9 @@
 #   scripts/gate.sh            everything, on the dev build. Run it before opening a pull request.
 #   scripts/gate.sh --fast     while editing: lints, then tests only for the crates that differ from
 #                              the base branch and the crates that depend on them.
+#   scripts/gate.sh --tests    everything but the lints. ci.yml runs those in a job of their own.
 #   scripts/gate.sh --release  everything, with the C interface and security checks run on the
 #                              release build. Run it before publishing.
-#   scripts/gate.sh --tests    everything except formatting and Clippy, which ci.yml runs beside it.
 #
 #   GATE_BASE=<ref>            compare --fast against this instead of origin/main
 set -euo pipefail
@@ -14,7 +14,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 mode="${1:-}"
 case "$mode" in
-  "" | --fast | --release | --tests) ;;
+  "" | --fast | --tests | --release) ;;
   -h | --help) awk 'NR > 1 { if (!sub(/^# ?/, "")) exit; print }' "$0"; exit 0 ;;
   *) echo "gate: unknown option $mode (try --help)" >&2; exit 2 ;;
 esac
@@ -83,9 +83,8 @@ affected_crates() {
   done | sort -u
 }
 
-# Build, then run these crates' test programs side by side. The build covers the whole workspace
-# because `-p` also picks different dependency features and compiles them again. Unlike `cargo test`,
-# this leaves out examples in documentation, and SkyMux has none that run.
+# Build, then run the affected crates' test programs side by side. The build covers the whole
+# workspace because `-p` also picks different dependency features and compiles them again.
 test_crates() {
   local crates="$1" dir binary pids=() names=() failed=0 i
   # The JSON is for this script; the compiler's own messages go to stderr.
@@ -141,8 +140,9 @@ if [[ "$mode" != --tests ]]; then
   step "Format" cargo fmt --all --check
   step "Clippy" "${cargo[@]}" clippy --locked --workspace --all-targets -- -D warnings
 fi
+step "Build" build_all
 step "Tests" test_crates "$(ls -d crates/*)"
-# That build also made the programs that the last two steps run.
+step "Tests in documentation" "${cargo[@]}" test --locked --workspace --doc
 profile=debug
 if [[ "$mode" == --release ]]; then
   profile=release
