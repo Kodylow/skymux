@@ -10,7 +10,7 @@ The demo sends traffic over a simulated 600 ms satellite link and freezes a conn
 
 1. In **Tools > Secrets**, set `SKYMUX_AUTH_TOKEN` to the output of `openssl rand -hex 32`.
 2. Publish the project on a Reserved VM. With the token set, a published project starts as a relay.
-3. Open `https://your-app.replit.app/health`. The reply starts with `{"ok":true`.
+3. Open `https://your-app.replit.app/health`. The reply contains `"ok":true`.
 4. [Connect your devices](docs/self-hosting.md#connect-your-devices) using that address.
 
 To run a relay in the workspace instead, also set `SKYMUX_MODE` to `relay-ws`.
