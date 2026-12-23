@@ -17,7 +17,7 @@ Measured on a simulated satellite link with a delay of 600–620 ms:
 | Two connections freeze mid-flight | 4 of 8 pages load | **8 of 8 load** |
 | All 73 requests in the test suite | 54–55 finish | **73 finish** |
 
-These are the middle results of three runs. They come from a simulator, not a plane, and Direct Mode has not been measured. [How we test, and how to repeat it](docs/benchmarks.md).
+These are the middle results of three runs. They come from a simulator, not a plane, and cover Relay Mode. [Direct Mode](docs/benchmarks.md#direct-mode) helps mainly when Wi-Fi drops packets. [How we test, and how to repeat it](docs/benchmarks.md).
 
 ## Get started
 

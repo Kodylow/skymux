@@ -1,0 +1,54 @@
+//! Requests through the relay's local HTTP proxy arrive whole and at the right server.
+
+mod common;
+
+use common::{free_addr, loopback_egress_policy, start_test_pool};
+use skymux_client::{run_client_listeners, ClientListenConfig};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+/// Accept one connection and return everything received until `end` shows up.
+async fn receive(listener: TcpListener, end: &'static str) -> String {
+    let (mut stream, _) = listener.accept().await.unwrap();
+    let mut got = Vec::new();
+    while !String::from_utf8_lossy(&got).ends_with(end) {
+        assert_ne!(stream.read_buf(&mut got).await.unwrap(), 0, "closed early");
+    }
+    String::from_utf8(got).unwrap()
+}
+
+#[tokio::test]
+async fn bytes_sent_with_the_request_head_are_not_lost() {
+    let (_tmp, pool) = start_test_pool("early-bytes", loopback_egress_policy()).await;
+    let http_addr = free_addr().await;
+    let listen = ClientListenConfig {
+        socks_listen: free_addr().await.to_string(),
+        http_listen: http_addr.to_string(),
+        accel_listen: None,
+        control_listen: None,
+        ..ClientListenConfig::default()
+    };
+    tokio::spawn(run_client_listeners(pool, listen));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    for connect in [true, false] {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = origin.local_addr().unwrap();
+        let request = if connect {
+            format!("CONNECT {addr} HTTP/1.1\r\n\r\nearly")
+        } else {
+            format!("POST http://{addr}/p HTTP/1.1\r\nConnection: keep-alive\r\nContent-Length: 5\r\n\r\nearly")
+        };
+        let mut client = TcpStream::connect(http_addr).await.unwrap();
+        client.write_all(request.as_bytes()).await.unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(5), receive(origin, "early"))
+            .await
+            .expect("early bytes reach the server");
+        if !connect {
+            // Otherwise the client could reuse this connection for a different host.
+            assert!(got.contains("Connection: close\r\n"), "{got}");
+            assert!(!got.contains("keep-alive"), "{got}");
+        }
+    }
+}
