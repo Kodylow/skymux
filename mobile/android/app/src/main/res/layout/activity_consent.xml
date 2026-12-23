@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <TextView
+        style="@style/Text.Body"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/consent_body" />
+
+    <Button
+        android:id="@+id/privacy"
+        style="@style/Button.Text"
+        android:layout_width="wrap_content"
+        android:layout_marginStart="-20dp"
+        android:layout_marginTop="8dp"
+        android:text="@string/privacy_policy" />
+
+    <Button
+        android:id="@+id/accept"
+        style="@style/Button.Main"
+        android:layout_marginTop="16dp"
+        android:text="@string/consent_accept" />
+
+    <Button
+        android:id="@+id/decline"
+        style="@style/Button.Quiet"
+        android:layout_marginTop="12dp"
+        android:text="@string/consent_decline" />
+</merge>

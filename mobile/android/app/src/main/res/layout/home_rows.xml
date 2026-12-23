@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:id="@+id/crash_message"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="16dp"
+        android:background="@drawable/message"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="16dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                style="@style/Text.Small"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="8dp"
+                android:text="@string/crash_message"
+                android:textColor="@color/sky_ink" />
+
+            <Button
+                android:id="@+id/crash_report"
+                style="@style/Button.Text"
+                android:layout_width="wrap_content"
+                android:paddingStart="0dp"
+                android:text="@string/crash_action" />
+        </LinearLayout>
+
+        <ImageButton
+            android:id="@+id/crash_dismiss"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_gravity="top"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/dismiss"
+            android:src="@drawable/ic_close"
+            android:tint="@color/sky_ink" />
+    </LinearLayout>
+
+    <LinearLayout style="@style/Card">
+
+        <dev.skymux.RowView
+            android:id="@+id/boost_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:icon="@drawable/ic_bolt"
+            android:title="@string/get_boost"
+            android:summary="@string/boost_for_slow">
+
+            <Switch
+                android:id="@+id/boost_switch"
+                style="@style/SwitchSmall"
+                android:contentDescription="@string/boost"
+                android:saveEnabled="false"
+                android:textOff="@string/turn_off"
+                android:textOn="@string/turn_on"
+                android:visibility="gone" />
+        </dev.skymux.RowView>
+
+        <dev.skymux.RowView
+            android:id="@+id/speed_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:icon="@drawable/ic_speed"
+            android:title="@string/speed_check"
+            app:opensScreen="true" />
+
+        <dev.skymux.RowView
+            android:id="@+id/details_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:icon="@drawable/ic_list"
+            android:title="@string/details"
+            app:opensScreen="true" />
+    </LinearLayout>
+</LinearLayout>

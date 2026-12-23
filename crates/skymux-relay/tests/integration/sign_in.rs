@@ -1,23 +1,16 @@
 //! End-to-end checks of what a paired device may do, over real sockets.
 
+use crate::common::{free_addr, serve};
 use skymux_relay::{run_ws_relay, RelayConfig, TrustedProxies};
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::task::JoinHandle;
+use tokio::net::TcpStream;
 
 const OPERATOR_TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
 
 struct Relay {
     addr: SocketAddr,
-    task: JoinHandle<()>,
-}
-
-impl Drop for Relay {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
 }
 
 impl Relay {
@@ -27,9 +20,7 @@ impl Relay {
     }
 
     async fn start_trusting(proxies: &str) -> Self {
-        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = probe.local_addr().unwrap();
-        drop(probe);
+        let addr = free_addr();
         let cfg = RelayConfig {
             listen_addr: addr.to_string(),
             auth_failure_threshold: 3,
@@ -37,16 +28,8 @@ impl Relay {
             trusted_proxies: proxies.parse::<TrustedProxies>().unwrap(),
             ..RelayConfig::default()
         };
-        let task = tokio::spawn(async move {
-            run_ws_relay(cfg, OPERATOR_TOKEN.to_string()).await.unwrap();
-        });
-        for _ in 0..200 {
-            if TcpStream::connect(addr).await.is_ok() {
-                return Self { addr, task };
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("relay did not start listening on {addr}");
+        serve(run_ws_relay(cfg, OPERATOR_TOKEN.to_string())).await;
+        Self { addr }
     }
 
     /// Send one request and return the raw response. A WebSocket upgrade keeps the socket
