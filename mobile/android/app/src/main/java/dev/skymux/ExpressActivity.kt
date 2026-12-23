@@ -78,8 +78,8 @@ internal object Express {
 }
 
 /**
- * Opens a shared link, or an address box, as an Express page. Other apps can start this screen, but
- * it does nothing they couldn't do by opening the same local address in the browser themselves.
+ * Opens a shared link as an Express page. Other apps can start this screen, but it does nothing they
+ * couldn't do by opening the same local address in the browser themselves.
  */
 class ExpressActivity : Page() {
     private val main = Handler(Looper.getMainLooper())
@@ -88,18 +88,26 @@ class ExpressActivity : Page() {
     private var link: String? = null
     private var visible = false
 
+    /** Whether the page is on this phone, or null until that is known. */
+    private var isSaved: Boolean? = null
+
     /** Sharing a link is the tap that asks for it, so a page that can open right away does. */
     private var opensByItself = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setPage(R.layout.activity_express, R.string.express)
-        link = if (intent.action == Intent.ACTION_SEND) Express.linkIn(intent.getStringExtra(Intent.EXTRA_TEXT)) else null
-        opensByItself = savedInstanceState == null && (link != null || intent.action != Intent.ACTION_SEND)
-        findViewById<TextView>(R.id.link).setTextOrHide(link)
+        val shared = Express.linkIn(intent.getStringExtra(Intent.EXTRA_TEXT))
+        link = shared
+        opensByItself = savedInstanceState == null && shared != null
+        findViewById<TextView>(R.id.link).setTextOrHide(shared)
         onTap(R.id.full_page) {
-            link?.let(::openWeb)
+            shared?.let(::openWeb)
             finish()
+        }
+        if (shared == null) isSaved = false else SavedPages.isSaved(this, shared) {
+            isSaved = it
+            refresh()
         }
     }
 
@@ -117,55 +125,44 @@ class ExpressActivity : Page() {
 
     private fun refresh() {
         Engine.read { engine ->
-            if (!visible || isFinishing) return@read
-            render(engine)
+            val saved = isSaved
+            if (!visible || isFinishing || saved == null) return@read
+            render(engine.canReachServer, saved)
             main.removeCallbacks(poll)
             main.postDelayed(poll, REFRESH_MS)
         }
     }
 
-    private fun render(engine: EngineStatus?) {
-        val connected = engine != null && !engine.direct && engine.healthy > 0
-        if (connected && prefs.expressNoticeAccepted && opensByItself) return openPage()
-        opensByItself = opensByItself && connected
+    private fun render(connected: Boolean, saved: Boolean) {
+        val canOpen = connected || (saved && FlightAssist.isOn())
+        val needsNotice = !saved && !prefs.expressNoticeAccepted
+        if (canOpen && !needsNotice && opensByItself) return openPage()
+        opensByItself = opensByItself && canOpen
 
-        val unreadable = intent.action == Intent.ACTION_SEND && link == null
         findViewById<TextView>(R.id.about).setTextOrHide(
             getString(
                 when {
-                    !connected -> R.string.express_needs_boost
-                    !prefs.expressNoticeAccepted -> R.string.express_notice
-                    unreadable -> R.string.express_no_link
+                    link == null -> R.string.express_no_link
+                    !canOpen && saved -> R.string.express_saved_needs_on
+                    !canOpen -> R.string.express_needs_boost
+                    needsNotice -> R.string.express_notice
                     else -> R.string.express_ready
                 },
             ),
         )
-        findViewById<TextView>(R.id.full_page).show(link != null)
-        val hasServer = CredentialStore(this).hasRelay()
-        val go = findViewById<Button>(R.id.go)
-        go.setTextOrHide(
-            getString(
-                when {
-                    connected && link == null -> R.string.express_enter_address
-                    connected -> R.string.express_open
-                    hasServer -> R.string.turn_on_boost
-                    else -> R.string.get_boost
-                },
-            ),
-        )
-        go.setOnClickListener {
-            when {
-                connected -> {
-                    prefs.expressNoticeAccepted = true
-                    openPage()
-                }
-                hasServer -> {
-                    CredentialStore(this).setMode(CredentialStore.MODE_RELAY)
-                    startActivity(MainActivity.turnOnIntent(this))
-                }
-                else -> open(BoostActivity::class.java)
+        findViewById<Button>(R.id.full_page).show(link != null)
+        val (label, action) = when {
+            link == null -> null to {}
+            canOpen -> R.string.express_open to {
+                if (needsNotice) prefs.expressNoticeAccepted = true
+                openPage()
             }
+            saved -> R.string.turn_on_skymux to { startActivity(MainActivity.turnOnIntent(this)) }
+            else -> turnOnBoostLabel() to ::turnOnBoost
         }
+        val go = findViewById<Button>(R.id.go)
+        go.setTextOrHide(label?.let(::getString))
+        go.setOnClickListener { action() }
     }
 
     private fun openPage() {
