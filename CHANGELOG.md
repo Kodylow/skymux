@@ -5,6 +5,28 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
+## [0.8.0] - Unreleased
+
+### Added
+
+- Switch back to the Boost server you used before, on Android and Mac, without a new code.
+- After a trip, Android and Mac show how long SkyMux was on and how many stuck connections it
+  replaced. This stays on your device.
+- The Mac app says so when you join plane Wi-Fi, and turns SkyMux on with one click. It asks five
+  airline pages whether you are on a flight. You can turn this off in Settings.
+- The Mac app opens your saved pages without Boost and without internet.
+- A Wi-Fi recording ends by saying whether several connections were faster than one there.
+- The Android browser can send files to a site, and says what to do when a page doesn't open.
+- Typing something other than an address in the Express box offers a web search.
+- Sealed Express has an image for AWS Nitro Enclaves that anyone can rebuild to the same hashes, a
+  bridge that connects it to the internet, and a trial on real hardware that removes itself. See
+  [deploy/enclave](deploy/enclave/README.md).
+
+### Faster
+
+- **The next Express page of a site costs less.** SkyMux remembers pieces of the site's recent pages
+  for up to an hour, in memory only, and the relay skips the ones you already have.
+
 ## [0.7.0] - 2026-12-23
 
 SkyMux is now one switch in every app, works without a relay, and says On only when pages really
@@ -277,6 +299,7 @@ Tagged, but never published as a download.
 
 First release with Android downloads.
 
+[0.8.0]: https://github.com/Kodylow/skymux/compare/v0.7.0...main
 [0.7.0]: https://github.com/Kodylow/skymux/compare/v0.6.8...v0.7.0
 [0.6.8]: https://github.com/Kodylow/skymux/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/Kodylow/skymux/compare/v0.6.6...v0.6.7

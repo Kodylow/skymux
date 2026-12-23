@@ -68,6 +68,7 @@ Run `cargo build --release --bin skymux --bin skymux-dev`, then `./target/releas
 
 - Websites stay encrypted between your device and the site. SkyMux never installs a certificate on your device.
 - The relay sees which sites you connect to, when, and how much data moves. It does not see what you send, unless its operator turns on Edge TLS.
+- The Mac and Android apps ask five airline pages whether you are on a flight. Settings stops them asking in the background.
 - The Android app asks ipinfo.io which network you are on. Bug reports you send go to your relay, or to `skymux.replit.app` if you have none.
 
 [How SkyMux works](docs/how-it-works.md) covers this in more detail.

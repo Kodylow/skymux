@@ -9,6 +9,7 @@ enum Notice: Equatable {
     case boostUnavailable, passEnded, waitingForPayment, boostReady, settingsRestored
     case restoreFailed, noPaymentYet
     case expressNeedsBoost, expressNotOffered, expressNeedsLink
+    case onPlane(airline: String)
 
     var text: String {
         switch self {
@@ -22,6 +23,7 @@ enum Notice: Equatable {
         case .expressNeedsBoost: return "Express needs Boost. Turn it on, then open the link again."
         case .expressNotOffered: return "Your Boost server doesn't offer Express."
         case .expressNeedsLink: return "There is no web address in that text."
+        case .onPlane(let airline): return "You're on \(airline) \(wifi). SkyMux can make it steadier."
         }
     }
 
@@ -30,7 +32,7 @@ enum Notice: Equatable {
         case .boostUnavailable, .passEnded, .noPaymentYet, .expressNeedsBoost, .expressNotOffered, .expressNeedsLink:
             return .caution
         case .restoreFailed: return .danger
-        case .waitingForPayment, .boostReady, .settingsRestored: return .accent
+        case .waitingForPayment, .boostReady, .settingsRestored, .onPlane: return .accent
         }
     }
 }
@@ -49,8 +51,14 @@ final class AppModel: ObservableObject {
     /// The server that said it offers Express pages.
     @Published private var expressServer: String?
 
+    @Published private var hasSavedPages = false
+    private var lookForSavedPages: () -> Bool = { Express.hasSavedPages() }
+
     @Published private(set) var boostServer: BoostServer?
+    /// The server used before this one. Its secret is still in the Keychain.
+    @Published private(set) var previousServer: BoostServer?
     @Published private(set) var pass: Pass?
+    @Published private(set) var lastTrip: Trip?
     @Published var passCodeDraft = ""
     @Published var serverDraft = ""
     @Published var codeDraft = "" {
@@ -68,6 +76,11 @@ final class AppModel: ObservableObject {
         didSet { defaults.set(managesNetworkSettings, forKey: Key.managesNetworkSettings) }
     }
 
+    /// Whether to say so when the Mac joins plane Wi-Fi.
+    @Published var offersOnFlights: Bool {
+        didSet { defaults.set(offersOnFlights, forKey: Key.offersOnFlights) }
+    }
+
     /// The popover or window is on screen, so numbers should be fresh.
     var isVisible = false { didSet { if isVisible, !oldValue { becameVisible() } } }
 
@@ -79,12 +92,19 @@ final class AppModel: ObservableObject {
     private var ticker: Task<Void, Never>?
     private var internetCheck: Task<Void, Never>?
     private var paymentCheck: Task<Void, Never>?
+    private var flightCheck: Task<Void, Never>?
+    private var trip = TripMeter()
     private let network = NWPathMonitor()
     private var lastPath: String?
 
     private enum Key {
         static let server = "boostServer"
+        static let previousServer = "previousBoostServer"
         static let pass = "pass"
+        static let lastTrip = "lastTrip"
+        static let offersOnFlights = "offersOnFlights"
+        static let lastFlightOffer = "lastFlightOffer"
+        static let hasWorked = "hasWorked"
         static let managesNetworkSettings = "managesNetworkSettings"
         static let welcomed = "welcomed"
     }
@@ -98,7 +118,10 @@ final class AppModel: ObservableObject {
         self.service = service
         self.defaults = defaults
         managesNetworkSettings = defaults.object(forKey: Key.managesNetworkSettings) as? Bool ?? true
+        offersOnFlights = defaults.object(forKey: Key.offersOnFlights) as? Bool ?? true
         boostServer = Self.decode(defaults.data(forKey: Key.server))
+        previousServer = Self.decode(defaults.data(forKey: Key.previousServer))
+        lastTrip = Self.decode(defaults.data(forKey: Key.lastTrip))
         pass = Self.decode(defaults.data(forKey: Key.pass))
     }
 
@@ -108,7 +131,8 @@ final class AppModel: ObservableObject {
         network.pathUpdateHandler = { [weak self] path in
             let available = path.status == .satisfied
             let route = path.availableInterfaces.first?.name ?? ""
-            Task { @MainActor in self?.networkChanged(available: available, route: route) }
+            let isWiFi = path.usesInterfaceType(.wifi)
+            Task { @MainActor in self?.networkChanged(available: available, route: route, isWiFi: isWiFi) }
         }
         network.start(queue: .main)
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -139,7 +163,7 @@ final class AppModel: ObservableObject {
     func turnOn() { turnOn(boost: boostServer != nil && wantsBoost) }
 
     private func turnOn(boost: Bool) {
-        notice = nil
+        withdrawOffer()
         speedCheck = .idle
         send { $0.turnOn(boost: boost, now: $1) }
     }
@@ -186,6 +210,10 @@ final class AppModel: ObservableObject {
         if session.boostWasUnavailable, !wasBoostUnavailable {
             notice = .boostUnavailable
             Task { await checkPass() }
+        }
+        if !session.isActive, let finished = trip.finish(now: Date()) {
+            lastTrip = finished
+            defaults.set(try? JSONEncoder().encode(finished), forKey: Key.lastTrip)
         }
         refreshState()
         updateTicker()
@@ -236,6 +264,7 @@ final class AppModel: ObservableObject {
         guard new != state else { return }
         state = new
         announce(new.spoken)
+        if isWorking { noteThatItWorks() }
         Task { await checkExpress() }
     }
 
@@ -267,6 +296,7 @@ final class AppModel: ObservableObject {
                 let report = await self.helper.status()
                 guard !Task.isCancelled else { return }
                 self.send { $0.helperReported(report, now: $1) }
+                self.trip.helperReported(report, isWorking: self.isWorking, now: Date())
                 if self.session.boost { self.endPassIfNeeded() }
                 let seconds: Double = self.state.isWaiting ? 0.5 : self.isVisible ? 1.5 : 5
                 try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
@@ -292,13 +322,51 @@ final class AppModel: ObservableObject {
     /// macOS opens the airline's own page in place of this one.
     func openSignInPage() { NSWorkspace.shared.open(Internet.checkURL) }
 
-    private func networkChanged(available: Bool, route: String) {
+    private func networkChanged(available: Bool, route: String, isWiFi: Bool) {
         // The monitor also reports changes that do not matter, such as signal strength.
         let path = "\(available) \(route)"
         guard path != lastPath else { return }
         lastPath = path
         send { $0.networkChanged(available: available, now: $1) }
         restartInternetCheck()
+        flightCheck?.cancel()
+        if case .onPlane = notice { withdrawOffer() }
+        if available, isWiFi { lookForFlight() }
+    }
+
+    // MARK: Flights
+
+    private var isWorking: Bool { [.on, .boost, .slow].contains(state) }
+
+    /// Offers wait until SkyMux has worked once, so a new app doesn't start by interrupting.
+    private func noteThatItWorks() {
+        guard !defaults.bool(forKey: Key.hasWorked) else { return }
+        defaults.set(true, forKey: Key.hasWorked)
+        if offersOnFlights { FlightFinder.askToNotify() }
+    }
+
+    private func lookForFlight() {
+        guard offersOnFlights, defaults.bool(forKey: Key.hasWorked), !session.isActive else { return }
+        flightCheck = Task { [weak self] in
+            // A network that has just been joined often can't answer yet.
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let flight = await FlightFinder.find(), !Task.isCancelled else { return }
+            self?.offer(on: flight)
+        }
+    }
+
+    private func withdrawOffer() {
+        notice = nil
+        FlightFinder.clearNotification()
+    }
+
+    /// Offers once for each flight, and only while SkyMux is off.
+    func offer(on flight: Flight, now: Date = Date()) {
+        let last: FlightOffer? = Self.decode(defaults.data(forKey: Key.lastFlightOffer))
+        guard !session.isActive, last?.covers(flight, now: now) != true else { return }
+        defaults.set(try? JSONEncoder().encode(FlightOffer(flight: flight, made: now)), forKey: Key.lastFlightOffer)
+        notice = .onPlane(airline: flight.airline)
+        FlightFinder.notify(title: "You're on \(flight.airline) \(wifi)")
     }
 
     private func becameVisible() {
@@ -308,6 +376,7 @@ final class AppModel: ObservableObject {
             await checkPass()
         }
         Task { await checkExpress() }
+        hasSavedPages = lookForSavedPages()
     }
 
     // MARK: Express pages
@@ -315,6 +384,9 @@ final class AppModel: ObservableObject {
     private var isBoosting: Bool { session.boost && (state == .boost || state == .slow) }
 
     var offersExpress: Bool { isBoosting && expressServer != nil && expressServer == boostServer?.url }
+
+    /// Saved pages open without Boost and without internet, which is when people need them.
+    var offersSavedPages: Bool { hasSavedPages && !offersExpress && session.isActive }
 
     /// Nil when the server couldn't be asked.
     @discardableResult
@@ -334,6 +406,8 @@ final class AppModel: ObservableObject {
         let link = Express.link(in: text)
         if link == nil {
             problem = .expressNeedsLink
+        } else if !isBoosting, session.isActive, lookForSavedPages() {
+            // The helper opens it if it is saved, and otherwise offers the full page.
         } else if !isBoosting {
             problem = .expressNeedsBoost
         } else if await checkExpress() == false {
@@ -491,6 +565,7 @@ final class AppModel: ObservableObject {
     // MARK: Boost choice
 
     private func useBoost(_ server: BoostServer, pass: Pass?) {
+        keepCurrentServer(for: server)
         boostServer = server
         defaults.set(try? JSONEncoder().encode(server), forKey: Key.server)
         save(pass)
@@ -499,6 +574,25 @@ final class AppModel: ObservableObject {
         let wasOn = session.isActive
         if wasOn { turnOn(boost: true) }
         notice = wasOn ? nil : .boostReady
+    }
+
+    /// The Keychain has one place for a pass and one for the person's own server, so the one
+    /// before this can come back when it is of the other kind.
+    private func keepCurrentServer(for next: BoostServer) {
+        if let current = boostServer, current.kind != next.kind {
+            let hasEnded = current.kind == .pass && pass?.hasEnded(now: Date()) == true
+            previousServer = hasEnded ? nil : current
+        } else if previousServer?.kind == next.kind {
+            previousServer = nil
+        }
+        defaults.set(previousServer.flatMap { try? JSONEncoder().encode($0) }, forKey: Key.previousServer)
+    }
+
+    func usePreviousServer() {
+        guard let previousServer else { return }
+        useBoost(previousServer, pass: nil)
+        // When the pass ends isn't kept while another server is in use.
+        Task { await checkPass() }
     }
 
     func forgetBoost() {
@@ -525,7 +619,7 @@ final class AppModel: ObservableObject {
 
     func runSpeedCheck() async {
         guard speedCheck != .checking else { return }
-        guard [.on, .boost, .slow].contains(state) else {
+        guard isWorking else {
             speedCheck = .needsSkyMux
             return
         }
@@ -583,6 +677,7 @@ extension AppModel {
         model.page = page
         model.boostServer = boost
         model.pass = pass
+        model.lookForSavedPages = { false }
         if state.isSwitchOn {
             _ = model.session.turnOn(boost: boost != nil && state == .boost, now: Date())
             if let status { _ = model.session.helperReported(status, now: Date()) }
@@ -590,6 +685,9 @@ extension AppModel {
         return model
     }
 
+    func previewBoost(_ server: BoostServer) { useBoost(server, pass: nil) }
+    func previewLastTrip(_ trip: Trip) { lastTrip = trip }
+    func previewSavedPages() { hasSavedPages = true }
     func previewExpress() { expressServer = boostServer?.url }
     func previewSpeedCheck(_ result: SpeedCheckState) { speedCheck = result }
 }

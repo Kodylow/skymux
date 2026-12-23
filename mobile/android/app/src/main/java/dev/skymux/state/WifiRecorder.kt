@@ -21,7 +21,15 @@ internal data class WifiRecording(
     val uploadMbps: Double?,
     val udpWorks: Boolean,
     val blockedPorts: List<Int>,
+    val oneDownloadMbps: Double? = null,
 ) {
+    /** How many times as fast eight downloads at once ran as one, which is what Boost has to gain. */
+    val gainFromSeveral: Double?
+        get() {
+            val one = oneDownloadMbps?.takeIf { it > 0 } ?: return null
+            return downloadMbps?.div(one)
+        }
+
     companion object {
         /** Null if [json] isn't a recording. */
         fun parse(json: JSONObject): WifiRecording? = try {
@@ -37,6 +45,7 @@ internal data class WifiRecording(
                 uploadMbps = summary.number("upload_mbps"),
                 udpWorks = summary.getBoolean("udp_works"),
                 blockedPorts = List(blocked.length(), blocked::getInt),
+                oneDownloadMbps = summary.number("download_one_connection_mbps"),
             )
         } catch (_: JSONException) {
             null
@@ -70,6 +79,9 @@ internal object WifiRecorder : LongTask<WifiRecorder.State>(State.Ready) {
         data class Finished(val recording: WifiRecording) : State
     }
 
+    @Volatile
+    private var wasLeft = false
+
     /** As many as fit in what Android lets apps share as text. */
     private const val MOST_SHARED = 20
 
@@ -77,8 +89,9 @@ internal object WifiRecorder : LongTask<WifiRecorder.State>(State.Ready) {
         if (state == State.Recording) return
         val app = context.applicationContext
         if (!isOnWifi(app)) return set(State.Failed(R.string.record_no_wifi))
+        wasLeft = false
         run(during = State.Recording) {
-            try {
+            val result = try {
                 val answer = SkyMuxBridge.recordWifi(folder(app).path, details().toString())
                 if (answer == null) AppLogBuffer.log("RECORD", "Failed: ${SkyMuxBridge.lastError()}")
                 readRecorderAnswer(JSONObject(answer ?: "{}"))
@@ -86,11 +99,18 @@ internal object WifiRecorder : LongTask<WifiRecorder.State>(State.Ready) {
                 AppLogBuffer.log("RECORD", "Native engine is missing: $e")
                 State.Failed(R.string.record_failed)
             }
+            if (wasLeft && result == State.Ready) State.Failed(R.string.record_left) else result
         }
     }
 
     fun stop() {
         if (state == State.Recording) SkyMuxBridge.stopRecording()
+    }
+
+    /** Stops because the screen went away, and says so to someone who comes back. */
+    fun leave() {
+        wasLeft = true
+        stop()
     }
 
     /** An old result is in the list below; it says nothing about the Wi-Fi the phone is on now. */

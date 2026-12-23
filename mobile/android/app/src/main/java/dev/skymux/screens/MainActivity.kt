@@ -36,6 +36,7 @@ import dev.skymux.state.HomeInputs
 import dev.skymux.state.HomeState
 import dev.skymux.state.HomeStateTracker
 import dev.skymux.state.Internet
+import dev.skymux.state.LastTrip
 import dev.skymux.state.PageCheck
 import dev.skymux.state.Pages
 import dev.skymux.state.SavedPages
@@ -236,6 +237,9 @@ class MainActivity : Page() {
 
         findViewById<TextView>(R.id.state_title).setTextOrHide(getString(state.title))
         findViewById<TextView>(R.id.state_text).setTextOrHide(getString(state.text))
+        findViewById<TextView>(R.id.last_trip).setTextOrHide(
+            if (state == HomeState.OFF) LastTrip(this).summary() else null,
+        )
         findViewById<ImageView>(R.id.state_icon).apply {
             show(state.icon != 0)
             if (state.icon != 0) setImageResource(state.icon)

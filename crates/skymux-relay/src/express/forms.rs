@@ -111,7 +111,7 @@ impl Forms {
         Self {
             found: Vec::new(),
             described: described_search(source),
-            mark: format!("skymux-{:x}", piece_id(source.as_bytes())),
+            mark: format!("skymux-{:x}", piece_id(&[0; 16], source.as_bytes())),
             has_password: false,
         }
     }

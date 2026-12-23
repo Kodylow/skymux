@@ -11,6 +11,7 @@ use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::OriginFetcher;
 use crate::express::{self, Answer, Owner};
+use crate::origin::Io;
 use anyhow::{ensure, Context, Result};
 use bytes::Bytes;
 use rcgen::{CertificateParams, KeyPair};
@@ -18,6 +19,8 @@ use ring::digest::{digest, SHA256};
 use rustls::ServerConfig;
 use skymux_net::tune_tcp_stream;
 use skymux_proto::express::{SealedRequest, MAX_SEALED_REQUEST_BYTES, SEALED_HOST};
+use std::future::Future;
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -26,6 +29,8 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_rustls::server::TlsStream;
 use tokio_rustls::TlsAcceptor;
+#[cfg(target_os = "linux")]
+use tokio_vsock::{VsockListener, VsockStream};
 use tracing::{debug, info};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -42,6 +47,31 @@ pub trait Attester: Send + Sync + 'static {
     fn attest(&self, challenge: &[u8; 32], statement: &[u8; 32]) -> Result<Vec<u8>>;
 }
 
+/// Where devices come from.
+trait Accept {
+    type Link: Io + 'static;
+    fn accept(&self) -> impl Future<Output = io::Result<Self::Link>> + Send;
+}
+
+impl Accept for TcpListener {
+    type Link = TcpStream;
+
+    async fn accept(&self) -> io::Result<TcpStream> {
+        let (tcp, _) = self.accept().await?;
+        let _ = tune_tcp_stream(&tcp, None);
+        Ok(tcp)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Accept for VsockListener {
+    type Link = VsockStream;
+
+    async fn accept(&self) -> io::Result<VsockStream> {
+        Ok(self.accept().await?.0)
+    }
+}
+
 struct Service {
     tls: TlsAcceptor,
     /// The hash of the TLS certificate, which the hardware vouches for.
@@ -50,7 +80,7 @@ struct Service {
     origin: OriginFetcher,
 }
 
-/// Run the service on `config.listen_addr`. It ignores the settings about tunnels.
+/// Run the service on `config.listen_addr`, or behind the bridge in an enclave. It ignores the settings about tunnels.
 pub async fn run_sealed(config: RelayConfig, attester: Arc<dyn Attester>) -> Result<()> {
     let key = KeyPair::generate()?;
     let certificate = CertificateParams::new(vec![SEALED_HOST.to_string()])?.self_signed(&key)?;
@@ -84,39 +114,48 @@ pub async fn run_sealed(config: RelayConfig, attester: Arc<dyn Attester>) -> Res
             config: config.clone(),
         },
     });
+    #[cfg(target_os = "linux")]
+    if config.in_enclave {
+        let bridge = crate::vsock::listen(crate::vsock::PAGES_PORT)?;
+        info!("sealed Express is listening for the bridge");
+        return service.serve_all(bridge, &config).await;
+    }
     let listener = TcpListener::bind(&config.listen_addr)
         .await
         .with_context(|| format!("cannot listen on {}", config.listen_addr))?;
     info!(listen = %listener.local_addr()?, "sealed Express is listening");
-    let slots = Arc::new(Semaphore::new(config.effective_max_connections()));
-    // Ends the connections too when the service is stopped.
-    let mut connections = JoinSet::new();
-    for number in 0.. {
-        while connections.try_join_next().is_some() {}
-        let slot = slots.clone().acquire_owned().await?;
-        let (tcp, _) = match listener.accept().await {
-            Ok(accepted) => accepted,
-            Err(e) => {
-                debug!(error = %e, "accept failed");
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                continue;
-            }
-        };
-        let service = service.clone();
-        connections.spawn(async move {
-            let _slot = slot;
-            if let Err(e) = service.serve(tcp, number).await {
-                debug!(error = %e, "connection ended");
-            }
-        });
-    }
-    Ok(())
+    service.serve_all(listener, &config).await
 }
 
 impl Service {
-    async fn serve(&self, tcp: TcpStream, number: u64) -> Result<()> {
-        let _ = tune_tcp_stream(&tcp, None);
-        let handshake = self.tls.accept(tcp);
+    async fn serve_all(self: Arc<Self>, listener: impl Accept, config: &RelayConfig) -> Result<()> {
+        let slots = Arc::new(Semaphore::new(config.effective_max_connections()));
+        // Ends the connections too when the service is stopped.
+        let mut connections = JoinSet::new();
+        for number in 0.. {
+            while connections.try_join_next().is_some() {}
+            let slot = slots.clone().acquire_owned().await?;
+            let device = match listener.accept().await {
+                Ok(accepted) => accepted,
+                Err(e) => {
+                    debug!(error = %e, "accept failed");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
+            };
+            let service = self.clone();
+            connections.spawn(async move {
+                let _slot = slot;
+                if let Err(e) = service.serve(device, number).await {
+                    debug!(error = %e, "connection ended");
+                }
+            });
+        }
+        Ok(())
+    }
+
+    async fn serve(&self, device: impl Io, number: u64) -> Result<()> {
+        let handshake = self.tls.accept(device);
         let mut tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await??;
         loop {
             let next = tokio::time::timeout(IDLE_TIMEOUT, read_request(&mut tls));
@@ -141,7 +180,7 @@ impl Service {
     }
 }
 
-async fn read_request(tls: &mut TlsStream<TcpStream>) -> Result<SealedRequest> {
+async fn read_request(tls: &mut TlsStream<impl Io>) -> Result<SealedRequest> {
     let len = tls.read_u32_le().await? as usize;
     ensure!(len <= MAX_SEALED_REQUEST_BYTES, "request too long");
     let mut request = vec![0; len];
@@ -149,7 +188,7 @@ async fn read_request(tls: &mut TlsStream<TcpStream>) -> Result<SealedRequest> {
     Ok(serde_json::from_slice(&request)?)
 }
 
-impl Answer for &mut TlsStream<TcpStream> {
+impl<S: Io> Answer for &mut TlsStream<S> {
     /// Writing waits for room by itself.
     async fn ready(&mut self) {}
 
