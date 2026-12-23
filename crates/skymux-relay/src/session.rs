@@ -9,7 +9,7 @@ use skymux_proto::session::{Outbox, SendHalf};
 use skymux_proto::{Frame, Join, DEFAULT_STREAM_WINDOW};
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::task::AbortHandle;
@@ -17,6 +17,8 @@ use tokio::task::AbortHandle;
 /// Most bytes kept for one session, so a client that never acknowledges anything cannot fill the
 /// relay's memory.
 const MAX_MEMORY: usize = 64 * 1024 * 1024;
+/// Carriers a new session needs before the relay finds out how fast the link is.
+const PROBE_AT: usize = 4;
 /// Ended streams remembered in one session. See [`Streams::has_ended`].
 const MAX_ENDED: usize = 4096;
 
@@ -76,6 +78,7 @@ pub(crate) struct Session {
     pub(crate) number: u64,
     pub(crate) outbox: Arc<Outbox>,
     streams: Mutex<Streams>,
+    probed: AtomicBool,
 }
 
 impl Session {
@@ -85,6 +88,7 @@ impl Session {
             number: NEXT_NUMBER.fetch_add(1, Ordering::Relaxed),
             outbox: Outbox::new(MAX_MEMORY, config.priority_scheduling),
             streams: Mutex::default(),
+            probed: AtomicBool::new(false),
         })
     }
 
@@ -187,8 +191,15 @@ impl Sessions {
             .entry(join.session)
             .or_insert_with(|| Session::new(config))
             .clone();
-        session.lock().carriers += 1;
+        let carriers = {
+            let mut streams = session.lock();
+            streams.carriers += 1;
+            streams.carriers
+        };
         session.outbox.open_lane(join.lane);
+        if carriers == PROBE_AT && !session.probed.swap(true, Ordering::Relaxed) {
+            session.outbox.probe();
+        }
         Some(Membership {
             session,
             lane: join.lane,

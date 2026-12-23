@@ -50,6 +50,8 @@ pub enum FrameType {
     LaneStalled = 17,
     /// Asks for an Express page. See [`crate::express`].
     ExpressReq = 18,
+    /// Bytes without a meaning, sent to find out how fast the link is.
+    Padding = 19,
 }
 
 impl FrameType {
@@ -73,6 +75,7 @@ impl FrameType {
             16 => Ok(Self::SessionLost),
             17 => Ok(Self::LaneStalled),
             18 => Ok(Self::ExpressReq),
+            19 => Ok(Self::Padding),
             other => Err(anyhow!("unknown frame type: {other}")),
         }
     }

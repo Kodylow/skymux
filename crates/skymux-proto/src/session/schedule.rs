@@ -6,8 +6,7 @@ use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use super::link::{Lane, Link, MIN_PIECE};
-use super::ACK_DELAY;
+use super::link::{Lane, Link, Sent, MIN_PIECE};
 use crate::flow::ByteQueue;
 use crate::frame::{Frame, FrameType, HEADER_LEN};
 
@@ -15,15 +14,11 @@ use crate::frame::{Frame, FrameType, HEADER_LEN};
 const LEVELS: [u64; 4] = [16 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024];
 /// Levels that belong to pages rather than large transfers.
 const PAGE_LEVELS: usize = 3;
-/// How far to look for a page's piece among the late ones of a carrier.
-const PAGE_SCAN: usize = 64;
 /// The first bytes of a stream are sent on two carriers at once: a TLS hello, or its answer.
 pub(super) const EAGER_BYTES: u64 = 4 * 1024;
 /// Pieces of a page stay small on a fast link too. An idle connection sends only about 14 KB in
 /// its first round trip, so a reply arrives soonest when every carrier takes a little of it.
 const PAGE_PIECE: usize = 8 * 1024;
-/// Copies of a piece that may be on their way over carriers that still work.
-const MAX_COPIES: u8 = 3;
 
 /// Whether a frame opens the stream it names.
 fn opens_stream(frame_type: FrameType) -> bool {
@@ -34,7 +29,6 @@ pub(super) struct Item {
     pub(super) frame: Frame,
     /// Carriers it was sent on that are still open.
     pub(super) lanes: Vec<u32>,
-    pub(super) copies: u8,
     /// Worth sending twice at once.
     pub(super) eager: bool,
 }
@@ -85,6 +79,8 @@ pub(super) struct State {
     pub(super) link: Link,
     /// Bytes waiting or not acknowledged.
     pub(super) memory: usize,
+    /// Pieces of padding to send while no stream is open.
+    pub(super) padding: usize,
     pub(super) rescued: u64,
 }
 
@@ -142,7 +138,7 @@ impl State {
         let Some(gone) = self.lanes.remove(&lane) else {
             return;
         };
-        for (id, _) in gone.sent {
+        for Sent { id, .. } in gone.sent {
             if let Some(item) = self.items.get_mut(&id) {
                 item.lanes.retain(|l| *l != lane);
                 if item.lanes.is_empty() {
@@ -169,17 +165,14 @@ impl State {
 
     /// When a waiting carrier should look again though nothing woke it.
     pub(super) fn deadline(&self, lane: u32, now: Instant) -> Option<Instant> {
-        let late = self
-            .lanes
-            .iter()
-            .filter(|(other, l)| **other != lane && l.copied < l.sent.len())
-            .map(|(_, l)| l.late_from(l.sent[l.copied].1, self.link.newest_acked))
-            .min();
-        // What is late already did not suit this carrier. Leave it to the others for a moment.
-        let late = late.map(|at| at.max(now + ACK_DELAY));
-        let this = &self.lanes[&lane];
-        let late = late.filter(|_| !this.stalled);
-        [late, this.report_at].into_iter().flatten().min()
+        // What a late carrier holds no longer counts against the limits.
+        let waiting = self.ready.iter().any(|streams| !streams.is_empty());
+        let late = self.lanes.values().filter_map(Lane::late_at);
+        let late = late.filter(|at| waiting && *at > now).min();
+        [late, self.lanes[&lane].report_at]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Records that a counted frame goes out on `lane`, and adds it to `out`.
@@ -188,7 +181,6 @@ impl State {
         let sid = item.frame.stream_id;
         let needs_open = matches!(item.frame.frame_type, FrameType::Data | FrameType::Fin);
         item.lanes.push(lane);
-        item.copies += 1;
         let frame = item.frame.clone();
         if needs_open {
             self.put_open(lane, sid, now, out);
@@ -199,14 +191,10 @@ impl State {
                 }
             }
         }
-        self.track(lane, id, &frame, now);
-        out.push(frame);
-    }
-
-    pub(super) fn track(&mut self, lane: u32, id: u64, frame: &Frame, now: Instant) {
+        let bytes = HEADER_LEN + frame.payload.len();
         let l = self.lanes.get_mut(&lane).expect("the caller's carrier");
-        l.sent.push_back((id, now));
-        l.in_flight += HEADER_LEN + frame.payload.len();
+        l.sending(id, bytes, &mut self.link, now);
+        out.push(frame);
     }
 
     /// Sends the request to open `sid` on `lane`, unless it went there before or has arrived.
@@ -229,7 +217,6 @@ impl State {
         let item = Item {
             frame,
             lanes: Vec::new(),
-            copies: 0,
             eager,
         };
         self.items.insert(id, item);
@@ -310,12 +297,17 @@ impl State {
                         return Some(id);
                     }
                 }
-                // Pages do not wait for a lost packet behind a download.
-                if let Some(id) = self.late_page_piece(lane, now) {
+                // Pages do not wait for a silent carrier behind a download.
+                if let Some(id) = self.stuck(lane, true) {
                     return Some(id);
                 }
             }
-            if level >= PAGE_LEVELS && self.occupied(now) >= self.link.bulk_limit() {
+            let limit = if level >= PAGE_LEVELS {
+                self.link.bulk_limit()
+            } else {
+                self.link.page_limit()
+            };
+            if !self.ready[level].is_empty() && self.occupied(now) >= limit {
                 self.link.round_full = true;
                 return None;
             }
@@ -323,7 +315,19 @@ impl State {
                 return Some(id);
             }
         }
-        self.late_piece(lane, now)
+        while let Some(id) = self.stuck(lane, false) {
+            if self.is_wanted(id) {
+                return Some(id);
+            }
+        }
+        let l = &self.lanes[&lane];
+        if self.padding == 0 || !self.streams.is_empty() || l.in_flight > 2 * MIN_PIECE {
+            return None;
+        }
+        self.padding -= 1;
+        self.wake(1);
+        let frame = Frame::new(FrameType::Padding, 0, vec![0; MIN_PIECE]);
+        Some(self.add(frame, false))
     }
 
     pub(super) fn new_piece(
@@ -401,79 +405,19 @@ impl State {
         }
     }
 
-    /// An urgent late item that was sent only once, or only on carriers that went silent.
-    pub(super) fn late_page_piece(&self, lane: u32, now: Instant) -> Option<u64> {
-        // In a long queue everything looks late, and a copy would only make it longer.
-        let queued = self.occupied(now) > self.link.bulk_limit() * 5 / 4;
-        if self.lanes[&lane].stalled || queued {
-            return None;
-        }
-        for (other, l) in &self.lanes {
-            if *other == lane || !l.is_late(now) {
-                continue;
-            }
-            for (id, sent) in l.sent.iter().take(PAGE_SCAN) {
-                if l.late_from(*sent, self.link.newest_acked) > now {
-                    break;
-                }
-                let silent = |l: &u32| self.lanes.get(l).is_none_or(|l| l.stalled);
-                let page = self.items.get(id).is_some_and(|item| {
-                    (item.copies == 1 || item.lanes.iter().all(silent))
-                        && !item.lanes.contains(&lane)
-                        && self.is_urgent(item)
-                });
-                if page {
-                    return Some(*id);
-                }
-            }
-        }
-        None
-    }
-
-    /// The oldest late piece on another carrier. It is probably being resent there, which takes
-    /// a round trip or more, so with nothing better to do this carrier may beat it.
-    pub(super) fn late_piece(&mut self, lane: u32, now: Instant) -> Option<u64> {
+    /// The oldest item that is only on carriers the other end hears nothing from.
+    fn stuck(&self, lane: u32, urgent: bool) -> Option<u64> {
         if self.lanes[&lane].stalled {
             return None;
         }
-        let mut late: Vec<_> = self
-            .lanes
-            .iter()
-            .filter(|(other, l)| **other != lane && l.copied < l.sent.len())
-            .map(|(other, l)| {
-                (
-                    l.late_from(l.sent[l.copied].1, self.link.newest_acked),
-                    *other,
-                )
+        let silent = |l: &u32| self.lanes.get(l).is_none_or(|l| l.stalled);
+        let sent = self.lanes.values().filter(|l| l.stalled);
+        sent.flat_map(|l| l.sent.iter().map(|sent| sent.id))
+            .filter(|id| {
+                self.items.get(id).is_some_and(|item| {
+                    item.lanes.iter().all(silent) && (!urgent || self.is_urgent(item))
+                })
             })
-            .filter(|(late_at, _)| *late_at <= now)
-            .collect();
-        late.sort_unstable();
-        for (_, from) in late {
-            while let Some(&(id, sent)) = self.lanes[&from].sent.get(self.lanes[&from].copied) {
-                if self.lanes[&from].late_from(sent, self.link.newest_acked) > now {
-                    break;
-                }
-                let wanted = self.is_wanted(id);
-                if wanted && self.items[&id].lanes.contains(&lane) {
-                    break;
-                }
-                self.lanes.get_mut(&from).expect("listed above").copied += 1;
-                if wanted && self.may_copy(id, now) {
-                    return Some(id);
-                }
-            }
-        }
-        None
-    }
-
-    /// Whether another copy helps: after a few, only if every carrier with one is late.
-    pub(super) fn may_copy(&self, id: u64, now: Instant) -> bool {
-        let item = &self.items[&id];
-        item.copies < MAX_COPIES
-            || item
-                .lanes
-                .iter()
-                .all(|l| self.lanes.get(l).is_none_or(|l| l.is_late(now)))
+            .min()
     }
 }
