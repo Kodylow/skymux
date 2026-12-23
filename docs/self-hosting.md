@@ -167,4 +167,21 @@ Run `skymux relay --help` for every option.
 | `--max-connections` | 256 | Each phone or computer uses 8 |
 | `--allow-edge-tls` | off | [Lets the relay read Edge requests](how-it-works.md#what-the-relay-can-see) |
 | `--express-pages` | off | [Loads Express pages](how-it-works.md#express-pages). The relay can read those pages, and only those. Also `SKYMUX_EXPRESS_PAGES=true` |
+| `--express-browser` | none | [Runs the scripts of pages that need them](#pages-that-need-scripts). Also `SKYMUX_EXPRESS_BROWSER` |
 | `--allow-private` | off | Lets clients reach the server's private network. Leave it off |
+
+### Pages that need scripts
+
+Many sites are blank until their scripts run. Give the relay a Chromium and it runs them for Express pages:
+
+```bash
+sudo apt install chromium
+skymux relay --express-pages --express-browser /usr/bin/chromium
+```
+
+- Each such page starts a browser of its own, which ends as soon as the page is ready. Allow 400 MB of free memory for it. The relay runs one at a time for every 512 MB the machine has, and none while no page needs one.
+- The browser runs strangers' code, so the relay locks it in. It has no network, sees no files but programs, libraries and fonts, and cannot touch other processes. This needs Linux 6.2 or later with Landlock turned on.
+- The browser can read everything in the folder it is installed in, so keep keys and other private files out of there. The relay refuses a browser whose folder contains the relay's own working or home folder.
+- A page's scripts can make the relay send requests to other public websites, never to private addresses. A hostile page could use that to get the relay's address blocked by some site.
+- `deploy/skymux-relay.service` is too strict for it: systemd may stop a relay that starts a browser there. If you write a service of your own with `MemoryMax`, also set `OOMPolicy=continue`, or systemd stops the relay when a browser runs out of memory.
+- At start the relay checks all this and says `Express can run scripts`, or says why not and goes on without. Ubuntu's `chromium` package is a snap, which does not work here. Use Chromium's `chrome-headless-shell` there.

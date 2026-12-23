@@ -1,5 +1,6 @@
 //! Makes images small enough for a satellite link and a phone-sized column.
 
+use super::html::Slot;
 use base64::Engine;
 use bytes::Bytes;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
@@ -22,17 +23,23 @@ pub(super) struct Image {
 }
 
 impl Image {
-    /// The style that shows this image in the slots with the class `slot`.
-    pub(super) fn into_style(self, slot: &str) -> String {
+    /// The style that shows this image in the `slot`.
+    pub(super) fn into_style(self, slot: &Slot) -> String {
         let data = base64::engine::general_purpose::STANDARD.encode(&self.body);
+        let url = format!("url(data:{};base64,{data})", self.mime);
+        let id = slot.id();
+        let mut style = String::from("<style>");
+        if slot.background {
+            style += &format!(".skymux-b{id}{{background-image:{url}}}");
+        }
+        if !slot.content {
+            return style + "</style>";
+        }
         // `:where` lets any rule of the page's own set the size instead.
         let size = self.width.map_or(String::new(), |w| {
-            format!(":where(.{slot}:not([width])){{width:{w}px}}")
+            format!(":where(.skymux-i{id}:not([width])){{width:{w}px}}")
         });
-        format!(
-            "<style>{size}.{slot}{{content:url(data:{};base64,{data})}}</style>",
-            self.mime
-        )
+        style + &format!("{size}.skymux-i{id}{{content:{url}}}</style>")
     }
 }
 

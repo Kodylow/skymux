@@ -8,14 +8,19 @@
 //! carriers at once, each a [`Lane`], which take the next chunk in turn. A client that loses a
 //! carrier gets what was on it over another one.
 
+#[cfg_attr(not(target_os = "linux"), path = "no_browser.rs")]
+mod browser;
 mod build;
 mod css;
 mod html;
 mod images;
 mod lane;
 mod pieces;
+mod sources;
 #[cfg(test)]
 mod tests;
+
+pub use browser::prepare as prepare_express;
 
 use crate::edge::OriginFetcher;
 use lane::Handout;
