@@ -9,6 +9,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- Set up your own relay with one command. It gets its own HTTPS certificate, needs no domain name,
+  and ends with a pairing code. Run it again to upgrade without pairing your devices again.
 - The relay serves the SkyMux landing page at `/`, with interactive previews of the Android and
   Mac apps.
 - Every release archive includes the licences of the open-source libraries SkyMux is built from.
@@ -16,6 +18,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 ### Changed
 
 - The Flight Deck demo moved from `/` to `/flight-deck`.
+- `deploy/flight-day-setup.sh` is gone. Use `deploy/install.sh` for a relay and
+  `deploy/share-from-laptop.sh` to share a laptop's connection.
 - Building from source needs Rust 1.88 or newer. Earlier versions already failed to build the
   locked dependencies; the requirement is now stated.
 - `skymux --version` and diagnostic reports show the release version. Every earlier release
