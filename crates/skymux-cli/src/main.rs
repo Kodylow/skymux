@@ -136,12 +136,7 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
         config.trusted_proxies = TrustedProxies::from_env()?;
         (
             listen,
-            run_ws_relay(
-                prepare_express(config).await,
-                token,
-                Service::from_env().await,
-            )
-            .await,
+            run_ws_relay(prepare_express(config).await, token, Service::from_env()).await,
         )
     };
     match served {

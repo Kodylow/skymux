@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
 use skymux_net::SendQueue;
+use skymux_proto::calls::CallPath;
 use skymux_proto::{write_frames, Frame, FrameReader, FrameType, Join, HEADER_LEN, MAX_CHUNK_LEN};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{oneshot, Mutex};
@@ -101,13 +102,18 @@ impl CarrierPool {
 
                 match frame.frame_type {
                     FrameType::Ack => {
-                        outbox.acknowledge(frame.stream_id, frame.offset, frame.held())
+                        outbox.acknowledge(frame.stream_id, frame.offset, frame.arrival())
                     }
                     FrameType::LaneClosed => outbox.lane_closed(frame.stream_id, frame.offset),
                     FrameType::LaneStalled => outbox.lane_stalled(frame.stream_id, frame.offset),
                     FrameType::WindowUpdate => {
                         if let Some(stream) = self.streams.get(frame.stream_id) {
                             stream.send.allow(frame.offset);
+                        }
+                    }
+                    FrameType::CallPath => {
+                        if let Ok(path) = CallPath::parse(&frame.payload) {
+                            self.use_call_path(path).await;
                         }
                     }
                     FrameType::SessionLost => {
@@ -126,6 +132,7 @@ impl CarrierPool {
                     }
                     FrameType::Pong => {
                         self.session_known.store(true, Ordering::Relaxed);
+                        self.resume_calls().await;
                         let mut st = c_rd.load.lock().await;
                         st.pending_ping_sent = None;
                         if frame.payload.len() == 16 {

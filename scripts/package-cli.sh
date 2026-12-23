@@ -14,14 +14,15 @@ cd "$(dirname "$0")/.."
 version="$(scripts/version.sh)"
 target="${1:-$(rustc -vV | awk '/^host:/ { print $2 }')}"
 name="skymux-v$version-$target"
+max_bytes=6000000
 
 binary="${SKYMUX_BIN:-}"
 if [[ -z "$binary" ]]; then
   # Word splitting is wanted: CARGO may be "cargo zigbuild".
   read -ra cargo <<<"${CARGO:-cargo}"
   if [[ "${#cargo[@]}" -eq 1 ]]; then cargo+=(build); fi
-  "${cargo[@]}" --release --locked -p skymux --target "$target"
-  binary="${CARGO_TARGET_DIR:-target}/$target/release/skymux"
+  "${cargo[@]}" --profile dist --locked -p skymux --target "$target"
+  binary="${CARGO_TARGET_DIR:-target}/$target/dist/skymux"
 fi
 
 stage="$(mktemp -d)"
@@ -32,6 +33,13 @@ install -m 0644 LICENSE README.md CHANGELOG.md THIRD_PARTY_LICENSES.md "$stage/$
 
 tar -C "$stage" -czf "dist/$name.tar.gz" "$name"
 cd dist
+# People download this over plane Wi-Fi, where a megabyte can take ten seconds. If something worth
+# its size goes over the limit, raise the limit in the same change.
+size="$(wc -c <"$name.tar.gz")"
+if ((size > max_bytes)); then
+  echo "package-cli: $name.tar.gz is $size bytes, over the limit of $max_bytes" >&2
+  exit 1
+fi
 if command -v sha256sum >/dev/null; then
   sha256sum "$name.tar.gz" >"$name.tar.gz.sha256"
 else

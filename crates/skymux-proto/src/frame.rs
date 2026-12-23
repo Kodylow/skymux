@@ -63,6 +63,8 @@ pub enum FrameType {
     Padding = 19,
     /// A call began or ended on the device. See [`Outbox::set_call`](crate::session::Outbox::set_call).
     Call = 20,
+    /// Where a device may send its calls. See [`crate::calls::CallPath`].
+    CallPath = 21,
 }
 
 impl FrameType {
@@ -88,6 +90,7 @@ impl FrameType {
             18 => Ok(Self::ExpressReq),
             19 => Ok(Self::Padding),
             20 => Ok(Self::Call),
+            21 => Ok(Self::CallPath),
             other => Err(anyhow!("unknown frame type: {other}")),
         }
     }
@@ -112,6 +115,17 @@ pub struct Join {
     /// The relay has already answered on this session. If it does not know the session, it lost
     /// it, and must not guess what became of requests that the device sends again.
     pub known: bool,
+}
+
+/// When a frame arrived, as an `Ack` tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Arrival {
+    /// How long ago that was when the `Ack` left, so that the other end can tell this wait from
+    /// one on the link.
+    pub held: Duration,
+    /// The time on the receiver's own clock, which starts anywhere. Compared with other frames, it
+    /// tells a queue on the way there from one on the way back.
+    pub clock: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,18 +203,22 @@ impl Frame {
         }
     }
 
-    /// Adds to an `Ack` how long ago the last of those frames arrived, so that the other end can
-    /// tell this wait from one on the link.
-    pub fn held_for(mut self, held: Duration) -> Self {
-        let micros = u32::try_from(held.as_micros()).unwrap_or(u32::MAX);
-        self.payload = Bytes::copy_from_slice(&micros.to_be_bytes());
+    /// Adds to an `Ack` when the last of those frames arrived.
+    pub fn with_arrival(mut self, arrival: Arrival) -> Self {
+        let mut buf = BytesMut::with_capacity(12);
+        buf.put_u32(u32::try_from(arrival.held.as_micros()).unwrap_or(u32::MAX));
+        buf.put_u64(u64::try_from(arrival.clock.as_micros()).unwrap_or(u64::MAX));
+        self.payload = buf.freeze();
         self
     }
 
-    /// What `held_for` stored, or zero.
-    pub fn held(&self) -> Duration {
-        let micros = self.payload[..].try_into().map_or(0, u32::from_be_bytes);
-        Duration::from_micros(micros.into())
+    /// What `with_arrival` stored.
+    pub fn arrival(&self) -> Option<Arrival> {
+        let (held, clock) = self.payload.split_first_chunk()?;
+        Some(Arrival {
+            held: Duration::from_micros(u32::from_be_bytes(*held).into()),
+            clock: Duration::from_micros(u64::from_be_bytes(clock.try_into().ok()?)),
+        })
     }
 
     pub fn lane_closed(lane: u32, count: u64) -> Self {

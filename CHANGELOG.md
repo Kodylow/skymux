@@ -26,6 +26,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 - Typing something other than an address in the Express box offers a web search.
 - Search a site from its Express page, in the box under the bar. The relay loads the answer, so it
   can read what you search for. Sign-in, payment and contact forms still work only on the full page.
+- That search box also works on sites that build their own with scripts, such as GitHub, MDN and the
+  BBC, and the answer waits for its results.
 - Express opens sites whose program is one very large file, such as Bluesky.
 - On iPhone, save Express pages for the flight, open them without internet, switch back to an earlier
   server, and see a line about the last trip.
@@ -35,11 +37,19 @@ command-line options, the relay protocol or the C interface; a patch version won
 - Phones and computers use sealed Express by themselves when the relay has it and this version of
   SkyMux knows its image. No image is listed yet, so nothing changes until one has run on real
   hardware.
+- **Your own relay can carry calls from Android phones and repair their sound.** Voice packets travel
+  twice while packets are getting lost. On a simulated satellite link that loses 6% of packets, a
+  voice call lost 5% of its sound before, and now none. It needs an open UDP port: add `--calls` to
+  the install command, or start the relay with `--calls-listen`. SkyMux uses it only where the
+  network lets the call through by itself too, so an airline's block stays in force. See [Calls and video on bad Wi-Fi](docs/calls.md).
 - One person can no longer use up all of a sealed service: a relay gives each pass and
   each paired device at most six connections.
 
 ### Faster
 
+- **Pages load much faster during an upload.** An upload also delays the reports about what has
+  arrived, and SkyMux took that for a full link and slowed the page down. On two simulated satellite
+  links, a heavy page during an upload now finishes in less than half of the time it took before.
 - **Pages finish sooner on links that lose a lot of data.** SkyMux no longer mistakes what waits
   behind a lost packet for a full link. On a simulated 2 Mbps satellite link that loses 6% of its
   packets, a heavy page finished about a tenth sooner.
@@ -54,6 +64,9 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **Pages keep their share of busy Wi-Fi.** When someone else on the same home, hotel or cafe Wi-Fi
   was downloading, SkyMux held back too much. On simulated home and hotel links, pages now finish in
   a quarter to 60% of the time they took before. Satellite links work as before.
+- The `skymux` command is a smaller download: 5.5 MB instead of 9 MB on Linux, at the same speed.
+- A relay with a database accepts connections as soon as it starts, instead of waiting for the
+  database first. All the connections a device opens at once now share one check of its pass.
 
 ### Fixed
 

@@ -11,6 +11,7 @@ use anyhow::{anyhow, Context, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::{Mutex, OnceCell};
+use tokio_postgres::types::Type;
 use tokio_postgres::{Client, Row, Transaction};
 
 /// Serializes ledger writes so a refund and a grant for the same payment cannot miss each other.
@@ -149,6 +150,8 @@ enum Backend {
 
 pub(crate) struct Ledger {
     backend: Backend,
+    #[cfg(test)]
+    lookups: std::sync::atomic::AtomicUsize,
 }
 
 impl Ledger {
@@ -160,7 +163,11 @@ impl Ledger {
             }),
             None => Backend::Memory(Mutex::default()),
         };
-        Self { backend }
+        Self {
+            backend,
+            #[cfg(test)]
+            lookups: Default::default(),
+        }
     }
 
     /// `true` when purchases survive a restart.
@@ -176,7 +183,15 @@ impl Ledger {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn lookups(&self) -> usize {
+        self.lookups.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(crate) async fn account(&self, anon_id_hash: &str) -> Result<AnonAccountRecord> {
+        #[cfg(test)]
+        self.lookups
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match &self.backend {
             Backend::Postgres(pg) => with_timeout(pg.account(anon_id_hash)).await,
             Backend::Memory(mem) => Ok(mem.lock().await.account(anon_id_hash)),
@@ -264,13 +279,15 @@ impl PgLedger {
     }
 
     async fn account(&self, anon_id_hash: &str) -> Result<AnonAccountRecord> {
+        // Naming the types saves the round trips that would ask the database for them. Every new
+        // tunnel waits for this answer.
         let row = self
             .reader()
             .await?
-            .query_opt(
+            .query_typed_opt(
                 "SELECT plan_tier, EXTRACT(EPOCH FROM active_until)::BIGINT
                  FROM public.anon_accounts WHERE anon_id_hash = $1",
-                &[&anon_id_hash],
+                &[(&anon_id_hash, Type::TEXT)],
             )
             .await?;
         Ok(match row {

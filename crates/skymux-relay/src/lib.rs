@@ -4,6 +4,7 @@ mod app;
 mod auth;
 #[cfg(target_os = "linux")]
 mod bridge;
+mod calls;
 mod carrier;
 mod config;
 mod device_token;

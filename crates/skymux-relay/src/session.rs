@@ -3,8 +3,9 @@
 //! A stream lives as long as its device, not as long as any carrier. When all carriers are gone it
 //! waits a while for the device to come back.
 
+use crate::calls::{CallServer, OpenPath};
 use crate::config::RelayConfig;
-use crate::owner::SealedStreams;
+use crate::owner::{Owner, SealedStreams};
 use skymux_proto::flow::RecvHalf;
 use skymux_proto::session::{Outbox, SendHalf};
 use skymux_proto::{Frame, Join, DEFAULT_STREAM_WINDOW};
@@ -80,6 +81,8 @@ pub(crate) struct Session {
     pub(crate) outbox: Arc<Outbox>,
     streams: Mutex<Streams>,
     probed: AtomicBool,
+    /// Where its calls go, once it was offered.
+    calls: Mutex<Option<OpenPath>>,
 }
 
 impl Session {
@@ -90,11 +93,23 @@ impl Session {
             outbox: Outbox::new(MAX_MEMORY, config.priority_scheduling),
             streams: Mutex::default(),
             probed: AtomicBool::new(false),
+            calls: Mutex::default(),
         })
     }
 
     fn lock(&self) -> MutexGuard<'_, Streams> {
         self.streams.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Tells the device where to send its calls, once.
+    pub(crate) fn offer_calls(&self, server: &Arc<CallServer>, owner: &Owner) {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if calls.is_none() {
+            *calls = server.open(owner);
+            if let Some(open) = &*calls {
+                self.outbox.send(open.path.to_frame());
+            }
+        }
     }
 
     pub(crate) fn get(&self, sid: u32) -> Option<Arc<RelayStream>> {
@@ -173,9 +188,24 @@ impl Session {
 pub(crate) struct Sessions {
     by_id: Mutex<HashMap<[u8; 16], Arc<Session>>>,
     pub(crate) sealed: SealedStreams,
+    pub(crate) calls: Option<Arc<CallServer>>,
 }
 
 impl Sessions {
+    pub(crate) async fn new(config: &RelayConfig) -> anyhow::Result<Self> {
+        let calls = match &config.calls_listen {
+            Some(addr) => {
+                let own = config.public_address.as_deref();
+                Some(CallServer::start(addr, &config.egress_policy, own).await?)
+            }
+            None => None,
+        };
+        Ok(Self {
+            calls,
+            ..Self::default()
+        })
+    }
+
     fn lock(&self) -> MutexGuard<'_, HashMap<[u8; 16], Arc<Session>>> {
         self.by_id.lock().unwrap_or_else(PoisonError::into_inner)
     }

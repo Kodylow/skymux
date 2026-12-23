@@ -2082,6 +2082,7 @@ version = "0.8.0"
 dependencies = [
  "anyhow",
  "libc",
+ "ring",
  "skymux-client",
  "skymux-core",
  "skymux-net",

@@ -26,7 +26,10 @@ pub async fn free_addr() -> SocketAddr {
             .wrapping_mul(101)
             .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
         let port = 10_000 + (offset % 20_000) as u16;
-        if std::net::TcpListener::bind(("0.0.0.0", port)).is_ok() {
+        // Another test program holds the UDP port when its own server is about to use the number.
+        if std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok()
+            && std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
+        {
             return SocketAddr::from(([127, 0, 0, 1], port));
         }
     }

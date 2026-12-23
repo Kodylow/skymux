@@ -31,7 +31,7 @@ The [GitHub workflows](../.github/workflows) build the Android and Mac apps, and
 | App | Build | Needs |
 | --- | --- | --- |
 | Android | `./mobile/android/build-android-lib.sh`, then `./gradlew assembleDebug` in `mobile/android` | JDK 17, Android SDK 34 and NDK, `cargo-ndk`, the two Rust Android targets |
-| macOS | `cargo build --release -p skymux`, `swift build -c release --package-path macos/SkyMuxMenuBar`, then `./macos/package-app.sh` | macOS 13 and Swift |
+| macOS | `cargo build --profile dist -p skymux`, `swift build -c release --package-path macos/SkyMuxMenuBar`, then `./macos/package-app.sh` | macOS 13 and Swift |
 | iOS tests | `./mobile/ios/test-ios-validation.sh` | Swift 5.9 |
 | iOS project | `./mobile/ios/build-app.sh project` | Xcode, Rust and `brew install xcodegen` |
 | iOS build check | `./mobile/ios/build-app.sh check` | The same |

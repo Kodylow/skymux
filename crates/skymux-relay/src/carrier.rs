@@ -160,7 +160,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
     let max_connections = config.effective_max_connections();
     let conn_sem = Arc::new(Semaphore::new(max_connections));
     let handshakes = Arc::new(Handshakes::default());
-    let sessions = Arc::new(Sessions::default());
+    let sessions = Arc::new(Sessions::new(&config).await?);
     let config = Arc::new(config);
 
     info!(
@@ -261,6 +261,10 @@ where
     let lane = membership.lane;
     let owner = owner.unwrap_or(Owner::Session(session.number));
 
+    if let Some(calls) = &sessions.calls {
+        session.offer_calls(calls, &owner);
+    }
+
     let writing = outbox.clone();
     let mut writer_task = tokio::spawn(async move {
         let mut frames = Vec::new();
@@ -323,7 +327,9 @@ where
                     outbox.send_on(lane, Frame::pong(frame.payload));
                 }
                 FrameType::Join => return Err(anyhow!("carrier joined a session too late")),
-                FrameType::Ack => outbox.acknowledge(frame.stream_id, frame.offset, frame.held()),
+                FrameType::Ack => {
+                    outbox.acknowledge(frame.stream_id, frame.offset, frame.arrival())
+                }
                 FrameType::LaneClosed => outbox.lane_closed(frame.stream_id, frame.offset),
                 FrameType::LaneStalled => outbox.lane_stalled(frame.stream_id, frame.offset),
                 FrameType::Call => outbox.call_changed(frame.offset),

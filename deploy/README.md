@@ -24,6 +24,16 @@ curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.
 
 The server needs 1 GB of memory and Linux 6.2 or later, because the relay runs a locked-in browser for pages that are blank without scripts. On an older Linux, those pages open directly. Upgrades keep Express on until you add `--no-express`.
 
+## Calls
+
+The relay can also carry calls from Android phones, and repair the sound that a bad link loses. Open UDP port 8446 to the internet and add `--calls`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.sh | sudo sh -s -- --calls
+```
+
+The relay can't listen in on call apps that encrypt between the people in the call, but its address is the one that others in the call see. Upgrades keep this on until you add `--no-calls`. App platforms such as Replit don't offer UDP, so this needs your own server. Read [what it helps and what it can't](../docs/calls.md).
+
 ## Look after it
 
 | To | Run |

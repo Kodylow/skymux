@@ -4,6 +4,7 @@ use super::code::hash_anon_code;
 use super::ledger::Ledger;
 use super::stripe_client::{StripeApi, StripePlanPrice};
 use anyhow::{anyhow, Result};
+use futures_util::future::{BoxFuture, Shared};
 use ring::rand::{SecureRandom, SystemRandom};
 use skymux_net::PerIpRateLimiter;
 use std::collections::HashMap;
@@ -32,6 +33,9 @@ pub(crate) struct CachedPlans {
 pub(crate) struct AccessCache {
     /// `anon_id_hash -> (active_until_unix, cached_at_unix)`
     pub(super) entries: HashMap<String, (i64, u64)>,
+    /// Lookups in progress, each with a number that tells it from a later one for the same hash.
+    pub(super) lookups: HashMap<String, (u64, Shared<BoxFuture<'static, bool>>)>,
+    pub(super) next_lookup: u64,
 }
 
 impl AccessCache {

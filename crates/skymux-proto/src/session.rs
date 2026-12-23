@@ -34,7 +34,7 @@ use self::lanes::Lanes;
 use self::link::{Acked, Lane, Link, ACK_DELAY};
 use self::schedule::{Opening, OutStream, State};
 use crate::flow::ByteQueue;
-use crate::frame::{Frame, FrameType, HEADER_LEN};
+use crate::frame::{Arrival, Frame, FrameType, HEADER_LEN};
 use crate::slots::{Key, Slots};
 
 /// Bytes a stream may keep waiting for a carrier. More would only sit in memory.
@@ -67,6 +67,7 @@ pub fn is_counted(frame_type: FrameType) -> bool {
             | LaneStalled
             | Padding
             | Call
+            | CallPath
     )
 }
 
@@ -80,8 +81,10 @@ pub struct Outbox {
 impl Outbox {
     /// With `pages_first` unset, streams take turns however much they sent.
     pub fn new(max_memory: usize, pages_first: bool) -> Arc<Self> {
+        let started = Instant::now();
         Arc::new(Self {
             state: Mutex::new(State {
+                started,
                 lanes: Lanes::default(),
                 streams: Slots::default(),
                 items: Slots::default(),
@@ -89,7 +92,7 @@ impl Outbox {
                 lost: VecDeque::new(),
                 eager: VecDeque::new(),
                 ready: Default::default(),
-                link: Link::new(Instant::now()),
+                link: Link::new(started),
                 memory: 0,
                 padding: 0,
                 probes: 0,
@@ -123,7 +126,7 @@ impl Outbox {
 
     /// The other end gave up on a carrier after receiving `count` frames on it.
     pub fn lane_closed(&self, lane: u32, count: u64) {
-        self.acknowledge(lane, count, Duration::ZERO);
+        self.acknowledge(lane, count, None);
         self.lock().lose_lane(lane);
     }
 
@@ -145,7 +148,7 @@ impl Outbox {
 
     /// The other end received `count` frames on a carrier and then heard nothing for too long.
     pub fn lane_stalled(&self, lane: u32, count: u64) {
-        self.acknowledge(lane, count, Duration::ZERO);
+        self.acknowledge(lane, count, None);
         let mut st = self.lock();
         if let Some(l) = st.lanes.get_mut(lane) {
             l.stalled = true;
@@ -248,8 +251,8 @@ impl Outbox {
         }
     }
 
-    /// The other end received `count` frames on `lane` so far.
-    pub fn acknowledge(&self, lane: u32, count: u64, held: Duration) {
+    /// The other end received `count` frames on `lane` so far, the last one at `arrival`.
+    pub fn acknowledge(&self, lane: u32, count: u64, arrival: Option<Arrival>) {
         let now = Instant::now();
         let mut st = self.lock();
         let st = &mut *st;
@@ -273,7 +276,8 @@ impl Outbox {
         let acked = Acked {
             lane,
             sent: last,
-            rtt: (now - last.at).saturating_sub(held),
+            rtt: (now - last.at).saturating_sub(arrival.map_or(Duration::ZERO, |a| a.held)),
+            clock: arrival.map(|a| a.clock),
             bytes,
             in_flight: st.occupied(now),
             lanes: st.lanes.len(),

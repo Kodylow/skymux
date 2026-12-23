@@ -20,7 +20,7 @@ async fn start() -> SocketAddr {
         listen_addr: addr.to_string(),
         ..RelayConfig::default()
     };
-    let relay = run_ws_relay(cfg, OPERATOR_TOKEN.to_string(), Service::from_env().await);
+    let relay = run_ws_relay(cfg, OPERATOR_TOKEN.to_string(), Service::from_env());
     tokio::spawn(async move { relay.await.unwrap() });
     while TcpStream::connect(addr).await.is_err() {
         tokio::time::sleep(Duration::from_millis(2)).await;
