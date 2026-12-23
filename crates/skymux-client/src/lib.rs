@@ -4,6 +4,7 @@ pub mod config;
 pub mod control;
 pub mod direct;
 pub mod lan_share;
+pub mod pac;
 pub mod probe;
 pub mod proxy;
 
