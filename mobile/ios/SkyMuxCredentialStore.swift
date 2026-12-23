@@ -484,7 +484,7 @@ public enum SkyMuxValidator {
     /// Relay bearer tokens must live exclusively in Keychain and never be passed through
     /// `NETunnelProviderProtocol.providerConfiguration`.
     public static func validateProviderConfiguration(_ providerConfiguration: [String: Any]) throws {
-        if let rawToken = providerConfiguration[SkyMuxCredentialStore.keyLegacyAuthToken], !(rawToken is NSNull) {
+        if let rawToken = providerConfiguration[SkyMuxCredentialStore.keyAuthToken], !(rawToken is NSNull) {
             if let tokenStr = rawToken as? String {
                 if !tokenStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     throw SkyMuxConfigError.plaintextAuthTokenForbidden
@@ -508,7 +508,7 @@ public final class SkyMuxCredentialStore {
     public static let keyRelay = "relay"
     public static let keyServerName = "server_name"
     public static let keyEdgeEnabled = "edge_enabled"
-    public static let keyLegacyAuthToken = "auth_token"
+    public static let keyAuthToken = "auth_token"
     public static let keySpkiPin = "relay_spki_pin_sha256"
     public static let keyMode = "connection_mode"
     public static let keyTunnelFailureCode = "tunnel_failure_code"
@@ -600,14 +600,6 @@ public final class SkyMuxCredentialStore {
         )
     }
 
-    /// Load the relay auth token directly from Keychain (never UserDefaults).
-    public func loadAuthTokenFromKeychain() throws -> String? {
-        if defaults.object(forKey: Self.keyLegacyAuthToken) != nil {
-            defaults.removeObject(forKey: Self.keyLegacyAuthToken)
-        }
-        return try tokenStore.loadAuthToken()
-    }
-
     /// Parse and persist a JSON pairing bundle emitted by `skymux pair`.
     @discardableResult
     public func importPairingBundle(jsonString: String) throws -> SkyMuxPairingConfig {
@@ -635,7 +627,7 @@ public final class SkyMuxCredentialStore {
 
         if isWss {
             let authTokenRaw = (obj["auth_token"] as? String) ?? ""
-            let pinRaw = (obj[Self.keySpkiPin] as? String) ?? (obj["spki_pin_sha256"] as? String)
+            let pinRaw = (obj[Self.keySpkiPin] as? String)
             return try saveWsPairing(
                 relayRaw: relay,
                 serverNameRaw: serverNameRaw,
@@ -678,7 +670,6 @@ public final class SkyMuxCredentialStore {
         let spkiPin = try SkyMuxValidator.validateSpkiPin(spkiPinRaw)
 
         try tokenStore.saveAuthToken(authToken)
-        defaults.removeObject(forKey: Self.keyLegacyAuthToken)
         defaults.set(relay, forKey: Self.keyRelay)
         defaults.set(serverName, forKey: Self.keyServerName)
         if let spkiPin = spkiPin {
@@ -722,7 +713,6 @@ public final class SkyMuxCredentialStore {
         try writeOwnerOnlyFile(pkiDirURL.appendingPathComponent(SkyMuxValidator.fileClientKey), content: clientKeyPem)
 
         try tokenStore.deleteAuthToken()
-        defaults.removeObject(forKey: Self.keyLegacyAuthToken)
         defaults.set(relay, forKey: Self.keyRelay)
         defaults.set(serverName, forKey: Self.keyServerName)
         defaults.removeObject(forKey: Self.keySpkiPin)
@@ -737,13 +727,8 @@ public final class SkyMuxCredentialStore {
         )
     }
 
-    /// Load the saved configuration. Auth tokens are read exclusively from Keychain; any stray
-    /// plaintext `auth_token` key in UserDefaults is removed and never trusted.
+    /// Load the saved configuration. Auth tokens are read exclusively from Keychain.
     public func loadConfig() throws -> SkyMuxPairingConfig? {
-        if defaults.object(forKey: Self.keyLegacyAuthToken) != nil {
-            defaults.removeObject(forKey: Self.keyLegacyAuthToken)
-        }
-
         guard let rawRelay = defaults.string(forKey: Self.keyRelay)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawRelay.isEmpty else {
             return nil
@@ -816,7 +801,7 @@ public final class SkyMuxCredentialStore {
         // Edge 1-RTT listener is opt-in and disabled by default unless explicitly enabled.
         let edgeEnabled = (providerConfiguration[Self.keyEdgeEnabled] as? Bool) ?? isEdgeEnabled()
         // Auth tokens are loaded exclusively from Keychain, never from providerConfiguration or UserDefaults.
-        let authToken = try stored?.authToken ?? loadAuthTokenFromKeychain()
+        let authToken = try stored?.authToken ?? tokenStore.loadAuthToken()
 
         guard !relay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw SkyMuxConfigError.missingConfiguration
@@ -839,7 +824,6 @@ public final class SkyMuxCredentialStore {
         defaults.removeObject(forKey: Self.keyServerName)
         defaults.removeObject(forKey: Self.keySpkiPin)
         defaults.removeObject(forKey: Self.keyMode)
-        defaults.removeObject(forKey: Self.keyLegacyAuthToken)
         try tokenStore.deleteAuthToken()
         clearMtlsKeyMaterial()
     }

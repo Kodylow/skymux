@@ -72,12 +72,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     ) throws -> [String: Any] {
         // Never accept plaintext bearer tokens via providerConfiguration; they must live in Keychain.
         try SkyMuxValidator.validateProviderConfiguration(cfg)
-        if cfg[SkyMuxProviderConfigurationBuilder.keyMode] as? String == SkyMuxConnectionMode.direct.rawValue {
+        let mode = (cfg[SkyMuxProviderConfigurationBuilder.keyMode] as? String).flatMap(SkyMuxConnectionMode.init(rawValue:))
+        switch mode {
+        case .direct:
             return SkyMuxValidator.buildDirectEnginePayload()
+        case .relay:
+            return try SkyMuxValidator.buildEnginePayload(
+                config: store.resolveTunnelStartConfig(providerConfiguration: cfg)
+            )
+        case nil:
+            throw SkyMuxConfigError.missingConfiguration
         }
-        return try SkyMuxValidator.buildEnginePayload(
-            config: store.resolveTunnelStartConfig(providerConfiguration: cfg)
-        )
     }
 
     private func startEngine(payload: [String: Any]) throws {

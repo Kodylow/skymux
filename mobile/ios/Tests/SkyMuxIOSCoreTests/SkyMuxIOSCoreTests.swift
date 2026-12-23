@@ -452,28 +452,12 @@ final class SkyMuxIOSCoreTests: XCTestCase {
 
         XCTAssertEqual(tokenStore.storedToken, "keychain-only-token")
         XCTAssertEqual(tokenStore.saveCount, 1)
-        XCTAssertNil(defaults.object(forKey: SkyMuxCredentialStore.keyLegacyAuthToken))
+        XCTAssertNil(defaults.object(forKey: SkyMuxCredentialStore.keyAuthToken))
         XCTAssertEqual(defaults.string(forKey: SkyMuxCredentialStore.keyRelay), "wss://relay.example.com:443/ws")
         XCTAssertEqual(defaults.string(forKey: SkyMuxCredentialStore.keyServerName), "relay.example.com")
 
         let loaded = try XCTUnwrap(try store.loadConfig())
         XCTAssertEqual(loaded, saved)
-    }
-
-    func testLoadConfigAndLoadAuthTokenPurgeLegacyPlaintextUserDefaultsToken() throws {
-        defaults.set("wss://relay.example.com/ws", forKey: SkyMuxCredentialStore.keyRelay)
-        defaults.set("relay.example.com", forKey: SkyMuxCredentialStore.keyServerName)
-        defaults.set("leaked-plaintext-token", forKey: SkyMuxCredentialStore.keyLegacyAuthToken)
-
-        let loaded = try XCTUnwrap(try store.loadConfig())
-        XCTAssertNil(loaded.authToken, "Legacy UserDefaults auth_token must never be trusted")
-        XCTAssertNil(defaults.object(forKey: SkyMuxCredentialStore.keyLegacyAuthToken), "Legacy UserDefaults auth_token must be removed")
-
-        // Also verify loadAuthTokenFromKeychain purges legacy UserDefaults key
-        defaults.set("another-leaked-token", forKey: SkyMuxCredentialStore.keyLegacyAuthToken)
-        tokenStore.storedToken = "real-keychain-token"
-        XCTAssertEqual(try store.loadAuthTokenFromKeychain(), "real-keychain-token")
-        XCTAssertNil(defaults.object(forKey: SkyMuxCredentialStore.keyLegacyAuthToken))
     }
 
     func testImportPairingBundleWssAndValidationErrors() throws {
@@ -488,7 +472,7 @@ final class SkyMuxIOSCoreTests: XCTestCase {
         XCTAssertEqual(config.relay, "wss://relay.example.com:8443/ws")
         XCTAssertEqual(config.authToken, "bundle-token-xyz")
         XCTAssertEqual(tokenStore.storedToken, "bundle-token-xyz")
-        XCTAssertNil(defaults.object(forKey: SkyMuxCredentialStore.keyLegacyAuthToken))
+        XCTAssertNil(defaults.object(forKey: SkyMuxCredentialStore.keyAuthToken))
 
         // Reject plaintext ws:// bundle
         assertThrowsConfigError(.plaintextWebSocketDisallowed) {
