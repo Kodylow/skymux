@@ -27,6 +27,8 @@ use tokio_rustls::TlsAcceptor;
 
 /// Same pool size as the mobile apps and `eval-geo`.
 pub const CARRIERS: usize = 8;
+/// HTTPS origins on different ports, so that a visit can be the first one to its site.
+pub const SITES: usize = 20;
 const WS_TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +54,7 @@ pub struct Stack {
     socks: SocketAddr,
     direct_mode_socks: SocketAddr,
     origin_plain: SocketAddr,
-    origin_tls: SocketAddr,
+    sites: Vec<SocketAddr>,
     direct_ip: Ipv4Addr,
     tls: Arc<ClientConfig>,
     #[cfg(target_os = "linux")]
@@ -98,13 +100,20 @@ impl Stack {
         let origin = runtime(Side::Origin, relay_ns.clone())?;
         let acceptor =
             TlsAcceptor::from(build_https_server_tls_config(&pki.srv_crt, &pki.srv_key)?);
-        let (origin_plain, origin_tls) = run_on(&origin, async move {
+        let (origin_plain, sites) = run_on(&origin, async move {
             let plain = TcpListener::bind("0.0.0.0:0").await?;
-            let tls = TcpListener::bind("0.0.0.0:0").await?;
-            let ports = (plain.local_addr()?.port(), tls.local_addr()?.port());
+            let port = plain.local_addr()?.port();
             tokio::spawn(serve_origin(plain, None));
-            tokio::spawn(serve_origin(tls, Some(acceptor)));
-            Ok(ports)
+            let mut sites = Vec::new();
+            for _ in 0..SITES {
+                let site = TcpListener::bind("0.0.0.0:0").await?;
+                sites.push(SocketAddr::from((
+                    Ipv4Addr::LOCALHOST,
+                    site.local_addr()?.port(),
+                )));
+                tokio::spawn(serve_origin(site, Some(acceptor.clone())));
+            }
+            Ok((port, sites))
         })?;
 
         let relay = runtime(Side::Relay, relay_ns)?;
@@ -182,7 +191,7 @@ impl Stack {
             socks,
             direct_mode_socks,
             origin_plain: (Ipv4Addr::LOCALHOST, origin_plain).into(),
-            origin_tls: (Ipv4Addr::LOCALHOST, origin_tls).into(),
+            sites,
             direct_ip: relay_ip,
             tls: Arc::new(tls),
             #[cfg(target_os = "linux")]
@@ -217,12 +226,18 @@ impl Stack {
         Route {
             socks: Some(self.socks),
             origin: if tls {
-                self.origin_tls
+                self.sites[0]
             } else {
                 self.origin_plain
             },
             tls: tls.then(|| self.tls.clone()),
         }
+    }
+
+    /// `route`, aimed at another HTTPS site. `site` must be below [`SITES`].
+    pub fn to_site(&self, mut route: Route, site: usize) -> Route {
+        route.origin.set_port(self.sites[site].port());
+        route
     }
 
     /// The same request without SkyMux, across the same link.

@@ -2,7 +2,7 @@
 
 use super::link::PacketProfile;
 use super::load::{fetch_on, Route};
-use super::stack::{Stack, CARRIERS};
+use super::stack::{Stack, CARRIERS, SITES};
 use super::Report;
 use anyhow::{anyhow, Context, Result};
 use std::time::{Duration, Instant};
@@ -25,6 +25,11 @@ const LOSSY: PacketProfile = PacketProfile {
     loss: 0.01,
     ..CLEAN
 };
+const VERY_LOSSY: PacketProfile = PacketProfile {
+    name: "600 ms, 20/5 Mbps, 5% loss",
+    loss: 0.05,
+    ..CLEAN
+};
 /// The rate `eval-geo` uses.
 const SLOW: PacketProfile = PacketProfile {
     name: "600 ms, 2.5/2.5 Mbps",
@@ -44,8 +49,9 @@ type Scenario = fn(&mut Report, &Stack, PacketProfile) -> Result<()>;
 /// Runs every scenario on a link of its own. They run at the same time because they spend nearly
 /// all of it waiting for the simulated satellite.
 pub fn run() -> Result<Report> {
-    let jobs: [(PacketProfile, Scenario); 17] = [
-        (CLEAN, latency),
+    let jobs: [(PacketProfile, Scenario); 21] = [
+        (CLEAN, visits),
+        (CLEAN, page),
         (CLEAN, bulk),
         (CLEAN, beside_idle_connection),
         (CLEAN, under_load::<0>),
@@ -55,9 +61,12 @@ pub fn run() -> Result<Report> {
         (CLEAN, blackhole_during_download),
         (LOSSY, false_alarms),
         (THROTTLED, throttled),
-        (LOSSY, latency),
+        (LOSSY, visits),
+        (VERY_LOSSY, visits),
+        (LOSSY, page),
         (LOSSY, bulk),
-        (SLOW, latency),
+        (SLOW, visits),
+        (SLOW, page),
         (SLOW, beside_idle_connection),
         (SLOW, under_load::<0>),
         (SLOW, under_load::<1>),
@@ -111,15 +120,33 @@ async fn patient<T>(fut: impl std::future::Future<Output = Result<T>>) -> Result
         .map_err(|_| anyhow!("gave up after {PATIENCE:?}"))?
 }
 
-fn latency(r: &mut Report, stack: &Stack, p: PacketProfile) -> Result<()> {
+/// Open a new HTTPS connection to each of [`SITES`] sites, then a second one to the same site.
+fn visits(r: &mut Report, stack: &Stack, p: PacketProfile) -> Result<()> {
     for (who, route) in routes(stack, true) {
-        let name = format!("{}: new HTTPS connection, {who}", p.name);
-        for _ in 0..5 {
-            let route = route.clone();
-            let got = stack.run(patient(async move { route.fetch(KIB).await }));
-            record(r, &name, "first byte ms", got.map(|f| ms(f.first_byte)));
+        let tasks: Vec<_> = (0..SITES)
+            .map(|site| {
+                let route = stack.to_site(route.clone(), site);
+                stack.spawn(async move {
+                    // Spread out, so that visits do not compete for the link.
+                    tokio::time::sleep(Duration::from_millis(250) * site as u32).await;
+                    let first = patient(route.fetch(KIB)).await;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    [first, patient(route.fetch(KIB)).await]
+                })
+            })
+            .collect();
+        for task in tasks {
+            let got = stack.run(async move { Ok(task.await?) })?;
+            for (kind, fetched) in ["first", "repeat"].into_iter().zip(got) {
+                let name = format!("{}: {kind} HTTPS connection to a site, {who}", p.name);
+                record(r, &name, "first byte ms", fetched.map(|f| ms(f.first_byte)));
+            }
         }
     }
+    Ok(())
+}
+
+fn page(r: &mut Report, stack: &Stack, p: PacketProfile) -> Result<()> {
     for (who, route) in routes(stack, true) {
         let name = format!("{}: page of 12 x 32 KiB, {who}", p.name);
         let got = stack.run(patient(async move {

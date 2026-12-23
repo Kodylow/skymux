@@ -99,15 +99,16 @@ impl Report {
 
     pub fn to_markdown(&self) -> String {
         let mut out = String::from(
-            "| Scenario | Metric | Median | Min | Max | Samples |\n|---|---|---:|---:|---:|---:|\n",
+            "| Scenario | Metric | Median | p95 | Min | Max | Samples |\n|---|---|---:|---:|---:|---:|---:|\n",
         );
         for r in &self.rows {
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} |",
                 r.scenario,
                 r.metric,
                 short(r.quantile(0.5)),
+                short(r.quantile(0.95)),
                 short(r.quantile(0.0)),
                 short(r.quantile(1.0)),
                 r.samples.len()
@@ -140,11 +141,11 @@ mod tests {
         a.merge(b);
         let md = a.to_markdown();
         assert!(
-            md.contains("| download | MB/s | 20.5 | 10 | 30 | 3 |"),
+            md.contains("| download | MB/s | 20.5 | 30 | 10 | 30 | 3 |"),
             "{md}"
         );
         assert!(
-            md.contains("| upload | MB/s | 0.250 | 0.250 | 0.250 | 1 |"),
+            md.contains("| upload | MB/s | 0.250 | 0.250 | 0.250 | 0.250 | 1 |"),
             "{md}"
         );
     }
