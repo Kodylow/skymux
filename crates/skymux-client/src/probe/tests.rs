@@ -1,11 +1,14 @@
 use crate::config::DEFAULT_PROBE_URL;
+use crate::probe::fetch::{fetch, full_handshake_config, PUBLIC_TLS};
 use crate::probe::runners::{normalize_local_probe_addr, probe_http_direct_with_policy};
 use crate::probe::url::{
     parse_probe_query, parse_probe_url, resolve_and_validate_probe_target,
     resolve_and_validate_probe_target_with_resolver, validate_egress_addrs,
 };
 use crate::probe::ProbeError;
-use skymux_proto::EgressPolicy;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::CertificateDer;
+use skymux_proto::{build_https_server_tls_config, generate_mtls_pki, EgressPolicy};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -29,7 +32,10 @@ fn probe_url_parser_handles_valid_and_malicious_inputs() {
         "http://[2606:4700:4700::1111]:8080/ping?a=1"
     );
 
-    assert!(parse_probe_url("https://1.1.1.1/").is_err());
+    let secure = parse_probe_url("HTTPS://1.1.1.1").unwrap();
+    assert_eq!((secure.https, secure.port), (true, 443));
+    assert_eq!(secure.host_header(), "1.1.1.1");
+    assert!(parse_probe_url("ftp://1.1.1.1/").is_err());
     assert!(parse_probe_url("file:///etc/passwd").is_err());
     assert!(parse_probe_url("http://1.1.1.1@127.0.0.1/").is_err());
     assert!(parse_probe_url("http://1.1.1.1:0/").is_err());
@@ -43,6 +49,7 @@ async fn egress_policy_rejects_loopback_metadata_and_private_v4_v6() {
     let blocked_urls = [
         // Loopback IPv4 & IPv6 & localhost
         "http://127.0.0.1/",
+        "https://127.0.0.1/",
         "http://127.0.0.2:8080/secret",
         "http://localhost/status",
         "http://sub.localhost/status",
@@ -380,8 +387,17 @@ fn redirect_resolution_handles_relative_and_blocks_bad_schemes() {
         base.resolve_redirect("file:///etc/passwd"),
         Err(ProbeError::Blocked(_))
     ));
+    let secure = base.resolve_redirect("https://1.1.1.1/x").unwrap();
+    assert_eq!(secure.canonical_url(), "https://1.1.1.1/x");
+    for (location, want) in [
+        ("/y", "https://1.1.1.1/y"),
+        ("//1.0.0.1/z", "https://1.0.0.1/z"),
+    ] {
+        let next = secure.resolve_redirect(location).unwrap();
+        assert_eq!(next.canonical_url(), want);
+    }
     assert!(matches!(
-        base.resolve_redirect("https://1.1.1.1/"),
+        secure.resolve_redirect("http://1.1.1.1/"),
         Err(ProbeError::Blocked(_))
     ));
 }
@@ -456,5 +472,51 @@ async fn probe_counts_only_whole_200_responses_as_success() {
             Err(ProbeError::Internal(_)) => assert!(!want_ok, "{response:?} failed"),
             Err(e) => panic!("{response:?} gave {e:?}"),
         }
+    }
+}
+
+#[tokio::test]
+async fn https_fetch_checks_the_certificate_and_spots_a_cut_off_page() {
+    let dir = std::env::temp_dir().join(format!("skymux-probe-tls-{}", std::process::id()));
+    generate_mtls_pki(&dir, &["127.0.0.1".to_string()]).unwrap();
+    let server_tls =
+        build_https_server_tls_config(&dir.join("relay.crt"), &dir.join("relay.key")).unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in CertificateDer::pem_file_iter(dir.join("ca.crt")).unwrap() {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let trusted = Arc::new(full_handshake_config(roots));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    const SIZED: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    const UNSIZED: &str = "HTTP/1.1 200 OK\r\n\r\nok";
+    for (tls, reply, clean_close, want_ok) in [
+        (&trusted, SIZED, true, true),
+        (&trusted, SIZED, false, true),
+        (&trusted, UNSIZED, true, true),
+        (&trusted, UNSIZED, false, false),
+        (&*PUBLIC_TLS, SIZED, true, false),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(server_tls.clone());
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let Ok(mut s) = acceptor.accept(tcp).await else {
+                return;
+            };
+            let _ = s.read(&mut [0u8; 1024]).await;
+            s.write_all(reply.as_bytes()).await.unwrap();
+            s.flush().await.unwrap();
+            if clean_close {
+                s.shutdown().await.unwrap();
+            }
+        });
+        let url = parse_probe_url(&format!("https://{addr}/")).unwrap();
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let res = fetch(tcp, &url, tls, deadline).await;
+        let res = res.and_then(|r| r.require_success());
+        assert_eq!(res.is_ok(), want_ok, "{reply:?} {clean_close} gave {res:?}");
     }
 }
