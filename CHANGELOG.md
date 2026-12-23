@@ -53,6 +53,11 @@ command-line options, the relay protocol or the C interface; a patch version won
 - A relay with a database accepts connections as soon as it starts, instead of waiting for the
   database first. All the connections a device opens at once now share one check of its pass.
 
+### Fixed
+
+- Turning on Boost, or changing networks, could now and then freeze everything that goes through the
+  server until SkyMux was turned off and on. The app still said "On with Boost".
+
 ## [0.7.0] - 2026-12-23
 
 SkyMux is now one switch in every app, works without a relay, and says On only when pages really

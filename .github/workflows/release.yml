@@ -10,8 +10,6 @@ on:
       - ".github/workflows/release.yml"
       - "scripts/version.sh"
       - "scripts/package-cli.sh"
-      # C code that the command brings in has to build on every system it ships for.
-      - "crates/skymux-cli/Cargo.toml"
   workflow_dispatch:
 
 concurrency:
@@ -34,7 +32,9 @@ jobs:
       - if: github.event_name == 'push'
         run: ./scripts/version.sh --check-tag "$GITHUB_REF_NAME"
 
+  # A pull request runs these by itself.
   checks:
+    if: github.event_name != 'pull_request'
     needs: version
     uses: ./.github/workflows/ci.yml
 
@@ -101,6 +101,8 @@ jobs:
   image:
     needs: version
     uses: ./.github/workflows/relay-image.yml
+    with:
+      release: true
 
   files:
     name: Files and checksums

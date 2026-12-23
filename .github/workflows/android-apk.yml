@@ -1,25 +1,19 @@
 name: Build Android APK
 
-# Version tags go through release.yml, which calls this workflow with release: true.
+# Pull requests run it for the app and for the C functions it calls. Other engine changes only have to
+# compile for Android, which ci.yml checks. devices.yml builds main, and release.yml builds version
+# tags with release: true.
 on:
-  push:
-    branches: [main]
-    paths: &paths
-      - "Cargo.lock"
-      - "Cargo.toml"
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
       - "rust-toolchain.toml"
       - "crates/skymux-ffi/**"
-      - "crates/skymux-client/**"
-      - "crates/skymux-core/**"
-      - "crates/skymux-net/**"
-      - "crates/skymux-proto/**"
       - "!crates/*/tests/**"
       - "mobile/android/**"
       - "extension/links.js"
       - ".github/actions/rust/**"
       - ".github/workflows/android-apk.yml"
-  pull_request:
-    paths: *paths
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -50,6 +44,7 @@ env:
 
 jobs:
   android-apk:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

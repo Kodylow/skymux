@@ -1,24 +1,17 @@
 name: Test macOS app
 
-# release.yml also calls this, so no release goes out unless these tests pass on its commit.
-# Pull requests run it only for Mac files, because GitHub runs few Mac jobs at once. Main runs it
-# for every Rust change, so an engine change that breaks the Mac app shows up there.
+# Pull requests run it only for Mac files, because GitHub runs few Mac jobs at once. devices.yml runs
+# it on main for every Rust change, and no release goes out unless it passes on that commit.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "rust-toolchain.toml"
-      - "crates/**"
-      - "!crates/*/tests/**"
-      - "macos/**"
-      - ".github/actions/rust/**"
-      - ".github/workflows/macos-app-tests.yml"
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "macos/**"
+      # Rust with code of its own for the Mac.
+      - "crates/skymux-cli/src/doctor.rs"
       - "crates/skymux-cli/src/macos_proxy.rs"
+      - "crates/skymux-client/src/cache.rs"
+      - "crates/skymux-net/src/socket.rs"
       # The crash-safety check also kills `skymux connect --whole-mac`.
       - "crates/skymux-cli/src/whole_mac.rs"
       - "crates/skymux-cli/src/connect.rs"
@@ -32,6 +25,7 @@ concurrency:
 
 jobs:
   test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: macos-26
     permissions:
       contents: read
