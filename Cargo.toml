@@ -84,3 +84,49 @@ debug = true
 [profile.quick-release]
 inherits = "release"
 incremental = true
+
+# The programs people download, sometimes over the Wi-Fi they want to speed up. Built for size, with
+# full speed for what moves or shrinks data, the Linux command's archive is 5.5 MB instead of 9 MB,
+# and downloads and Express pages cost the same CPU. The build takes about three minutes.
+[profile.dist]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+# Add a crate here when data starts to pass through it.
+[profile.dist.package]
+skymux-proto = { opt-level = 3 }
+skymux-net = { opt-level = 3 }
+skymux-core = { opt-level = 3 }
+skymux-relay = { opt-level = 3 }
+skymux-client = { opt-level = 3 }
+tokio = { opt-level = 3 }
+tokio-util = { opt-level = 3 }
+mio = { opt-level = 3 }
+bytes = { opt-level = 3 }
+ring = { opt-level = 3 }
+rustls = { opt-level = 3 }
+tokio-rustls = { opt-level = 3 }
+tokio-tungstenite = { opt-level = 3 }
+tungstenite = { opt-level = 3 }
+futures-util = { opt-level = 3 }
+smallvec = { opt-level = 3 }
+lol_html = { opt-level = 3 }
+cssparser = { opt-level = 3 }
+selectors = { opt-level = 3 }
+encoding_rs = { opt-level = 3 }
+image = { opt-level = 3 }
+image-webp = { opt-level = 3 }
+zune-jpeg = { opt-level = 3 }
+fdeflate = { opt-level = 3 }
+flate2 = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+libwebp-sys = { opt-level = 3 }
+zstd-sys = { opt-level = 3 }
+zstd = { opt-level = 3 }
+zstd-safe = { opt-level = 3 }
+memchr = { opt-level = 3 }
+hashbrown = { opt-level = 3 }
+libmimalloc-sys = { opt-level = 3 }

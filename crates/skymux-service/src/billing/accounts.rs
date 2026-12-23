@@ -3,6 +3,7 @@ use super::ledger::AnonAccountRecord;
 use super::state::BillingService;
 use crate::clock::now_unix_secs;
 use anyhow::Result;
+use futures_util::future::FutureExt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tracing::warn;
@@ -77,30 +78,61 @@ impl BillingService {
         })
     }
 
-    async fn is_active_hash(&self, anon_id_hash: &str) -> bool {
+    async fn is_active_hash(self: &Arc<Self>, anon_id_hash: &str) -> bool {
+        let lookup = {
+            let mut cache = lock(&self.access_cache);
+            if let Some(active) = cache.fresh(anon_id_hash, now_unix_secs()) {
+                return active;
+            }
+            match cache.lookups.get(anon_id_hash) {
+                Some((_, lookup)) => lookup.clone(),
+                None => {
+                    let id = cache.next_lookup;
+                    cache.next_lookup += 1;
+                    let lookup = self.clone().look_up(anon_id_hash.to_string(), id);
+                    let lookup = lookup.boxed().shared();
+                    let entry = (id, lookup.clone());
+                    cache.lookups.insert(anon_id_hash.to_string(), entry);
+                    // Finishes for the others even if the connection that started it goes away.
+                    tokio::spawn(lookup.clone());
+                    lookup
+                }
+            }
+        };
+        lookup.await
+    }
+
+    async fn look_up(self: Arc<Self>, anon_id_hash: String, id: u64) -> bool {
         let now = now_unix_secs();
-        if let Some(active) = lock(&self.access_cache).fresh(anon_id_hash, now) {
-            return active;
+        let answer = self.ledger.account(&anon_id_hash).await;
+        let mut cache = lock(&self.access_cache);
+        // A payment or refund during the lookup makes its answer too old to keep.
+        let current =
+            matches!(cache.lookups.get(&anon_id_hash), Some((latest, _)) if *latest == id);
+        if current {
+            cache.lookups.remove(&anon_id_hash);
         }
-        match self.ledger.account(anon_id_hash).await {
+        match answer {
             Ok(record) => {
                 let until = record.active_until_unix.unwrap_or(0);
-                lock(&self.access_cache).insert(anon_id_hash.to_string(), until, now);
+                if current {
+                    cache.insert(anon_id_hash, until, now);
+                }
                 until > now as i64
             }
             Err(e) => {
                 // A database hiccup must not cut off someone whose paid time we already saw.
                 warn!(error = %e, "could not check a pass; using the last known expiry");
-                lock(&self.access_cache)
-                    .entries
-                    .get(anon_id_hash)
-                    .is_some_and(|&(until, _)| until > now as i64)
+                let known = cache.entries.get(&anon_id_hash);
+                known.is_some_and(|&(until, _)| until > now as i64)
             }
         }
     }
 
     pub(crate) fn forget_cached_access(&self, anon_id_hash: &str) {
-        lock(&self.access_cache).entries.remove(anon_id_hash);
+        let mut cache = lock(&self.access_cache);
+        cache.entries.remove(anon_id_hash);
+        cache.lookups.remove(anon_id_hash);
     }
 }
 
@@ -192,6 +224,31 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(60), lease.ended())
             .await
             .expect("refunded pass must disconnect");
+    }
+
+    #[tokio::test]
+    async fn a_client_opening_all_its_connections_at_once_costs_one_lookup() {
+        let svc = Arc::new(BillingService::new_with_db_url(None));
+        let code = svc.sell_test_pass().await;
+        let leases = futures_util::future::join_all((0..12).map(|_| svc.admit(&code))).await;
+        assert!(leases.iter().all(Option::is_some));
+        assert_eq!(svc.ledger.lookups(), 1);
+        assert!(lock(&svc.access_cache).lookups.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_answer_from_before_a_payment_is_not_kept() {
+        let svc = Arc::new(BillingService::new_with_db_url(None));
+        let (_, hash) = svc.generate_anon_code().unwrap();
+        lock(&svc.access_cache).lookups.insert(
+            hash.clone(),
+            (1, futures_util::future::ready(true).boxed().shared()),
+        );
+        // The payment lets go of lookup 1, which is still running.
+        svc.forget_cached_access(&hash);
+        assert!(!svc.clone().look_up(hash.clone(), 1).await);
+        let cache = lock(&svc.access_cache);
+        assert_eq!(cache.fresh(&hash, now_unix_secs()), None);
     }
 
     #[tokio::test]

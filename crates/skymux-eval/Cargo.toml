@@ -12,6 +12,12 @@ readme.workspace = true
 # Development tools only; not published.
 publish = false
 
+# It has no tests, so don't link it a second time as a test program.
+[[bin]]
+name = "skymux-bench"
+path = "src/bin/skymux-bench.rs"
+test = false
+
 [dependencies]
 anyhow.workspace = true
 ciborium.workspace = true

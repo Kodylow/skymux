@@ -19,11 +19,17 @@ pub struct Service {
 impl Service {
     /// Reads `DATABASE_URL`, the Stripe keys and the support address from the environment. Works
     /// without any of them: pages load, reports stay in memory and checkout is closed.
-    pub async fn from_env() -> Arc<Self> {
+    ///
+    /// Needs a Tokio runtime, and doesn't wait for the database, so a slow one can't keep the relay
+    /// from starting. Whatever needs the database first waits for it.
+    pub fn from_env() -> Arc<Self> {
         let billing = BillingService::new_from_env();
-        if let Err(e) = billing.ensure_schema().await {
-            warn!(error = %e, "billing database is not ready; checkout stays closed until it answers");
-        }
+        let preparing = billing.clone();
+        tokio::spawn(async move {
+            if let Err(e) = preparing.ensure_schema().await {
+                warn!(error = %e, "billing database is not ready; checkout stays closed until it answers");
+            }
+        });
         Arc::new(Self {
             billing,
             passes: PassGate::default(),
