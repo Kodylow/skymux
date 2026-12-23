@@ -17,6 +17,20 @@ To run a relay in the workspace instead, also set `SKYMUX_MODE` to `relay-ws`.
 
 To publish the privacy policy at `/privacy`, set `SKYMUX_SUPPORT_EMAIL` in **Tools > Secrets** to a contact address. Until then the page returns 404 and the website does not link to it.
 
+### Read and delete problem reports
+
+Reports people send from the apps are stored in the project's PostgreSQL database, so add one in Replit before you publish. Without a database they are lost at every restart. They are deleted after 30 days, and only the 500 newest are kept.
+
+```bash
+curl -H "Authorization: Bearer $SKYMUX_AUTH_TOKEN" https://your-app.replit.app/debug/reports
+```
+
+If someone asks you to delete theirs, use the reference they saw after sending it:
+
+```bash
+curl -X DELETE -H "Authorization: Bearer $SKYMUX_AUTH_TOKEN" https://your-app.replit.app/debug/reports/BUG-1A2B3C4D
+```
+
 ### Tell your users apart
 
 Replit's HTTPS front end sits between your users and the relay, so the relay sees them all as one address. They then share one set of limits on pairing attempts, unknown passes and checkout. Valid tokens keep working either way. To limit each user separately, tell the relay which proxies to trust. Replit does not document how many there are, so ask your relay:

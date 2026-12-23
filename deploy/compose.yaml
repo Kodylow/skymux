@@ -1,0 +1,34 @@
+# For people who run their servers with Docker Compose. deploy/install.sh does the same in one step.
+#
+#   SKYMUX_ADDRESS=relay.example.com docker compose up -d --wait
+#   docker compose exec relay pair
+#
+# SKYMUX_ADDRESS is this server's public IP address or a domain name that points to it.
+# Ports 80 and 443 must be open to the internet.
+#
+# The relay needs Linux's BBR module for speed. Load it once, now and for every start:
+#
+#   echo tcp_bbr | sudo tee /etc/modules-load.d/skymux-relay.conf && sudo modprobe tcp_bbr
+#
+# If your server can't load it, remove the two sysctls lines below or the container won't start.
+name: skymux-relay
+services:
+  relay:
+    image: ghcr.io/kodylow/skymux-relay:latest
+    restart: unless-stopped
+    environment:
+      SKYMUX_ADDRESS: ${SKYMUX_ADDRESS:?Set this to your public IP address or domain name}
+    ports:
+      - "80:8080"
+      - "443:8443"
+    sysctls:
+      net.ipv4.tcp_congestion_control: bbr
+    volumes:
+      - data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 512
+volumes:
+  data:

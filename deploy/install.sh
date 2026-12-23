@@ -1,0 +1,203 @@
+#!/bin/sh
+# Sets up your own SkyMux relay on a Linux server, and ends with a pairing code.
+#
+#   curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.sh | sudo sh
+#
+# Uses the server's IP address. To use a domain name that already points to the server:
+#
+#   curl -fsSL .../install.sh | sudo sh -s -- relay.example.com
+#
+# Run it again at any time to upgrade or to pair another device. Pairings are kept.
+# From a copy of the repository, `sudo deploy/install.sh --build` builds the image instead of
+# downloading it.
+#
+# What it changes: installs Docker if it's missing, loads Linux's BBR module now and at every
+# start, and runs one container named skymux-relay with one volume of the same name. To undo:
+#
+#   sudo docker rm -f skymux-relay && sudo docker volume rm skymux-relay
+#   sudo rm /etc/modules-load.d/skymux-relay.conf
+set -eu
+
+NAME=skymux-relay
+OLD=skymux-relay-previous
+IMAGE=${SKYMUX_IMAGE:-ghcr.io/kodylow/skymux-relay:latest}
+BBR_CONF=/etc/modules-load.d/skymux-relay.conf
+WAIT_SECONDS=${SKYMUX_WAIT_SECONDS:-120}
+
+say() { printf '%s\n' "$*"; }
+fail() {
+    printf '\n%s\n' "$*" >&2
+    exit 1
+}
+exists() { docker container inspect "$1" >/dev/null 2>&1; }
+label() { docker container inspect -f "{{index .Config.Labels \"$1\"}}" "$NAME" 2>/dev/null || true; }
+
+need_docker() {
+    if ! command -v docker >/dev/null 2>&1; then
+        [ "$(id -u)" = 0 ] || fail "Docker isn't installed. Run this with sudo to install it."
+        say "Installing Docker from get.docker.com"
+        script=$(mktemp)
+        if ! { curl -fsSL https://get.docker.com -o "$script" && sh "$script" >/dev/null; }; then
+            fail "Docker didn't install. Install it from https://docs.docker.com/engine/install/ and run this again."
+        fi
+        rm -f "$script"
+    fi
+    docker info >/dev/null 2>&1 || fail "Can't reach Docker. Run this with sudo, and check that Docker is running."
+}
+
+# BBR keeps downloads fast when a satellite link drops packets. The container can only use it if
+# this server's kernel has it loaded. It must also be loaded at every start of the server, because
+# a container that asks for BBR won't start without it.
+turn_on_bbr() {
+    if [ "$(id -u)" = 0 ] && modprobe tcp_bbr 2>/dev/null; then
+        mkdir -p "${BBR_CONF%/*}"
+        echo tcp_bbr >"$BBR_CONF"
+    fi
+    BBR=
+    if [ -e "$BBR_CONF" ] && grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control; then
+        BBR=bbr
+    elif [ "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" != bbr ]; then
+        say "This server can't use BBR, so downloads will be slower when the plane's link drops data."
+        say "See https://github.com/Kodylow/skymux/blob/main/deploy/README.md#speed"
+    fi
+}
+
+is_public_ipv4() {
+    case $1 in
+    '' | *[!0-9.]*) return 1 ;;
+    0.* | 10.* | 127.* | 169.254.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) return 1 ;;
+    100.6[4-9].* | 100.[7-9][0-9].* | 100.1[01][0-9].* | 100.12[0-7].*) return 1 ;;
+    esac
+}
+
+public_ip() {
+    ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+    # Many clouds give the server only a private address, so ask an outside service.
+    is_public_ipv4 "$ip" || ip=$(curl -4fsS -m 10 https://checkip.amazonaws.com 2>/dev/null || true)
+    is_public_ipv4 "$ip" && printf '%s' "$ip"
+}
+
+# A domain name chosen earlier is kept. An IP address is looked up again, because it can change.
+choose_address() {
+    [ -z "$ADDRESS" ] || return 0
+    case $(label dev.skymux.address) in
+    *[!0-9.]*) ADDRESS=$(label dev.skymux.address) ;;
+    *) ADDRESS=$(public_ip) || fail "Can't find this server's public IP address. Run this again with a domain name or address at the end." ;;
+    esac
+}
+
+# Prints only what went wrong.
+start() {
+    # shellcheck disable=SC2069
+    docker run -d --name "$NAME" --restart unless-stopped \
+        --label "dev.skymux.address=$ADDRESS" --label "dev.skymux.bbr=$BBR" \
+        ${BBR:+--sysctl net.ipv4.tcp_congestion_control=bbr} \
+        -e "SKYMUX_ADDRESS=$ADDRESS" \
+        ${SKYMUX_ACME_CA:+-e "SKYMUX_ACME_CA=$SKYMUX_ACME_CA"} \
+        -v "$NAME:/data" -p 80:8080 -p 443:8443 \
+        --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+        --memory 512m --pids-limit 512 \
+        "$IMAGE" 2>&1 >/dev/null
+}
+
+wait_until_ready() {
+    end=$(($(date +%s) + WAIT_SECONDS))
+    until docker exec "$NAME" healthy >/dev/null 2>&1; do
+        [ "$(date +%s)" -lt "$end" ] || return 1
+        sleep 1
+    done
+}
+
+put_back_previous() {
+    trap - INT TERM
+    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    docker rename "$OLD" "$NAME"
+    docker start "$NAME" >/dev/null
+}
+
+why_not_started() {
+    case $1 in
+    *"address already in use"* | *"port is already allocated"*)
+        say "Another program on this server is using port 80 or 443. The relay needs both. Stop it, then run this again." ;;
+    *) say "Docker couldn't start the relay: $1" ;;
+    esac
+}
+
+why_not_ready() {
+    cat <<EOF
+The relay is running, but $ADDRESS isn't working over HTTPS yet.
+Usually ports 80 and 443 are closed. Open both for incoming TCP in your cloud provider's firewall.
+With a domain name, check that it points to this server. Then run this again.
+EOF
+    reason=$(docker logs "$NAME" 2>&1 | sed -n 's/.*"error":"\([^"]*\)".*/\1/p' | tail -n 1)
+    [ -n "$reason" ] || reason=$(docker exec "$NAME" healthy 2>&1 || true)
+    [ -z "$reason" ] || printf '\nLast error: %s\n' "$reason"
+}
+
+main() {
+    ADDRESS=
+    build=
+    for arg; do
+        case $arg in
+        --build) build=1 ;;
+        -*) fail "Unknown option $arg" ;;
+        *) ADDRESS=${arg#https://} ADDRESS=${ADDRESS%/} ;;
+        esac
+    done
+    [ "$(uname -s)" = Linux ] || fail "Run this on the Linux server that will be your relay."
+    need_docker
+
+    # An earlier run that was cut off can leave only the set-aside container.
+    if exists "$OLD" && ! exists "$NAME"; then docker rename "$OLD" "$NAME"; fi
+    choose_address
+    turn_on_bbr
+
+    if [ -n "$build" ]; then
+        IMAGE=skymux-relay
+        say "Building the relay, which takes a few minutes"
+        docker build -q -f "$(dirname "$0")/Dockerfile" -t "$IMAGE" "$(dirname "$0")/.." >/dev/null
+    elif [ -z "${SKYMUX_IMAGE:-}" ]; then
+        say "Downloading the relay"
+        docker pull -q "$IMAGE" >/dev/null || fail "Can't download $IMAGE."
+    fi
+
+    if [ "$(docker container inspect -f '{{.Image}}' "$NAME" 2>/dev/null)" = "$(docker image inspect -f '{{.Id}}' "$IMAGE")" ] &&
+        [ "$(label dev.skymux.address)" = "$ADDRESS" ] && [ "$(label dev.skymux.bbr)" = "$BBR" ] &&
+        docker exec "$NAME" healthy >/dev/null 2>&1; then
+        say "The relay is up to date"
+        exec docker exec "$NAME" pair
+    fi
+
+    upgrade=
+    if exists "$NAME"; then
+        if docker exec "$NAME" healthy >/dev/null 2>&1; then upgrade=1; fi
+        docker rm -f "$OLD" >/dev/null 2>&1 || true
+        trap 'put_back_previous; exit 1' INT TERM
+        docker stop "$NAME" >/dev/null
+        docker rename "$NAME" "$OLD"
+    fi
+
+    say "Starting the relay at $ADDRESS"
+    problem=
+    if ! error=$(start); then
+        problem=$(why_not_started "$error")
+        docker rm -f "$NAME" >/dev/null 2>&1 || true
+    elif ! wait_until_ready; then
+        problem=$(why_not_ready)
+    fi
+
+    # Go back if the old relay worked, or if the new one couldn't even start.
+    if [ -n "$problem" ] && exists "$OLD" && { [ -n "$upgrade" ] || ! exists "$NAME"; }; then
+        put_back_previous || true
+        fail "$problem
+
+The relay from before this run has been put back."
+    fi
+    trap - INT TERM
+    docker rm -f "$OLD" >/dev/null 2>&1 || true
+    [ -z "$problem" ] || fail "$problem"
+    docker exec "$NAME" pair
+    say "  To pair another device: sudo docker exec $NAME pair"
+}
+
+main "$@"

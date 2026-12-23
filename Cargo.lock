@@ -1721,6 +1721,7 @@ dependencies = [
  "base64",
  "bytes",
  "encoding_rs",
+ "flate2",
  "futures-util",
  "image",
  "lol_html",

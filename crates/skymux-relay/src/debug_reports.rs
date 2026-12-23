@@ -1,22 +1,44 @@
+//! Problem reports people send from the apps.
+//!
+//! With a database, reports survive a restart. Without one they are held in memory. Either way
+//! they are deleted after [`MAX_AGE_SECS`], and only the newest [`MAX_STORED`] are kept. The
+//! privacy policy states both limits, so change them together. The sender's address is used for
+//! rate limiting and never stored.
+
+use crate::db::{with_timeout, Database};
+use anyhow::{anyhow, Result};
+use ring::rand::SecureRandom;
 use skymux_net::PerIpRateLimiter;
 use std::collections::VecDeque;
 use std::net::IpAddr;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
+use tracing::warn;
 
-const DEBUG_REPORT_MAX_STORED: usize = 50;
-const DEBUG_REPORT_RATE_WINDOW_SECS: u64 = 60;
-const DEBUG_REPORT_MAX_PER_IP_PER_WINDOW: usize = 12;
-const DEBUG_REPORT_MAX_TRACKED_IPS: usize = 1024;
+const MAX_STORED: usize = 500;
+const MAX_AGE_SECS: i64 = 30 * 24 * 60 * 60;
+const PURGE_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const RATE_WINDOW: Duration = Duration::from_secs(60);
+const MAX_PER_IP_PER_WINDOW: usize = 12;
+const MAX_TRACKED_IPS: usize = 1024;
+
+const SCHEMA_SQL: &str = "
+    CREATE TABLE IF NOT EXISTS public.problem_reports (
+        seq BIGSERIAL PRIMARY KEY,
+        report_id TEXT NOT NULL UNIQUE,
+        received_at BIGINT NOT NULL,
+        payload TEXT NOT NULL
+    );";
 
 #[derive(Debug, Clone)]
-pub(crate) struct StoredDebugReport {
+pub(crate) struct StoredReport {
     pub(crate) report_id: String,
-    pub(crate) received_unix_secs: u64,
+    pub(crate) received_unix_secs: i64,
     pub(crate) payload: serde_json::Value,
 }
 
-impl StoredDebugReport {
+impl StoredReport {
     pub(crate) fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "report_id": self.report_id,
@@ -26,75 +48,209 @@ impl StoredDebugReport {
     }
 }
 
+struct PgReports {
+    db: Database,
+    schema: OnceCell<()>,
+}
+
+enum Backend {
+    Postgres(PgReports),
+    /// Newest first.
+    Memory(Mutex<VecDeque<StoredReport>>),
+}
+
 pub(crate) struct DebugReportStore {
     rng: ring::rand::SystemRandom,
     rate_limiter: PerIpRateLimiter,
-    reports: Mutex<VecDeque<StoredDebugReport>>,
+    backend: Backend,
 }
 
 impl DebugReportStore {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(db_url: Option<String>) -> Self {
+        let backend = match db_url {
+            Some(url) => Backend::Postgres(PgReports {
+                db: Database::new(url),
+                schema: OnceCell::new(),
+            }),
+            None => Backend::Memory(Mutex::default()),
+        };
         Self {
             rng: ring::rand::SystemRandom::new(),
             rate_limiter: PerIpRateLimiter::new(
-                DEBUG_REPORT_MAX_PER_IP_PER_WINDOW,
-                Duration::from_secs(DEBUG_REPORT_RATE_WINDOW_SECS),
-                DEBUG_REPORT_MAX_TRACKED_IPS,
+                MAX_PER_IP_PER_WINDOW,
+                RATE_WINDOW,
+                MAX_TRACKED_IPS,
             ),
-            reports: Mutex::new(VecDeque::new()),
+            backend,
         }
     }
 
-    fn random_report_id(&self) -> String {
-        use ring::rand::SecureRandom;
-        let mut buf = [0u8; 2];
-        if self.rng.fill(&mut buf).is_ok() {
-            format!("BUG-{:02X}{:02X}", buf[0], buf[1])
-        } else {
-            let ts = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.subsec_millis())
-                .unwrap_or(0);
-            format!("BUG-{:04X}", ts & 0xFFFF)
+    /// Whether this address may send another report now. Counts the attempt.
+    pub(crate) fn allow(&self, peer_ip: IpAddr) -> bool {
+        self.rate_limiter.check_and_record(peer_ip).is_ok()
+    }
+
+    /// Stores a report and returns the reference its sender can quote.
+    pub(crate) async fn submit(&self, payload: serde_json::Value) -> Result<String> {
+        self.insert(payload, now_unix_secs()).await
+    }
+
+    async fn insert(&self, payload: serde_json::Value, received_unix_secs: i64) -> Result<String> {
+        let mut raw = [0u8; 4];
+        self.rng
+            .fill(&mut raw)
+            .map_err(|_| anyhow!("CSPRNG failed while generating a report id"))?;
+        let report_id = format!("BUG-{:08X}", u32::from_be_bytes(raw));
+        match &self.backend {
+            Backend::Postgres(pg) => {
+                with_timeout(async {
+                    pg.client()
+                        .await?
+                        .execute(
+                            "INSERT INTO public.problem_reports (report_id, received_at, payload)
+                             VALUES ($1, $2, $3)",
+                            &[&report_id, &received_unix_secs, &payload.to_string()],
+                        )
+                        .await?;
+                    Ok(())
+                })
+                .await?;
+            }
+            Backend::Memory(reports) => reports.lock().await.push_front(StoredReport {
+                report_id: report_id.clone(),
+                received_unix_secs,
+                payload,
+            }),
+        }
+        // The report is safe by now, and the timer purges again.
+        if let Err(e) = self.purge().await {
+            warn!(error = %e, "could not delete old problem reports");
+        }
+        Ok(report_id)
+    }
+
+    /// Deletes reports past either limit.
+    async fn purge(&self) -> Result<()> {
+        let oldest = now_unix_secs() - MAX_AGE_SECS;
+        match &self.backend {
+            Backend::Postgres(pg) => {
+                with_timeout(async {
+                    pg.client()
+                        .await?
+                        .execute(
+                            "DELETE FROM public.problem_reports
+                             WHERE received_at < $1 OR seq <= (
+                                 SELECT seq FROM public.problem_reports
+                                 ORDER BY seq DESC OFFSET $2 LIMIT 1)",
+                            &[&oldest, &(MAX_STORED as i64)],
+                        )
+                        .await?;
+                    Ok(())
+                })
+                .await
+            }
+            Backend::Memory(reports) => {
+                let mut reports = reports.lock().await;
+                reports.truncate(MAX_STORED);
+                reports.retain(|r| r.received_unix_secs >= oldest);
+                Ok(())
+            }
         }
     }
 
-    pub(crate) async fn submit(
-        &self,
-        peer_ip: IpAddr,
-        payload: serde_json::Value,
-    ) -> Option<String> {
-        if self.rate_limiter.check_and_record(peer_ip).is_err() {
-            return None;
-        }
-
-        let report_id = self.random_report_id();
-        let received_unix_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-
-        let mut reports = self.reports.lock().await;
-        while reports.len() >= DEBUG_REPORT_MAX_STORED {
-            reports.pop_back();
-        }
-        reports.push_front(StoredDebugReport {
-            report_id: report_id.clone(),
-            received_unix_secs,
-            payload,
+    /// Purges now and every hour, so old reports go even when no new ones arrive.
+    pub(crate) fn spawn_purge(self: &Arc<Self>) {
+        let store: Weak<Self> = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut timer = tokio::time::interval(PURGE_INTERVAL);
+            loop {
+                timer.tick().await;
+                let Some(store) = store.upgrade() else { return };
+                if let Err(e) = store.purge().await {
+                    warn!(error = %e, "could not delete old problem reports");
+                }
+            }
         });
-        Some(report_id)
     }
 
-    pub(crate) async fn list(&self) -> Vec<StoredDebugReport> {
-        let reports = self.reports.lock().await;
-        reports.iter().cloned().collect()
+    /// The newest reports first, at most `limit`.
+    pub(crate) async fn list(&self, limit: usize) -> Result<Vec<StoredReport>> {
+        match &self.backend {
+            Backend::Postgres(pg) => {
+                with_timeout(async {
+                    let rows = pg
+                        .client()
+                        .await?
+                        .query(
+                            "SELECT report_id, received_at, payload FROM public.problem_reports
+                             ORDER BY seq DESC LIMIT $1",
+                            &[&(limit as i64)],
+                        )
+                        .await?;
+                    rows.iter()
+                        .map(|row| {
+                            Ok(StoredReport {
+                                report_id: row.get(0),
+                                received_unix_secs: row.get(1),
+                                payload: serde_json::from_str(row.get(2))?,
+                            })
+                        })
+                        .collect()
+                })
+                .await
+            }
+            Backend::Memory(reports) => {
+                Ok(reports.lock().await.iter().take(limit).cloned().collect())
+            }
+        }
     }
 
-    pub(crate) async fn latest(&self) -> Option<StoredDebugReport> {
-        let reports = self.reports.lock().await;
-        reports.front().cloned()
+    pub(crate) async fn list_all(&self) -> Result<Vec<StoredReport>> {
+        self.list(MAX_STORED).await
     }
+
+    /// Deletes one report, for a sender who asks. Returns whether there was one.
+    pub(crate) async fn delete(&self, report_id: &str) -> Result<bool> {
+        match &self.backend {
+            Backend::Postgres(pg) => {
+                with_timeout(async {
+                    let deleted = pg
+                        .client()
+                        .await?
+                        .execute(
+                            "DELETE FROM public.problem_reports WHERE report_id = $1",
+                            &[&report_id],
+                        )
+                        .await?;
+                    Ok(deleted > 0)
+                })
+                .await
+            }
+            Backend::Memory(reports) => {
+                let mut reports = reports.lock().await;
+                let before = reports.len();
+                reports.retain(|r| r.report_id != report_id);
+                Ok(reports.len() < before)
+            }
+        }
+    }
+}
+
+impl PgReports {
+    async fn client(&self) -> Result<Arc<tokio_postgres::Client>> {
+        let client = self.db.shared().await?;
+        self.schema
+            .get_or_try_init(|| async { client.batch_execute(SCHEMA_SQL).await })
+            .await?;
+        Ok(client)
+    }
+}
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Whether a string carries a credential: a bearer header, a device token, a PEM private key
@@ -169,26 +325,79 @@ pub(crate) fn scrub_debug_json(val: &mut serde_json::Value) {
 mod tests {
     use super::*;
 
+    fn note(text: &str) -> serde_json::Value {
+        serde_json::json!({ "note": text })
+    }
+
     #[tokio::test]
-    async fn debug_report_store_scrubs_secrets_and_stores_latest() {
-        let store = DebugReportStore::new();
-        let peer: IpAddr = "127.0.0.1".parse().unwrap();
+    async fn reports_are_listed_newest_first_and_deleted_by_reference() {
+        let store = DebugReportStore::new(None);
+        let first = store.submit(note("first")).await.unwrap();
+        let second = store.submit(note("second")).await.unwrap();
+        assert_eq!(first.len(), "BUG-".len() + 8);
+        assert_eq!(store.list(1).await.unwrap()[0].report_id, second);
+
+        assert!(store.delete(&second).await.unwrap());
+        assert!(!store.delete(&second).await.unwrap());
+        let left = store.list_all().await.unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].payload, note("first"));
+    }
+
+    #[tokio::test]
+    async fn memory_keeps_both_limits() {
+        keeps_both_limits(&DebugReportStore::new(None)).await;
+    }
+
+    async fn keeps_both_limits(store: &DebugReportStore) {
+        let now = now_unix_secs();
+        store
+            .insert(note("expired"), now - MAX_AGE_SECS - 1)
+            .await
+            .unwrap();
+        assert!(store.list_all().await.unwrap().is_empty());
+
+        store.insert(note("oldest"), now).await.unwrap();
+        for _ in 0..MAX_STORED {
+            store.insert(note("newer"), now).await.unwrap();
+        }
+        let kept = store.list(MAX_STORED + 1).await.unwrap();
+        assert_eq!(kept.len(), MAX_STORED);
+        assert!(kept.iter().all(|r| r.payload == note("newer")));
+    }
+
+    /// Run with `SKYMUX_TEST_DATABASE_URL` pointing at an empty throwaway database.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL"]
+    async fn postgres_keeps_reports_through_a_restart_and_both_limits() {
+        let url = std::env::var("SKYMUX_TEST_DATABASE_URL").expect("SKYMUX_TEST_DATABASE_URL");
+        let payload = serde_json::json!({ "note": "nul \u{0} and \u{1F6EB}" });
+        let id = DebugReportStore::new(Some(url.clone()))
+            .submit(payload.clone())
+            .await
+            .unwrap();
+
+        let store = DebugReportStore::new(Some(url));
+        let found = store.list_all().await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!((&found[0].report_id, &found[0].payload), (&id, &payload));
+        assert!(store.delete(&id).await.unwrap());
+        assert!(!store.delete(&id).await.unwrap());
+
+        keeps_both_limits(&store).await;
+    }
+
+    #[test]
+    fn scrubber_redacts_named_fields_and_bearer_headers() {
         let mut payload = serde_json::json!({
             "app_version": "0.6.3",
-            "mode": "direct",
             "auth_token": "should-never-survive",
             "note": "Authorization: Bearer supersecret123456"
         });
         scrub_debug_json(&mut payload);
+        assert_eq!(payload["app_version"], "0.6.3");
         assert_eq!(payload["auth_token"], "[REDACTED]");
         assert_eq!(payload["note"], "[REDACTED-SECRET]");
-
-        let id = store.submit(peer, payload).await.expect("first submit");
-        assert!(id.starts_with("BUG-"));
-        let latest = store.latest().await.expect("latest report");
-        assert_eq!(latest.report_id, id);
-        assert_eq!(latest.payload["app_version"], "0.6.3");
-        assert_eq!(store.list().await.len(), 1);
     }
 
     #[test]

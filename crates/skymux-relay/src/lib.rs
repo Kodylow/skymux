@@ -2,6 +2,7 @@ mod auth;
 pub mod billing;
 mod carrier;
 mod config;
+mod db;
 mod debug_reports;
 mod device_token;
 mod dns;
@@ -11,8 +12,10 @@ mod express;
 mod origin;
 mod pairing;
 mod pass_auth;
+mod public_tls;
 mod stream;
 mod trusted_proxy;
+mod web;
 mod ws_http;
 mod ws_io;
 
