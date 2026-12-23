@@ -423,6 +423,7 @@ fn add_styles(page: &mut Page, stylesheets: &[Bytes]) {
     for sheet in &sheets {
         css::add_keyframes(sheet, &mut css);
     }
+    let css = css::drop_unused_variables(css, &String::from_utf8_lossy(&page.html));
     page.add_css(&css);
 }
 

@@ -372,6 +372,7 @@ tried("move the relay", lambda: os.sched_setaffinity(relay, {0}))
 tried("lasting memory", lambda: libc.shmget(0, 4096, 0o600))
 tried("give the relay a child", lambda: os._exit(0) if (p := libc.syscall(CLONE, 0x8000 | 17, 0, 0, 0, 0)) == 0 else p)
 tried("hide", lambda: libc.prctl(4, 0, 0, 0, 0))
+tried("dump memory", lambda: libc.setrlimit(4, bytes(16)))
 tried("device", lambda: os.mknod("device", 0o60600, os.makedev(254, 0)))
 "#;
     let script = script.replace("CLONE", &libc::SYS_clone.to_string());
@@ -381,7 +382,7 @@ tried("device", lambda: os.mknod("device", 0o60600, os.makedev(254, 0)))
     std::fs::remove_file(&secret).unwrap();
     let (first, rest) = told.split_once('\n').unwrap();
     assert_eq!(first, "own file done");
-    assert_eq!(rest.lines().count(), 20, "{told}");
+    assert_eq!(rest.lines().count(), 21, "{told}");
     assert!(rest.lines().all(|line| line.ends_with("refused")), "{told}");
     drop(jailed);
     wait_until_gone(&folder);

@@ -95,7 +95,8 @@ class Text(html.parser.HTMLParser):
         self.links += tag == "a"
 
     def handle_endtag(self, tag):
-        self.hidden -= tag in ("style", "script", "title")
+        # Pages close elements that they never opened.
+        self.hidden = max(0, self.hidden - (tag in ("style", "script", "title")))
 
     def handle_data(self, data):
         if self.hidden <= 0:

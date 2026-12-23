@@ -243,6 +243,13 @@ impl Jailed {
             maximum: Some(MAX_FILE_BYTES),
         };
         rustix::process::prlimit(Some(pid), Resource::Fsize, limit)?;
+        // A crash would leave the page's text on the disk. Of all values, 1 also stops a dump that
+        // goes to a program, such as systemd's.
+        let limit = Rlimit {
+            current: Some(1),
+            maximum: Some(1),
+        };
+        rustix::process::prlimit(Some(pid), Resource::Core, limit)?;
         rustix::process::setpriority_process(Some(pid), NICENESS)?;
         // When memory runs out, the kernel ends the browser before the relay.
         std::fs::write(
@@ -282,13 +289,6 @@ impl Running {
         let free = |disk: &StatVfs| disk.f_bfree * disk.f_frsize;
         // Not the free ones, which some file systems work out from the free space.
         let files = |disk: &StatVfs| disk.f_files.saturating_sub(disk.f_ffree);
-        let (bytes, new) = (
-            free(&self.disk).saturating_sub(free(&disk)),
-            files(&disk).saturating_sub(files(&self.disk)),
-        );
-        if bytes > MAX_DISK_BYTES || new > MAX_NEW_FILES {
-            tracing::debug!("the disk lost {bytes} bytes and gained {new} files");
-        }
         if free(&self.disk).saturating_sub(free(&disk)) > MAX_DISK_BYTES
             || files(&disk).saturating_sub(files(&self.disk)) > MAX_NEW_FILES
         {
@@ -414,8 +414,11 @@ fn system_call_filters() -> Result<[BpfProgram; 2]> {
         Ok(SeccompRule::new(vec![condition])?)
     };
     let on_first_argument = |op, value| on_argument(0, op, value);
-    // Limits may be changed for the caller only, not for the relay.
     let of_others = vec![on_first_argument(SeccompCmpOp::Ne, 0)?];
+    // Limits may be changed for the caller only, not for the relay, and memory dumps stay off.
+    let dumps = u64::from(libc::RLIMIT_CORE);
+    let mut limits = of_others.clone();
+    limits.push(on_argument(1, SeccompCmpOp::Eq, dumps)?);
     let mut new_namespace = Vec::new();
     for flag in [
         libc::CLONE_NEWUSER,
@@ -452,7 +455,11 @@ fn system_call_filters() -> Result<[BpfProgram; 2]> {
     let calls = FORBIDDEN.into_iter().chain(FORBIDDEN_OLD);
     let calls = calls.map(|call| (call, vec![]));
     let conditional = [
-        (libc::SYS_prlimit64, of_others.clone()),
+        (libc::SYS_prlimit64, limits),
+        (
+            libc::SYS_setrlimit,
+            vec![on_first_argument(SeccompCmpOp::Eq, dumps)?],
+        ),
         (libc::SYS_sched_setaffinity, of_others.clone()),
         (libc::SYS_sched_setscheduler, of_others.clone()),
         (libc::SYS_sched_setparam, of_others.clone()),

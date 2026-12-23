@@ -168,7 +168,7 @@ the browser:
 - seccomp refuses every socket but a connected pair of streams, and so any network or local
   service. It also refuses signals, tracing, new namespaces, io_uring, changing who may use a
   file, slowing other processes and memory that outlives the browser.
-- It has no capabilities, even when the relay runs as root.
+- It has no capabilities, even when the relay runs as root, and a crash saves no copy of its memory.
 - Landlock allows reading programs, libraries and fonts, and writing to a folder deleted after
   the page. The relay's token, certificates, environment and memory are out of reach.
 - The browser asks the relay for everything over a pipe. The relay loads it like any other part

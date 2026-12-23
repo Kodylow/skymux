@@ -178,10 +178,10 @@ pub(super) async fn render(
 }
 
 struct Browser {
+    /// First, so that it is ended before the pipes close. It would crash while closing down.
+    _jailed: Jailed,
     commands: Commands,
     messages: Messages,
-    /// Last, so that the pipes close first.
-    _jailed: Jailed,
 }
 
 impl Browser {
