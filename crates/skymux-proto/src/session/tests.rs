@@ -6,6 +6,50 @@ use super::*;
 use crate::flow::{Received, RecvHalf};
 
 const LINK: Duration = Duration::from_millis(300);
+/// The same on ordinary Wi-Fi.
+const NEAR: Duration = Duration::from_millis(20);
+
+/// One queue that everybody's data waits in, like the one in a Wi-Fi router.
+struct Router {
+    rate: f64,
+    free_at: Mutex<Instant>,
+}
+
+impl Router {
+    fn new(rate: f64) -> Arc<Self> {
+        Arc::new(Self {
+            rate,
+            free_at: Mutex::new(Instant::now()),
+        })
+    }
+
+    /// When data that arrives now has left it.
+    fn pass(&self, bytes: usize) -> Instant {
+        let mut free_at = self.free_at.lock().unwrap();
+        let took = Duration::from_secs_f64(bytes as f64 / self.rate);
+        *free_at = (*free_at).max(Instant::now()) + took;
+        *free_at
+    }
+
+    fn wait(&self) -> Duration {
+        self.free_at
+            .lock()
+            .unwrap()
+            .saturating_duration_since(Instant::now())
+    }
+
+    /// Someone else's download, which always has this many packets on the way.
+    fn other_download(self: &Arc<Self>, packets: usize) {
+        for _ in 0..packets {
+            let router = self.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep_until(router.pass(1400) + 2 * NEAR).await;
+                }
+            });
+        }
+    }
+}
 
 /// Two ends joined by carriers that each take `LINK` one way.
 struct Pair {
@@ -24,6 +68,51 @@ impl Pair {
             recv: Arc::new(RecvHalf::new(1 << 24)),
             opens: Arc::default(),
             copies: Arc::default(),
+        }
+    }
+
+    /// Adds a carrier to a relay nearby, with what it sends going through `router`.
+    fn near_lane(&self, lane: u32, router: &Arc<Router>) {
+        self.near.open_lane(lane);
+        self.far.open_lane(lane);
+        for forward in [true, false] {
+            let (from, to) = if forward {
+                (self.near.clone(), self.far.clone())
+            } else {
+                (self.far.clone(), self.near.clone())
+            };
+            let (recv, router) = (self.recv.clone(), router.clone());
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(Instant, Frame)>();
+            tokio::spawn(async move {
+                let mut out = Vec::new();
+                while from.next(lane, &mut out).await {
+                    for frame in out.drain(..) {
+                        let bytes = HEADER_LEN + frame.payload.len();
+                        let left = if forward {
+                            router.pass(bytes)
+                        } else {
+                            Instant::now()
+                        };
+                        let _ = tx.send((left + NEAR, frame));
+                    }
+                }
+            });
+            tokio::spawn(async move {
+                while let Some((at, frame)) = rx.recv().await {
+                    tokio::time::sleep_until(at).await;
+                    to.count_received(lane, &frame);
+                    match frame.frame_type {
+                        FrameType::Ack => {
+                            to.acknowledge(frame.stream_id, frame.offset, frame.held());
+                        }
+                        FrameType::Data => {
+                            recv.data(frame.offset, frame.payload).unwrap();
+                        }
+                        FrameType::Fin => recv.fin(frame.offset).unwrap(),
+                        _ => {}
+                    }
+                }
+            });
         }
     }
 
@@ -162,6 +251,50 @@ async fn first_message_arrives_on_time_though_its_carrier_froze() {
     send.write(body(1500).into()).unwrap();
     assert!(pair.recv.next().await.is_some());
     assert!(started.elapsed() < Duration::from_millis(350));
+}
+
+/// Sends 5 MB through a router that carries 625 KB a second, and returns how long that took and how
+/// long data waited in the router on average.
+async fn download_through_router(others: usize) -> (Duration, Duration) {
+    let router = Router::new(625_000.0);
+    let pair = Pair::new();
+    for lane in 0..8 {
+        pair.near_lane(lane, &router);
+    }
+    pair.near.probe();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    router.other_download(others);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let send = pair.near.stream(1, 1 << 24, None);
+    let sent = body(5_000_000);
+    let started = Instant::now();
+    let mut waits = Vec::new();
+    let transfer = async { tokio::join!(pair.receive(), write(&send, &sent)).0 };
+    tokio::pin!(transfer);
+    let got = loop {
+        tokio::select! {
+            got = &mut transfer => break got,
+            () = tokio::time::sleep(Duration::from_millis(10)) => waits.push(router.wait()),
+        }
+    };
+    let wait = waits.iter().sum::<Duration>() / waits.len() as u32;
+    assert!(got == sent);
+    (started.elapsed(), wait)
+}
+
+#[tokio::test(start_paused = true)]
+async fn someone_elses_download_leaves_us_a_fair_share() {
+    // 150 packets of theirs keep the queue at a third of a second.
+    let (took, _) = download_through_router(150).await;
+    // 8 s without them, so 16 s is half of the link.
+    assert!(took < Duration::from_secs(22), "{took:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn our_own_download_builds_no_queue() {
+    let (took, wait) = download_through_router(0).await;
+    assert!(took < Duration::from_secs(9), "{took:?}");
+    assert!(wait < Duration::from_millis(60), "{wait:?}");
 }
 
 #[tokio::test(start_paused = true)]
