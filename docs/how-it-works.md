@@ -31,7 +31,7 @@ There are two kinds of relay connection:
 
 ## Direct Mode
 
-Direct Mode uses no relay. It keeps site addresses in memory for 3 minutes, and if a connection takes longer than 400 ms to open, starts a second attempt and uses the first to succeed. It cannot remove the satellite's delay or rescue a page that stalls halfway. We have measured no speedup from it so far, though our tests did not cover the address memory.
+Direct Mode uses no relay. It remembers site addresses and refreshes them in the background. If a connection takes too long to open, it starts another and uses the first to succeed. That helps when Wi-Fi drops packets. We have measured no speedup when nothing is lost. It does not make downloads faster, cannot remove the satellite's delay and cannot rescue a page that stalls halfway. [Measured results](benchmarks.md#direct-mode).
 
 ## What the relay can see
 

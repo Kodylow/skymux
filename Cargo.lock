@@ -1148,6 +1148,7 @@ dependencies = [
  "skymux-eval",
  "skymux-proto",
  "skymux-relay",
+ "socket2 0.5.10",
  "tokio",
  "tokio-rustls",
  "tracing",
