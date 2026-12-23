@@ -11,7 +11,7 @@ With normal [Express pages](how-it-works.md#express-pages), whoever runs the rel
 3. Your device sends a random challenge. The enclave's hardware signs an answer that names the program by its hashes and the key by its certificate.
 4. Your device checks that the signature leads to Amazon's root, that the answer is to its own challenge, that the certificate is the one on this connection, and that the program is on its list. If anything is wrong it sends nothing, and it never uses the readable Express instead.
 
-This happens before you open a page, and one checked connection always waits. So a page needs one round trip, as normal Express does. [Measured results](benchmarks.md#sealed-express).
+This happens before you open a page, and one checked connection always waits. So a page needs one round trip, as normal Express does.
 
 ## What it protects
 
@@ -31,6 +31,19 @@ It does not protect against:
 - **Guessing from sizes.** The amount of data can hint at which page of a known site was opened.
 
 It is not end-to-end encryption: the page is readable inside the enclave.
+
+## Speed
+
+Sealed pages were about as fast as normal Express pages. Medians of eight loads each in Chrome on 23 December 2026, over simulated links, with one test page of about 300 KB:
+
+| Link | First text, normal | First text, sealed | Finished, normal | Finished, sealed |
+| --- | ---: | ---: | ---: | ---: |
+| 6 Mbps, 600 ms, 1% lost | 0.69 s | 0.71 s | 1.92 s | 2.12 s |
+| 2 Mbps, 760 ms, 6% lost | 0.90 s | 0.89 s | 4.19 s | 4.35 s |
+| 0.36 Mbps, 750 ms, 1% lost | 0.90 s | 0.92 s | 9.70 s | 8.95 s |
+| 85 Mbps, 60 ms, 1% lost | 0.20 s | 0.19 s | 0.49 s | 0.50 s |
+
+Single loads varied by more than these differences. The stand-in ran as an ordinary program beside the relay, so this does not include what a real enclave and its network bridge cost.
 
 ## Try it without the hardware
 
