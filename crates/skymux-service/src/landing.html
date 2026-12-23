@@ -31,7 +31,12 @@ footer{display:flex;flex-wrap:wrap;gap:0 24px;margin-top:48px}footer a{display:f
 #download{display:grid;gap:12px}.get{position:relative;display:flex;gap:4px}.get .btn{flex:1;padding:8px 12px}
 .info{width:44px;border:0;background:none;color:var(--muted);cursor:help;padding:0 10px}
 .tip{position:absolute;right:0;bottom:calc(100% + 4px);padding:8px 12px;border-radius:8px;background:var(--ink);color:var(--bg);font-size:.875rem;visibility:hidden;z-index:1}.info:hover+.tip,.info:focus+.tip{visibility:visible}
-#terms{margin:12px 0}#steps h3{font-size:1rem}#steps ol{margin:4px 0 16px;padding-left:20px;color:var(--muted)}#steps li+li{margin-top:4px}
+#terms{margin:12px 0}#steps{position:relative}
+/* Over the page, so opening the steps moves nothing. */
+#panel{position:absolute;z-index:2;top:100%;left:0;right:0;display:grid;gap:16px;padding:16px;background:var(--field);border:1px solid var(--edge);border-radius:10px}
+#steps h3{font-size:1rem}#steps ol{margin:4px 0 0;padding-left:20px;color:var(--muted)}#steps li+li{margin-top:4px}
+/* Over the poster, where every step fits on a laptop screen. */
+@media(min-width:768px){#panel{top:auto;bottom:0;left:calc(100% + 72px);right:auto;width:100%}}
 @media(max-width:767px){.hero{grid-template-columns:1fr;gap:24px}.hero img{order:-1;aspect-ratio:2;object-fit:cover;object-position:50% 19%}.lead{margin-bottom:24px}.qa,.boost{margin-top:40px}.boost{display:block;padding:24px}.boost .btn{width:100%;margin-top:24px}}
 </style>
 </head>
@@ -50,8 +55,10 @@ footer{display:flex;flex-wrap:wrap;gap:0 24px;margin-top:48px}footer a{display:f
 </div>
 <p id="terms">No account or email. On Mac, this version needs <a href="/pricing">Boost</a>.</p>
 <details id="steps"><summary>How to install</summary>
+<div id="panel">
 <div id="android-steps"><h3>Android</h3><ol><li>Open the downloaded file.</li><li>If Android asks, allow your browser to install apps, then tap Install.</li><li>Open SkyMux, turn it on and allow the VPN request.</li></ol></div>
 <div id="mac-steps"><h3>Mac</h3><ol><li>Open the zip file and move SkyMux to Applications.</li><li>Open SkyMux. macOS blocks it the first time, because Apple has not checked this app.</li><li>In System Settings, open Privacy &amp; Security and choose Open Anyway.</li></ol></div>
+</div>
 </details>
 </div>
 <img src="/alpine.webp" alt="" width="1080" height="1080" fetchpriority="high" decoding="async">
@@ -82,6 +89,9 @@ if (mac) {
 if (mac || /Android/.test(ua)) only(mac ? 'mac' : 'android');
 // The steps open next to the button while the file downloads.
 for (const id of ['android', 'mac']) $(id).onclick = () => { only(id); $('steps').open = true; };
+const close = () => { $('steps').open = false; };
+addEventListener('click', e => { if (!e.target.closest('#steps, #download')) close(); });
+addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
 </script>
 </body>
 </html>

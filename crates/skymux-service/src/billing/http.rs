@@ -531,6 +531,8 @@ mod tests {
         let pricing = with_contact(PRICING_HTML, Some("help@skymux.example"));
         let pricing = String::from_utf8(pricing).unwrap();
         assert!(pricing.contains("Full refund within 7 days"));
+        // The same limit as in tests/integration/web_pages.rs, which may run without a contact.
+        assert!(pricing.len() <= 14_000, "{} bytes", pricing.len());
         assert!(pricing.contains("mailto:help@skymux.example?"));
     }
 }

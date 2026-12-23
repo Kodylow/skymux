@@ -56,7 +56,7 @@ const SEED_PLANS: [SeedPlan; 2] = [
         tier: "flight_pass",
         name: "SkyMux Flight Pass",
         description:
-            "24 hours of the SkyMux relay, starting when you pay. No SkyMux account needed.",
+            "24 hours of Boost on your phone and Mac. Starts when you pay. Does not renew.",
         duration_hours: "24",
         unit_amount: "499",
         recurring: false,
@@ -64,7 +64,7 @@ const SEED_PLANS: [SeedPlan; 2] = [
     SeedPlan {
         tier: "pro",
         name: "SkyMux Pro Relay",
-        description: "The SkyMux relay on every flight. Renews monthly until you cancel.",
+        description: "Boost on your phone and Mac. Renews every month until you cancel.",
         duration_hours: "744",
         unit_amount: "1499",
         recurring: true,

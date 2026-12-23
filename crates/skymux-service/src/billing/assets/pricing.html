@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SkyMux Boost pricing</title>
-<meta name="description" content="SkyMux is free. Boost costs $4.99 for 24 hours or $14.99 a month, or nothing on your own server.">
+<meta name="description" content="Boost costs $4.99 for 24 hours or $14.99 a month. Free on your own server.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ef5429' d='M1 5L31 3L17 30L15 17L5 19L11 14Z'/%3E%3C/svg%3E">
 <style>
 /* Shared by every page on the site. Each page carries a copy so it needs one request on slow Wi-Fi. */
@@ -76,7 +76,7 @@ const save = c => { try { localStorage.setItem(KEY, c); } catch {} };
 const names = { flight_pass: 'Flight Pass', pro: 'Monthly pass' };
 let code = load();
 
-// A request on plane Wi-Fi can hang for good, so every one has a limit.
+// Requests on plane Wi-Fi can hang for good.
 async function api(path, opts = {}) {
   const stop = new AbortController(), t = setTimeout(() => stop.abort(), 30000);
   try {
@@ -91,8 +91,7 @@ function note(kind, text) {
   $('note').hidden = false;
 }
 
-// Prices are in the page so it reads at once. Stripe's are the real ones and replace them.
-// Buying does not wait for them: Stripe shows the price again before anyone pays.
+// Stripe's prices replace the page's. Buying does not wait for them.
 api('plans').then(d => {
   if (!d.ok || !d.plans?.length) return;
   const by = {};
@@ -113,7 +112,7 @@ const openLink = c => /Android/.test(navigator.userAgent) ? 'skymux://activate?c
 for (const b of document.querySelectorAll('[data-tier]')) {
   const label = b.textContent;
   const reset = () => { b.textContent = label; b.removeAttribute('aria-busy'); };
-  addEventListener('pageshow', reset); // Coming back from Stripe
+  addEventListener('pageshow', reset); // Back from Stripe
   b.onclick = async () => {
     if (b.getAttribute('aria-busy')) return;
     b.setAttribute('aria-busy', 'true');
@@ -136,7 +135,7 @@ for (const b of document.querySelectorAll('[data-tier]')) {
   };
 }
 
-// Says what a code is good for. Offers to cancel Monthly.
+// Says what a code is good for.
 async function show(c) {
   const r = await check(c), says = $('codeSays'), link = r.active && openLink(c);
   says.textContent = r.text;
@@ -181,7 +180,7 @@ function offerCancel(c, until) {
   };
 }
 
-// The apps hand over their code after the #, which browsers never send to a server.
+// The apps put a code after the #, which no server sees.
 const handed = new URLSearchParams(location.hash.slice(1)).get('code')?.trim();
 if (handed && okCode(handed)) {
   save(code = handed);
