@@ -44,8 +44,14 @@ async fn start_site(html: String) -> (String, Arc<Mutex<String>>) {
                         return;
                     }
                 }
+                let (kind, body) = if head.starts_with(b"GET /i.svg") {
+                    let picture = "<svg xmlns='http://www.w3.org/2000/svg'/>";
+                    ("image/svg+xml", picture.to_string())
+                } else {
+                    ("text/html", body)
+                };
                 let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = sock.write_all((head + &body).as_bytes()).await;
@@ -207,7 +213,8 @@ async fn a_saved_page_opens_at_once_and_only_changes_are_loaded() {
 
 #[tokio::test]
 async fn a_saved_page_opens_without_a_connection_or_a_relay() {
-    let (url, _site) = start_site(format!("<body><p>{}</p></body>", noise(2))).await;
+    let (url, _site) =
+        start_site(format!("<body><p>{}</p><img src=/i.svg></body>", noise(2))).await;
     let (device, _pool) = Device::boosted("saved-offline", true).await;
     device.save(&url).await;
     device.age_pages();
@@ -221,6 +228,8 @@ async fn a_saved_page_opens_without_a_connection_or_a_relay() {
         .await;
     let copy = direct.open(&url).await;
     assert!(copy.contains(&noise(2)) && copy.contains("Saved 1 hour ago"));
+    // Pictures are in the page itself, since nothing can be asked for in the air.
+    assert!(copy.contains("data:image/svg+xml") && !copy.contains("/picture?"));
     assert!(!copy.contains("newer version"));
     let other = direct.open("https://example.com/").await;
     assert!(other.contains("<h1>This page is not saved</h1>"), "{other}");

@@ -25,6 +25,8 @@ const PROGRAM: [[u8; 48]; 3] = [[1; 48], [2; 48], [3; 48]];
 const OTHER_PROGRAM: [[u8; 48]; 3] = [[1; 48], [2; 48], [4; 48]];
 const TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
 const SECRET: &str = "the-reader-reads-this";
+const PICTURE: &str = "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nConnection: close\r\n\r\n\
+    <svg xmlns='http://www.w3.org/2000/svg'/>";
 
 /// A website with a certificate, and how often it was asked for something.
 async fn start_site(tag: &str) -> (PathBuf, SocketAddr, Arc<AtomicUsize>) {
@@ -41,7 +43,8 @@ async fn start_site(tag: &str) -> (PathBuf, SocketAddr, Arc<AtomicUsize>) {
         // Long and hard to compress, so that it takes several reads.
         let numbers = (0..60_000u64).map(|n| n.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let filler: String = numbers.map(|n| format!("{n:x} ")).collect();
-        let body = format!("<body><h1>{SECRET}</h1><p>{filler}</p><p>the-end</p></body>");
+        let body =
+            format!("<body><h1>{SECRET}</h1><p>{filler}</p><img src=/i.svg><p>the-end</p></body>");
         let answer = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
              Connection: close\r\n\r\n{body}",
@@ -53,9 +56,14 @@ async fn start_site(tag: &str) -> (PathBuf, SocketAddr, Arc<AtomicUsize>) {
                 let Ok(mut tls) = tls.accept(tcp).await else {
                     return;
                 };
-                let _ = tls.read(&mut [0; 4096]).await;
-                count.fetch_add(1, Ordering::Relaxed);
-                let _ = tls.write_all(answer.as_bytes()).await;
+                let mut head = [0; 4096];
+                let n = tls.read(&mut head).await.unwrap_or(0);
+                if head[..n].starts_with(b"GET /i.svg") {
+                    let _ = tls.write_all(PICTURE.as_bytes()).await;
+                } else {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    let _ = tls.write_all(answer.as_bytes()).await;
+                }
                 let _ = tls.shutdown().await;
             });
         }
@@ -208,6 +216,8 @@ async fn pages_arrive_and_the_relay_cannot_read_them() {
 
     let page = browser.express(&format!("https://{site}/{SECRET}")).await;
     assert!(page.contains(SECRET) && page.contains("the-end"), "{page}");
+    // Asking for pictures one by one would show whoever counts bytes how far the reader scrolls.
+    assert!(page.contains("data:image/svg+xml") && !page.contains("/picture?"));
     let seen = cable.seen.lock().unwrap().clone();
     assert!(seen.len() > 100_000, "the page went another way");
     for private in [SECRET, "page_id", &site.to_string()] {
