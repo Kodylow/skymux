@@ -21,7 +21,7 @@ use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
 /// Bytes gathered before the carrier writer hands them to the transport.
-const WRITE_BATCH_LEN: usize = 64 * 1024;
+const WRITE_BATCH_LEN: usize = 192 * 1024;
 /// Carrier read buffer. TLS yields at most one 16 KiB record per read.
 const READ_BUFFER_LEN: usize = 32 * 1024;
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
