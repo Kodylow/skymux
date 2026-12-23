@@ -1,6 +1,6 @@
 //! Loads a page and everything it shows, and assembles the document.
 
-use super::answers::{mentions, sought_word, ENOUGH_MENTIONS};
+use super::answers::{sought_word, Answer};
 use super::cpu::on_cpu;
 use super::html::{self, Page};
 use super::loader::{Loader, Response};
@@ -168,17 +168,18 @@ pub(super) async fn readable_page(
 ) -> Option<Page> {
     let (address, body) = (url.clone(), resp.body.clone());
     let sought = sought_word(&url);
-    // The page, and how often it has the word if it answers a search.
+    // The page, and what it says about the word if it answers a search.
     let simplify = move |body: &[u8], content_type: &str, address: &Url| {
         let page = html::simplify(body, content_type, address)?;
-        let results = sought.as_ref().map(|word| mentions(&page.html, word));
-        Some((page, results))
+        let answer = sought.as_ref().map(|word| Answer::read(&page.html, word));
+        Some((page, answer))
     };
     let simplify_plain = simplify.clone();
     let plain = on_cpu(move || simplify_plain(&body, &content_type, &address));
-    let (mut plain, plain_results) = plain.await??;
+    let (mut plain, plain_answer) = plain.await??;
     // Such an answer counts for little without its results.
-    let lacks_results = plain.has_scripts() && plain_results.is_some_and(|n| n < ENOUGH_MENTIONS);
+    let lacks_results =
+        plain.has_scripts() && plain_answer.is_some_and(|answer| !answer.has_results());
     let program = loader.origin.config.express_browser.clone();
     let Some(program) = program.filter(|_| lacks_results || plain.wants_scripts()) else {
         return (!plain.needs_scripts()).then_some(plain);
@@ -197,11 +198,13 @@ pub(super) async fn readable_page(
     let before = plain.text().all;
     let after = finished.as_ref().map(|(page, _)| page.text().all);
     debug!("scripts took a page from {before} characters to {after:?}");
-    let is_better = |page: &Page, results: Option<usize>| {
-        page.text().all >= plain.text().all || (lacks_results && results > plain_results)
+    let mentions = |answer: Option<Answer>| answer.map(|answer| answer.mentions);
+    let is_better = |page: &Page, answer: Option<Answer>| {
+        page.text().all >= plain.text().all
+            || (lacks_results && mentions(answer) > mentions(plain_answer))
     };
     match finished {
-        Some((mut page, results)) if is_better(&page, results) && !page.is_empty() => {
+        Some((mut page, answer)) if is_better(&page, answer) && !page.is_empty() => {
             page.keep_search_of(&mut plain);
             Some(page)
         }

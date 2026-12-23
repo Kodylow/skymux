@@ -7,6 +7,8 @@ use url::Url;
 /// A page that repeats the words at least this often shows results. Without any, they stand in a
 /// heading and perhaps in a sentence that says so.
 pub(super) const ENOUGH_MENTIONS: usize = 3;
+const SENTENCE_CHARS: usize = 60;
+const ENOUGH_SENTENCES: usize = 5;
 
 /// The longest word that `address` searches for, in lower case.
 pub(super) fn sought_word(address: &Url) -> Option<String> {
@@ -21,15 +23,35 @@ pub(super) fn sought_word(address: &Url) -> Option<String> {
         .map(str::to_string)
 }
 
-/// How often the page's text has `word`, which is in lower case.
-pub(super) fn mentions(html: &[u8], word: &str) -> usize {
-    let html = String::from_utf8_lossy(html).to_lowercase();
-    let body = html.find("<body").map_or(&*html, |at| &html[at..]);
-    let texts = body.split('<').map(|part| part.split_once('>'));
-    texts
-        .flatten()
-        .map(|(_, text)| text.matches(word).count())
-        .sum()
+/// What the text of an answer holds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Answer {
+    /// How often it has the word.
+    pub(super) mentions: usize,
+    /// Texts as long as a sentence, which menus hardly have.
+    sentences: usize,
+}
+
+impl Answer {
+    /// Read a page for `word`, which is in lower case.
+    pub(super) fn read(html: &[u8], word: &str) -> Self {
+        let html = String::from_utf8_lossy(html).to_lowercase();
+        let body = html.find("<body").map_or(&*html, |at| &html[at..]);
+        let mut answer = Self {
+            mentions: 0,
+            sentences: 0,
+        };
+        for (_, text) in body.split('<').filter_map(|part| part.split_once('>')) {
+            answer.mentions += text.matches(word).count();
+            answer.sentences += usize::from(text.trim().chars().count() >= SENTENCE_CHARS);
+        }
+        answer
+    }
+
+    /// Some sites find things that use other words, so sentences count too.
+    pub(super) fn has_results(self) -> bool {
+        self.mentions >= ENOUGH_MENTIONS || self.sentences >= ENOUGH_SENTENCES
+    }
 }
 
 #[cfg(test)]
@@ -53,7 +75,19 @@ mod tests {
     #[test]
     fn only_what_a_reader_sees_counts() {
         let html = b"<title>plane</title><body><a href=/plane>A Plane</a><input value=plane> plane";
-        assert_eq!(mentions(html, "plane"), 2);
-        assert_eq!(mentions(b"", "plane"), 0);
+        assert_eq!(Answer::read(html, "plane").mentions, 2);
+        assert_eq!(Answer::read(b"", "plane").mentions, 0);
+    }
+
+    #[test]
+    fn results_may_use_other_words() {
+        let story = "<p>Its return is part of wider efforts to rebuild the country's airports.";
+        let has_results = |html: &str| Answer::read(html.as_bytes(), "plane").has_results();
+        assert!(has_results(&format!("<body>{}", story.repeat(5))));
+        assert!(!has_results(&format!("<body>{}", story.repeat(2))));
+        assert!(!has_results(&format!(
+            "<body>{}",
+            "<a>Weather</a>".repeat(200)
+        )));
     }
 }
