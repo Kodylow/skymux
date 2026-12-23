@@ -32,7 +32,7 @@ In the demo modes only port 5000 is public, and it offers the website and a limi
 ## Check your changes
 
 ```bash
-RUSTUP_TOOLCHAIN=1.89.0 ./scripts/gate.sh
+./scripts/gate.sh
 ```
 
 See [Development](docs/development.md) for what it runs and [Benchmarks](docs/benchmarks.md) for speed tests. The Mac and iOS apps cannot be built on Replit.
