@@ -16,7 +16,7 @@ use skymux_net::{
     build_client_tls_config, build_https_client_tls_config, build_https_server_tls_config,
     build_server_tls_config, EgressPolicy,
 };
-use skymux_relay::{run_relay, run_ws_relay, RelayConfig};
+use skymux_relay::{run_relay, run_ws_relay, NoApp, RelayConfig};
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -129,7 +129,9 @@ impl Stack {
         relay.spawn(async move {
             let res = match transport {
                 Transport::Mtls => run_relay(relay_config, relay_tls).await,
-                Transport::PlainWs => run_ws_relay(relay_config, WS_TOKEN.to_string()).await,
+                Transport::PlainWs => {
+                    run_ws_relay(relay_config, WS_TOKEN.to_string(), Arc::new(NoApp)).await
+                }
             };
             if let Err(e) = res {
                 eprintln!("benchmark relay stopped: {e:#}");

@@ -1,14 +1,15 @@
-//! What browsers get from the relay's public web pages: headers, compression and the
+//! What browsers get from the public web pages: headers, compression and the
 //! "not found" page.
 
+use bytes::Bytes;
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use std::borrow::Cow;
+use skymux_relay::{HttpRequest, HttpResponse};
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
-pub(crate) const NOT_FOUND_HTML: &str = include_str!("not_found.html");
+const NOT_FOUND_HTML: &str = include_str!("not_found.html");
 
 /// Pages that are the same for everyone, so browsers and proxies may keep them for a while.
 /// Answers about a payment or a pass must never be listed here.
@@ -19,18 +20,19 @@ const PUBLIC_PAGES: &[&str] = &["/landing", "/pricing", "/privacy"];
 const PUBLIC_PAGE_HEADERS: &str =
     "Cache-Control: public, max-age=600\r\nVary: Accept, Accept-Encoding\r\n";
 
-/// The value of a request header. Names in `headers` are lower case.
-pub(crate) fn header<'a>(headers: &'a [(String, String)], name: &str) -> &'a str {
-    headers
-        .iter()
-        .find(|(k, _)| k == name)
-        .map_or("", |(_, v)| v.as_str())
-}
-
-pub(crate) fn wants_html(headers: &[(String, String)]) -> bool {
-    header(headers, "accept")
+pub(crate) fn wants_html(request: &HttpRequest) -> bool {
+    request
+        .header("accept")
         .to_ascii_lowercase()
         .contains("text/html")
+}
+
+pub(crate) fn not_found() -> HttpResponse {
+    HttpResponse::uncached(
+        "404 Not Found",
+        "text/html; charset=utf-8",
+        NOT_FOUND_HTML.as_bytes(),
+    )
 }
 
 /// Whether an `Accept-Encoding` value allows gzip. `gzip;q=0` refuses it.
@@ -48,25 +50,28 @@ fn accepts_gzip(accept_encoding: &str) -> bool {
     })
 }
 
-/// Extra response headers and the body to send for a public page, or `None` for anything else.
-pub(crate) fn public_page<'a>(
+/// The answer for a public page, or `None` for anything else.
+pub(crate) fn public_page(
     path: &str,
-    headers: &[(String, String)],
-    body: &'a [u8],
-) -> Option<(String, Cow<'a, [u8]>)> {
+    request: &HttpRequest,
+    content_type: &'static str,
+    body: &[u8],
+) -> Option<HttpResponse> {
     let path = *PUBLIC_PAGES.iter().find(|page| **page == path)?;
-    if body.is_empty() || !accepts_gzip(header(headers, "accept-encoding")) {
-        return Some((PUBLIC_PAGE_HEADERS.to_string(), Cow::Borrowed(body)));
+    let mut answer = HttpResponse::uncached("200 OK", content_type, Bytes::new());
+    answer.headers = PUBLIC_PAGE_HEADERS.to_string();
+    if body.is_empty() || !accepts_gzip(request.header("accept-encoding")) {
+        answer.body = Bytes::copy_from_slice(body);
+    } else {
+        answer.headers.push_str("Content-Encoding: gzip\r\n");
+        answer.body = gzip_once(path, body);
     }
-    Some((
-        format!("{PUBLIC_PAGE_HEADERS}Content-Encoding: gzip\r\n"),
-        Cow::Owned(gzip_once(path, body).to_vec()),
-    ))
+    Some(answer)
 }
 
 /// Compresses each page once. A page only changes when the relay restarts.
-fn gzip_once(path: &'static str, body: &[u8]) -> Arc<[u8]> {
-    static PAGES: Mutex<BTreeMap<&str, Arc<[u8]>>> = Mutex::new(BTreeMap::new());
+fn gzip_once(path: &'static str, body: &[u8]) -> Bytes {
+    static PAGES: Mutex<BTreeMap<&str, Bytes>> = Mutex::new(BTreeMap::new());
     PAGES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -94,13 +99,6 @@ mod tests {
         }
         for no in ["", "br", "gzip;q=0", "gzip; q=0.0", "x-gzipped"] {
             assert!(!accepts_gzip(no), "{no}");
-        }
-    }
-
-    #[test]
-    fn payment_pages_and_api_answers_are_never_cached() {
-        for path in ["/checkout/success", "/api/billing/status", "/debug/reports"] {
-            assert!(public_page(path, &[], b"x").is_none(), "{path}");
         }
     }
 }

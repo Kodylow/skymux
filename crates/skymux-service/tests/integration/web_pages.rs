@@ -1,6 +1,6 @@
 //! Guards on the public web pages, which people often open on slow plane Wi-Fi.
 
-use skymux_relay::billing::{handle_billing_request, BillingService};
+use skymux_service::billing::{handle_billing_request, BillingService};
 use std::net::{IpAddr, Ipv4Addr};
 
 /// Ten 1,460-byte TCP segments (14,600 bytes) arrive in the first round trip. This leaves
@@ -14,7 +14,7 @@ async fn page(path: &str) -> String {
     let billing = BillingService::new_from_env();
     let peer = IpAddr::V4(Ipv4Addr::LOCALHOST);
     let (status, content_type, body) =
-        handle_billing_request(&billing, peer, "GET", path, "", &[], &[]).await;
+        handle_billing_request(&billing, peer, "GET", path, &[], &[]).await;
     assert_eq!(status, "200 OK", "{path}");
     assert!(content_type.starts_with("text/html"), "{path}");
     String::from_utf8(body).expect("pages are UTF-8")

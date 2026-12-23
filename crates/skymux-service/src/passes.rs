@@ -166,28 +166,6 @@ fn evict_oldest<K: Clone + Eq + std::hash::Hash, V>(
     }
 }
 
-/// The pass code in a raw upgrade request head, if it carries one.
-pub(crate) fn pass_in_head(head: &str) -> Option<&str> {
-    head.split("\r\n")
-        .skip(1)
-        .take_while(|line| !line.is_empty())
-        .filter_map(|line| line.split_once(':'))
-        .filter_map(|(name, value)| {
-            let value = value.trim();
-            if name.trim().eq_ignore_ascii_case("x-skymux-account") {
-                Some(value)
-            } else if name.trim().eq_ignore_ascii_case("authorization") {
-                value
-                    .strip_prefix("Bearer ")
-                    .or_else(|| value.strip_prefix("bearer "))
-                    .map(str::trim)
-            } else {
-                None
-            }
-        })
-        .find(|v| v.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("SKYMUX")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,19 +244,5 @@ mod tests {
         }
         assert_eq!(state.admit(&key, now), Err(PassRefusal::Rejected));
         assert_eq!(state.admit(&key, now + REJECTED_PASS_BACKOFF), Ok(()));
-    }
-
-    #[test]
-    fn finds_the_pass_in_either_header_and_ignores_other_tokens() {
-        let head = |h: &str| format!("GET /mux HTTP/1.1\r\n{h}\r\n\r\n");
-        assert_eq!(
-            pass_in_head(&head("authorization: Bearer SKYMUX-1111-2222")),
-            Some("SKYMUX-1111-2222")
-        );
-        assert_eq!(
-            pass_in_head(&head("X-SkyMux-Account: skymux-1111-2222")),
-            Some("skymux-1111-2222")
-        );
-        assert_eq!(pass_in_head(&head("Authorization: Bearer operator")), None);
     }
 }
