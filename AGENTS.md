@@ -27,15 +27,26 @@ cargo test -p skymux-client                     # one crate's tests
 cargo test --workspace FILTER                   # tests whose name contains FILTER
 ```
 
-Before you say a change is done, run `./scripts/gate.sh`. It checks formatting, Clippy with warnings
-denied, all tests, the release build, the C interface and the security checks.
+Then run the gate. It checks formatting, Clippy with warnings denied, tests, the C interface and the
+security checks, and prints output only for a step that fails.
 
-- The gate runs even when you changed no Rust: the security checks also read files under
-  `mobile/` and `deploy/`.
+- `./scripts/gate.sh --fast` after each step of your work. It tests only the crates your branch
+  affects, compared with `origin/main`.
+- `./scripts/gate.sh` before you open a pull request or say a change is done. It runs everything.
+- `./scripts/gate.sh --release` before publishing. It runs the C interface and security checks on
+  the release build.
+
+Also:
+
+- Run the gate even when you changed no Rust: the security checks read files under `mobile/` and
+  `deploy/`.
 - HTML pages are compiled into the binaries with `include_str!`. Rebuild before you look at one.
 - Keep one feature set and one profile across your commands. A different one rebuilds the
   dependencies.
-- Measure speed on a release build, never on a dev build.
+- `cargo build --profile quick-release` is for iterating on optimized code. Take benchmark numbers
+  from `--release` only.
+- `rust-toolchain.toml` pins the Rust version. Replit uses an older one, set in
+  `scripts/replit-env.sh`, so code has to build on both.
 - Use `cargo gc` in place of `cargo` when it is installed, to keep `target/` small. Read the
   `cargo-gc` skill before you install it.
 - `nix develop` gives you the tools. Keep `nix build` and `nix flake check` for release checks.
