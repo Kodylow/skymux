@@ -20,9 +20,22 @@ pub(crate) struct LoadState {
     pub(crate) bytes: f64,
     pub(crate) ts: Instant,
     pub(crate) ewma_rtt_ms: f64,
+    /// False until a pong arrives; before that `ewma_rtt_ms` is guessed from the dial.
+    pub(crate) rtt_sampled: bool,
     pub(crate) last_rx: Instant,
     pub(crate) pending_ping_sent: Option<Instant>,
     pub(crate) congestion_control: String,
+}
+
+impl LoadState {
+    pub(crate) fn record_rtt_sample(&mut self, sample_ms: f64) {
+        self.ewma_rtt_ms = if self.rtt_sampled {
+            0.7 * self.ewma_rtt_ms + 0.3 * sample_ms
+        } else {
+            sample_ms
+        };
+        self.rtt_sampled = true;
+    }
 }
 
 pub struct Carrier {

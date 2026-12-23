@@ -14,6 +14,25 @@ pub struct CarrierSnapshot {
     pub congestion_control: String,
 }
 
+/// Why the pool cannot reach its relay. Serialized in snake case; apps match on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectFailureReason {
+    /// The relay answered and refused the pass, token or client certificate.
+    PassRejected,
+    /// No usable answer: no network, a captive portal, or the relay is down.
+    RelayUnreachable,
+    /// The relay answered but a secure connection could not be set up, for example
+    /// because its certificate is not the expected one.
+    TlsFailed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectFailure {
+    pub reason: ConnectFailureReason,
+    pub at_unix_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PoolMetrics {
     pub relay_addr: String,
@@ -33,6 +52,9 @@ pub struct PoolMetrics {
     pub optimistic_open: bool,
     pub priority_scheduling: bool,
     pub blackhole_watchdog: bool,
+    /// The latest connection failure, or `None` once the relay is answering.
+    #[serde(default)]
+    pub last_failure: Option<ConnectFailure>,
     pub carriers: Vec<CarrierSnapshot>,
 }
 

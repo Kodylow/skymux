@@ -1087,6 +1087,8 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "serde_json",
+ "skymux-client",
+ "skymux-core",
  "skymux-proto",
  "skymux-relay",
  "tokio",

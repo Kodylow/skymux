@@ -49,6 +49,12 @@ impl MuxStream {
         self.carrier.id
     }
 
+    /// False once the carrier under this stream has died, as opposed to the relay
+    /// or the destination having closed the stream.
+    pub fn carrier_alive(&self) -> bool {
+        self.carrier.is_alive()
+    }
+
     pub async fn recv(&mut self) -> Option<StreamEvent> {
         self.rx.recv().await
     }

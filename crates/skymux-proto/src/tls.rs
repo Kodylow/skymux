@@ -4,7 +4,7 @@ use rcgen::{
     KeyPair, KeyUsagePurpose, SanType,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use rustls::server::WebPkiClientVerifier;
+use rustls::server::{ServerSessionMemoryCache, WebPkiClientVerifier};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use rustls_pki_types::pem::PemObject;
 use std::fs;
@@ -12,6 +12,9 @@ use std::io::BufReader;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::sync::Arc;
+
+/// TLS sessions the relay remembers for resumption, at roughly 1 KB each.
+const RELAY_TLS_SESSIONS: usize = 8192;
 
 /// Generate a self-contained mTLS PKI (CA + Relay cert + Client cert) using ECDSA P-256.
 pub fn generate_mtls_pki(out_dir: &Path, sans: &[String]) -> Result<()> {
@@ -139,6 +142,10 @@ pub fn build_server_tls_config(
         .with_client_cert_verifier(verifier)
         .with_single_cert(load_certs(cert)?, load_key(key)?)?;
     cfg.alpn_protocols = vec![b"skymux/1".to_vec()];
+    // rustls keeps 256 sessions by default. Each carrier uses two, so a dozen clients
+    // would push each other out and reconnect with full certificate exchanges.
+    // Early data stays off (the rustls default), so a replayed handshake carries nothing.
+    cfg.session_storage = ServerSessionMemoryCache::new(RELAY_TLS_SESSIONS);
     Ok(Arc::new(cfg))
 }
 
