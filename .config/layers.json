@@ -3,7 +3,7 @@
   "crates": {
     "skymux-proto": {
       "layer": "Contracts",
-      "modules": [["egress"], ["frame"], ["security"], ["socket"], ["tls"]]
+      "modules": [["egress"], ["frame"], ["flow"], ["security"], ["socket"], ["tls"]]
     },
     "skymux-core": {
       "layer": "Tunnels",
