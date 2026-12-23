@@ -15,7 +15,15 @@ input,button,.button{display:block;width:100%;min-height:3rem;padding:.7rem 1rem
 input{border:1px solid var(--edge);background:var(--surface);color:var(--ink)}
 button,.button{margin-top:.75rem;border:0;background:var(--accent);color:var(--on-accent);font-weight:600;text-align:center;text-decoration:none}
 :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+button.second{border:1px solid var(--edge);background:none;color:var(--ink)}
 form{margin-bottom:1.5rem}
+h2{margin:2rem 0 .5rem;font-size:1.25rem}
+ul{margin:0 0 1rem;padding:0;list-style:none}
+li{display:grid;grid-template-columns:1fr auto;gap:.25rem 1rem;align-items:center;padding:.75rem 0;border-bottom:1px solid var(--edge)}
+li a{color:var(--ink);font-weight:600;overflow-wrap:anywhere}
+li small{grid-column:1}
+li form{grid-area:1/2/3/3;margin:0}
+li button{margin:0;width:auto}
 small{color:var(--muted);font-size:.9375rem}
 </style>
 <h1>{title}</h1>
@@ -25,6 +33,8 @@ small{color:var(--muted);font-size:.9375rem}
 <label for="url">Web address</label>
 <input id="url" name="url" value="{url}" inputmode="url" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="example.com" required>
 <button>Open in Express</button>
+{save}
 </form>
+{list}
 <small>The SkyMux server loads the page and sends a small copy of it, so the server can read that page. It does not get your sign-ins. The page's own scripts do not run.</small>
 </html>

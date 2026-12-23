@@ -77,6 +77,8 @@ affected_crates() {
     # The inverted tree lists the crate and everything in the workspace that uses it.
     tree="$(cargo tree --locked --workspace --edges all --prefix none --invert "$package")" || exit 1
     grep -o 'crates/[^)]*' <<<"$tree" || exit 1
+    # Its tests start the skymux program, which Cargo can't express as a dependency.
+    if grep -q crates/skymux-cli <<<"$tree"; then echo crates/skymux-eval; fi
   done | sort -u
 }
 
@@ -104,7 +106,7 @@ c_interface() {
   local out="$PWD/target/$1"
   "${CC:-cc}" -O2 eval/test_ffi.c -I crates/skymux-ffi/include -L "$out" "-Wl,-rpath,$out" \
     -lskymux_ffi -o "$out/skymux_test_ffi" &&
-    "$out/skymux" ffi-check --harness "$out/skymux_test_ffi"
+    "$out/skymux-dev" ffi-check --harness "$out/skymux_test_ffi"
 }
 
 finish() {
@@ -129,7 +131,7 @@ if [[ "$mode" == --fast ]]; then
   if grep -qx crates/skymux-ffi <<<"$crates" || grep -qx eval/test_ffi.c <<<"$changed"; then
     step "C interface" c_interface debug
   fi
-  step "Security checks" ./target/debug/skymux security-check
+  step "Security checks" ./target/debug/skymux-dev security-check
   finish
 fi
 
@@ -144,5 +146,5 @@ else
   step "Build" build_all
 fi
 step "C interface" c_interface "$profile"
-step "Security checks" "./target/$profile/skymux" security-check
+step "Security checks" "./target/$profile/skymux-dev" security-check
 finish

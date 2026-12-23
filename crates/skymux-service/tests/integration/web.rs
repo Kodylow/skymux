@@ -1,20 +1,30 @@
 //! What browsers and the operator get from the relay's plain HTTP side.
 
-use crate::common::{free_addr, serve};
 use skymux_relay::{run_ws_relay, RelayConfig};
+use skymux_service::Service;
 use std::net::SocketAddr;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 
 const OPERATOR_TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
 
 async fn start() -> SocketAddr {
-    let addr = free_addr();
+    // Reserved by binding, then released for the relay.
+    let addr = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
     let cfg = RelayConfig {
         listen_addr: addr.to_string(),
         ..RelayConfig::default()
     };
-    serve(run_ws_relay(cfg, OPERATOR_TOKEN.to_string())).await;
+    let relay = run_ws_relay(cfg, OPERATOR_TOKEN.to_string(), Service::from_env().await);
+    tokio::spawn(async move { relay.await.unwrap() });
+    while TcpStream::connect(addr).await.is_err() {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
     addr
 }
 
@@ -90,6 +100,10 @@ async fn public_pages_are_compressed_and_cached_but_payment_answers_are_not() {
 #[tokio::test]
 async fn only_the_operator_can_read_or_delete_a_report() {
     let addr = start().await;
+    for path in ["/debug/reports", "/debug/latest"] {
+        let (head, _) = send(addr, &format!("GET {path}"), "", "").await;
+        assert!(head.starts_with("HTTP/1.1 401 "), "{path}: {head}");
+    }
     let operator = format!("Authorization: Bearer {OPERATOR_TOKEN}\r\n");
     let (_, body) = send(addr, "POST /debug/report", "", r#"{"note":"slow"}"#).await;
     let sent: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -109,4 +123,18 @@ async fn only_the_operator_can_read_or_delete_a_report() {
     assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
     let (head, _) = send(addr, &delete, &operator, "").await;
     assert!(head.starts_with("HTTP/1.1 404 "), "{head}");
+}
+
+#[tokio::test]
+async fn an_unknown_pass_opens_no_tunnel_and_leaves_the_site_open() {
+    let addr = start().await;
+    let upgrade = "Accept: text/html\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                   Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+                   Authorization: Bearer SKYMUX-1234-5678-9ABC-DEF0-1234-5678-9ABC-0001\r\n";
+    for _ in 0..20 {
+        let (head, _) = send(addr, "GET /mux", upgrade, "").await;
+        assert!(head.starts_with("HTTP/1.1 401 "), "{head}");
+    }
+    let (head, _) = send(addr, "GET /pricing", "", "").await;
+    assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
 }

@@ -3,7 +3,7 @@ use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-pub(crate) async fn run_bench_origin(listen: &str) -> Result<()> {
+pub async fn run_bench_origin(listen: &str) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(listen).await?;
     // Incompressible pseudo-random 8 MiB payload (realistic HTTPS/TLS ciphertext & media)
     let mut rng_buf = vec![0u8; 8 * 1024 * 1024];
@@ -109,7 +109,7 @@ async fn socks5_http_get(socks: &str, host: &str, port: u16, path: &str) -> Resu
     Ok(total)
 }
 
-pub(crate) async fn run_bench_load(
+pub async fn run_bench_load(
     socks: &str,
     origin_host: &str,
     origin_port: u16,

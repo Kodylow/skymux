@@ -57,7 +57,7 @@ internal class AppPrefs(context: Context) {
  * whichever screen comes next picks up the latest [state].
  */
 internal abstract class LongTask<S : Any>(initial: S) {
-    private val main = Handler(Looper.getMainLooper())
+    protected val main = Handler(Looper.getMainLooper())
     private var listener: ((S) -> Unit)? = null
 
     /** Only touched on the main thread. */

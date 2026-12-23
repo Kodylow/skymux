@@ -1,0 +1,145 @@
+//! Saves pages on this device, and brings saved ones up to date.
+
+use super::page::{looks_different, KnownPieces, Output, PageWriter};
+use super::{read_address, receive_page, relay_address, Address, Reader};
+use crate::saved::{SavedPages, StoredPiece};
+use skymux_core::CarrierPool;
+use skymux_proto::express::ExpressReply;
+use std::fmt;
+use std::sync::Arc;
+
+/// Attempts to reach the relay before giving up. A page that has started to arrive gets more.
+const ATTEMPTS: u32 = 1;
+
+/// Why a page was not saved. An earlier copy of it is left as it was.
+#[derive(Debug)]
+pub enum SaveError {
+    /// SkyMux runs without a relay, or has nowhere to keep pages.
+    NoRelay,
+    NotAnAddress,
+    /// The address may hold a secret, which the relay must not see.
+    PrivateAddress,
+    /// The relay does not allow Express pages.
+    TurnedOff,
+    /// Nothing useful is left of the page without its scripts.
+    NoSimpleVersion,
+    /// The page or the relay could not be reached. Holds a sentence for the reader.
+    NotLoaded(String),
+    /// There are as many saved pages as SkyMux keeps.
+    Full,
+    Storage(std::io::Error),
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoRelay => "Saving a page needs a SkyMux server.",
+            Self::NotAnAddress => "That is not a web address.",
+            Self::PrivateAddress => {
+                "This link may hold a secret, such as a sign-in code, so SkyMux does not send it to the server."
+            }
+            Self::TurnedOff => "Saving needs Express, which is off on the SkyMux server.",
+            Self::NoSimpleVersion => "This page only works in full, so it can't be saved.",
+            Self::NotLoaded(reason) => reason,
+            Self::Full => "There is no room for more pages. Remove one and try again.",
+            Self::Storage(e) => return write!(f, "The page could not be stored: {e}."),
+        })
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+fn not_loaded(e: impl fmt::Display) -> SaveError {
+    tracing::debug!(error = %e, "saving a page failed");
+    SaveError::NotLoaded("The page did not arrive whole. Try again.".to_string())
+}
+
+/// Files are small, but storage can still stall, and the carriers must not wait for it.
+pub(super) async fn on_disk<T: Send + 'static>(
+    saved: &SavedPages,
+    work: impl FnOnce(&SavedPages) -> T + Send + 'static,
+) -> Result<T, SaveError> {
+    let saved = saved.clone();
+    let task = tokio::task::spawn_blocking(move || work(&saved));
+    task.await
+        .map_err(|e| SaveError::Storage(std::io::Error::other(e)))
+}
+
+/// Save the page at `address`, or bring the saved copy up to date by loading only what changed.
+/// The relay can read the page, as with any Express page.
+pub async fn save_page(
+    pool: &Arc<CarrierPool>,
+    saved: &SavedPages,
+    address: &str,
+    user_agent: &str,
+    accept_language: &str,
+) -> Result<(), SaveError> {
+    let url = match read_address(address) {
+        Address::Express(url) => relay_address(&url),
+        Address::Private(_) => return Err(SaveError::PrivateAddress),
+        Address::Invalid => return Err(SaveError::NotAnAddress),
+    };
+    let reader = Reader {
+        user_agent: user_agent.to_string(),
+        accept_language: accept_language.to_string(),
+    };
+    let key = url.clone();
+    let (old, is_full) = on_disk(saved, move |s| (s.load(&key), s.is_full())).await?;
+    if old.is_none() && is_full {
+        return Err(SaveError::Full);
+    }
+    let old = old.map_or(Vec::new(), |(_, pieces)| pieces);
+    let new = load_changes(pool, &url, &reader, &old).await?;
+    store(saved, url, new).await
+}
+
+/// Whether the page at `address` opens from this device. The address may be written as people type
+/// it.
+pub fn is_page_saved(saved: &SavedPages, address: &str) -> bool {
+    match read_address(address) {
+        Address::Express(url) => saved.contains(&relay_address(&url)),
+        _ => false,
+    }
+}
+
+async fn store(saved: &SavedPages, url: String, page: Vec<StoredPiece>) -> Result<(), SaveError> {
+    let stored = on_disk(saved, move |s| s.store(&url, &page)).await?;
+    stored.map_err(SaveError::Storage)
+}
+
+/// Bring a saved page up to date. Returns whether a reader would see a difference.
+pub(super) async fn refresh(
+    pool: &Arc<CarrierPool>,
+    saved: &SavedPages,
+    url: String,
+    reader: &Reader,
+    old: Vec<StoredPiece>,
+) -> Result<bool, SaveError> {
+    let new = load_changes(pool, &url, reader, &old).await?;
+    let is_different = looks_different(&old, &new);
+    let key = url.clone();
+    // The reader may have removed it in the meantime.
+    if on_disk(saved, move |s| s.contains(&key)).await? {
+        store(saved, url, new).await?;
+    }
+    Ok(is_different)
+}
+
+/// The page as it is now, put together from `old` and what the relay sends.
+async fn load_changes(
+    pool: &Arc<CarrierPool>,
+    url: &str,
+    reader: &Reader,
+    old: &[StoredPiece],
+) -> Result<Vec<StoredPiece>, SaveError> {
+    let known = KnownPieces::new(old);
+    let ids = known.ids();
+    let mut page = PageWriter::new(Output::Keep(Vec::new()), known).map_err(not_loaded)?;
+    let received = receive_page(&mut page, pool, url, reader, ids, ATTEMPTS).await;
+    match received.map_err(not_loaded)? {
+        None => page.into_kept().ok_or_else(|| not_loaded("incomplete")),
+        Some(ExpressReply::OpenOriginal { .. }) => Err(SaveError::NoSimpleVersion),
+        Some(ExpressReply::TurnedOff) => Err(SaveError::TurnedOff),
+        Some(ExpressReply::Failed { reason }) => Err(SaveError::NotLoaded(reason)),
+    }
+}

@@ -15,15 +15,19 @@
     },
     "skymux-relay": {
       "layer": "Tunnels",
-      "modules": [["trusted_proxy"], ["web"], ["public_tls"], ["db"], ["config"], ["auth"], ["ws_io"], ["origin"], ["dns"], ["edge"], ["express"], ["stream"], ["carrier"], ["debug_reports"], ["pairing"], ["billing"], ["pass_auth"], ["device_token"], ["downloads"], ["ws_http"]]
+      "modules": [["trusted_proxy"], ["config"], ["auth"], ["http"], ["app"], ["ws_io"], ["origin"], ["dns"], ["edge"], ["express"], ["stream"], ["carrier"], ["pairing"], ["device_token"], ["ws_http"]]
+    },
+    "skymux-service": {
+      "layer": "Features",
+      "modules": [["public_tls"], ["web"], ["db"], ["downloads"], ["reports"], ["billing"], ["passes"], ["service"]]
     },
     "skymux-client": {
       "layer": "Features",
-      "modules": [["auth"], ["cache"], ["lan_share"], ["pac"], ["config"], ["proxy"], ["direct"], ["probe"], ["recorder"], ["mode"], ["control"], ["engine"]]
+      "modules": [["auth"], ["cache"], ["lan_share"], ["pac"], ["saved"], ["config"], ["proxy"], ["direct"], ["probe"], ["recorder"], ["mode"], ["control"], ["engine"]]
     },
     "skymux-eval": {
       "layer": "Products",
-      "modules": [["lib"], ["curl"], ["geo_sim"], ["origin_fixtures"], ["perf"], ["bench"], ["ffi_check"], ["preview"], ["security_check"], ["wifi_fixture"]]
+      "modules": [["lib"], ["curl"], ["geo_sim"], ["origin_fixtures"], ["load"], ["perf"], ["bench"], ["ffi_check"], ["preview"], ["security_check"], ["wifi_fixture"]]
     },
     "skymux-ffi": {
       "layer": "Products",

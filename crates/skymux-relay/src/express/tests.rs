@@ -6,7 +6,7 @@ use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::origin::EdgeUpstream;
 use skymux_net::EgressPolicy;
-use skymux_proto::express::{ExpressReply, ExpressRequest};
+use skymux_proto::express::{ExpressReply, ExpressRequest, Piece, PieceReader};
 use skymux_proto::{read_frame, write_frame, Frame, FrameType, DEFAULT_STREAM_WINDOW, PROTO_MAGIC};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -56,6 +56,7 @@ fn express_request(sid: u32, page: u8, url: &str, offset: usize) -> Frame {
         url: url.to_string(),
         user_agent: String::new(),
         accept_language: String::new(),
+        known: Vec::new(),
     };
     let payload = serde_json::to_vec(&request).unwrap();
     Frame::new(FrameType::ExpressReq, sid, payload)
@@ -117,7 +118,17 @@ async fn express_page_respects_credit_and_resumes_on_another_carrier() {
         assert_eq!(frame.frame_type, FrameType::Data);
         document.extend_from_slice(&frame.payload);
     }
-    let html = zstd::decode_all(&document[..]).unwrap();
+    let mut pieces = PieceReader::default();
+    pieces.add(&zstd::decode_all(&document[..]).unwrap());
+    let html = pieces
+        .take()
+        .unwrap()
+        .into_iter()
+        .filter_map(|piece| match piece {
+            Piece::New(content) => Some(content),
+            _ => None,
+        });
+    let html: Vec<u8> = html.flatten().collect();
     assert!(String::from_utf8(html).unwrap().contains(&text));
     assert_eq!(loads.load(Ordering::Relaxed), 1);
 }

@@ -21,7 +21,7 @@ struct PreviewGatewayState {
     auth_token: Option<Arc<String>>,
     config: PreviewGatewayConfig,
     rate_limiter: PerIpRateLimiter,
-    billing: Arc<skymux_relay::billing::BillingService>,
+    billing: Arc<skymux_service::billing::BillingService>,
 }
 
 pub async fn run_preview_gateway(
@@ -66,7 +66,7 @@ pub async fn run_preview_gateway_with_config(
         config.rate_limit_window,
         MAX_RATE_LIMIT_TRACKED_IPS,
     );
-    let billing = skymux_relay::billing::BillingService::new_from_env();
+    let billing = skymux_service::billing::BillingService::new_from_env();
     let _ = billing.ensure_schema().await;
     let state = Arc::new(PreviewGatewayState {
         control_port,
@@ -315,16 +315,13 @@ async fn handle_preview_conn(
         return Ok(());
     };
 
-    let (req_path, req_query) = match raw_target.split_once('?') {
-        Some((p, q)) => (p, q),
-        None => (raw_target.as_str(), ""),
-    };
+    let req_path = raw_target.split('?').next().unwrap_or_default();
     let accepts_html = headers.iter().any(|(k, v)| {
         k.eq_ignore_ascii_case("accept") && v.to_ascii_lowercase().contains("text/html")
     });
     let is_browser_root_landing =
         req_path == "/" && accepts_html && method.eq_ignore_ascii_case("GET");
-    if is_browser_root_landing || skymux_relay::billing::is_billing_path(req_path) {
+    if is_browser_root_landing || skymux_service::billing::is_billing_path(req_path) {
         let method_upper = method.to_ascii_uppercase();
         let billing_path = if is_browser_root_landing {
             "/landing"
@@ -352,12 +349,11 @@ async fn handle_preview_conn(
             .iter()
             .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
             .collect();
-        let (status, content_type, resp_body) = skymux_relay::billing::handle_billing_request(
+        let (status, content_type, resp_body) = skymux_service::billing::handle_billing_request(
             &state.billing,
             peer_addr.ip(),
             &method_upper,
             billing_path,
-            req_query,
             &lower_headers,
             &body,
         )

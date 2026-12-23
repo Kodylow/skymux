@@ -1,12 +1,12 @@
 name: Relay image
 
 # Builds and starts the self-hosted relay's container. release.yml also calls this, then publishes
-# the same images. Changes to crates/ don't run it, because ci.yml covers that code.
+# the same images. Changes to crates/ or Cargo.lock don't run it: ci.yml covers that
+# code, and this takes about five minutes.
 on:
   pull_request:
     paths:
       - "deploy/**"
-      - "Cargo.lock"
       - ".github/workflows/relay-image.yml"
   workflow_call:
 

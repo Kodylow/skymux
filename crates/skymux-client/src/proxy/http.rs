@@ -1,7 +1,9 @@
 //! The HTTP proxy, for both modes: `CONNECT` tunnels and plain `http://` requests.
 
 use crate::auth::ProxyAuth;
-use crate::proxy::{express, read_proxy_head, Route};
+use crate::proxy::express::{self, LocalPages, LocalRequest};
+use crate::proxy::{read_proxy_head, Route};
+use crate::saved::SavedPages;
 use anyhow::{anyhow, Result};
 use std::sync::Arc;
 use tokio::io::{AsyncWriteExt, BufReader};
@@ -33,6 +35,7 @@ pub(crate) async fn handle_http<R: Route>(
     local: TcpStream,
     route: Arc<R>,
     proxy_auth: Option<Arc<ProxyAuth>>,
+    saved: Option<SavedPages>,
 ) -> Result<()> {
     let (rd, writer) = local.into_split();
     let reader = BufReader::new(rd);
@@ -63,10 +66,22 @@ pub(crate) async fn handle_http<R: Route>(
             let (local, early) = client.into_parts()?;
             return route.tunnel(local, early, conn, &host, port).await;
         }
+        let pages = LocalPages {
+            pool: route.express_pool(),
+            saved: saved.as_ref(),
+        };
+        let can_answer = pages.pool.is_some() || pages.saved.is_some();
         let for_us = express::is_for_us(target, &headers, client.writer.local_addr()?);
-        if let Some(pool) = route.express_pool().filter(|_| method == "GET" && for_us) {
-            let (local, _) = client.into_parts()?;
-            return express::serve(local, pool, target, &headers).await;
+        if can_answer && for_us && matches!(method, "GET" | "POST") {
+            let (local, early) = client.into_parts()?;
+            let headers = &headers;
+            let request = LocalRequest {
+                method,
+                target,
+                headers,
+                early,
+            };
+            return pages.serve(local, request).await;
         }
     }
     let request = match PlainRequest::parse(&req_line, &headers) {

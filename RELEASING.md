@@ -25,6 +25,18 @@ is rejected.
 
 4. Merge that as a pull request.
 
+## Apple signing, once
+
+Without these repository secrets the release still builds, but Macs block the app's first launch.
+Set all five. They need a paid Apple Developer account.
+
+| Secret | Where it comes from |
+| --- | --- |
+| `APPLE_CERTIFICATE_BASE64` | A "Developer ID Application" certificate with its key, exported from Keychain Access as a `.p12`, then `base64 -i certificate.p12` |
+| `APPLE_CERTIFICATE_PASSWORD` | The password chosen for that export |
+| `NOTARY_KEY_BASE64` | An API key from App Store Connect, under Users and Access > Integrations, then `base64 -i AuthKey_*.p8` |
+| `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID` | Shown beside that key |
+
 ## Publish
 
 Do these in order. A crates.io version can't be replaced or deleted, so it comes last.
@@ -55,6 +67,9 @@ Do these in order. A crates.io version can't be replaced or deleted, so it comes
    ```bash
    cargo publish --workspace --locked
    ```
+
+   To rehearse, add `--dry-run` and set `CARGO_TARGET_DIR` to a new empty folder. Cargo otherwise
+   reuses crates it unpacked in an earlier try and fails with misleading errors.
 
 ## If something goes wrong
 

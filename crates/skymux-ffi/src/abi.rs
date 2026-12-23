@@ -1,9 +1,10 @@
 use crate::marshal::{
-    c_str_to_str, ffi_guard, free_c_string, into_raw_c_string, last_error_c_string, set_last_error,
+    ascii_json, c_str_to_str, ffi_guard, free_c_string, into_raw_c_string, last_error_c_string,
+    set_last_error,
 };
 use crate::record;
 use crate::runtime;
-use skymux_client::DEFAULT_PROBE_URL;
+use skymux_client::{is_page_saved, SaveError, SavedPages, DEFAULT_PROBE_URL};
 use skymux_core::DeviceEvent;
 use std::os::raw::c_char;
 
@@ -99,6 +100,117 @@ pub unsafe extern "C" fn skymux_run_ab_probe(
     })
 }
 
+/// Read a string argument, noting an error when it is NULL or not UTF-8.
+///
+/// # Safety
+/// `ptr` must be NULL or a valid, NUL-terminated C string readable for `'a`.
+unsafe fn read_arg<'a>(name: &str, ptr: *const c_char) -> Option<&'a str> {
+    if ptr.is_null() {
+        set_last_error(format!("{name} was NULL"));
+        return None;
+    }
+    c_str_to_str(ptr)
+        .map_err(|e| set_last_error(format!("invalid UTF-8 {name}: {e}")))
+        .ok()
+}
+
+/// Save the page at `url` on this device, or bring its saved copy up to date. Returns
+/// `SKYMUX_SAVE_OK` or another `SKYMUX_SAVE_*` value; `skymux_last_error` then has a sentence.
+///
+/// # Safety
+/// Every argument must be NULL or a valid, NUL-terminated C string readable for the duration of
+/// this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_save_page(
+    url: *const c_char,
+    user_agent: *const c_char,
+    accept_language: *const c_char,
+) -> i32 {
+    ffi_guard("skymux_save_page", -99, || {
+        let (Some(url), Some(user_agent), Some(accept_language)) = (
+            read_arg("url", url),
+            read_arg("user_agent", user_agent),
+            read_arg("accept_language", accept_language),
+        ) else {
+            return -1;
+        };
+        let Err(error) = runtime::save_page(url, user_agent, accept_language) else {
+            return 0;
+        };
+        set_last_error(error.to_string());
+        match error {
+            SaveError::NoRelay => 1,
+            SaveError::NotAnAddress => 2,
+            SaveError::PrivateAddress => 3,
+            SaveError::TurnedOff => 4,
+            SaveError::NoSimpleVersion => 5,
+            SaveError::NotLoaded(_) => 6,
+            SaveError::Full => 7,
+            SaveError::Storage(_) => 8,
+        }
+    })
+}
+
+/// Return the pages saved in the folder `dir` as a newly allocated JSON array, newest first (free
+/// with `skymux_free_string`), or NULL on error. Works without a running engine.
+///
+/// # Safety
+/// `dir` must be NULL or a valid, NUL-terminated C string readable for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_saved_pages_json(dir: *const c_char) -> *mut c_char {
+    ffi_guard("skymux_saved_pages_json", std::ptr::null_mut(), || {
+        let Some(dir) = read_arg("dir", dir) else {
+            return std::ptr::null_mut();
+        };
+        let pages = SavedPages::new(dir).list().map_err(|e| e.to_string());
+        match pages.and_then(|p| serde_json::to_string(&p).map_err(|e| e.to_string())) {
+            Ok(json) => into_raw_c_string(ascii_json(&json)),
+            Err(e) => {
+                set_last_error(format!("cannot read saved pages: {e}"));
+                std::ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Return 1 when the page at `url` is saved in the folder `dir`, 0 when it is not, or a negative
+/// number for a bad argument. Works without a running engine.
+///
+/// # Safety
+/// Both arguments must be NULL or valid, NUL-terminated C strings readable for the duration of
+/// this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_is_page_saved(dir: *const c_char, url: *const c_char) -> i32 {
+    ffi_guard("skymux_is_page_saved", -99, || {
+        let (Some(dir), Some(url)) = (read_arg("dir", dir), read_arg("url", url)) else {
+            return -1;
+        };
+        i32::from(is_page_saved(&SavedPages::new(dir), url))
+    })
+}
+
+/// Remove a saved page from the folder `dir`. Returns 0, also when it was not there, or non-zero
+/// on error. Works without a running engine.
+///
+/// # Safety
+/// Both arguments must be NULL or valid, NUL-terminated C strings readable for the duration of
+/// this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_remove_saved_page(dir: *const c_char, url: *const c_char) -> i32 {
+    ffi_guard("skymux_remove_saved_page", -99, || {
+        let (Some(dir), Some(url)) = (read_arg("dir", dir), read_arg("url", url)) else {
+            return -1;
+        };
+        match SavedPages::new(dir).remove(url) {
+            Ok(_) => 0,
+            Err(e) => {
+                set_last_error(format!("cannot remove the saved page: {e}"));
+                -2
+            }
+        }
+    })
+}
+
 /// Return last error message (free with `skymux_free_string`).
 #[no_mangle]
 pub extern "C" fn skymux_last_error() -> *mut c_char {
@@ -179,7 +291,7 @@ pub extern "C" fn skymux_stop() {
 }
 
 /// Free a string returned by `skymux_status_json`, `skymux_diagnostics_json`,
-/// `skymux_run_ab_probe`, `skymux_record_wifi`, or `skymux_last_error`.
+/// `skymux_run_ab_probe`, `skymux_saved_pages_json`, `skymux_record_wifi`, or `skymux_last_error`.
 ///
 /// # Safety
 /// `ptr` must be NULL or a pointer previously returned by this library

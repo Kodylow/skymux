@@ -13,6 +13,8 @@ Cargo workspace:
 - `skymux-core` — the client carrier pool / scheduler / metrics.
 - `skymux-relay` — the ground relay (`skymux relay`: a WebSocket relay with a token, or mTLS with certificates) that
   performs the actual egress to the public internet.
+- `skymux-service` — the website, paid passes and problem reports that `skymux relay` adds to it.
+  The relay checks the operator token before it hands over an operator-only request.
 - `skymux-client` — local SOCKS5 (`:1080`), HTTP CONNECT (`:8080`), 1-RTT Zstd
   "Edge" accelerator, and a local **control API** (`:19840`) that backs the
   Flight Deck dashboard.
@@ -21,7 +23,7 @@ Cargo workspace:
 - `skymux-cli` — the `skymux` binary / subcommands.
 - `skymux-ffi` — C FFI surface for the mobile / macOS apps.
 
-On Replit, `scripts/replit-start.sh` runs `skymux replit-run`, which selects a
+On Replit, `scripts/replit-start.sh` runs `skymux-dev replit-run`, which selects a
 mode from `SKYMUX_MODE`/deployment env:
 - `geo-demo` (default) and `demo`: run a local relay+client simulation and expose
   only the allowlisted Flight Deck Preview gateway on `0.0.0.0:5000`. Proxy and
@@ -88,8 +90,10 @@ mode from `SKYMUX_MODE`/deployment env:
 ## Scan Anchors
 
 - Internet entry points: `crates/skymux-eval/src/preview/` (Preview gateway) and
-  `crates/skymux-relay/src/ws_http.rs` (`run_ws_relay`).
-- Relay sign-in: `trusted_proxy.rs`, `device_token.rs`, `pass_auth.rs`, `pairing.rs`, `auth.rs`.
+  `crates/skymux-relay/src/ws_http.rs` (`run_ws_relay`), which passes other HTTP requests to
+  `crates/skymux-service/src/service.rs`.
+- Relay sign-in: `trusted_proxy.rs`, `device_token.rs`, `pairing.rs`, `auth.rs`, and `passes.rs` in
+  `skymux-service`.
 - SSRF enforcement: `crates/skymux-net/src/egress.rs`, applied by
   `select_allowed_addr` in the relay's `stream.rs` and `edge.rs`, and by the
   client's `probe/`.
@@ -138,6 +142,14 @@ All Express pages share the local proxy's address, so the client serves them san
 with no scripts, forms or network loads, and never passes on headers or a redirect to a
 non-web address from the relay. It answers only requests whose `Host` is that address and
 which a browser marks as opening a document.
+
+A reader can save Express pages on the device. The relay stores nothing for this: an update
+names the pieces the device holds by 48-bit hashes, which tell the relay how much of the page the
+reader has seen before. Only a form on the client's own page, checked by its `Origin`, can save,
+update or remove a page. Files are readable by the user's account only. On a computer, any program
+of that user can read them or open the list. On a phone, where any app can open the local address,
+the list is served only to the SkyMux app; another app could still ask for one exact address and
+see from the answer whether it was saved.
 
 ### Elevation of Privilege / SSRF
 

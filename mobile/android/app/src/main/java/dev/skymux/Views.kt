@@ -81,6 +81,10 @@ class RowView @JvmOverloads constructor(context: Context, attrs: AttributeSet? =
 
     fun setTitle(text: Int) = titleView.setText(text)
 
+    fun setTitle(text: CharSequence) {
+        titleView.text = text
+    }
+
     private fun addIcon(icon: Drawable) {
         val view = ImageView(context).apply {
             setImageDrawable(icon)

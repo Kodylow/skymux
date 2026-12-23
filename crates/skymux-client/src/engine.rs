@@ -7,9 +7,11 @@ use crate::control::{run_control_server, ControlServerState};
 use crate::mode::{Diagnostics, Mode, Proxies, Status};
 use crate::probe::ProbeError;
 use crate::proxy::edge::handle_accel_edge;
+use crate::proxy::express::{save_page, SaveError};
 use crate::proxy::http::handle_http;
 use crate::proxy::socks5::handle_socks5;
 use crate::proxy::{accept_loop, Route};
+use crate::saved::SavedPages;
 use anyhow::{anyhow, Context, Result};
 use skymux_core::{AbProbeRun, DeviceEvent};
 use skymux_net::{EgressPolicy, PerIpRateLimiter};
@@ -32,6 +34,7 @@ pub struct Engine {
     proxies: Proxies,
     probe_policy: Arc<EgressPolicy>,
     probe_timeout: Duration,
+    saved_pages: Option<SavedPages>,
     servers: JoinSet<()>,
 }
 
@@ -82,7 +85,15 @@ impl Engine {
         match &mode {
             Mode::Relay(pool) => {
                 let slots = Semaphore::MAX_PERMITS;
-                spawn_proxies(&mut servers, pool, socks, http, slots, &auth);
+                spawn_proxies(
+                    &mut servers,
+                    pool,
+                    socks,
+                    http,
+                    slots,
+                    &auth,
+                    &cfg.saved_pages,
+                );
                 if let Some((listener, _)) = accel {
                     let cache = Arc::new(EdgeCache::new(4096));
                     let slots = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
@@ -92,7 +103,15 @@ impl Engine {
                 }
             }
             Mode::Direct(accel) => {
-                spawn_proxies(&mut servers, accel, socks, http, MAX_DIRECT_CONNS, &auth);
+                spawn_proxies(
+                    &mut servers,
+                    accel,
+                    socks,
+                    http,
+                    MAX_DIRECT_CONNS,
+                    &auth,
+                    &cfg.saved_pages,
+                );
             }
         }
         if let Some((listener, bound_addr)) = control {
@@ -127,6 +146,7 @@ impl Engine {
             proxies,
             probe_policy,
             probe_timeout: cfg.probe_timeout,
+            saved_pages: cfg.saved_pages,
             servers,
         })
     }
@@ -150,6 +170,22 @@ impl Engine {
         self.mode
             .speed_test(&self.proxies, url, rounds, &self.probe_policy, deadline)
             .await
+    }
+
+    /// Save the page at `address` on this device, or load what changed in the saved copy. The relay
+    /// can read the page.
+    pub async fn save_page(
+        &self,
+        address: &str,
+        user_agent: &str,
+        accept_language: &str,
+    ) -> Result<(), SaveError> {
+        match (&self.mode, &self.saved_pages) {
+            (Mode::Relay(pool), Some(saved)) => {
+                save_page(pool, saved, address, user_agent, accept_language).await
+            }
+            _ => Err(SaveError::NoRelay),
+        }
     }
 
     pub async fn device_event(&self, event: DeviceEvent) {
@@ -252,7 +288,9 @@ fn spawn_proxies<R: Route>(
     http: TcpListener,
     max_conns: usize,
     auth: &Option<Arc<ProxyAuth>>,
+    saved_pages: &Option<SavedPages>,
 ) {
+    let saved_pages = saved_pages.clone();
     let slots = Arc::new(Semaphore::new(max_conns));
     servers.spawn(accept_loop(
         socks,
@@ -266,6 +304,6 @@ fn spawn_proxies<R: Route>(
         slots,
         route.clone(),
         auth.clone(),
-        handle_http,
+        move |app, route, auth| handle_http(app, route, auth, saved_pages.clone()),
     ));
 }

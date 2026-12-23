@@ -12,6 +12,7 @@ pub mod pac;
 pub mod probe;
 mod proxy;
 pub mod recorder;
+pub mod saved;
 
 pub use auth::ProxyAuth;
 pub use config::{
@@ -29,3 +30,5 @@ pub use probe::{
     resolve_and_validate_probe_target_with_deadline, run_ab_probe, run_ab_probe_with_policy,
     run_ab_probe_with_policy_and_deadline, validate_egress_addrs, ParsedProbeUrl, ProbeError,
 };
+pub use proxy::express::{is_page_saved, SaveError};
+pub use saved::SavedPages;

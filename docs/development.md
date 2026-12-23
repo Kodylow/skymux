@@ -18,7 +18,8 @@ For optimized builds while iterating, `cargo build --profile quick-release` rebu
 ## See it running
 
 ```bash
-./target/release/skymux replit-run
+cargo build --release --bin skymux --bin skymux-dev
+./target/release/skymux-dev replit-run
 ```
 
 This starts a relay, a client and a simulated satellite link, then serves the dashboard at <http://127.0.0.1:5000/flight-deck>.
@@ -44,7 +45,8 @@ To test the browser extension, run `node --test extension/test/*.test.mjs`. It n
 | `crates/skymux-proto` | Message format and flow control |
 | `crates/skymux-net` | TLS setup, rules for allowed destinations, rate limits, socket tuning |
 | `crates/skymux-core` | Carriers, scheduling, freeze detection |
-| `crates/skymux-relay` | Relay, pairing codes, website and payments |
+| `crates/skymux-relay` | Relay and pairing codes |
+| `crates/skymux-service` | Website, passes, payments and problem reports |
 | `crates/skymux-client` | Local proxy, Direct Mode, dashboard |
 | `crates/skymux-cli` | The `skymux` command |
 | `crates/skymux-ffi` | Library used by the mobile apps |
