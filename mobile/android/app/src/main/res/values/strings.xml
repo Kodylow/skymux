@@ -298,6 +298,17 @@
     <string name="flights_auto_text">Turns on when you join cabin Wi‑Fi, and off after landing.</string>
     <string name="notifications_blocked">Notifications are off, so SkyMux can\'t ask you.</string>
     <string name="notifications_allow">Allow notifications</string>
+    <string name="mobile_title">On weak Wi‑Fi</string>
+    <string name="mobile">Add mobile data</string>
+    <string name="mobile_text">With Boost, uses mobile data together with Wi‑Fi, so slow Wi‑Fi gets faster and downloads survive a dropout.</string>
+    <!-- Two sizes, such as "120 MB of 500 MB". -->
+    <string name="mobile_used">%1$s of %2$s used this month.</string>
+    <!-- %1$s is a date, such as "February 1". -->
+    <string name="mobile_used_up">Limit reached. SkyMux uses only Wi‑Fi until %1$s.</string>
+    <string name="mobile_limit">Monthly limit</string>
+    <string name="mobile_ask">Use mobile data with Wi‑Fi?</string>
+    <string name="mobile_ask_text">Mobile data can cost money. SkyMux adds up to %1$s a month to Wi‑Fi, then stops. What your phone uses without Wi‑Fi doesn\'t count here.\n\nIt never does this in flight mode or while roaming. Turn on flight mode when you fly.</string>
+    <string name="mobile_accept">Use mobile data</string>
     <string name="help">Help</string>
     <string name="shake">Shake to report a problem</string>
     <string name="shake_text">Turbulence can set this off.</string>

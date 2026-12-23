@@ -1,8 +1,19 @@
 # Using two networks at once
 
-A computer can be on Wi-Fi and on a phone's mobile data at the same time, but it uses only one of them. With a relay, SkyMux can use both. Their speeds add up, and when one stops, downloads carry on over the other.
+A device can be on Wi-Fi and on mobile data at the same time, but it uses only one of them. With a relay, SkyMux can use both. Their speeds add up, and when one stops, downloads carry on over the other.
 
-It is off until you turn it on, because mobile data usually costs money:
+It is off until you turn it on, because mobile data usually costs money.
+
+## On an Android phone
+
+With Boost set up, open Settings and turn on **Add mobile data**. Choose a monthly limit there. It starts at 500 MB. The same place shows how much was used this month.
+
+- It works only beside Wi-Fi. Without Wi-Fi, your phone uses mobile data as always, and that isn't counted here.
+- It is never used in flight mode, while roaming or with Data Saver on.
+- SkyMux first checks whether the Wi-Fi looks like a plane's, and leaves mobile data off if it does or if the answer is unclear. It doesn't know every airline, so turn on flight mode when you fly.
+- Your provider counts in its own way, so its number can differ.
+
+## On a computer
 
 ```sh
 ./target/release/skymux connect --also-use en7 --also-use-limit 500
@@ -37,7 +48,7 @@ Two networks of similar speed gain the most. When one is far better, you get abo
 
 When the first network went silent 3 seconds into a 20 MB download, the download paused for 0.3 to 1.3 seconds (medians on the first three pairs) and finished. Without the second network it was still stuck 70 seconds later (3 runs each).
 
-None of this has been tried with a real phone or real mobile data yet.
+These are simulations. None of this has been tried on a real phone or with real mobile data yet.
 
 ## What to know
 

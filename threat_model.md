@@ -141,6 +141,8 @@ clear text. That mode is off by default.
 A client that was asked to use a second network joins it to the same session, so the relay learns
 the device's address on both, and that they belong together. The client ties those connections to
 that network and never uses it unasked. It counts what it carries and stops at the limit it was given.
+On Android this is off by default. Once a person turns it on, the app asks each Wi-Fi network it joins
+while SkyMux is on the same questions as flight detection does, to keep mobile data off on planes.
 
 With `--express-pages`, also off by default, the relay loads pages that a person opens or saves
 in Express, or that they let the client pack, and can read those pages. The client sends the address, `User-Agent`

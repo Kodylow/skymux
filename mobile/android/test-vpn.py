@@ -269,6 +269,63 @@ def boost_carries_every_app(_):
     assert ask_stun() > 0, "calls stopped"
 
 
+def mobile_data_used():
+    """What the settings screen says, in bytes, or None while it says something else."""
+    texts = (node.get("text") or "" for node in screen())
+    said = next((found for text in texts if (found := re.match(r"([\d.]+)\s(k?B|MB) of 500\sMB used", text))), None)
+    return said and float(said[1]) * {"B": 1, "kB": 1e3, "MB": 1e6}[said[2]]
+
+
+def reopen_settings():
+    open_app()
+    tap("settings")
+    for _ in range(4):
+        if find("mobile_switch") is not None:
+            return
+        shell("input swipe 500 1500 500 700 300")
+        time.sleep(1)
+
+
+def download():
+    reply = load("https://speed.cloudflare.com/__down?bytes=20000000", seconds=60)
+    assert reply.size == "20000000", f"{reply} instead of 20 MB"
+
+
+def mobile_data_helps_only_while_it_may(_):
+    def used():
+        reopen_settings()
+        return mobile_data_used()
+
+    def used_some():
+        download()
+        return used() or None
+
+    # Off until the person says yes.
+    download()
+    reopen_settings()
+    assert find("mobile_switch").get("checked") == "false"
+    tap("mobile_switch")
+    tap("android:id/button1")
+    screenshot("mobile-data")
+    wait_for("mobile data carries a part", 120, used_some)
+    try:
+        shell("cmd connectivity airplane-mode enable; svc wifi enable")
+        time.sleep(20)
+        before = used()
+        for _ in range(2):
+            download()
+        # The app reads the count every 15 seconds.
+        time.sleep(20)
+        assert used() == before, f"{before} bytes became {used()} in flight mode"
+    finally:
+        shell("cmd connectivity airplane-mode disable; svc wifi enable")
+    reopen_settings()
+    tap("mobile_switch")
+    open_app()
+    wait_for("On with Boost", 60, lambda: title() == "On with Boost")
+    every_app_is_online(20)
+
+
 def apps_stay_online_when_the_relay_goes_away(relay):
     relay.stop()
     every_app_is_online()
@@ -329,6 +386,7 @@ CHECKS = [
     it_moves_to_mobile_data_and_back,
     boost_turns_on_from_a_link,
     boost_carries_every_app,
+    mobile_data_helps_only_while_it_may,
     apps_stay_online_when_the_relay_goes_away,
     boost_comes_back_with_the_relay,
     apps_stay_online_after_a_crash,
