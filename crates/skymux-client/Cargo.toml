@@ -16,6 +16,7 @@ categories = ["network-programming"]
 anyhow.workspace = true
 base64.workspace = true
 bytes.workspace = true
+httpdate = "1"
 ring.workspace = true
 rustls.workspace = true
 serde.workspace = true
@@ -33,4 +34,6 @@ zstd.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+rustls-pki-types.workspace = true
+skymux-eval.workspace = true
 skymux-relay.workspace = true

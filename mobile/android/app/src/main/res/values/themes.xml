@@ -1,11 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.SkyMux" parent="Theme.AppCompat.DayNight.NoActionBar">
-        <item name="android:windowBackground">#090D16</item>
-        <item name="android:statusBarColor">#090D16</item>
-        <item name="android:navigationBarColor">#090D16</item>
-        <item name="colorPrimary">#10B981</item>
-        <item name="colorPrimaryDark">#090D16</item>
-        <item name="colorAccent">#38BDF8</item>
+    <style name="Theme.SkyMux.Base" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <style name="Theme.SkyMux" parent="Theme.SkyMux.Base">
+        <item name="android:windowBackground">@color/sky_bg</item>
+        <item name="android:colorBackground">@color/sky_surface</item>
+        <item name="android:colorPrimary">@color/sky_accent</item>
+        <item name="android:colorAccent">@color/sky_accent</item>
+        <item name="android:textColorPrimary">@color/sky_ink</item>
+        <item name="android:textColorSecondary">@color/sky_ink_muted</item>
+        <item name="android:textColorHint">@color/sky_ink_muted</item>
+        <item name="android:colorControlNormal">@color/sky_control_line</item>
+        <item name="android:colorControlActivated">@color/sky_accent</item>
+        <item name="android:colorControlHighlight">@color/sky_ripple</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:forceDarkAllowed">false</item>
     </style>
 </resources>

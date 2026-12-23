@@ -40,6 +40,12 @@
                     android:host="activate" />
             </intent-filter>
         </activity>
+        <activity android:name=".BoostActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".ConsentActivity" android:exported="false" />
+        <activity android:name=".DetailsActivity" android:exported="false" />
+        <activity android:name=".ReportActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".SettingsActivity" android:exported="false" />
+        <activity android:name=".SpeedCheckActivity" android:exported="false" />
 
         <!-- Invisible: turns SkyMux on from the tile or a notification, or opens the app if VPN access is missing. -->
         <activity
