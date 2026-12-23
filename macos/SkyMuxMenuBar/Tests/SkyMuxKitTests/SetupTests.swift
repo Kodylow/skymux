@@ -68,6 +68,16 @@ final class SetupTests: XCTestCase {
         )
     }
 
+    func testStatusReadsWhyTheServerRefused() throws {
+        func isRefused(_ failure: String) throws -> Bool {
+            let json = #"{"live_carriers":0,"target_carriers":8,"last_failure":\#(failure)}"#
+            return try JSONDecoder().decode(HelperStatus.self, from: Data(json.utf8)).isRefused
+        }
+        XCTAssertTrue(try isRefused(#"{"reason":"pass_rejected","at_unix_ms":123}"#))
+        XCTAssertFalse(try isRefused(#"{"reason":"relay_unreachable","at_unix_ms":123}"#))
+        XCTAssertFalse(try isRefused("null"))
+    }
+
     func testPortsStepAsideWhenTaken() {
         let ports = HelperPorts.firstFree { ![8080, 18080].contains($0) }
         XCTAssertEqual([ports.socks, ports.http, ports.control], [1080, 18081, 19840])

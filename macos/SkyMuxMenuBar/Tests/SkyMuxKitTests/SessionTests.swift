@@ -104,6 +104,15 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(session.state(now: at(31)), .on)
     }
 
+    func testARefusedPassDoesNotWaitForTheTimeout() {
+        var session = Session()
+        _ = session.turnOn(boost: true, now: start)
+        XCTAssertEqual(
+            session.helperReported(HelperStatus(live: 0, target: 8, isRefused: true), now: at(1)),
+            [.restoreProxy, .stopHelper, .startHelper(boost: false)]
+        )
+    }
+
     func testMovingToAnotherNetworkAppliesTheProxyThere() {
         var session = running(boost: false)
         XCTAssertEqual(session.networkChanged(available: false, now: at(1)), [])

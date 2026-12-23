@@ -104,6 +104,8 @@ public struct Session: Equatable, Sendable {
             return [.useProxy]
         }
 
+        if boost, report?.isRefused == true { return giveUp(now: now) }
+
         switch phase {
         case .connecting(let since, _)
             where hasNetwork && now.timeIntervalSince(since) >= Self.connectTimeout:
