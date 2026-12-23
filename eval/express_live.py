@@ -261,7 +261,7 @@ def main():
             verdicts[verdict] += 1
             why, seen = reasons(log, seen)
             searched = search(client, body) if status == 200 else ""
-            if searched.startswith("search opens"):
+            if searched and "shows results" not in searched:
                 searched += f" ({reasons(log, seen)[0]})"
             rows.append([page, verdict, f"{seconds:.1f} s", detail, searched, why])
             seen = len(log.read_text())
