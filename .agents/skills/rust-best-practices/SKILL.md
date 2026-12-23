@@ -33,7 +33,7 @@ For whatever exists once per frame, stream or connection:
 - **Keep what is scanned together in one `Vec`,** and store the answer a scan needs instead of working it out for every row.
 - **Box what is rarely there,** such as state for opening a stream. Keep short lists inline with `SmallVec`.
 - **Give idle things small buffers** and grow them when data flows. Hand a buffer on instead of joining it into another.
-- **Measure on musl too.** The relay image uses it, and its allocator costs far more than glibc's.
+- **Install the allocator users get in a benchmark.** On Linux the `skymux` command uses mimalloc. The system's own, above all musl's, gives very different numbers.
 
 ## Errors, Types and Lints
 

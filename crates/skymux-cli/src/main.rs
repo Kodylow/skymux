@@ -26,6 +26,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
 
+/// Most relays run here. Alpine's own allocator takes one lock for all threads and makes a busy
+/// relay about three times slower. This one costs about 8 MB more memory.
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     init_logging(&cli.cmd);
