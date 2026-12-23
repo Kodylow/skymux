@@ -100,15 +100,11 @@ jobs:
     needs: version
     uses: ./.github/workflows/relay-image.yml
 
-  publish:
-    name: Checksums and release
-    needs: [version, checks, android, macos, macos-tests, cli, image]
+  files:
+    name: Files and checksums
+    needs: [android, macos, cli]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -116,6 +112,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: skymux-{android,macos,cli-*}
           path: in
 
       # skymux-android.apk and skymux-macos-arm64.zip keep the same name in every release, so
@@ -147,15 +144,33 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+  publish:
+    name: Publish the release
+    needs: [checks, macos-tests, image, files]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: out
+
       - name: Record which commit and workflow built these files
-        if: github.event_name == 'push'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: out/SHA256SUMS.txt
 
       # Fails if the release already exists, so published files are never replaced.
       - name: Publish the release
-        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
