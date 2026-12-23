@@ -12,14 +12,32 @@ on:
       - ".github/workflows/ios-tests.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   ios-validation-tests:
-    runs-on: macos-14
+    runs-on: macos-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Show Swift toolchain version
         run: swift --version
 
-      - name: Run iOS credential & tunnel validation tests
-        run: ./mobile/ios/test-ios-validation.sh --verbose
+      - name: Run unit tests and type-check against the iOS SDK
+        run: ./mobile/ios/test-ios-validation.sh
+
+      - name: Photograph every state in the simulator
+        run: ./mobile/ios/simulator-screenshots.sh "$RUNNER_TEMP/screenshots"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: iphone-screenshots
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore

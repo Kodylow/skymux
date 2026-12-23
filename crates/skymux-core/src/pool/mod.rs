@@ -2,7 +2,7 @@ mod connect;
 mod failure;
 mod io;
 mod maintenance;
-pub(crate) mod power;
+mod power;
 
 pub use power::DeviceEvent;
 
@@ -20,12 +20,11 @@ use skymux_proto::{Frame, FrameType, DEFAULT_STREAM_WINDOW};
 use tokio::sync::{mpsc, oneshot, watch, Mutex, Notify, RwLock};
 use tokio::time::Instant;
 
-use self::power::Activity;
+use crate::activity::Activity;
 use crate::carrier::{Carrier, StreamEntry};
 use crate::config::{validate_ws_transport_security, PoolConfig};
 use crate::metrics::{AbProbeRun, DiagnosticBundle, DiagnosticEvent, PoolMetrics};
 use crate::redaction::{scrub_endpoint_identifiers, scrub_probe_mode_stats};
-use crate::spki;
 use crate::stream::{MuxStream, StreamEvent};
 
 use connect::KnownAddrs;
@@ -108,7 +107,7 @@ impl CarrierPool {
                 if !is_wss {
                     return Err(anyhow!("relay_spki_pin_sha256 requires a wss:// relay URL"));
                 }
-                Some(spki::build_wss_pinned_tls_config(pin)?)
+                Some(skymux_net::build_wss_pinned_tls_config(pin)?)
             }
             None if is_wss => {
                 let mut roots = rustls::RootCertStore::empty();
@@ -128,7 +127,7 @@ impl CarrierPool {
 
     fn start_inner(config: PoolConfig, tls_config: Option<Arc<ClientConfig>>) -> Result<Arc<Self>> {
         validate_ws_transport_security(&config)?;
-        let server_name = skymux_proto::parse_server_name(&config.server_name)
+        let server_name = skymux_net::parse_server_name(&config.server_name)
             .unwrap_or_else(|_| ServerName::try_from("localhost").unwrap());
         let started_at_unix_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)

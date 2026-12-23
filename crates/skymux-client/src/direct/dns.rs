@@ -3,7 +3,7 @@
 use super::destination::embedded_ipv4;
 use super::{CachedDns, DirectAccelerator, LookupResult, NetworkState};
 use anyhow::{anyhow, Result};
-use skymux_proto::EgressPolicy;
+use skymux_net::EgressPolicy;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;

@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use skymux_client::ClientListenConfig;
-use skymux_core::spki::parse_spki_pin_sha256;
 use skymux_core::PoolConfig;
+use skymux_net::parse_spki_pin_sha256;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use zeroize::Zeroize;

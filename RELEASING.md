@@ -48,7 +48,7 @@ Do these in order. A crates.io version can't be replaced or deleted, so it comes
    brew install kodylow/tap/skymux && brew test skymux
    ```
 
-4. Publish the six crates. Cargo works out the order and waits for each one:
+4. Publish the seven crates. Cargo works out the order and waits for each one:
 
    ```bash
    cargo publish --workspace --locked

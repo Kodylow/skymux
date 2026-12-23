@@ -10,7 +10,7 @@ use crate::saved::{self, SavedRelay};
 use anyhow::{anyhow, Context, Result};
 use skymux_client::{detect_lan_ipv4_candidates, run_client_listeners, ClientListenConfig};
 use skymux_core::{CarrierPool, PoolConfig};
-use skymux_proto::build_client_tls_config;
+use skymux_net::build_client_tls_config;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;

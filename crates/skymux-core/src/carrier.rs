@@ -4,13 +4,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
+use skymux_net::SendQueue;
 use skymux_proto::flow::{RecvWindow, SendCredit};
-use skymux_proto::{Frame, FrameType, SendQueue};
+use skymux_proto::{Frame, FrameType};
 use tokio::sync::{mpsc, oneshot, Mutex, MutexGuard};
 use tokio::time::Instant;
 
+use crate::activity::Activity;
 use crate::metrics::CarrierSnapshot;
-use crate::pool::power::Activity;
 use crate::stream::StreamEvent;
 
 pub(crate) struct StreamEntry {
@@ -40,6 +41,8 @@ pub(crate) struct LoadState {
     pub(crate) last_rx: Instant,
     /// Most bytes ever seen acknowledged by the other end of the TCP connection.
     pub(crate) acked_bytes: u64,
+    /// When `acked_bytes` last grew.
+    pub(crate) last_acked: Instant,
     pub(crate) pending_ping_sent: Option<Instant>,
     pub(crate) congestion_control: String,
 }

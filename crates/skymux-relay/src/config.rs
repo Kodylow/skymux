@@ -1,6 +1,7 @@
 use crate::trusted_proxy::TrustedProxies;
 use anyhow::{anyhow, Result};
-use skymux_proto::{EgressPolicy, MAX_FRAME_LEN};
+use skymux_net::EgressPolicy;
+use skymux_proto::MAX_FRAME_LEN;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -55,7 +56,7 @@ pub struct RelayConfig {
     pub carrier_idle_timeout: Duration,
     /// Maximum Ping frames accepted per second per carrier before eviction (0 = unlimited).
     pub max_pings_per_sec: u32,
-    /// Maximum total frames accepted per second per carrier before eviction (0 = unlimited).
+    /// Total frames read per second per carrier; a faster sender is slowed down (0 = unlimited).
     pub max_frames_per_sec: u32,
     /// Proxies in front of a token relay whose `X-Forwarded-For` names the real client.
     pub trusted_proxies: TrustedProxies,

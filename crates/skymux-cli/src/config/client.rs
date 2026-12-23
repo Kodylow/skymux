@@ -2,7 +2,7 @@ use super::{is_non_loopback_listen_addr, resolve_secret_value};
 use crate::args::ConnectArgs;
 use anyhow::{anyhow, Result};
 use skymux_client::{ClientListenConfig, ProxyAuth};
-use skymux_proto::build_https_server_tls_config;
+use skymux_net::build_https_server_tls_config;
 
 /// Builds the listener settings. The flag says whether a proxy login was created for this session.
 pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientListenConfig, bool)> {
@@ -76,7 +76,7 @@ mod tests {
     use crate::args::{Cli, Cmd};
     use crate::test_env::ENV_LOCK;
     use clap::Parser;
-    use skymux_proto::generate_mtls_pki;
+    use skymux_net::generate_mtls_pki;
 
     fn build(flags: &[&str]) -> Result<(ClientListenConfig, bool)> {
         let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());

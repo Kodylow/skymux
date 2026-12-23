@@ -41,6 +41,9 @@ const HEARTBEAT: Duration = Duration::from_millis(750);
 /// keep a dead one.
 const DEAD_MIN: Duration = Duration::from_secs(3);
 const DEAD_MAX: Duration = Duration::from_secs(10);
+/// Longest wait for a carrier that is silent but whose TCP connection still acknowledges the
+/// pings. On a slow, congested link a lost packet can take this long to arrive again.
+const DEAD_WHILE_ACKED: Duration = Duration::from_secs(30);
 /// Hedged requests need two carriers that answer.
 const MIN_ANSWERING: usize = 2;
 /// Acknowledged bytes between two looks that prove an upload is moving. Pings alone stay
@@ -82,9 +85,14 @@ fn stall_state(st: &LoadState, now: Instant) -> (Stall, Option<Duration>) {
     let Some(sent_at) = st.pending_ping_sent else {
         return (Stall::None, None);
     };
-    let quiet = now.saturating_duration_since(sent_at.max(st.last_rx));
+    let quiet_since = sent_at.max(st.last_rx);
+    let quiet = now.saturating_duration_since(quiet_since);
+    let acked_for = st.last_acked.saturating_duration_since(quiet_since);
     let mut verdict = Stall::None;
-    for (stall, limit) in stall_limits(st) {
+    for (stall, mut limit) in stall_limits(st) {
+        if stall == Stall::Dead {
+            limit = (limit + acked_for).min(DEAD_WHILE_ACKED);
+        }
         if quiet < limit {
             return (verdict, Some(limit - quiet));
         }
@@ -175,7 +183,10 @@ impl CarrierPool {
             if acked >= st.acked_bytes + UPLOAD_PROGRESS {
                 st.last_rx = now;
             }
-            st.acked_bytes = st.acked_bytes.max(acked);
+            if acked > st.acked_bytes {
+                st.acked_bytes = acked;
+                st.last_acked = now;
+            }
         }
         stall_state(&st, now)
     }
@@ -496,6 +507,7 @@ impl CarrierPool {
         let mut serving = tokio::spawn(async move { pool.serve_link(idx, link).await });
         let ended = |res: Result<Result<()>, JoinError>| res.unwrap_or_else(|e| Err(e.into()));
         let mut quiet_until = Instant::now();
+        let mut failures = 0;
         loop {
             tokio::select! {
                 res = &mut serving => return (ended(res), None),
@@ -526,8 +538,20 @@ impl CarrierPool {
                     self.drain(carrier).await;
                     return (Ok(()), Some(spare));
                 }
-                Ok(_) => quiet_until = Instant::now() + FALSE_ALARM_COOLDOWN,
-                Err(_) => quiet_until = Instant::now() + BACKOFF_FLOOR_REPEATED,
+                Ok(_) => {
+                    failures = 0;
+                    quiet_until = Instant::now() + FALSE_ALARM_COOLDOWN;
+                }
+                Err(_) => {
+                    failures += 1;
+                    tokio::select! {
+                        res = &mut serving => return (ended(res), None),
+                        () = self.wait_to_redial(idx, failures) => {}
+                    }
+                    // Look again at once: a carrier behind a proxy that acknowledges
+                    // everything can stay here for as long as the link is down.
+                    self.stalled[idx - 1].notify_one();
+                }
             }
         }
     }
@@ -622,6 +646,7 @@ mod tests {
             rtt_sampled: true,
             last_rx: now - Duration::from_millis(rx_age_ms),
             acked_bytes: 0,
+            last_acked: now - Duration::from_secs(60),
             pending_ping_sent: Some(now - Duration::from_millis(ping_age_ms)),
             congestion_control: String::new(),
         };
@@ -637,6 +662,31 @@ mod tests {
         assert_eq!(verdict(15.0, 2400, 2500), Stall::Lost);
         assert_eq!(verdict(15.0, 4500, 5000), Stall::Lost);
         assert_eq!(verdict(15.0, 4700, 5000), Stall::Dead);
+    }
+
+    #[test]
+    fn a_silent_carrier_that_is_still_acknowledged_gets_longer() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let st = LoadState {
+            bytes: 0.0,
+            ts: start,
+            ewma_rtt_ms: 600.0,
+            rtt_var_ms: 15.0,
+            rtt_sampled: true,
+            last_rx: start,
+            acked_bytes: 0,
+            last_acked: at(20),
+            pending_ping_sent: Some(start),
+            congestion_control: String::new(),
+        };
+        assert_eq!(stall_state(&st, at(24)).0, Stall::Lost);
+        assert_eq!(stall_state(&st, at(25)).0, Stall::Dead);
+        let forever = LoadState {
+            last_acked: at(29),
+            ..st
+        };
+        assert_eq!(stall_state(&forever, at(30)).0, Stall::Dead);
     }
 
     #[test]

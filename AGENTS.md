@@ -6,7 +6,9 @@ on top.
 
 ## Where things live
 
-- `crates/skymux-proto`: frame format, mTLS setup, and the shared security rules (`security.rs`).
+- `crates/skymux-proto`: frame format and flow control.
+- `crates/skymux-net`: TLS, certificate pinning, socket tuning and the shared security rules
+  (`egress.rs`, `security.rs`).
 - `crates/skymux-core`: carrier pool, streams, scheduling, stall detection and metrics.
 - `crates/skymux-relay`: the ground relay, the WebSocket relay, and billing.
 - `crates/skymux-client`: SOCKS5 and HTTP proxies, Direct Mode, the cache, the control API and the
@@ -59,9 +61,13 @@ Also:
   which can read what passes through it, stays opt-in through `--accel-listen`.
 - **The relay refuses private destinations by default.** `EgressPolicy` blocks loopback, RFC 1918,
   CGNAT, link-local and metadata, IPv6 local ranges and IPv4-mapped IPv6, for tunnel opens and edge
-  requests alike. Keep one definition of each security rule, in `skymux-proto`.
+  requests alike. Keep one definition of each security rule, in `skymux-net`.
 - **Input from the network or the C interface never panics.** Return an error.
 - **Bytes of one stream stay in order.** `FIN` never overtakes that stream's `DATA`.
+- **Code uses only its own layer and the ones below it.** Every crate, and most modules, have a place
+  in `.config/layers.json`, bottom first. When you add a module or crate, add it to that list. Check
+  with `cargo test -p skymux-eval --test layers`. If the check fails, move the code or pass in what
+  it needs; don't reorder the list to get past it.
 - **The Rust side stays Rust.** No Node or TypeScript in the server, client, billing or tools.
 - **A speed claim comes with its evidence:** the exact command, the numbers before and after, and
   the machine. Say what you did not run. Use the `skymux-eval` skill.

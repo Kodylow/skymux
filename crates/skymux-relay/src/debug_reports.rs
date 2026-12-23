@@ -1,4 +1,4 @@
-use skymux_proto::security::PerIpRateLimiter;
+use skymux_net::PerIpRateLimiter;
 use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

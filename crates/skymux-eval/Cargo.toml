@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 skymux-client.workspace = true
 skymux-core.workspace = true
+skymux-net.workspace = true
 skymux-proto.workspace = true
 skymux-relay.workspace = true
 tokio.workspace = true

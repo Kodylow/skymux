@@ -34,6 +34,8 @@ command-line options, the relay protocol or the C interface; a patch version won
   0.75 seconds, so the phone can rest.
 - On Android, SkyMux reacts as soon as the phone changes network. Turbo Boost reconnects, and
   Direct Mode forgets addresses it looked up on the old network.
+- The iPhone app's source is rebuilt around one switch that works without a relay. It says On only
+  after a real request gets through. There is still no iPhone download.
 
 ### Fixed
 
@@ -42,7 +44,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 - The app reports an error when another app is using the port SkyMux needs.
 - Pages opened while the plane changes satellites load instead of failing first, and SkyMux
   reconnects without a growing delay over a long flight.
-- SkyMux no longer drops working relay connections because of a single lost packet.
+- SkyMux no longer drops working relay connections because of a single lost packet, or because a
+  slow link is busy. On very slow links that made many of a page's files fail.
 - A download cut off by a lost connection now fails in the browser instead of looking complete.
 
 ## [0.6.8] - 2026-11-29

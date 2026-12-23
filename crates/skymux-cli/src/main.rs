@@ -20,7 +20,7 @@ use config::{
 };
 use macos_proxy::handle_macos_proxy;
 use pairing::run_pair;
-use skymux_proto::{build_server_tls_config, generate_mtls_pki};
+use skymux_net::{build_server_tls_config, generate_mtls_pki};
 use skymux_relay::{run_relay, run_ws_relay, TrustedProxies};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};

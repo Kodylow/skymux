@@ -7,7 +7,7 @@ use super::policy::{
     MAX_UPSTREAM_RESPONSE_BYTES, NON_HTML_CSP,
 };
 use anyhow::{anyhow, Context, Result};
-use skymux_proto::security::PerIpRateLimiter;
+use skymux_net::PerIpRateLimiter;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

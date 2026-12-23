@@ -451,7 +451,7 @@ pub(crate) enum Cmd {
     /// Checks the Wi-Fi, the relay, how it lets you in, and this computer's ports and proxy.
     Doctor(DoctorArgs),
 
-    /// Transactional macOS Wi-Fi proxy snapshot & restore (never wipes pre-existing proxies)
+    /// Turn macOS proxy settings on, and always restore what was there before
     MacosProxy {
         #[command(subcommand)]
         action: MacosProxyAction,
@@ -510,30 +510,43 @@ pub(crate) enum Cmd {
 
 #[derive(Subcommand)]
 pub(crate) enum MacosProxyAction {
-    /// Snapshot existing macOS proxy settings and enable SkyMux
+    /// Save the current macOS proxy settings, then send this Mac's traffic through SkyMux
     On {
-        #[arg(long, default_value = "Wi-Fi")]
-        service: String,
+        /// Network service to change (default: the one carrying the default route, else Wi-Fi)
+        #[arg(long)]
+        service: Option<String>,
         #[arg(long, default_value_t = 1080)]
         socks_port: u16,
         #[arg(long, default_value_t = 8080)]
         http_port: u16,
         #[arg(long)]
         relay_host: Option<String>,
+        /// Use SkyMux's proxy.pac instead of fixed proxies, e.g. http://127.0.0.1:19840/proxy.pac
+        #[arg(long)]
+        pac_url: Option<String>,
         #[arg(long)]
         snapshot_file: Option<PathBuf>,
     },
-    /// Restore exact pre-SkyMux macOS proxy snapshot
+    /// Put back the proxy settings saved by `on`; does nothing when there are none
     Off {
-        #[arg(long, default_value = "Wi-Fi")]
-        service: String,
+        /// Only restore this network service (default: every service SkyMux changed)
+        #[arg(long)]
+        service: Option<String>,
         #[arg(long)]
         snapshot_file: Option<PathBuf>,
     },
-    /// Inspect current snapshot and macOS proxy state
+    /// Wait until stdin closes, then run `off` (lets an app's settings outlive its crash safely)
+    Guard {
+        /// Also stop this SkyMux process once the settings are restored
+        #[arg(long)]
+        stop_pid: Option<u32>,
+        #[arg(long)]
+        snapshot_file: Option<PathBuf>,
+    },
+    /// Show saved settings and the current macOS proxy state
     Status {
-        #[arg(long, default_value = "Wi-Fi")]
-        service: String,
+        #[arg(long)]
+        service: Option<String>,
         #[arg(long)]
         snapshot_file: Option<PathBuf>,
     },

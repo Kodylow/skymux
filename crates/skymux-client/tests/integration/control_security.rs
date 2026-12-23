@@ -3,7 +3,7 @@ use crate::common::{
     status_line,
 };
 use skymux_client::{run_client_listeners, ClientListenConfig};
-use skymux_proto::{build_https_client_tls_config, build_https_server_tls_config, EgressPolicy};
+use skymux_net::{build_https_client_tls_config, build_https_server_tls_config, EgressPolicy};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -8,7 +8,7 @@ use crate::probe::url::{
 use crate::probe::ProbeError;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
-use skymux_proto::{build_https_server_tls_config, generate_mtls_pki, EgressPolicy};
+use skymux_net::{build_https_server_tls_config, generate_mtls_pki, EgressPolicy};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;

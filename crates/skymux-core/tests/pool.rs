@@ -2,9 +2,9 @@
 
 use bytes::Bytes;
 use skymux_core::{CarrierPool, CarrierSnapshot, MuxStream, PoolConfig, StreamEvent};
+use skymux_net::{build_client_tls_config, build_server_tls_config, generate_mtls_pki};
 use skymux_proto::{
-    build_client_tls_config, build_server_tls_config, generate_mtls_pki, read_frame, write_frame,
-    Frame, FrameType, BULK_QUEUE_FRAMES, MAX_CHUNK_LEN, PROTO_MAGIC,
+    read_frame, write_frame, Frame, FrameType, BULK_QUEUE_FRAMES, MAX_CHUNK_LEN, PROTO_MAGIC,
 };
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
