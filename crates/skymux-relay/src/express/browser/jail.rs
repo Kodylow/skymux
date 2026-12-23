@@ -280,8 +280,10 @@ impl Running {
     fn excess(&self) -> Result<Option<&'static str>> {
         let disk = rustix::fs::statvfs(&self.folder.0)?;
         let free = |disk: &StatVfs| disk.f_bfree * disk.f_frsize;
+        // Not the free ones, which some file systems work out from the free space.
+        let files = |disk: &StatVfs| disk.f_files.saturating_sub(disk.f_ffree);
         if free(&self.disk).saturating_sub(free(&disk)) > MAX_DISK_BYTES
-            || self.disk.f_ffree.saturating_sub(disk.f_ffree) > MAX_NEW_FILES
+            || files(&disk).saturating_sub(files(&self.disk)) > MAX_NEW_FILES
         {
             return Ok(Some("disk"));
         }

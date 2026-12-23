@@ -13,6 +13,7 @@ use std::io::Write;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::sync::Semaphore;
+use tracing::debug;
 use url::Url;
 
 const PART_TIMEOUT: Duration = Duration::from_secs(5);
@@ -140,7 +141,9 @@ impl Loader {
             body,
         };
         let raw = self.origin.fetch(&req, max_bytes).await;
-        let raw = raw.map_err(|(status, _)| {
+        // Here and below, reasons go without the address, which is the reader's business.
+        let raw = raw.map_err(|(status, problem)| {
+            debug!("part of a page did not load: {problem}");
             match status {
                 403 => "The SkyMux server does not connect to that address.",
                 504 => "The site took too long to answer.",
@@ -259,6 +262,7 @@ pub(super) async fn build(
     };
     let content_type = resp.header("content-type").to_ascii_lowercase();
     if resp.status != 200 || !content_type.contains("html") {
+        debug!("a page opens directly: {} {content_type}", resp.status);
         return Err(original);
     }
     let Some(mut page) = readable_page(url, resp, content_type, &loader).await else {
@@ -337,11 +341,13 @@ pub(super) async fn readable_page(
             on_cpu(simplify).await.flatten()
         }
         Err(e) => {
-            // Without the address, which is the reader's business.
-            tracing::debug!("a page's scripts could not be run: {e:#}");
+            debug!("a page's scripts could not be run: {e:#}");
             None
         }
     };
+    let before = plain.text().all;
+    let after = finished.as_ref().map(|page| page.text().all);
+    debug!("scripts took a page from {before} characters to {after:?}");
     match finished {
         Some(page) if page.text().all >= plain.text().all && !page.is_empty() => Some(page),
         _ => (!plain.needs_scripts()).then_some(plain),

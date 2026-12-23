@@ -38,23 +38,10 @@ jobs:
           SHELL_PATH="$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell"
           "$SHELL_PATH" --version
           echo "SHELL_PATH=$SHELL_PATH" >> "$GITHUB_ENV"
-      - name: Diagnose (temporary)
-        env:
-          RUST_LOG: debug
-        run: |
-          export SKYMUX_TEST_BROWSER="$SHELL_PATH"
-          uname -a; ulimit -a; free -m; nproc; df -h /tmp; cat /sys/kernel/mm/transparent_hugepage/enabled /proc/sys/kernel/yama/ptrace_scope /proc/sys/vm/overcommit_memory
-          sudo apt-get install -qqy strace >/dev/null
-          J=crates/skymux-relay/src/express/browser/jail.rs; cp $J /tmp/j
-          sed -i 's/\.stderr(Stdio::null())/.stderr(Stdio::inherit())/; s/tracing::warn!("ended/eprintln!("ENDED ended/' $J
-          T="$(cargo test --locked --profile quick-release -p skymux-relay --lib --no-run 2>&1 | grep -o 'target/[^)]*')"; cp /tmp/j $J
-          for i in 1 2 3; do echo "ALL $i"; timeout 60 "$T" express::browser --nocapture 2>&1 | grep -E "ENDED|FATAL|panicked|Err|^test |No space|memory" | cut -c1-300; done
-          for skip in takes_too_much takes_all_memory never_finishes jail_holds; do echo "WITHOUT $skip"; timeout 60 "$T" express::browser --skip "$skip" --nocapture 2>&1 | grep -E "ENDED|FATAL|panicked|FAILED" | cut -c1-300; done
-          echo SERIAL; timeout 100 "$T" express::browser --test-threads=1 2>&1 | grep "^test "
       - name: Browser tests
-        continue-on-error: true
         run: SKYMUX_TEST_BROWSER="$SHELL_PATH" cargo test --locked --profile quick-release -p skymux-relay --lib express
       - name: Open the pages
+        if: ${{ !cancelled() }}
         run: |
           ./eval/express_live.py target/quick-release/skymux "$SHELL_PATH" "$RUNNER_TEMP/report"
           cat "$RUNNER_TEMP/report/report.md" >> "$GITHUB_STEP_SUMMARY"

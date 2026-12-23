@@ -3,9 +3,8 @@
 
     eval/express_live.py path/to/skymux path/to/chrome-headless-shell report-folder [page...]
 
-Runs a relay and a client on this machine. Opens each page once with a relay that runs scripts and
-once with one that doesn't, one page at a time. The report folder gets a table, the pages and
-pictures of them. A site's answer to a data center can differ from its answer to a person at home.
+Runs a relay and a client on this machine and opens each page once, one at a time. The report folder
+gets a table with the relay's reasons, the pages and pictures of them. A site's answer to a data center can differ from its answer to a person at home.
 """
 
 import html.parser
@@ -19,6 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 
 PAGES = """
 https://en.wikipedia.org/wiki/Airplane
@@ -111,19 +111,20 @@ BROWSE = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect
 
 
 def start(skymux, folder, port, browser):
-    """A relay and a client. Returns the client's address and both processes."""
+    """A relay and a client. Returns the client's address, both processes and the relay's log."""
     keys = folder / "pki"
     if not keys.exists():
         subprocess.run([skymux, "keygen", "--out-dir", keys], check=True, capture_output=True)
 
     def run(name, *args):
         log = open(folder / f"{name}-{port}.log", "w")
-        return subprocess.Popen([skymux, *args], stdout=log, stderr=log)
+        reasons = {**os.environ, "RUST_LOG": "info,skymux_relay::express=debug", "NO_COLOR": "1"}
+        return subprocess.Popen([skymux, *args], stdout=log, stderr=log, env=reasons)
 
-    script_args = ["--express-browser", browser] if browser else []
     relay = run(
         "relay", "relay", "--listen", f"127.0.0.1:{port}", "--ca-cert", keys / "ca.crt",
-        "--cert", keys / "relay.crt", "--key", keys / "relay.key", "--express-pages", *script_args,
+        "--cert", keys / "relay.crt", "--key", keys / "relay.key", "--express-pages",
+        "--express-browser", browser,
     )
     time.sleep(4)
     client = run(
@@ -133,10 +134,10 @@ def start(skymux, folder, port, browser):
         "--control-listen", f"127.0.0.1:{port + 3}",
     )
     time.sleep(3)
-    log = (folder / f"relay-{port}.log").read_text()
-    if browser and "Express can run scripts" not in log:
-        sys.exit(f"the relay cannot run scripts:\n{log}")
-    return f"http://127.0.0.1:{port + 2}", [relay, client]
+    log = folder / f"relay-{port}.log"
+    if "Express can run scripts" not in log.read_text():
+        sys.exit(f"the relay cannot run scripts:\n{log.read_text()}")
+    return f"http://127.0.0.1:{port + 2}", [relay, client], log
 
 
 def load(client, page):
@@ -161,6 +162,7 @@ def load(client, page):
 
 
 def judge(status, body):
+    """A verdict and what it rests on."""
     if status == 302:
         return "opens directly", ""
     text = Text()
@@ -169,10 +171,29 @@ def judge(status, body):
     if status != 200:
         return "failed", f"{status} {words[:120]}"
     pictures = body.count(b"data:image/")
-    detail = f"{len(words):,} characters, {text.links} links, {pictures} pictures, {len(body) // 1024} KB"
+    size = f"{len(words):,} characters, {text.links} links, {pictures} pictures, {len(body) // 1024} KB"
+    # The first words are the client's own bar.
+    detail = f"{size}: {words[80:280]}"
     if len(words) < 3000 and REFUSAL.search(words):
         return "refused by the site", detail
     return ("readable" if len(words) >= READABLE_CHARACTERS else "too little text"), detail
+
+
+def reasons(log, start):
+    """What the relay said since `start`, most frequent first, and where its log now ends."""
+    said = log.read_text()
+    lines = [line.split(" DEBUG ", 1)[1] for line in said[start:].splitlines() if " DEBUG " in line]
+    counted = Counter(lines).most_common(4)
+    return "; ".join(f"{line} (x{n})" if n > 1 else line for line, n in counted), len(said)
+
+
+def take_picture(browser, file):
+    flags = ["--headless", "--no-sandbox", "--disable-gpu", "--hide-scrollbars"]
+    picture = f"--screenshot={file.with_suffix('.png').resolve()}"
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
+        command = [browser, *flags, "--window-size=500,1400", f"--user-data-dir={profile}", picture]
+        environment = {**os.environ, "HOME": profile}
+        subprocess.run([*command, file.resolve().as_uri()], capture_output=True, timeout=60, env=environment)
 
 
 def main():
@@ -182,40 +203,29 @@ def main():
     report = pathlib.Path(sys.argv[3])
     report.mkdir(parents=True, exist_ok=True)
     pages = sys.argv[4:] or PAGES
-    folder = pathlib.Path(tempfile.mkdtemp())
-    plain, one = start(skymux, folder, 18440, None)
-    scripted, two = start(skymux, folder, 18450, browser)
-    rows, readable = [], {"plain": 0, "scripted": 0}
+    client, processes, log = start(skymux, pathlib.Path(tempfile.mkdtemp()), 18440, browser)
+    rows, verdicts, seen = [], Counter(), len(log.read_text())
     try:
         for page in pages:
-            row = [page]
-            for name, client in (("plain", plain), ("scripted", scripted)):
-                status, seconds, body = load(client, page)
-                verdict, detail = judge(status, body)
-                readable[name] += verdict == "readable"
-                row.append(f"{verdict} ({seconds:.1f} s){': ' + detail if detail else ''}")
-                file = re.sub(r"\W+", "-", page.split("//")[1])[:60].strip("-") + f"-{name}.html"
-                if body:
-                    (report / file).write_bytes(body)
-            rows.append(row)
-            print(" | ".join(row), flush=True)
+            status, seconds, body = load(client, page)
+            verdict, detail = judge(status, body)
+            verdicts[verdict] += 1
+            why, seen = reasons(log, seen)
+            rows.append([page, verdict, f"{seconds:.1f} s", detail, why])
+            print(" | ".join(rows[-1]), flush=True)
+            if status == 200:
+                name = re.sub(r"\W+", "-", page.split("//")[1])[:60].strip("-")
+                file = report / f"{name}.html"
+                file.write_bytes(body)
+                take_picture(browser, file)
     finally:
-        for process in one + two:
+        for process in processes:
             process.terminate()
-    table = ["| Page | Without scripts | With scripts |", "| --- | --- | --- |"]
-    table += ["| " + " | ".join(cell.replace("|", "\\|") for cell in row) + " |" for row in rows]
-    total = (
-        f"Readable: {readable['scripted']} of {len(pages)} with scripts, "
-        f"{readable['plain']} without."
-    )
+    total = f"Of {len(pages)} pages: " + ", ".join(f"{n} {v}" for v, n in verdicts.most_common()) + "."
     print(total)
+    table = ["| Page | Result | Time | What came | What the relay said |", "| --- " * 5 + "|"]
+    table += ["| " + " | ".join(cell.replace("|", "\\|") for cell in row) + " |" for row in rows]
     (report / "report.md").write_text("\n".join([total, "", *table, ""]))
-    for file in sorted(report.glob("*-scripted.html")):
-        picture = f"--screenshot={file.with_suffix('.png').resolve()}"
-        flags = ["--headless", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--window-size=500,1400"]
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
-            command = [browser, *flags, f"--user-data-dir={profile}", picture, file.resolve().as_uri()]
-            subprocess.run(command, capture_output=True, timeout=60, env={**os.environ, "HOME": profile})
 
 
 if __name__ == "__main__":
