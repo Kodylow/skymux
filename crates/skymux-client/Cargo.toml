@@ -38,3 +38,4 @@ libc = "0.2"
 rustls-pki-types.workspace = true
 skymux-eval.workspace = true
 skymux-relay.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

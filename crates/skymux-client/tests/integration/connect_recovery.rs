@@ -119,7 +119,13 @@ async fn rejected_token_is_reported_without_getting_the_address_blocked() {
     );
 
     // Past the other slots' head start: the relay must still serve its web pages here.
-    tokio::time::sleep(Duration::from_secs(6)).await;
+    // Small steps of a skipped clock leave the connections real time to be refused.
+    for _ in 0..60 {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_millis(100)).await;
+        tokio::time::resume();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let resp = http_get_raw(relay, &get).await;
     assert!(
         status_line(&resp).starts_with("HTTP/1.1"),
