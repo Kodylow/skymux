@@ -159,7 +159,6 @@ impl Visit {
                 self.leave_alone(&url).await
             }
             Ok(answer) if is_page && answer.status().is_success() => {
-                self.sites.origins.keep_ready(&self.host);
                 let arrived = Arrived(self.sites.ahead.clone(), self.host.clone());
                 for_browser(answer.map(|body| {
                     let whole = body.map_frame(move |frame| {

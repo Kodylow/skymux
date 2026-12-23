@@ -17,7 +17,7 @@ use skymux_net::parse_server_name;
 use skymux_proto::MAX_CHUNK_LEN;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::client::TlsStream;
@@ -36,13 +36,6 @@ const STREAM_WINDOW: u32 = 6 * 1024 * 1024;
 const CONNECTION_WINDOW: u32 = 15 * 1024 * 1024;
 /// Browsers open this many to a site that takes one request at a time.
 const MAX_HTTP1_CONNECTIONS: usize = 6;
-/// How long after a page a site gets a new connection when it closes the old one, so that the next
-/// page needs one round trip instead of two.
-const KEPT_READY: Duration = Duration::from_secs(10 * 60);
-/// Sites to do that for, the latest ones.
-const MAX_READY: usize = 4;
-const LOOK_EVERY: Duration = Duration::from_secs(3);
-const AFTER_FAILURE: Duration = Duration::from_secs(60);
 /// More hosts than this, and those that are not in use are forgotten.
 const MAX_HOSTS: usize = 512;
 
@@ -105,8 +98,6 @@ pub(super) struct Origins {
     tls: TlsConnector,
     pub(super) early: EarlyTls,
     hosts: Mutex<HashMap<(String, Lane), Arc<Host>>>,
-    /// Sites whose next page is likely, and when their last one was opened.
-    ready: Mutex<HashMap<String, Instant>>,
 }
 
 impl Origins {
@@ -123,7 +114,6 @@ impl Origins {
             tls: TlsConnector::from(Arc::new(tls)),
             early: EarlyTls::new(roots)?,
             hosts: Mutex::default(),
-            ready: Mutex::default(),
         }))
     }
 
@@ -151,45 +141,6 @@ impl Origins {
     /// Starts connecting to a host that will soon be needed.
     pub(super) fn prepare(self: &Arc<Self>, name: &str, lane: Lane) {
         self.link(&self.host(name, lane));
-    }
-
-    /// Keeps a connection to a site open for a while after a page of it.
-    pub(super) fn keep_ready(self: &Arc<Self>, name: &str) {
-        let mut ready = lock(&self.ready);
-        if ready.insert(name.to_string(), Instant::now()).is_some() {
-            return;
-        }
-        if ready.len() > MAX_READY {
-            let oldest = ready.iter().min_by_key(|(_, since)| **since);
-            if let Some(oldest) = oldest.map(|(name, _)| name.clone()) {
-                ready.remove(&oldest);
-            }
-        }
-        drop(ready);
-        let (origins, name) = (Arc::downgrade(self), name.to_string());
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(LOOK_EVERY).await;
-                let Some(origins) = origins.upgrade() else {
-                    return;
-                };
-                {
-                    let mut ready = lock(&origins.ready);
-                    let Some(since) = ready.get(&name) else {
-                        return;
-                    };
-                    if since.elapsed() > KEPT_READY {
-                        ready.remove(&name);
-                        return;
-                    }
-                }
-                let host = origins.host(&name, Lane::Browser);
-                if origins.usable_link(&host).await.is_err() {
-                    drop(origins);
-                    tokio::time::sleep(AFTER_FAILURE).await;
-                }
-            }
-        });
     }
 
     /// Waits until files can be asked for ahead.
