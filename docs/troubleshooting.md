@@ -1,0 +1,48 @@
+# Troubleshooting
+
+## Nothing loads
+
+1. Turn SkyMux off and open any website. If the airline's sign-in page appears, sign in first, then turn SkyMux on.
+2. If the Wi-Fi works without SkyMux, check your relay: `curl https://relay.example.com/health` should answer with `{"ok":true`.
+3. If the relay does not answer, use Direct Mode on Android, or turn SkyMux off.
+
+If a laptop has no internet after SkyMux stops, its proxy is still set. Run `skymux macos-proxy off` on a Mac. Elsewhere, remove the proxy in your network settings.
+
+## Some sites fail but others work
+
+With default settings a relay only carries secure sites on port 443. Pages that start with `http://`, or use another port, fail. Try the `https://` address.
+
+## The 6-digit code is rejected
+
+Codes work once and last 5 minutes. Restarting the relay cancels them, and so do 5 wrong guesses. Make a new one with `skymux pair-code`.
+
+## The relay suddenly refuses everyone
+
+After 5 failed sign-ins from one address, the relay ignores that address for a while: 1 second at first, up to 1 minute. Behind Caddy or an app host, all devices look like one address, so a single device with an old token can block the rest. Find that device, turn SkyMux off on it, wait a minute, then pair it again.
+
+## Terminal messages
+
+| Message | What to do |
+| --- | --- |
+| `missing relay auth token` | Set `SKYMUX_AUTH_TOKEN` or pass `--auth-token-file` |
+| `relay auth token is too short` | Make one with `openssl rand -hex 32` |
+| `refusing to send bearer auth token over plaintext ws://` | Use the relay's `wss://` address |
+| `Address already in use` | Another program, perhaps another SkyMux, is using the port. Stop it, or change `--socks-listen` and `--http-listen` |
+| `Permission denied` when a relay starts | The user running it cannot read `relay.key`, or port 443 needs `sudo` |
+| `refusing to bind control server on non-loopback address` | Sharing needs [extra options](self-hosting.md#share-one-connection-with-other-devices) |
+
+The terminal client keeps retrying quietly if the token is wrong. If the dashboard shows no live carriers, check the token.
+
+## Direct Mode fails on Mac
+
+The Mac app starts Direct Mode with a command that the bundled program does not have, so it stops straight away. This affects version 0.6.8. Use Relay Mode until it is fixed.
+
+## An app is not faster
+
+SkyMux helps apps that use the system proxy, which includes browsers. Voice and video calls, games and other UDP traffic go around it. On a fast connection you may see no difference.
+
+To check, open the dashboard at <http://127.0.0.1:19840> on a laptop started with `--control-listen 127.0.0.1:19840`.
+
+## Report a problem
+
+[Open an issue](https://github.com/Kodylow/skymux/issues) with your device, SkyMux version, airline and what happened. Logs can include the names of networks and relays, so read them first, and never post a token, pass code or `pair.json`.
