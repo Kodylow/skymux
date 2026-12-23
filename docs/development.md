@@ -2,14 +2,14 @@
 
 ## Build and check
 
-You need [rustup](https://rustup.rs) and a C compiler. The project is tested with Rust 1.89.
+You need [rustup](https://rustup.rs) and a C compiler. Rustup installs the version in `rust-toolchain.toml` for you.
 
 ```bash
 cargo build --release --bin skymux
 ./scripts/gate.sh
 ```
 
-`gate.sh` runs formatting, Clippy, all Rust tests, a C test of the mobile library, and the security checks. Run it before you open a pull request. It needs a C compiler and the Rust version in `rust-toolchain.toml`, which rustup installs for you. On Replit it installs Rust 1.89 and `cargo-gc` into `.cache/` instead.
+`gate.sh` runs formatting, Clippy, all Rust tests, a C test of the mobile library, and the security checks. Run it before you open a pull request. On Replit it installs its own Rust and `cargo-gc` into `.cache/`.
 
 While editing, `./scripts/gate.sh --fast` takes seconds and tests only the crates your change can affect. Before a release, `./scripts/gate.sh --release` tests the C library and security on the release build.
 
@@ -48,7 +48,7 @@ The [GitHub workflows](../.github/workflows) build the Android and Mac apps, and
 | `crates/skymux-ffi` | Library used by the mobile apps |
 | `crates/skymux-eval` | Simulator, benchmarks, security checks, Replit runner |
 | `mobile/`, `macos/` | The apps |
-| `deploy/` | Docker and systemd files |
+| `deploy/` | One-command relay setup, Docker and systemd files |
 
 ## Changing the docs
 

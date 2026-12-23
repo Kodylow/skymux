@@ -12,7 +12,7 @@ On a simulated 600 ms satellite link, new secure connections through a relay sta
 
 On the same link, Direct Mode opens another connection to a site you just used in about 1.2 seconds instead of 1.8. First visits are not faster.
 
-These numbers come from a simulator, not a plane. SkyMux does not raise the speed of your Wi-Fi, and large downloads can be slower through a relay. [How we test, and how to repeat it](docs/benchmarks.md).
+These numbers come from a simulator, not a plane. SkyMux does not raise the speed of your Wi-Fi, and on a link that loses data, large downloads can be slower through a relay. [How we test, and how to repeat it](docs/benchmarks.md).
 
 ## Get started
 
