@@ -69,6 +69,7 @@ Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address
 - If the local proxy has a password, as it does with `--lan-share`, Express pages do not open.
 - Scripts never run on your device. If a page shows little without them, the relay can run them first and send you the result. That needs a browser on the relay: see [Self-hosting](self-hosting.md#pages-that-need-scripts). Without one, such a page opens directly.
 - Expect to read, not to use an app. Search boxes, forms, video and anything that needs you to sign in work only on the full page.
+- The page comes over up to eight connections at once, because each one starts slowly after a pause. If one gets stuck, SkyMux fetches its part over another.
 - The relay keeps a page in memory while it is being sent and for 30 seconds after, so that a dropped connection can pick up where it stopped. It does not log the address, and writes no page to disk. A browser on the relay uses a temporary folder of its own, which is deleted with it a few seconds later.
 
 ### Save pages for the flight

@@ -391,18 +391,42 @@ impl CarrierPool {
         Ok((stream, ok_rx))
     }
 
-    /// Ask the relay for an Express page. The answer arrives as `Data` and `Fin`, or one
-    /// `EdgeResp`. See [`skymux_proto::express`].
-    pub async fn open_express(&self, request: Bytes) -> Result<MuxStream> {
-        let carrier = self
+    /// Ask the relay for an Express page on up to `lanes` carriers at once, each of which brings a
+    /// share of it. The carriers in `avoid` are used only when there are not enough others. See
+    /// [`skymux_proto::express`].
+    pub async fn open_express(
+        &self,
+        request: Bytes,
+        lanes: usize,
+        avoid: &[usize],
+    ) -> Result<Vec<MuxStream>> {
+        let first = self
             .wait_for_carrier(Instant::now() + OPEN_DEADLINE, None)
             .await?;
-        let (ok_tx, _) = oneshot::channel();
-        let stream = register_stream(&carrier, ok_tx).await;
-        let request = Frame::new(FrameType::ExpressReq, stream.stream_id(), request);
-        self.send_request(&carrier, request).await?;
-        self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
-        Ok(stream)
+        let mut carriers: Vec<_> = self.carriers.read().await.values().cloned().collect();
+        carriers.retain(|c| c.id != first.id);
+        carriers.insert(0, first);
+        carriers.sort_by_key(|c| avoid.contains(&c.id));
+        let mut streams = Vec::with_capacity(lanes);
+        for carrier in carriers {
+            if streams.len() == lanes {
+                break;
+            }
+            if !carrier.is_healthy() || self.is_stalled(&carrier).await {
+                continue;
+            }
+            let (ok_tx, _) = oneshot::channel();
+            let stream = register_stream(&carrier, ok_tx).await;
+            let frame = Frame::new(FrameType::ExpressReq, stream.stream_id(), request.clone());
+            if self.send_request(&carrier, frame).await.is_ok() {
+                self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
+                streams.push(stream);
+            }
+        }
+        if streams.is_empty() {
+            return Err(anyhow!("no healthy carriers available"));
+        }
+        Ok(streams)
     }
 
     /// Send the frame that starts a stream already registered on `carrier`.

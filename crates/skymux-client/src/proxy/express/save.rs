@@ -1,15 +1,17 @@
 //! Saves pages on this device, and brings saved ones up to date.
 
 use super::page::{looks_different, KnownPieces, Output, PageWriter};
-use super::{read_address, receive_page, relay_address, Address, Reader};
+use super::receive::receive_page;
+use super::{read_address, relay_address, Address, Reader};
 use crate::saved::{SavedPages, StoredPiece};
 use skymux_core::CarrierPool;
 use skymux_proto::express::ExpressReply;
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
-/// Attempts to reach the relay before giving up. A page that has started to arrive gets more.
-const ATTEMPTS: u32 = 1;
+/// Time without anything new before giving up, longer than the relay takes to load a page.
+const GIVE_UP: Duration = Duration::from_secs(30);
 
 /// Why a page was not saved. An earlier copy of it is left as it was.
 #[derive(Debug)]
@@ -135,7 +137,7 @@ async fn load_changes(
     let known = KnownPieces::new(old);
     let ids = known.ids();
     let mut page = PageWriter::new(Output::Keep(Vec::new()), known).map_err(not_loaded)?;
-    let received = receive_page(&mut page, pool, url, reader, ids, ATTEMPTS).await;
+    let received = receive_page(&mut page, pool, url, reader, ids, GIVE_UP).await;
     match received.map_err(not_loaded)? {
         None => page.into_kept().ok_or_else(|| not_loaded("incomplete")),
         Some(ExpressReply::OpenOriginal { .. }) => Err(SaveError::NoSimpleVersion),
