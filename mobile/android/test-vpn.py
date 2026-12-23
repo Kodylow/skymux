@@ -301,7 +301,10 @@ def download():
 def mobile_data_helps_only_while_it_may(_):
     def used():
         reopen_settings()
-        return mobile_data_used()
+        used = mobile_data_used()
+        if used is None:
+            print("    no count on", [text for node in screen() if (text := node.get("text"))])
+        return used
 
     def used_some():
         download()
@@ -420,10 +423,11 @@ def prepare_phone():
 
 def explain_failure():
     print("::group::What the phone looked like")
-    print([text[:60] for node in screen() if (text := node.get("text"))])
+    print([text[:120] for node in screen() if (text := node.get("text"))])
     print("\n".join(shell("logcat -d -b crash").splitlines()[-25:]))
     print(shell("dumpsys activity activities | grep -m 3 ResumedActivity"))
     print(shell("ip -br addr | grep UP; dumpsys connectivity | grep -m 12 NetworkAgentInfo"))
+    print(shell("logcat -d -s MobileData | tail -40; dumpsys connectivity requests | grep -i cellular | grep skymux | cut -c1-400"))
     print(shell("logcat -d -t 4000 | grep -iE 'skymux|DEBUG  |vpn|FATAL|ActivityTaskManager' | grep -vE 'AppsFilter|Ims|Satellite' | cut -c1-260 | tail -80"))
     print("::endgroup::", flush=True)
 

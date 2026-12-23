@@ -28,7 +28,8 @@ import org.json.JSONObject
 
 /**
  * Lets the engine use mobile data beside Wi-Fi while SkyMux is on, if the person turned that on. It
- * asks Android for mobile data only on Wi-Fi that was checked for a plane, and never in flight mode. The engine decides when it is worth using, and stops at the allowance it is given.
+ * asks Android for mobile data only on Wi-Fi that was checked for a plane, and never in flight mode.
+ * The engine decides when it is worth using, and stops at the allowance it is given.
  *
  * Android's answers and the timers run on one thread of its own, because calls into the engine can
  * block. The service calls [engineStarted] and [engineStopping] from other threads.
@@ -185,6 +186,7 @@ internal class MobileData(context: Context) {
                     isChecking = false
                     if (isOnGround) groundWifi = network
                 }
+                say(if (isOnGround) "This Wi-Fi is not a plane's" else "This Wi-Fi may be a plane's, or is too slow to tell")
                 if (isOnGround) update()
             }
         }
@@ -218,6 +220,7 @@ internal class MobileData(context: Context) {
     private fun mobileIs(from: ConnectivityManager.NetworkCallback, network: Network?) {
         if (from != request || network == mobile) return
         mobile = network
+        say(if (network == null) "Mobile data is gone or roaming" else "Mobile data is ready")
         update()
     }
 
@@ -235,7 +238,7 @@ internal class MobileData(context: Context) {
         if (SkyMuxBridge.useExtraNetwork(options.toString()) == 0) {
             given = next
             isLimitNew = false
-            AppLogBuffer.log("MOBILE", "Mobile data may be used beside Wi-Fi")
+            say("Mobile data may be used beside Wi-Fi")
         } else {
             Log.w(TAG, "The engine refused mobile data: ${SkyMuxBridge.lastError()}")
         }
@@ -247,7 +250,13 @@ internal class MobileData(context: Context) {
         SkyMuxBridge.useExtraNetwork(null)
         // What was on its way until now counts too.
         plan.add(meter.read(status()))
-        AppLogBuffer.log("MOBILE", "Mobile data is no longer used beside Wi-Fi")
+        say("Mobile data is no longer used beside Wi-Fi")
+    }
+
+    /** For problem reports, which must show why mobile data was or wasn't used. */
+    private fun say(what: String) {
+        Log.i(TAG, what)
+        AppLogBuffer.log("MOBILE", what)
     }
 
     private fun status(): EngineStatus? = EngineStatus.parse(SkyMuxBridge.statusJson())
