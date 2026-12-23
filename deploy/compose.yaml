@@ -16,6 +16,9 @@
 # mem_limit to 1g and pids_limit to 1024, and add this next to them:
 #
 #    tmpfs: ["/tmp:size=512m"]
+#
+# To also carry calls from Android phones, open UDP port 8446 to the internet, add
+# SKYMUX_CALLS_LISTEN: "0.0.0.0:8446" to the environment, and add "8446:8446/udp" to the ports.
 name: skymux-relay
 services:
   relay:

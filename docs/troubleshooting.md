@@ -41,7 +41,7 @@ The Mac app starts Direct Mode with a command that the bundled program does not 
 
 ## An app is not faster
 
-SkyMux helps apps that use the system proxy, which includes browsers. Voice and video calls, games and other UDP traffic go around it. On a fast connection you may see no difference.
+SkyMux helps apps that use the system proxy, which includes browsers. Voice and video calls, games and other UDP traffic go around it, except [on Android](calls.md). On a fast connection you may see no difference.
 
 To check, open the dashboard at <http://127.0.0.1:19840> on the computer that runs `skymux connect`.
 

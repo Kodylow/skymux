@@ -45,6 +45,7 @@ case $address in
 *) site=$address tls=$ip_tls ;;
 esac
 printf '%s\n' "$site" >/data/site
+export SKYMUX_ADDRESS="$address"
 
 # Every open page holds a socket, and Docker's usual limit of 1024 is soon used up.
 # shellcheck disable=SC3045
