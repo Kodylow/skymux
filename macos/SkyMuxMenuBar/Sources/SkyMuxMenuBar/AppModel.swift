@@ -8,6 +8,7 @@ enum Page: Equatable { case welcome, main, getBoost, passCode, ownServer, detail
 enum Notice: Equatable {
     case boostUnavailable, passEnded, waitingForPayment, boostReady, settingsRestored
     case restoreFailed, noPaymentYet
+    case expressNeedsBoost, expressNotOffered, expressNeedsLink
 
     var text: String {
         switch self {
@@ -18,12 +19,16 @@ enum Notice: Equatable {
         case .boostReady: return "Boost is ready."
         case .settingsRestored: return "SkyMux closed unexpectedly. Your network settings are back to normal."
         case .restoreFailed: return "Your network settings couldn't be put back."
+        case .expressNeedsBoost: return "Express needs Boost. Turn it on, then open the link again."
+        case .expressNotOffered: return "Your Boost server doesn't offer Express."
+        case .expressNeedsLink: return "There is no web address in that text."
         }
     }
 
     var tone: Tone {
         switch self {
-        case .boostUnavailable, .passEnded, .noPaymentYet: return .caution
+        case .boostUnavailable, .passEnded, .noPaymentYet, .expressNeedsBoost, .expressNotOffered, .expressNeedsLink:
+            return .caution
         case .restoreFailed: return .danger
         case .waitingForPayment, .boostReady, .settingsRestored: return .accent
         }
@@ -40,6 +45,9 @@ final class AppModel: ObservableObject {
     @Published var page: Page = .main { didSet { setupProblem = nil } }
     @Published var notice: Notice?
     @Published private(set) var speedCheck: SpeedCheckState = .idle
+
+    /// The server that said it offers Express pages.
+    @Published private var expressServer: String?
 
     @Published private(set) var boostServer: BoostServer?
     @Published private(set) var pass: Pass?
@@ -163,6 +171,13 @@ final class AppModel: ObservableObject {
         if session.isActive { turnOn(boost: on) }
     }
 
+    func turnOnBoost() {
+        guard boostServer != nil else { page = .getBoost; return }
+        if endPassIfNeeded() { return }
+        wantsBoost = true
+        turnOn(boost: true)
+    }
+
     // MARK: Events in, effects out
 
     private func send(_ event: (inout Session, Date) -> [Session.Effect]) {
@@ -221,6 +236,7 @@ final class AppModel: ObservableObject {
         guard new != state else { return }
         state = new
         announce(new.spoken)
+        Task { await checkExpress() }
     }
 
     private func announce(_ text: String) {
@@ -291,6 +307,45 @@ final class AppModel: ObservableObject {
             await checkPayment(quietly: true)
             await checkPass()
         }
+        Task { await checkExpress() }
+    }
+
+    // MARK: Express pages
+
+    private var isBoosting: Bool { session.boost && (state == .boost || state == .slow) }
+
+    var offersExpress: Bool { isBoosting && expressServer != nil && expressServer == boostServer?.url }
+
+    /// Nil when the server couldn't be asked.
+    @discardableResult
+    private func checkExpress() async -> Bool? {
+        guard isBoosting, let server = boostServer?.url else { return nil }
+        if expressServer == server { return true }
+        let offered = await service.offersExpress(server: server)
+        if offered == true { expressServer = server }
+        return offered
+    }
+
+    func openExpress() { NSWorkspace.shared.open(Express.addressBox(httpPort: helper.ports.http)) }
+
+    /// Opens the link in selected text. If it can't, `notice` says why and this returns false.
+    func openInExpress(_ text: String) async -> Bool {
+        var problem: Notice?
+        let link = Express.link(in: text)
+        if link == nil {
+            problem = .expressNeedsLink
+        } else if !isBoosting {
+            problem = .expressNeedsBoost
+        } else if await checkExpress() == false {
+            problem = .expressNotOffered
+        }
+        guard problem == nil, let link else {
+            page = .main
+            notice = problem
+            return false
+        }
+        NSWorkspace.shared.open(Express.page(for: link, httpPort: helper.ports.http))
+        return true
     }
 
     // MARK: Pass
@@ -535,5 +590,6 @@ extension AppModel {
         return model
     }
 
+    func previewExpress() { expressServer = boostServer?.url }
     func previewSpeedCheck(_ result: SpeedCheckState) { speedCheck = result }
 }

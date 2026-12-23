@@ -56,6 +56,10 @@ final class ScreenTests: XCTestCase {
         let checked = model(.on, status: status)
         checked.previewSpeedCheck(.done(SpeedCheck(without: [2100, 2000, 2200], with: [1000, 990, 1010])!))
         screens.append(("speed-check", checked))
+        let express = model(.boost, boost: own, status: status)
+        express.previewExpress()
+        XCTAssertTrue(express.offersExpress)
+        screens.append(("express", express))
 
         for (name, model) in screens {
             for appearance in [NSAppearance.Name.aqua, .darkAqua] {
@@ -90,6 +94,16 @@ final class ScreenTests: XCTestCase {
         XCTAssertEqual(model.page, .ownServer)
         XCTAssertEqual(model.codeDraft, "482-917")
         XCTAssertNil(model.boostServer)
+    }
+
+    func testExpressExplainsWhyALinkDidNotOpen() async {
+        let model = model(.on)
+        let openedText = await model.openInExpress("no link here")
+        XCTAssertFalse(openedText)
+        XCTAssertEqual(model.notice, .expressNeedsLink)
+        let openedLink = await model.openInExpress("https://example.com")
+        XCTAssertFalse(openedLink)
+        XCTAssertEqual(model.notice, .expressNeedsBoost)
     }
 
     private func draw(_ view: some View, _ name: NSAppearance.Name) throws -> NSImage {

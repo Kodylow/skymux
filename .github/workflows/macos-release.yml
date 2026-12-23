@@ -110,6 +110,30 @@ jobs:
                 </array>
               </dict>
             </array>
+            <key>NSServices</key>
+            <array>
+              <dict>
+                <key>NSMessage</key>
+                <string>openInExpress</string>
+                <key>NSPortName</key>
+                <string>SkyMux</string>
+                <key>NSMenuItem</key>
+                <dict>
+                  <key>default</key>
+                  <string>Open in Express</string>
+                </dict>
+                <key>NSSendTypes</key>
+                <array>
+                  <string>public.url</string>
+                  <string>public.utf8-plain-text</string>
+                </array>
+                <key>NSRequiredContext</key>
+                <dict>
+                  <key>NSTextContent</key>
+                  <string>URL</string>
+                </dict>
+              </dict>
+            </array>
             <key>NSAppTransportSecurity</key>
             <dict>
               <!-- The app asks its own helper on 127.0.0.1 how it is doing. -->
