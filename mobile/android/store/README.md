@@ -45,7 +45,7 @@ The service uses the `systemExempted` type, which Android [lists for VPN apps](h
 |---|---|---|---|---|---|
 | Web browsing history | Yes, processed ephemerally | No | Yes | App functionality | With Boost on, the relay handles site names in memory to connect to them |
 | User IDs | Yes | No | Yes | App functionality | Pass code, stored as a hash |
-| Crash logs | Yes, held in memory until 50 newer reports or a restart | No | Yes | App functionality | Only when the person taps Send on a report |
+| Crash logs | Yes, stored for up to 30 days, at most the 500 most recent | No | Yes | App functionality | Only when the person taps Send on a report |
 | Diagnostics | Yes, as above | No | Yes | App functionality | Same report: app and system log lines, connection status |
 | Other user-generated content | Yes, as above | No | Yes | App functionality | The optional note in a report |
 

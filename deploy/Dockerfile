@@ -1,22 +1,33 @@
-# Hardened runtime example:
-#   docker run --read-only --cap-drop=ALL --cap-add=NET_BIND_SERVICE \
-#     --security-opt=no-new-privileges:true --memory=512m --pids-limit=256 \
-#     -v /etc/skymux:/etc/skymux:ro -p 443:443 skymux-relay \
-#     --listen 0.0.0.0:443 --ca-cert /etc/skymux/ca.crt \
-#     --cert /etc/skymux/relay.crt --key /etc/skymux/relay.key
-FROM rust:1.86-slim AS builder
-WORKDIR /src
-COPY Cargo.toml Cargo.lock* ./
-COPY crates ./crates
-RUN cargo build --release --bin skymux && strip /src/target/release/skymux
+# SkyMux relay with automatic HTTPS, in one container.
+#
+#   docker build -f deploy/Dockerfile -t skymux-relay .
+#
+# deploy/install.sh runs this for you. To run it by hand, see deploy/compose.yaml.
+# With arguments, the container runs that skymux command alone, without HTTPS in front.
 
-FROM debian:bookworm-slim
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-COPY --from=builder --chmod=0555 /src/target/release/skymux /usr/local/bin/skymux
-ENV SKYMUX_ZERO_KNOWLEDGE=true
+FROM rust:1.97-alpine3.23 AS relay
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN cargo build --release --locked --bin skymux \
+    && install -s -m 0755 target/release/skymux /skymux
+
+# The official binary may bind low ports through a file capability, and Linux refuses to start it
+# once that capability is dropped. This image uses high ports, so a plain copy sheds it.
+FROM caddy:2.11-alpine AS caddy
+RUN cat /usr/bin/caddy > /caddy && chmod 0755 /caddy
+
+FROM alpine:3.23
+RUN apk add --no-cache ca-certificates curl \
+    && install -d -o 65532 -g 65532 -m 0700 /data
+COPY --from=relay /skymux /usr/local/bin/skymux
+COPY --from=caddy /caddy /usr/local/bin/caddy
+COPY --chmod=0755 deploy/image/ /usr/local/bin/
+
+# Tokens and certificates live here, so replacing the container keeps every pairing.
+VOLUME /data
+ENV XDG_DATA_HOME=/data XDG_CONFIG_HOME=/data
 USER 65532:65532
-EXPOSE 443
-STOPSIGNAL SIGTERM
-ENTRYPOINT ["/usr/local/bin/skymux", "relay", "--zero-knowledge"]
+EXPOSE 8080 8443
+HEALTHCHECK --interval=30s --timeout=6s --start-period=120s --start-interval=2s CMD ["healthy"]
+ENTRYPOINT ["relay-start"]

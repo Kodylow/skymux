@@ -12,6 +12,7 @@ macro_rules! everyday_commands {
         "Use SkyMux
   connect         Turn SkyMux on. Start here
   doctor          Find out why it isn't working
+  record          Measure this Wi-Fi: delay, lost packets, speed and open ports
   macos-proxy     Use SkyMux for the whole Mac, and undo it
   forget          Remove the saved relay from this computer
 
@@ -234,6 +235,9 @@ pub(crate) struct ConnectArgs {
     /// Go without a relay, even if one is saved
     #[arg(long, conflicts_with_all = ["target", "relay", "save", "ca_cert"])]
     pub(crate) direct: bool,
+    /// Send this whole Mac's traffic through SkyMux, and put its proxy settings back at the end
+    #[arg(long, conflicts_with_all = ["lan_share", "proxy_auth", "proxy_auth_file", "control_tls_cert"])]
+    pub(crate) whole_mac: bool,
     /// Address for the SOCKS5 proxy
     #[arg(long, default_value = "127.0.0.1:1080")]
     pub(crate) socks_listen: String,
@@ -431,6 +435,22 @@ pub(crate) enum Cmd {
     /// With no arguments, uses the saved relay, or goes without one if none is saved.
     Connect(ConnectArgs),
 
+    /// Measure this Wi-Fi: delay, lost packets, speed and open ports
+    ///
+    /// Takes about a minute and up to 35 MB. Works without a relay, and keeps the result only on this
+    /// computer. It contacts test servers run by Cloudflare, Google and GitHub.
+    Record {
+        /// Something to remember it by, such as the airline and flight
+        #[arg(long)]
+        note: Option<String>,
+        /// Show the records you have instead of making one
+        #[arg(long, conflicts_with = "note")]
+        list: bool,
+        /// Print every measurement as JSON
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Remove the saved relay and its token from this computer
     Forget,
 
@@ -604,6 +624,7 @@ mod tests {
             // The Mac app
             "skymux connect --direct --socks-listen 127.0.0.1:1080 --http-listen 127.0.0.1:8080 --control-listen 127.0.0.1:19840",
             "skymux connect --relay wss://r.example/mux --carriers 8 --control-listen 127.0.0.1:19840",
+            "skymux connect --whole-mac",
             "skymux macos-proxy on",
             // docs/self-hosting.md
             "skymux relay --listen 127.0.0.1:5000 --auth-token-file relay-token",

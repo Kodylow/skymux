@@ -40,7 +40,6 @@ pub async fn handle_billing_request(
     peer_ip: std::net::IpAddr,
     method: &str,
     path: &str,
-    _query: &str,
     headers: &[(String, String)],
     body: &[u8],
 ) -> (&'static str, &'static str, Vec<u8>) {

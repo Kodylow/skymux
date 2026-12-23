@@ -16,7 +16,7 @@ use skymux_proto::flow::SendCredit;
 use skymux_proto::{
     read_frame, write_frame, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN, PROTO_MAGIC,
 };
-use skymux_relay::{run_relay, run_ws_relay, RelayConfig};
+use skymux_relay::{run_relay, run_ws_relay, NoApp, RelayConfig};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -449,7 +449,7 @@ async fn serve(transport: &str, addr: &str, pki: &Path) -> Result<()> {
         ..RelayConfig::default()
     };
     if transport == "ws" {
-        run_ws_relay(config, TOKEN.to_string()).await
+        run_ws_relay(config, TOKEN.to_string(), Arc::new(NoApp)).await
     } else {
         let tls = build_server_tls_config(
             &pki.join("ca.crt"),

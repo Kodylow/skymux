@@ -1,0 +1,309 @@
+//! SkyMux running on this device: the local proxies and the dashboard, in either [`Mode`].
+
+use crate::auth::ProxyAuth;
+use crate::cache::EdgeCache;
+use crate::config::{is_loopback_ip, ClientListenConfig};
+use crate::control::{run_control_server, ControlServerState};
+use crate::mode::{Diagnostics, Mode, Proxies, Status};
+use crate::probe::ProbeError;
+use crate::proxy::edge::handle_accel_edge;
+use crate::proxy::express::{save_page, SaveError};
+use crate::proxy::http::handle_http;
+use crate::proxy::socks5::handle_socks5;
+use crate::proxy::{accept_loop, Route};
+use crate::saved::SavedPages;
+use anyhow::{anyhow, Context, Result};
+use skymux_core::{AbProbeRun, DeviceEvent};
+use skymux_net::{EgressPolicy, PerIpRateLimiter};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+use tokio_rustls::TlsAcceptor;
+use tracing::{info, warn};
+
+/// Direct Mode opens a socket for every connection. Through a relay they share a few.
+const MAX_DIRECT_CONNS: usize = 512;
+
+/// A running SkyMux. Dropping it closes every listener; connections already open carry on until
+/// they end or the runtime stops.
+pub struct Engine {
+    mode: Mode,
+    proxies: Proxies,
+    probe_policy: Arc<EgressPolicy>,
+    probe_timeout: Duration,
+    saved_pages: Option<SavedPages>,
+    servers: JoinSet<()>,
+}
+
+impl Engine {
+    /// Open every listener, then serve in the background. Fails without leaving anything open if
+    /// an address is taken, or if it would let other devices in without a login.
+    pub async fn start(mode: impl Into<Mode>, cfg: ClientListenConfig) -> Result<Self> {
+        let mode = mode.into();
+        check_limits(&cfg)?;
+        if cfg.accel_listen.is_some() && matches!(mode, Mode::Direct(_)) {
+            return Err(anyhow!("the edge proxy (accel_listen) needs a relay"));
+        }
+        let auth = cfg.proxy_auth.clone().map(Arc::new);
+        let auth_token = cfg.control_auth_token.clone().map(Arc::new);
+
+        let control = match &cfg.control_listen {
+            Some(addr) => Some(bind_control(addr, &cfg).await?),
+            None => None,
+        };
+        let has_login = auth.is_some();
+        let (socks, socks_addr) = bind_proxy("SOCKS5", &cfg.socks_listen, has_login).await?;
+        let (http, http_addr) = bind_proxy("HTTP CONNECT", &cfg.http_listen, has_login).await?;
+        let accel = match &cfg.accel_listen {
+            Some(addr) => Some(bind_proxy("1-RTT Edge", addr, has_login).await?),
+            None => None,
+        };
+        let proxies = Proxies {
+            socks: socks_addr,
+            http: http_addr,
+            accel: accel.as_ref().map(|(_, addr)| *addr),
+            auth: auth.clone(),
+        };
+
+        info!(
+            mode = mode.name(),
+            socks = %proxies.socks,
+            http = %proxies.http,
+            accel = ?proxies.accel,
+            control = ?control.as_ref().map(|(_, addr)| addr),
+            proxy_auth = has_login,
+            control_auth = auth_token.is_some(),
+            control_tls = cfg.control_tls.is_some(),
+            "skymux is listening"
+        );
+
+        let probe_policy = Arc::new(cfg.probe_egress_policy);
+        let mut servers = JoinSet::new();
+        match &mode {
+            Mode::Relay(pool) => {
+                let slots = Semaphore::MAX_PERMITS;
+                spawn_proxies(
+                    &mut servers,
+                    pool,
+                    socks,
+                    http,
+                    slots,
+                    &auth,
+                    &cfg.saved_pages,
+                );
+                if let Some((listener, _)) = accel {
+                    let cache = Arc::new(EdgeCache::new(4096));
+                    let slots = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
+                    let handle =
+                        move |app, pool, auth| handle_accel_edge(app, pool, cache.clone(), auth);
+                    servers.spawn(accept_loop(listener, slots, pool.clone(), auth, handle));
+                }
+            }
+            Mode::Direct(accel) => {
+                spawn_proxies(
+                    &mut servers,
+                    accel,
+                    socks,
+                    http,
+                    MAX_DIRECT_CONNS,
+                    &auth,
+                    &cfg.saved_pages,
+                );
+            }
+        }
+        if let Some((listener, bound_addr)) = control {
+            let lan_share_enabled =
+                cfg.lan_share || proxies.ips().iter().any(|ip| !is_loopback_ip(*ip));
+            let state = Arc::new(ControlServerState {
+                mode: mode.clone(),
+                proxies: proxies.clone(),
+                bound_addr,
+                lan_share_enabled,
+                lan_share_ips_override: cfg.lan_share_ips_override,
+                auth_token,
+                probe_egress_policy: probe_policy.clone(),
+                probe_semaphore: Arc::new(Semaphore::new(cfg.max_concurrent_probes)),
+                probe_timeout: cfg.probe_timeout,
+                rate_limiter: Arc::new(PerIpRateLimiter::with_default_cap(
+                    cfg.control_rate_limit_max_requests,
+                    cfg.control_rate_limit_window,
+                )),
+                header_timeout: cfg.control_header_timeout,
+            });
+            servers.spawn(run_control_server(
+                listener,
+                state,
+                cfg.control_tls.map(TlsAcceptor::from),
+                cfg.control_max_concurrent_connections,
+            ));
+        }
+
+        Ok(Self {
+            mode,
+            proxies,
+            probe_policy,
+            probe_timeout: cfg.probe_timeout,
+            saved_pages: cfg.saved_pages,
+            servers,
+        })
+    }
+
+    /// Where the proxies ended up, which matters when a port was given as 0.
+    pub fn proxies(&self) -> &Proxies {
+        &self.proxies
+    }
+
+    pub async fn status(&self) -> Status {
+        self.mode.status().await
+    }
+
+    pub async fn diagnostics(&self) -> Diagnostics {
+        self.mode.diagnostics().await
+    }
+
+    /// Load `url` `rounds` times with and without SkyMux.
+    pub async fn speed_test(&self, url: &str, rounds: usize) -> Result<AbProbeRun, ProbeError> {
+        let deadline = Instant::now() + self.probe_timeout;
+        self.mode
+            .speed_test(&self.proxies, url, rounds, &self.probe_policy, deadline)
+            .await
+    }
+
+    /// Save the page at `address` on this device, or load what changed in the saved copy. The relay
+    /// can read the page.
+    pub async fn save_page(
+        &self,
+        address: &str,
+        user_agent: &str,
+        accept_language: &str,
+    ) -> Result<(), SaveError> {
+        match (&self.mode, &self.saved_pages) {
+            (Mode::Relay(pool), Some(saved)) => {
+                save_page(pool, saved, address, user_agent, accept_language).await
+            }
+            _ => Err(SaveError::NoRelay),
+        }
+    }
+
+    pub async fn device_event(&self, event: DeviceEvent) {
+        self.mode.device_event(event).await;
+    }
+
+    /// Wait for a server to stop. They run until the engine is dropped, so this returns only if
+    /// one of them crashed.
+    pub async fn stopped(&mut self) -> anyhow::Error {
+        match self.servers.join_next().await {
+            Some(Err(e)) => anyhow!("SkyMux stopped: {e}"),
+            _ => anyhow!("SkyMux stopped"),
+        }
+    }
+}
+
+fn check_limits(cfg: &ClientListenConfig) -> Result<()> {
+    let positive = [
+        ("max_concurrent_probes", cfg.max_concurrent_probes > 0),
+        ("probe_timeout", !cfg.probe_timeout.is_zero()),
+        (
+            "control_max_concurrent_connections",
+            cfg.control_max_concurrent_connections > 0,
+        ),
+        (
+            "control_rate_limit_max_requests",
+            cfg.control_rate_limit_max_requests > 0,
+        ),
+        (
+            "control_rate_limit_window",
+            !cfg.control_rate_limit_window.is_zero(),
+        ),
+        (
+            "control_header_timeout",
+            !cfg.control_header_timeout.is_zero(),
+        ),
+    ];
+    if let Some((name, _)) = positive.iter().find(|(_, ok)| !ok) {
+        return Err(anyhow!("{name} must be greater than zero"));
+    }
+    if let Some(auth) = &cfg.proxy_auth {
+        auth.validate()?;
+    }
+    if cfg
+        .control_auth_token
+        .as_ref()
+        .is_some_and(|t| t.trim().is_empty())
+    {
+        return Err(anyhow!("control_auth_token must not be empty"));
+    }
+    Ok(())
+}
+
+async fn bind(addr: &str) -> Result<(TcpListener, SocketAddr)> {
+    let listener = TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("cannot listen on {addr}"))?;
+    let bound = listener.local_addr()?;
+    Ok((listener, bound))
+}
+
+async fn bind_proxy(what: &str, addr: &str, has_login: bool) -> Result<(TcpListener, SocketAddr)> {
+    let (listener, bound) = bind(addr).await?;
+    if !is_loopback_ip(bound.ip()) && !has_login {
+        return Err(anyhow!(
+            "refusing to bind {what} proxy on non-loopback address {bound} without proxy_auth"
+        ));
+    }
+    Ok((listener, bound))
+}
+
+async fn bind_control(addr: &str, cfg: &ClientListenConfig) -> Result<(TcpListener, SocketAddr)> {
+    let (listener, bound) = bind(addr).await?;
+    if is_loopback_ip(bound.ip()) {
+        return Ok((listener, bound));
+    }
+    if cfg.control_auth_token.is_none() {
+        return Err(anyhow!(
+            "refusing to bind control server on non-loopback address {bound} without control_auth_token"
+        ));
+    }
+    if cfg.control_tls.is_none() {
+        if !cfg.allow_insecure_control_http {
+            return Err(anyhow!(
+                "refusing to bind plaintext HTTP control server on non-loopback address {bound} without control_tls (configure --control-tls-cert/--control-tls-key, or pass --allow-insecure-control-http when behind a TLS reverse proxy)"
+            ));
+        }
+        warn!(
+            control = %bound,
+            "binding plaintext HTTP control server on non-loopback address with allow_insecure_control_http=true; ensure a TLS reverse proxy protects Bearer tokens in transit"
+        );
+    }
+    Ok((listener, bound))
+}
+
+fn spawn_proxies<R: Route>(
+    servers: &mut JoinSet<()>,
+    route: &Arc<R>,
+    socks: TcpListener,
+    http: TcpListener,
+    max_conns: usize,
+    auth: &Option<Arc<ProxyAuth>>,
+    saved_pages: &Option<SavedPages>,
+) {
+    let saved_pages = saved_pages.clone();
+    let slots = Arc::new(Semaphore::new(max_conns));
+    servers.spawn(accept_loop(
+        socks,
+        slots.clone(),
+        route.clone(),
+        auth.clone(),
+        handle_socks5,
+    ));
+    servers.spawn(accept_loop(
+        http,
+        slots,
+        route.clone(),
+        auth.clone(),
+        move |app, route, auth| handle_http(app, route, auth, saved_pages.clone()),
+    ));
+}

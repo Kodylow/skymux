@@ -1,6 +1,7 @@
 //! Loads a page and everything it shows, and assembles the document.
 
 use super::html::{self, Page};
+use super::pieces::Known;
 use super::{css, images, PageSink};
 use crate::edge::OriginFetcher;
 use bytes::Bytes;
@@ -148,6 +149,7 @@ pub(super) async fn build(
     let failed = |reason: &str| ExpressReply::Failed {
         reason: reason.to_string(),
     };
+    let known = Arc::new(Known::new(&req));
     let url = Url::parse(&req.url).map_err(|_| failed("That address is not valid."))?;
     let headers = [
         ("User-Agent", req.user_agent),
@@ -180,10 +182,13 @@ pub(super) async fn build(
     let image_urls = std::mem::take(&mut page.parts.images);
     let stylesheets = std::mem::take(&mut page.parts.stylesheets);
     let stylesheets = load_stylesheets(&loader, stylesheets).await;
+    let text_known = known.clone();
     let compressed = on_cpu(move || {
         add_styles(&mut page, &stylesheets);
         let mut out = Compressor::new()?;
-        let text = out.add(&page.html)?;
+        let mut pieces = Vec::new();
+        text_known.write_page(&page.html, &mut pieces);
+        let text = out.add(&pieces)?;
         std::io::Result::Ok((out, text))
     });
     let Some(Ok((mut out, text))) = compressed.await else {
@@ -193,13 +198,14 @@ pub(super) async fn build(
     sink.text_done();
 
     // They finish in any order, because each one names the slot it fills.
-    let images = image_urls.into_iter().enumerate().map(|(slot, url)| {
+    let images = image_urls.into_iter().map(|url| {
+        let slot = html::slot_class(&url);
         let loaded = loader.clone().load_part(url, usize::MAX);
         async move {
             let resp = loaded.await?;
             on_cpu(move || {
                 let content_type = resp.header("content-type").to_ascii_lowercase();
-                Some(images::shrink(&content_type, resp.body)?.into_style(slot))
+                Some(images::shrink(&content_type, resp.body)?.into_style(&slot))
             })
             .await?
         }
@@ -207,7 +213,9 @@ pub(super) async fn build(
     let mut images = futures_util::stream::iter(images).buffer_unordered(PARALLEL_FETCHES);
     while let Some(image) = images.next().await {
         let Some(style) = image else { continue };
-        match out.add(style.as_bytes()) {
+        let mut piece = Vec::new();
+        known.write(style.as_bytes(), &mut piece);
+        match out.add(&piece) {
             Ok(bytes) if sink.has_room(bytes.len()) => sink.push(bytes),
             // Full. What is there is a complete page with some images missing.
             _ => return Ok(()),

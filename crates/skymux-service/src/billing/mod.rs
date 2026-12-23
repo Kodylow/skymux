@@ -64,11 +64,7 @@ pub struct BillingService {
 
 impl BillingService {
     pub fn new_from_env() -> Arc<Self> {
-        let db_url = std::env::var("DATABASE_URL")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        Arc::new(Self::new_with_db_url(db_url))
+        Arc::new(Self::new_with_db_url(crate::db::url_from_env()))
     }
 
     pub(crate) fn new_with_db_url(db_url: Option<String>) -> Self {

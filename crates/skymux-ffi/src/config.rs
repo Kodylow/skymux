@@ -1,9 +1,11 @@
+use rustls::ClientConfig;
 use serde::Deserialize;
-use skymux_client::ClientListenConfig;
+use skymux_client::{ClientListenConfig, SavedPages};
 use skymux_core::PoolConfig;
-use skymux_net::parse_spki_pin_sha256;
+use skymux_net::{build_client_tls_config, parse_spki_pin_sha256};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use zeroize::Zeroize;
 
 /// Unknown keys are errors: a misspelled `relay_spki_pin_sha256` would otherwise turn relay
@@ -41,6 +43,8 @@ pub(crate) struct FfiConfig {
     pub(crate) control_listen: Option<String>,
     #[serde(default)]
     pub(crate) control_auth_token: Option<String>,
+    #[serde(default)]
+    pub(crate) saved_pages_dir: Option<PathBuf>,
 }
 
 impl Drop for FfiConfig {
@@ -54,29 +58,17 @@ impl Drop for FfiConfig {
     }
 }
 
-pub(crate) enum RelayTransport {
-    WebSocket,
-    Mtls {
-        ca_cert_path: PathBuf,
-        cert_path: PathBuf,
-        key_path: PathBuf,
-    },
+pub(crate) enum Route {
+    Direct,
+    /// A relay reached over `ws://` or `wss://`, with a token.
+    WebSocket(PoolConfig),
+    /// A relay that both sides trust by certificate.
+    Mtls(PoolConfig, Arc<ClientConfig>),
 }
 
-pub(crate) struct RelayStartPlan {
-    pub(crate) pool_cfg: PoolConfig,
-    pub(crate) transport: RelayTransport,
-    pub(crate) listen_cfg: ClientListenConfig,
-    pub(crate) socks_listen: String,
-    pub(crate) accel_listen: Option<String>,
-}
-
-pub(crate) enum StartPlan {
-    Direct {
-        socks_listen: String,
-        http_listen: String,
-    },
-    Relay(Box<RelayStartPlan>),
+pub(crate) struct StartPlan {
+    pub(crate) route: Route,
+    pub(crate) listen: ClientListenConfig,
 }
 
 fn default_server_name() -> String {
@@ -140,13 +132,32 @@ impl FfiConfig {
                 .is_empty()
     }
 
+    /// Unlisted, because every app on a phone can open the local web page.
+    fn saved_pages(&self) -> Option<SavedPages> {
+        let dir = self.saved_pages_dir.as_ref()?;
+        Some(SavedPages::new(dir).unlisted())
+    }
+
     fn into_start_plan(mut self) -> anyhow::Result<StartPlan> {
         self.validate_listeners()?;
 
+        let listen = ClientListenConfig {
+            socks_listen: self.socks_listen.clone(),
+            http_listen: self.http_listen.clone(),
+            accel_listen: self.accel_listen.take(),
+            control_listen: self.control_listen.take(),
+            saved_pages: self.saved_pages(),
+            control_auth_token: self
+                .control_auth_token
+                .take()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty()),
+            ..ClientListenConfig::default()
+        };
         if self.is_direct() {
-            return Ok(StartPlan::Direct {
-                socks_listen: self.socks_listen.clone(),
-                http_listen: self.http_listen.clone(),
+            return Ok(StartPlan {
+                route: Route::Direct,
+                listen,
             });
         }
 
@@ -169,29 +180,7 @@ impl FfiConfig {
             }
         }
 
-        let transport = if is_ws {
-            RelayTransport::WebSocket
-        } else {
-            let ca = self
-                .ca_cert_path
-                .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("ca_cert_path required for mTLS relay"))?;
-            let cert = self
-                .cert_path
-                .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("cert_path required for mTLS relay"))?;
-            let key = self
-                .key_path
-                .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("key_path required for mTLS relay"))?;
-            RelayTransport::Mtls {
-                ca_cert_path: PathBuf::from(ca),
-                cert_path: PathBuf::from(cert),
-                key_path: PathBuf::from(key),
-            }
-        };
-
-        let pool_cfg = PoolConfig {
+        let pool = PoolConfig {
             relay_addr: relay,
             server_name: self.server_name.clone(),
             num_carriers: self.carriers.clamp(2, 16),
@@ -204,29 +193,23 @@ impl FfiConfig {
             relay_spki_pin_sha256: self.relay_spki_pin_sha256.take(),
         };
 
-        let socks_listen = self.socks_listen.clone();
-        let accel_listen = self.accel_listen.clone();
-
-        let listen_cfg = ClientListenConfig {
-            socks_listen: socks_listen.clone(),
-            http_listen: self.http_listen.clone(),
-            accel_listen: accel_listen.clone(),
-            control_listen: self.control_listen.take(),
-            control_auth_token: self
-                .control_auth_token
-                .take()
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty()),
-            ..ClientListenConfig::default()
+        let route = if is_ws {
+            Route::WebSocket(pool)
+        } else {
+            let path = |name: &str, value: &Option<String>| {
+                value
+                    .as_deref()
+                    .map(PathBuf::from)
+                    .ok_or_else(|| anyhow::anyhow!("{name} required for mTLS relay"))
+            };
+            let tls = build_client_tls_config(
+                &path("ca_cert_path", &self.ca_cert_path)?,
+                &path("cert_path", &self.cert_path)?,
+                &path("key_path", &self.key_path)?,
+            )?;
+            Route::Mtls(pool, tls)
         };
-
-        Ok(StartPlan::Relay(Box::new(RelayStartPlan {
-            pool_cfg,
-            transport,
-            listen_cfg,
-            socks_listen,
-            accel_listen,
-        })))
+        Ok(StartPlan { route, listen })
     }
 }
 

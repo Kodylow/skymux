@@ -6,6 +6,7 @@ pub mod origin_fixtures;
 pub mod perf;
 pub mod preview;
 pub mod security_check;
+pub mod wifi_fixture;
 
 use anyhow::{anyhow, Context, Result};
 use std::net::TcpListener;

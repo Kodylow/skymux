@@ -1,9 +1,11 @@
 //! Rewrites a page's HTML so that it needs nothing else, and lists what must be sent with it.
 
 use super::images::MAX_WIDTH;
+use super::pieces::BAR_MARK;
 use encoding_rs::Encoding;
 use lol_html::html_content::{ContentType, Element};
 use lol_html::{doc_comments, element, text, HtmlRewriter, MemorySettings, Settings};
+use skymux_proto::express::piece_id;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -13,7 +15,7 @@ const MAX_IMAGES: usize = 40;
 /// How far into a page browsers look for its encoding.
 const CHARSET_SCAN_BYTES: usize = 1024;
 /// Below this much text, a page that has scripts is probably empty until they run.
-const MIN_TEXT_CHARS: usize = 200;
+const MIN_TEXT_CHARS: usize = 150;
 
 /// Unclosed elements and huge tags cost the square of their number, so a small page could hold a
 /// core for minutes. The work stops at the first piece that ends after the budget. The memory
@@ -132,18 +134,23 @@ fn image_source(el: &Element, base: &Url) -> Option<Url> {
         .or_else(|| plain.find_map(|s| web_url(base, &s)))
 }
 
+/// The class that joins an image to its slots. It comes from the address, not from the image's place
+/// in the page, so a new image at the top doesn't change the text around all the others.
+pub(super) fn slot_class(url: &Url) -> String {
+    format!("skymux-i{:x}", piece_id(url.as_str().as_bytes()))
+}
+
 /// Turn an image into an empty slot, which a style sent later fills.
 fn empty_slot(el: &mut Element, base: &Url, images: &mut Vec<Url>) {
     if let Some(url) = image_source(el, base) {
-        let known = images.iter().position(|u| *u == url);
-        let slot = known.unwrap_or(images.len());
-        if known.is_none() && slot < MAX_IMAGES {
-            images.push(url);
-        }
-        if slot < images.len() {
+        let known = images.contains(&url);
+        if known || images.len() < MAX_IMAGES {
             let class = el.get_attribute("class").unwrap_or_default();
             // Fails only for an invalid attribute name.
-            let _ = el.set_attribute("class", &format!("{class} skymux-i{slot}"));
+            let _ = el.set_attribute("class", &format!("{class} {}", slot_class(&url)));
+        }
+        if !known && images.len() < MAX_IMAGES {
+            images.push(url);
         }
     }
     for attr in ["src", "srcset", "sizes", "loading"] {
@@ -172,12 +179,6 @@ pub(super) fn simplify(body: &[u8], content_type: &str, base: &Url) -> Option<Pa
     let source = decode(body, content_type);
     let parts = RefCell::new(Parts::default());
     let mut html = Vec::with_capacity(source.len());
-    let original = base.as_str().replace('&', "&amp;").replace('"', "&quot;");
-    let bar = format!(
-        "<p style=\"margin:0;padding:12px 16px;font:15px/1.4 system-ui;background:#ddf3ef;color:#0f1b2d\">\
-         Express page, loaded without your sign-in. \
-         <a style=\"color:#0b7268;text-decoration:underline\" href=\"{original}\">Open the full page</a></p>"
-    );
     let mut rewriter = HtmlRewriter::new(
         Settings {
             element_content_handlers: vec![
@@ -236,7 +237,7 @@ pub(super) fn simplify(body: &[u8], content_type: &str, base: &Url) -> Option<Pa
                     Ok(())
                 }),
                 element!("body", |el| {
-                    el.prepend(&bar, ContentType::Html);
+                    el.prepend(BAR_MARK, ContentType::Html);
                     Ok(())
                 }),
             ],
@@ -291,7 +292,7 @@ mod tests {
             "preconnect",
             "data-",
             "png",
-            "<!--",
+            "<!-- c",
             "<style",
         ] {
             assert!(!html.contains(gone), "{gone} in {html}");
@@ -307,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn links_stay_in_express_and_the_full_page_is_one_tap_away() {
+    fn links_stay_in_express() {
         let (html, _) = page(
             r##"<body><a href="/x?q=a b&amp;r=1" target=_blank>1</a><a href="#s">2</a><a href="javascript:x()">3</a></body>"##,
         );
@@ -317,7 +318,6 @@ mod tests {
         );
         assert!(html.contains(r##"href="#s""##));
         assert!(!html.contains("javascript:") && !html.contains("_blank"));
-        assert!(html.contains(r#"href="https://news.example/a/b?c=1&amp;d=2">Open the full page"#));
     }
 
     #[test]
@@ -327,8 +327,9 @@ mod tests {
             .collect();
         let (html, parts) = page(&format!("<body><img src=0.png>{many}</body>"));
         assert_eq!(parts.images.len(), MAX_IMAGES);
-        assert_eq!(html.matches("skymux-i0\"").count(), 2);
-        assert!(!html.contains(&format!("skymux-i{MAX_IMAGES}")));
+        let first = slot_class(&parts.images[0]);
+        assert_eq!(html.matches(&first).count(), 2);
+        assert_eq!(html.matches("skymux-i").count(), MAX_IMAGES + 1);
     }
 
     #[test]

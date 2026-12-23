@@ -1,11 +1,10 @@
 use crate::common::{
-    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url, serve,
+    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url, start_engine,
     start_header_inspecting_origin, start_test_origin, start_test_pool,
     start_unconnected_test_pool, status_line,
 };
 use skymux_client::{
-    probe_http_via_edge_pinned, run_client_listeners, ClientListenConfig, ParsedProbeUrl,
-    ProbeError, ProxyAuth,
+    probe_http_via_edge_pinned, ClientListenConfig, Engine, ParsedProbeUrl, ProbeError, ProxyAuth,
 };
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::Ordering;
@@ -39,7 +38,7 @@ async fn non_loopback_proxy_refuses_without_proxy_auth() {
 
     let socks_port = free_addr().await.port();
     let http_port = free_addr().await.port();
-    let err = run_client_listeners(
+    let err = Engine::start(
         pool.clone(),
         ClientListenConfig {
             socks_listen: format!("0.0.0.0:{socks_port}"),
@@ -51,7 +50,8 @@ async fn non_loopback_proxy_refuses_without_proxy_auth() {
         },
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert!(
         err.to_string().contains("without proxy_auth"),
         "unexpected error: {err}"
@@ -59,7 +59,7 @@ async fn non_loopback_proxy_refuses_without_proxy_auth() {
 
     let socks_port2 = free_addr().await.port();
     let http_port2 = free_addr().await.port();
-    let err2 = run_client_listeners(
+    let err2 = Engine::start(
         pool.clone(),
         ClientListenConfig {
             socks_listen: format!("127.0.0.1:{socks_port2}"),
@@ -71,7 +71,8 @@ async fn non_loopback_proxy_refuses_without_proxy_auth() {
         },
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert!(
         err2.to_string().contains("without proxy_auth"),
         "unexpected error: {err2}"
@@ -80,7 +81,7 @@ async fn non_loopback_proxy_refuses_without_proxy_auth() {
     let socks_port3 = free_addr().await.port();
     let http_port3 = free_addr().await.port();
     let accel_port3 = free_addr().await.port();
-    let err3 = run_client_listeners(
+    let err3 = Engine::start(
         pool,
         ClientListenConfig {
             socks_listen: format!("127.0.0.1:{socks_port3}"),
@@ -92,7 +93,8 @@ async fn non_loopback_proxy_refuses_without_proxy_auth() {
         },
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert!(
         err3.to_string().contains("without proxy_auth"),
         "unexpected error: {err3}"
@@ -117,7 +119,7 @@ async fn authenticated_socks5_and_http_proxy_enforce_rfc1929_and_407() {
         proxy_auth: Some(auth),
         ..ClientListenConfig::default()
     };
-    serve(run_client_listeners(pool, listen_cfg)).await;
+    start_engine(pool, listen_cfg).await;
 
     // 1. SOCKS5 without auth method 0x02 must be rejected with [5, 0xFF].
     {
@@ -254,7 +256,7 @@ async fn authenticated_lan_edge_proxy_enforces_407_and_preserves_ab_probes() {
     let ctrl_addr = free_addr().await;
     let auth = ProxyAuth::new("cabin", "high-entropy-cabin-secret-99").unwrap();
 
-    serve(run_client_listeners(
+    start_engine(
         pool.clone(),
         ClientListenConfig {
             socks_listen: format!("0.0.0.0:{socks_port}"),
@@ -265,7 +267,7 @@ async fn authenticated_lan_edge_proxy_enforces_407_and_preserves_ab_probes() {
             probe_egress_policy: loopback_policy,
             ..ClientListenConfig::default()
         },
-    ))
+    )
     .await;
 
     let accel_connect: SocketAddr = format!("127.0.0.1:{accel_port}").parse().unwrap();
@@ -461,7 +463,7 @@ async fn lan_share_status_and_credentials_require_auth_and_scrub_bundle() {
         ..ClientListenConfig::default()
     };
 
-    serve(run_client_listeners(pool.clone(), listen_cfg)).await;
+    start_engine(pool.clone(), listen_cfg).await;
 
     // 1. Unauthenticated public routes must not leak proxy credentials or control token.
     for path in ["/", "/health", "/proxy.pac"] {
@@ -607,7 +609,7 @@ async fn lan_share_status_and_credentials_require_auth_and_scrub_bundle() {
         control_listen: Some(ctrl_addr_local.to_string()),
         ..ClientListenConfig::default()
     };
-    serve(run_client_listeners(pool, local_cfg)).await;
+    start_engine(pool, local_cfg).await;
 
     let local_status = String::from_utf8_lossy(
         &http_get_raw(
@@ -665,7 +667,7 @@ async fn lan_share_ip_detection_and_empty_fallback_require_auth() {
         control_auth_token: Some(control_token.to_string()),
         ..ClientListenConfig::default()
     };
-    serve(run_client_listeners(pool.clone(), cfg_with_ips)).await;
+    start_engine(pool.clone(), cfg_with_ips).await;
 
     for path in ["/", "/health", "/proxy.pac"] {
         let resp = String::from_utf8_lossy(
@@ -752,7 +754,7 @@ async fn lan_share_ip_detection_and_empty_fallback_require_auth() {
         control_auth_token: Some(control_token.to_string()),
         ..ClientListenConfig::default()
     };
-    serve(run_client_listeners(pool, cfg_no_lan)).await;
+    start_engine(pool, cfg_no_lan).await;
 
     let fb_status = String::from_utf8_lossy(
         &http_get_raw(
@@ -811,7 +813,7 @@ async fn authenticated_http_and_edge_proxies_never_leak_proxy_credentials_to_ori
     let http_port = free_addr().await.port();
     let accel_port = free_addr().await.port();
 
-    serve(run_client_listeners(
+    start_engine(
         pool,
         ClientListenConfig {
             socks_listen: format!("0.0.0.0:{socks_port}"),
@@ -822,7 +824,7 @@ async fn authenticated_http_and_edge_proxies_never_leak_proxy_credentials_to_ori
             probe_egress_policy: loopback_policy,
             ..ClientListenConfig::default()
         },
-    ))
+    )
     .await;
 
     let http_proxy_addr: SocketAddr = format!("127.0.0.1:{http_port}").parse().unwrap();
