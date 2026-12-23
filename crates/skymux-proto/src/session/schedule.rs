@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use super::link::{Lane, Link, Sent, MIN_PIECE};
+use super::link::{Lane, Link, Sent, FIRST_WINDOW, MIN_PIECE};
 use crate::flow::ByteQueue;
 use crate::frame::{Frame, FrameType, HEADER_LEN};
 
@@ -114,11 +114,8 @@ impl State {
             return 0;
         };
         let size = HEADER_LEN + item.frame.payload.len();
-        for other in item.lanes.iter().filter(|l| **l != lane) {
-            if let Some(l) = self.lanes.get_mut(other) {
-                l.in_flight = l.in_flight.saturating_sub(size);
-            }
-        }
+        let others = item.lanes.iter().filter(|l| **l != lane);
+        self.off_the_books(others, size);
         if item.eager && item.lanes.first() != Some(&lane) {
             self.rescued += 1;
         }
@@ -132,6 +129,15 @@ impl State {
             stream.changed.notify_waiters();
         }
         size
+    }
+
+    /// Stops counting a forgotten item as on its way. Its acknowledgement no longer tells its size.
+    fn off_the_books<'a>(&mut self, lanes: impl Iterator<Item = &'a u32>, size: usize) {
+        for lane in lanes {
+            if let Some(l) = self.lanes.get_mut(lane) {
+                l.in_flight = l.in_flight.saturating_sub(size);
+            }
+        }
     }
 
     pub(super) fn lose_lane(&mut self, lane: u32) {
@@ -239,6 +245,7 @@ impl State {
             return true;
         }
         let item = self.items.remove(&id).expect("just found");
+        self.off_the_books(item.lanes.iter(), HEADER_LEN + item.frame.payload.len());
         self.forget_bytes(&item.frame);
         false
     }
@@ -399,10 +406,14 @@ impl State {
         }
     }
 
-    /// Leaves new data to a carrier that has less on the way and is ready for more. A connection
-    /// may accept everything at once, and would hold up everything if it froze.
+    /// Leaves new data to a carrier that has less on the way and is ready for more, once this one
+    /// has its share. A connection may accept everything at once, and would hold up everything if
+    /// it froze. Smaller shares recover worse from lost packets.
     fn yields(&mut self, lane: u32, now: Instant) -> bool {
         let mine = self.lanes[&lane].in_flight;
+        if mine < self.link.page_limit().min(4 * FIRST_WINDOW) / 4 {
+            return false;
+        }
         let others = self.lanes.iter_mut().filter(|(other, l)| {
             **other != lane && !l.writing && !l.is_late(now) && l.in_flight + MIN_PIECE <= mine
         });

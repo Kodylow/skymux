@@ -286,10 +286,14 @@ async fn connections_that_accept_everything_still_share_a_page() {
             async move { all_from(&outbox, lane).await.len() },
         ));
     }
+    let mut used = 0;
     for writer in writers {
         let pieces = writer.await.unwrap();
-        assert!((1..=4).contains(&pieces), "{pieces} on one connection");
+        // A quarter of the 80 KB a page may have on the way, and the piece that crosses it.
+        assert!(pieces <= 6, "{pieces} on one connection");
+        used += usize::from(pieces > 0);
     }
+    assert!(used >= 4, "only {used} connections used");
 }
 
 #[tokio::test(start_paused = true)]
@@ -400,4 +404,20 @@ async fn waiting_acknowledgements_do_not_look_like_a_slow_link() {
         "{:?}",
         start.elapsed()
     );
+}
+
+/// A connection that was silent for a while must not look full for good, or everything stops.
+#[tokio::test(start_paused = true)]
+async fn pieces_of_a_closed_stream_leave_no_trace() {
+    let outbox = Outbox::new(1 << 24, true);
+    (0..2).for_each(|lane| outbox.open_lane(lane));
+    let page = outbox.stream(1, 1 << 24, None);
+    page.write(body(40_000).into()).unwrap();
+    let sent = all_from(&outbox, 0).await.len();
+    assert!(outbox.in_flight(0) > 0);
+    page.close();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    all_from(&outbox, 1).await;
+    outbox.acknowledge(0, sent as u64, Duration::ZERO);
+    assert_eq!(outbox.in_flight(0), 0);
 }
