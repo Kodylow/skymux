@@ -10,6 +10,7 @@ use url::Url;
 
 /// Descriptions are about 1 KB, some with an icon inside.
 const MAX_BYTES: usize = 128 * 1024;
+const MAX_JSON_BYTES: usize = 256 * 1024;
 /// The page's text waits for it, usually together with the stylesheets.
 const WAIT: Duration = Duration::from_millis(1500);
 /// Stands in for the words to search for while a template is read.
@@ -58,6 +59,8 @@ fn read_template(template: &str) -> Option<Described> {
 /// "https://a.example/search?q={search_term_string}"}`. Read as JSON, because sites also quote their
 /// visitors there.
 pub(super) fn in_json(data: &str) -> Option<Described> {
+    // Read, it takes many times the memory.
+    let data = Some(data).filter(|data| data.len() <= MAX_JSON_BYTES)?;
     find_action(&serde_json::from_str(data).ok()?)
 }
 

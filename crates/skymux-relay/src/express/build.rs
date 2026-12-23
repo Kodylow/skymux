@@ -171,7 +171,9 @@ pub(super) async fn readable_page(
     // The page, and what it says about the word if it answers a search.
     let simplify = move |body: &[u8], content_type: &str, address: &Url| {
         let page = html::simplify(body, content_type, address)?;
-        let answer = sought.as_ref().map(|word| Answer::read(&page.html, word));
+        let answer = sought
+            .as_ref()
+            .map(|word| Answer::read(&page.html, body, word));
         Some((page, answer))
     };
     let simplify_plain = simplify.clone();
