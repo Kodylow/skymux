@@ -11,7 +11,7 @@ use skymux_net::{tune_tcp_stream, EgressPolicy};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{copy_bidirectional, AsyncRead, AsyncWrite};
+use tokio::io::{copy, split, AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio_vsock::{VsockAddr, VsockStream};
@@ -20,6 +20,9 @@ use tracing::{debug, info};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(6);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long one end may keep a connection after the other has closed it. A website that never closes
+/// could otherwise use up all of them.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
 /// In each direction, so that neither can use up what the other needs.
 const MAX_CONNECTIONS: usize = 4096;
 
@@ -92,14 +95,13 @@ async fn pause_after(error: &std::io::Error) {
     tokio::time::sleep(Duration::from_millis(50)).await;
 }
 
-async fn let_in(mut device: TcpStream, enclave_cid: u32) -> Result<()> {
+async fn let_in(device: TcpStream, enclave_cid: u32) -> Result<()> {
     let _ = tune_tcp_stream(&device, None);
     let connecting = VsockStream::connect(VsockAddr::new(enclave_cid, PAGES_PORT));
-    let mut enclave = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
+    let enclave = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
         .await?
         .context("the enclave does not answer")?;
-    copy_bidirectional(&mut device, &mut enclave).await?;
-    Ok(())
+    carry_bytes(device, enclave).await
 }
 
 async fn let_out<S: AsyncRead + AsyncWrite + Unpin>(
@@ -111,7 +113,31 @@ async fn let_out<S: AsyncRead + AsyncWrite + Unpin>(
     let (host, port) = request.await??;
     let connected = connect(&host, port, policy, dns).await;
     vsock::answer(&mut enclave, connected.is_ok()).await?;
-    copy_bidirectional(&mut enclave, &mut connected?).await?;
+    carry_bytes(enclave, connected?).await
+}
+
+/// Both ways, until both ends have closed or one has for `CLOSE_TIMEOUT`.
+async fn carry_bytes(a: impl AsyncRead + AsyncWrite, b: impl AsyncRead + AsyncWrite) -> Result<()> {
+    let ((mut from_a, mut to_a), (mut from_b, mut to_b)) = (split(a), split(b));
+    let there = async {
+        copy(&mut from_a, &mut to_b).await?;
+        to_b.shutdown().await
+    };
+    let back = async {
+        copy(&mut from_b, &mut to_a).await?;
+        to_a.shutdown().await
+    };
+    tokio::pin!(there, back);
+    tokio::select! {
+        ended = &mut there => {
+            ended?;
+            tokio::time::timeout(CLOSE_TIMEOUT, back).await??;
+        }
+        ended = &mut back => {
+            ended?;
+            tokio::time::timeout(CLOSE_TIMEOUT, there).await??;
+        }
+    }
     Ok(())
 }
 
@@ -183,5 +209,16 @@ mod tests {
             assert_eq!(answer, b"\x00", "{host}");
             assert!(!was_visited, "{host}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_website_that_never_closes_does_not_keep_a_connection() {
+        let (enclave, bridge) = tokio::io::duplex(1024);
+        let (to_website, website) = tokio::io::duplex(1024);
+        let carrying = tokio::spawn(carry_bytes(bridge, to_website));
+        drop(enclave);
+        let ended = tokio::time::timeout(CLOSE_TIMEOUT * 2, carrying).await;
+        assert!(ended.is_ok(), "still carried");
+        drop(website);
     }
 }

@@ -29,6 +29,10 @@ const MAX_CLOCK_ERROR: Duration = Duration::from_secs(1);
 /// `_IOWR(0x0A, 0, struct nsm_raw)`.
 const NSM_CALL: u32 = 3 << 30 | (size_of::<NsmMessage>() as u32) << 16 | 0x0a << 8;
 
+/// `RNDRESEEDCRNG`. Without it, numbers written to the kernel count only from its next reseeding,
+/// which can be later than this program makes its key.
+const RESEED: u32 = 0x5207;
+
 /// The enclave that this program runs in.
 pub struct NitroEnclave(File);
 
@@ -66,7 +70,13 @@ impl NitroEnclave {
         match random {
             Some(Value::Bytes(random)) if random.len() >= 32 => {
                 let mut kernel = OpenOptions::new().write(true).open("/dev/urandom")?;
-                Ok(kernel.write_all(&random)?)
+                kernel.write_all(&random)?;
+                // SAFETY: this call takes no argument.
+                if unsafe { libc::ioctl(kernel.as_raw_fd(), RESEED as _, 0) } != 0 {
+                    return Err(io::Error::last_os_error())
+                        .context("make the kernel use the new random numbers");
+                }
+                Ok(())
             }
             _ => bail!("the enclave's hardware gave no random numbers"),
         }

@@ -29,7 +29,7 @@ So the operator learns about as much as from normal browsing through a relay. Hi
 It does not protect against:
 
 - **Amazon, or a flaw in its hardware.** The proof is only as good as the company that signs it. In 2025 researchers broke similar protection in Intel and AMD chips with physical access to the server ([TEE.fail](https://tee.fail/)).
-- **A flaw or a back door in the program itself.** The proof says which program runs, not that it is good. So the code is public, and [anyone can build the image](../deploy/enclave/README.md#build-the-image) and get the same hashes.
+- **A flaw or a back door in the program itself.** The proof says which program runs, not that it is good. So the code is public, and [anyone can build the image](../deploy/enclave/README.md#build-the-image) and get the same hashes. The page browser inside is the exception: it is a ready-made Chromium that Playwright distributes, checked by its hash but not built from source.
 - **Guessing from sizes.** The amount of data can hint at which page of a known site was opened.
 
 It is not end-to-end encryption: the page is readable inside the enclave.

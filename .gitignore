@@ -13,3 +13,4 @@ __pycache__/
 /mobile/ios/SkyMuxFFI.xcframework/
 /mobile/ios/build/
 /dist/
+/result

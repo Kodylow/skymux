@@ -4,14 +4,14 @@ Builds and tries the image that an AWS Nitro Enclave runs for [sealed Express](.
 
 ## Try it on real hardware
 
-You need an AWS account. The trial costs about **$0.33** for its full two hours, and then the server deletes itself.
+You need an AWS account. The trial costs about **$0.33** for its full two hours, and then the server shuts down and deletes itself.
 
 1. Download [trial.yaml](trial.yaml).
 2. Open [Create stack](https://us-east-1.console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/create) in the AWS console. Choose **Upload a template file** and pick `trial.yaml`.
 3. Name the stack `skymux-trial`. For **Commit**, paste the full id of the newest [commit](https://github.com/Kodylow/skymux/commits/main).
 4. Choose **Next** until you can choose **Submit**.
 5. Wait until the stack says `CREATE_COMPLETE`, which can take up to an hour. The result is on its **Outputs** tab.
-6. Choose **Delete** to remove everything at once. If you forget, the server still ends after two hours, and what stays costs nothing.
+6. Choose **Delete** to remove everything, and check that the stack disappears. If you forget, the server shuts itself down after two hours, and what stays costs nothing. A server that hangs can't do that and goes on costing money, so check that none is left under [Instances](https://us-east-1.console.aws.amazon.com/ec2/home?region=us-east-1#Instances:).
 
 The server builds the image from the public source, starts it, and loads five public pages through it, as a device would. It has no way in from the internet, no login key and no rights in your account.
 
@@ -36,7 +36,7 @@ With [Nix](https://nixos.org/download/) on an Intel or AMD computer with Linux:
 nix build github:Kodylow/skymux#sealed-express-image
 ```
 
-`result/` then holds the image, and `trust.json` with its hashes, for `skymux connect --sealed-express`. The same commit gives everyone the same hashes, so you can check that a hash you were given stands for the public source.
+`result/` then holds the image, and `trust.json` with its hashes, for `skymux connect --sealed-express`. The same commit gives everyone the same hashes, as two separate computers showed for commit 37cc07a, so you can check that a hash you were given stands for the public source. One part is not built from source: the page browser is a ready-made Chromium that [Playwright](https://playwright.dev/) distributes, and the build only checks that it is that exact file.
 
 | File | What it does |
 | --- | --- |
