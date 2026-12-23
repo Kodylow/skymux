@@ -35,6 +35,7 @@ const FULL_HELP: &str = concat!(
 Advanced
   keygen          Create certificates, for a relay that uses them instead of a token
   sealed-express  Load Express pages where even the server's owner can't read them (test version)
+  sealed-bridge   Connect that locked part of a server to the internet (test version)
 
 Options
   -h, --help      Show help. Add it after any command
@@ -367,12 +368,26 @@ pub(crate) struct RelayArgs {
 /// Options of `skymux sealed-express`.
 #[derive(clap::Args)]
 pub(crate) struct SealedExpressArgs {
-    /// Address to listen on, for the relay
-    #[arg(long, default_value = "0.0.0.0:8445")]
-    pub(crate) listen: String,
     /// The `chrome-headless-shell` that runs the scripts of pages which are blank without them
     #[arg(long, value_name = "PROGRAM")]
     pub(crate) express_browser: Option<PathBuf>,
+    /// Extra certificate authority for websites (testing only)
+    #[arg(long)]
+    pub(crate) edge_ca_cert: Option<PathBuf>,
+}
+
+/// Options of `skymux sealed-bridge`.
+#[derive(clap::Args)]
+pub(crate) struct SealedBridgeArgs {
+    /// The enclave's number (CID), as `nitro-cli describe-enclaves` shows it
+    #[arg(long, value_name = "NUMBER")]
+    pub(crate) enclave: u32,
+    /// Address for the relay to connect to. Whoever reaches it can load pages
+    #[arg(long, default_value = "127.0.0.1:8445")]
+    pub(crate) listen: String,
+    /// Let pages load from this server's own network (testing only)
+    #[arg(long)]
+    pub(crate) allow_private: bool,
 }
 
 /// Options of `skymux pair`.
@@ -481,9 +496,15 @@ pub(crate) enum Cmd {
 
     /// Load Express pages inside an AWS Nitro Enclave, where not even its owner can read them
     ///
-    /// Test version: it has not run on real hardware yet. Point a relay at it with
-    /// `skymux relay --sealed-express HOST:PORT`.
+    /// Test version: it has not run on real hardware yet. deploy/enclave builds an image that
+    /// starts this, and `skymux sealed-bridge` connects it.
     SealedExpress(SealedExpressArgs),
+
+    /// Connect an enclave that runs `skymux sealed-express` to its relay and to the internet
+    ///
+    /// Runs on the server around the enclave, and cannot read what it carries. Point a relay at it
+    /// with `skymux relay --sealed-express HOST:PORT`.
+    SealedBridge(SealedBridgeArgs),
 
     /// Get a 6-digit code to connect a device
     Pair(PairArgs),

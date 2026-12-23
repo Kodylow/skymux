@@ -5,6 +5,9 @@ use anyhow::{Context, Result};
 use skymux_client::recorder::{record, store, Plan, Step, Summary, Targets, MAX_DATA_MB};
 use std::time::{Duration, UNIX_EPOCH};
 
+/// Gain from several connections below which a relay has little to offer.
+const WORTH_A_RELAY: f64 = 1.5;
+
 /// Measures once and saves the record. Only the result goes to standard output.
 pub(crate) async fn run_record(note: Option<String>, json: bool) -> Result<()> {
     let dir = saved::folder()?.join("wifi-records");
@@ -102,6 +105,15 @@ fn lines(s: &Summary) -> Vec<String> {
         format!("Ports open     {}", ports(&s.ports_open)),
         format!("Ports blocked  {}", ports(&s.ports_blocked)),
     ];
+    if let (Some(one @ 0.01..), Some(eight)) = (s.download_one_connection_mbps, s.download_mbps) {
+        let gain = eight / one;
+        lines.push(if gain >= WORTH_A_RELAY {
+            format!("Eight connections were {gain:.1} times as fast as one, so a relay may help on this Wi-Fi.")
+        } else {
+            "One connection was about as fast as eight, so a relay may not make downloads faster here."
+                .to_string()
+        });
+    }
     if s.handshakes_answered_early {
         lines.push("Something on the way answers connections before the server does.".to_string());
     }

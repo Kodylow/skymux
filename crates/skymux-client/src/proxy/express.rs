@@ -10,6 +10,7 @@
 mod address;
 mod page;
 mod receive;
+mod recent;
 mod save;
 mod sealed;
 
@@ -20,6 +21,7 @@ use page::{describe_age, escape, live_bar, local_link, notice, saved_bar, send_s
 use page::{KnownPieces, Output, PageWriter};
 pub(crate) use receive::ExpressRoute;
 use receive::{receive_page, Reader};
+pub(crate) use recent::RecentPages;
 pub(crate) use save::save_page;
 pub use save::{is_page_saved, SaveError};
 use save::{on_disk, refresh};
@@ -90,7 +92,8 @@ struct FormPage<'a> {
 impl FormPage<'_> {
     fn render(&self) -> String {
         let save = if self.can_save {
-            "<button class=\"second\" formaction=\"/save\" formmethod=\"post\">Save for the flight</button>"
+            "<button class=\"second\" formaction=\"/save\" formmethod=\"post\">Save for the flight</button>\
+             <p class=\"hint\">Saving can take up to a minute.</p>"
         } else {
             ""
         };
@@ -123,6 +126,15 @@ fn open_button(href: &str, label: &str) -> String {
 
 fn full_page_button(url: &Url) -> String {
     open_button(url.as_str(), "Open the full page")
+}
+
+/// Goes straight to the search engine, because what someone looks for is not the relay's business.
+fn search_button(typed: &str) -> String {
+    let query: String = url::form_urlencoded::byte_serialize(typed.as_bytes()).collect();
+    open_button(
+        &format!("https://duckduckgo.com/?q={query}"),
+        "Search the web",
+    )
 }
 
 /// A button that asks the proxy to do something, about the page at `url` if there is one.
@@ -169,6 +181,7 @@ pub(crate) struct LocalPages {
     /// The way to the relay, if SkyMux is using one.
     pub(crate) route: Option<ExpressRoute>,
     pub(crate) saved: Option<SavedPages>,
+    pub(crate) recent: RecentPages,
 }
 
 /// A request for the local proxy's own address.
@@ -336,8 +349,9 @@ impl LocalPages {
                 let page = FormPage {
                     status: "400 Bad Request",
                     title: "That is not a web address",
-                    message: "Check the address and try again. It should look like example.com.",
+                    message: "Check the address, or search the web for it instead.",
                     typed,
+                    action: search_button(typed),
                     ..FormPage::default()
                 };
                 return Ok(Some(page.render()));
@@ -369,10 +383,19 @@ impl LocalPages {
             return Ok(Some(page.render()));
         };
         let bar = live_bar(&url, self.saved.is_some());
-        let mut page = PageWriter::new(Output::Browser { local, bar }, KnownPieces::default())?;
+        // A sealed server's own operator sees sizes, which would show who has been on a site before.
+        let recent = matches!(route, ExpressRoute::Relay(_)).then_some(&self.recent);
+        let site = url.host_str().unwrap_or("");
+        let had = recent.map_or(Vec::new(), |recent| recent.of(site));
+        let known = KnownPieces::of(&had);
+        let seen = Vec::new();
+        let mut page = PageWriter::new(Output::Browser { local, bar, seen }, known)?;
         let address = relay_address(&url);
-        let received = receive_page(&mut page, route, &address, &reader, Vec::new(), GIVE_UP);
-        Ok(received.await?.as_ref().map(|reply| match reply {
+        let received = receive_page(&mut page, route, &address, &reader, GIVE_UP).await;
+        if let Some(recent) = recent {
+            recent.add(site, page.into_seen());
+        }
+        Ok(received?.as_ref().map(|reply| match reply {
             ExpressReply::OpenOriginal { url: to } => {
                 // Only ever a web address, whatever the relay says.
                 let to = Url::parse(to).ok();
@@ -466,6 +489,11 @@ mod tests {
         assert!(!ask("/page?url=x", "127.0.0.1:9090"));
         assert!(!ask("/other", "127.0.0.1:8080"));
         assert!(!ask("http://127.0.0.1:8080/", "127.0.0.1:8080"));
+    }
+
+    #[test]
+    fn a_search_keeps_every_character() {
+        assert!(search_button("cats & \"dogs\"").contains("?q=cats+%26+%22dogs%22\""));
     }
 
     #[test]

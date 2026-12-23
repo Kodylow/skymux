@@ -16,7 +16,7 @@ members = [
 # `version` is the only place a release number is written by hand. Everything else (the CLI, the
 # relay, the apps, the packages) reads it from here; see `scripts/version.sh`.
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
@@ -39,13 +39,13 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-pki-types = { version = "1.9", features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-skymux-client = { path = "crates/skymux-client", version = "0.7.0" }
-skymux-core = { path = "crates/skymux-core", version = "0.7.0" }
-skymux-net = { path = "crates/skymux-net", version = "0.7.0" }
-skymux-proto = { path = "crates/skymux-proto", version = "0.7.0" }
-skymux-tun = { path = "crates/skymux-tun", version = "0.7.0" }
-skymux-relay = { path = "crates/skymux-relay", version = "0.7.0" }
-skymux-service = { path = "crates/skymux-service", version = "0.7.0" }
+skymux-client = { path = "crates/skymux-client", version = "0.8.0" }
+skymux-core = { path = "crates/skymux-core", version = "0.8.0" }
+skymux-net = { path = "crates/skymux-net", version = "0.8.0" }
+skymux-proto = { path = "crates/skymux-proto", version = "0.8.0" }
+skymux-tun = { path = "crates/skymux-tun", version = "0.8.0" }
+skymux-relay = { path = "crates/skymux-relay", version = "0.8.0" }
+skymux-service = { path = "crates/skymux-service", version = "0.8.0" }
 socket2 = "0.5"
 mimalloc = { version = "3", default-features = false }
 smallvec = { version = "1.13", features = ["union"] }

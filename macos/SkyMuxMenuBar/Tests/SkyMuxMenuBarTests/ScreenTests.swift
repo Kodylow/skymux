@@ -61,6 +61,26 @@ final class ScreenTests: XCTestCase {
         XCTAssertTrue(express.offersExpress)
         screens.append(("express", express))
 
+        XCTAssertFalse(express.offersSavedPages)
+        let offline = model(.noInternet)
+        offline.previewSavedPages()
+        XCTAssertTrue(offline.offersSavedPages)
+        screens.append(("saved-pages", offline))
+
+        let landed = model(.off)
+        landed.previewLastTrip(Trip(minutes: 130, stuckReplaced: 14, ended: Date()))
+        screens.append(("last-trip", landed))
+        let onPlane = model(.off)
+        onPlane.offer(on: Flight(airline: "Southwest", number: "WN 1234"))
+        XCTAssertEqual(onPlane.notice, .onPlane(airline: "Southwest"))
+        screens.append(("on-plane", onPlane))
+        for page in [Page.getBoost, .settings] {
+            let switched = model(.off, page, boost: .skymux)
+            switched.previewBoost(own)
+            switched.page = page
+            screens.append((page == .settings ? "settings-previous-server" : "get-boost-previous-server", switched))
+        }
+
         for (name, model) in screens {
             for appearance in [NSAppearance.Name.aqua, .darkAqua] {
                 let image = try draw(RootView(model: model), appearance)
@@ -94,6 +114,34 @@ final class ScreenTests: XCTestCase {
         XCTAssertEqual(model.page, .ownServer)
         XCTAssertEqual(model.codeDraft, "482-917")
         XCTAssertNil(model.boostServer)
+    }
+
+    func testSwitchingBackSwapsThePassAndTheOwnServer() {
+        let model = model(.off, boost: .skymux)
+        XCTAssertNil(model.previousServer)
+        model.previewBoost(own)
+        XCTAssertEqual(model.previousServer, .skymux)
+        model.usePreviousServer()
+        XCTAssertEqual(model.boostServer, .skymux)
+        XCTAssertEqual(model.previousServer, own)
+        // The choice survives a restart.
+        XCTAssertEqual(AppModel(secrets: secrets, defaults: defaults).previousServer, own)
+    }
+
+    func testAnEndedPassIsNotOfferedAgain() {
+        let model = model(.off, boost: .skymux, pass: Pass(expires: Date().addingTimeInterval(-60)))
+        model.previewBoost(own)
+        XCTAssertNil(model.previousServer)
+    }
+
+    func testOneFlightGetsOneOffer() {
+        let model = model(.off)
+        let flight = Flight(airline: "Delta", number: "1234")
+        model.offer(on: flight)
+        XCTAssertEqual(model.notice, .onPlane(airline: "Delta"))
+        model.notice = nil
+        model.offer(on: flight)
+        XCTAssertNil(model.notice)
     }
 
     func testExpressExplainsWhyALinkDidNotOpen() async {

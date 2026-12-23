@@ -383,6 +383,65 @@ class CredentialStoreTest {
         }
     }
 
+    // --- Switching back to the server before this one ---
+
+    private fun newStore() =
+        CredentialStore(FakeSharedPreferences(), File(tempFolder.root, "pki"), newAes256Key().let { { it } }, JvmPosixFileOps())
+
+    @Test
+    fun usePrevious_swapsBothServersWithTheirSecrets() {
+        val store = newStore()
+        store.saveWsPairing("wss://home.example.com/mux", "home.example.com", "home-token", TEST_SPKI_PIN_B64)
+        assertNull(store.previousAddress())
+        store.saveWsPairing("wss://skymux.example.com/mux", "skymux.example.com", "pass-code")
+
+        store.usePrevious()
+        val home = store.loadConfig()!!
+        assertEquals("wss://home.example.com/mux", home.relay)
+        assertEquals("home.example.com", home.serverName)
+        assertEquals("home-token", home.authToken)
+        assertEquals("sha256/$TEST_SPKI_PIN_B64", home.relaySpkiPinSha256)
+
+        store.usePrevious()
+        val pass = store.loadConfig()!!
+        assertEquals("wss://skymux.example.com/mux", pass.relay)
+        assertEquals("pass-code", pass.authToken)
+        assertNull(pass.relaySpkiPinSha256)
+        assertEquals("wss://home.example.com/mux", store.previousAddress())
+    }
+
+    @Test
+    fun aNewCodeForTheSameServerKeepsTheOneBeforeIt() {
+        val store = newStore()
+        store.saveWsPairing("wss://home.example.com/mux", "home.example.com", "home-token")
+        store.saveWsPairing("wss://skymux.example.com/mux", "skymux.example.com", "old-pass")
+        store.saveWsPairing("wss://skymux.example.com/mux", "skymux.example.com", "new-pass")
+        assertEquals("wss://home.example.com/mux", store.previousAddress())
+    }
+
+    @Test
+    fun usePrevious_afterACertificateServerForgetsIt() {
+        val store = newStore()
+        store.saveWsPairing("wss://home.example.com/mux", "home.example.com", "home-token")
+        store.saveMtlsPairing("203.0.113.10:4433", "localhost", TEST_CA_PEM, TEST_CLIENT_CERT_PEM, TEST_CLIENT_KEY_PEM)
+        assertFalse(store.canComeBack())
+
+        store.usePrevious()
+        assertEquals("home-token", store.loadConfig()!!.authToken)
+        assertNull(store.previousAddress())
+        assertFalse(File(store.pkiDir, CredentialStore.FILE_CLIENT_KEY).exists())
+    }
+
+    @Test
+    fun clearRelay_forgetsThePreviousServerToo() {
+        val store = newStore()
+        store.saveWsPairing("wss://home.example.com/mux", "home.example.com", "home-token")
+        store.saveWsPairing("wss://skymux.example.com/mux", "skymux.example.com", "pass-code")
+        store.clearRelay()
+        assertNull(store.previousAddress())
+        assertFalse(store.hasRelay())
+    }
+
     // --- Token encryption, decryption, and legacy plaintext migration ---
 
     @Test

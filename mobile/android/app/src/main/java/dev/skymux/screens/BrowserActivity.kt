@@ -24,7 +24,9 @@ import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebStorage
@@ -35,6 +37,7 @@ import android.widget.FrameLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 import androidx.webkit.PrerenderException
 import androidx.webkit.PrerenderOperationCallback
@@ -76,6 +79,10 @@ class BrowserActivity : Page() {
     /** A page was asked for and hasn't arrived. Without this, an address change is the site's own. */
     private var expectsPage = false
     private var upgraded: String? = null
+
+    /** The page the message is about, if it can be tried again. */
+    private var failed: String? = null
+    private var pickedFiles: ValueCallback<Array<Uri>>? = null
     private var loading: CancellationSignal? = null
     private var aheadUrl: String? = null
 
@@ -108,6 +115,8 @@ class BrowserActivity : Page() {
         }
         onTap(R.id.back) { finish() }
         onTap(R.id.menu) { showMenu() }
+        onTap(R.id.retry) { failed?.let(::go) }
+        onTap(R.id.retry_express) { failed?.let { share(it, ExpressActivity::class.java) } }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { goBack() }
         }
@@ -167,7 +176,12 @@ class BrowserActivity : Page() {
 
     override fun goBack() {
         val view = web
-        if (view?.url != null && findViewById<View>(R.id.browser_message).visibility == View.VISIBLE) {
+        if (view != null && failed != null && view.url == failed && view.canGoBack()) {
+            // Behind the message is the WebView's own error page, so skip that too.
+            showMessage(null)
+            expectsPage = true
+            view.goBack()
+        } else if (view?.url != null && view.url != failed && findViewById<View>(R.id.browser_message).visibility == View.VISIBLE) {
             showMessage(null) // The page that didn't open never replaced the one behind the message.
             expectsPage = false
             showAddress()
@@ -203,10 +217,35 @@ class BrowserActivity : Page() {
 
             // Android would copy these into the system log, and problem reports include that log.
             override fun onConsoleMessage(message: ConsoleMessage) = true
+
+            override fun onShowFileChooser(
+                view: WebView, picked: ValueCallback<Array<Uri>>, params: FileChooserParams,
+            ): Boolean = pickFiles(picked, params)
         }
         view.setDownloadListener { url, _, _, _, _ -> if (url.startsWith("https://")) openWeb(url) }
         view.setOnScrollChangeListener { _, _, _, _, _ -> readAhead.scrolled() }
         return view
+    }
+
+    private fun pickFiles(picked: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean {
+        pickedFiles?.onReceiveValue(null)
+        pickedFiles = null
+        return try {
+            @Suppress("DEPRECATION") // Its replacement needs the androidx activity library.
+            startActivityForResult(params.createIntent(), PICK_FILES)
+            pickedFiles = picked
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        }
+    }
+
+    @Deprecated("Its replacement needs the androidx activity library.")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != PICK_FILES) return
+        // The page can't ask again until it has an answer, even if nothing was picked.
+        pickedFiles?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data))
+        pickedFiles = null
     }
 
     private fun forget(view: WebView) {
@@ -329,13 +368,18 @@ class BrowserActivity : Page() {
             }
         }
 
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (request.isForMainFrame) showFailure(R.string.browser_failed, request.url.toString())
+        }
+
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             handler.cancel()
             // Also called for pictures and scripts, which are only left out.
-            if (error.url == view.url || expectsPage) showMessage(R.string.browser_not_secure)
+            if (error.url == view.url || expectsPage) showFailure(R.string.browser_not_secure, error.url)
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            Toast.makeText(this@BrowserActivity, R.string.browser_closed, Toast.LENGTH_LONG).show()
             finish()
             return true
         }
@@ -362,7 +406,15 @@ class BrowserActivity : Page() {
         if (address.text.toString() != url) address.setText(url)
     }
 
-    private fun showMessage(text: Int?) {
+    private fun showFailure(text: Int, url: String) {
+        readAhead.stop()
+        showMessage(text, url)
+    }
+
+    private fun showMessage(text: Int?, page: String? = null) {
+        failed = page
+        findViewById<View>(R.id.retry).show(page != null)
+        findViewById<View>(R.id.retry_express).show(page != null && canExpress)
         findViewById<View>(R.id.browser_message).show(text != null)
         web?.show(text == null)
         findViewById<TextView>(R.id.browser_text).setTextOrHide(text?.let(::getString))
@@ -425,6 +477,7 @@ class BrowserActivity : Page() {
 
     private companion object {
         const val TAG = "SkyMux"
+        const val PICK_FILES = 1
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         val APP_SCHEMES = setOf("mailto", "tel", "sms", "geo", "market")
         val PAGE_SCHEMES = setOf("about", "blob", "data")

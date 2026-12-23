@@ -179,6 +179,13 @@ async fn pages_arrive_and_the_relay_cannot_read_them() {
     assert!(page.contains(SECRET) && page.contains("the-end"));
     assert_eq!(page.matches("</body>").count(), 1);
 
+    // A page that cost less the second time would tell whoever counts bytes that it was the second.
+    let before = cable.seen.lock().unwrap().len();
+    let page = browser.express(&format!("https://{site}/{SECRET}")).await;
+    assert!(page.contains("the-end"));
+    let cost = cable.seen.lock().unwrap().len() - before;
+    assert!(cost * 10 > seen.len() * 9, "{cost} of {} bytes", seen.len());
+
     // The computer around the service could read this.
     let page = browser.express(&format!("http://{site}/")).await;
     assert!(page.contains("not encrypted"), "{page}");

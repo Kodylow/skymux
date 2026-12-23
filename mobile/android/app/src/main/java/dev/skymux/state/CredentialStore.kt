@@ -140,9 +140,58 @@ class CredentialStore internal constructor(
     /** The saved server's address, without touching the encrypted token. */
     fun relayAddress(): String? = prefs.getString(KEY_RELAY, null)?.trim()?.takeIf { it.isNotEmpty() }
 
-    /** Forgets the saved server and its credentials. SkyMux keeps working without it. */
+    /** The server used before this one, which [usePrevious] goes back to. */
+    fun previousAddress(): String? = prefs.getString(KEY_PREVIOUS_RELAY, null)
+
+    /** False for servers with certificate files, because only one set of those is kept. */
+    fun canComeBack(): Boolean = isWebSocket(relayAddress())
+
+    /** Swaps the saved server with the one before it, and turns Boost on. */
+    fun usePrevious() {
+        val relay = previousAddress() ?: return
+        val serverName = prefs.getString(KEY_PREVIOUS_SERVER_NAME, null)
+        val token = prefs.getString(KEY_PREVIOUS_TOKEN_ENC, null)
+        val pin = prefs.getString(KEY_PREVIOUS_SPKI_PIN, null)
+        prefs.edit()
+            .keepCurrentFor(relay)
+            .putOrRemove(KEY_RELAY, relay)
+            .putOrRemove(KEY_SERVER_NAME, serverName)
+            .putOrRemove(KEY_AUTH_TOKEN_ENC, token)
+            .putOrRemove(KEY_SPKI_PIN, pin)
+            .putString(KEY_MODE, MODE_RELAY)
+            .apply()
+        clearMtlsKeyMaterial()
+    }
+
+    /** Remembers the saved server before [next] takes its place. The token stays encrypted. */
+    private fun SharedPreferences.Editor.keepCurrentFor(next: String): SharedPreferences.Editor {
+        val current = relayAddress()
+        return when {
+            // A new code for the same server replaces nothing.
+            current == next -> this
+            current != null && isWebSocket(current) ->
+                putString(KEY_PREVIOUS_RELAY, current)
+                    .putOrRemove(KEY_PREVIOUS_SERVER_NAME, prefs.getString(KEY_SERVER_NAME, null))
+                    .putOrRemove(KEY_PREVIOUS_TOKEN_ENC, prefs.getString(KEY_AUTH_TOKEN_ENC, null))
+                    .putOrRemove(KEY_PREVIOUS_SPKI_PIN, prefs.getString(KEY_SPKI_PIN, null))
+            next == previousAddress() -> forgetPrevious()
+            else -> this
+        }
+    }
+
+    private fun SharedPreferences.Editor.forgetPrevious(): SharedPreferences.Editor =
+        remove(KEY_PREVIOUS_RELAY)
+            .remove(KEY_PREVIOUS_SERVER_NAME)
+            .remove(KEY_PREVIOUS_TOKEN_ENC)
+            .remove(KEY_PREVIOUS_SPKI_PIN)
+
+    private fun SharedPreferences.Editor.putOrRemove(key: String, value: String?): SharedPreferences.Editor =
+        if (value == null) remove(key) else putString(key, value)
+
+    /** Forgets every saved server and its credentials. SkyMux keeps working without them. */
     fun clearRelay() {
         prefs.edit()
+            .forgetPrevious()
             .remove(KEY_RELAY)
             .remove(KEY_SERVER_NAME)
             .remove(KEY_AUTH_TOKEN_ENC)
@@ -168,6 +217,7 @@ class CredentialStore internal constructor(
         val encryptedToken = encryptToken(authToken)
 
         val editor = prefs.edit()
+            .keepCurrentFor(relay)
             .putString(KEY_RELAY, relay)
             .putString(KEY_SERVER_NAME, serverName)
             .putString(KEY_AUTH_TOKEN_ENC, encryptedToken)
@@ -212,6 +262,7 @@ class CredentialStore internal constructor(
         writeOwnerOnlyFile(File(pkiDir, FILE_CLIENT_KEY), clientKeyPem, posixFileOps)
 
         prefs.edit()
+            .keepCurrentFor(relay)
             .putString(KEY_RELAY, relay)
             .putString(KEY_SERVER_NAME, serverName)
             .putString(KEY_MODE, MODE_RELAY)
@@ -280,6 +331,10 @@ class CredentialStore internal constructor(
         internal const val KEY_SERVER_NAME = "server_name"
         internal const val KEY_AUTH_TOKEN_ENC = "auth_token_enc"
         internal const val KEY_SPKI_PIN = "relay_spki_pin_sha256"
+        internal const val KEY_PREVIOUS_RELAY = "previous_relay"
+        internal const val KEY_PREVIOUS_SERVER_NAME = "previous_server_name"
+        internal const val KEY_PREVIOUS_TOKEN_ENC = "previous_auth_token_enc"
+        internal const val KEY_PREVIOUS_SPKI_PIN = "previous_relay_spki_pin_sha256"
         internal const val KEY_EDGE_ENABLED = "edge_enabled"
         internal const val KEY_MODE = "connection_mode"
         internal const val KEY_PENDING_PASS_ENC = "pending_pass_enc"
@@ -318,6 +373,9 @@ class CredentialStore internal constructor(
             keyGenerator.init(spec)
             return keyGenerator.generateKey()
         }
+
+        private fun isWebSocket(relay: String?): Boolean =
+            relay != null && relay.lowercase(Locale.US).startsWith("wss://")
 
         private fun containsControlChar(value: String): Boolean =
             value.any { it.code < 0x20 || it.code == 0x7F }
