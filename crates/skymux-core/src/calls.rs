@@ -72,7 +72,7 @@ async fn connect(relay: SocketAddr) -> std::io::Result<UdpSocket> {
 
 impl CallLink {
     /// Finds out whether `path` works, and uses it if so. `relay` is where the carriers connect.
-    pub(crate) fn start(path: &CallPath, relay: SocketAddr) -> Self {
+    pub(crate) fn open(path: &CallPath, relay: SocketAddr) -> Self {
         let now = Instant::now();
         let state = Arc::new(Mutex::new(State {
             end: CallEnd::device(path),
