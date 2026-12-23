@@ -444,6 +444,11 @@ impl Arrivals {
 
     /// The oldest piece of a carrier arrives, and took `rtt` there and back.
     fn arrive(&mut self, lane: usize, rtt: Duration) {
+        self.arrive_at(lane, rtt, None);
+    }
+
+    /// The same, with the time of its arrival on the other end's clock.
+    fn arrive_at(&mut self, lane: usize, rtt: Duration, clock: Option<Duration>) {
         let l = &mut self.lanes[lane];
         let sent = l.sent.pop_front().unwrap();
         l.delivered(Self::PIECE, sent.at + rtt);
@@ -451,7 +456,8 @@ impl Arrivals {
             lane: lane as u32,
             sent,
             rtt,
-            clock: None,
+            clock,
+            oldest_at: sent.at,
             bytes: Self::PIECE,
             in_flight: self.lanes.iter().map(|l| l.in_flight).sum(),
             lanes: self.lanes.len(),
@@ -472,6 +478,22 @@ async fn two_pieces_that_arrive_together_do_not_make_a_link_fast() {
     }
     let limit = seen.link.bulk_limit();
     assert!((150_000..350_000).contains(&limit), "{limit}");
+}
+
+/// Every carrier brings its own reports, so they come in any order.
+#[tokio::test(start_paused = true)]
+async fn reports_out_of_order_do_not_make_a_link_fast() {
+    let mut seen = Arrivals::new(8);
+    let start = Instant::now();
+    (0..PROBE_PIECES).for_each(|lane| seen.send(lane, start));
+    // The 91 ms that 0.36 Mbps takes for each piece.
+    let took = |lane: usize| Duration::from_millis(91) * lane as u32;
+    for (i, lane) in [3, 5, 1, 0, 2, 4].into_iter().enumerate() {
+        let rtt = 2 * LINK + took(PROBE_PIECES + i);
+        seen.arrive_at(lane, rtt, Some(LINK + took(lane)));
+    }
+    let limit = seen.link.bulk_limit();
+    assert!(limit <= FIRST_WINDOW * 3 / 2, "{limit}");
 }
 
 /// One carrier loses a packet of every piece. The other delivers what was sent later, which shows
