@@ -62,6 +62,20 @@ char *skymux_run_ab_probe(const char *target_url, uint32_t rounds);
  */
 char *skymux_last_error(void);
 
+/** The device has no usable network. Reconnect attempts pause until another event arrives. */
+#define SKYMUX_NETWORK_LOST 0
+/** The device moved to a different network. Connections from the old one are replaced now. */
+#define SKYMUX_NETWORK_CHANGED 1
+/** The device woke, or its network became usable. Connections are checked now. */
+#define SKYMUX_DEVICE_WOKE 2
+
+/**
+ * Tell the running engine about a network or power change, so that it recovers at once
+ * instead of waiting for timeouts. Returns without blocking, and does nothing when the
+ * engine is stopped or `event` is not one of the values above.
+ */
+void skymux_network_event(int32_t event);
+
 /**
  * Stop the embedded SkyMux daemon and release all carrier connections.
  */
