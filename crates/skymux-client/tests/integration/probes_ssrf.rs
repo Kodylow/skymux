@@ -348,6 +348,7 @@ async fn edge_probe_pins_validated_ip_preserves_host_and_respects_relay_policy()
     .await;
 
     let parsed_divergent = ParsedProbeUrl {
+        https: false,
         host: "client-only-dns.invalid".to_string(),
         port: origin_addr.port(),
         path: "/host-check".to_string(),
@@ -535,6 +536,7 @@ async fn diagnostics_probe_enforces_total_deadline_on_trickling_origin_and_stall
 
     let t1 = Instant::now();
     let parsed_ok = ParsedProbeUrl {
+        https: false,
         host: origin_addr.ip().to_string(),
         port: origin_addr.port(),
         path: "/ok".to_string(),
