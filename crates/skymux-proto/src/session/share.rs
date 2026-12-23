@@ -41,11 +41,13 @@ pub(super) struct Round {
     pub(super) bytes: usize,
     /// Its shortest round trip.
     pub(super) rtt: Duration,
+    /// The same without what acknowledgements waited on their way back.
+    pub(super) there: Duration,
     /// As much as allowed was on the way.
     pub(super) full: bool,
     /// Everything waited, though what this end sends would not explain a queue.
     pub(super) waited: bool,
-    /// What may be on the way without this module.
+    /// What may be on the way there without this module.
     pub(super) limit: usize,
 }
 
@@ -129,7 +131,7 @@ impl Share {
             State::Alone { until } => {
                 if keeps_waiting && steady && until.is_none_or(|at| at <= now) {
                     // What is on the way already, which may be more than would be allowed.
-                    let on_way = (rate * round.rtt.as_secs_f64()) as usize;
+                    let on_way = (rate * round.there.as_secs_f64()) as usize;
                     let from = on_way.max(round.limit);
                     self.test(round, rate, from, FIRST_STEP, None);
                 }

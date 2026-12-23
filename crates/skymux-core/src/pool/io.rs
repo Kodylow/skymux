@@ -101,7 +101,7 @@ impl CarrierPool {
 
                 match frame.frame_type {
                     FrameType::Ack => {
-                        outbox.acknowledge(frame.stream_id, frame.offset, frame.held())
+                        outbox.acknowledge(frame.stream_id, frame.offset, frame.arrival())
                     }
                     FrameType::LaneClosed => outbox.lane_closed(frame.stream_id, frame.offset),
                     FrameType::LaneStalled => outbox.lane_stalled(frame.stream_id, frame.offset),

@@ -323,7 +323,9 @@ where
                     outbox.send_on(lane, Frame::pong(frame.payload));
                 }
                 FrameType::Join => return Err(anyhow!("carrier joined a session too late")),
-                FrameType::Ack => outbox.acknowledge(frame.stream_id, frame.offset, frame.held()),
+                FrameType::Ack => {
+                    outbox.acknowledge(frame.stream_id, frame.offset, frame.arrival())
+                }
                 FrameType::LaneClosed => outbox.lane_closed(frame.stream_id, frame.offset),
                 FrameType::LaneStalled => outbox.lane_stalled(frame.stream_id, frame.offset),
                 FrameType::Call => outbox.call_changed(frame.offset),
