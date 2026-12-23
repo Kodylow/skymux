@@ -39,7 +39,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 - `skymux connect --whole-mac` sends all of a Mac's traffic through SkyMux and puts the Mac's own
   proxy settings back when SkyMux stops.
 - `skymux connect` says when the relay stops answering and when it is back.
-- The iPhone app opens Express pages from its main screen while Boost is on.
+- The iPhone app opens Express pages from its main screen while Boost is on, and "Open in Express" in
+  Safari's share sheet opens the page you are on.
 - Every release archive includes the licences of the open-source libraries SkyMux is built from.
 - Direct Mode on a computer has the same dashboard, speed check, problem report and Wi-Fi sharing
   as a relay connection.
