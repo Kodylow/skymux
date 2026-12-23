@@ -2,7 +2,15 @@
 name = "skymux-client"
 version.workspace = true
 edition.workspace = true
+description = "Local SOCKS5 and HTTP proxy, Direct Mode and dashboard for SkyMux"
+rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["satellite", "proxy", "socks5", "latency"]
+categories = ["network-programming"]
 
 [dependencies]
 anyhow.workspace = true
@@ -12,8 +20,8 @@ ring.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-skymux-core = { path = "../skymux-core" }
-skymux-proto = { path = "../skymux-proto" }
+skymux-core.workspace = true
+skymux-proto.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 tracing.workspace = true
@@ -24,4 +32,4 @@ zstd.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
-skymux-relay = { path = "../skymux-relay" }
+skymux-relay.workspace = true
