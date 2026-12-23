@@ -41,7 +41,7 @@ fn add_network(
                     to.count_received(lane, &frame);
                     match frame.frame_type {
                         FrameType::Ack => {
-                            to.acknowledge(frame.stream_id, frame.offset, frame.held());
+                            to.acknowledge(frame.stream_id, frame.offset, frame.arrival());
                         }
                         FrameType::Data => {
                             if network == Network::Extra {

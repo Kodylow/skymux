@@ -33,6 +33,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 - Typing something other than an address in the Express box offers a web search.
 - Search a site from its Express page, in the box under the bar. The relay loads the answer, so it
   can read what you search for. Sign-in, payment and contact forms still work only on the full page.
+- That search box also works on sites that build their own with scripts, such as GitHub, MDN and the
+  BBC, and the answer waits for its results.
 - Express opens sites whose program is one very large file, such as Bluesky.
 - On iPhone, save Express pages for the flight, open them without internet, switch back to an earlier
   server, and see a line about the last trip.
@@ -52,6 +54,9 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Faster
 
+- **Pages load much faster during an upload.** An upload also delays the reports about what has
+  arrived, and SkyMux took that for a full link and slowed the page down. On two simulated satellite
+  links, a heavy page during an upload now finishes in less than half of the time it took before.
 - **Pages finish sooner on links that lose a lot of data.** SkyMux no longer mistakes what waits
   behind a lost packet for a full link. On a simulated 2 Mbps satellite link that loses 6% of its
   packets, a heavy page finished about a tenth sooner.
@@ -66,6 +71,9 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **Pages keep their share of busy Wi-Fi.** When someone else on the same home, hotel or cafe Wi-Fi
   was downloading, SkyMux held back too much. On simulated home and hotel links, pages now finish in
   a quarter to 60% of the time they took before. Satellite links work as before.
+- The `skymux` command is a smaller download: 5.5 MB instead of 9 MB on Linux, at the same speed.
+- A relay with a database accepts connections as soon as it starts, instead of waiting for the
+  database first. All the connections a device opens at once now share one check of its pass.
 
 ### Fixed
 

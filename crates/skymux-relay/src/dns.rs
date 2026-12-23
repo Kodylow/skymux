@@ -265,9 +265,8 @@ mod tests {
     #[tokio::test]
     async fn lookup_survives_the_caller_that_started_it() {
         let (cache, queries) = counting_cache(Duration::from_secs(60), 8);
-        let impatient =
-            tokio::time::timeout(Duration::from_millis(1), cache.resolve("example.com", 443));
-        assert!(impatient.await.is_err());
+        let impatient = cache.resolve("example.com", 443).now_or_never();
+        assert!(impatient.is_none());
         cache.resolve("example.com", 443).await.unwrap();
         assert_eq!(queries.load(Ordering::SeqCst), 1);
     }

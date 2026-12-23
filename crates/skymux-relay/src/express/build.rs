@@ -1,12 +1,14 @@
 //! Loads a page and everything it shows, and assembles the document.
 
+use super::answers::{sought_word, Answer};
 use super::cpu::on_cpu;
 use super::html::{self, Page};
 use super::loader::{Loader, Response};
 use super::pieces::Known;
 use super::sink::PageSink;
-use super::{browser, css, images};
+use super::{browser, css, described, images};
 use crate::edge::OriginFetcher;
+use anyhow::anyhow;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use skymux_proto::express::{ExpressReply, ExpressRequest};
@@ -26,6 +28,8 @@ const PARALLEL_FETCHES: usize = 8;
 const PREVIEW_WAIT: Duration = Duration::from_millis(300);
 const MAX_CSS_BYTES: usize = 1024 * 1024;
 const RENDERED_TYPE: &str = "text/html; charset=utf-8";
+/// How long scripts may take to add results to an answer that may already have them.
+const DOUBTFUL_ANSWER_TIME: Duration = Duration::from_secs(4);
 /// Text that compresses well costs the relay little and saves satellite time.
 const ZSTD_LEVEL: i32 = 12;
 
@@ -86,7 +90,10 @@ pub(super) async fn build(
 
     let slots = std::mem::take(&mut page.parts.images);
     let stylesheets = std::mem::take(&mut page.parts.stylesheets);
-    let stylesheets = load_stylesheets(&loader, stylesheets).await;
+    let description = page.missing_description();
+    let search = async { described::load(loader.clone(), description?).await };
+    let (stylesheets, search) = tokio::join!(load_stylesheets(&loader, stylesheets), search);
+    page.add_search(search);
     let text_known = known.clone();
     let compressed = on_cpu(move || {
         add_styles(&mut page, &stylesheets);
@@ -163,17 +170,37 @@ pub(super) async fn readable_page(
     loader: &Loader,
 ) -> Option<Page> {
     let (address, body) = (url.clone(), resp.body.clone());
-    let mut plain = on_cpu(move || html::simplify(&body, &content_type, &address)).await??;
+    let sought = sought_word(&url);
+    // The page, and what it says about the word if it answers a search.
+    let simplify = move |body: &[u8], content_type: &str, address: &Url| {
+        let page = html::simplify(body, content_type, address)?;
+        let answer = sought.as_ref().map(|word| Answer::read(&page.html, word));
+        Some((page, answer))
+    };
+    let simplify_plain = simplify.clone();
+    let plain = on_cpu(move || simplify_plain(&body, &content_type, &address));
+    let (mut plain, plain_answer) = plain.await??;
+    // Such an answer counts for little without its results.
+    let lacks_results =
+        plain.has_scripts() && plain_answer.is_some_and(|answer| !answer.has_results());
     let program = loader.origin.config.express_browser.clone();
-    let Some(program) = program.filter(|_| plain.wants_scripts()) else {
+    let Some(program) = program.filter(|_| lacks_results || plain.wants_scripts()) else {
         return (!plain.needs_scripts()).then_some(plain);
     };
-    let rendered = browser::render(&program, &url, resp, &loader.for_scripts()).await;
+    let loader = loader.for_scripts();
+    let render = browser::render(&program, &url, resp, &loader);
+    let may_be_done = lacks_results && plain_answer.is_some_and(Answer::may_have_results);
+    let limit = if may_be_done {
+        DOUBTFUL_ANSWER_TIME
+    } else {
+        Duration::MAX
+    };
+    let rendered = tokio::time::timeout(limit, render).await;
+    let rendered = rendered.unwrap_or_else(|_| Err(anyhow!("no results came in time")));
     let finished = match rendered {
         Ok(rendered) => {
-            let simplify =
-                move || html::simplify(rendered.html.as_bytes(), RENDERED_TYPE, &rendered.url);
-            on_cpu(simplify).await.flatten()
+            let finished = move || simplify(rendered.html.as_bytes(), RENDERED_TYPE, &rendered.url);
+            on_cpu(finished).await.flatten()
         }
         Err(e) => {
             debug!("a page's scripts could not be run: {e:#}");
@@ -181,10 +208,15 @@ pub(super) async fn readable_page(
         }
     };
     let before = plain.text().all;
-    let after = finished.as_ref().map(|page| page.text().all);
+    let after = finished.as_ref().map(|(page, _)| page.text().all);
     debug!("scripts took a page from {before} characters to {after:?}");
+    let mentions = |answer: Option<Answer>| answer.map(|answer| answer.mentions);
+    let is_better = |page: &Page, answer: Option<Answer>| {
+        page.text().all >= plain.text().all
+            || (lacks_results && mentions(answer) > mentions(plain_answer))
+    };
     match finished {
-        Some(mut page) if page.text().all >= plain.text().all && !page.is_empty() => {
+        Some((mut page, answer)) if is_better(&page, answer) && !page.is_empty() => {
             page.keep_search_of(&mut plain);
             Some(page)
         }

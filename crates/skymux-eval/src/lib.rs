@@ -13,7 +13,7 @@ pub mod security_check;
 pub mod wifi_fixture;
 
 use anyhow::{anyhow, Context, Result};
-use std::net::TcpListener;
+use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -25,6 +25,10 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 ///
 /// Ports come from below the kernel's ephemeral range. A port taken from that range can be handed
 /// to any outgoing connection before the server binds it, which then fails to start.
+///
+/// Test programs run side by side and probe the same ports. The server is another process that takes
+/// a moment to bind, so until this process ends it holds the UDP port of the same number, which tells
+/// the others to leave the TCP port alone.
 pub fn free_port() -> Result<u16> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     (0..20_000)
@@ -34,7 +38,16 @@ pub fn free_port() -> Result<u16> {
                 .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
             10_000 + (offset % 20_000) as u16
         })
-        .find(|&port| TcpListener::bind(("127.0.0.1", port)).is_ok())
+        .find(|&port| {
+            let Ok(claim) = UdpSocket::bind(("127.0.0.1", port)) else {
+                return false;
+            };
+            let free = TcpListener::bind(("127.0.0.1", port)).is_ok();
+            if free {
+                std::mem::forget(claim);
+            }
+            free
+        })
         .context("no free loopback port")
 }
 

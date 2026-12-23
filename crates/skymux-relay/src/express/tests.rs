@@ -302,3 +302,41 @@ async fn images_show_small_first_unless_the_page_is_for_later() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_page_gets_the_search_that_its_site_describes() {
+    let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", site.local_addr().unwrap());
+    let template = format!("{url}find?q={{searchTerms}}");
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = site.accept().await {
+            let mut head = [0; 1024];
+            let n = sock.read(&mut head).await.unwrap_or(0);
+            let body = if head[..n].starts_with(b"GET / ") {
+                "<link rel=search type=application/opensearchdescription+xml href=/os.xml><body>Hi"
+                    .to_string()
+            } else {
+                format!("<Url type=\"text/html\" template=\"{template}\"/>")
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            let _ = sock.write_all((head + &body).as_bytes()).await;
+        }
+    });
+    let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
+    carrier.send(&express_request(1, 210, &url, 0)).await;
+    let mut document = Vec::new();
+    loop {
+        let frame = carrier.next(Duration::from_secs(15)).await.unwrap();
+        if frame.frame_type == FrameType::Fin {
+            break;
+        }
+        document.extend_from_slice(&frame.payload);
+    }
+    assert_eq!(document.remove(0), DOCUMENT);
+    let html = unpack(&document);
+    let action = format!("name=\"url\" value=\"{url}find\"");
+    assert!(html.contains(&action), "{html}");
+}

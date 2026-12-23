@@ -52,7 +52,7 @@ Also:
 - Keep one feature set and one profile across your commands. A different one rebuilds the
   dependencies.
 - `cargo build --profile quick-release` is for iterating on optimized code. Take benchmark numbers
-  from `--release` only.
+  from `--release` only. `--profile dist` makes the smaller binary that people download.
 - `rust-toolchain.toml` pins the Rust version. Replit uses an older one, set in
   `scripts/replit-env.sh`, so code has to build on both.
 - Use `cargo gc` in place of `cargo` when it is installed, to keep `target/` small. Read the

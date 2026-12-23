@@ -46,6 +46,9 @@ const PAGE_SHARE: f64 = 1.25;
 pub(super) const MIN_WINDOW: usize = 32 * 1024;
 /// The same during a call.
 const CALL_MIN_WINDOW: usize = 2 * MIN_PIECE;
+/// The same below a round trip of `NEARBY`. At 1 Mbps it takes 0.13 s to arrive, and pages wait
+/// behind it.
+const MIN_NEAR_WINDOW: usize = 16 * 1024;
 /// What may be on the way while nothing is known about the link. At 0.36 Mbps it already takes
 /// 1.5 s to arrive.
 pub(super) const FIRST_WINDOW: usize = 64 * 1024;
@@ -82,6 +85,11 @@ const FIRST_RTT: Duration = Duration::from_millis(600);
 pub(super) struct Link {
     /// Lowest round trip lately, in the current and the previous epoch.
     min_rtt: [Option<Duration>; 2],
+    /// The same for the way there alone, in microseconds. The two clocks don't agree, so only
+    /// differences between these mean anything.
+    min_way: [Option<i64>; 2],
+    /// Zero on the sender's clock.
+    started: Instant,
     epoch_start: Instant,
     /// This is the first round of an epoch.
     draining: bool,
@@ -99,18 +107,20 @@ pub(super) struct Link {
     burst_start: Instant,
     /// The newest burst with an acknowledgement: when it began, when its first piece arrived, and
     /// the bytes that arrived since.
-    arrived: Option<(Instant, Instant, usize)>,
+    arrived: Option<(Instant, Duration, usize)>,
     round_start: Instant,
     round_bytes: usize,
     /// When the newest piece that arrived was sent.
     newest: Instant,
-    /// The last round trip of a piece that no other had overtaken.
-    clear_rtt: Duration,
+    /// The last trip of a piece that no other had overtaken, without a queue on the way back.
+    clear_trip: Duration,
     /// Share of the latest pieces that waited for a lost packet.
     loss: f64,
-    /// Lowest round trip in this round, without overtaken pieces. Above the lowest of all,
-    /// everything waited in a queue.
-    round_rtt: Option<Duration>,
+    /// Lowest in this round, without overtaken pieces. If it waited, everything did.
+    round_trip: Option<Trip>,
+    /// How long acknowledgements waited on their way back in the last round. What they are about
+    /// has left the link, but still counts as on the way.
+    behind: Duration,
     /// Everything allowed was on the way at some point of this round, so its rate says how fast
     /// the link is rather than how much there was to send.
     pub(super) round_full: bool,
@@ -128,12 +138,23 @@ pub(super) struct Link {
     limit: usize,
 }
 
+/// What one acknowledgement took.
+#[derive(Clone, Copy)]
+struct Trip {
+    rtt: Duration,
+    /// What it would be without a queue on the way back. That one is not of our making: other
+    /// data goes that way.
+    there: Duration,
+}
+
 /// What an acknowledgement says about the newest frame it covers.
 pub(super) struct Acked {
     pub(super) lane: u32,
     pub(super) sent: Sent,
     /// Its round trip, less what the other end waited before it answered.
     pub(super) rtt: Duration,
+    /// When it arrived, by the other end's clock.
+    pub(super) clock: Option<Duration>,
     /// Newly acknowledged.
     pub(super) bytes: usize,
     /// Still on the way.
@@ -146,6 +167,8 @@ impl Link {
     pub(super) fn new(now: Instant) -> Self {
         Self {
             min_rtt: [None; 2],
+            min_way: [None; 2],
+            started: now,
             epoch_start: now,
             draining: false,
             window: FIRST_WINDOW,
@@ -159,9 +182,10 @@ impl Link {
             round_start: now,
             round_bytes: 0,
             newest: now,
-            clear_rtt: FIRST_RTT,
+            clear_trip: FIRST_RTT,
             loss: 0.0,
-            round_rtt: None,
+            round_trip: None,
+            behind: Duration::ZERO,
             round_full: false,
             rates: VecDeque::new(),
             gain: FIRST_GAIN,
@@ -207,6 +231,16 @@ impl Link {
         known.copied().unwrap_or(FIRST_RTT)
     }
 
+    fn least(&self) -> usize {
+        if self.call {
+            CALL_MIN_WINDOW
+        } else if self.min_rtt() < NEARBY {
+            MIN_NEAR_WINDOW
+        } else {
+            MIN_WINDOW
+        }
+    }
+
     /// Notes that something goes out, and returns when its burst began.
     fn sending(&mut self, now: Instant) -> Instant {
         if now - self.burst_start > BURST_TIME {
@@ -219,11 +253,14 @@ impl Link {
     /// them to tell. The first one may have waited behind others, so its own time says little.
     fn burst_spread(&mut self, acked: &Acked) -> Option<(usize, Duration)> {
         let burst = acked.sent.burst;
-        let at = acked.sent.at + acked.rtt;
+        // The other end knows best when something arrived there.
+        let at = acked
+            .clock
+            .unwrap_or_else(|| acked.sent.at + acked.rtt - self.started);
         match &mut self.arrived {
             Some((known, first, bytes)) if *known == burst => {
                 *bytes += acked.bytes;
-                (*bytes >= 2 * MIN_PIECE).then(|| (*bytes, at.saturating_duration_since(*first)))
+                (*bytes >= 2 * MIN_PIECE).then(|| (*bytes, at.saturating_sub(*first)))
             }
             Some((known, ..)) if *known > burst => None,
             // A tiny frame takes less time on a slow connection than a piece does.
@@ -243,24 +280,27 @@ impl Link {
     fn learn(&mut self, acked: &Acked, now: Instant) {
         if now - self.epoch_start >= RTT_EPOCH {
             self.min_rtt = [None, self.min_rtt[0]];
+            self.min_way = [None, self.min_way[0]];
             self.epoch_start = now;
             self.draining = true;
         }
         let rtt = acked.rtt;
         let spread = self.burst_spread(acked);
         self.min_rtt[0] = Some(self.min_rtt[0].map_or(rtt, |min| min.min(rtt)));
+        let there = self.way_there(acked);
         let overtaken = self.is_overtaken(&acked.sent);
         self.newest = self.newest.max(acked.sent.at);
         if acked.sent.at_once {
-            self.count_loss(rtt, overtaken);
+            self.count_loss(there, overtaken);
             if !overtaken {
-                self.round_rtt = Some(self.round_rtt.map_or(rtt, |min| min.min(rtt)));
+                let lowest = self.round_trip.filter(|trip| trip.there <= there);
+                self.round_trip = Some(lowest.unwrap_or(Trip { rtt, there }));
             }
-            if self.starting && self.queue_shows(acked, spread) {
+            if self.starting && self.queue_shows(acked, there, spread) {
                 self.starting = false;
                 self.queued_acks = 0;
                 self.queued_lanes.clear();
-                self.window = self.window.min(acked.in_flight.max(MIN_WINDOW));
+                self.window = self.window.min(acked.in_flight.max(self.least()));
                 self.rates.clear();
                 self.start_round(now);
                 return;
@@ -272,6 +312,19 @@ impl Link {
         }
     }
 
+    /// The round trip of an acknowledgement, less what it waited on its way back.
+    fn way_there(&mut self, acked: &Acked) -> Duration {
+        let Some(clock) = acked.clock else {
+            return acked.rtt;
+        };
+        let micros = |time: Duration| i64::try_from(time.as_micros()).unwrap_or(i64::MAX);
+        let way = micros(clock).saturating_sub(micros(acked.sent.at - self.started));
+        self.min_way[0] = Some(self.min_way[0].map_or(way, |min| min.min(way)));
+        let min = self.min_way.iter().flatten().min().copied().unwrap_or(way);
+        let waited = Duration::from_micros(way.saturating_sub(min).unsigned_abs());
+        (self.min_rtt() + waited).min(acked.rtt)
+    }
+
     /// Whether something sent later has arrived already.
     fn is_overtaken(&self, sent: &Sent) -> bool {
         sent.at + OVERTAKEN < self.newest
@@ -279,11 +332,11 @@ impl Link {
 
     /// Repairing a loss takes at least a round trip more. Anything shorter was held back by its
     /// connection.
-    fn count_loss(&mut self, rtt: Duration, overtaken: bool) {
-        let lost = overtaken && rtt > self.clear_rtt + self.min_rtt() * 7 / 10;
+    fn count_loss(&mut self, there: Duration, overtaken: bool) {
+        let lost = overtaken && there > self.clear_trip + self.min_rtt() * 7 / 10;
         self.loss += (f64::from(u8::from(lost)) - self.loss) / LOSS_PIECES;
         if !overtaken {
-            self.clear_rtt = rtt;
+            self.clear_trip = there;
         }
     }
 
@@ -301,10 +354,15 @@ impl Link {
     }
 
     /// Whether everything sent lately waited in a queue. Allows more on the way if it did not.
-    fn queue_shows(&mut self, acked: &Acked, spread: Option<(usize, Duration)>) -> bool {
+    fn queue_shows(
+        &mut self,
+        acked: &Acked,
+        there: Duration,
+        spread: Option<(usize, Duration)>,
+    ) -> bool {
         let min = self.min_rtt();
         let little = (min / 6).max(PIECE_TIME * 2);
-        let queued = acked.rtt > min + little;
+        let queued = there > min + little;
         // Bytes a second. Even two pieces tell a fast link, because nothing arrives closer
         // together than the link carries it.
         let rate = spread.map(|(bytes, took)| bytes as f64 / took.max(PIECE_TIME).as_secs_f64());
@@ -361,30 +419,30 @@ impl Link {
     fn start_round(&mut self, now: Instant) {
         self.round_start = now;
         self.round_bytes = 0;
-        self.round_rtt = None;
+        self.round_trip = None;
         self.round_full = false;
     }
 
     fn end_round(&mut self, now: Instant) {
         let rate = self.round_bytes as f64 / (now - self.round_start).as_secs_f64();
         let min = self.min_rtt();
-        let queued = |rtt| rtt > min + self.little_wait(min);
+        let wait = self.little_wait(min);
+        let queued = self.round_trip.is_some_and(|trip| trip.there > min + wait);
         // Held back by a low gain, a round says how little was sent rather than what fits. Only at
         // the lowest one is the link itself what is slow.
         let tells = !self.call || self.gain >= 1.0 || self.gain <= CALL_GAIN.0;
         if self.call {
-            let step = if self.round_rtt.is_some_and(queued) {
-                -2.0 * CALL_STEP
-            } else {
-                CALL_STEP
-            };
+            let step = if queued { -2.0 * CALL_STEP } else { CALL_STEP };
             self.gain = (self.gain + step).clamp(CALL_GAIN.0, CALL_GAIN.1);
-        } else if self.round_rtt.is_some_and(queued) {
+        } else if queued {
             self.gain = (self.gain * 0.85).max(MIN_GAIN);
         } else if self.round_full && !self.starting {
             self.gain = (self.gain + 0.25).min(MAX_GAIN);
         }
         self.draining = false;
+        if let Some(trip) = self.round_trip {
+            self.behind = trip.rtt - trip.there;
+        }
         // A round with little to send says nothing, unless it was faster than what is known.
         if self.round_full && tells || self.rates.len() >= 2 && rate > self.rate() {
             self.rates.push_back(rate);
@@ -392,8 +450,8 @@ impl Link {
                 self.rates.pop_front();
             }
         }
-        if let Some(rtt) = self
-            .round_rtt
+        if let Some(Trip { rtt, there }) = self
+            .round_trip
             .filter(|_| min < NEARBY && self.rates.len() >= 2)
         {
             let little = (min / 8).max(PIECE_TIME * 2);
@@ -402,8 +460,9 @@ impl Link {
                 bytes: self.round_bytes,
                 rtt,
                 full: self.round_full,
-                waited: self.gain < FIRST_GAIN * 0.85 && rtt > min + little,
-                limit: self.limit,
+                waited: self.gain < FIRST_GAIN * 0.85 && there > min + little,
+                there,
+                limit: self.limit_ahead(),
             });
         }
         self.start_round(now);
@@ -431,6 +490,10 @@ impl Link {
             .max(self.window as f64 / (self.min_rtt() + ACK_DELAY).as_secs_f64())
     }
 
+    fn average_rate(&self) -> f64 {
+        self.rates.iter().sum::<f64>() / self.rates.len().max(1) as f64
+    }
+
     /// Bytes that may be on the way before large transfers wait. More would only sit in a queue,
     /// and pages behind them.
     pub(super) fn bulk_limit(&self) -> usize {
@@ -438,19 +501,20 @@ impl Link {
     }
 
     fn work_out_limit(&self) -> usize {
-        let least = if self.call {
-            CALL_MIN_WINDOW
-        } else {
-            MIN_WINDOW
-        };
+        // What has arrived stays on the books until the other end reports it.
+        let arrived = self.average_rate() * self.behind.as_secs_f64();
+        self.limit_ahead().saturating_add(arrived as usize)
+    }
+
+    /// The part of the limit that is for data that has not arrived.
+    fn limit_ahead(&self) -> usize {
         let share = self.share.limit().filter(|_| self.min_rtt() < NEARBY);
         if let Some(limit) = share {
-            return limit.max(least);
+            return limit.max(self.least());
         }
-        // What has arrived stays on the books until the other end reports it.
-        let fits = self.rate() * (self.min_rtt() + ACK_DELAY).as_secs_f64();
         let gain = if self.draining { DRAIN_GAIN } else { self.gain };
-        let limit = ((fits * gain) as usize).max(least);
+        let fits = self.rate() * (self.min_rtt() + ACK_DELAY).as_secs_f64();
+        let limit = ((fits * gain) as usize).max(self.least());
         if self.starting || self.rates.len() < 2 {
             limit.max(self.window)
         } else {

@@ -11,7 +11,7 @@ use super::lanes::Lanes;
 use super::link::{Lane, Link, Sent, FIRST_WINDOW, MIN_PIECE};
 use super::networks::{other, Choice, Networks, View};
 use crate::flow::ByteQueue;
-use crate::frame::{Frame, FrameType, Network, HEADER_LEN};
+use crate::frame::{Arrival, Frame, FrameType, Network, HEADER_LEN};
 use crate::slots::{Key, Slots};
 
 /// Pieces of padding that are enough to tell a slow link by, 24 KB in all.
@@ -83,6 +83,8 @@ impl OutStream {
 }
 
 pub(super) struct State {
+    /// Zero on the clock that acknowledgements tell the other end.
+    pub(super) started: Instant,
     pub(super) lanes: Lanes,
     pub(super) streams: Slots<OutStream>,
     pub(super) items: Slots<Item>,
@@ -316,7 +318,11 @@ impl State {
         out.extend(this.direct.drain(..));
         let (budget, here) = (this.piece, this.network);
         if this.report_at.is_some_and(|at| at <= now) {
-            out.push(Frame::ack(lane, this.received).held_for(now - this.received_at));
+            let arrival = Arrival {
+                held: now - this.received_at,
+                clock: this.received_at - self.started,
+            };
+            out.push(Frame::ack(lane, this.received).with_arrival(arrival));
             this.unreported_bytes = 0;
             this.report_at = None;
         }

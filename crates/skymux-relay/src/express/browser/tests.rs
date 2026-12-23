@@ -417,3 +417,23 @@ async fn a_page_that_takes_all_memory_is_ended() {
     let _ = rendered(&program, &url).await;
     assert!(started.elapsed() < RENDER_TIME + Duration::from_secs(1));
 }
+
+#[tokio::test]
+async fn the_answer_to_a_search_waits_for_its_results() {
+    let Some((program, _disk)) = program().await else {
+        return;
+    };
+    let page = format!(
+        "<body><nav>{}</nav><main></main><script>setTimeout(() => {{
+            document.querySelector('main').innerHTML = '<p>An airplane'.repeat(5);
+        }}, 900)</script>",
+        "menu ".repeat(200)
+    );
+    let (url, _) = site(&[("/search?q=Airplane", "text/html", &page)]).await;
+    let url = url.join("/search?q=Airplane").unwrap();
+    let loader = loader(&program);
+    let (url, answer) = loader.load(url, usize::MAX).await.unwrap();
+    let page = readable_page(url, answer, "text/html".into(), &loader).await;
+    let html = String::from_utf8(page.unwrap().html).unwrap();
+    assert_eq!(html.matches("An airplane").count(), 5, "{html}");
+}

@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # Check an .apk or .aab against the Google Play rules that can be tested offline:
-# 64-bit libraries with 16 KB page alignment and, for an APK, the target API level. Also checks
-# that the libraries look for each other by name, since a path only exists on the build machine.
+# 64-bit libraries with 16 KB page alignment and, for an APK, the target API level and size.
+# Also checks that the libraries look for each other by name, since a path only exists on the build
+# machine.
 
 MIN_TARGET_SDK=36
+# People install this over plane Wi-Fi. If something worth its size goes over the limit, raise the
+# limit in the same change.
+MAX_APK_BYTES=3000000
 FILE="${1:?usage: verify-play-requirements.sh <app.apk|app.aab>}"
 [ -f "$FILE" ] || { echo "ERROR: not found: $FILE" >&2; exit 1; }
 
@@ -46,6 +50,10 @@ if [[ "$FILE" == *.apk ]]; then
   TARGET="$(sed -n "s/^targetSdkVersion:'\([0-9]*\)'.*/\1/p" <<<"$BADGING")"
   if [ "${TARGET:-0}" -lt "$MIN_TARGET_SDK" ]; then
     echo "ERROR: targetSdk ${TARGET:-unknown} is below $MIN_TARGET_SDK" >&2
+    exit 1
+  fi
+  if [ "$(wc -c <"$FILE")" -gt "$MAX_APK_BYTES" ]; then
+    echo "ERROR: $FILE is $(wc -c <"$FILE") bytes, over the limit of $MAX_APK_BYTES" >&2
     exit 1
   fi
   sed -n '1p' <<<"$BADGING"

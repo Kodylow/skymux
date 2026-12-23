@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Put the built Mac app and command line tool into dist/SkyMux.app and
 # release-assets/skymux-macos-arm64.zip (macOS). Build both first:
-#   cargo build --locked --release --bin skymux
+#   cargo build --locked --profile dist --bin skymux
 #   swift build -c release --package-path macos/SkyMuxMenuBar
 #
 # With nothing set, the app is signed ad hoc: it runs on this Mac, and other Macs block the first
@@ -30,7 +30,7 @@ fi
 
 rm -rf "$app" "$zip"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" release-assets
-install -m 755 macos/SkyMuxMenuBar/.build/release/SkyMuxMenuBar target/release/skymux "$app/Contents/MacOS/"
+install -m 755 macos/SkyMuxMenuBar/.build/release/SkyMuxMenuBar target/dist/skymux "$app/Contents/MacOS/"
 cp THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"
 
 version="$(scripts/version.sh)"
