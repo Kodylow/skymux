@@ -515,6 +515,7 @@ mod tests {
             "<img class=lazy data-source-standard=/a.jpg>",
             "<picture><source srcset='/a.jpg 1x, /b.jpg 2x'><img></picture>",
             "<noscript><img src=/a.jpg></noscript>",
+            "<img width=1 height=1 src=/s.jpg srcset='/a.jpg 700w'>",
             "<div style=\"color:red;background-image:url('/a.jpg')\">x</div>",
             "<div style='background:red url(/a.jpg) no-repeat'>x</div>",
         ] {

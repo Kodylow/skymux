@@ -147,7 +147,9 @@ pub(super) fn is_tracker(el: &Element) -> bool {
         size.is_some_and(|size| size <= 2)
     };
     let style = el.get_attribute("style").unwrap_or_default();
-    tiny("width") || tiny("height") || style.replace(' ', "").contains("display:none")
+    // With a `srcset`, a width and height of 1 only say that the picture is square.
+    let pixel = tiny("width") && tiny("height") && !el.has_attribute("srcset");
+    pixel || style.replace(' ', "").contains("display:none")
 }
 
 #[cfg(test)]
