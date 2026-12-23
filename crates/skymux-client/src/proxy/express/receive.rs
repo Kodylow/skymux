@@ -95,7 +95,8 @@ fn lanes_for(bytes: usize, took: Duration) -> usize {
 }
 
 /// Receive the page into `page`, or return why there is none. What is lost with a carrier comes
-/// again over another one. Nothing new for as long as `give_up` ends it.
+/// again over another one. Nothing new for as long as `give_up` ends it, or a quarter of that while
+/// the relay cannot be reached.
 pub(super) async fn receive_page(
     page: &mut PageWriter<'_>,
     pool: &Arc<CarrierPool>,
@@ -136,6 +137,8 @@ pub(super) async fn receive_page(
             let payload = Bytes::from(serde_json::to_vec(&request)?);
             match pool.open_express(payload, ask, &lanes.open).await {
                 Ok(streams) => streams.into_iter().for_each(|s| lanes.add(s)),
+                // There is no connection at all, so waiting longer is less likely to help.
+                Err(_) if first_heard.is_none() && heard.elapsed() > give_up / 4 => break,
                 Err(_) if lanes.open.is_empty() => {
                     tokio::time::sleep(REOPEN_PAUSE).await;
                     continue;
