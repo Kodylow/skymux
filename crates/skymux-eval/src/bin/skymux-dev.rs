@@ -63,6 +63,12 @@ enum Cmd {
     },
     /// Attack a running relay and client, and check the security rules in the source
     SecurityCheck,
+    /// Check that no code uses a layer above its own, and draw the layers
+    Layers {
+        /// Web page to write the graph to
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Run the compiled C test against a temporary relay
     FfiCheck {
         /// Compiled test program
@@ -135,6 +141,7 @@ async fn main() -> Result<()> {
             run_sealed(config, Arc::new(enclave)).await
         }
         Cmd::SecurityCheck => skymux_eval::security_check::run_security_check().await,
+        Cmd::Layers { out } => skymux_eval::layers::run(out.as_deref()),
         Cmd::FfiCheck { harness } => skymux_eval::ffi_check::run_ffi_check(&harness).await,
         Cmd::ReplitRun { port, mode } => {
             skymux_eval::preview::run_replit_supervisor(port.get(), mode).await

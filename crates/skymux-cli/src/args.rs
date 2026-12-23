@@ -1,4 +1,4 @@
-use crate::config::resolve_secret_value;
+use crate::secret::resolve_secret_value;
 use clap::{Parser, Subcommand};
 use skymux_relay::{
     DEFAULT_DNS_CACHE_MAX_ENTRIES, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER,
@@ -94,25 +94,6 @@ fn parse_dns_cache_max_entries(raw: &str) -> std::result::Result<usize, String> 
         "--dns-cache-max-entries",
         MAX_ALLOWED_DNS_CACHE_ENTRIES,
     )
-}
-
-pub(crate) fn parse_nonzero_port(raw: &str) -> std::result::Result<u16, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("port must not be empty; expected an integer in 1..=65535".to_string());
-    }
-    if !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!(
-            "invalid port {raw:?}; expected an integer in 1..=65535"
-        ));
-    }
-    let port = trimmed
-        .parse::<u16>()
-        .map_err(|_| format!("invalid port {raw:?}; expected an integer in 1..=65535"))?;
-    if port == 0 {
-        return Err("port 0 is not allowed; expected an integer in 1..=65535".to_string());
-    }
-    Ok(port)
 }
 
 #[derive(clap::Args)]

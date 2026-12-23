@@ -1,6 +1,7 @@
-use super::{is_non_loopback_listen_addr, resolve_secret_value};
+use super::is_non_loopback_listen_addr;
 use crate::args::ConnectArgs;
 use crate::saved;
+use crate::secret::resolve_secret_value;
 use anyhow::{anyhow, Context, Result};
 use skymux_client::{ClientListenConfig, ProxyAuth};
 use skymux_net::{build_https_server_tls_config, EnclaveTrust};

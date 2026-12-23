@@ -92,7 +92,7 @@ def screenshot(name):
 
 
 def open_app():
-    started = shell(f"am start -W -n {APP}/.MainActivity")
+    started = shell(f"am start -W -n {APP}/.screens.MainActivity")
     assert "Status: ok" in started, started
     wait_for("the app", 20, title)
 

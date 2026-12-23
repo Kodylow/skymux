@@ -7,17 +7,19 @@
 //! A page can also be saved on this device. It then opens from here at once, with or without a
 //! connection, and SkyMux loads what changed while it is being read.
 
+mod address;
 mod page;
 mod receive;
 mod save;
 mod sealed;
 
 use crate::saved::{SavedPage, SavedPages, StoredPiece};
+use address::{read_address, relay_address, Address};
 use anyhow::Result;
 use page::{describe_age, escape, live_bar, local_link, notice, saved_bar, send_stored};
 use page::{KnownPieces, Output, PageWriter};
-use receive::receive_page;
 pub(crate) use receive::ExpressRoute;
+use receive::{receive_page, Reader};
 pub(crate) use save::save_page;
 pub use save::{is_page_saved, SaveError};
 use save::{on_disk, refresh};
@@ -48,24 +50,6 @@ const NO_SERVER: &str = "Pages you have not saved need a SkyMux server, and SkyM
     without one. The full page still works.";
 const NO_SERVER_SAVE: &str = "Saving and updating pages needs one. Saved pages still open here.";
 
-/// Words in the name of a query field whose value may sign someone in or act for them.
-const SECRET_FIELDS: [&str; 14] = [
-    "token",
-    "auth",
-    "password",
-    "passwd",
-    "secret",
-    "session",
-    "signature",
-    "credential",
-    "apikey",
-    "api_key",
-    "otp",
-    "jwt",
-    "ticket",
-    "invite",
-];
-
 /// Whether a request to the HTTP proxy is for the proxy itself. The `Host` must be a local
 /// address, so a website cannot reach these pages by pointing its own name at this device.
 pub(super) fn is_for_us(target: &str, headers: &[String], local: SocketAddr) -> bool {
@@ -87,86 +71,6 @@ fn header<'a>(headers: &'a [String], name: &str) -> &'a str {
     pairs
         .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
         .map_or("", |(_, v)| v.trim())
-}
-
-/// What to do with an address the reader typed, pasted or tapped.
-#[derive(Debug, PartialEq)]
-enum Address {
-    Express(Url),
-    /// Opened directly, because it may carry a secret that the relay must not see.
-    Private(Url),
-    Invalid,
-}
-
-fn is_secret_field(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    SECRET_FIELDS.iter().any(|s| name.contains(s))
-        || matches!(
-            &*name,
-            "code" | "key" | "sig" | "sid" | "pwd" | "pass" | "hash"
-        )
-}
-
-/// Whether part of a path looks random, as in a reset or sharing link: a UUID, or a long run of
-/// letters and digits.
-fn is_random(segment: &str) -> bool {
-    let lens: Vec<_> = segment.split('-').map(str::len).collect();
-    let hex = segment.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
-    let long_mix = |run: &str| {
-        run.len() >= 20
-            && run.bytes().any(|b| b.is_ascii_digit())
-            && run.bytes().any(|b| b.is_ascii_alphabetic())
-    };
-    (hex && lens == [8, 4, 4, 4, 12])
-        || segment
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(long_mix)
-}
-
-/// Goes by names and shapes, so it can miss a secret.
-fn may_hold_secret(url: &Url) -> bool {
-    let secret_segment = |segment: &str| {
-        let mut params = segment.split(';').skip(1);
-        params.any(|p| is_secret_field(p.split('=').next().unwrap_or(""))) || is_random(segment)
-    };
-    !url.username().is_empty()
-        || url.password().is_some()
-        || url.path().split('/').any(secret_segment)
-        || url.query_pairs().any(|(name, value)| {
-            // A link to somewhere else, such as `?next=https://…`, can carry one too.
-            let inner = Url::parse(&value).ok().filter(|u| u.has_host());
-            is_secret_field(&name) || inner.is_some_and(|u| may_hold_secret(&u))
-        })
-}
-
-/// Without the part after `#`. Browsers never send that, and sign-in links keep tokens there.
-fn relay_address(url: &Url) -> String {
-    let mut url = url.clone();
-    url.set_fragment(None);
-    url.into()
-}
-
-fn read_address(input: &str) -> Address {
-    let input = input.trim();
-    let has_scheme = input.contains("://");
-    let url = if has_scheme {
-        Url::parse(input)
-    } else {
-        Url::parse(&format!("https://{input}"))
-    };
-    let Ok(url) = url else {
-        return Address::Invalid;
-    };
-    // "weather paris" and "hello" are not addresses.
-    let named = url.host_str().is_some_and(|h| h.contains(['.', ':']));
-    if !matches!(url.scheme(), "http" | "https") || !named {
-        return Address::Invalid;
-    }
-    if may_hold_secret(&url) {
-        Address::Private(url)
-    } else {
-        Address::Express(url)
-    }
 }
 
 /// One of the proxy's own pages: an address box, with a message that also explains failures.
@@ -257,12 +161,6 @@ fn saved_list(pages: &[SavedPage]) -> String {
 
 fn redirect(to: &Url) -> String {
     format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-}
-
-/// Who the page is for, as far as the site may know.
-struct Reader {
-    user_agent: String,
-    accept_language: String,
 }
 
 /// What answers requests for the local proxy's own address.
@@ -556,64 +454,6 @@ async fn update_all(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn addresses_people_type() {
-        let express = |s: &str| Address::Express(Url::parse(s).unwrap());
-        assert_eq!(
-            read_address(" example.com "),
-            express("https://example.com/")
-        );
-        assert_eq!(
-            read_address("http://a.b/c?d=e#f"),
-            express("http://a.b/c?d=e#f")
-        );
-        assert_eq!(read_address("a.b:8443/x"), express("https://a.b:8443/x"));
-        for bad in [
-            "weather paris",
-            "hello",
-            "file:///etc/passwd",
-            "ftp://a.b",
-            "javascript:x",
-            "https://",
-        ] {
-            assert_eq!(read_address(bad), Address::Invalid, "{bad}");
-        }
-    }
-
-    #[test]
-    fn addresses_with_secrets_never_reach_the_relay() {
-        for secret in [
-            "https://user@a.b/",
-            "https://:pass@a.b/",
-            "https://a.b/reset?resetToken=1",
-            "https://a.b/cb?code=1",
-            "https://a.b/f?X-Amz-Signature=1",
-            "https://a.b/x;jsessionid=1?q=2",
-            "https://a.b/reset/Zk3pQ9xLm2Vt7RbN4sWc",
-            "https://a.b/s/0b8f7c1e-52a4-4d0b-9f6e-3c2d1a0b9e8f",
-            "https://a.b/login?next=https%3A%2F%2Fc.d%2F%3Ftoken%3D1",
-        ] {
-            assert!(
-                matches!(read_address(secret), Address::Private(_)),
-                "{secret}"
-            );
-        }
-        for open in [
-            "https://a.b/?postcode=1&q=token",
-            "https://a.b/2026/12/23/the-10-best-planes-of-2026-ranked-by-pilots",
-            "https://a.b/articles/c1234567890o?next=https://c.d/x",
-            "https://a.b/wiki/Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch",
-        ] {
-            assert!(matches!(read_address(open), Address::Express(_)), "{open}");
-        }
-    }
-
-    #[test]
-    fn the_relay_never_gets_the_fragment() {
-        let url = Url::parse("https://a.b/c?d=e#access_token=1").unwrap();
-        assert_eq!(relay_address(&url), "https://a.b/c?d=e");
-    }
 
     #[test]
     fn only_requests_for_this_address_are_answered() {

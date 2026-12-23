@@ -2,26 +2,26 @@
 //! get through. Needs no relay and no running engine, and sends its traffic straight to the
 //! internet. The record stays on the device; see [`store`].
 
+mod measure;
 mod packets;
 mod ports;
+mod result;
 mod speed;
 pub mod store;
 mod summary;
 mod targets;
 
-pub use packets::PacketRun;
+pub use packets::{PacketRun, UdpCheck};
 pub use ports::{PortCheck, PortResult};
+pub use result::{HeldConnection, Summary, WifiRecord};
 pub use speed::{Direction, Transfer};
-pub use summary::Summary;
 pub use targets::{PacketTarget, Plan, PortTarget, Targets};
 
-use serde::{Deserialize, Serialize};
+use measure::{in_order, millis, round};
 use speed::{Connection, TransferSpec};
-use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::task::JoinSet;
 
 /// The most data a recording with the default [`Plan`] uses, for telling people beforehand.
 pub const MAX_DATA_MB: u32 = 35;
@@ -63,47 +63,6 @@ impl std::fmt::Display for RecordError {
 }
 
 impl std::error::Error for RecordError {}
-
-/// One recording. It holds no addresses and no network name.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WifiRecord {
-    pub schema: String,
-    /// Seconds since 1970.
-    pub recorded_at: u64,
-    pub skymux_version: String,
-    pub platform: String,
-    /// What the caller knows about the flight, such as the airline or a note.
-    pub context: serde_json::Value,
-    pub seconds: f64,
-    pub summary: Summary,
-    /// Round trips of small encrypted requests on an open connection. Equipment on the plane can
-    /// answer a handshake itself, but not these.
-    pub reply_ms: Vec<f64>,
-    pub ports: Vec<PortResult>,
-    /// QUIC on UDP port 443, by host.
-    pub quic: Vec<UdpCheck>,
-    /// Time between two packets to one target.
-    pub packet_interval_ms: f64,
-    /// Small packets sent while nothing else was going on.
-    pub quiet: Vec<PacketRun>,
-    pub transfers: Vec<Transfer>,
-    /// Connections opened at the start and left idle until the end.
-    pub held: Vec<HeldConnection>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UdpCheck {
-    pub host: String,
-    pub port: u16,
-    pub works: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HeldConnection {
-    pub port: u16,
-    pub idle_seconds: f64,
-    pub survived: bool,
-}
 
 /// Measure the network this device is on now. Takes about a minute with the default [`Plan`].
 /// Dropping the future stops everything it started.
@@ -252,29 +211,4 @@ async fn time_replies(conn: Option<Connection>, plan: &Plan) -> Vec<f64> {
         }
     }
     times
-}
-
-/// Run `work` side by side and return the results in the order given. Stops it all when dropped.
-async fn in_order<T: Send + 'static>(
-    work: impl IntoIterator<Item = impl Future<Output = T> + Send + 'static>,
-) -> Vec<T> {
-    let mut tasks = JoinSet::new();
-    for (i, job) in work.into_iter().enumerate() {
-        tasks.spawn(async move { (i, job.await) });
-    }
-    let mut done = Vec::new();
-    while let Some(result) = tasks.join_next().await {
-        done.extend(result);
-    }
-    done.sort_by_key(|(i, _)| *i);
-    done.into_iter().map(|(_, value)| value).collect()
-}
-
-fn millis(d: Duration) -> f64 {
-    round(d.as_secs_f64() * 1000.0, 1)
-}
-
-fn round(value: f64, digits: i32) -> f64 {
-    let scale = 10f64.powi(digits);
-    (value * scale).round() / scale
 }

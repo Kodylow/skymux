@@ -1,9 +1,9 @@
 //! How Direct Mode serves the local proxies: copying between an app and a site.
 
-use super::DirectAccelerator;
+use super::accelerator::DirectAccelerator;
 use crate::app_stream::AppStream;
-use crate::proxy::http::{dial, Body, HttpClient, PlainRequest};
-use crate::proxy::{read_proxy_head, Route};
+use crate::proxy::http::dial;
+use crate::proxy::{read_proxy_head, Body, HttpClient, PlainRequest, Route};
 use anyhow::Result;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

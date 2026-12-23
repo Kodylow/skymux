@@ -7,9 +7,10 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use super::ACK_DELAY;
 use crate::frame::{Frame, MAX_CHUNK_LEN};
 
+/// How long an acknowledgement waits for company.
+pub(super) const ACK_DELAY: Duration = Duration::from_millis(25);
 /// Smallest piece, and the size on a slow link. A late piece holds up everything after it.
 pub(super) const MIN_PIECE: usize = 4 * 1024;
 /// Pieces a carrier's round trip is cut into.

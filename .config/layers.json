@@ -1,44 +1,65 @@
 {
-  "layers": ["Contracts", "Foundations", "Tunnels", "Features", "Products"],
+  "layers": ["Contracts", "Foundations", "Tunnels", "Features", "Whole device", "Products"],
   "crates": {
     "skymux-proto": {
       "layer": "Contracts",
-      "modules": [["api"], ["express"], ["frame"], ["flow"], ["session"]]
+      "modules": ["api", "express", "frame", "flow", "session"]
     },
     "skymux-net": {
       "layer": "Foundations",
-      "modules": [["egress"], ["http"], ["security"], ["socket"], ["tls"], ["pin"], ["attestation"]]
+      "modules": ["egress", "http", "security", "socket", "tls", "pin", "attestation"]
     },
     "skymux-core": {
       "layer": "Tunnels",
-      "modules": [["config"], ["metrics"], ["redaction"], ["ws_io"], ["activity"], ["carrier", "stream"], ["pool"]]
+      "modules": ["config", "metrics", "redaction", "ws_io", "activity", "stream", "carrier", "pool"]
     },
     "skymux-relay": {
       "layer": "Tunnels",
-      "modules": [["trusted_proxy"], ["config"], ["auth"], ["http"], ["app"], ["ws_io"], ["origin"], ["dns"], ["edge"], ["session"], ["express"], ["sealed"], ["nitro"], ["stream"], ["carrier"], ["pairing"], ["device_token"], ["ws_http"]]
+      "modules": ["trusted_proxy", "config", "auth", "http", "app", "ws_io", "origin", "dns", "edge", "session", "express", "sealed", "nitro", "stream", "carrier", "pairing", "device_token", "ws_http"]
     },
     "skymux-service": {
       "layer": "Features",
-      "modules": [["public_tls"], ["web"], ["db"], ["downloads"], ["reports"], ["billing"], ["passes"], ["service"]]
+      "modules": ["clock", "public_tls", "web", "db", "downloads", "reports", "billing", "passes", "service"]
     },
     "skymux-client": {
       "layer": "Features",
-      "modules": [["auth"], ["app_stream"], ["cache"], ["lan_share"], ["pac"], ["saved"], ["config"], ["proxy"], ["direct"], ["app_traffic"], ["probe"], ["recorder"], ["mode"], ["control"], ["engine"]]
+      "modules": ["auth", "app_stream", "cache", "lan_share", "pac", "saved", "config", "proxy", "direct", "app_traffic", "probe", "recorder", "mode", "control", "engine"]
     },
     "skymux-tun": {
-      "layer": "Features",
-      "modules": [["packet"], ["names"], ["dns"], ["tcp"], ["udp"], ["engine"]]
+      "layer": "Whole device",
+      "modules": ["packet", "names", "dns", "tcp", "udp", "engine"]
     },
     "skymux-eval": {
       "layer": "Products",
-      "modules": [["lib"], ["curl"], ["geo_sim"], ["origin_fixtures"], ["load"], ["perf"], ["bench"], ["ffi_check"], ["fake_enclave"], ["preview"], ["security_check"], ["wifi_fixture"]]
+      "modules": ["lib", "children", "curl", "geo_sim", "origin_fixtures", "load", "perf", "bench", "ffi_check", "fake_enclave", "preview", "security_check", "wifi_fixture", "layers"]
     },
     "skymux-ffi": {
       "layer": "Products",
-      "modules": [["marshal"], ["config"], ["runtime"], ["record"], ["abi"]]
+      "modules": ["marshal", "config", "runtime", "record", "abi"]
     },
     "skymux-cli": {
-      "layer": "Products"
+      "layer": "Products",
+      "modules": ["private_file", "secret", "args", "macos_proxy", "relay_http", "saved", "config", "listen_error", "pairing", "record", "whole_mac", "doctor", "connect"]
+    }
+  },
+  "apps": {
+    "android": {
+      "root": "mobile/android/app/src/main/java/dev/skymux",
+      "files": "kt",
+      "folders": ["engine", "flight", "state", "background", "screens"],
+      "runs": "skymux-ffi"
+    },
+    "iphone": {
+      "root": "mobile/ios/Sources",
+      "files": "swift",
+      "folders": ["Engine", "PacketTunnel", "State", "Screens"],
+      "runs": "skymux-ffi"
+    },
+    "mac": {
+      "root": "macos/SkyMuxMenuBar/Sources",
+      "files": "swift",
+      "folders": ["SkyMuxKit", "SkyMuxMenuBar"],
+      "runs": "skymux-cli"
     }
   }
 }

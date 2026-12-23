@@ -2,7 +2,6 @@
 
 use super::page::PageWriter;
 use super::sealed::{SealedError, SealedExpress, SealedPage};
-use super::Reader;
 use anyhow::{bail, Result};
 use bytes::Buf;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -49,6 +48,12 @@ impl PageStream {
             Self::Sealed(page) => page.recv().await,
         }
     }
+}
+
+/// Who the page is for, as far as the site may know.
+pub(super) struct Reader {
+    pub(super) user_agent: String,
+    pub(super) accept_language: String,
 }
 
 /// Receive the page into `page`, or return why there is none. The carriers share the page between

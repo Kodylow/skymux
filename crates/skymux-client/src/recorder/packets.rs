@@ -1,8 +1,8 @@
 //! Counts lost packets with UDP and ping, where nothing resends them behind our back, and checks
 //! whether QUIC gets through.
 
+use super::measure::{in_order, millis};
 use super::targets::{PacketTarget, Plan, Targets};
-use super::{in_order, millis, UdpCheck};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, Socket, Type};
@@ -13,6 +13,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::{lookup_host, UdpSocket};
 use tokio::time::MissedTickBehavior;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UdpCheck {
+    pub host: String,
+    pub port: u16,
+    pub works: bool,
+}
 
 /// Packets sent at a steady pace to one target.
 #[derive(Debug, Clone, Serialize, Deserialize)]

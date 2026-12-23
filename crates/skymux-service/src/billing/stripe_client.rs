@@ -1,4 +1,4 @@
-use super::now_unix_secs;
+use crate::clock::now_unix_secs;
 use crate::public_tls;
 use anyhow::{anyhow, Context, Result};
 use ring::hmac;
