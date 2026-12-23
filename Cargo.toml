@@ -52,6 +52,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 webpki-roots = "0.26"
 zeroize = "1"
+url = "2"
 zstd = "0.13"
 
 # Measurements behind these profiles: Rust 1.97.0, 4 cores, 2026-12-23.

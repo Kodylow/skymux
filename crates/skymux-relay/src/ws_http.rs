@@ -502,8 +502,8 @@ async fn handle_ws_relay_http(
     }
 
     let body = format!(
-        "{{\"ok\":true,\"service\":\"skymux-ws-relay\",\"ws_path\":\"/mux\",\"zero_knowledge\":{},\"congestion_control\":{congestion_control}}}\n",
-        config.zero_knowledge
+        "{{\"ok\":true,\"service\":\"skymux-ws-relay\",\"ws_path\":\"/mux\",\"zero_knowledge\":{},\"express_pages\":{},\"congestion_control\":{congestion_control}}}\n",
+        config.zero_knowledge, config.express_pages
     );
     write_http_json(tcp, "200 OK", &body).await;
 }
