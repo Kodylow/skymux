@@ -49,7 +49,7 @@ private final class FakeTunnel: SkyMuxTunnelControlling {
 }
 
 private final class FakePairing: SkyMuxPairingClaiming {
-    var result: Result<SkyMuxPairingGrant, Error> = .failure(SkyMuxPairingError.codeRejected)
+    var result: Result<SkyMuxPairingGrant, Error> = .failure(SkyMuxPairingError.codeRefused(.used))
     var claims: [String] = []
 
     func claim(host: String, code: String, completion: @escaping (Result<SkyMuxPairingGrant, Error>) -> Void) {
@@ -384,7 +384,7 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         model.serverCode = "111111"
         model.connectServer()
         XCTAssertTrue(model.isConnectingServer)
-        XCTAssertEqual(model.serverMessage, SkyMuxPairingError.codeRejected.localizedDescription)
+        XCTAssertEqual(model.serverMessage, SkyMuxPairingError.codeRefused(.used).localizedDescription)
         XCTAssertFalse(model.isPairing)
     }
 

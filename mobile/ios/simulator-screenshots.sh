@@ -23,6 +23,8 @@ plutil -replace CFBundleDevelopmentRegion -string en "$APP/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$(../../scripts/version.sh)" "$APP/Info.plist"
 plutil -replace CFBundleVersion -string 1 "$APP/Info.plist"
 
+swiftc -o "$WORK/check" check-screenshots.swift
+
 DEVICE="$(xcrun simctl list devices available -j | plutil -extract devices json -o - - |
   grep -oE '"name" ?: ?"iPhone [0-9]+"' | head -1 | cut -d'"' -f4)"
 UDID="$(xcrun simctl create skymux-screenshots "${DEVICE:?no iPhone simulator is installed}")"
@@ -38,8 +40,13 @@ xcrun simctl install "$UDID" "$APP"
 shoot() {
   local scene="$1" name="$2"
   xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE_ID" -SkyMuxPreview "$scene" >/dev/null
-  sleep 3
-  xcrun simctl io "$UDID" screenshot "$OUT/$name.png" >/dev/null
+  # A busy Mac can take a while to draw the first frame, so wait for the state's own words. If they
+  # never come, the report at the end says so.
+  for _ in {1..10}; do
+    sleep 1
+    xcrun simctl io "$UDID" screenshot "$OUT/$name.png" >/dev/null
+    if "$WORK/check" "$OUT/$name.png"; then break; fi
+  done
 }
 
 scenes=(off permission declined connecting on slow sign-in no-internet boost reconnecting failed server server-error settings)
@@ -56,4 +63,4 @@ for scene in off failed boost server settings; do
 done
 echo "Saved screenshots to $OUT"
 
-swift check-screenshots.swift "$OUT"
+"$WORK/check" "$OUT"
