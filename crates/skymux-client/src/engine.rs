@@ -3,18 +3,19 @@
 use crate::app_traffic::AppTraffic;
 use crate::auth::ProxyAuth;
 use crate::cache::EdgeCache;
-use crate::config::{is_loopback_ip, ClientListenConfig, ExpressLoader};
+use crate::config::{is_loopback_ip, ClientListenConfig};
 use crate::control::{run_control_server, ControlServerState};
 use crate::direct::DirectAccelerator;
 use crate::mode::{Diagnostics, Mode, Proxies, Status};
+use crate::pack_list::Browser;
+use crate::packing::{keep_packed, Packer};
 use crate::probe::ProbeError;
 use crate::proxy::edge::handle_accel_edge;
-use crate::proxy::express::{
-    save_page, ExpressRoute, LocalPages, RecentPages, SaveError, SealedExpress,
-};
+use crate::proxy::express::{save_page, ExpressRoute, LocalPages, RecentPages, SaveError};
 use crate::proxy::http::handle_http;
 use crate::proxy::socks5::handle_socks5;
 use crate::proxy::{accept_loop, Route};
+use crate::saved::PageKind;
 use anyhow::{anyhow, Context, Result};
 use skymux_core::{AbProbeRun, DeviceEvent};
 use skymux_net::{EgressPolicy, PerIpRateLimiter};
@@ -22,7 +23,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 use tokio_rustls::TlsAcceptor;
 use tracing::{info, warn};
@@ -93,30 +94,21 @@ impl Engine {
         let probe_policy = Arc::new(cfg.probe_egress_policy);
         let mut servers = JoinSet::new();
         let express_route = match &mode {
-            Mode::Relay(pool) => Some(match cfg.express_loader {
-                ExpressLoader::Relay => ExpressRoute::Relay(pool.clone()),
-                ExpressLoader::Sealed(trust) => {
-                    let sealed = Arc::new(SealedExpress::new(pool.clone(), trust)?);
-                    servers.spawn(sealed.clone().keep_ready());
-                    ExpressRoute::Sealed(sealed)
-                }
-                ExpressLoader::SealedIfOffered(trust) => {
-                    let sealed = Arc::new(SealedExpress::new(pool.clone(), trust)?);
-                    let (offers, waiting) = (pool.clone(), sealed.clone());
-                    servers.spawn(async move {
-                        offers.sealed_express_offered().await;
-                        waiting.keep_ready().await;
-                    });
-                    ExpressRoute::SealedIfOffered(pool.clone(), sealed)
-                }
-            }),
+            Mode::Relay(pool) => Some(ExpressRoute::start(&mut servers, pool, cfg.express_loader)?),
             Mode::Direct(_) => None,
         };
         let pages = LocalPages {
             route: express_route,
             saved: cfg.saved_pages,
             recent: RecentPages::default(),
+            list_changed: Arc::new(Notify::new()),
         };
+        if let (Mode::Relay(pool), Some(packer)) = (&mode, packer(&pages)) {
+            // A phone's app starts the packing, because only it knows whether data costs money.
+            let by_itself = packer.saved.is_listed();
+            let changed = pages.list_changed.clone();
+            servers.spawn(keep_packed(packer, pool.clone(), changed, by_itself));
+        }
         match &mode {
             Mode::Relay(pool) => {
                 let slots = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
@@ -213,10 +205,19 @@ impl Engine {
     ) -> Result<(), SaveError> {
         match (&self.pages.route, &self.pages.saved) {
             (Some(route), Some(saved)) => {
-                save_page(route, saved, address, user_agent, accept_language).await
+                let browser = Browser {
+                    user_agent: user_agent.to_string(),
+                    accept_language: accept_language.to_string(),
+                };
+                save_page(route, saved, address, PageKind::Picked, &browser).await
             }
             _ => Err(SaveError::NoRelay),
         }
+    }
+
+    /// Look at the packing list again, after another part of the app changed it.
+    pub fn pack_list_changed(&self) {
+        self.pages.list_changed.notify_one();
     }
 
     pub async fn device_event(&self, event: DeviceEvent) {
@@ -234,6 +235,13 @@ impl Engine {
             _ => anyhow!("SkyMux stopped"),
         }
     }
+}
+
+fn packer(pages: &LocalPages) -> Option<Packer> {
+    Some(Packer {
+        route: pages.route.clone()?,
+        saved: pages.saved.clone()?,
+    })
 }
 
 fn check_limits(cfg: &ClientListenConfig) -> Result<()> {

@@ -57,7 +57,7 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 
 **Edge mode is the exception.** An optional faster path (`--accel-listen` on the client, `--allow-edge-tls` on the relay) has the relay fetch pages itself, so the relay can read those requests and replies. It is off by default. `--allow-edge-tls` also lifts the port limit, lets the relay remember site addresses for 60 seconds, and allows logging of addresses. Use it only on a relay you run yourself.
 
-**Express pages are the other exception**, one page at a time and only when you ask. See below.
+**Express pages are the other exception**: pages you open or save that way and, if you turn on packing, pages SkyMux picks by the rules you allow. See below.
 
 ## Express pages
 
@@ -65,7 +65,7 @@ A normal page needs many round trips and hundreds of files, and each one crosses
 
 Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address. Links inside an Express page open in Express too, and every page has a link to the full one. The relay must run with `--express-pages`, which is off by default.
 
-- The relay can read the pages you open this way, and nothing else. It gets the address, your browser's name and your languages. It never gets cookies, so you see the page as if signed out.
+- The relay can read the pages you open, save or [let SkyMux pack](#pack-before-a-flight) this way, and nothing else. It gets the address, your browser's name and your languages. It never gets cookies, so you see the page as if signed out.
 - An address that may hold a secret, such as a password reset link, opens directly and the relay never sees it. SkyMux recognizes these by field names and by long random text in the address, so it can miss one. Don't open private links in Express.
 - If the local proxy has a password, as it does with `--lan-share`, Express pages do not open.
 - Scripts never run on your device. If a page shows little without them, the relay can run them first and send you the result. That needs a browser on the relay: see [Self-hosting](self-hosting.md#pages-that-need-scripts). Without one, such a page opens directly.
@@ -82,9 +82,22 @@ On good Wi-Fi before you board, tap **Save for the flight** on an Express page, 
 
 - **Changes:** when you open a saved page that is more than five minutes old, SkyMux shows your copy first and then loads what changed. If the text or an image is different, a line at the bottom offers the newer version. **Update all** does the same for every saved page before you leave.
 - **What crosses the satellite:** SkyMux tells the relay which pieces of the page it has, as short fingerprints, and the relay sends the rest.
-- **Only pages you pick:** links on a saved page are not saved with it. Links that may hold a secret can't be saved.
+- **Only pages you pick:** links on a saved page are not saved with it, unless you turn on packing. Links that may hold a secret can't be saved.
 - **Signed out:** a saved page is what the site shows someone who is not signed in, as with every Express page.
 - **Limits:** 100 pages, at most 4 MB each to download. The oldest is never removed for you.
+- **Load it later:** when a page can't load, you can ask for it. SkyMux loads it as soon as there is a connection and keeps it on your device. It stops trying after two weeks.
+
+### Pack before a flight
+
+SkyMux can keep your saved pages ready by itself. This is off until you turn on **Pack for me**, on the Express page of a computer or under **Express pages** in the Android app. The relay loads every page it packs, so it can read them. Each of these is a choice of its own:
+
+- **Stories your pages link to:** up to 12 from each saved page, from the same site only. SkyMux takes links that read like headlines and leaves out menus. It does not follow links any further.
+- **Sites you open often:** the front pages of up to 10 sites that you opened on at least 3 of the last 30 days, in Express or in the Android app's browser. The count holds site names and days, never pages, and stays on your device. The relay sees which pages it is asked to load. Turning this off deletes the count.
+- **Mobile data:** Android packs only on networks that it reports as free of charge, unless you allow others. A computer recognizes an iPhone's hotspot; other hotspots look like any Wi-Fi.
+
+SkyMux packs about every three hours. It skips connections with a delay of 350 ms or more, such as most satellite Wi-Fi, where the data is better spent on reading. Android can pack while SkyMux is off, and chooses the moment itself. A computer packs while `skymux connect` or the Mac app is on.
+
+Packed pages have their own limit of 100 pages and about 50 MB. When it is reached, pages that nothing links to any more go first. Packing never removes a page that you saved yourself. A packed page that you remove does not come back.
 
 ## Read ahead
 
@@ -92,7 +105,7 @@ An optional [extension for Chrome and Edge](read-ahead.md), and the browser insi
 
 ## What is stored on your device
 
-- Saved pages, without encryption of their own, in a folder that only your user account can read: `~/.config/skymux/pages` on the command line, and the app's own storage on Android, left out of backups. Removing a page deletes its file.
+- Saved pages and the packing list, without encryption of their own, in a folder that only your user account can read: `~/.config/skymux/pages` on the command line, and the app's own storage on Android, left out of backups. Removing a page deletes its file.
 - Android encrypts the relay token with Android Keystore.
 - iOS and macOS keep it in the Keychain.
 - On the command line, pass it with `SKYMUX_AUTH_TOKEN` or `--auth-token-file`, so it does not show in the process list.

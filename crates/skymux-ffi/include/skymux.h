@@ -126,7 +126,12 @@ int32_t skymux_save_page(const char *url, const char *user_agent, const char *ac
  * Returns the pages saved in the folder `dir`, newest first, as a newly allocated JSON array, or
  * NULL on error. Works whether or not the engine runs. Free with skymux_free_string().
  *
- * [{"url": "https://...", "title": "...", "saved_at": <seconds since 1970>, "bytes": <size>}]
+ * [{"url": "https://...", "title": "...", "kind": "picked", "saved_at": <seconds since 1970>,
+ *   "bytes": <size>}]
+ *
+ * "kind" says why the page is here: "picked" (someone saved it, and it is kept current), "later"
+ * (someone asked for it once, when it could not load), or one that SkyMux packed by itself:
+ * "visited" (a site opened often) or "linked" (a story on a page that is kept current).
  */
 char *skymux_saved_pages_json(const char *dir);
 
@@ -138,9 +143,58 @@ int32_t skymux_is_page_saved(const char *dir, const char *url);
 
 /**
  * Remove the saved page whose "url" is `url` from the folder `dir`. Works whether or not the
- * engine runs. Returns 0, also when the page was not there, or non-zero on error.
+ * engine runs. Returns 0, also when the page was not there, or non-zero on error. A page that
+ * SkyMux packed by itself is not packed again.
  */
 int32_t skymux_remove_saved_page(const char *dir, const char *url);
+
+/**
+ * Returns what SkyMux packs in the folder `dir` by itself, as a newly allocated JSON object, or
+ * NULL on error. Works whether or not the engine runs. Free with skymux_free_string().
+ *
+ * {"is_on": false,        keep picked pages current, and pack what the next three allow
+ *  "links": false,        stories that those pages link to
+ *  "sites": false,        front pages of sites opened often, counted on this device only
+ *  "mobile_data": false,  also on a network where data costs money
+ *  "later": [{"url": "https://...", "problem": <null, or why SkyMux stopped trying>, ...}],
+ *  "packed_at": <seconds since 1970, or 0>, "problem": <null, or why the last packing stopped>,
+ *  "bytes": <space of all saved pages>, "packed": <how many SkyMux packed by itself>}
+ */
+char *skymux_pack_json(const char *dir);
+
+/**
+ * Change what SkyMux packs in the folder `dir`. Works whether or not the engine runs, and a running
+ * engine loads what was asked for as soon as it has a connection. `change_json` is one of:
+ *
+ * {"choices": {"is_on": true, "links": true, "sites": false, "mobile_data": false}}
+ * {"later": "https://..."}         load this page once there is a connection
+ * {"forget_later": "https://..."}  no longer load it
+ * {"visited": "https://..."}       someone opened this in the app's own browser; keeps the site only,
+ *                                  and nothing unless "sites" is on
+ * "pack_soon"                      a page was picked, so do not wait for the next round
+ * "remove_packed"                  remove every page that SkyMux packed by itself
+ *
+ * Returns 0, or non-zero on error, such as an address that may hold a secret.
+ */
+int32_t skymux_pack_change(const char *dir, const char *change_json);
+
+/**
+ * Load the pages that people asked for, and do the packing that they turned on if it is due. Uses
+ * its own connections, so it works while the engine is stopped and does not disturb a running one.
+ * The relay loads the pages, and can read them.
+ *
+ * config_json: as for skymux_start(), with saved_pages_dir. No listener is opened.
+ * is_metered: non-zero when data costs money here. Nothing is loaded then, unless that is allowed.
+ *
+ * Blocks until everything is stored, which can take minutes, so call it on a background thread.
+ * Returns {"loaded": <pages>, "failed": <pages>, "problem": <null, or why it stopped early>} as a
+ * newly allocated string, or NULL on error. Free with skymux_free_string().
+ */
+char *skymux_pack(const char *config_json, const char *user_agent, const char *accept_language,
+                  int32_t is_metered);
+
+/** End the skymux_pack() in progress. Pages that have arrived stay. */
+void skymux_pack_stop(void);
 
 /** The device has no usable network. Reconnect attempts pause until another event arrives. */
 #define SKYMUX_NETWORK_LOST 0
@@ -185,7 +239,8 @@ void skymux_stop(void);
 
 /**
  * Free a string returned by skymux_status_json(), skymux_diagnostics_json(),
- * skymux_run_ab_probe(), skymux_saved_pages_json(), skymux_record_wifi(), or
+ * skymux_run_ab_probe(), skymux_saved_pages_json(), skymux_pack_json(), skymux_pack(),
+ * skymux_record_wifi(), or
  * skymux_last_error().
  */
 void skymux_free_string(char *ptr);

@@ -2,8 +2,9 @@
 
 use super::address::{read_address, relay_address, Address};
 use super::page::{looks_different, KnownPieces, Output, PageWriter};
-use super::receive::{receive_page, ExpressRoute, Reader};
-use crate::saved::{SavedPages, StoredPiece};
+use super::receive::{receive_page, ExpressRoute};
+use crate::pack_list::Browser;
+use crate::saved::{PageKind, SavedPages, StoredPiece};
 use skymux_proto::express::ExpressReply;
 use std::fmt;
 use std::time::Duration;
@@ -71,39 +72,51 @@ pub(crate) async fn save_page(
     route: &ExpressRoute,
     saved: &SavedPages,
     address: &str,
-    user_agent: &str,
-    accept_language: &str,
+    kind: PageKind,
+    browser: &Browser,
 ) -> Result<(), SaveError> {
     let url = match read_address(address) {
         Address::Express(url) => relay_address(&url),
         Address::Private(_) => return Err(SaveError::PrivateAddress),
         Address::Invalid => return Err(SaveError::NotAnAddress),
     };
-    let reader = Reader {
-        user_agent: user_agent.to_string(),
-        accept_language: accept_language.to_string(),
-    };
     let key = url.clone();
     let (old, is_full) = on_disk(saved, move |s| (s.load(&key), s.is_full())).await?;
-    if old.is_none() && is_full {
+    if is_full && !kind.is_packed() && old.as_ref().is_none_or(|(old, _)| old.kind.is_packed()) {
         return Err(SaveError::Full);
     }
-    let old = old.map_or(Vec::new(), |(_, pieces)| pieces);
-    let new = load_changes(route, &url, &reader, &old).await?;
-    store(saved, url, new).await
+    let Some((info, old)) = old else {
+        let new = load_changes(route, &url, browser, &[]).await?;
+        return store(saved, url, kind, new).await;
+    };
+    // The strongest reason to keep a page wins.
+    let kind = kind.min(info.kind);
+    refresh(route, saved, url, kind, browser, old).await?;
+    Ok(())
+}
+
+/// The address of a page that may be loaded without anyone looking at it first, or `None` when it
+/// is not one or may hold a secret.
+pub(crate) fn read_page_address(address: &str) -> Option<String> {
+    match read_address(address) {
+        Address::Express(url) => Some(relay_address(&url)),
+        _ => None,
+    }
 }
 
 /// Whether the page at `address` opens from this device. The address may be written as people type
 /// it.
 pub fn is_page_saved(saved: &SavedPages, address: &str) -> bool {
-    match read_address(address) {
-        Address::Express(url) => saved.contains(&relay_address(&url)),
-        _ => false,
-    }
+    read_page_address(address).is_some_and(|url| saved.contains(&url))
 }
 
-async fn store(saved: &SavedPages, url: String, page: Vec<StoredPiece>) -> Result<(), SaveError> {
-    let stored = on_disk(saved, move |s| s.store(&url, &page)).await?;
+async fn store(
+    saved: &SavedPages,
+    url: String,
+    kind: PageKind,
+    page: Vec<StoredPiece>,
+) -> Result<(), SaveError> {
+    let stored = on_disk(saved, move |s| s.store(&url, kind, &page)).await?;
     stored.map_err(SaveError::Storage)
 }
 
@@ -112,15 +125,16 @@ pub(super) async fn refresh(
     route: &ExpressRoute,
     saved: &SavedPages,
     url: String,
-    reader: &Reader,
+    kind: PageKind,
+    browser: &Browser,
     old: Vec<StoredPiece>,
 ) -> Result<bool, SaveError> {
-    let new = load_changes(route, &url, reader, &old).await?;
+    let new = load_changes(route, &url, browser, &old).await?;
     let is_different = looks_different(&old, &new);
     let key = url.clone();
     // The reader may have removed it in the meantime.
     if on_disk(saved, move |s| s.contains(&key)).await? {
-        store(saved, url, new).await?;
+        store(saved, url, kind, new).await?;
     }
     Ok(is_different)
 }
@@ -129,12 +143,12 @@ pub(super) async fn refresh(
 async fn load_changes(
     route: &ExpressRoute,
     url: &str,
-    reader: &Reader,
+    browser: &Browser,
     old: &[StoredPiece],
 ) -> Result<Vec<StoredPiece>, SaveError> {
     let known = KnownPieces::new(old);
     let mut page = PageWriter::new(Output::Keep(Vec::new()), known).map_err(not_loaded)?;
-    let received = receive_page(&mut page, route, url, reader, GIVE_UP).await;
+    let received = receive_page(&mut page, route, url, browser, GIVE_UP).await;
     match received.map_err(not_loaded)? {
         None => page.into_kept().ok_or_else(|| not_loaded("incomplete")),
         Some(ExpressReply::OpenOriginal { .. }) => Err(SaveError::NoSimpleVersion),

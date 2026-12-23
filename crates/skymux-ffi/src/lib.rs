@@ -1,14 +1,16 @@
 mod abi;
 mod config;
 mod marshal;
+mod pack;
 mod record;
 mod runtime;
 
 pub use abi::{
     skymux_attach_tun, skymux_diagnostics_json, skymux_free_string, skymux_is_page_saved,
-    skymux_last_error, skymux_network_event, skymux_record_step, skymux_record_stop,
-    skymux_record_wifi, skymux_remove_saved_page, skymux_run_ab_probe, skymux_save_page,
-    skymux_saved_pages_json, skymux_start, skymux_status_json, skymux_stop,
+    skymux_last_error, skymux_network_event, skymux_pack, skymux_pack_change, skymux_pack_json,
+    skymux_pack_stop, skymux_record_step, skymux_record_stop, skymux_record_wifi,
+    skymux_remove_saved_page, skymux_run_ab_probe, skymux_save_page, skymux_saved_pages_json,
+    skymux_start, skymux_status_json, skymux_stop,
 };
 
 #[cfg(test)]
@@ -293,5 +295,52 @@ mod tests {
             assert_eq!(saved, 1, "nothing is running");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn packing_choices_need_no_engine_and_nothing_loads_without_them() {
+        let _guard = lock_ffi_tests();
+        let dir = std::env::temp_dir().join(format!("skymux-ffi-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let c = |s: &str| CString::new(s).unwrap();
+        let c_dir = c(dir.to_str().unwrap());
+        let take = |json: *mut std::os::raw::c_char| -> serde_json::Value {
+            assert!(!json.is_null(), "{:?}", take_last_error());
+            let value = serde_json::from_slice(unsafe { CStr::from_ptr(json) }.to_bytes()).unwrap();
+            unsafe { skymux_free_string(json) };
+            value
+        };
+        let change = |json: &str| unsafe { skymux_pack_change(c_dir.as_ptr(), c(json).as_ptr()) };
+        let status = || take(unsafe { skymux_pack_json(c_dir.as_ptr()) });
+        // Nothing listens there, so this would fail if it tried to connect.
+        let config = serde_json::json!({
+            "relay": "ws://127.0.0.1:9", "allow_insecure_ws": true, "saved_pages_dir": dir
+        });
+        let (config, empty) = (c(&config.to_string()), c(""));
+        let pack = |is_metered| unsafe {
+            skymux_pack(config.as_ptr(), empty.as_ptr(), empty.as_ptr(), is_metered)
+        };
+
+        assert_eq!(status()["is_on"], false);
+        assert_eq!(take(pack(0))["loaded"], 0);
+        assert_eq!(change(r#"{"choices": {"is_on": true, "links": true}}"#), 0);
+        assert_eq!(change(r#"{"later": "https://a.b/c"}"#), 0);
+        let now = status();
+        assert_eq!(
+            (&now["is_on"], &now["sites"]),
+            (&true.into(), &false.into())
+        );
+        assert_eq!(now["later"][0]["url"], "https://a.b/c");
+        assert_eq!(take(pack(1))["loaded"], 0, "used mobile data");
+
+        for wrong in [
+            "{",
+            r#"{"later": "https://a.b/?token=1"}"#,
+            r#"{"choices": {"all": true}}"#,
+        ] {
+            assert_ne!(change(wrong), 0, "{wrong}");
+            assert!(take_last_error().unwrap().contains("packing list"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

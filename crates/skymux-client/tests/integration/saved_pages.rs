@@ -5,7 +5,10 @@ use crate::common::{
     start_test_pool,
 };
 use skymux_client::direct::DirectAccelerator;
-use skymux_client::{is_page_saved, ClientListenConfig, Mode, SavedPages};
+use skymux_client::{
+    change_pack_list, is_page_saved, pack_once, pack_status, wants_packing, ClientListenConfig,
+    ExpressLoader, Mode, PackChange, PackReport, PageKind, SavedPages,
+};
 use skymux_core::{CarrierPool, PoolConfig};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -99,12 +102,22 @@ impl Device {
 
     async fn press(&self, path: &str, url: &str, origin: &str) -> String {
         let form = format!("url={}", percent_encode_url(url));
+        self.post(path, &form, origin).await
+    }
+
+    async fn post(&self, path: &str, form: &str, origin: &str) -> String {
         let request = format!(
             "POST {path} HTTP/1.1\r\nHost: {}\r\nOrigin: {origin}\r\nContent-Length: {}\r\n\r\n{form}",
             self.http,
             form.len()
         );
         String::from_utf8(http_get_raw(self.http, &request).await).unwrap()
+    }
+
+    /// Press a button of the device's own local page.
+    async fn press_own(&self, path: &str, form: &str) -> String {
+        self.post(path, form, &format!("http://{}", self.http))
+            .await
     }
 
     async fn save(&self, url: &str) -> String {
@@ -118,6 +131,9 @@ impl Device {
         let then = now.unwrap() - Duration::from_secs(3600);
         for entry in std::fs::read_dir(&self.dir).unwrap() {
             let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "page") {
+                continue;
+            }
             let file = std::fs::read(&path).unwrap();
             let end = file.iter().position(|b| *b == b'\n').unwrap();
             let mut info: serde_json::Value = serde_json::from_slice(&file[..end]).unwrap();
@@ -229,6 +245,13 @@ async fn a_saved_page_opens_without_a_connection_or_a_relay() {
         .expect("kept looking for the relay");
     assert!(copy.contains(&noise(2)));
     assert!(copy.contains("SkyMux could not check for a newer version."));
+    let other = tokio::time::timeout(
+        Duration::from_secs(12),
+        cut_off.open("https://example.com/"),
+    )
+    .await
+    .expect("kept looking for the relay");
+    assert!(other.contains(">Load it later</button>"), "{other}");
 }
 
 #[tokio::test]
@@ -281,4 +304,180 @@ async fn update_all_brings_every_page_up_to_date() {
     for url in sites {
         assert!(device.open(&url).await.contains("Evening"));
     }
+}
+
+/// A site whose front page links to stories. Counts the requests for each address.
+async fn start_paper(stories: usize) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let site = format!("http://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let log = log.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    if sock.read_buf(&mut head).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                }
+                let head = String::from_utf8(head).unwrap();
+                let path = head.split(' ').nth(1).unwrap().to_string();
+                let body = if path == "/" {
+                    let link = |n| {
+                        format!("<p><a href=/story/{n}>Story {n} has a headline that is long enough</a></p>")
+                    };
+                    let links: String = (1..=stories).map(link).collect();
+                    format!("<body><a href=/login>Sign in</a>{links}</body>")
+                } else {
+                    format!(
+                        "<head><title>T{path}</title></head><body><p>{}</p></body>",
+                        noise(5)
+                    )
+                };
+                log.lock().unwrap().push(path);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all((head + &body).as_bytes()).await;
+            });
+        }
+    });
+    (format!("{site}/"), asked)
+}
+
+/// Wait until the folder is as `is_ready` wants it. Loading goes on in the background.
+async fn wait_for_pages(saved: &SavedPages, is_ready: impl Fn(&SavedPages) -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !is_ready(saved) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "still {:?}",
+            (saved.list(), pack_status(saved))
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+fn count(saved: &SavedPages, kind: PageKind) -> usize {
+    let pages = saved.list().unwrap();
+    pages.iter().filter(|page| page.kind == kind).count()
+}
+
+#[tokio::test]
+async fn a_computer_packs_the_stories_of_a_picked_page_by_itself() {
+    let (front, asked) = start_paper(15).await;
+    let (device, _pool) = Device::boosted("pack-links", true).await;
+    let saved = SavedPages::new(&device.dir);
+    device.save(&front).await;
+    assert!(device
+        .get("/")
+        .await
+        .contains("<h2>Pack before a flight</h2>"));
+    assert_eq!(*asked.lock().unwrap(), ["/"], "packed without being asked");
+
+    let answer = device.press_own("/pack", "on=on&links=on").await;
+    assert!(answer.contains("<h1>Choices saved</h1>"), "{answer}");
+    assert!(answer.contains("name=\"links\" checked>"), "{answer}");
+    wait_for_pages(&saved, |s| pack_status(s).unwrap().packed_at > 0).await;
+    assert_eq!(count(&saved, PageKind::Linked), 12);
+    assert!(!asked.lock().unwrap().contains(&"/login".to_string()));
+    let story = format!("{front}story/2");
+    assert!(device.open(&story).await.contains(&noise(5)));
+    let home = device.get("/").await;
+    assert!(home.contains("Packed for you: 12, "), "{home}");
+    assert!(home.contains("Last packed just now."), "{home}");
+
+    // What someone removes stays away, and what they picked stays when the rest goes.
+    let url = format!("url={}", percent_encode_url(&story));
+    device.press_own("/remove", &url).await;
+    device
+        .press_own("/pack", "on=on&links=on&mobile_data=on")
+        .await;
+    wait_for_pages(&saved, |s| pack_status(s).unwrap().packed_at > 0).await;
+    assert!(!is_page_saved(&saved, &story));
+    assert_eq!(count(&saved, PageKind::Linked), 12, "room for one more");
+    device.press_own("/unpack", "").await;
+    assert_eq!(saved.list().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_page_asked_for_without_a_connection_loads_once_there_is_one() {
+    let (url, _site) = start_site(format!("<body><p>{}</p></body>", noise(6))).await;
+    let (device, pool) = Device::boosted("pack-later", true).await;
+    let saved = SavedPages::new(&device.dir);
+    let direct = Device {
+        http: free_addr().await,
+        dir: device.dir.clone(),
+    };
+    direct
+        .listen(Arc::new(DirectAccelerator::new()), true)
+        .await;
+    let answer = direct.open(&url).await;
+    assert!(answer.contains(">Load it later</button>"), "{answer}");
+    let form = format!("url={}", percent_encode_url(&url));
+    let answer = direct.press_own("/later", &form).await;
+    assert!(answer.contains("<h2>To load later</h2>"), "{answer}");
+    let secret = direct
+        .press_own("/later", &format!("{form}%3Ftoken%3D1"))
+        .await;
+    assert!(secret.starts_with("HTTP/1.1 403 "), "{secret}");
+    assert!(saved.list().unwrap().is_empty());
+
+    let connected = Device {
+        http: free_addr().await,
+        dir: device.dir.clone(),
+    };
+    connected.listen(pool, true).await;
+    wait_for_pages(&saved, |s| pack_status(s).unwrap().later.is_empty()).await;
+    assert_eq!(count(&saved, PageKind::Later), 1);
+    assert!(direct.open(&url).await.contains(&noise(6)));
+}
+
+#[tokio::test]
+async fn a_phone_packs_sites_it_opens_often_and_never_against_its_choices() {
+    let (front, asked) = start_paper(2).await;
+    let (tmp, pool) = start_test_pool("pack-phone", loopback_egress_policy()).await;
+    let saved = SavedPages::new(tmp.join("pages")).unlisted();
+    let change = |json: String| {
+        let change: PackChange = serde_json::from_str(&json).unwrap();
+        change_pack_list(&saved, change)
+    };
+    let pack = || async {
+        let (agent, language) = ("Phone/1".to_string(), "en".to_string());
+        pack_once(&pool, saved.clone(), ExpressLoader::Relay, agent, language)
+            .await
+            .unwrap()
+    };
+    assert!(!wants_packing(&saved, false));
+    assert_eq!(pack().await, PackReport::default());
+
+    change(r#"{"choices": {"is_on": true, "links": true, "sites": true}}"#.to_string()).unwrap();
+    assert!(wants_packing(&saved, false));
+    assert!(!wants_packing(&saved, true), "mobile data was not allowed");
+    change(format!(
+        r#"{{"visited": "{front}story/1?private=reading"}}"#
+    ))
+    .unwrap();
+    let list = tmp.join("pages/pack.json");
+    let text = std::fs::read_to_string(&list).unwrap();
+    assert!(!text.contains("reading"), "kept more than the site: {text}");
+    pack().await;
+    assert!(asked.lock().unwrap().is_empty(), "one visit is not often");
+
+    // Two more days.
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let site = front.trim_end_matches('/');
+    let today = json["sites"][site][0].as_u64().unwrap();
+    json["sites"][site] = serde_json::json!([today - 2, today - 1, today]);
+    std::fs::write(&list, json.to_string()).unwrap();
+    let report = pack().await;
+    assert_eq!((report.loaded, report.failed), (3, 0), "{report:?}");
+    assert_eq!(count(&saved, PageKind::Visited), 1);
+    assert_eq!(count(&saved, PageKind::Linked), 2);
+    // Not due again so soon.
+    assert_eq!(pack().await, PackReport::default());
+    let _ = std::fs::remove_dir_all(tmp);
 }
