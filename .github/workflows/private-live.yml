@@ -34,12 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-        mode: [next]
-        include:
-          - {part: 0, mode: look}
-          - {part: 1, mode: look}
-          - {part: 2, mode: look}
-          - {part: 3, mode: look}
+        mode: [look]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,4 +46,4 @@ jobs:
           chmod +x skymux
           sudo modprobe tcp_bbr
           NODE="$(ls -d /opt/hostedtoolcache/node/2[24]*/x64/bin/node | tail -1)"
-          sudo python3 eval/private_live.py "$PWD/skymux" "$(command -v google-chrome)" "$NODE" 6 600 1 ${{ matrix.part }} ${{ matrix.mode == 'next' && 12 || 4 }} ${{ matrix.mode }}
+          sudo python3 eval/private_live.py "$PWD/skymux" "$(command -v google-chrome)" "$NODE" 6 600 1 ${{ matrix.part }} 12 ${{ matrix.mode }}

@@ -132,25 +132,30 @@ def main():
         chosen, systems, runs = sites[part::parts], ("plain", "skymux", "window"), 2
     else:
         slow = "who.int ikea apnews allrecipes theguardian flightaware tsa.gov bbc".split()
-        chosen, systems, runs = [s for s in SITES if any(w in s for w in slow)][part::parts], ("skymux", "window"), 3
+        chosen, systems, runs = SITES[part::parts], ("skymux", "window", "right"), 3
     jobs = [(site, system, run) for run in range(runs) for site in chosen for system in systems]
-    random.Random(part).shuffle(jobs)
+    first = [j for j in jobs if j[1] == "skymux" and j[2] == 0]
+    rest = [j for j in jobs if j not in first]
+    random.Random(part).shuffle(rest)
+    jobs = first + rest
+    right = {}
     driver = pathlib.Path(__file__).with_name("private_live.js")
     for site, system, run in jobs:
         log = open(folder / "log", "w+")
         processes, proxy, key = [], "-", ""
         if system != "plain":
+            if system == "right": (folder / "right").write_text(json.dumps(right.get(site, [])))
             relay = [skymux, "relay", "--listen", f"{RELAY}:8444", "--ca-cert", keys / "ca.crt", "--cert", keys / "relay.crt", "--key", keys / "relay.key"]
-            processes.append(subprocess.Popen(relay, stdout=log, stderr=log))
+            processes.append(subprocess.Popen(relay, stdout=log, stderr=log, env=dict(os.environ, **({"SKYMUX_RIGHT": str(folder / "right")} if system == "right" else {}))))
             time.sleep(1)
             client = [skymux, "connect", "--relay", f"{RELAY}:8444", "--server-name", "localhost", "--ca-cert", keys / "ca.crt", "--cert", keys / "client.crt", "--key", keys / "client.key"]
-            if system == "window":
+            if system in ("window", "right"):
                 client += ["--window-listen", "127.0.0.1:8090"]
             env = dict(os.environ, RUST_LOG="error,skymux_client::window=debug")
             processes.append(subprocess.Popen(client, preexec_fn=link.inside, stdout=log, stderr=log, env=env))
             time.sleep(8)
             proxy = "127.0.0.1:8080"
-            if system == "window":
+            if system in ("window", "right"):
                 proxy = "127.0.0.1:8090"
                 key = [l for l in open(folder / "log") if "Window proxy" in l][0].split()[-1]
         before = dict(link.carried)
@@ -164,11 +169,13 @@ def main():
         for process in processes: process.kill(); process.wait()
         text = open(folder / "log").read()
         notes = collections.Counter(l.split("DEBUG ")[-1][:110] for l in text.splitlines() if "DEBUG" in l)
-        if mode == "look" and run == 0:
+        if system == "skymux" and run == 0: right[site] = result.get("right", [])
+        result["right"] = len(result.get("right", []))
+        if mode == "print":
             for r in result.pop("rows", []): print("ROW", system, site[8:24], *r)
             for l in [l for l in text.splitlines() if "DEBUG" in l][:150]: print("LOG", site[8:24], l[11:24], l.split("DEBUG ")[-1][:150])
         result.pop("rows", None)
-        print(json.dumps(dict(result, site=site, system=system, run=run, kb=kb, notes=dict(notes.most_common(10)) if system == "window" else None)), flush=True)
+        print(json.dumps(dict(result, site=site, system=system, run=run, kb=kb, notes=dict(notes.most_common(10)) if system != "skymux" else None)), flush=True)
         time.sleep(1)
 
 
