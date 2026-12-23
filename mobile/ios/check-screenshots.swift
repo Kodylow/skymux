@@ -46,6 +46,8 @@ func missingPhrases(scene: String, look: String, text: String) -> [String] {
 }
 
 let looks = ["light", "dark", "largest-text"]
+/// Every state must have these. simulator-screenshots.sh takes only the first one with "once".
+let required = ProcessInfo.processInfo.environment["SKYMUX_SCREENSHOTS"] == "once" ? ["light"] : ["light", "dark"]
 let target = URL(fileURLWithPath: CommandLine.arguments[1])
 
 if target.pathExtension == "png" {
@@ -61,7 +63,7 @@ for scene in expected.keys.sorted() {
     for look in looks {
         let image = target.appendingPathComponent("\(scene)-\(look).png")
         guard FileManager.default.fileExists(atPath: image.path) else {
-            if look != "largest-text" { problems.append("\(scene)-\(look): no screenshot") }
+            if required.contains(look) { problems.append("\(scene)-\(look): no screenshot") }
             continue
         }
         let text = try readText(in: image)
