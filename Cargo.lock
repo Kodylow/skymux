@@ -1882,6 +1882,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "smallvec",
  "tokio",
 ]
 

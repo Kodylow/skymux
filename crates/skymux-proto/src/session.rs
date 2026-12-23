@@ -14,12 +14,13 @@
 //!
 //! All of it waits while the link has enough to carry: see [`link::Link`].
 
+mod lanes;
 mod link;
 mod schedule;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -28,10 +29,12 @@ use bytes::Bytes;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+use self::lanes::Lanes;
 use self::link::{Acked, Lane, Link, ACK_DELAY};
-use self::schedule::{OutStream, State};
+use self::schedule::{Opening, OutStream, State};
 use crate::flow::ByteQueue;
 use crate::frame::{Frame, FrameType, HEADER_LEN};
+use crate::slots::{Key, Slots};
 
 /// Bytes a stream may keep waiting for a carrier. More would only sit in memory.
 const MAX_QUEUED: usize = 256 * 1024;
@@ -77,10 +80,9 @@ impl Outbox {
     pub fn new(max_memory: usize, pages_first: bool) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State {
-                lanes: BTreeMap::new(),
-                streams: HashMap::new(),
-                items: HashMap::new(),
-                next_item: 0,
+                lanes: Lanes::default(),
+                streams: Slots::default(),
+                items: Slots::default(),
                 control: VecDeque::new(),
                 lost: VecDeque::new(),
                 eager: VecDeque::new(),
@@ -103,14 +105,14 @@ impl Outbox {
     /// Adds a carrier. Its writer calls [`next`](Self::next) until that returns false.
     pub fn open_lane(&self, lane: u32) {
         let now = Instant::now();
-        self.lock().lanes.insert(lane, Lane::new(now));
+        self.lock().lanes.insert(Lane::new(lane, now));
     }
 
     /// Gives up on a carrier. What the other end did not acknowledge goes out on another one, and
     /// the other end learns what arrived here, so that it does the same.
     pub fn close_lane(&self, lane: u32) {
         let mut st = self.lock();
-        if let Some(count) = st.lanes.get(&lane).map(|l| l.received) {
+        if let Some(count) = st.lanes.get(lane).map(|l| l.received) {
             st.control.push_back(Frame::lane_closed(lane, count));
             st.lose_lane(lane);
         }
@@ -126,7 +128,7 @@ impl Outbox {
     /// because it cannot see that nothing arrives.
     pub fn set_stalled(&self, lane: u32, stalled: bool) {
         let mut st = self.lock();
-        if let Some(l) = st.lanes.get_mut(&lane) {
+        if let Some(l) = st.lanes.get_mut(lane) {
             if l.stalled != stalled {
                 l.stalled = stalled;
                 if stalled {
@@ -142,7 +144,7 @@ impl Outbox {
     pub fn lane_stalled(&self, lane: u32, count: u64) {
         self.acknowledge(lane, count, Duration::ZERO);
         let mut st = self.lock();
-        if let Some(l) = st.lanes.get_mut(&lane) {
+        if let Some(l) = st.lanes.get_mut(lane) {
             l.stalled = true;
             st.wake(2);
         }
@@ -157,7 +159,7 @@ impl Outbox {
 
     /// Bytes on their way over a carrier.
     pub fn in_flight(&self, lane: u32) -> usize {
-        self.lock().lanes.get(&lane).map_or(0, |l| l.in_flight)
+        self.lock().lanes.get(lane).map_or(0, |l| l.in_flight)
     }
 
     /// First messages that arrived sooner on their second carrier.
@@ -175,7 +177,7 @@ impl Outbox {
     /// Sends a frame on one carrier. Returns false if that is gone.
     pub fn send_on(&self, lane: u32, frame: Frame) -> bool {
         let mut st = self.lock();
-        let Some(l) = st.lanes.get_mut(&lane) else {
+        let Some(l) = st.lanes.get_mut(lane) else {
             return false;
         };
         l.direct.push_back(frame);
@@ -186,17 +188,17 @@ impl Outbox {
     /// Notes that a frame arrived on `lane`, and counts it if it is one that [`is_counted`].
     pub fn count_received(&self, lane: u32, frame: &Frame) {
         let mut st = self.lock();
-        let Some(l) = st.lanes.get_mut(&lane) else {
+        let Some(l) = st.lanes.get_mut(lane) else {
             return;
         };
         l.stalled = false;
         if !is_counted(frame.frame_type) {
             return;
         }
-        l.received += 1;
-        l.received_at = Instant::now();
-        l.unreported_bytes += HEADER_LEN + frame.payload.len();
         let now = Instant::now();
+        l.received += 1;
+        l.received_at = now;
+        l.unreported_bytes += HEADER_LEN + frame.payload.len();
         let due = if l.unreported_bytes >= ACK_EVERY {
             now
         } else {
@@ -213,7 +215,7 @@ impl Outbox {
         let now = Instant::now();
         let mut st = self.lock();
         let st = &mut *st;
-        let Some(l) = st.lanes.get_mut(&lane) else {
+        let Some(l) = st.lanes.get_mut(lane) else {
             return;
         };
         let newly = count.saturating_sub(l.acked).min(l.sent.len() as u64) as usize;
@@ -223,12 +225,12 @@ impl Outbox {
         l.acked += newly as u64;
         let last = l.sent[newly - 1];
         l.sample_rtt(now - last.at);
-        let delivered: Vec<u64> = l.sent.drain(..newly).map(|sent| sent.id).collect();
-        let mut bytes = 0;
-        for id in delivered {
-            bytes += st.deliver(id, lane);
-        }
-        let l = st.lanes.get_mut(&lane).expect("looked up above");
+        // Taken out meanwhile, because delivering a frame changes other carriers.
+        let mut sent = std::mem::take(&mut l.sent);
+        let bytes = sent.drain(..newly).map(|s| st.deliver(s.id, lane)).sum();
+        let l = st.lanes.get_mut(lane).expect("looked up above");
+        l.sent = sent;
+        l.time_oldest();
         l.delivered(bytes, now);
         let acked = Acked {
             lane,
@@ -252,18 +254,18 @@ impl Outbox {
             let (wake, deadline) = {
                 let mut st = self.lock();
                 let waiting = st.items.len() + st.control.len();
-                if !st.lanes.contains_key(&lane) || waiting > MAX_UNACKNOWLEDGED {
+                if st.lanes.get(lane).is_none() || waiting > MAX_UNACKNOWLEDGED {
                     return false;
                 }
-                st.lanes.get_mut(&lane).expect("checked above").writing = false;
+                st.lanes.get_mut(lane).expect("checked above").writing = false;
                 st.fill(lane, now, self.fair, out);
                 if !out.is_empty() {
-                    st.lanes.get_mut(&lane).expect("checked above").writing = true;
+                    st.lanes.get_mut(lane).expect("checked above").writing = true;
                     st.wake(1);
                     return true;
                 }
                 let deadline = st.deadline(lane, now);
-                let l = st.lanes.get_mut(&lane).expect("checked above");
+                let l = st.lanes.get_mut(lane).expect("checked above");
                 l.idle = true;
                 (l.wake.clone(), deadline)
             };
@@ -273,7 +275,7 @@ impl Outbox {
                 }
                 None => wake.notified().await,
             }
-            if let Some(l) = self.lock().lanes.get_mut(&lane) {
+            if let Some(l) = self.lock().lanes.get_mut(lane) {
                 l.idle = false;
             }
         }
@@ -284,28 +286,32 @@ impl Outbox {
         let mut st = self.lock();
         let changed = Arc::<Notify>::default();
         let eager = open.is_some();
-        st.streams.insert(
+        let key = st.streams.insert(OutStream {
             id,
-            OutStream {
-                queue: ByteQueue::default(),
-                limit,
-                open: open.map(|frame| (frame, Vec::new())),
-                finished: false,
-                in_flight: 0,
-                closed: false,
-                recent: 0,
-                is_page: false,
-                last_sent: Instant::now(),
-                scheduled: false,
-                changed: changed.clone(),
-            },
-        );
+            queue: ByteQueue::default(),
+            limit,
+            open: open.map(|frame| {
+                Box::new(Opening {
+                    frame,
+                    lanes: Default::default(),
+                })
+            }),
+            finished: false,
+            in_flight: 0,
+            closed: false,
+            recent: 0,
+            is_page: false,
+            last_sent: Instant::now(),
+            scheduled: false,
+            changed: changed.clone(),
+        });
         if eager {
-            st.schedule(id);
+            st.schedule(key);
         }
         SendHalf {
             outbox: self.clone(),
             id,
+            key,
             changed,
         }
     }
@@ -315,13 +321,14 @@ impl Outbox {
 pub struct SendHalf {
     outbox: Arc<Outbox>,
     id: u32,
+    key: Key,
     changed: Arc<Notify>,
 }
 
 impl SendHalf {
     /// Says that everything on this stream is one page someone waits for, however long it is.
     pub fn mark_as_page(&self) {
-        if let Some(stream) = self.outbox.lock().streams.get_mut(&self.id) {
+        if let Some(stream) = self.outbox.lock().streams.get_mut(self.key) {
             stream.is_page = true;
         }
     }
@@ -332,7 +339,7 @@ impl SendHalf {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            match self.outbox.lock().streams.get(&self.id) {
+            match self.outbox.lock().streams.get(self.key) {
                 Some(stream) if !done(stream) => {}
                 _ => return,
             }
@@ -348,7 +355,7 @@ impl SendHalf {
                 .await;
             let full = {
                 let st = self.outbox.lock();
-                st.memory >= self.outbox.max_memory && st.streams.contains_key(&self.id)
+                st.memory >= self.outbox.max_memory && st.streams.contains(self.key)
             };
             if !full {
                 return;
@@ -364,7 +371,7 @@ impl SendHalf {
         let st = &mut *st;
         let stream = st
             .streams
-            .get_mut(&self.id)
+            .get_mut(self.key)
             .filter(|s| !s.finished && !s.closed)
             .ok_or_else(|| anyhow!("stream {} is closed", self.id))?;
         if bytes.is_empty() {
@@ -375,25 +382,25 @@ impl SendHalf {
         }
         st.memory += bytes.len();
         stream.queue.push(bytes);
-        st.schedule(self.id);
+        st.schedule(self.key);
         Ok(())
     }
 
     /// Ends this direction after the bytes written so far.
     pub fn finish(&self) {
         let mut st = self.outbox.lock();
-        if let Some(stream) = st.streams.get_mut(&self.id) {
+        if let Some(stream) = st.streams.get_mut(self.key) {
             if !stream.closed {
                 stream.finished = true;
                 stream.closed = true;
-                st.schedule(self.id);
+                st.schedule(self.key);
             }
         }
     }
 
     /// Lets the stream send up to `limit`.
     pub fn allow(&self, limit: u64) {
-        if let Some(stream) = self.outbox.lock().streams.get_mut(&self.id) {
+        if let Some(stream) = self.outbox.lock().streams.get_mut(self.key) {
             stream.limit = stream.limit.max(limit);
         }
         self.changed.notify_waiters();
@@ -413,7 +420,7 @@ impl SendHalf {
     /// Ends the stream now, releasing its memory and anyone waiting on it.
     pub fn close(&self) {
         let mut st = self.outbox.lock();
-        if let Some(stream) = st.streams.remove(&self.id) {
+        if let Some(stream) = st.streams.remove(self.key) {
             st.memory -= stream.queue.len();
         }
         drop(st);

@@ -247,9 +247,10 @@ fn limits_after_burst(rate: f64, arrival: &[usize]) -> (usize, usize) {
     let pieces = arrival.len();
     let start = Instant::now();
     let mut link = Link::new(start);
-    let mut lanes: Vec<_> = (0..8).map(|_| Lane::new(start)).collect();
+    let mut lanes: Vec<_> = (0..8).map(|id| Lane::new(id, start)).collect();
+    let mut ids = Slots::default();
     for i in 0..pieces {
-        lanes[i % 8].sending(i as u64, PIECE, &mut link, start);
+        lanes[i % 8].sending(ids.insert(()), PIECE, &mut link, start);
     }
     for (i, piece) in arrival.iter().enumerate() {
         let lane = &mut lanes[piece % 8];
@@ -478,7 +479,17 @@ async fn a_long_page_stays_a_page() {
             stream.mark_as_page();
         }
         let mut st = outbox.lock();
-        st.streams.get_mut(&1).unwrap().recent = 1 << 21;
-        assert_eq!(st.streams[&1].level() < PAGE_LEVELS, urgent);
+        let sent = st.streams.get_mut(stream.key).unwrap();
+        sent.recent = 1 << 21;
+        assert_eq!(sent.level() < PAGE_LEVELS, urgent);
     }
+}
+
+/// Every unacknowledged frame and open stream keeps one of these. Look for a field that belongs in
+/// a box, or a smaller type, before raising a limit.
+#[test]
+fn rows_stay_small() {
+    use super::schedule::{Item, OutStream};
+    assert!(size_of::<Item>() <= 96, "{}", size_of::<Item>());
+    assert!(size_of::<OutStream>() <= 176, "{}", size_of::<OutStream>());
 }

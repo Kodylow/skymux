@@ -9,6 +9,9 @@ use skymux_proto::MAX_CHUNK_LEN;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+/// What an app's connection reads into while it sends little, as most do most of the time.
+const MIN_READ_LEN: usize = 4 * 1024;
+
 impl Route for CarrierPool {
     type Conn = MuxStream;
 
@@ -57,7 +60,7 @@ async fn bridge_stream<S: AppStream>(
     if let Some(init) = initial_payload {
         mux.send_data(&init).await?;
     }
-    let mut rbuf = vec![0u8; MAX_CHUNK_LEN];
+    let mut rbuf = vec![0u8; MIN_READ_LEN];
     let mut local_eof = false;
     let send_room = mux.send_room();
     loop {
@@ -93,6 +96,11 @@ async fn bridge_stream<S: AppStream>(
                     Ok(sz) => {
                         // The other direction tells how the stream ended.
                         local_eof = mux.send_data(&rbuf[..sz]).await.is_err();
+                        if sz == rbuf.len() && sz < MAX_CHUNK_LEN {
+                            rbuf = vec![0; (sz * 4).min(MAX_CHUNK_LEN)];
+                        } else if sz < MIN_READ_LEN && rbuf.len() > MIN_READ_LEN {
+                            rbuf = vec![0; MIN_READ_LEN];
+                        }
                     }
                     Err(_) => {
                         mux.send_rst();
