@@ -1,4 +1,4 @@
-use crate::auth::{IpAuthRateLimiter, WindowCounter};
+use crate::auth::{Handshakes, WindowCounter};
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::{edge_error_frame, run_edge_request, OriginFetcher};
@@ -136,6 +136,8 @@ async fn say_goodbye<S>(
     .await;
 }
 
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
+
 pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Result<()> {
     let listener = TcpListener::bind(&config.listen_addr).await?;
     let acceptor = TlsAcceptor::from(tls_config);
@@ -155,7 +157,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
     ));
     let max_connections = config.effective_max_connections();
     let conn_sem = Arc::new(Semaphore::new(max_connections));
-    let auth_limiter = Arc::new(IpAuthRateLimiter::from_config(&config));
+    let handshakes = Arc::new(Handshakes::default());
     let sessions = Arc::new(Sessions::default());
     let config = Arc::new(config);
 
@@ -168,18 +170,6 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
 
     loop {
         let (tcp, peer) = accept_carrier(&listener).await;
-        let peer_ip = peer.ip();
-        if let Err(retry_after) = auth_limiter.check(peer_ip).await {
-            if !config.zero_knowledge {
-                warn!(
-                    %peer,
-                    retry_after_ms = retry_after.as_millis() as u64,
-                    "mTLS carrier dropped: IP in auth failure backoff"
-                );
-            }
-            drop(tcp);
-            continue;
-        }
         let Ok(conn_permit) = conn_sem.clone().try_acquire_owned() else {
             if !config.zero_knowledge {
                 warn!(
@@ -195,7 +185,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
         let edge_tls = edge_tls.clone();
         let config = config.clone();
         let dns_cache = dns_cache.clone();
-        let auth_limiter = auth_limiter.clone();
+        let handshake = handshakes.begin(peer.ip());
         let sessions = sessions.clone();
 
         tokio::spawn(async move {
@@ -204,38 +194,26 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
             if !config.zero_knowledge {
                 debug!(%peer, cc = %tune.congestion_control, mss = tune.mss_applied, "carrier TCP accepted");
             }
-            match tokio::time::timeout(Duration::from_secs(12), acceptor.accept(tcp)).await {
+            let accepted = tokio::select! {
+                accepted = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)) => accepted,
+                () = handshake.evicted() => {
+                    if !config.zero_knowledge {
+                        debug!(%peer, "mTLS handshake ended: too many unfinished ones at this address");
+                    }
+                    return;
+                }
+            };
+            drop(handshake);
+            let ended = match accepted {
                 Ok(Ok(tls)) => {
-                    auth_limiter.record_success(peer_ip).await;
-                    if let Err(e) =
-                        handle_carrier(tls, edge_tls, config.clone(), dns_cache, sessions, None)
-                            .await
-                    {
-                        if !config.zero_knowledge {
-                            debug!(%peer, error = %e, "carrier ended");
-                        }
-                    }
+                    handle_carrier(tls, edge_tls, config.clone(), dns_cache, sessions, None).await
                 }
-                Ok(Err(e)) => {
-                    let backoff = auth_limiter.record_failure(peer_ip).await;
-                    if !config.zero_knowledge {
-                        warn!(
-                            %peer,
-                            error = %e,
-                            backoff_ms = backoff.map(|d| d.as_millis() as u64),
-                            "mTLS handshake rejected"
-                        );
-                    }
-                }
-                Err(_) => {
-                    let backoff = auth_limiter.record_failure(peer_ip).await;
-                    if !config.zero_knowledge {
-                        warn!(
-                            %peer,
-                            backoff_ms = backoff.map(|d| d.as_millis() as u64),
-                            "mTLS handshake timed out"
-                        );
-                    }
+                Ok(Err(e)) => Err(anyhow!("mTLS handshake rejected: {e}")),
+                Err(_) => Err(anyhow!("mTLS handshake timed out")),
+            };
+            if let Err(e) = ended {
+                if !config.zero_knowledge {
+                    debug!(%peer, error = %e, "carrier ended");
                 }
             }
         });

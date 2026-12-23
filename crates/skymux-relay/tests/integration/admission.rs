@@ -1,7 +1,6 @@
 use crate::common::{free_addr, serve, MtlsRelay};
 use skymux_proto::{read_frame, write_frame, Frame, FrameType, PROTO_MAGIC};
 use skymux_relay::{run_ws_relay, NoApp, RelayConfig};
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -132,36 +131,37 @@ async fn ws_relay_fails_closed_on_weak_auth_token() {
 }
 
 #[tokio::test]
-async fn mtls_relay_rate_limits_repeated_failed_handshakes_with_backoff() {
+async fn junk_handshakes_do_not_lock_out_a_device_at_the_same_address() {
     let relay = MtlsRelay::start(RelayConfig {
-        auth_failure_threshold: 2,
-        auth_backoff_base_ms: 5_000,
-        auth_backoff_max_ms: 5_000,
+        auth_failure_threshold: 1,
+        auth_backoff_base_ms: 60_000,
         ..RelayConfig::default()
     })
     .await;
-
-    // Each malformed handshake below the threshold is answered with a TLS alert.
-    for attempt in 0..2 {
-        let alert = send_bogus_handshake(relay.addr).await;
-        assert!(!alert.is_empty(), "attempt {attempt} should see an alert");
+    for _ in 0..3 {
+        let mut junk = TcpStream::connect(relay.addr).await.unwrap();
+        junk.write_all(b"NOT_A_TLS_CLIENT_HELLO\r\n").await.unwrap();
+        let alert = read_all(&mut junk).await;
+        assert!(!alert.is_empty(), "turned away before its handshake");
     }
-
-    // Once the threshold is reached the peer is closed at accept, with no alert bytes. The relay
-    // records a failure just after sending its alert, so allow it a moment to engage.
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !send_bogus_handshake(relay.addr).await.is_empty() {
-        assert!(Instant::now() < deadline, "backoff never engaged");
+    // Handshakes that never finish push each other out, oldest first.
+    let mut idle = Vec::new();
+    for _ in 0..40 {
+        idle.push(TcpStream::connect(relay.addr).await.unwrap());
     }
+    assert!(read_all(&mut idle[0]).await.is_empty());
+    let handshake = tokio::time::timeout(Duration::from_secs(2), relay.handshake());
+    handshake.await.expect("held up").expect("refused");
+    let mut byte = [0; 1];
+    let last = tokio::time::timeout(Duration::from_millis(200), idle[39].read(&mut byte));
+    assert!(last.await.is_err(), "a recent handshake was ended");
 }
 
-/// Send bytes that are not TLS and return whatever the relay answers before closing.
-async fn send_bogus_handshake(addr: SocketAddr) -> Vec<u8> {
-    let mut conn = TcpStream::connect(addr).await.unwrap();
-    let _ = conn.write_all(b"NOT_A_TLS_CLIENT_HELLO\r\n").await;
-    let mut resp = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(2), conn.read_to_end(&mut resp))
+/// Everything the relay sends until it closes the connection.
+async fn read_all(conn: &mut TcpStream) -> Vec<u8> {
+    let mut all = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(2), conn.read_to_end(&mut all))
         .await
-        .expect("relay must close a malformed handshake promptly");
-    resp
+        .expect("the relay kept the connection open");
+    all
 }

@@ -217,8 +217,10 @@ carrier as while connected.
 - The read-ahead extension loads links before a person clicks them. It skips addresses and labels
   that suggest an action, but a site that changes something on a plain, innocent-looking link would
   be triggered.
-- The mTLS relay still backs off by address alone, so someone on the same cabin Wi-Fi
-  can keep other devices from connecting by sending junk handshakes.
+- The mTLS relay does not slow down failed handshakes, because that would lock out everyone at the
+  same address. Each address can have 32 unfinished ones, and a newer one ends the oldest. A
+  flood of junk handshakes still costs the relay processor time, and a fast enough one can push out
+  a neighbor's handshake.
 - mTLS client certificates cannot be revoked individually, and generated certificates
   effectively never expire. Losing one means generating a new CA.
 - Direct Mode never connects to this device. It does follow a site name to a private address on

@@ -50,7 +50,7 @@ pub struct RelayConfig {
     /// The Chromium that runs a page's scripts for Express. Without one, pages that need scripts
     /// open directly.
     pub express_browser: Option<PathBuf>,
-    /// Consecutive auth/handshake failures from one IP before exponential backoff engages.
+    /// Consecutive wrong tokens or codes from one IP before exponential backoff engages.
     pub auth_failure_threshold: u32,
     /// Initial per-IP backoff duration in milliseconds after reaching `auth_failure_threshold`.
     pub auth_backoff_base_ms: u64,
