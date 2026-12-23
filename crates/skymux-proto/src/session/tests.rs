@@ -244,9 +244,10 @@ fn limit_after_burst(rate: f64, pieces: usize) -> usize {
     const PIECE: usize = 4 * 1024;
     let start = Instant::now();
     let mut link = Link::new(start);
-    let mut lanes: Vec<_> = (0..8).map(|_| Lane::new(start)).collect();
+    let mut lanes: Vec<_> = (0..8).map(|id| Lane::new(id, start)).collect();
+    let mut ids = Slots::default();
     for i in 0..pieces {
-        lanes[i % 8].sending(i as u64, PIECE, &mut link, start);
+        lanes[i % 8].sending(ids.insert(()), PIECE, &mut link, start);
     }
     for i in 0..pieces {
         let lane = &mut lanes[i % 8];

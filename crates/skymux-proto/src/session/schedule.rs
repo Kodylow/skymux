@@ -1,14 +1,17 @@
 //! Which piece goes out next on a carrier.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
+use smallvec::SmallVec;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use super::link::{Lane, Link, Sent, FIRST_WINDOW, MIN_PIECE};
+use super::lanes::Lanes;
+use super::link::{Link, Sent, FIRST_WINDOW, MIN_PIECE};
 use crate::flow::ByteQueue;
 use crate::frame::{Frame, FrameType, HEADER_LEN};
+use crate::slots::{Key, Slots};
 
 /// Streams that sent less than each of these go ahead of those that sent more.
 const LEVELS: [u64; 4] = [16 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024];
@@ -20,26 +23,33 @@ pub(super) const EAGER_BYTES: u64 = 4 * 1024;
 /// its first round trip, so a reply arrives soonest when every carrier takes a little of it.
 const PAGE_PIECE: usize = 8 * 1024;
 
-/// Whether a frame opens the stream it names.
-fn opens_stream(frame_type: FrameType) -> bool {
-    matches!(frame_type, FrameType::Open | FrameType::ExpressReq)
-}
+/// Carriers that something was sent on, almost always one or two.
+type LaneSet = SmallVec<[u32; 4]>;
 
 pub(super) struct Item {
     pub(super) frame: Frame,
+    /// The stream it is a part of. `None` for frames that matter even without one.
+    pub(super) stream: Option<Key>,
     /// Carriers it was sent on that are still open.
-    pub(super) lanes: Vec<u32>,
+    pub(super) lanes: LaneSet,
     /// Worth sending twice at once.
     pub(super) eager: bool,
 }
 
+/// A request to open a stream, and the carriers it is on.
+pub(super) struct Opening {
+    pub(super) frame: Frame,
+    pub(super) lanes: LaneSet,
+}
+
 pub(super) struct OutStream {
+    pub(super) id: u32,
     /// Bytes not sent yet.
     pub(super) queue: ByteQueue,
     pub(super) limit: u64,
-    /// The request to open the stream, until it is acknowledged, and the carriers it is on. No
-    /// other frame of the stream may reach the other end before it.
-    pub(super) open: Option<(Frame, Vec<u32>)>,
+    /// Until it is acknowledged. No other frame of the stream may reach the other end before it.
+    /// Boxed because a stream needs it for its first round trip only.
+    pub(super) open: Option<Box<Opening>>,
     pub(super) finished: bool,
     /// Frames sent and not acknowledged.
     pub(super) in_flight: usize,
@@ -65,17 +75,16 @@ impl OutStream {
 }
 
 pub(super) struct State {
-    pub(super) lanes: BTreeMap<u32, Lane>,
-    pub(super) streams: HashMap<u32, OutStream>,
-    pub(super) items: HashMap<u64, Item>,
-    pub(super) next_item: u64,
+    pub(super) lanes: Lanes,
+    pub(super) streams: Slots<OutStream>,
+    pub(super) items: Slots<Item>,
     pub(super) control: VecDeque<Frame>,
     /// Items that no open carrier holds any more.
-    pub(super) lost: VecDeque<u64>,
+    pub(super) lost: VecDeque<Key>,
     /// Items waiting for their second carrier.
-    pub(super) eager: VecDeque<u64>,
+    pub(super) eager: VecDeque<Key>,
     /// Streams with something to send, by how much they sent lately.
-    pub(super) ready: [VecDeque<u32>; LEVELS.len() + 1],
+    pub(super) ready: [VecDeque<Key>; LEVELS.len() + 1],
     pub(super) link: Link,
     /// Bytes waiting or not acknowledged.
     pub(super) memory: usize,
@@ -87,11 +96,14 @@ pub(super) struct State {
 impl State {
     /// Wakes up to `n` waiting carriers, best first.
     pub(super) fn wake(&mut self, n: usize) {
+        if !self.lanes.iter().any(|l| l.idle) {
+            return;
+        }
         let now = Instant::now();
         for _ in 0..n {
             let best = self
                 .lanes
-                .values_mut()
+                .iter_mut()
                 .filter(|l| l.idle)
                 .min_by_key(|l| (l.is_late(now), l.in_flight, l.acked));
             let Some(l) = best else { return };
@@ -102,15 +114,15 @@ impl State {
 
     /// Bytes on the way, except on late carriers, where they no longer occupy the link.
     pub(super) fn occupied(&self, now: Instant) -> usize {
-        let lanes = self.lanes.values().filter(|l| !l.is_late(now));
+        let lanes = self.lanes.iter().filter(|l| !l.is_late(now));
         lanes.map(|l| l.in_flight).sum()
     }
 
     /// Marks an item as arrived over `lane`, and returns the bytes that left that carrier.
-    pub(super) fn deliver(&mut self, id: u64, lane: u32) -> usize {
+    pub(super) fn deliver(&mut self, id: Key, lane: u32) -> usize {
         // Another copy may have been first. The carrier still delivered this one, but how large
         // it was is forgotten, which only makes the estimates a little low.
-        let Some(item) = self.items.remove(&id) else {
+        let Some(item) = self.items.remove(id) else {
             return 0;
         };
         let size = HEADER_LEN + item.frame.payload.len();
@@ -120,7 +132,7 @@ impl State {
             self.rescued += 1;
         }
         self.forget_bytes(&item.frame);
-        if let Some(stream) = self.streams.get_mut(&item.frame.stream_id) {
+        if let Some(stream) = item.stream.and_then(|key| self.streams.get_mut(key)) {
             match item.frame.frame_type {
                 FrameType::Open | FrameType::ExpressReq => stream.open = None,
                 FrameType::Data | FrameType::Fin => stream.in_flight -= 1,
@@ -134,18 +146,18 @@ impl State {
     /// Stops counting a forgotten item as on its way. Its acknowledgement no longer tells its size.
     fn off_the_books<'a>(&mut self, lanes: impl Iterator<Item = &'a u32>, size: usize) {
         for lane in lanes {
-            if let Some(l) = self.lanes.get_mut(lane) {
+            if let Some(l) = self.lanes.get_mut(*lane) {
                 l.in_flight = l.in_flight.saturating_sub(size);
             }
         }
     }
 
     pub(super) fn lose_lane(&mut self, lane: u32) {
-        let Some(gone) = self.lanes.remove(&lane) else {
+        let Some(gone) = self.lanes.remove(lane) else {
             return;
         };
         for Sent { id, .. } in gone.sent {
-            if let Some(item) = self.items.get_mut(&id) {
+            if let Some(item) = self.items.get_mut(id) {
                 item.lanes.retain(|l| *l != lane);
                 if item.lanes.is_empty() {
                     self.lost.push_back(id);
@@ -157,14 +169,14 @@ impl State {
     }
 
     /// Puts a stream in line if it has something to send.
-    pub(super) fn schedule(&mut self, id: u32) {
-        let Some(stream) = self.streams.get_mut(&id) else {
+    pub(super) fn schedule(&mut self, key: Key) {
+        let Some(stream) = self.streams.get_mut(key) else {
             return;
         };
         if !stream.scheduled {
             stream.scheduled = true;
             let level = stream.level();
-            self.ready[level].push_back(id);
+            self.ready[level].push_back(key);
         }
         self.wake(1);
     }
@@ -173,78 +185,70 @@ impl State {
     pub(super) fn deadline(&self, lane: u32, now: Instant) -> Option<Instant> {
         // What a late carrier holds no longer counts against the limits.
         let waiting = self.ready.iter().any(|streams| !streams.is_empty());
-        let late = self.lanes.values().filter_map(Lane::late_at);
+        let late = self.lanes.iter().filter_map(|l| l.late_at);
         let late = late.filter(|at| waiting && *at > now).min();
-        let others = self.lanes.iter().filter(|(other, _)| **other != lane);
-        let silent = others.filter_map(|(_, l)| l.silent_at());
+        let others = self.lanes.iter().filter(|l| l.id != lane);
+        let silent = others.filter_map(|l| l.silent_at);
         let silent = silent.filter(|at| *at > now).min();
-        [late, silent, self.lanes[&lane].report_at]
+        [late, silent, self.lanes.get(lane).and_then(|l| l.report_at)]
             .into_iter()
             .flatten()
             .min()
     }
 
     /// Records that a counted frame goes out on `lane`, and adds it to `out`.
-    pub(super) fn put(&mut self, lane: u32, id: u64, now: Instant, out: &mut Vec<Frame>) {
-        let item = self.items.get_mut(&id).expect("items are looked up first");
-        let sid = item.frame.stream_id;
-        let needs_open = matches!(item.frame.frame_type, FrameType::Data | FrameType::Fin);
+    pub(super) fn put(&mut self, lane: u32, id: Key, now: Instant, out: &mut Vec<Frame>) {
+        let item = self.items.get_mut(id).expect("items are looked up first");
+        let stream = item.stream;
         item.lanes.push(lane);
         let frame = item.frame.clone();
-        if needs_open {
-            self.put_open(lane, sid, now, out);
-        } else if opens_stream(frame.frame_type) {
-            if let Some((_, lanes)) = self.streams.get_mut(&sid).and_then(|s| s.open.as_mut()) {
-                if !lanes.contains(&lane) {
-                    lanes.push(lane);
+        if let Some(key) = stream {
+            if matches!(frame.frame_type, FrameType::Data | FrameType::Fin) {
+                self.put_open(lane, key, now, out);
+            } else if let Some(open) = self.streams.get_mut(key).and_then(|s| s.open.as_mut()) {
+                if !open.lanes.contains(&lane) {
+                    open.lanes.push(lane);
                 }
             }
         }
         let bytes = HEADER_LEN + frame.payload.len();
-        let l = self.lanes.get_mut(&lane).expect("the caller's carrier");
+        let l = self.lanes.get_mut(lane).expect("the caller's carrier");
         l.sending(id, bytes, &mut self.link, now);
         out.push(frame);
     }
 
-    /// Sends the request to open `sid` on `lane`, unless it went there before or has arrived.
-    pub(super) fn put_open(&mut self, lane: u32, sid: u32, now: Instant, out: &mut Vec<Frame>) {
-        let Some((frame, lanes)) = self.streams.get_mut(&sid).and_then(|s| s.open.as_mut()) else {
+    /// Sends the request to open a stream on `lane`, unless it went there before or has arrived.
+    pub(super) fn put_open(&mut self, lane: u32, key: Key, now: Instant, out: &mut Vec<Frame>) {
+        let Some(open) = self.streams.get_mut(key).and_then(|s| s.open.as_mut()) else {
             return;
         };
-        if lanes.contains(&lane) {
+        if open.lanes.contains(&lane) {
             return;
         }
-        lanes.push(lane);
-        let frame = frame.clone();
-        let id = self.add(frame, false);
+        open.lanes.push(lane);
+        let frame = open.frame.clone();
+        let id = self.add(frame, Some(key), false);
         self.put(lane, id, now, out);
     }
 
-    pub(super) fn add(&mut self, frame: Frame, eager: bool) -> u64 {
-        let id = self.next_item;
-        self.next_item += 1;
-        let item = Item {
+    pub(super) fn add(&mut self, frame: Frame, stream: Option<Key>, eager: bool) -> Key {
+        self.items.insert(Item {
             frame,
-            lanes: Vec::new(),
+            stream,
+            lanes: LaneSet::new(),
             eager,
-        };
-        self.items.insert(id, item);
-        id
+        })
     }
 
     /// Whether an item is still worth sending. If not, it is forgotten.
-    pub(super) fn is_wanted(&mut self, id: u64) -> bool {
-        let Some(item) = self.items.get(&id) else {
+    pub(super) fn is_wanted(&mut self, id: Key) -> bool {
+        let Some(item) = self.items.get(id) else {
             return false;
         };
-        let of_stream = matches!(
-            item.frame.frame_type,
-            FrameType::Data | FrameType::Fin | FrameType::Open | FrameType::ExpressReq
-        );
-        if !of_stream || self.streams.contains_key(&item.frame.stream_id) {
+        if item.stream.is_none_or(|key| self.streams.contains(key)) {
             return true;
         }
-        let item = self.items.remove(&id).expect("just found");
+        let item = self.items.remove(id).expect("just found");
         self.off_the_books(item.lanes.iter(), HEADER_LEN + item.frame.payload.len());
         self.forget_bytes(&item.frame);
         false
@@ -257,7 +261,7 @@ impl State {
     }
 
     pub(super) fn fill(&mut self, lane: u32, now: Instant, fair: bool, out: &mut Vec<Frame>) {
-        let this = self.lanes.get_mut(&lane).expect("checked by the caller");
+        let this = self.lanes.get_mut(lane).expect("checked by the caller");
         out.extend(this.direct.drain(..));
         let budget = this.piece;
         if this.report_at.is_some_and(|at| at <= now) {
@@ -265,12 +269,12 @@ impl State {
             this.unreported_bytes = 0;
             this.report_at = None;
         }
-        if this.is_late(now) && self.lanes.values().any(|l| !l.is_late(now)) {
+        if this.is_late(now) && self.lanes.iter().any(|l| !l.is_late(now)) {
             // Anything put here would wait behind what is stuck already.
             return;
         }
         while let Some(frame) = self.control.pop_front() {
-            let id = self.add(frame, false);
+            let id = self.add(frame, None, false);
             self.put(lane, id, now, out);
         }
         let mut size = 0;
@@ -288,7 +292,7 @@ impl State {
     }
 
     /// The most useful item to send on `lane` now, of about `max` bytes if it is new.
-    pub(super) fn pick(&mut self, lane: u32, now: Instant, fair: bool, max: usize) -> Option<u64> {
+    pub(super) fn pick(&mut self, lane: u32, now: Instant, fair: bool, max: usize) -> Option<Key> {
         while let Some(id) = self.lost.pop_front() {
             if self.is_wanted(id) {
                 return Some(id);
@@ -300,16 +304,19 @@ impl State {
                     return Some(id);
                 }
             }
+            if self.ready[level].is_empty() {
+                continue;
+            }
             let limit = if level >= PAGE_LEVELS {
                 self.link.bulk_limit()
             } else {
                 self.link.page_limit()
             };
-            if !self.ready[level].is_empty() && self.occupied(now) >= limit {
+            if self.occupied(now) >= limit {
                 self.link.round_full = true;
                 return self.second_copy(lane, now);
             }
-            if !self.ready[level].is_empty() && self.yields(lane, now) {
+            if self.yields(lane, now) {
                 return None;
             }
             if let Some(id) = self.new_piece(level, now, fair, max) {
@@ -321,14 +328,14 @@ impl State {
                 return Some(id);
             }
         }
-        let l = &self.lanes[&lane];
-        if self.padding == 0 || !self.streams.is_empty() || l.in_flight > 2 * MIN_PIECE {
+        let on_way = self.lanes.get(lane)?.in_flight;
+        if self.padding == 0 || !self.streams.is_empty() || on_way > 2 * MIN_PIECE {
             return None;
         }
         self.padding -= 1;
         self.wake(1);
         let frame = Frame::new(FrameType::Padding, 0, vec![0; MIN_PIECE]);
-        Some(self.add(frame, false))
+        Some(self.add(frame, None, false))
     }
 
     pub(super) fn new_piece(
@@ -337,12 +344,13 @@ impl State {
         now: Instant,
         fair: bool,
         max: usize,
-    ) -> Option<u64> {
-        while let Some(sid) = self.ready[level].pop_front() {
-            let Some(stream) = self.streams.get_mut(&sid) else {
+    ) -> Option<Key> {
+        while let Some(key) = self.ready[level].pop_front() {
+            let Some(stream) = self.streams.get_mut(key) else {
                 continue;
             };
             stream.scheduled = false;
+            let sid = stream.id;
             let offset = stream.queue.start();
             let size = if level < PAGE_LEVELS && !fair {
                 PAGE_PIECE.min(max)
@@ -356,14 +364,14 @@ impl State {
             } else if stream.finished {
                 stream.finished = false;
                 (Frame::fin(sid, offset), offset < EAGER_BYTES)
-            } else if let Some((frame, lanes)) = &mut stream.open {
+            } else if let Some(open) = &stream.open {
                 // Nothing to send yet, but the destination can be reached meanwhile.
-                if !lanes.is_empty() {
+                if !open.lanes.is_empty() {
                     continue;
                 }
-                let frame = frame.clone();
+                let frame = open.frame.clone();
                 let small = frame.payload.len() as u64 <= EAGER_BYTES;
-                let id = self.add(frame, small);
+                let id = self.add(frame, Some(key), small);
                 if small {
                     self.eager.push_back(id);
                 }
@@ -380,12 +388,12 @@ impl State {
                 // Small replies arrive sooner one after the other than all at once, and what a
                 // page asked for first matters most.
                 if next == level && level < PAGE_LEVELS && !fair {
-                    self.ready[next].push_front(sid);
+                    self.ready[next].push_front(key);
                 } else {
-                    self.ready[next].push_back(sid);
+                    self.ready[next].push_back(key);
                 }
             }
-            let id = self.add(frame, eager);
+            let id = self.add(frame, Some(key), eager);
             if eager {
                 self.eager.push_back(id);
             }
@@ -396,28 +404,24 @@ impl State {
 
     /// Whether an item is part of a page, or says something about a stream or carrier.
     pub(super) fn is_urgent(&self, item: &Item) -> bool {
-        let known = self.streams.contains_key(&item.frame.stream_id);
-        match item.frame.frame_type {
-            FrameType::Data | FrameType::Fin => {
-                known && item.frame.offset < LEVELS[PAGE_LEVELS - 1]
-            }
-            FrameType::Open | FrameType::ExpressReq => known,
-            _ => true,
-        }
+        let known = item.stream.is_none_or(|key| self.streams.contains(key));
+        let later = matches!(item.frame.frame_type, FrameType::Data | FrameType::Fin)
+            && item.frame.offset >= LEVELS[PAGE_LEVELS - 1];
+        known && !later
     }
 
     /// Leaves new data to a carrier that has less on the way and is ready for more, once this one
     /// has its share. A connection may accept everything at once, and would hold up everything if
     /// it froze. Smaller shares recover worse from lost packets.
     fn yields(&mut self, lane: u32, now: Instant) -> bool {
-        let mine = self.lanes[&lane].in_flight;
+        let mine = self.lanes.get(lane).map_or(0, |l| l.in_flight);
         if mine < self.link.page_limit().min(4 * FIRST_WINDOW) / 4 {
             return false;
         }
-        let others = self.lanes.iter_mut().filter(|(other, l)| {
-            **other != lane && !l.writing && !l.is_late(now) && l.in_flight + MIN_PIECE <= mine
+        let others = self.lanes.iter_mut().filter(|l| {
+            l.id != lane && !l.writing && !l.is_late(now) && l.in_flight + MIN_PIECE <= mine
         });
-        let Some((_, other)) = others.min_by_key(|(_, l)| l.in_flight) else {
+        let Some(other) = others.min_by_key(|l| l.in_flight) else {
             return false;
         };
         other.idle = false;
@@ -427,13 +431,13 @@ impl State {
 
     /// What is worth sending on a second carrier: the start of a stream, or a piece of a page on
     /// a silent carrier.
-    fn second_copy(&mut self, lane: u32, now: Instant) -> Option<u64> {
+    fn second_copy(&mut self, lane: u32, now: Instant) -> Option<Key> {
         for _ in 0..self.eager.len() {
             let id = self.eager.pop_front().expect("within its length");
             if !self.is_wanted(id) {
                 continue;
             }
-            if self.items[&id].lanes.contains(&lane) {
+            if self.items.get(id)?.lanes.contains(&lane) {
                 self.eager.push_back(id);
             } else {
                 return Some(id);
@@ -443,15 +447,15 @@ impl State {
     }
 
     /// The oldest item that is only on silent carriers.
-    fn stuck(&self, lane: u32, urgent: bool, now: Instant) -> Option<u64> {
-        if self.lanes[&lane].is_late(now) {
+    fn stuck(&self, lane: u32, urgent: bool, now: Instant) -> Option<Key> {
+        if self.lanes.get(lane)?.is_late(now) {
             return None;
         }
-        let silent = |l: &u32| self.lanes.get(l).is_none_or(|l| l.is_silent(now));
-        let sent = self.lanes.values().filter(|l| l.is_silent(now));
+        let silent = |l: &u32| self.lanes.get(*l).is_none_or(|l| l.is_silent(now));
+        let sent = self.lanes.iter().filter(|l| l.is_silent(now));
         sent.flat_map(|l| l.sent.iter().map(|sent| sent.id))
             .filter(|id| {
-                self.items.get(id).is_some_and(|item| {
+                self.items.get(*id).is_some_and(|item| {
                     item.lanes.iter().all(silent) && (!urgent || self.is_urgent(item))
                 })
             })

@@ -9,6 +9,7 @@ use tokio::time::Instant;
 
 use super::ACK_DELAY;
 use crate::frame::{Frame, MAX_CHUNK_LEN};
+use crate::slots::Key;
 
 /// Smallest piece, and the size on a slow link. A late piece holds up everything after it.
 pub(super) const MIN_PIECE: usize = 4 * 1024;
@@ -79,6 +80,9 @@ pub(super) struct Link {
     rates: VecDeque<f64>,
     /// Between `MIN_GAIN` and `MAX_GAIN`.
     gain: f64,
+    /// See [`bulk_limit`](Self::bulk_limit). Only an acknowledgement changes it, and every piece
+    /// that goes out asks for it.
+    limit: usize,
 }
 
 /// What an acknowledgement says about the newest frame it covers.
@@ -113,6 +117,7 @@ impl Link {
             round_full: false,
             rates: VecDeque::new(),
             gain: FIRST_GAIN,
+            limit: FIRST_WINDOW,
         }
     }
 
@@ -132,6 +137,11 @@ impl Link {
     }
 
     pub(super) fn acknowledged(&mut self, acked: &Acked, now: Instant) {
+        self.learn(acked, now);
+        self.limit = self.work_out_limit();
+    }
+
+    fn learn(&mut self, acked: &Acked, now: Instant) {
         if now - self.epoch_start >= RTT_EPOCH {
             self.min_rtt = [None, self.min_rtt[0]];
             self.epoch_start = now;
@@ -224,6 +234,10 @@ impl Link {
     /// Bytes that may be on the way before large transfers wait. More would only sit in a queue,
     /// and pages behind them.
     pub(super) fn bulk_limit(&self) -> usize {
+        self.limit
+    }
+
+    fn work_out_limit(&self) -> usize {
         // What has arrived stays on the books until the other end reports it.
         let fits = self.rate() * (self.min_rtt() + ACK_DELAY).as_secs_f64();
         let gain = if self.draining { DRAIN_GAIN } else { self.gain };
@@ -244,7 +258,7 @@ impl Link {
 /// A counted frame on its way.
 #[derive(Clone, Copy)]
 pub(super) struct Sent {
-    pub(super) id: u64,
+    pub(super) id: Key,
     pub(super) at: Instant,
     /// The connection could send it at once, so its round trip is that of the link. TCP holds
     /// the rest back until earlier bytes were acknowledged.
@@ -254,6 +268,7 @@ pub(super) struct Sent {
 }
 
 pub(super) struct Lane {
+    pub(super) id: u32,
     pub(super) wake: Arc<Notify>,
     /// Its writer waits for something to send.
     pub(super) idle: bool,
@@ -263,6 +278,12 @@ pub(super) struct Lane {
     pub(super) direct: VecDeque<Frame>,
     /// Counted frames the other end has not acknowledged, oldest first.
     pub(super) sent: VecDeque<Sent>,
+    /// When the oldest of them counts as late. Every piece that goes out asks this of every
+    /// carrier, so it is kept here rather than worked out each time.
+    pub(super) late_at: Option<Instant>,
+    /// When to give up waiting for it, if the carrier's owner did not notice by then. Later than
+    /// `late_at`, because sending twice costs data.
+    pub(super) silent_at: Option<Instant>,
     pub(super) acked: u64,
     pub(super) in_flight: usize,
     /// What TCP lets out at once: ten packets at first, and more with everything that arrives.
@@ -284,13 +305,16 @@ pub(super) struct Lane {
 }
 
 impl Lane {
-    pub(super) fn new(now: Instant) -> Self {
+    pub(super) fn new(id: u32, now: Instant) -> Self {
         Self {
+            id,
             wake: Arc::default(),
             idle: false,
             writing: false,
             direct: VecDeque::new(),
             sent: VecDeque::new(),
+            late_at: None,
+            silent_at: None,
             acked: 0,
             in_flight: 0,
             flight: FIRST_FLIGHT,
@@ -315,7 +339,7 @@ impl Lane {
     }
 
     /// Notes that a frame goes out.
-    pub(super) fn sending(&mut self, id: u64, bytes: usize, link: &mut Link, now: Instant) {
+    pub(super) fn sending(&mut self, id: Key, bytes: usize, link: &mut Link, now: Instant) {
         if self.in_flight == 0 && now - self.last_sent > FLIGHT_EXPIRES {
             self.flight = FIRST_FLIGHT;
         }
@@ -327,6 +351,9 @@ impl Lane {
             at_once: self.in_flight <= self.flight,
             ahead: link.sending(bytes, now),
         });
+        if self.sent.len() == 1 {
+            self.time_oldest();
+        }
     }
 
     /// Notes that `bytes` arrived, and sizes pieces by how much gets through.
@@ -347,26 +374,24 @@ impl Lane {
     }
 
     /// How long an acknowledgement may take before a piece counts as late.
-    pub(super) fn patience(&self) -> Duration {
+    fn patience(&self) -> Duration {
         let (rtt, var) = self.rtt.unwrap_or((FIRST_RTT, FIRST_RTT / 2));
         rtt + (4 * var).max(rtt / 4).max(Duration::from_millis(50))
     }
 
-    pub(super) fn late_at(&self) -> Option<Instant> {
-        Some(self.sent.front()?.at + self.patience())
-    }
-
-    /// When to give up waiting for what is on it, if its owner did not notice by then. Later than
-    /// `late_at`, because sending twice costs data.
-    pub(super) fn silent_at(&self) -> Option<Instant> {
-        Some(self.sent.front()?.at + 2 * self.patience())
+    /// Call it when the oldest frame or the round trip changed.
+    pub(super) fn time_oldest(&mut self) {
+        let oldest = self.sent.front().map(|sent| sent.at);
+        let patience = self.patience();
+        self.late_at = oldest.map(|at| at + patience);
+        self.silent_at = oldest.map(|at| at + 2 * patience);
     }
 
     pub(super) fn is_silent(&self, now: Instant) -> bool {
-        self.stalled || self.silent_at().is_some_and(|at| at <= now)
+        self.stalled || self.silent_at.is_some_and(|at| at <= now)
     }
 
     pub(super) fn is_late(&self, now: Instant) -> bool {
-        self.stalled || self.late_at().is_some_and(|at| at <= now)
+        self.stalled || self.late_at.is_some_and(|at| at <= now)
     }
 }
