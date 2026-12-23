@@ -23,9 +23,9 @@ mod sources;
 mod tests;
 
 pub use browser::prepare as prepare_express;
-pub(crate) use sink::Owner;
 
 use crate::edge::OriginFetcher;
+use crate::owner::Owner;
 use crate::session::RelayStream;
 use anyhow::{ensure, Result};
 use bytes::Bytes;

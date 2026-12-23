@@ -10,6 +10,8 @@ use tokio::time::Instant;
 use crate::frame::{Frame, MAX_CHUNK_LEN};
 use crate::slots::Key;
 
+use super::share::{Round, Share};
+
 /// How long an acknowledgement waits for company.
 pub(super) const ACK_DELAY: Duration = Duration::from_millis(25);
 /// Smallest piece, and the size on a slow link. A late piece holds up everything after it.
@@ -53,6 +55,9 @@ const QUEUED_LANES: usize = 4;
 const FIRST_FLIGHT: usize = 12 * 1024;
 /// A connection that sent nothing for this long starts slowly again.
 const FLIGHT_EXPIRES: Duration = Duration::from_secs(1);
+/// Below this round trip, look for queues that other people fill. It takes a few round trips with
+/// a longer queue to find out, which pages would feel on a satellite link.
+const NEARBY: Duration = Duration::from_millis(200);
 /// Guess at the round trip before anything was acknowledged.
 const FIRST_RTT: Duration = Duration::from_millis(600);
 
@@ -87,6 +92,7 @@ pub(super) struct Link {
     rates: VecDeque<f64>,
     /// Between `MIN_GAIN` and `MAX_GAIN`.
     gain: f64,
+    share: Share,
     /// See [`bulk_limit`](Self::bulk_limit). Only an acknowledgement changes it, and every piece
     /// that goes out asks for it.
     limit: usize,
@@ -125,6 +131,7 @@ impl Link {
             round_full: false,
             rates: VecDeque::new(),
             gain: FIRST_GAIN,
+            share: Share::new(),
             limit: FIRST_WINDOW,
         }
     }
@@ -220,7 +227,12 @@ impl Link {
     /// Whether enough acknowledgements in a row waited in a queue, this one included.
     fn count_queued(&mut self, acked: &Acked) -> bool {
         // With so little on the way, any queue belongs to someone else.
-        if acked.in_flight < PROOF {
+        let ours = if self.measured && self.min_rtt() < NEARBY {
+            PROOF.max(self.window / 2)
+        } else {
+            PROOF
+        };
+        if acked.in_flight < ours {
             return false;
         }
         self.queued_acks += 1;
@@ -254,6 +266,20 @@ impl Link {
                 self.rates.pop_front();
             }
         }
+        if let Some(rtt) = self
+            .round_rtt
+            .filter(|_| min < NEARBY && self.rates.len() >= 2)
+        {
+            let little = (min / 8).max(PIECE_TIME * 2);
+            self.share.end_round(&Round {
+                now,
+                bytes: self.round_bytes,
+                rtt,
+                full: self.round_full,
+                waited: self.gain < FIRST_GAIN * 0.85 && rtt > min + little,
+                limit: self.limit,
+            });
+        }
         self.start_round(now);
     }
 
@@ -277,6 +303,10 @@ impl Link {
     }
 
     fn work_out_limit(&self) -> usize {
+        let share = self.share.limit().filter(|_| self.min_rtt() < NEARBY);
+        if let Some(limit) = share {
+            return limit.max(MIN_WINDOW);
+        }
         // What has arrived stays on the books until the other end reports it.
         let fits = self.rate() * (self.min_rtt() + ACK_DELAY).as_secs_f64();
         let gain = if self.draining { DRAIN_GAIN } else { self.gain };

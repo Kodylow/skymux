@@ -15,7 +15,7 @@
     },
     "skymux-relay": {
       "layer": "Tunnels",
-      "modules": ["trusted_proxy", "config", "auth", "http", "app", "ws_io", "vsock", "origin", "dns", "edge", "bridge", "session", "express", "sealed", "nitro", "stream", "carrier", "pairing", "device_token", "ws_http"]
+      "modules": ["trusted_proxy", "config", "auth", "http", "app", "ws_io", "vsock", "origin", "dns", "edge", "bridge", "owner", "session", "express", "sealed", "nitro", "stream", "carrier", "pairing", "device_token", "ws_http"]
     },
     "skymux-service": {
       "layer": "Features",

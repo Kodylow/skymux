@@ -55,16 +55,13 @@ impl DeviceTokens {
         Ok((device_id, token))
     }
 
-    /// Whether `token` was issued under the current operator token and has not been revoked.
-    pub(crate) fn is_valid(&self, token: &str) -> bool {
-        let Some((device_id, mac)) = token
-            .strip_prefix(PREFIX)
-            .and_then(|rest| rest.split_once('.'))
-        else {
-            return false;
-        };
-        constant_time_eq(mac.as_bytes(), self.mac_hex(device_id).as_bytes())
-            && !self.revoked.contains(device_id)
+    /// The device that `token` belongs to, if it was issued under the current operator token and has
+    /// not been revoked.
+    pub(crate) fn device_id<'a>(&self, token: &'a str) -> Option<&'a str> {
+        let (device_id, mac) = token.strip_prefix(PREFIX)?.split_once('.')?;
+        let is_valid = constant_time_eq(mac.as_bytes(), self.mac_hex(device_id).as_bytes())
+            && !self.revoked.contains(device_id);
+        is_valid.then_some(device_id)
     }
 
     fn mac_hex(&self, device_id: &str) -> String {
@@ -88,8 +85,10 @@ mod tests {
     #[test]
     fn issued_tokens_validate_across_restarts_and_die_with_the_operator_token() {
         let (_, token) = DeviceTokens::new(OPERATOR, "").issue().unwrap();
-        assert!(DeviceTokens::new(OPERATOR, "").is_valid(&token));
-        assert!(!DeviceTokens::new("another-operator-token-0123456789", "").is_valid(&token));
+        assert!(DeviceTokens::new(OPERATOR, "").device_id(&token).is_some());
+        assert!(!DeviceTokens::new("another-operator-token-0123456789", "")
+            .device_id(&token)
+            .is_some());
         assert!(!token.contains(OPERATOR));
     }
 
@@ -108,7 +107,7 @@ mod tests {
             format!("skd1.0000000000000000.{mac}"),
             format!("{token}0"),
         ] {
-            assert!(!tokens.is_valid(&bad), "accepted {bad:?}");
+            assert!(!tokens.device_id(&bad).is_some(), "accepted {bad:?}");
         }
     }
 
@@ -118,7 +117,7 @@ mod tests {
         let (lost_id, lost) = tokens.issue().unwrap();
         let (_, kept) = tokens.issue().unwrap();
         let after = DeviceTokens::new(OPERATOR, &format!(" {} ,", lost_id.to_uppercase()));
-        assert!(!after.is_valid(&lost));
-        assert!(after.is_valid(&kept));
+        assert!(!after.device_id(&lost).is_some());
+        assert!(after.device_id(&kept).is_some());
     }
 }

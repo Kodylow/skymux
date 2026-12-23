@@ -3,7 +3,7 @@
 use crate::app_traffic::AppTraffic;
 use crate::auth::ProxyAuth;
 use crate::cache::EdgeCache;
-use crate::config::{is_loopback_ip, ClientListenConfig};
+use crate::config::{is_loopback_ip, ClientListenConfig, ExpressLoader};
 use crate::control::{run_control_server, ControlServerState};
 use crate::direct::DirectAccelerator;
 use crate::mode::{Diagnostics, Mode, Proxies, Status};
@@ -92,14 +92,25 @@ impl Engine {
         });
         let probe_policy = Arc::new(cfg.probe_egress_policy);
         let mut servers = JoinSet::new();
-        let express_route = match (&mode, cfg.sealed_express) {
-            (Mode::Relay(pool), Some(trust)) => {
-                let sealed = Arc::new(SealedExpress::new(pool.clone(), trust)?);
-                servers.spawn(sealed.clone().keep_ready());
-                Some(ExpressRoute::Sealed(sealed))
-            }
-            (Mode::Relay(pool), None) => Some(ExpressRoute::Relay(pool.clone())),
-            (Mode::Direct(_), _) => None,
+        let express_route = match &mode {
+            Mode::Relay(pool) => Some(match cfg.express_loader {
+                ExpressLoader::Relay => ExpressRoute::Relay(pool.clone()),
+                ExpressLoader::Sealed(trust) => {
+                    let sealed = Arc::new(SealedExpress::new(pool.clone(), trust)?);
+                    servers.spawn(sealed.clone().keep_ready());
+                    ExpressRoute::Sealed(sealed)
+                }
+                ExpressLoader::SealedIfOffered(trust) => {
+                    let sealed = Arc::new(SealedExpress::new(pool.clone(), trust)?);
+                    let (offers, waiting) = (pool.clone(), sealed.clone());
+                    servers.spawn(async move {
+                        offers.sealed_express_offered().await;
+                        waiting.keep_ready().await;
+                    });
+                    ExpressRoute::SealedIfOffered(pool.clone(), sealed)
+                }
+            }),
+            Mode::Direct(_) => None,
         };
         let pages = LocalPages {
             route: express_route,

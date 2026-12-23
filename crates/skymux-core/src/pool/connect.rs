@@ -15,6 +15,7 @@ use anyhow::{anyhow, Context, Result};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use skymux_net::{tune_tcp_stream, SendQueue};
+use skymux_proto::api::SEALED_HEADER;
 use tokio::io::BufReader;
 use tokio::net::TcpStream;
 use tokio::time::Instant;
@@ -110,12 +111,15 @@ impl CarrierPool {
             .tls_config
             .clone()
             .map(tokio_tungstenite::Connector::Rustls);
-        let (ws, _) = tokio::time::timeout(
+        let (ws, answer) = tokio::time::timeout(
             HANDSHAKE_TIMEOUT,
             tokio_tungstenite::client_async_tls_with_config(req, tcp, None, connector),
         )
         .await
         .context("WebSocket handshake timed out")??;
+        if answer.headers().contains_key(SEALED_HEADER) {
+            self.offers_sealed_express.send_replace(true);
+        }
         Ok(Link {
             io: LinkIo::Ws(Box::new(WsIo::new(ws))),
             // TCP, TLS 1.3 and the HTTP upgrade take one round trip each.

@@ -86,6 +86,7 @@ impl CarrierPool {
             session: std::sync::Mutex::new(session),
             next_lane: AtomicU32::new(1),
             session_known: AtomicBool::new(false),
+            offers_sealed_express: watch::Sender::new(false),
             cut_off_since: Mutex::default(),
             draining: Mutex::default(),
             carriers_changed: Notify::new(),

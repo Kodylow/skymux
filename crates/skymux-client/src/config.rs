@@ -18,6 +18,24 @@ pub const DEFAULT_CONTROL_RATE_LIMIT_MAX_REQUESTS: usize = 60;
 pub const DEFAULT_CONTROL_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(10);
 pub const DEFAULT_CONTROL_HEADER_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// Who loads Express pages, and so can read them.
+#[derive(Debug, Clone)]
+pub enum ExpressLoader {
+    /// Only a sealed service behind the relay that proves to be one of these.
+    Sealed(EnclaveTrust),
+    /// The same if the relay says that it has a sealed service, and otherwise the relay itself.
+    SealedIfOffered(EnclaveTrust),
+    /// The relay itself.
+    Relay,
+}
+
+impl Default for ExpressLoader {
+    /// Believes the sealed services that SkyMux publishes, once there are any.
+    fn default() -> Self {
+        EnclaveTrust::released().map_or(Self::Relay, Self::SealedIfOffered)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ClientListenConfig {
     pub socks_listen: String,
@@ -29,9 +47,8 @@ pub struct ClientListenConfig {
     pub http_falls_back: bool,
     /// Where pages saved for the flight are kept. `None` turns saving off.
     pub saved_pages: Option<SavedPages>,
-    /// Load Express pages only through a sealed service behind the relay that proves to be one of
-    /// these. `None` lets the relay itself load, and read, them.
-    pub sealed_express: Option<EnclaveTrust>,
+    /// Who may load Express pages.
+    pub express_loader: ExpressLoader,
     /// Optional username/password credentials protecting SOCKS5 (RFC 1929), HTTP CONNECT,
     /// and 1-RTT Edge proxy listeners. Required whenever any proxy listener binds to a
     /// non-loopback address.
@@ -84,7 +101,7 @@ impl Default for ClientListenConfig {
             control_listen: Some("127.0.0.1:19840".to_string()),
             http_falls_back: false,
             saved_pages: None,
-            sealed_express: None,
+            express_loader: ExpressLoader::default(),
             proxy_auth: None,
             lan_share: false,
             lan_share_ips_override: None,

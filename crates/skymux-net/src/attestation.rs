@@ -21,6 +21,9 @@ use webpki::{anchor_from_trusted_cert, EndEntityCert, KeyUsage};
 /// <https://docs.aws.amazon.com/enclaves/latest/user/verify-root.html>.
 const AWS_ROOT_PEM: &[u8] = include_bytes!("aws_nitro_root.crt");
 
+/// The images that this version of SkyMux believes. How one gets here: deploy/enclave/README.md.
+const RELEASED_IMAGES: &str = include_str!("sealed_images.json");
+
 /// Documents are about 5 KB. The hardware's own limit is 16 KB.
 pub const MAX_ATTESTATION_BYTES: usize = 16 * 1024;
 
@@ -140,6 +143,14 @@ impl fmt::Display for AttestationError {
 impl std::error::Error for AttestationError {}
 
 impl EnclaveTrust {
+    /// The sealed services that SkyMux itself publishes, or `None` while there are none. The list
+    /// comes with the program and never from a relay, which could otherwise name a program of its
+    /// own.
+    pub fn released() -> Option<Self> {
+        // An empty list is an error too. A test makes sure that any other can be read.
+        serde_json::from_str(RELEASED_IMAGES).ok()
+    }
+
     /// Believe real AWS enclaves that run one of `images`.
     pub fn aws(images: Vec<EnclaveImage>) -> Result<Self> {
         let trust = Self::with_root(AWS_ROOT_PEM, images)?;

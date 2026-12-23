@@ -22,6 +22,9 @@ pub(crate) enum ExpressRoute {
     /// A sealed service behind the relay, which proves that nobody can look into it. Nothing goes
     /// to the relay instead when the proof fails.
     Sealed(Arc<SealedExpress>),
+    /// The sealed service if the relay has one, and otherwise the relay. Once the relay has offered
+    /// one, nothing goes to the relay instead here either.
+    SealedIfOffered(Arc<CarrierPool>, Arc<SealedExpress>),
 }
 
 enum PageStream {
@@ -31,13 +34,32 @@ enum PageStream {
 
 impl ExpressRoute {
     async fn load(&self, request: &ExpressRequest) -> Result<PageStream, SealedError> {
-        Ok(match self {
-            Self::Relay(pool) => {
-                let payload = serde_json::to_vec(request).map_err(anyhow::Error::from)?;
-                PageStream::Relay(pool.open_express(payload.into()).await?)
+        let pool = match self {
+            Self::Relay(pool) => pool,
+            Self::SealedIfOffered(pool, _) if !pool.offers_sealed_express().await? => pool,
+            Self::Sealed(sealed) | Self::SealedIfOffered(_, sealed) => {
+                // Leaving out what this device has would make a repeat visit smaller, and whoever
+                // carries the sealed page can see its size.
+                let request = ExpressRequest {
+                    known: Vec::new(),
+                    ..request.clone()
+                };
+                let page = sealed.load(request).await?;
+                return Ok(PageStream::Sealed(page.into()));
             }
-            Self::Sealed(sealed) => PageStream::Sealed(sealed.load(request.clone()).await?.into()),
-        })
+        };
+        let payload = serde_json::to_vec(request).map_err(anyhow::Error::from)?;
+        let stream = pool.open_express(payload.into()).await?;
+        Ok(PageStream::Relay(stream))
+    }
+
+    /// Whether it is certain by now that the operator cannot read the next page.
+    pub(super) fn is_sealed(&self) -> bool {
+        match self {
+            Self::Relay(_) => false,
+            Self::Sealed(_) => true,
+            Self::SealedIfOffered(pool, _) => pool.has_offered_sealed_express(),
+        }
     }
 }
 

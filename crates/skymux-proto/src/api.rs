@@ -12,6 +12,9 @@ pub const ISSUE_CODE_PATH: &str = "/pair/issue";
 pub const CLAIM_CODE_PATH: &str = "/pair/claim";
 /// Where tunnels open, unless a relay names another path.
 pub const TUNNEL_PATH: &str = "/mux";
+/// A header in the relay's answer when a tunnel opens: it has a sealed service for Express pages.
+/// See [`crate::express::SEALED_HOST`].
+pub const SEALED_HEADER: &str = "skymux-sealed-express";
 /// [`Health::service`] of every relay.
 pub const RELAY_SERVICE: &str = "skymux-ws-relay";
 
@@ -22,6 +25,7 @@ pub struct Health {
     pub service: String,
     /// The relay can't read any website traffic.
     pub zero_knowledge: bool,
+    /// The relay, or a sealed service behind it, loads Express pages.
     pub express_pages: bool,
 }
 

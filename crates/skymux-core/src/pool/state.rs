@@ -48,6 +48,9 @@ pub struct CarrierPool {
     pub(super) next_lane: AtomicU32,
     /// The relay has answered on this session.
     pub(super) session_known: AtomicBool,
+    /// The relay said so on some connection. It cannot take that back while this pool runs, or it
+    /// could switch to reading pages in the middle of a flight.
+    pub(super) offers_sealed_express: watch::Sender<bool>,
     /// Since when there has been no carrier at all.
     pub(super) cut_off_since: Mutex<Option<Instant>>,
     /// Carriers that stalled and were replaced, kept while their streams may still recover.

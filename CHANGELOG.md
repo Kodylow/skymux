@@ -21,14 +21,24 @@ command-line options, the relay protocol or the C interface; a patch version won
 - Search a site from its Express page, in the box under the bar. The relay loads the answer, so it
   can read what you search for. Sign-in, payment and contact forms still work only on the full page.
 - Express opens sites whose program is one very large file, such as Bluesky.
+- On iPhone, save Express pages for the flight, open them without internet, switch back to an earlier
+  server, and see a line about the last trip.
 - Sealed Express has an image for AWS Nitro Enclaves that anyone can rebuild to the same hashes, a
   bridge that connects it to the internet, and a trial on real hardware that removes itself. See
   [deploy/enclave](deploy/enclave/README.md).
+- Phones and computers use sealed Express by themselves when the relay has it and this version of
+  SkyMux knows its image. No image is listed yet, so nothing changes until one has run on real
+  hardware.
+- One person can no longer use up all of a sealed service: a relay gives each pass and
+  each paired device at most six connections.
 
 ### Faster
 
 - **The next Express page of a site costs less.** SkyMux remembers pieces of the site's recent pages
   for up to an hour, in memory only, and the relay skips the ones you already have.
+- **Pages keep their share of busy Wi-Fi.** When someone else on the same home, hotel or cafe Wi-Fi
+  was downloading, SkyMux held back too much. On three of seven simulated links, pages now finish
+  in a quarter to half of the time; the others changed little. Satellite links work as before.
 
 ## [0.7.0] - 2026-12-23
 

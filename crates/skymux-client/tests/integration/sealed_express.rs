@@ -2,13 +2,15 @@
 //! hardware is a stand-in; `skymux-net` tests the check against a document from the real one.
 
 use crate::common::{
-    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url, start_engine,
+    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url, serve, start_engine,
     start_test_pool_with_relay,
 };
-use skymux_client::ClientListenConfig;
+use skymux_client::{ClientListenConfig, ExpressLoader, SavedPages};
+use skymux_core::{CarrierPool, PoolConfig};
 use skymux_eval::fake_enclave::FakeEnclave;
 use skymux_net::{build_https_server_tls_config, generate_mtls_pki, EnclaveTrust};
-use skymux_relay::{run_sealed, RelayConfig};
+use skymux_proto::express::{SEALED_HOST, SEALED_PORT};
+use skymux_relay::{run_sealed, run_ws_relay, NoApp, RelayConfig};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,6 +23,7 @@ use tokio_rustls::TlsAcceptor;
 
 const PROGRAM: [[u8; 48]; 3] = [[1; 48], [2; 48], [3; 48]];
 const OTHER_PROGRAM: [[u8; 48]; 3] = [[1; 48], [2; 48], [4; 48]];
+const TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
 const SECRET: &str = "the-reader-reads-this";
 
 /// A website with a certificate, and how often it was asked for something.
@@ -130,13 +133,42 @@ impl Browser {
             ..RelayConfig::default()
         };
         let (_dir, _, pool) = start_test_pool_with_relay(tag, relay).await;
+        Self::on(pool, ExpressLoader::Sealed(trust)).await
+    }
+
+    /// A device as the apps set it up, on a relay that loads pages itself, and has a service at
+    /// `sealed` too if there is one. Returns while the device is still connecting.
+    async fn by_default(site_ca: &Path, sealed: Option<SocketAddr>, trust: EnclaveTrust) -> Self {
+        let relay = free_addr().await;
+        let config = RelayConfig {
+            listen_addr: relay.to_string(),
+            egress_policy: loopback_egress_policy(),
+            edge_ca_cert: Some(site_ca.join("ca.crt")),
+            zero_knowledge: false,
+            express_pages: true,
+            sealed_express: sealed.map(|addr| addr.to_string()),
+            ..RelayConfig::default()
+        };
+        serve(run_ws_relay(config, TOKEN.to_string(), Arc::new(NoApp))).await;
+        let mut config = PoolConfig::default();
+        config.relay_addr = format!("ws://{relay}/mux");
+        config.auth_token = Some(TOKEN.to_string());
+        config.allow_insecure_ws = true;
+        let pool = CarrierPool::start_ws(config).unwrap();
+        Self::on(pool, ExpressLoader::SealedIfOffered(trust)).await
+    }
+
+    async fn on(pool: Arc<CarrierPool>, express_loader: ExpressLoader) -> Self {
         let http = free_addr().await;
+        let dir = std::env::temp_dir().join(format!("skymux-sealed-{}", http.port()));
+        let _ = std::fs::remove_dir_all(&dir);
         let config = ClientListenConfig {
             socks_listen: free_addr().await.to_string(),
             http_listen: http.to_string(),
             accel_listen: None,
             control_listen: None,
-            sealed_express: Some(trust),
+            express_loader,
+            saved_pages: Some(SavedPages::new(dir)),
             ..ClientListenConfig::default()
         };
         start_engine(pool, config).await;
@@ -144,11 +176,22 @@ impl Browser {
     }
 
     async fn express(&self, url: &str) -> String {
+        self.get(&format!("/page?url={}", percent_encode_url(url)))
+            .await
+    }
+
+    async fn save(&self, url: &str) -> String {
+        let form = format!("url={}", percent_encode_url(url));
         let request = format!(
-            "GET /page?url={} HTTP/1.1\r\nHost: {}\r\n\r\n",
-            percent_encode_url(url),
-            self.0
+            "POST /save HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Length: {1}\r\n\r\n{form}",
+            self.0,
+            form.len()
         );
+        String::from_utf8(http_get_raw(self.0, &request).await).unwrap()
+    }
+
+    async fn get(&self, path: &str) -> String {
+        let request = format!("GET {path} HTTP/1.1\r\nHost: {}\r\n\r\n", self.0);
         String::from_utf8(http_get_raw(self.0, &request).await).unwrap()
     }
 }
@@ -185,6 +228,13 @@ async fn pages_arrive_and_the_relay_cannot_read_them() {
     assert!(page.contains("the-end"));
     let cost = cable.seen.lock().unwrap().len() - before;
     assert!(cost * 10 > seen.len() * 9, "{cost} of {} bytes", seen.len());
+    for _ in 0..2 {
+        let before = cable.seen.lock().unwrap().len();
+        let page = browser.save(&format!("https://{site}/{SECRET}")).await;
+        assert!(page.contains("Saved for the flight"), "{page}");
+        let cost = cable.seen.lock().unwrap().len() - before;
+        assert!(cost * 10 > seen.len() * 9, "{cost} to save it");
+    }
 
     // The computer around the service could read this.
     let page = browser.express(&format!("http://{site}/")).await;
@@ -250,4 +300,78 @@ async fn a_restarted_service_is_checked_again() {
     run();
     assert!(browser.express(&url).await.contains("the-end"));
     assert_eq!(hits.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn a_sealed_service_is_used_wherever_the_relay_has_one() {
+    let (pki, site, hits) = start_site("sealed-offered").await;
+    let url = format!("https://{site}/");
+    let enclave = FakeEnclave::new(PROGRAM).unwrap();
+    let trust = enclave.trust().unwrap();
+    let service = free_addr().await;
+    start_service(service, enclave, &pki);
+    let cable = start_cable(service).await;
+
+    // Even the first page, asked for before the device knows what the relay has.
+    let browser = Browser::by_default(&pki, Some(cable.addr), trust.clone()).await;
+    let page = browser.express(&url).await;
+    assert!(page.contains("the-end"), "{page}");
+    let seen = cable.seen.lock().unwrap().len();
+    assert!(seen > 100_000, "the page went through the relay");
+    let home = browser.get("/").await;
+    assert!(home.contains("can't read that page"), "{home}");
+
+    let browser = Browser::by_default(&pki, None, trust.clone()).await;
+    let page = browser.express(&url).await;
+    assert!(page.contains("the-end"), "{page}");
+    let home = browser.get("/").await;
+    assert!(home.contains("the server can read that page"), "{home}");
+    assert_eq!(hits.load(Ordering::Relaxed), 2);
+
+    // This relay could load the page itself, but it must not get to when its service is a fake.
+    let fake = free_addr().await;
+    start_service(fake, FakeEnclave::new(PROGRAM).unwrap(), &pki);
+    let browser = Browser::by_default(&pki, Some(fake), trust).await;
+    let page = browser.express(&url).await;
+    assert!(page.contains("Nothing was sent"), "{page}");
+    assert_eq!(hits.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn a_paired_device_gets_one_share_however_often_it_connects() {
+    let service = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = free_addr().await;
+    let config = RelayConfig {
+        listen_addr: relay.to_string(),
+        sealed_express: Some(service.local_addr().unwrap().to_string()),
+        ..RelayConfig::default()
+    };
+    serve(run_ws_relay(config, TOKEN.to_string(), Arc::new(NoApp))).await;
+    let ask = |path: &'static str, body: String| async move {
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: relay\r\nAuthorization: Bearer {TOKEN}\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let answer = String::from_utf8(http_get_raw(relay, &request).await).unwrap();
+        let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+        serde_json::from_str::<serde_json::Value>(body).unwrap()
+    };
+    let code = ask("/pair/issue", String::new()).await["code"].clone();
+    let claim = serde_json::json!({ "code": code }).to_string();
+    let device = ask("/pair/claim", claim).await;
+
+    let mut open = Vec::new();
+    for _session in 0..2 {
+        let mut config = PoolConfig::default();
+        config.relay_addr = format!("ws://{relay}/mux");
+        config.auth_token = Some(device["auth_token"].as_str().unwrap().to_string());
+        config.allow_insecure_ws = true;
+        config.optimistic_open = false;
+        let pool = CarrierPool::start_ws(config).unwrap();
+        for _ in 0..5 {
+            open.extend(pool.open_stream(SEALED_HOST, SEALED_PORT).await);
+        }
+    }
+    assert_eq!(open.len(), 6);
 }

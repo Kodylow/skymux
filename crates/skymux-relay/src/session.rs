@@ -4,6 +4,7 @@
 //! waits a while for the device to come back.
 
 use crate::config::RelayConfig;
+use crate::owner::SealedStreams;
 use skymux_proto::flow::RecvHalf;
 use skymux_proto::session::{Outbox, SendHalf};
 use skymux_proto::{Frame, Join, DEFAULT_STREAM_WINDOW};
@@ -169,11 +170,14 @@ impl Session {
 
 /// The sessions of all devices, by their secret id.
 #[derive(Default)]
-pub(crate) struct Sessions(Mutex<HashMap<[u8; 16], Arc<Session>>>);
+pub(crate) struct Sessions {
+    by_id: Mutex<HashMap<[u8; 16], Arc<Session>>>,
+    pub(crate) sealed: SealedStreams,
+}
 
 impl Sessions {
     fn lock(&self) -> MutexGuard<'_, HashMap<[u8; 16], Arc<Session>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.by_id.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Adds a carrier to the session it names. Returns `None` if the device knew that session but

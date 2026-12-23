@@ -14,6 +14,7 @@ mod http;
 #[cfg(target_os = "linux")]
 mod nitro;
 mod origin;
+mod owner;
 mod pairing;
 mod sealed;
 mod session;

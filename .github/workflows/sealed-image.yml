@@ -1,0 +1,47 @@
+name: Sealed Express image
+
+# Builds the image that a sealed server runs, and prints its hashes. Then builds every image that
+# devices are told to believe, and compares. It runs only for changes that matter to one of these,
+# because building Linux takes most of an hour.
+on:
+  pull_request:
+    paths:
+      - "crates/skymux-net/src/sealed_images.json"
+      - "deploy/enclave/*.nix"
+      - "deploy/enclave/kernel.config"
+      - "flake.*"
+      - "scripts/check-sealed-images.sh"
+      - ".github/workflows/sealed-image.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Rebuild and compare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Listed images are built from older commits.
+          fetch-depth: 0
+      - name: Install Nix from Ubuntu's packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nix-bin nix-setup-systemd
+          sudo git config --system --add safe.directory "$PWD"
+      - name: Build this version's image
+        run: |
+          set -euo pipefail
+          image=$(sudo nix --extra-experimental-features "nix-command flakes" build --no-link \
+            --print-out-paths "git+file://$PWD#sealed-express-image")
+          jq . "$image/trust.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build the images that devices believe
+        run: sudo ./scripts/check-sealed-images.sh
