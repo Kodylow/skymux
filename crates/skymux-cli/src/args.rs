@@ -234,6 +234,9 @@ pub(crate) struct ConnectArgs {
     /// Go without a relay, even if one is saved
     #[arg(long, conflicts_with_all = ["target", "relay", "save", "ca_cert"])]
     pub(crate) direct: bool,
+    /// Send this whole Mac's traffic through SkyMux, and put its proxy settings back at the end
+    #[arg(long, conflicts_with_all = ["lan_share", "proxy_auth", "proxy_auth_file", "control_tls_cert"])]
+    pub(crate) whole_mac: bool,
     /// Address for the SOCKS5 proxy
     #[arg(long, default_value = "127.0.0.1:1080")]
     pub(crate) socks_listen: String,
@@ -596,6 +599,7 @@ mod tests {
             // The Mac app
             "skymux connect --direct --socks-listen 127.0.0.1:1080 --http-listen 127.0.0.1:8080 --control-listen 127.0.0.1:19840",
             "skymux connect --relay wss://r.example/mux --carriers 8 --control-listen 127.0.0.1:19840",
+            "skymux connect --whole-mac",
             "skymux macos-proxy on",
             // docs/self-hosting.md
             "skymux relay --listen 127.0.0.1:5000 --auth-token-file relay-token",

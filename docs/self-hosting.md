@@ -116,12 +116,13 @@ Copy only `ca.crt`, `client.crt` and `client.key` to the laptop. Anyone with `ca
 
 ## Set the Mac proxy from the terminal
 
-The Mac app does this for you. With `skymux connect` running, `on` saves your current Wi-Fi proxy settings and `off` puts them back.
+The Mac app does this for you. From the terminal, `--whole-mac` sends all of the Mac's traffic through SkyMux and puts your own proxy settings back when SkyMux stops, even if it crashes:
 
 ```bash
-./target/release/skymux macos-proxy on
-./target/release/skymux macos-proxy off
+./target/release/skymux connect --whole-mac
 ```
+
+It changes the network you are using when SkyMux connects. If you switch between Wi-Fi and Ethernet, run it again.
 
 ## Share one connection with other devices
 
