@@ -18,6 +18,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 - A Wi-Fi recording ends by saying whether several connections were faster than one there.
 - The Android browser can send files to a site, and says what to do when a page doesn't open.
 - Typing something other than an address in the Express box offers a web search.
+- On iPhone, save Express pages for the flight, open them without internet, switch back to an earlier
+  server, and see a line about the last trip.
 
 ## [0.7.0] - 2026-12-23
 

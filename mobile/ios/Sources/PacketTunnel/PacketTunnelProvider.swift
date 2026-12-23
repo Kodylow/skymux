@@ -22,6 +22,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         attributes: .concurrent
     )
     private var pathMonitor: NWPathMonitor?
+    private var store: SkyMuxCredentialStore?
+    private var started: Date?
+
+    /// Only this extension can read the folder, so nothing else learns which pages are in it.
+    private static let savedPagesDir = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("pages", isDirectory: true).path
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         let cfg = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration ?? [:]
@@ -29,6 +36,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             appGroupIdentifier: Self.trimmed(cfg["app_group"]),
             keychainAccessGroup: Self.trimmed(cfg["keychain_access_group"])
         )
+
+        self.store = store
 
         do {
             try startEngine(payload: enginePayload(providerConfiguration: cfg, store: store))
@@ -43,6 +52,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 skymux_stop()
                 store.recordTunnelFailure(error)
             } else {
+                self?.started = Date()
                 self?.watchNetwork()
             }
             completionHandler(error)
@@ -52,6 +62,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         pathMonitor?.cancel()
         pathMonitor = nil
+        if let started = started,
+           let trip = SkyMuxTrip(started: started, ended: Date(), status: Self.takeString(skymux_status_json())) {
+            store?.recordTrip(trip)
+        }
+        started = nil
         skymux_stop()
         completionHandler()
     }
@@ -78,7 +93,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         guard let completionHandler = completionHandler else { return }
-        let message = String(data: messageData, encoding: .utf8).flatMap(SkyMuxProviderMessage.init(rawValue:))
+        let message = String(data: messageData, encoding: .utf8).flatMap(SkyMuxProviderMessage.init(text:))
         // A speed check takes many seconds, so it must not hold up status answers.
         messageQueue.async {
             let answer: String?
@@ -86,10 +101,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             case .status: answer = Self.takeString(skymux_status_json())
             case .diagnostics: answer = Self.takeString(skymux_diagnostics_json())
             case .speedCheck: answer = Self.takeString(skymux_run_ab_probe(nil, 3))
+            case .savedPages: answer = Self.savedPages()
+            case .removePage(let url):
+                _ = skymux_remove_saved_page(Self.savedPagesDir, url)
+                answer = Self.savedPages()
             case nil: answer = nil
             }
             completionHandler(answer.map { Data($0.utf8) })
         }
+    }
+
+    private static func savedPages() -> String? {
+        takeString(skymux_saved_pages_json(savedPagesDir))
     }
 
     private func enginePayload(
@@ -112,6 +135,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func startEngine(payload: [String: Any]) throws {
+        var payload = payload
+        payload["saved_pages_dir"] = Self.savedPagesDir
         let json = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
         let rc = json.withCString { skymux_start($0) }
         guard rc == 0 else {

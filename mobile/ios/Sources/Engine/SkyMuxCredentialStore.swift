@@ -148,6 +148,7 @@ public protocol SkyMuxTokenStore {
 public final class SkyMuxKeychainTokenStore: SkyMuxTokenStore {
     public static let defaultService = "dev.skymux.relay"
     public static let defaultAccount = "relay_auth_token"
+    public static let previousAccount = "previous_relay_auth_token"
 
     private let service: String
     private let account: String
@@ -511,20 +512,27 @@ public final class SkyMuxCredentialStore {
     public static let keyAuthToken = "auth_token"
     public static let keySpkiPin = "relay_spki_pin_sha256"
     public static let keyMode = "connection_mode"
+    static let keyPreviousRelay = "previous_relay"
+    static let keyPreviousServerName = "previous_server_name"
+    static let keyPreviousSpkiPin = "previous_relay_spki_pin_sha256"
+    static let keyLastTrip = "last_trip"
     public static let keyTunnelFailureCode = "tunnel_failure_code"
     public static let keyTunnelFailureDetail = "tunnel_failure_detail"
 
     private let defaults: UserDefaults
     private let tokenStore: SkyMuxTokenStore
+    private let previousTokenStore: SkyMuxTokenStore?
     public let pkiDirURL: URL
 
     public init(
         defaults: UserDefaults = .standard,
         tokenStore: SkyMuxTokenStore,
+        previousTokenStore: SkyMuxTokenStore? = nil,
         pkiDirURL: URL
     ) {
         self.defaults = defaults
         self.tokenStore = tokenStore
+        self.previousTokenStore = previousTokenStore
         self.pkiDirURL = pkiDirURL
     }
 
@@ -553,7 +561,16 @@ public final class SkyMuxCredentialStore {
 
         let pkiURL = baseDir.appendingPathComponent("pki", isDirectory: true)
         let keychain = SkyMuxKeychainTokenStore(accessGroup: keychainAccessGroup)
-        self.init(defaults: resolvedDefaults, tokenStore: keychain, pkiDirURL: pkiURL)
+        let previous = SkyMuxKeychainTokenStore(
+            account: SkyMuxKeychainTokenStore.previousAccount,
+            accessGroup: keychainAccessGroup
+        )
+        self.init(
+            defaults: resolvedDefaults,
+            tokenStore: keychain,
+            previousTokenStore: previous,
+            pkiDirURL: pkiURL
+        )
     }
     #endif
 
@@ -669,6 +686,7 @@ public final class SkyMuxCredentialStore {
         let authToken = try SkyMuxValidator.validateAuthToken(authTokenRaw)
         let spkiPin = try SkyMuxValidator.validateSpkiPin(spkiPinRaw)
 
+        try keepCurrentServer(replacedBy: relay)
         try tokenStore.saveAuthToken(authToken)
         defaults.set(relay, forKey: Self.keyRelay)
         defaults.set(serverName, forKey: Self.keyServerName)
@@ -707,6 +725,7 @@ public final class SkyMuxCredentialStore {
         let clientCertPem = try SkyMuxValidator.validatePemCert(clientCertPemRaw, fieldName: "client_cert_pem")
         let clientKeyPem = try SkyMuxValidator.validatePemPrivateKey(clientKeyPemRaw)
 
+        try keepCurrentServer(replacedBy: relay)
         try ensurePrivatePkiDir(pkiDirURL)
         try writeOwnerOnlyFile(pkiDirURL.appendingPathComponent(SkyMuxValidator.fileCaCert), content: caCertPem)
         try writeOwnerOnlyFile(pkiDirURL.appendingPathComponent(SkyMuxValidator.fileClientCert), content: clientCertPem)
@@ -826,6 +845,66 @@ public final class SkyMuxCredentialStore {
         defaults.removeObject(forKey: Self.keyMode)
         try tokenStore.deleteAuthToken()
         clearMtlsKeyMaterial()
+        try forgetPreviousServer()
+    }
+
+    // MARK: - The server before this one
+
+    /// The server used before this one, which can be used again without a new code.
+    public func previousServer() -> SkyMuxPairingConfig? {
+        guard let relay = defaults.string(forKey: Self.keyPreviousRelay),
+              let token = try? previousTokenStore?.loadAuthToken() else {
+            return nil
+        }
+        return SkyMuxPairingConfig(
+            relay: relay,
+            serverName: defaults.string(forKey: Self.keyPreviousServerName) ?? SkyMuxValidator.defaultServerName,
+            authToken: token,
+            pkiDir: pkiDirURL.path,
+            relaySpkiPin: defaults.string(forKey: Self.keyPreviousSpkiPin)
+        )
+    }
+
+    /// Switch to the earlier server. The one in use becomes the earlier one.
+    @discardableResult
+    public func usePreviousServer() throws -> SkyMuxPairingConfig {
+        guard let previous = previousServer() else { throw SkyMuxConfigError.missingConfiguration }
+        return try saveWsPairing(
+            relayRaw: previous.relay,
+            serverNameRaw: previous.serverName,
+            authTokenRaw: previous.authToken ?? "",
+            spkiPinRaw: previous.relaySpkiPin
+        )
+    }
+
+    /// Only a server with a token can come back: certificates are replaced on disk.
+    private func keepCurrentServer(replacedBy relay: String) throws {
+        guard let previousTokenStore = previousTokenStore, let current = try loadConfig(), current.relay != relay else {
+            return
+        }
+        guard current.isWss, let token = current.authToken else { return try forgetPreviousServer() }
+        try previousTokenStore.saveAuthToken(token)
+        defaults.set(current.relay, forKey: Self.keyPreviousRelay)
+        defaults.set(current.serverName, forKey: Self.keyPreviousServerName)
+        defaults.set(current.relaySpkiPin, forKey: Self.keyPreviousSpkiPin)
+    }
+
+    private func forgetPreviousServer() throws {
+        for key in [Self.keyPreviousRelay, Self.keyPreviousServerName, Self.keyPreviousSpkiPin] {
+            defaults.removeObject(forKey: key)
+        }
+        try previousTokenStore?.deleteAuthToken()
+    }
+
+    // MARK: - The last trip
+
+    /// Left by the tunnel extension when it stops, because the app may not be running then.
+    public func recordTrip(_ trip: SkyMuxTrip) {
+        defaults.set(try? JSONEncoder().encode(trip), forKey: Self.keyLastTrip)
+    }
+
+    public func lastTrip() -> SkyMuxTrip? {
+        defaults.data(forKey: Self.keyLastTrip).flatMap { try? JSONDecoder().decode(SkyMuxTrip.self, from: $0) }
     }
 
     private func clearMtlsKeyMaterial() {

@@ -1,0 +1,24 @@
+import Foundation
+
+/// A page kept on this iPhone, so it opens without internet. The tunnel extension holds the pages.
+public struct SkyMuxSavedPage: Decodable, Equatable, Identifiable {
+    public let url: String
+    public let title: String
+    public let savedAt: Date
+
+    public var id: String { url }
+
+    /// `example.com`, for telling apart pages with the same title.
+    public var site: String {
+        let host = URLComponents(string: url)?.host ?? url
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
+    /// `nil` when the answer isn't a list of pages.
+    public static func decodeList(_ data: Data) -> [SkyMuxSavedPage]? {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .secondsSince1970
+        return try? decoder.decode([SkyMuxSavedPage].self, from: data)
+    }
+}

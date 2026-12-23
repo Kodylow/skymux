@@ -18,7 +18,9 @@ let expected: [String: [String]] = [
     "failed": ["Couldn't connect", "Turn off Boost"],
     "server": ["Connect your server", "Server address", "6-digit code", "Connect and turn on"],
     "server-error": ["Enter all 6 digits"],
-    "settings": ["Settings", "Your own server", "Report a problem"],
+    "settings": ["Settings", "Your own server", "Switch back to home.example.com", "Report a problem"],
+    "saved-pages": ["Saved pages", "Open without internet"],
+    "last-trip": ["Last time on", "14 stuck connections replaced"],
 ]
 
 func plain(_ text: String) -> String {

@@ -91,6 +91,7 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         store = SkyMuxCredentialStore(
             defaults: UserDefaults(suiteName: suiteName)!,
             tokenStore: FakeTokenStore(),
+            previousTokenStore: FakeTokenStore(),
             pkiDirURL: pkiURL
         )
         tunnel = FakeTunnel()
@@ -127,6 +128,76 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
             authTokenRaw: "token"
         )
         makeModel()
+    }
+
+    func testSwitchesBackToTheEarlierServerAndForgetsBothOnRemoval() throws {
+        try saveServer()
+        XCTAssertNil(model.previousServer)
+        try store.saveWsPairing(
+            relayRaw: "wss://home.example.com/mux", serverNameRaw: "home.example.com", authTokenRaw: "home"
+        )
+        makeModel()
+        XCTAssertEqual(model.previousServer?.hostLabel, "relay.example.com")
+
+        model.usePreviousServer()
+        XCTAssertEqual(model.savedConfig?.hostLabel, "relay.example.com")
+        XCTAssertEqual(model.savedConfig?.authToken, "token")
+        XCTAssertEqual(model.previousServer?.authToken, "home")
+
+        model.removeServer()
+        XCTAssertNil(model.savedConfig)
+        XCTAssertNil(model.previousServer)
+    }
+
+    func testANewCodeForTheSameServerKeepsTheEarlierOne() throws {
+        try saveServer()
+        for token in ["first", "second"] {
+            try store.saveWsPairing(
+                relayRaw: "wss://home.example.com/mux", serverNameRaw: "home.example.com", authTokenRaw: token
+            )
+        }
+        XCTAssertEqual(store.previousServer()?.authToken, "token")
+    }
+
+    func testListsAndRemovesSavedPagesOnlyWhileOn() {
+        let page = #"{"url":"https://www.example.com/a?b=1","title":"A","saved_at":1766400000,"bytes":9}"#
+        tunnel.answers[.savedPages] = Data("[\(page)]".utf8)
+        tunnel.answers[.removePage("https://www.example.com/a?b=1")] = Data("[]".utf8)
+        model.loadSavedPages()
+        XCTAssertEqual(model.savedPages, [])
+
+        tunnel.move(to: .connected)
+        model.loadSavedPages()
+        XCTAssertEqual(model.savedPages.map(\.site), ["example.com"])
+        model.removeSavedPage(model.savedPages[0])
+        XCTAssertEqual(model.savedPages, [])
+
+        model.loadSavedPages()
+        tunnel.move(to: .disconnected)
+        XCTAssertEqual(model.savedPages, [])
+    }
+
+    func testShowsTheLastTripOnlyWhileOffAndForADay() {
+        let end = clock
+        XCTAssertNil(SkyMuxTrip(started: end.addingTimeInterval(-540), ended: end, status: nil))
+        let trip = SkyMuxTrip(
+            started: end.addingTimeInterval(-130 * 60), ended: end, status: #"{"blackhole_evictions":14}"#
+        )!
+        tunnel.move(to: .connected)
+        store.recordTrip(trip)
+        XCTAssertNil(model.lastTripSummary)
+        tunnel.move(to: .disconnected)
+        XCTAssertEqual(model.lastTripSummary, "Last time on: 2 hr 10 min · 14 stuck connections replaced")
+        clock += 25 * 3600
+        XCTAssertNil(model.lastTripSummary)
+    }
+
+    func testEveryMessageReachesTheExtensionWhole() {
+        let messages: [SkyMuxProviderMessage] = [
+            .status, .diagnostics, .speedCheck, .savedPages, .removePage("https://example.com/a b?c=d"),
+        ]
+        XCTAssertEqual(messages.map { SkyMuxProviderMessage(text: $0.text) }, messages)
+        XCTAssertNil(SkyMuxProviderMessage(text: "unknown"))
     }
 
     private func answerStatus(healthy: Int, delay: Double = 80, failure: String? = nil) {

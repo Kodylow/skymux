@@ -8,6 +8,7 @@ enum SkyMuxPreview {
         case off, permission, declined, connecting, on, slow, boost, reconnecting, failed
         case boostAway = "boost-away", signIn = "sign-in", noInternet = "no-internet"
         case server, serverError = "server-error", settings
+        case savedPages = "saved-pages", lastTrip = "last-trip"
     }
 
     /// Read `-SkyMuxPreview <scene>`.
@@ -26,9 +27,18 @@ enum SkyMuxPreview {
         let store = SkyMuxCredentialStore(
             defaults: defaults,
             tokenStore: PreviewTokenStore(),
+            previousTokenStore: PreviewTokenStore(),
             pkiDirURL: FileManager.default.temporaryDirectory
         )
-        let usesServer = [.boost, .boostAway, .reconnecting, .failed, .settings].contains(scene)
+        let usesServer = [.boost, .boostAway, .reconnecting, .failed, .settings, .savedPages].contains(scene)
+        if scene == .settings {
+            _ = try? store.saveWsPairing(
+                relayRaw: "wss://home.example.com/mux", serverNameRaw: "home.example.com", authTokenRaw: "preview"
+            )
+        }
+        if scene == .lastTrip {
+            store.recordTrip(SkyMuxTrip(minutes: 130, stuckReplaced: 14, ended: Date()))
+        }
         if usesServer {
             _ = try? store.saveWsPairing(
                 relayRaw: "wss://relay.example.com/mux",
@@ -49,7 +59,7 @@ enum SkyMuxPreview {
         )
 
         switch scene {
-        case .off, .settings:
+        case .off, .settings, .lastTrip:
             break
         case .permission:
             model.setOn(true)
@@ -68,7 +78,7 @@ enum SkyMuxPreview {
         case .slow:
             tunnel.delay = 712
             tunnel.move(to: .connected)
-        case .boost:
+        case .boost, .savedPages:
             tunnel.delay = 640
             tunnel.healthy = 8
             tunnel.move(to: .connected)
@@ -89,6 +99,7 @@ enum SkyMuxPreview {
             model.connectServer()
         }
         model.refreshEngineStatus()
+        if scene == .savedPages { model.loadSavedPages() }
         return model
     }
 }
@@ -147,6 +158,12 @@ private final class PreviewTunnel: SkyMuxTunnelControlling {
     }
 
     func send(_ message: SkyMuxProviderMessage, completion: @escaping (Data?) -> Void) {
+        if message == .savedPages {
+            completion(Data("""
+            [{"url": "https://example.com/guide", "title": "City guide", "saved_at": 1766400000, "bytes": 48000}]
+            """.utf8))
+            return
+        }
         guard message == .status else {
             completion(nil)
             return
