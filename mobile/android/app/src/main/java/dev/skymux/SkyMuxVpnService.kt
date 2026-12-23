@@ -210,10 +210,8 @@ class SkyMuxVpnService : VpnService() {
                 Log.w(TAG, "addDisallowedApplication failed; continuing", t)
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val bypass = listOf("localhost", "127.0.0.1") + FlightDetector.PORTAL_BYPASS_HOSTS
-                builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", 8080, bypass))
-            }
+            val bypass = listOf("localhost", "127.0.0.1") + FlightDetector.PORTAL_BYPASS_HOSTS
+            builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", 8080, bypass))
 
             builder.establish()
         } catch (t: Throwable) {
@@ -284,12 +282,7 @@ class SkyMuxVpnService : VpnService() {
     private fun startForegroundNotification() {
         val notif = FlightNotifications.ongoing(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            try {
-                startForeground(FlightNotifications.ID_ONGOING, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
-            } catch (t: Throwable) {
-                Log.w(TAG, "SYSTEM_EXEMPTED foreground type rejected; falling back", t)
-                startForeground(FlightNotifications.ID_ONGOING, notif)
-            }
+            startForeground(FlightNotifications.ID_ONGOING, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
         } else {
             startForeground(FlightNotifications.ID_ONGOING, notif)
         }
