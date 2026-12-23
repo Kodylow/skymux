@@ -630,10 +630,10 @@ function canSetUpDevices() {
   return isLoopbackHost(location.hostname) || Boolean(latest && latest.lan_share && latest.lan_share.enabled);
 }
 
-/** Express pages come from the HTTP proxy on this computer. A browser can't send that proxy a password when it opens a page. */
+/** Express pages come from the HTTP proxy on this computer. A browser can't send that proxy a password when it opens a page. Direct Mode has no server to make them. */
 function canOpenExpress() {
   const share = latest && latest.lan_share;
-  return Boolean(share) && isLoopbackHost(location.hostname) && !share.proxy_auth_enabled;
+  return Boolean(share) && latest.mode === "relay" && isLoopbackHost(location.hostname) && !share.proxy_auth_enabled;
 }
 
 // The server can read a page opened this way, so only a person's own click or Enter may call this.
