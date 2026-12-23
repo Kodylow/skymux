@@ -63,7 +63,9 @@ struct Test {
 }
 
 enum State {
-    Alone { until: Option<Instant> },
+    Alone {
+        until: Option<Instant>,
+    },
     Testing(Test),
     Holding {
         limit: usize,
@@ -75,6 +77,8 @@ enum State {
 pub(super) struct Share {
     state: State,
     pause: Duration,
+    /// Since when every round waited. On a link that loses packets some do and some don't.
+    waited_since: Option<Instant>,
     /// Bytes a second when the last round ended.
     last_rate: f64,
     /// When the latest rounds ended, and what arrived in each. They all had the same limit.
@@ -86,6 +90,7 @@ impl Share {
         Self {
             state: State::Alone { until: None },
             pause: FIRST_PAUSE,
+            waited_since: None,
             last_rate: 0.0,
             counted: VecDeque::new(),
         }
@@ -106,14 +111,23 @@ impl Share {
             self.counted.clear();
         }
         self.counted.push_back((now, round.bytes));
+        if !round.waited {
+            self.waited_since = None;
+        } else if self.waited_since.is_none() {
+            self.waited_since = Some(now);
+        }
         let Some(rate) = self.rate(round) else {
+            self.give_up_if_unused(now);
             return;
         };
+        let keeps_waiting = self
+            .waited_since
+            .is_some_and(|since| now - since >= round.rtt * COUNT_ROUNDS);
         let steady = rate <= self.last_rate * STEADY;
         self.last_rate = rate;
         match &self.state {
             State::Alone { until } => {
-                if round.waited && steady && until.is_none_or(|at| at <= now) {
+                if keeps_waiting && steady && until.is_none_or(|at| at <= now) {
                     // What is on the way already, which may be more than would be allowed.
                     let on_way = (rate * round.rtt.as_secs_f64()) as usize;
                     let from = on_way.max(round.limit);
@@ -136,6 +150,18 @@ impl Share {
                     self.judge(rate, round);
                 }
             }
+        }
+    }
+
+    /// Goes back to normal once there has been too little to send for an answer.
+    fn give_up_if_unused(&mut self, now: Instant) {
+        let over = match &self.state {
+            State::Alone { .. } => false,
+            State::Testing(test) => now >= test.ends,
+            State::Holding { check_at, .. } => now >= *check_at,
+        };
+        if over {
+            self.state = State::Alone { until: None };
         }
     }
 

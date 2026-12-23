@@ -55,6 +55,9 @@ const QUEUED_LANES: usize = 4;
 const FIRST_FLIGHT: usize = 12 * 1024;
 /// A connection that sent nothing for this long starts slowly again.
 const FLIGHT_EXPIRES: Duration = Duration::from_secs(1);
+/// Below this round trip, look for queues that other people fill. It takes a few round trips with
+/// a longer queue to find out, which pages would feel on a satellite link.
+const NEARBY: Duration = Duration::from_millis(200);
 /// Guess at the round trip before anything was acknowledged.
 const FIRST_RTT: Duration = Duration::from_millis(600);
 
@@ -224,7 +227,7 @@ impl Link {
     /// Whether enough acknowledgements in a row waited in a queue, this one included.
     fn count_queued(&mut self, acked: &Acked) -> bool {
         // With so little on the way, any queue belongs to someone else.
-        let ours = if self.measured {
+        let ours = if self.measured && self.min_rtt() < NEARBY {
             PROOF.max(self.window / 2)
         } else {
             PROOF
@@ -263,7 +266,10 @@ impl Link {
                 self.rates.pop_front();
             }
         }
-        if let Some(rtt) = self.round_rtt.filter(|_| self.rates.len() >= 2) {
+        if let Some(rtt) = self
+            .round_rtt
+            .filter(|_| min < NEARBY && self.rates.len() >= 2)
+        {
             let little = (min / 8).max(PIECE_TIME * 2);
             self.share.end_round(&Round {
                 now,
@@ -297,7 +303,8 @@ impl Link {
     }
 
     fn work_out_limit(&self) -> usize {
-        if let Some(limit) = self.share.limit() {
+        let share = self.share.limit().filter(|_| self.min_rtt() < NEARBY);
+        if let Some(limit) = share {
             return limit.max(MIN_WINDOW);
         }
         // What has arrived stays on the books until the other end reports it.
