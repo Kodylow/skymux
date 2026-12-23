@@ -1,0 +1,162 @@
+#if DEBUG && canImport(SwiftUI)
+import SwiftUI
+
+/// Puts the real interface into a chosen state without a VPN, for Xcode previews and for the
+/// simulator screenshots taken by `simulator-screenshots.sh`. Debug builds only.
+enum SkyMuxPreview {
+    enum Scene: String, CaseIterable {
+        case off, permission, declined, connecting, on, slow, boost, reconnecting, failed
+        case signIn = "sign-in", noInternet = "no-internet"
+        case server, serverError = "server-error", settings
+    }
+
+    /// Read `-SkyMuxPreview <scene>`.
+    static func modelFromLaunchArguments() -> SkyMuxCompanionViewModel? {
+        launchScene.map(model(for:))
+    }
+
+    static var launchScene: Scene? {
+        UserDefaults.standard.string(forKey: "SkyMuxPreview").flatMap(Scene.init(rawValue:))
+    }
+
+    static func model(for scene: Scene) -> SkyMuxCompanionViewModel {
+        let suite = "dev.skymux.preview"
+        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        defaults.removePersistentDomain(forName: suite)
+        let store = SkyMuxCredentialStore(
+            defaults: defaults,
+            tokenStore: PreviewTokenStore(),
+            pkiDirURL: FileManager.default.temporaryDirectory
+        )
+        let usesServer = [.boost, .reconnecting, .failed, .settings].contains(scene)
+        if usesServer {
+            _ = try? store.saveWsPairing(
+                relayRaw: "wss://relay.example.com/mux",
+                serverNameRaw: "relay.example.com",
+                authTokenRaw: "preview"
+            )
+        }
+
+        let tunnel = PreviewTunnel()
+        var clock = Date()
+        let network = PreviewNetwork()
+        let model = SkyMuxCompanionViewModel(
+            store: store,
+            tunnelController: tunnel,
+            networkCheck: network,
+            now: { clock }
+        )
+
+        switch scene {
+        case .off, .settings:
+            break
+        case .permission:
+            model.setOn(true)
+        case .declined:
+            tunnel.connectError = NSError(domain: "NEVPNErrorDomain", code: SkyMuxIssue.permissionErrorCode)
+            model.setOn(true)
+            model.continueToPermission()
+        case .connecting:
+            tunnel.move(to: .connecting)
+        case .on:
+            tunnel.delay = 64
+            tunnel.move(to: .connected)
+        case .signIn, .noInternet:
+            network.condition = scene == .signIn ? .signInNeeded : .offline
+            tunnel.move(to: .connected)
+        case .slow:
+            tunnel.delay = 712
+            tunnel.move(to: .connected)
+        case .boost:
+            tunnel.delay = 640
+            tunnel.healthy = 8
+            tunnel.move(to: .connected)
+        case .reconnecting, .failed:
+            tunnel.healthy = 8
+            tunnel.move(to: .connected)
+            model.refreshEngineStatus()
+            tunnel.healthy = 0
+            model.refreshEngineStatus()
+            clock += scene == .failed ? SkyMuxHomeInputs.unreachableAfter : SkyMuxHomeInputs.reconnectingAfter
+        case .server:
+            model.isConnectingServer = true
+        case .serverError:
+            model.isConnectingServer = true
+            model.serverHost = "relay.example.com"
+            model.serverCode = "4829"
+            model.connectServer()
+        }
+        model.refreshEngineStatus()
+        return model
+    }
+}
+
+private final class PreviewTokenStore: SkyMuxTokenStore {
+    private var token: String?
+    func saveAuthToken(_ token: String) throws { self.token = token }
+    func loadAuthToken() throws -> String? { token }
+    func deleteAuthToken() throws { token = nil }
+}
+
+private final class PreviewNetwork: SkyMuxNetworkChecking {
+    var condition = SkyMuxNetworkCondition.online
+
+    func check(completion: @escaping (SkyMuxNetworkCondition) -> Void) {
+        completion(condition)
+    }
+}
+
+private final class PreviewTunnel: SkyMuxTunnelControlling {
+    let appGroupIdentifier = "preview"
+    let keychainAccessGroup: String? = nil
+    private(set) var status: SkyMuxTunnelStatus = .invalid
+    var onStatusChange: ((SkyMuxTunnelStatus) -> Void)?
+    var connectError: Error?
+    var delay = 90
+    var healthy = 1
+
+    func move(to status: SkyMuxTunnelStatus) {
+        self.status = status
+        onStatusChange?(status)
+    }
+
+    func loadPreferences(completion: @escaping (Result<SkyMuxTunnelStatus, Error>) -> Void) {
+        completion(.success(status))
+    }
+
+    func connect(to target: SkyMuxTunnelTarget, completion: @escaping (Result<Void, Error>) -> Void) {
+        if let error = connectError {
+            completion(.failure(error))
+            return
+        }
+        move(to: .connecting)
+        move(to: .connected)
+        completion(.success(()))
+    }
+
+    func disconnect(completion: @escaping (Result<Void, Error>) -> Void) {
+        move(to: .disconnected)
+        completion(.success(()))
+    }
+
+    func send(_ message: SkyMuxProviderMessage, completion: @escaping (Data?) -> Void) {
+        guard message == .status else {
+            completion(nil)
+            return
+        }
+        completion(Data("""
+        {"live_carriers":\(healthy),"healthy_carriers":\(healthy),"target_carriers":8,"avg_rtt_ms":\(delay),
+         "hedged_failovers":3,"blackhole_evictions":1,"bytes_tx":412000,"bytes_rx":9830000}
+        """.utf8))
+    }
+}
+
+struct SkyMuxHomeView_Previews: PreviewProvider {
+    static var previews: some View {
+        ForEach(SkyMuxPreview.Scene.allCases, id: \.self) { scene in
+            SkyMuxHomeView(model: SkyMuxPreview.model(for: scene))
+                .previewDisplayName(scene.rawValue)
+        }
+    }
+}
+#endif

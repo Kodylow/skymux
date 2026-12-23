@@ -1,0 +1,430 @@
+import Foundation
+import XCTest
+@testable import SkyMuxIOSCore
+
+private final class FakeTokenStore: SkyMuxTokenStore {
+    var token: String?
+    func saveAuthToken(_ token: String) throws { self.token = token }
+    func loadAuthToken() throws -> String? { token }
+    func deleteAuthToken() throws { token = nil }
+}
+
+/// Moves through tunnel states only when a test says so, as iOS does.
+private final class FakeTunnel: SkyMuxTunnelControlling {
+    let appGroupIdentifier = "group.test"
+    let keychainAccessGroup: String? = nil
+    var status: SkyMuxTunnelStatus = .invalid
+    var onStatusChange: ((SkyMuxTunnelStatus) -> Void)?
+    var targets: [SkyMuxTunnelTarget] = []
+    var connectError: Error?
+    var answers: [SkyMuxProviderMessage: Data] = [:]
+
+    func move(to status: SkyMuxTunnelStatus) {
+        self.status = status
+        onStatusChange?(status)
+    }
+
+    func loadPreferences(completion: @escaping (Result<SkyMuxTunnelStatus, Error>) -> Void) {
+        completion(.success(status))
+    }
+
+    func connect(to target: SkyMuxTunnelTarget, completion: @escaping (Result<Void, Error>) -> Void) {
+        targets.append(target)
+        if let error = connectError {
+            completion(.failure(error))
+            return
+        }
+        move(to: .connecting)
+        completion(.success(()))
+    }
+
+    func disconnect(completion: @escaping (Result<Void, Error>) -> Void) {
+        if status.isActiveOrTransitioning { move(to: .disconnecting) }
+        completion(.success(()))
+    }
+
+    func send(_ message: SkyMuxProviderMessage, completion: @escaping (Data?) -> Void) {
+        completion(answers[message])
+    }
+}
+
+private final class FakePairing: SkyMuxPairingClaiming {
+    var result: Result<SkyMuxPairingGrant, Error> = .failure(SkyMuxPairingError.codeRejected)
+    var claims: [String] = []
+
+    func claim(host: String, code: String, completion: @escaping (Result<SkyMuxPairingGrant, Error>) -> Void) {
+        claims.append("\(host) \(code)")
+        completion(result)
+    }
+}
+
+private final class FakeNetwork: SkyMuxNetworkChecking {
+    var condition = SkyMuxNetworkCondition.online
+    var checks = 0
+
+    func check(completion: @escaping (SkyMuxNetworkCondition) -> Void) {
+        checks += 1
+        completion(condition)
+    }
+}
+
+final class SkyMuxCompanionViewModelTests: XCTestCase {
+    private var suiteName = ""
+    private var pkiURL: URL!
+    private var store: SkyMuxCredentialStore!
+    private var tunnel: FakeTunnel!
+    private var pairing: FakePairing!
+    private var network: FakeNetwork!
+    private var clock = Date(timeIntervalSince1970: 0)
+    private var model: SkyMuxCompanionViewModel!
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "dev.skymux.ios.model.\(UUID().uuidString)"
+        pkiURL = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName, isDirectory: true)
+        store = SkyMuxCredentialStore(
+            defaults: UserDefaults(suiteName: suiteName)!,
+            tokenStore: FakeTokenStore(),
+            pkiDirURL: pkiURL
+        )
+        tunnel = FakeTunnel()
+        pairing = FakePairing()
+        network = FakeNetwork()
+        makeModel()
+    }
+
+    override func tearDown() {
+        UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+        try? FileManager.default.removeItem(at: pkiURL)
+        super.tearDown()
+    }
+
+    private func makeModel() {
+        model = SkyMuxCompanionViewModel(
+            store: store,
+            tunnelController: tunnel,
+            pairingClient: pairing,
+            networkCheck: network,
+            now: { [unowned self] in self.clock }
+        )
+        model.loadInitialState()
+    }
+
+    private func saveServer() throws {
+        try store.saveWsPairing(
+            relayRaw: "wss://relay.example.com/mux",
+            serverNameRaw: "relay.example.com",
+            authTokenRaw: "token"
+        )
+        makeModel()
+    }
+
+    private func answerStatus(healthy: Int, delay: Double = 80, failure: String? = nil) {
+        let failure = failure.map { #"{"reason":"\#($0)","at_unix_ms":1}"# } ?? "null"
+        tunnel.answers[.status] = Data("""
+        {"live_carriers":\(healthy),"healthy_carriers":\(healthy),"target_carriers":8,"avg_rtt_ms":\(delay),
+         "hedged_failovers":0,"bytes_tx":1,"bytes_rx":2,"mode":"relay","last_failure":\(failure)}
+        """.utf8)
+        model.refreshEngineStatus()
+    }
+
+    // MARK: - Turning on
+
+    func testFirstRunExplainsPermissionThenTurnsOnWithoutAServer() {
+        XCTAssertEqual(model.state, .off)
+        model.setOn(true)
+        XCTAssertTrue(model.isExplainingPermission)
+        XCTAssertTrue(tunnel.targets.isEmpty, "iOS must not ask before the app has explained why")
+
+        model.continueToPermission()
+        XCTAssertEqual(tunnel.targets, [.direct])
+        XCTAssertEqual(model.state, .connecting)
+        XCTAssertTrue(model.isSwitchOn)
+
+        tunnel.move(to: .connected)
+        XCTAssertEqual(model.state, .connecting, "nothing has loaded yet")
+        model.refreshEngineStatus()
+        XCTAssertEqual(model.state, .on)
+    }
+
+    func testLaterRunsSkipTheExplanation() {
+        tunnel.status = .disconnected
+        makeModel()
+        model.setOn(true)
+        XCTAssertFalse(model.isExplainingPermission)
+        XCTAssertEqual(model.state, .connecting)
+    }
+
+    func testDeclinedPermissionIsNotAnErrorAndCanBeRetried() {
+        tunnel.connectError = NSError(domain: "NEVPNErrorDomain", code: 5)
+        model.setOn(true)
+        model.continueToPermission()
+        XCTAssertEqual(model.state, .needsPermission)
+        XCTAssertFalse(model.isSwitchOn)
+
+        tunnel.connectError = nil
+        model.setOn(true)
+        XCTAssertFalse(model.isExplainingPermission)
+        tunnel.move(to: .connected)
+        model.refreshEngineStatus()
+        XCTAssertEqual(model.state, .on)
+    }
+
+    func testFailureInsideTheTunnelIsReported() {
+        tunnel.status = .disconnected
+        makeModel()
+        model.setOn(true)
+        store.recordTunnelFailure(NSError(
+            domain: "engine", code: 3, userInfo: [NSLocalizedDescriptionKey: "port 8080 in use"]
+        ))
+        tunnel.move(to: .disconnecting)
+        tunnel.move(to: .disconnected)
+
+        guard case .failed(let issue) = model.state else {
+            return XCTFail("expected a failure, got \(model.state)")
+        }
+        XCTAssertEqual(issue.remedy, .tryAgain)
+        XCTAssertFalse(issue.sentence.contains("8080"), "raw errors belong in Details")
+        XCTAssertEqual(model.lastFailureDetail, "port 8080 in use")
+        XCTAssertNil(store.takeTunnelFailure(), "a failure must be reported once")
+    }
+
+    func testTurningOffWhileConnectingReturnsToOff() {
+        tunnel.status = .disconnected
+        makeModel()
+        model.setOn(true)
+        model.setOn(false)
+        XCTAssertEqual(model.state, .off)
+        tunnel.move(to: .disconnected)
+        XCTAssertEqual(model.state, .off)
+    }
+
+    func testTurningOnWhileStillStoppingWaitsForTheStop() {
+        tunnel.status = .connected
+        makeModel()
+        model.setOn(false)
+        model.setOn(true)
+        XCTAssertTrue(tunnel.targets.isEmpty)
+        XCTAssertEqual(model.state, .connecting)
+        tunnel.move(to: .disconnected)
+        XCTAssertEqual(tunnel.targets, [.direct])
+    }
+
+    func testTurnedOffFromIOSSettingsShowsOff() {
+        tunnel.status = .connected
+        makeModel()
+        tunnel.move(to: .disconnecting)
+        tunnel.move(to: .disconnected)
+        XCTAssertEqual(model.state, .off)
+    }
+
+    // MARK: - The Wi-Fi itself
+
+    func testSignInPageIsShownInsteadOfOnAndClearsAfterSigningIn() {
+        network.condition = .signInNeeded
+        tunnel.move(to: .connected)
+        answerStatus(healthy: 1)
+        XCTAssertEqual(model.state, .signIn)
+
+        network.condition = .online
+        clock += 1
+        answerStatus(healthy: 1)
+        XCTAssertEqual(network.checks, 1, "retries are spaced out")
+        clock += 5
+        answerStatus(healthy: 1)
+        XCTAssertEqual(model.state, .on)
+    }
+
+    func testOneLostRequestDoesNotMeanOfflineButTwoDo() {
+        tunnel.move(to: .connected)
+        answerStatus(healthy: 1)
+        network.condition = .offline
+        clock += 31
+        answerStatus(healthy: 1)
+        XCTAssertEqual(model.state, .on)
+        answerStatus(healthy: 1)
+        XCTAssertEqual(model.state, .noInternet)
+    }
+
+    func testMissingWifiIsNotBlamedOnTheServer() throws {
+        try saveServer()
+        network.condition = .offline
+        tunnel.move(to: .connected)
+        answerStatus(healthy: 0)
+        clock += 20
+        answerStatus(healthy: 0)
+        XCTAssertEqual(model.state, .noInternet)
+    }
+
+    func testReadsAppleSignInCheck() {
+        let success = Data("<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>".utf8)
+        XCTAssertEqual(SkyMuxNetworkCheck.interpret(status: 200, body: success), .online)
+        XCTAssertEqual(SkyMuxNetworkCheck.interpret(status: 200, body: Data("<html>Welcome".utf8)), .signInNeeded)
+        XCTAssertEqual(SkyMuxNetworkCheck.interpret(status: 302, body: nil), .signInNeeded)
+        XCTAssertEqual(SkyMuxNetworkCheck.interpret(status: nil, body: nil), .offline)
+    }
+
+    // MARK: - Boost health
+
+    func testBoostIsNotReportedUntilTheServerAnswers() throws {
+        try saveServer()
+        tunnel.move(to: .connected)
+        XCTAssertEqual(model.state, .connecting)
+        answerStatus(healthy: 0)
+        XCTAssertEqual(model.state, .connecting)
+        answerStatus(healthy: 8)
+        XCTAssertEqual(model.state, .boost)
+    }
+
+    func testDeadServerOffersToTurnOffBoostWhichRestartsWithoutIt() throws {
+        try saveServer()
+        tunnel.move(to: .connected)
+        answerStatus(healthy: 0)
+        clock += 16
+        answerStatus(healthy: 0)
+        XCTAssertEqual(model.state, .failed(.serverUnreachable))
+        XCTAssertTrue(model.isSwitchOn)
+
+        model.perform(.turnOffBoost)
+        XCTAssertEqual(model.state, .connecting)
+        tunnel.move(to: .disconnected)
+        XCTAssertEqual(tunnel.targets, [.direct])
+        tunnel.move(to: .connected)
+        model.refreshEngineStatus()
+        XCTAssertEqual(model.state, .on)
+        XCTAssertNotNil(model.savedConfig, "turning Boost off must keep the server")
+    }
+
+    func testServerFailuresAreExplainedWithoutWaiting() throws {
+        try saveServer()
+        tunnel.move(to: .connected)
+        answerStatus(healthy: 0, failure: "relay_unreachable")
+        XCTAssertEqual(model.state, .connecting, "the engine is still retrying")
+        answerStatus(healthy: 0, failure: "tls_failed")
+        XCTAssertEqual(model.state, .failed(.serverNotTrusted))
+        answerStatus(healthy: 0, failure: "pass_rejected")
+        XCTAssertEqual(model.state, .failed(.serverRejected))
+        model.perform(.connectServer)
+        XCTAssertTrue(model.isConnectingServer)
+        answerStatus(healthy: 8, failure: "pass_rejected")
+        XCTAssertEqual(model.state, .boost)
+    }
+
+    func testShortDropsDoNotFlashReconnecting() throws {
+        try saveServer()
+        tunnel.move(to: .connected)
+        answerStatus(healthy: 8)
+        answerStatus(healthy: 0)
+        XCTAssertEqual(model.state, .boost)
+        clock += 3
+        answerStatus(healthy: 0)
+        XCTAssertEqual(model.state, .reconnecting)
+        answerStatus(healthy: 2)
+        XCTAssertEqual(model.state, .boost)
+    }
+
+    func testSlowWifiSuggestsBoostOnlyWithoutIt() throws {
+        tunnel.move(to: .connected)
+        answerStatus(healthy: 1, delay: 700)
+        XCTAssertEqual(model.state, .slow)
+
+        try saveServer()
+        answerStatus(healthy: 8, delay: 700)
+        XCTAssertEqual(model.state, .boost)
+    }
+
+    func testSilentEngineIsReported() {
+        tunnel.move(to: .connected)
+        for _ in 0...SkyMuxCompanionViewModel.silentAfterRequests {
+            model.refreshEngineStatus()
+        }
+        XCTAssertEqual(model.state, .failed(.engineSilent))
+    }
+
+    // MARK: - Connecting a server
+
+    func testLinkFillsTheFormButNeverConnects() {
+        model.open(URL(string: "skymux://pair?relay=relay.example.com&code=482917")!)
+        XCTAssertTrue(model.isConnectingServer)
+        XCTAssertEqual(model.serverHost, "relay.example.com")
+        XCTAssertEqual(model.serverCode, "482917")
+        XCTAssertTrue(pairing.claims.isEmpty)
+        XCTAssertNil(model.savedConfig)
+    }
+
+    func testConnectingAServerSavesItAndTurnsOnWithBoost() {
+        tunnel.status = .disconnected
+        makeModel()
+        pairing.result = .success(SkyMuxPairingGrant(
+            relay: "wss://relay.example.com/mux", serverName: "relay.example.com", authToken: "secret"
+        ))
+        model.isConnectingServer = true
+        model.serverHost = "relay.example.com"
+        model.serverCode = "482-917"
+        model.connectServer()
+
+        XCTAssertEqual(pairing.claims, ["relay.example.com 482917"])
+        XCTAssertFalse(model.isConnectingServer)
+        XCTAssertEqual(model.serverCode, "")
+        XCTAssertTrue(model.isBoostOn)
+        guard case .relay(let config)? = tunnel.targets.last else {
+            return XCTFail("expected Boost to start")
+        }
+        XCTAssertEqual(config.authToken, "secret")
+    }
+
+    func testRejectedCodeKeepsTheFormOpenWithAReason() {
+        model.isConnectingServer = true
+        model.serverHost = "relay.example.com"
+        model.serverCode = "111111"
+        model.connectServer()
+        XCTAssertTrue(model.isConnectingServer)
+        XCTAssertEqual(model.serverMessage, SkyMuxPairingError.codeRejected.localizedDescription)
+        XCTAssertFalse(model.isPairing)
+    }
+
+    func testRemovingTheServerInUseFallsBackToRunningWithoutIt() throws {
+        try saveServer()
+        tunnel.move(to: .connected)
+        model.removeServer()
+        tunnel.move(to: .disconnected)
+        XCTAssertNil(model.savedConfig)
+        XCTAssertEqual(tunnel.targets, [.direct])
+    }
+
+    func testBoostWithoutAServerOpensTheForm() {
+        model.setBoost(true)
+        XCTAssertTrue(model.isConnectingServer)
+        XCTAssertFalse(model.isBoostOn)
+    }
+
+    // MARK: - Speed check
+
+    func testSpeedCheckReportsMeasuredTimesAndFailure() throws {
+        try saveServer()
+        tunnel.move(to: .connected)
+        tunnel.answers[.speedCheck] = Data("""
+        {"baseline_direct":{"ok":3,"total":3,"bytes":900,"p50_ms":2100.0},
+         "skymux_socks_e2e":{"ok":3,"total":3,"bytes":900,"p50_ms":1000.0}}
+        """.utf8)
+        model.checkSpeed()
+        XCTAssertEqual(model.speedCheck?.headline, "Pages start 2.1× sooner with SkyMux.")
+
+        tunnel.answers[.speedCheck] = nil
+        model.checkSpeed()
+        XCTAssertNil(model.speedCheck)
+        XCTAssertTrue(model.speedCheckFailed)
+        XCTAssertFalse(model.isCheckingSpeed)
+    }
+
+    func testSpeedCheckClaimsNothingWithoutDataOrAfterAFailedRound() {
+        let good = SkyMuxSpeedCheck.Sample(ok: 3, total: 3, bytes: 900, p50Ms: 2100)
+        let empty = SkyMuxSpeedCheck.Sample(ok: 3, total: 3, bytes: 0, p50Ms: 0.5)
+        let partial = SkyMuxSpeedCheck.Sample(ok: 2, total: 3, bytes: 600, p50Ms: 500)
+        for (direct, skymux) in [(good, empty), (good, partial), (empty, good), (partial, good)] {
+            let check = SkyMuxSpeedCheck(baselineDirect: direct, withSkyMux: skymux)
+            XCTAssertEqual(check.headline, "The check couldn't be completed. Try again in a moment.")
+        }
+        XCTAssertEqual(SkyMuxSpeedCheck.timeLabel(empty), "No result")
+    }
+}

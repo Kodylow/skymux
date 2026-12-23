@@ -352,7 +352,7 @@ async fn carrier_evicts_idle_connection_and_reclaims_stream_tasks() {
 }
 
 #[tokio::test]
-async fn carrier_evicts_ping_and_frame_flooding_client() {
+async fn carrier_evicts_ping_flood_and_slows_frame_flood() {
     let (mut client_io, server_io) = tokio::io::duplex(64 * 1024);
     let cfg = Arc::new(RelayConfig {
         max_pings_per_sec: 5,
@@ -390,8 +390,8 @@ async fn carrier_evicts_ping_and_frame_flooding_client() {
 
     let (mut client_io2, server_io2) = tokio::io::duplex(64 * 1024);
     let cfg2 = Arc::new(RelayConfig {
-        max_pings_per_sec: 100,
-        max_frames_per_sec: 8,
+        max_pings_per_sec: 0,
+        max_frames_per_sec: 40,
         carrier_idle_timeout: Duration::from_secs(5),
         ..RelayConfig::default()
     });
@@ -404,24 +404,22 @@ async fn carrier_evicts_ping_and_frame_flooding_client() {
     ));
 
     client_io2.write_all(PROTO_MAGIC).await.unwrap();
-    for sid in 1..=15u32 {
-        let _ = write_frame(
-            &mut client_io2,
-            &Frame::new(FrameType::Rst, sid, Bytes::new()),
-        )
-        .await;
+    let started = Instant::now();
+    for seq in 0..60u64 {
+        write_frame(&mut client_io2, &Frame::ping(seq, seq))
+            .await
+            .unwrap();
     }
-    let _ = client_io2.flush().await;
-
-    let res2 = tokio::time::timeout(Duration::from_secs(2), carrier_task2)
-        .await
-        .expect("frame-flooding carrier must be evicted promptly")
-        .unwrap();
-    let err2 = res2.expect_err("frame flood should return eviction error");
-    assert!(
-        err2.to_string().contains("frame rate limit"),
-        "unexpected error: {err2}"
-    );
+    for _ in 0..60 {
+        let pong = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut client_io2))
+            .await
+            .expect("a frame flood must be slowed, not dropped")
+            .unwrap();
+        assert_eq!(pong.frame_type, FrameType::Pong);
+    }
+    // One second's worth passes at once; the other 20 frames wait for their share of the next.
+    assert!(started.elapsed() >= Duration::from_millis(450));
+    assert!(!carrier_task2.is_finished());
 }
 
 #[tokio::test]
@@ -558,6 +556,58 @@ async fn carrier_evicts_stalled_stream_when_origin_stops_reading() {
     drop(c_rd);
     let _ = tokio::time::timeout(Duration::from_secs(2), carrier_task).await;
     origin_task.abort();
+}
+
+/// The client drops a carrier whose pings go unanswered for 1.6 s.
+#[tokio::test]
+async fn saturating_small_frame_upload_still_gets_timely_pongs() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (server, _) = listener.accept().await.unwrap();
+    for sock in [&client, &server] {
+        skymux_proto::tune_tcp_stream(sock, None);
+    }
+    let edge_tls = build_edge_tls_config(None).unwrap();
+    let dns = Arc::new(DnsCache::new(0, 16));
+    let carrier = tokio::spawn(handle_carrier(
+        server,
+        edge_tls,
+        Arc::new(RelayConfig::default()),
+        dns,
+        Arc::new(AtomicUsize::new(0)),
+    ));
+
+    let (mut rd, mut wr) = client.into_split();
+    let started = Instant::now();
+    let upload = tokio::spawn(async move {
+        wr.write_all(PROTO_MAGIC).await.unwrap();
+        let data = Frame::new(FrameType::Data, 1, vec![0u8; 1200]);
+        let mut next_ping = Duration::ZERO;
+        loop {
+            if started.elapsed() >= next_ping {
+                let now = started.elapsed().as_millis() as u64;
+                write_frame(&mut wr, &Frame::ping(0, now)).await.unwrap();
+                next_ping += Duration::from_millis(200);
+            }
+            write_frame(&mut wr, &data).await.unwrap();
+        }
+    });
+    for _ in 0..8 {
+        let pong = tokio::time::timeout(Duration::from_secs(3), read_frame(&mut rd))
+            .await
+            .expect("the carrier must keep answering pings")
+            .unwrap();
+        let sent = u64::from_be_bytes(pong.payload[8..16].try_into().unwrap());
+        let waited = started.elapsed() - Duration::from_millis(sent);
+        assert!(
+            waited < Duration::from_millis(1_600),
+            "pong took {waited:?}"
+        );
+    }
+    assert!(!carrier.is_finished());
+    upload.abort();
 }
 
 /// A relay carrier with an origin that sends `origin_bytes` on accept and never reads.

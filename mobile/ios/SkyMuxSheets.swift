@@ -1,0 +1,333 @@
+#if canImport(SwiftUI)
+import SwiftUI
+
+/// Says why iOS is about to ask, before it asks.
+struct SkyMuxPermissionSheet: View {
+    @ObservedObject var model: SkyMuxCompanionViewModel
+
+    var body: some View {
+        SkyMuxSheet(title: "Allow SkyMux to connect") {
+            Text("iOS will ask to add a VPN. SkyMux uses it to carry your apps' web traffic while the switch is on.")
+            SkyMuxDataNote()
+            Button("Continue") { model.continueToPermission() }
+                .buttonStyle(SkyMuxButtonStyle(isMain: true))
+            Button("Not now") { model.isExplainingPermission = false }
+                .buttonStyle(SkyMuxButtonStyle(isMain: false))
+        }
+    }
+}
+
+/// Connects the person's own server with an address and a 6-digit code.
+struct SkyMuxServerSheet: View {
+    @ObservedObject var model: SkyMuxCompanionViewModel
+    @FocusState private var focus: Field?
+
+    private enum Field {
+        case host
+        case code
+    }
+
+    var body: some View {
+        SkyMuxSheet(title: "Connect your server", onClose: { model.isConnectingServer = false }) {
+            Text("Boost sends this iPhone's web traffic through the server you enter. Only use one you trust.")
+
+            field("Server address") {
+                TextField("relay.example.com", text: $model.serverHost)
+                    .focused($focus, equals: .host)
+                    .submitLabel(.next)
+                    .onSubmit { focus = .code }
+                    .modifier(SkyMuxPlainTyping(keyboard: .address))
+            }
+            field("6-digit code") {
+                TextField("482917", text: $model.serverCode)
+                    .focused($focus, equals: .code)
+                    .font(.title3.monospacedDigit())
+                    .modifier(SkyMuxPlainTyping(keyboard: .digits))
+            }
+            Text("Run skymux pair-code on your server to get a code. It lasts 5 minutes. iOS may ask to add a VPN when you connect.")
+                .font(.subheadline)
+                .foregroundColor(SkyColor.inkMuted)
+
+            if let message = model.serverMessage {
+                SkyMuxMessage(text: message)
+            }
+
+            Button(model.isPairing ? "Connecting…" : "Connect and turn on") {
+                focus = nil
+                model.connectServer()
+            }
+            .buttonStyle(SkyMuxButtonStyle(isMain: true))
+            SkyMuxPasteButton { model.pasteServerDetails($0) }
+            SkyMuxDataNote()
+        }
+        .onChange(of: model.serverMessage) { message in
+            #if canImport(UIKit)
+            if let message = message {
+                UIAccessibility.post(notification: .announcement, argument: message)
+            }
+            #endif
+        }
+    }
+
+    private func field<Input: View>(_ label: String, @ViewBuilder input: () -> Input) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(label)
+                .font(.subheadline)
+                .accessibilityHidden(true)
+            input()
+                .textFieldStyle(.plain)
+                .padding(14)
+                .background(SkyColor.surface2)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(SkyColor.controlLine, lineWidth: 1))
+                .accessibilityLabel(label)
+        }
+    }
+}
+
+struct SkyMuxSettingsSheet: View {
+    @ObservedObject var model: SkyMuxCompanionViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var isConfirmingRemoval = false
+    @State private var isAdvancedOpen = false
+    @State private var report: SkyMuxReport?
+    @State private var reportMessage: String?
+
+    var body: some View {
+        SkyMuxSheet(title: "Settings", onClose: { dismiss() }) {
+            server
+            problemReport
+            if model.savedConfig != nil {
+                advanced
+            }
+            SkyMuxPrivacyLink()
+            Text("SkyMux \(Self.version)")
+                .font(.subheadline)
+                .foregroundColor(SkyColor.inkMuted)
+        }
+        .sheet(isPresented: $model.isConnectingServer) {
+            SkyMuxServerSheet(model: model)
+        }
+        .confirmationDialog(
+            "Remove this server?",
+            isPresented: $isConfirmingRemoval,
+            titleVisibility: .visible
+        ) {
+            Button("Remove server", role: .destructive) { model.removeServer() }
+        } message: {
+            Text("You will need a new 6-digit code to connect it again. SkyMux keeps working without Boost.")
+        }
+        #if os(iOS)
+        .background(
+            Color.clear.sheet(item: $report) { SkyMuxShareSheet(text: $0.text) }
+        )
+        #endif
+    }
+
+    @ViewBuilder
+    private var server: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            SkyMuxRowLabel(
+                icon: "bolt.fill",
+                title: "Your own server",
+                subtitle: model.savedConfig?.hostLabel ?? "Not connected"
+            )
+            Button(model.savedConfig == nil ? "Connect your server" : "Connect a different server") {
+                model.isConnectingServer = true
+            }
+            .buttonStyle(SkyMuxButtonStyle(isMain: false))
+            if model.savedConfig != nil {
+                Button("Remove server") { isConfirmingRemoval = true }
+                    .foregroundColor(SkyColor.danger)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+        }
+        .modifier(SkyMuxCard())
+    }
+
+    private var problemReport: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button {
+                model.loadReport { text in
+                    report = text.map(SkyMuxReport.init(text:))
+                    reportMessage = text == nil ? "Turn SkyMux on first, so there is something to report." : nil
+                }
+            } label: {
+                SkyMuxRowLabel(
+                    icon: "ladybug",
+                    title: "Report a problem",
+                    subtitle: "Share connection details. You choose who gets them."
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if let message = reportMessage {
+                SkyMuxMessage(text: message)
+            }
+        }
+        .modifier(SkyMuxCard())
+    }
+
+    private var advanced: some View {
+        DisclosureGroup("Advanced", isExpanded: $isAdvancedOpen) {
+            Toggle(isOn: Binding(get: { model.edgeEnabled }, set: { model.setEdgeEnabled($0) })) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Edge listener")
+                    Text("Opens 127.0.0.1:8081 for apps built to use it. Most people should leave this off.")
+                        .font(.subheadline)
+                        .foregroundColor(SkyColor.inkMuted)
+                }
+            }
+            .padding(.top, 12)
+        }
+        .foregroundColor(SkyColor.ink)
+        .modifier(SkyMuxCard())
+    }
+
+    private static var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+    }
+}
+
+// MARK: - Shared pieces
+
+struct SkyMuxSheet<Content: View>: View {
+    let title: String
+    var onClose: (() -> Void)?
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .top) {
+                    Text(title)
+                        .font(.title3.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if let onClose = onClose {
+                        Button("Close", action: onClose)
+                            .font(.body)
+                            .foregroundColor(SkyColor.accent)
+                            .frame(minHeight: 44)
+                    }
+                }
+                content()
+            }
+            .font(.body)
+            .padding(24)
+            .frame(maxWidth: 480)
+            .frame(maxWidth: .infinity)
+        }
+        .background(SkyColor.bg.ignoresSafeArea())
+        .foregroundColor(SkyColor.ink)
+        .tint(SkyColor.accent)
+    }
+}
+
+/// What happens to browsing data. App Review guideline 5.4 wants this on screen before the VPN is
+/// first used, so it is on both sheets that can start it.
+private struct SkyMuxDataNote: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Without Boost, SkyMux connects straight to each site and sends us nothing about your browsing.")
+            Text("With Boost, your server can see which sites you connect to, but not what is on secure pages.")
+            SkyMuxPrivacyLink()
+        }
+        .font(.subheadline)
+        .foregroundColor(SkyColor.inkMuted)
+    }
+}
+
+private struct SkyMuxPrivacyLink: View {
+    var body: some View {
+        Link("Privacy policy", destination: URL(string: "https://skymux.replit.app/privacy")!)
+            .font(.subheadline)
+            .foregroundColor(SkyColor.accent)
+            .frame(minHeight: 44)
+    }
+}
+
+struct SkyMuxMessage: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(SkyColor.caution)
+                .accessibilityHidden(true)
+            Text(text).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SkyColor.cautionSoft)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+/// Uses the system paste button where it exists, which avoids the "Allow Paste" prompt.
+private struct SkyMuxPasteButton: View {
+    let onPaste: (String) -> Void
+
+    var body: some View {
+        #if os(iOS)
+        if #available(iOS 16.0, *) {
+            HStack {
+                Text("Have a link or setup bundle?")
+                    .font(.subheadline)
+                    .foregroundColor(SkyColor.inkMuted)
+                Spacer()
+                PasteButton(payloadType: String.self) { strings in
+                    guard let text = strings.first else { return }
+                    DispatchQueue.main.async { onPaste(text) }
+                }
+            }
+        } else {
+            Button("Paste a link or setup bundle") {
+                onPaste(UIPasteboard.general.string ?? "")
+            }
+            .buttonStyle(SkyMuxButtonStyle(isMain: false))
+        }
+        #endif
+    }
+}
+
+private struct SkyMuxPlainTyping: ViewModifier {
+    enum Keyboard {
+        case address
+        case digits
+    }
+
+    let keyboard: Keyboard
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content
+            .autocorrectionDisabled(true)
+            .textInputAutocapitalization(.never)
+            .keyboardType(keyboard == .address ? .URL : .numberPad)
+            .textContentType(keyboard == .address ? .URL : .oneTimeCode)
+        #else
+        content
+        #endif
+    }
+}
+
+private struct SkyMuxReport: Identifiable {
+    let id = UUID()
+    let text: String
+}
+
+#if os(iOS)
+private struct SkyMuxShareSheet: UIViewControllerRepresentable {
+    let text: String
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [text], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+#endif
+#endif

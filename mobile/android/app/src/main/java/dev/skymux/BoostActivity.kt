@@ -92,6 +92,7 @@ class BoostActivity : Page() {
 
     private fun setUpButtons() {
         onTap(R.id.buy) { buy() }
+        onTap(R.id.buy_monthly) { buy() }
         onTap(R.id.own_server) { show(Section.SERVER) }
         onTap(R.id.have_code) { show(Section.PASS) }
         if (BuildConfig.PLAY_STORE) hideBuying()
@@ -118,7 +119,7 @@ class BoostActivity : Page() {
 
     /** Google Play doesn't allow its apps to sell through, or point to, another checkout. */
     private fun hideBuying() {
-        listOf(R.id.buy, R.id.pass_terms, R.id.open_payment).forEach { findViewById<View>(it).show(false) }
+        listOf(R.id.buy, R.id.buy_monthly, R.id.pass_terms, R.id.open_payment).forEach { findViewById<View>(it).show(false) }
         findViewById<Button>(R.id.have_code).apply {
             setText(R.string.use_pass_code)
             setBackgroundResource(R.drawable.button_main)

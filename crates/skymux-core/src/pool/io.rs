@@ -59,6 +59,7 @@ impl CarrierPool {
                 rtt_var_ms: initial_rtt / 2.0,
                 rtt_sampled: false,
                 acked_bytes: 0,
+                last_acked: Instant::now(),
                 last_rx: Instant::now(),
                 pending_ping_sent: None,
                 congestion_control,

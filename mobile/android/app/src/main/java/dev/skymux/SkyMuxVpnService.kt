@@ -101,6 +101,7 @@ class SkyMuxVpnService : VpnService() {
         stopping.set(false)
         currentState = State.CONNECTING
         lastServiceError = null
+        takenOver = false
 
         try {
             startForegroundNotification()
@@ -261,7 +262,11 @@ class SkyMuxVpnService : VpnService() {
         stopSelf()
     }
 
+    /** Android calls this when another VPN starts, or when SkyMux is switched off in Android's settings. */
     override fun onRevoke() {
+        AppLogBuffer.log("VPN", "Android ended the VPN")
+        takenOver = true
+        FlightNotifications.showTakenOver(this)
         stopSkyMux(clearError = true)
         super.onRevoke()
     }
@@ -298,5 +303,9 @@ class SkyMuxVpnService : VpnService() {
 
         @Volatile
         var lastServiceError: String? = null
+
+        /** True from when Android ends the VPN until SkyMux is turned on again. */
+        @Volatile
+        var takenOver = false
     }
 }

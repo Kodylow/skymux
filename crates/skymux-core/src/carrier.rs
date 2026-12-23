@@ -40,6 +40,8 @@ pub(crate) struct LoadState {
     pub(crate) last_rx: Instant,
     /// Most bytes ever seen acknowledged by the other end of the TCP connection.
     pub(crate) acked_bytes: u64,
+    /// When `acked_bytes` last grew.
+    pub(crate) last_acked: Instant,
     pub(crate) pending_ping_sent: Option<Instant>,
     pub(crate) congestion_control: String,
 }
