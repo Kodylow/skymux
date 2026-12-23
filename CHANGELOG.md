@@ -18,6 +18,8 @@ command-line options, the relay protocol or the C interface; a patch version won
   only those, so it must be started with `--express-pages`.
 - Save pages for the flight: `http://127.0.0.1:8080/` and every Express page can save a page on this
   device. It then opens at once, even without Wi-Fi or a relay, and SkyMux loads only what changed.
+- Express opens pages that are blank without scripts, when the relay has a browser to run them
+  (`--express-browser`), and shows more of a page's images and text.
 - The relay serves the SkyMux landing page at `/`, with interactive previews of the Android and
   Mac apps.
 - `SKYMUX_TRUSTED_PROXIES` lets a relay behind an HTTPS front end limit sign-in attempts per user,

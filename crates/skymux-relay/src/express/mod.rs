@@ -7,13 +7,18 @@
 //! Each page is built once into memory by a task of its own, and streams read from there. A client
 //! that loses its carrier reads on from where it was over another one.
 
+#[cfg_attr(not(target_os = "linux"), path = "no_browser.rs")]
+mod browser;
 mod build;
 mod css;
 mod html;
 mod images;
 mod pieces;
+mod sources;
 #[cfg(test)]
 mod tests;
+
+pub use browser::prepare as prepare_express;
 
 use crate::edge::OriginFetcher;
 use bytes::Bytes;

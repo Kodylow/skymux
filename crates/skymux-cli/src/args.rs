@@ -338,6 +338,15 @@ pub(crate) struct RelayArgs {
         value_parser = clap::builder::FalseyValueParser::new()
     )]
     pub(crate) express_pages: bool,
+    /// Chromium that runs the scripts of Express pages which are blank without them (Linux only)
+    #[arg(
+        long,
+        env = "SKYMUX_EXPRESS_BROWSER",
+        help_heading = "Access",
+        value_name = "PROGRAM",
+        requires = "express_pages"
+    )]
+    pub(crate) express_browser: Option<PathBuf>,
     /// Extra certificate authority for edge requests (needs --allow-edge-tls)
     #[arg(long, help_heading = "Access", hide_short_help = true)]
     pub(crate) edge_ca_cert: Option<PathBuf>,

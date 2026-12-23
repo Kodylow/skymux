@@ -155,11 +155,31 @@ addresses without resolving again. That ordering is what defeats DNS rebinding. 
 default blind relay allows port 443 only; port 25 always needs an explicit
 opt-in.
 
+With `--express-browser`, off by default, the relay also runs the scripts of Express pages, in a
+headless Chromium started for one page and killed after it. Assume a page can take that browser
+over. Chromium's own sandbox is off, because it needs privileges a relay should not have, so the
+boundary is the jail in `express/browser/jail.rs`, which the kernel enforces on every process of
+the browser:
+
+- seccomp refuses to create a socket of any kind, and so any network or local service. It also
+  refuses signals, tracing, new namespaces, io_uring and other rarely needed system calls.
+- Landlock allows reading programs, libraries and fonts, and writing to a folder deleted after
+  the page. The relay's token, certificates, environment and memory are out of reach.
+- The browser asks the relay for everything over a pipe. The relay loads it like any other part
+  of a page: through `EgressPolicy`, with no cookies, at most 400 requests and 32 MiB per page.
+
+What a page gains by taking the browser over is that page and what its scripts could ask for
+anyway. A flaw in the kernel's own code could still let it out, and only the listed system calls
+are refused. If the kernel cannot enforce all of this, the relay does not use the browser.
+The result is cleaned like any other page, so it cannot run anything on the reader's device.
+
 ### Denial of Service
 
 Express pages cost the relay more than tunnels do. Each is limited to 20 seconds of
 loading, 4 MiB per file and 4 MiB sent, at most 32 are held at once, and page work uses at
-most one thread per core. One pass holds at most four of those pages, on all of its
+most one thread per core. Running scripts may use 512 MB for each browser process. One browser
+runs per 512 MB of memory, behind the relay in priority, and is the first thing the kernel ends
+when memory runs out. One pass holds at most four of those pages, on all of its
 connections together. A client signed in with the operator's own token or a certificate
 gets four per connection, so such clients can still use up all 32 and deny Express, though
 not tunnels, to others.
