@@ -1,31 +1,10 @@
 //! The few numbers that answer "what is this Wi-Fi like?".
 
-use super::{round, Direction, PacketRun, PortCheck, WifiRecord};
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct Summary {
-    /// Median round trip to a server on the ground.
-    pub delay_ms: Option<f64>,
-    /// Something on the way accepts connections itself, long before the server could have.
-    pub handshakes_answered_early: bool,
-    /// Packets lost on a quiet link, there and back together.
-    pub loss_percent: Option<f64>,
-    /// Where the true figure lies, with 95% confidence.
-    pub loss_range_percent: Option<(f64, f64)>,
-    /// The longest run of packets lost one after another, which spare repair data has to cover.
-    pub most_lost_in_a_row: Option<usize>,
-    /// Packets lost while downloading over eight connections.
-    pub loss_busy_percent: Option<f64>,
-    pub download_mbps: Option<f64>,
-    pub download_one_connection_mbps: Option<f64>,
-    pub upload_mbps: Option<f64>,
-    pub udp_works: bool,
-    pub quic_works: bool,
-    pub ports_open: Vec<u16>,
-    pub ports_blocked: Vec<u16>,
-    pub idle_connections_dropped: bool,
-}
+use super::measure::round;
+use super::packets::PacketRun;
+use super::ports::PortCheck;
+use super::result::{Summary, WifiRecord};
+use super::speed::Direction;
 
 impl Summary {
     pub(super) fn of(r: &WifiRecord) -> Self {

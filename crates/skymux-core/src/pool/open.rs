@@ -1,0 +1,103 @@
+//! Opens streams and sends requests for whoever uses the pool.
+
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{anyhow, Result};
+use bytes::Bytes;
+use skymux_proto::{Frame, FrameType};
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+use crate::carrier::Carrier;
+use crate::stream::{MuxStream, StreamEvent};
+
+use super::state::CarrierPool;
+
+/// How long a new request waits for a carrier when none is healthy.
+const OPEN_DEADLINE: Duration = Duration::from_secs(8);
+
+impl CarrierPool {
+    /// Opens a connection to `host` through the relay. It keeps working for as long as any carrier
+    /// does.
+    pub async fn open_stream(&self, host: &str, port: u16) -> Result<MuxStream> {
+        let best = self.wait_for_carrier().await?;
+        if self.is_stalled(&best).await {
+            // They all are, and now someone is waiting.
+            self.redial_now();
+        }
+        let (mut stream, reached) = self.streams.open(|id| Frame::open(id, host, port));
+        self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
+        if !self.config.optimistic_open {
+            match tokio::time::timeout(Duration::from_secs(10), reached).await {
+                Ok(Ok(true)) => {}
+                _ => {
+                    stream.send_rst();
+                    return Err(anyhow!(
+                        "relay rejected or timed out OPEN for {host}:{port}"
+                    ));
+                }
+            }
+        }
+        Ok(stream)
+    }
+
+    /// The best healthy carrier, waiting for one to connect if there is none.
+    async fn wait_for_carrier(&self) -> Result<Arc<Carrier>> {
+        let deadline = Instant::now() + OPEN_DEADLINE;
+        loop {
+            // Register before looking, so a carrier that connects in between still wakes us.
+            let ready = self.carriers_changed.notified();
+            tokio::pin!(ready);
+            ready.as_mut().enable();
+            if let Some(c) = self.pick_carrier(None).await {
+                return Ok(c);
+            }
+            if self.last_failure.is_rejected() {
+                return Err(anyhow!("the relay rejected this pass"));
+            }
+            self.redial_now();
+            tokio::time::timeout_at(deadline, ready)
+                .await
+                .map_err(|_| anyhow!("no healthy carriers available"))?;
+        }
+    }
+
+    /// Ask the relay for an Express page. The answer arrives as `Data` and `Fin`. See
+    /// [`skymux_proto::express`].
+    pub async fn open_express(&self, request: Bytes) -> Result<MuxStream> {
+        self.wait_for_carrier().await?;
+        let (stream, _) = self.streams.open(|id| Frame::express(id, request));
+        self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
+        Ok(stream)
+    }
+
+    /// Send a 1-RTT Ground-Side Edge HTTP/HTTPS request on a carrier and return (carrier_id, rx).
+    pub async fn send_edge_request(
+        &self,
+        payload: Bytes,
+        exclude_carrier: Option<usize>,
+    ) -> Result<(usize, mpsc::Receiver<StreamEvent>)> {
+        let carrier = match exclude_carrier {
+            // A backup leg is only worth sending now.
+            Some(_) => self
+                .pick_carrier(exclude_carrier)
+                .await
+                .ok_or_else(|| anyhow!("no healthy carrier available for edge request"))?,
+            None => self.wait_for_carrier().await?,
+        };
+        let id = self.streams.next_id();
+        let (tx, rx) = mpsc::channel(4);
+        carrier.edge_requests.lock().await.insert(id, tx);
+        let request = Frame::new(FrameType::EdgeReq, id, payload);
+        if let Err(e) = carrier.send_frame(request) {
+            self.retire(&carrier).await;
+            return Err(e);
+        }
+        if exclude_carrier.is_none() {
+            self.edge_requests.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok((carrier.id, rx))
+    }
+}

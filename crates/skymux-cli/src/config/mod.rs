@@ -4,14 +4,30 @@ mod relay;
 pub(crate) use client::build_client_listen_config;
 pub(crate) use relay::build_relay_config;
 
-use crate::args::parse_nonzero_port;
 use anyhow::{anyhow, Result};
-use std::fs;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
 
 pub(crate) const DEFAULT_CERT_RELAY_LISTEN: &str = "0.0.0.0:8444";
 pub(crate) const DEFAULT_RELAY_WS_LISTEN: &str = "0.0.0.0:8080";
+
+fn parse_nonzero_port(raw: &str) -> std::result::Result<u16, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("port must not be empty; expected an integer in 1..=65535".to_string());
+    }
+    if !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "invalid port {raw:?}; expected an integer in 1..=65535"
+        ));
+    }
+    let port = trimmed
+        .parse::<u16>()
+        .map_err(|_| format!("invalid port {raw:?}; expected an integer in 1..=65535"))?;
+    if port == 0 {
+        return Err("port 0 is not allowed; expected an integer in 1..=65535".to_string());
+    }
+    Ok(port)
+}
 
 pub(crate) fn parse_port_env_var(
     env_var: std::result::Result<String, std::env::VarError>,
@@ -38,35 +54,6 @@ pub(crate) fn resolve_relay_ws_listen(
         Some(port) => Ok(format!("0.0.0.0:{port}")),
         None => Ok(DEFAULT_RELAY_WS_LISTEN.to_string()),
     }
-}
-
-pub(crate) fn resolve_secret_value(
-    inline: Option<String>,
-    file: Option<PathBuf>,
-    flag_name: &str,
-) -> Result<Option<String>> {
-    if inline.is_some() && file.is_some() {
-        return Err(anyhow!(
-            "cannot specify both --{flag_name} and --{flag_name}-file; choose one"
-        ));
-    }
-    if let Some(path) = file {
-        let raw = fs::read_to_string(&path)
-            .map_err(|e| anyhow!("failed to read --{flag_name}-file {}: {e}", path.display()))?;
-        let trimmed = raw.trim_end_matches(['\r', '\n']).to_string();
-        if trimmed.trim().is_empty() {
-            return Err(anyhow!("--{flag_name}-file {} is empty", path.display()));
-        }
-        return Ok(Some(trimmed));
-    }
-    if let Some(val) = inline {
-        let trimmed = val.trim().to_string();
-        if trimmed.is_empty() {
-            return Err(anyhow!("--{flag_name} must not be empty"));
-        }
-        return Ok(Some(trimmed));
-    }
-    Ok(None)
 }
 
 fn is_loopback_host_str(host: &str) -> bool {

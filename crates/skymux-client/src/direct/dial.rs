@@ -1,7 +1,7 @@
 //! Racing connection attempts, and reusing the loser of a race.
 
+use super::accelerator::{DirectAccelerator, NetworkState, Spare};
 use super::destination::is_self_connection;
-use super::{DirectAccelerator, NetworkState, Spare};
 use anyhow::{anyhow, Result};
 use socket2::{SockRef, TcpKeepalive};
 use std::collections::VecDeque;
@@ -14,8 +14,6 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 
-/// Longest wait before racing another attempt; the kernel would resend a lost SYN after 1 s.
-pub(super) const MAX_HEDGE_DELAY: Duration = Duration::from_millis(400);
 /// Shortest wait, so ordinary jitter on a fast link does not trigger extra attempts.
 const MIN_HEDGE_DELAY: Duration = Duration::from_millis(150);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(12);

@@ -1,6 +1,6 @@
 //! Stands in for `browser` where the kernel offers no jail for it: anywhere but Linux.
 
-use super::build::{Loader, Response};
+use super::loader::{Loader, Response};
 use crate::config::RelayConfig;
 use anyhow::{bail, Result};
 use std::path::Path;

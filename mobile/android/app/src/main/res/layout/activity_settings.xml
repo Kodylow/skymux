@@ -4,7 +4,7 @@
 
     <LinearLayout style="@style/Card">
 
-        <dev.skymux.RowView
+        <dev.skymux.screens.RowView
             android:id="@+id/boost_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -79,7 +79,7 @@
 
     <LinearLayout style="@style/Card">
 
-        <dev.skymux.RowView
+        <dev.skymux.screens.RowView
             android:id="@+id/report_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -87,7 +87,7 @@
             android:title="@string/report_problem"
             app:opensScreen="true" />
 
-        <dev.skymux.RowView
+        <dev.skymux.screens.RowView
             android:id="@+id/shake_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -101,7 +101,7 @@
                 android:saveEnabled="false"
                 android:textOff="@string/turn_off"
                 android:textOn="@string/turn_on" />
-        </dev.skymux.RowView>
+        </dev.skymux.screens.RowView>
     </LinearLayout>
 
     <TextView
@@ -115,7 +115,7 @@
 
     <LinearLayout style="@style/Card">
 
-        <dev.skymux.RowView
+        <dev.skymux.screens.RowView
             android:id="@+id/edge_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -129,7 +129,7 @@
                 android:saveEnabled="false"
                 android:textOff="@string/turn_off"
                 android:textOn="@string/turn_on" />
-        </dev.skymux.RowView>
+        </dev.skymux.screens.RowView>
     </LinearLayout>
 
     <Button

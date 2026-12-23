@@ -2,7 +2,7 @@
 
 use super::gateway::run_preview_gateway;
 use super::policy::PreviewExposure;
-use super::supervisor::{shutdown_signal, ChildGuard};
+use crate::children::{shutdown_signal, ChildGuard};
 use crate::curl::curl_bg;
 use crate::geo_sim::{GeoLinkSimulator, LinkProfile};
 use crate::origin_fixtures::{generate_test_pki, OriginCluster};

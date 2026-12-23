@@ -1,8 +1,9 @@
 //! Finds the addresses that a page's elements point to, wherever the page keeps them.
 
-use super::images::MAX_WIDTH;
 use lol_html::html_content::Element;
 use url::Url;
+
+pub(super) const MAX_WIDTH: u32 = 640;
 
 /// Where scripts that load images late keep the address, most common first.
 const LATE_SOURCES: [&str; 6] = [

@@ -22,8 +22,8 @@ targets:
     type: application
     platform: iOS
     sources:
-      - path: .
-        includes: ["Sky*.swift"]
+      - path: Sources
+        excludes: [PacketTunnel]
       - Resources
       - path: ../../THIRD_PARTY_LICENSES.md
         buildPhase: resources
@@ -42,12 +42,8 @@ targets:
     # The same list is type-checked by test-ios-validation.sh.
     sources:
       # Under one path, as in the app target: Xcode calls a file listed in two groups malformed.
-      - path: .
-        includes:
-          - PacketTunnelProvider.swift
-          - SkyMuxCredentialStore.swift
-          - SkyMuxTunnelManager.swift
-          - SkyMuxTunnelSettings.swift
+      - path: Sources
+        includes: [Engine, PacketTunnel]
       - Resources/PrivacyInfo.xcprivacy
     dependencies:
       - framework: SkyMuxFFI.xcframework
@@ -66,13 +62,11 @@ targets:
     sources:
       - path: ExpressAction
         excludes: [Info.plist]
-      - path: .
+      - path: Sources
         includes:
-          - SkyMuxCredentialStore.swift
-          - SkyMuxExpress.swift
-          - SkyMuxNetworkCheck.swift
-          - SkyMuxTunnelManager.swift
-          - SkyMuxTunnelSettings.swift
+          - Engine
+          - State/SkyMuxExpress.swift
+          - State/SkyMuxNetworkCheck.swift
       - Resources/PrivacyInfo.xcprivacy
     settings:
       base:

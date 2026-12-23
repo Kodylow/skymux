@@ -1,6 +1,6 @@
-use super::dial::{attempt_order, Attempt, MAX_HEDGE_DELAY};
+use super::accelerator::{DirectAccelerator, Resolver, MAX_HEDGE_DELAY};
+use super::dial::{attempt_order, Attempt};
 use super::dns::{DNS_FRESH, DNS_PRIVATE_TTL, DNS_STALE};
-use super::{DirectAccelerator, Resolver};
 use crate::proxy::http::handle_http;
 use crate::proxy::read_proxy_head;
 use crate::proxy::socks5::handle_socks5;

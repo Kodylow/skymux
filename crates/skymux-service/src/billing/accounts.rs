@@ -1,88 +1,16 @@
+use super::code::{hash_anon_code, is_valid_anon_code_format};
 use super::ledger::AnonAccountRecord;
-use super::{now_unix_secs, BillingService};
+use super::state::BillingService;
+use crate::clock::now_unix_secs;
 use anyhow::Result;
-use ring::digest::{digest, SHA256};
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tracing::warn;
 
-const ACTIVE_CACHE_TTL_SECS: u64 = 30;
-/// Short, so a buyer who tried to connect just before paying is let in quickly afterwards.
-const INACTIVE_CACHE_TTL_SECS: u64 = 5;
-const MAX_CACHED_CODES: usize = 4096;
 const LEASE_RECHECK: Duration = Duration::from_secs(30);
 /// Connections one code may hold at once. A client opens 12, and dropped ones can linger for
 /// 90 seconds, so this leaves room for several devices on a bad link but stops public sharing.
 pub(crate) const MAX_CONNECTIONS_PER_CODE: usize = 96;
-/// `SKYMUX` plus 128 bits of hex: the only shape the website and apps generate.
-const CODE_HEX_DIGITS: usize = 32;
-
-fn normalize_code(raw_code: &str) -> String {
-    raw_code
-        .trim()
-        .to_ascii_uppercase()
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect()
-}
-
-/// Deterministic SHA-256 hash of a Mullvad-style anonymous account code.
-pub fn hash_anon_code(raw_code: &str) -> String {
-    let input = format!("skymux-anon-v1:{}", normalize_code(raw_code));
-    let d = digest(&SHA256, input.as_bytes());
-    d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Checks that a code is a full 128-bit `SKYMUX-...` code, so nobody can pay for a mistyped code
-/// or for a short one that a stranger could guess.
-pub fn is_valid_anon_code_format(raw_code: &str) -> bool {
-    let trimmed = raw_code.trim();
-    if trimmed.len() > 64
-        || !trimmed
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    {
-        return false;
-    }
-    let normalized = normalize_code(trimmed);
-    let Some(hex) = normalized.strip_prefix("SKYMUX") else {
-        return false;
-    };
-    let distinct = hex.bytes().collect::<std::collections::HashSet<_>>().len();
-    hex.len() == CODE_HEX_DIGITS && hex.bytes().all(|b| b.is_ascii_hexdigit()) && distinct >= 4
-}
-
-#[derive(Default)]
-pub(crate) struct AccessCache {
-    /// `anon_id_hash -> (active_until_unix, cached_at_unix)`
-    entries: HashMap<String, (i64, u64)>,
-}
-
-impl AccessCache {
-    fn fresh(&self, hash: &str, now: u64) -> Option<bool> {
-        let &(until, cached_at) = self.entries.get(hash)?;
-        let active = until > now as i64;
-        let ttl = if active {
-            ACTIVE_CACHE_TTL_SECS
-        } else {
-            INACTIVE_CACHE_TTL_SECS
-        };
-        (now.saturating_sub(cached_at) < ttl).then_some(active)
-    }
-
-    fn insert(&mut self, hash: String, until: i64, now: u64) {
-        if self.entries.len() >= MAX_CACHED_CODES {
-            // Made-up codes must not push out paying ones.
-            self.entries.retain(|_, (until, _)| *until > now as i64);
-            if self.entries.len() >= MAX_CACHED_CODES {
-                self.entries.clear();
-            }
-        }
-        self.entries.insert(hash, (until, now));
-    }
-}
-
 /// Permission for one relay connection, bought with a pass. Dropping it frees its slot.
 pub struct PassLease {
     billing: Arc<BillingService>,
@@ -200,7 +128,7 @@ impl BillingService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::billing::is_valid_sha256_hex;
+    use crate::billing::code::is_valid_sha256_hex;
 
     #[test]
     fn anon_code_hashing_normalizes_and_is_deterministic() {

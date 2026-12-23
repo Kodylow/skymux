@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Verify that the R8-minified release APK preserves dev.skymux.SkyMuxBridge
+# Verify that the R8-minified release APK preserves dev.skymux.engine.SkyMuxBridge
 # and all native JNI methods required by libskymux_jni.so.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -39,7 +39,7 @@ for dex in "$TMP_DIR"/classes*.dex; do
   "$DEXDUMP" -d "$dex" >> "$DUMP_FILE"
 done
 
-# Extract only the dev.skymux.SkyMuxBridge class section from dexdump output.
+# Extract only the dev.skymux.engine.SkyMuxBridge class section from dexdump output.
 BRIDGE_SECTION="$TMP_DIR/bridge.txt"
 awk '
   /Class descriptor[[:space:]]*:[[:space:]]*'\''Ldev\/skymux\/SkyMuxBridge;'\''/ { found = 1 }
@@ -48,7 +48,7 @@ awk '
 ' "$DUMP_FILE" > "$BRIDGE_SECTION"
 
 if [ ! -s "$BRIDGE_SECTION" ]; then
-  echo "ERROR: Ldev/skymux/SkyMuxBridge; was stripped or renamed by R8 in $APK_PATH" >&2
+  echo "ERROR: Ldev/skymux/engine/SkyMuxBridge; was stripped or renamed by R8 in $APK_PATH" >&2
   exit 1
 fi
 
@@ -63,7 +63,7 @@ require_pattern() {
 }
 
 require_pattern "INSTANCE field" "name[[:space:]]*:[[:space:]]*'INSTANCE'"
-require_pattern "INSTANCE type" "type[[:space:]]*:[[:space:]]*'Ldev/skymux/SkyMuxBridge;'"
+require_pattern "INSTANCE type" "type[[:space:]]*:[[:space:]]*'Ldev/skymux/engine/SkyMuxBridge;'"
 
 check_native_method() {
   local method_name="$1"
@@ -93,6 +93,6 @@ check_native_method "recordWifi" "'(Ljava/lang/String;Ljava/lang/String;)Ljava/l
 check_native_method "recordStep" "'()I'"
 check_native_method "stopRecording" "'()V'"
 
-echo "OK: Verified all dev.skymux.SkyMuxBridge JNI symbols are preserved in $APK_PATH"
+echo "OK: Verified all dev.skymux.engine.SkyMuxBridge JNI symbols are preserved in $APK_PATH"
 
 "$SCRIPT_DIR/verify-play-requirements.sh" "$APK_PATH"

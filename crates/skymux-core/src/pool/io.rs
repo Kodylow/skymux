@@ -12,7 +12,7 @@ use tracing::warn;
 use crate::carrier::{Carrier, LoadState};
 use crate::stream::StreamEvent;
 
-use super::CarrierPool;
+use super::state::CarrierPool;
 
 impl CarrierPool {
     pub(super) async fn run_carrier_io<S>(

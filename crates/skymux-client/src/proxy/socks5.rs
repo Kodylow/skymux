@@ -1,13 +1,17 @@
 //! The SOCKS5 proxy, for both modes.
 
 use crate::auth::ProxyAuth;
-use crate::proxy::{Route, HANDSHAKE_TIMEOUT};
+use crate::proxy::route::Route;
 use anyhow::{anyhow, Result};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use zeroize::Zeroize;
+
+/// Total time an app gets to finish the SOCKS5 handshake.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A reply without a bound address, which clients ignore for `CONNECT`.
 const fn reply(code: u8) -> [u8; 10] {

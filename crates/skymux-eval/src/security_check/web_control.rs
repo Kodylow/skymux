@@ -1,7 +1,8 @@
 //! Control server web hardening, LAN proxy auth, and CLI secret hygiene checks (SEC 10–14).
 
+use super::tools::{send_raw_http, skymux_cmd};
 use super::transport::OpenRelayHandles;
-use super::{send_raw_http, skymux_cmd, ChildCleanup};
+use crate::children::ChildGuard;
 use crate::{free_port, wait_port};
 use anyhow::{ensure, Result};
 use std::path::Path;
@@ -16,7 +17,7 @@ pub(super) async fn run_web_control_checks(
     origin_ca_crt: &Path,
     oport: u16,
     handles: &OpenRelayHandles,
-    procs: &mut ChildCleanup,
+    procs: &mut ChildGuard,
 ) -> Result<()> {
     let open_port = handles.open_port;
     let http_ok = handles.http_ok;

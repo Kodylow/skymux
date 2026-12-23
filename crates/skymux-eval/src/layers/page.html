@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Skymux layers</title>
+<meta name="claude:search" content="Package graph of the Skymux code: every crate, app and source file drawn in its layer, with arrows for what uses what. Pick a file or package to see what it uses and what uses it. An architecture map or dependency diagram on bands of blue-green.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#090d16);--ink:light-dark(#0f1b2d,#f8fafc);--card:light-dark(#fff,#0d1526);--line:light-dark(#0f1b2d33,#f8fafc33);--below:light-dark(#0b6e74,#4fd1c5);--above:light-dark(#b4430f,#ffa36b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;overflow-x:clip}
+:has(#details:not([hidden])) #map{padding-bottom:42vh}
+header,.band>div{max-width:1240px;margin:auto;padding:20px 16px}
+h1{font-size:clamp(30px,5vw,46px);line-height:1.05;margin:12px 0;letter-spacing:-.02em;text-wrap:balance}
+header p{max-width:66ch;margin:8px 0}
+header form{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:16px}
+input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;width:min(100%,320px);min-height:44px}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:3px solid var(--below);outline-offset:2px}
+#problems{color:var(--above);padding-left:20px}
+#map{position:relative}
+#lines{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2}
+#lines path{fill:none;stroke:var(--ink);stroke-width:1.2;opacity:.28}
+#lines path.below,#lines path.above{opacity:1;stroke-width:2;stroke:var(--below)}
+#lines path.above{stroke:var(--above)}
+.band{background:light-dark(color-mix(in srgb,#0f8b8d var(--deep),#eef6fb),color-mix(in srgb,#0f8b8d var(--deep),#0b1322))}
+.band h2{font-size:22px;margin:0 0 12px}
+.row{display:flex;flex-wrap:wrap;gap:36px 28px;align-items:end}
+.card{position:relative;background:var(--card);border-radius:14px;padding:12px;flex:var(--size) 1 calc(150px + var(--size)*7px);max-width:100%}
+.card>button{border:0;background:none;padding:4px;font-weight:650;font-size:17px;min-height:36px;text-align:left}
+.card small{font-size:13px;opacity:.75;margin-left:4px}
+.parts{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.part{display:flex;flex-wrap:wrap;gap:4px;align-items:center;border:1px solid var(--line);border-radius:9px;padding:3px}
+.part>span{font-size:13px;font-weight:600;padding:0 5px}
+.file{border:1px solid var(--line);background:none;border-radius:7px;font-size:13px;padding:3px 8px;min-height:28px;overflow-wrap:anywhere}
+.dim .file:not(.below,.above,.picked,.hit){opacity:.3}
+.file.below{background:var(--below);color:var(--bg)}.file.above{background:var(--above);color:var(--bg)}
+.file.picked,.card.picked>button,.file.hit{background:var(--ink);color:var(--bg);border-radius:7px}
+#details{position:fixed;inset:auto 0 0;z-index:3;max-height:42vh;overflow:auto;background:var(--card);border-top:1px solid var(--line);box-shadow:0 -8px 30px #0003}
+#details[hidden]{display:none}
+#details>div{max-width:1240px;margin:auto;padding:14px 16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:8px 28px}
+#details h2{font-size:18px;margin:0;grid-column:1/-1;display:flex;justify-content:space-between;gap:12px;align-items:center;overflow-wrap:anywhere}
+#details h2 button{border:1px solid var(--line);background:none;border-radius:9px;min-height:44px;padding:0 16px;font-size:16px}
+#details h3{font-size:15px;margin:0}
+#details ul{margin:4px 0;padding:0;list-style:none;font-size:14px}
+#details li button{border:0;background:none;padding:5px 0;text-align:left;text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
+@media(max-width:700px){#lines path:not(.below,.above){display:none}}
+</style></head><body>
+<header>
+<h1 id="title"></h1>
+<p id="summary"></p>
+<p>Each band is a layer. Arrows point at what a package uses. Pick a package or a file to see <b style="color:var(--below)">what it uses</b> and <b style="color:var(--above)">what uses it</b>. Inside a package, the parts on top stand on the parts after them.</p>
+<ul id="problems"></ul>
+<form><input id="find" type="search" placeholder="Find a file" aria-label="Find a file"></form>
+</header>
+<main id="map"></main>
+<section id="details" aria-live="polite" hidden></section>
+<script>
+{
+const graph = /*GRAPH*/;
+const $ = id => document.getElementById(id);
+const make = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const count = (n, one) => `${n.toLocaleString('en')} ${one}${n === 1 ? '' : 's'}`;
+const { files, uses, packages, problems } = graph;
+const lines = files.reduce((sum, file) => sum + file.lines, 0);
+$('title').textContent = problems.length
+  ? `${count(problems.length, 'use')} in Skymux break${problems.length === 1 ? 's' : ''} the layers`
+  : 'Everything in Skymux uses only what is below it';
+$('summary').textContent = `${count(packages.length, 'package')}, ${count(files.length, 'file')} and ${count(lines, 'line')} of code. `
+  + `${count(uses.length, 'link')} between files, ${problems.length ? 'some of them up or in a circle' : 'none up and none in a circle'}.`;
+problems.forEach(text => $('problems').append(make('li', '', text)));
+
+// Files keep their place in the list; packages follow, so that one number names either.
+const nodes = files.map((file, id) => ({ id, label: file.name, package: file.package }));
+const packageId = {};
+packages.forEach((pack, i) => {
+  packageId[pack.name] = files.length + i;
+  nodes.push({ id: files.length + i, label: pack.name, package: pack.name, isPackage: true });
+});
+const links = new Map();
+const link = (from, to, why) => {
+  const key = `${from} ${to}`;
+  if (from !== to && !links.has(key)) links.set(key, { from, to, why });
+};
+uses.forEach(use => {
+  link(use.from, use.to, `${use.name}, line ${use.line}`);
+  const [from, to] = [use.from, use.to].map(id => packageId[files[id].package]);
+  if (from !== to) link(from, to, 'a link between their files');
+});
+packages.forEach(pack => pack.runs && link(packageId[pack.name], packageId[pack.runs], 'runs it'));
+
+const short = name => name.split('/').pop().replace(/\.(kt|swift)$/, '');
+const map = $('map');
+const bands = [...graph.layers, 'Apps'];
+for (let layer = bands.length - 1; layer >= 0; layer--) {
+  const band = make('section', 'band');
+  band.style.setProperty('--deep', `${10 + (bands.length - 1 - layer) * 15}%`);
+  const inner = make('div');
+  const row = make('div', 'row');
+  inner.append(make('h2', '', bands[layer]), row);
+  band.append(inner);
+  map.append(band);
+  packages.filter(pack => pack.layer === layer).forEach(pack => {
+    const own = nodes.filter(node => !node.isPackage && node.package === pack.name);
+    const card = make('div', 'card');
+    card.style.setProperty('--size', own.length);
+    const parts = make('div', 'parts');
+    const title = make('button', '', pack.name);
+    title.onclick = () => pick(packageId[pack.name]);
+    card.append(title, make('small', '', count(own.length, 'file')), parts);
+    nodes[packageId[pack.name]].element = card;
+    for (let place = pack.parts.length - 1; place >= 0; place--) {
+      const inPart = own.filter(node => files[node.id].place === place);
+      let box = parts;
+      if (inPart.length > 1) {
+        box = make('div', 'part');
+        box.append(make('span', '', pack.parts[place]));
+        parts.append(box);
+      }
+      inPart.forEach(node => {
+        node.element = make('button', 'file', short(node.label));
+        node.element.title = node.label;
+        node.element.onclick = () => pick(node.id);
+        box.append(node.element);
+      });
+    }
+    row.append(card);
+  });
+}
+
+const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+svg.id = 'lines';
+svg.setAttribute('aria-hidden', 'true');
+svg.innerHTML = '<defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:context-stroke;stroke:none;opacity:1"/></marker></defs>';
+map.append(svg);
+let picked = null;
+const curve = (from, to, className) => {
+  const base = map.getBoundingClientRect();
+  const [a, b] = [from, to].map(node => node.element.getBoundingClientRect());
+  const [ax, bx] = [a, b].map(box => box.left + box.width / 2 - base.left);
+  const isBelow = b.top >= a.bottom, isAbove = b.bottom <= a.top;
+  const ay = (isBelow ? a.bottom : isAbove ? a.top : a.top + a.height / 2) - base.top;
+  const by = (isBelow ? b.top : isAbove ? b.bottom : b.top + b.height / 2) - base.top;
+  const bend = isBelow || isAbove ? (by - ay) / 2 : 0;
+  const path = document.createElementNS(svg.namespaceURI, 'path');
+  path.setAttribute('d', `M${ax} ${ay}C${ax} ${ay + bend} ${bx} ${by - bend} ${bx} ${by}`);
+  path.setAttribute('marker-end', 'url(#tip)');
+  if (className) path.setAttribute('class', className);
+  svg.append(path);
+};
+const draw = () => {
+  svg.querySelectorAll(':scope > path').forEach(path => path.remove());
+  const of = id => nodes[id];
+  if (picked === null) {
+    links.forEach(use => { if (of(use.from).isPackage) curve(of(use.from), of(use.to)); });
+  } else {
+    links.forEach(use => {
+      if (use.from === picked) curve(of(use.from), of(use.to), 'below');
+      if (use.to === picked) curve(of(use.from), of(use.to), 'above');
+    });
+  }
+};
+
+const pick = id => {
+  picked = id === picked ? null : id;
+  nodes.forEach(node => node.element.classList.remove('picked', 'below', 'above'));
+  map.classList.toggle('dim', picked !== null);
+  const details = $('details');
+  details.hidden = picked === null;
+  details.replaceChildren();
+  if (picked !== null) {
+    const node = nodes[picked];
+    node.element.classList.add('picked');
+    const list = (title, found, end, className) => {
+      const box = make('div');
+      box.append(make('h3', '', `${title} ${found.length}`));
+      const items = make('ul');
+      found.forEach(use => {
+        const other = nodes[use[end]];
+        other.element.classList.add(className);
+        const item = make('li');
+        const place = other.isPackage || other.package === node.package ? '' : `${other.package}: `;
+        const button = make('button', '', `${place}${other.label} (${use.why})`);
+        button.onclick = () => { pick(other.id); other.element.scrollIntoView({ block: 'center' }); };
+        item.append(button);
+        items.append(item);
+      });
+      box.append(items);
+      return box;
+    };
+    const inner = make('div');
+    const title = make('h2', '', node.isPackage ? node.label : `${node.package}: ${node.label}`);
+    const close = make('button', '', 'Close');
+    close.onclick = () => pick(picked);
+    title.append(close);
+    const all = [...links.values()];
+    inner.append(title,
+      list('Uses', all.filter(use => use.from === picked), 'to', 'below'),
+      list('Used by', all.filter(use => use.to === picked), 'from', 'above'));
+    details.append(inner);
+  }
+  draw();
+};
+
+$('find').oninput = event => {
+  const text = event.target.value.trim().toLowerCase();
+  if (picked !== null) pick(picked);
+  map.classList.toggle('dim', text !== '');
+  nodes.filter(node => !node.isPackage).forEach(node =>
+    node.element.classList.toggle('hit', text !== '' && node.label.toLowerCase().includes(text)));
+  map.querySelector('.hit')?.scrollIntoView({ block: 'nearest' });
+};
+document.querySelector('form').onsubmit = event => event.preventDefault();
+addEventListener('keydown', event => { if (event.key === 'Escape' && picked !== null) pick(picked); });
+const resize = new ResizeObserver(draw);
+resize.observe(map);
+}
+</script></body></html>

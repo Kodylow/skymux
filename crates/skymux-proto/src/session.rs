@@ -28,15 +28,13 @@ use bytes::Bytes;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use self::link::{Acked, Lane, Link};
+use self::link::{Acked, Lane, Link, ACK_DELAY};
 use self::schedule::{OutStream, State};
 use crate::flow::ByteQueue;
 use crate::frame::{Frame, FrameType, HEADER_LEN};
 
 /// Bytes a stream may keep waiting for a carrier. More would only sit in memory.
 const MAX_QUEUED: usize = 256 * 1024;
-/// How long an acknowledgement waits for company.
-const ACK_DELAY: Duration = Duration::from_millis(25);
 /// Received bytes that are acknowledged without waiting.
 const ACK_EVERY: usize = 64 * 1024;
 /// A stream that was quiet for this long starts over as a new one, because a connection that
