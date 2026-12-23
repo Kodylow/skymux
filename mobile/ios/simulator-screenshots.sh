@@ -3,6 +3,8 @@ set -euo pipefail
 
 # Run the real iPhone interface in the simulator and photograph every state (macOS with Xcode).
 #   ./mobile/ios/simulator-screenshots.sh [output-folder]
+# SKYMUX_SCREENSHOTS=once takes each state once, in light mode, instead of also in dark mode and with
+# the largest text.
 # The VPN itself cannot run in the simulator, so each state comes from SkyMuxPreview.swift.
 
 cd "$(dirname "$0")"
@@ -50,17 +52,21 @@ shoot() {
 }
 
 scenes=(off permission declined connecting on slow sign-in no-internet boost boost-away reconnecting failed server server-error settings saved-pages packing last-trip)
-for appearance in light dark; do
+appearances=(light dark)
+[ "${SKYMUX_SCREENSHOTS:-}" != once ] || appearances=(light)
+for appearance in "${appearances[@]}"; do
   xcrun simctl ui "$UDID" appearance "$appearance"
   for scene in "${scenes[@]}"; do
     shoot "$scene" "$scene-$appearance"
   done
 done
 
-xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
-for scene in off failed boost server settings; do
-  shoot "$scene" "$scene-largest-text"
-done
+if [ "${SKYMUX_SCREENSHOTS:-}" != once ]; then
+  xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
+  for scene in off failed boost server settings; do
+    shoot "$scene" "$scene-largest-text"
+  done
+fi
 echo "Saved screenshots to $OUT"
 
 "$WORK/check" "$OUT"

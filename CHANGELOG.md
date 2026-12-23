@@ -55,6 +55,11 @@ command-line options, the relay protocol or the C interface; a patch version won
   was downloading, SkyMux held back too much. On simulated home and hotel links, pages now finish in
   a quarter to 60% of the time they took before. Satellite links work as before.
 
+### Fixed
+
+- Turning on Boost, or changing networks, could now and then freeze everything that goes through the
+  server until SkyMux was turned off and on. The app still said "On with Boost".
+
 ## [0.7.0] - 2026-12-23
 
 SkyMux is now one switch in every app, works without a relay, and says On only when pages really
