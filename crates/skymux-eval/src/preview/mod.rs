@@ -6,7 +6,7 @@
 //!   Flight Deck shows live satellite RTT, race wins, and automatic recovery.
 //! - `demo`: fast local mTLS 1.3 relay + client (4 carriers, loopback-only proxy
 //!   ports, Edge mode disabled).
-//! - `relay-ws`: production WebSocket relay (`skymux relay-ws`) on `0.0.0.0:$PORT`
+//! - `relay-ws`: production WebSocket relay (`skymux relay`) on `0.0.0.0:$PORT`
 //!   using `SKYMUX_AUTH_TOKEN` (auto-selected when `REPLIT_DEPLOYMENT=1` and
 //!   `SKYMUX_AUTH_TOKEN` is set).
 

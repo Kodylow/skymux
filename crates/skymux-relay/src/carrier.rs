@@ -1,7 +1,8 @@
 use crate::auth::{IpAuthRateLimiter, WindowCounter};
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
-use crate::edge::{edge_error_frame, run_edge_request};
+use crate::edge::{edge_error_frame, run_edge_request, OriginFetcher};
+use crate::express;
 use crate::origin::EdgeUpstream;
 use crate::stream::{
     run_target_stream, InteractiveRegistry, StreamFlow, StreamHandle, UpstreamMsg,
@@ -10,6 +11,7 @@ use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use rustls::ServerConfig;
 use skymux_net::{tune_tcp_stream, HostCongestionControl};
+use skymux_proto::express::ExpressReply;
 use skymux_proto::flow::RECV_QUEUE_FRAMES;
 use skymux_proto::{
     read_frame, write_frame, Frame, FrameType, BULK_QUEUE_FRAMES, HEADER_LEN, PROTO_MAGIC,
@@ -340,6 +342,11 @@ where
     let edge_sem = Arc::new(Semaphore::new(
         config.effective_max_edge_requests_per_carrier(),
     ));
+    let origin = OriginFetcher {
+        config: config.clone(),
+        dns_cache: dns_cache.clone(),
+        upstream: edge_tls,
+    };
     let mut edge_tasks = tokio::task::JoinSet::new();
     let mut stream_tasks = tokio::task::JoinSet::new();
     let mut ping_limiter = WindowCounter::new(config.max_pings_per_sec);
@@ -495,14 +502,45 @@ where
                         continue;
                     };
                     let payload = frame.payload;
-                    let cfg = config.clone();
-                    let dns = dns_cache.clone();
-                    let etls = edge_tls.clone();
+                    let origin = origin.clone();
                     let hi = hi_tx.clone();
                     edge_tasks.spawn(async move {
                         let _edge_permit = edge_permit;
-                        run_edge_request(sid, payload, cfg, dns, etls, hi).await;
+                        run_edge_request(sid, payload, origin, hi).await;
                     });
+                }
+                FrameType::ExpressReq => {
+                    let sid = frame.stream_id;
+                    let mut map = streams.lock().await;
+                    let refusal = if !config.express_pages {
+                        Some(ExpressReply::TurnedOff)
+                    } else {
+                        (map.len() >= config.max_streams_per_carrier).then(express::too_busy)
+                    };
+                    if let Some(reply) = refusal {
+                        drop(map);
+                        send_frame_bounded(&hi_tx, express::reply_frame(sid, &reply), io_timeout)
+                            .await?;
+                        continue;
+                    }
+                    while stream_tasks.try_join_next().is_some() {}
+                    // The client sends nothing more on this stream, so its queue has no reader.
+                    let (tx, _) = mpsc::channel(1);
+                    let flow = StreamFlow::new();
+                    let reader = express::PageReader {
+                        sid,
+                        hi_tx: hi_tx.clone(),
+                        lo_tx: lo_tx.clone(),
+                        credit: flow.send_credit.clone(),
+                    };
+                    let (origin, map_ref) = (origin.clone(), streams.clone());
+                    let abort = stream_tasks.spawn(async move {
+                        reader.run(frame.payload, origin).await;
+                        map_ref.lock().await.remove(&sid);
+                    });
+                    if let Some(prev) = map.insert(sid, StreamHandle { tx, abort, flow }) {
+                        prev.abort.abort();
+                    }
                 }
                 _ => {}
             }

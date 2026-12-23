@@ -11,7 +11,7 @@ Cargo workspace:
 - `skymux-net` — mTLS PKI helpers, certificate pinning, rate limits, and the SSRF
   `EgressPolicy`.
 - `skymux-core` — the client carrier pool / scheduler / metrics.
-- `skymux-relay` — the ground relay (mTLS `relay` and WebSocket `relay-ws`) that
+- `skymux-relay` — the ground relay (`skymux relay`: a WebSocket relay with a token, or mTLS with certificates) that
   performs the actual egress to the public internet.
 - `skymux-client` — local SOCKS5 (`:1080`), HTTP CONNECT (`:8080`), 1-RTT Zstd
   "Edge" accelerator, and a local **control API** (`:19840`) that backs the
@@ -32,7 +32,7 @@ mode from `SKYMUX_MODE`/deployment env:
 
 ## Assets
 
-- **Operator token** (`SKYMUX_AUTH_TOKEN`) — authorizes `relay-ws`, mints pairing
+- **Operator token** (`SKYMUX_AUTH_TOKEN`) — authorizes the token relay, mints pairing
   codes, reads bug reports, and is the key that device tokens are derived from.
   Compromise turns the relay into an open proxy for the attacker.
 - **Device tokens** (`skd1.<id>.<mac>`) — what a paired device receives. They open
@@ -44,7 +44,7 @@ mode from `SKYMUX_MODE`/deployment env:
 - **mTLS PKI** — CA + relay/client key pairs generated privately in `.cache/`.
 - **User tunneled traffic** — end-to-end TLS is preserved for `:1080`/`:8080`;
   the relay sees destination host/port (and, for Edge mode, terminates TLS to the
-  origin unless `--zero-knowledge`).
+  origin, which only happens with `--allow-edge-tls`).
 - **The relay host's own network** — loopback / RFC1918 / link-local / cloud
   metadata reachable from the relay or client host; protected by `EgressPolicy`.
 - **Operational telemetry** — metrics, carrier state, A/B probe results, and the
@@ -56,11 +56,11 @@ mode from `SKYMUX_MODE`/deployment env:
   reachable surface in demo modes. Enforces a strict method+path allowlist and
   forwards a fixed set of GET read paths plus `POST /diagnostics/probe?rounds=3`
   to the loopback control API.
-- **Public internet → `relay-ws` (`0.0.0.0:$PORT`)** — production relay. A WS
+- **Public internet → token relay (`0.0.0.0:$PORT`)** — production relay. A WS
   upgrade requires the operator token, a device token, or an active pass. Without
   one a caller reaches the public pages, billing routes, `POST /pair/claim` and
   `POST /debug/report`.
-- **Front proxy → `relay-ws`** — TLS normally ends at a proxy, so every socket comes
+- **Front proxy → token relay** — TLS normally ends at a proxy, so every socket comes
   from one address. The relay believes `X-Forwarded-For` only from proxies listed in
   `SKYMUX_TRUSTED_PROXIES` (addresses, CIDR ranges, or `private`), and takes the
   right-most entry that is not itself a listed proxy. `hops:N` trusts a number of
@@ -119,15 +119,33 @@ The relay sees each destination host and port, when it was opened and how much w
 sent. With `--allow-edge-tls` and an Edge listener it also sees those requests in
 clear text. That mode is off by default.
 
+With `--express-pages`, also off by default, the relay loads pages that a person opens one
+at a time in Express, and can read those pages. The client sends the address, `User-Agent`
+and `Accept-Language`, never cookies or the part after `#`, and withholds addresses that
+look like they hold a secret: user info, telling field names, or a long random run in the
+path. That check goes by names and shapes, so it can miss one. Pages are
+held in memory under a random 128-bit id for up to 30 seconds after the last read, and
+never longer than five minutes.
+
+All Express pages share the local proxy's address, so the client serves them sandboxed,
+with no scripts, forms or network loads, and never passes on headers or a redirect to a
+non-web address from the relay. It answers only requests whose `Host` is that address and
+which a browser marks as opening a document.
+
 ### Elevation of Privilege / SSRF
 
 Every caller-influenced outbound connection from the relay, and every diagnostics
 probe, must pass `EgressPolicy` on all resolved addresses and then dial one of those
 addresses without resolving again. That ordering is what defeats DNS rebinding. The
-default zero-knowledge relay allows port 443 only; port 25 always needs an explicit
+default blind relay allows port 443 only; port 25 always needs an explicit
 opt-in.
 
 ### Denial of Service
+
+Express pages cost the relay more than tunnels do. Each is limited to 20 seconds of
+loading, 4 MiB per file and 4 MiB sent, at most 32 are held at once, and page work uses at
+most one thread per core. The 32 are shared by everyone on the relay, so one person with
+a valid pass can use them up and deny Express, though not tunnels, to others.
 
 Request sizes, connection counts and the total time to send a request are bounded.
 Unauthenticated callers still share the relay's connection cap with signed-in users.

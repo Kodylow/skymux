@@ -9,6 +9,9 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- Express pages: open `http://127.0.0.1:8080/` and type an address, and the relay loads that page on
+  the ground and sends one small copy, text first. The relay can read pages opened this way, and
+  only those, so it must be started with `--express-pages`.
 - The relay serves the SkyMux landing page at `/`, with interactive previews of the Android and
   Mac apps.
 - `SKYMUX_TRUSTED_PROXIES` lets a relay behind an HTTPS front end limit sign-in attempts per user,
@@ -18,10 +21,16 @@ command-line options, the relay protocol or the C interface; a patch version won
 - `skymux record`, and "Record this Wi-Fi" in the Android app, measure a flight's Wi-Fi in about a
   minute: delay, lost packets, speed, blocked ports and whether UDP works. They need no relay, and
   the results stay on the device until you share them.
+- The Mac app opens a page in Express from its menu, and "Open in Express" in the Services menu
+  opens a link from any app.
 - Every release archive includes the licences of the open-source libraries SkyMux is built from.
 
 ### Changed
 
+- The website sends the apps itself, so a download starts sooner on slow Wi-Fi, and shows the
+  install steps while it runs.
+- The Android download is much smaller. It no longer installs on Chromebooks or emulators with
+  Intel or AMD chips.
 - A paused or slow download no longer holds up everything else on its connection, and pages open
   sooner while a large download runs.
 - The relay protocol changed. Update the relay and every device together; if they don't match, the

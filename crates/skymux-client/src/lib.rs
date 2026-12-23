@@ -6,7 +6,7 @@ pub mod direct;
 pub mod lan_share;
 pub mod pac;
 pub mod probe;
-pub mod proxy;
+mod proxy;
 pub mod recorder;
 
 pub use auth::ProxyAuth;
@@ -28,8 +28,9 @@ use anyhow::{anyhow, Result};
 use cache::EdgeCache;
 use config::is_loopback_ip;
 use control::{spawn_control_server, ControlServerState};
+use proxy::accept_loop;
 use proxy::edge::handle_accel_edge;
-use proxy::http_connect::handle_http;
+use proxy::http::handle_http;
 use proxy::socks5::handle_socks5;
 use skymux_core::CarrierPool;
 use skymux_net::PerIpRateLimiter;
@@ -164,45 +165,22 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
         "skymux client listeners ready"
     );
 
-    let p_socks = pool.clone();
-    let auth_socks = proxy_auth.clone();
-    let socks_task = tokio::spawn(async move {
-        loop {
-            match socks_listener.accept().await {
-                Ok((stream, _)) => {
-                    let _ = stream.set_nodelay(true);
-                    let p = p_socks.clone();
-                    let a = auth_socks.clone();
-                    tokio::spawn(async move {
-                        if let Err(e) = handle_socks5(stream, p, a).await {
-                            debug!(error = %e, "socks5 session ended");
-                        }
-                    });
-                }
-                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
-            }
-        }
-    });
-
-    let p_http = pool.clone();
-    let auth_http = proxy_auth.clone();
-    let http_task = tokio::spawn(async move {
-        loop {
-            match http_listener.accept().await {
-                Ok((stream, _)) => {
-                    let _ = stream.set_nodelay(true);
-                    let p = p_http.clone();
-                    let a = auth_http.clone();
-                    tokio::spawn(async move {
-                        if let Err(e) = handle_http(stream, p, a).await {
-                            debug!(error = %e, "http proxy session ended");
-                        }
-                    });
-                }
-                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
-            }
-        }
-    });
+    // Unlike Direct Mode, streams share carriers instead of each taking another socket.
+    let slots = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
+    let socks_task = tokio::spawn(accept_loop(
+        socks_listener,
+        slots.clone(),
+        pool.clone(),
+        proxy_auth.clone(),
+        handle_socks5,
+    ));
+    let http_task = tokio::spawn(accept_loop(
+        http_listener,
+        slots,
+        pool.clone(),
+        proxy_auth.clone(),
+        handle_http,
+    ));
 
     let (accel_bound_addr, _accel_task) = if let Some((accel_listener, bound)) = accel_listener {
         let p_accel = pool.clone();

@@ -38,6 +38,8 @@ pub enum FrameType {
     EdgeRespZstd = 11,
     /// The relay speaks another protocol version, which the payload names. It then hangs up.
     WrongVersion = 12,
+    /// Asks for an Express page. See [`crate::express`].
+    ExpressReq = 13,
 }
 
 impl FrameType {
@@ -55,6 +57,7 @@ impl FrameType {
             10 => Ok(Self::EdgeResp),
             11 => Ok(Self::EdgeRespZstd),
             12 => Ok(Self::WrongVersion),
+            13 => Ok(Self::ExpressReq),
             other => Err(anyhow!("unknown frame type: {other}")),
         }
     }

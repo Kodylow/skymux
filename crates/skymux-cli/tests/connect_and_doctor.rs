@@ -1,7 +1,10 @@
 //! Runs the real binary the way a person would: start a relay, pair with a code, reconnect.
 
+mod common;
+
+use common::free_port;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -45,29 +48,44 @@ impl Drop for Home {
 }
 
 fn free_addr() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().to_string()
+    format!("127.0.0.1:{}", free_port())
 }
 
-fn wait_for(addr: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while TcpStream::connect(addr).is_err() {
-        assert!(Instant::now() < deadline, "{addr} never opened");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+/// Whether a relay answers here. An open port is not enough: it may be another test looking for a
+/// free one.
+fn is_relay(addr: &str) -> bool {
+    let Ok(mut conn) = TcpStream::connect(addr) else {
+        return false;
+    };
+    let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = write!(conn, "GET /health HTTP/1.1\r\nHost: {addr}\r\n\r\n");
+    let mut answer = String::new();
+    let _ = conn.read_to_string(&mut answer);
+    answer.contains("skymux-ws-relay")
 }
 
 fn start_relay(home: &Home) -> (Running, String) {
-    let addr = free_addr();
-    let child = home
-        .skymux(&["relay-ws", "--listen", &addr])
-        .env("SKYMUX_AUTH_TOKEN", TOKEN)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    wait_for(&addr);
-    (Running(child), addr)
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let addr = free_addr();
+        let child = home
+            .skymux(&["relay", "--listen", &addr])
+            .env("SKYMUX_AUTH_TOKEN", TOKEN)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut relay = Running(child);
+        // A relay that stops at once lost its port to another program, so try the next one.
+        while relay.0.try_wait().unwrap().is_none() {
+            if is_relay(&addr) {
+                return (relay, addr);
+            }
+            assert!(Instant::now() < deadline, "no relay on {addr}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(Instant::now() < deadline, "the relay keeps stopping");
+    }
 }
 
 /// Starts `skymux connect` on free ports and waits until it says it is on.
@@ -115,20 +133,22 @@ fn a_code_pairs_once_and_is_remembered_until_forgotten() {
     let (_relay, addr) = start_relay(&home);
     let relay = format!("http://{addr}");
 
-    // On the relay's own machine, `pair-code` needs no address.
+    // On the relay's own machine, `pair` needs no address.
     let issued = home
-        .skymux(&["pair-code"])
+        .skymux(&["pair"])
         .env("SKYMUX_AUTH_TOKEN", TOKEN)
-        .env("SKYMUX_WS_LISTEN", &addr)
+        .env("SKYMUX_LISTEN", &addr)
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&issued.stdout).into_owned();
     let code = text
         .lines()
-        .find_map(|l| l.trim().strip_prefix("Code:"))
+        .find_map(|l| l.trim().strip_prefix("Code "))
         .unwrap_or_else(|| panic!("no code in {text}{}", stderr(&issued)))
         .trim();
 
+    // Development servers often use this port. It must not stop SkyMux from starting.
+    let _dev_server = std::net::TcpListener::bind("127.0.0.1:8081");
     let (first, seen) = connect(&home, &[code, "--relay", &relay]);
     assert!(seen.contains(&format!("through {addr}")), "{seen}");
     drop(first);
@@ -148,7 +168,7 @@ fn a_code_pairs_once_and_is_remembered_until_forgotten() {
     assert!(!reused.status.success());
     let told = stderr(&reused);
     assert!(told.contains("already used"), "{told}");
-    assert!(told.contains("pair-code"), "{told}");
+    assert!(told.contains("`skymux pair`"), "{told}");
 
     assert!(home.output(&["forget"]).status.success());
     let (_direct, seen) = connect(&home, &[]);

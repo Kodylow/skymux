@@ -5,6 +5,7 @@ use crate::config::{validate_auth_token, RelayConfig};
 use crate::debug_reports::{log_label, scrub_debug_json, DebugReportStore};
 use crate::device_token::DeviceTokens;
 use crate::dns::{build_edge_tls_config, DnsCache};
+use crate::downloads;
 use crate::pairing::PairingCodeStore;
 use crate::pass_auth::{pass_in_head, PassGate, PassRefusal};
 use crate::stream::InteractiveRegistry;
@@ -219,6 +220,10 @@ async fn handle_ws_relay_http(
         return;
     };
 
+    if downloads::serve(tcp, &method, &path, &headers).await {
+        return;
+    }
+
     if billing::is_billing_path(&path) {
         let (status, content_type, resp_body) = billing::handle_billing_request(
             billing, peer_ip, &method, &path, &query, &headers, &body,
@@ -235,6 +240,9 @@ async fn handle_ws_relay_http(
             .map(|(_, v)| v.to_ascii_lowercase().contains("text/html"))
             .unwrap_or(false);
         if accepts_html {
+            if let Some((_, user_agent)) = headers.iter().find(|(k, _)| k == "user-agent") {
+                downloads::warm(user_agent);
+            }
             let (status, content_type, resp_body) = billing::handle_billing_request(
                 billing,
                 peer_ip,
@@ -432,8 +440,8 @@ async fn handle_ws_relay_http(
     }
 
     let body = format!(
-        "{{\"ok\":true,\"service\":\"skymux-ws-relay\",\"ws_path\":\"/mux\",\"zero_knowledge\":{},\"congestion_control\":{congestion_control}}}\n",
-        config.zero_knowledge
+        "{{\"ok\":true,\"service\":\"skymux-ws-relay\",\"ws_path\":\"/mux\",\"zero_knowledge\":{},\"express_pages\":{},\"congestion_control\":{congestion_control}}}\n",
+        config.zero_knowledge, config.express_pages
     );
     write_http_json(tcp, "200 OK", &body).await;
 }
