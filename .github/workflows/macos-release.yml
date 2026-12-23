@@ -1,35 +1,65 @@
 name: Build macOS Menu Bar App
 
+# On pull requests this runs only for files that behave differently on a Mac. GitHub runs just a
+# few Mac jobs at once, so building every Rust change here would hold up the ones that need it.
+# Every change to the Rust code is still built on a Mac once it reaches main.
 on:
   push:
     branches: [main]
-    tags:
-      - "v*"
+    paths:
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
+      - "crates/**"
+      - "!crates/*/tests/**"
+      - "macos/**"
+      - ".github/actions/rust/**"
+      - ".github/workflows/macos-release.yml"
   pull_request:
     paths:
-      - "crates/**"
       - "macos/**"
+      - "crates/skymux-cli/src/macos_proxy.rs"
+      - ".github/actions/rust/**"
       - ".github/workflows/macos-release.yml"
   workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: ${{ github.workflow }}-macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   macos-app:
-    runs-on: macos-latest
-    permissions:
-      contents: write
+    runs-on: macos-26
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: macos
 
-      - name: Build pure-Rust skymux CLI (release)
-        run: cargo build --release -p skymux
-
-      - name: Build SwiftUI SkyMuxMenuBar (release)
+      - name: Build the CLI and the menu bar app side by side
         run: |
-          cd macos/SkyMuxMenuBar
-          swift build -c release
+          set -euo pipefail
+          swift build -c release --package-path macos/SkyMuxMenuBar > "$RUNNER_TEMP/swift.log" 2>&1 &
+          swift_pid=$!
+          cargo_status=0
+          cargo build --locked --release --bin skymux || cargo_status=$?
+          swift_status=0
+          wait "$swift_pid" || swift_status=$?
+          cat "$RUNNER_TEMP/swift.log"
+          [ "$cargo_status" -eq 0 ] || { echo "::error::cargo build failed"; exit 1; }
+          [ "$swift_status" -eq 0 ] || { echo "::error::swift build failed"; exit 1; }
 
       - name: Assemble SkyMux.app bundle (with bundled skymux CLI)
         run: |
@@ -41,10 +71,7 @@ jobs:
           cp target/release/skymux "$APP/Contents/MacOS/skymux"
           chmod +x "$APP/Contents/MacOS/SkyMuxMenuBar" "$APP/Contents/MacOS/skymux"
 
-          VERSION="${GITHUB_REF_NAME#v}"
-          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
-            VERSION="0.6.7"
-          fi
+          VERSION="$(cargo pkgid --locked -p skymux-proto | sed 's/.*[#@]//')"
 
           cat > "$APP/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -69,6 +96,17 @@ jobs:
             <string>13.0</string>
             <key>LSUIElement</key>
             <true/>
+            <key>CFBundleURLTypes</key>
+            <array>
+              <dict>
+                <key>CFBundleURLName</key>
+                <string>dev.skymux.menubar</string>
+                <key>CFBundleURLSchemes</key>
+                <array>
+                  <string>skymux</string>
+                </array>
+              </dict>
+            </array>
             <key>NSHighResolutionCapable</key>
             <true/>
           </dict>
@@ -79,20 +117,13 @@ jobs:
           codesign --force --deep --sign - "$APP"
 
           mkdir -p release-assets
-          RAW_SUFFIX="${GITHUB_REF_NAME:-main}"
-          TAG_SUFFIX="$(printf '%s' "$RAW_SUFFIX" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//; s/-$//')"
-          TAG_SUFFIX="${TAG_SUFFIX:-${GITHUB_RUN_ID:-build}}"
-          (cd dist && zip -qry "../release-assets/skymux-${TAG_SUFFIX}-macos-arm64.zip" SkyMux.app)
+          (cd dist && zip -qry ../release-assets/skymux-macos-arm64.zip SkyMux.app)
           ls -lh release-assets/
 
-      - name: Upload macOS app artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload macOS app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: skymux-macos-app
+          name: skymux-macos
           path: release-assets/*.zip
-
-      - name: Attach macOS app to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release-assets/*.zip
+          if-no-files-found: error
+          retention-days: 14
