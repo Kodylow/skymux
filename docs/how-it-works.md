@@ -68,6 +68,7 @@ Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address
 - An address that may hold a secret, such as a password reset link, opens directly and the relay never sees it. SkyMux recognizes these by field names and by long random text in the address, so it can miss one. Don't open private links in Express.
 - If the local proxy has a password, as it does with `--lan-share`, Express pages do not open.
 - Scripts never run. A page that is blank without them opens directly instead.
+- The page comes over up to eight connections at once, because each one starts slowly after a pause. If one gets stuck, SkyMux fetches its part over another.
 - The relay keeps a page in memory while it is being sent and for 30 seconds after, so that a dropped connection can pick up where it stopped. It writes nothing to disk and does not log the address.
 
 ### Save pages for the flight
