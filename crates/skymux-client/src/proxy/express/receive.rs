@@ -1,7 +1,6 @@
 //! Receives one page from the relay.
 
 use super::page::PageWriter;
-use super::Reader;
 use anyhow::{bail, Result};
 use bytes::{Buf, Bytes};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -13,6 +12,12 @@ use tokio::time::Instant;
 
 /// Pause before asking again after a stream broke off at once.
 const RETRY_PAUSE: Duration = Duration::from_millis(250);
+
+/// Who the page is for, as far as the site may know.
+pub(super) struct Reader {
+    pub(super) user_agent: String,
+    pub(super) accept_language: String,
+}
 
 /// Receive the page into `page`, or return why there is none. The carriers share the page between
 /// them, and only a relay that restarted breaks it off. Nothing new for as long as `give_up` ends

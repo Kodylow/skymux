@@ -1,8 +1,8 @@
 //! Timed downloads and uploads, and the round trip of a small encrypted request.
 
+use super::measure::{in_order, millis, round};
 use super::packets::{resolve, PacketRun};
 use super::targets::{Plan, Targets};
-use super::{in_order, millis, round};
 use crate::probe::{header, parse_status};
 use serde::{Deserialize, Serialize};
 use skymux_net::{parse_server_name, tcp_counters, SendQueue, TcpCounters};

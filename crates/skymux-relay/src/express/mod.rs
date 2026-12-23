@@ -10,20 +10,25 @@
 #[cfg_attr(not(target_os = "linux"), path = "no_browser.rs")]
 mod browser;
 mod build;
+mod cpu;
 mod css;
 mod html;
 mod images;
+mod loader;
 mod pieces;
+mod sink;
 mod sources;
 #[cfg(test)]
 mod tests;
 
 pub use browser::prepare as prepare_express;
+pub(crate) use sink::Owner;
 
 use crate::edge::OriginFetcher;
 use crate::session::RelayStream;
 use anyhow::{ensure, Result};
 use bytes::Bytes;
+use sink::{PageSink, PageState};
 use skymux_proto::express::{ExpressReply, ExpressRequest, DOCUMENT, REPLY};
 use skymux_proto::session::SendHalf;
 use skymux_proto::{Frame, MAX_CHUNK_LEN};
@@ -33,76 +38,19 @@ use std::time::Duration;
 use tokio::sync::{watch, Notify};
 
 const BUILD_DEADLINE: Duration = Duration::from_secs(20);
-/// How long a page outlives its last reader, for a client that is changing carriers.
-const RESUME_WINDOW: Duration = Duration::from_secs(30);
 /// Ends a page whose reader has stopped reading. A whole page needs under a third of this at
 /// 0.36 Mbps.
 const MAX_PAGE_LIFETIME: Duration = Duration::from_secs(5 * 60);
-/// Compressed bytes in one page, and pages in memory at once.
-const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
+/// Pages in memory at once.
 const MAX_PAGES: usize = 32;
 /// Pages one person can have in progress, so that nobody can take them all.
 const MAX_PAGES_PER_OWNER: usize = 4;
 
 type PageId = [u8; 16];
 
-/// Whose page it is. Not an address, because everyone on a plane may share one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Owner {
-    /// The hash of a pass, which covers all of its carriers.
-    Pass(String),
-    /// A device signed in with the operator's own token or certificate.
-    Session(u64),
-}
-
 fn too_busy() -> ExpressReply {
     ExpressReply::Failed {
         reason: "The SkyMux server is busy with other pages. Try again in a minute.".to_string(),
-    }
-}
-
-#[derive(Default)]
-struct PageState {
-    document: Vec<u8>,
-    /// Length of the part that holds the text and layout, once known.
-    text_len: Option<usize>,
-    /// Sent instead of a document.
-    reply: Option<ExpressReply>,
-    done: bool,
-}
-
-/// Where a page is built.
-struct PageSink {
-    page: watch::Sender<PageState>,
-    owner: Owner,
-    /// Ends the page to make room for another.
-    evicted: Notify,
-}
-
-impl PageSink {
-    fn has_room(&self, n: usize) -> bool {
-        self.page.borrow().document.len() + n <= MAX_PAGE_BYTES
-    }
-
-    fn push(&self, bytes: Vec<u8>) {
-        self.page
-            .send_modify(|p| p.document.extend_from_slice(&bytes));
-    }
-
-    fn text_done(&self) {
-        self.page
-            .send_modify(|p| p.text_len = Some(p.document.len()));
-    }
-
-    /// Returns once nobody has been reading for [`RESUME_WINDOW`].
-    async fn abandoned(&self) {
-        loop {
-            self.page.closed().await;
-            tokio::time::sleep(RESUME_WINDOW).await;
-            if self.page.is_closed() {
-                return;
-            }
-        }
     }
 }
 

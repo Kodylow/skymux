@@ -1,0 +1,99 @@
+package dev.skymux.background
+
+import android.app.PendingIntent
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
+import android.content.ComponentName
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Build
+import dev.skymux.flight.FlightMemory
+import dev.skymux.flight.FlightMode
+import java.util.concurrent.TimeUnit
+
+/**
+ * Has Android wake SkyMux when the phone gets onto working Wi-Fi while SkyMux is not running.
+ *
+ * Android sends the Wi-Fi intent once per registration, and registering again on the same network
+ * fires straight away. So after each check we wait for the phone to leave for mobile data (or for
+ * [RECHECK_MS], since a phone in airplane mode never does) before listening again.
+ */
+internal object FlightAlarm {
+    private const val JOB_CHECK = 7401
+    private const val JOB_RECHECK = 7402
+    private const val KEY_ARMED = "armed"
+    private val RECHECK_MS = TimeUnit.MINUTES.toMillis(15)
+    private val RECHECK_MIN_MS = TimeUnit.MINUTES.toMillis(2)
+
+    /** Starts watching. Called after the first connect, so an unused install does nothing. */
+    fun arm(context: Context) {
+        if (FlightMemory.mode(context) == FlightMode.OFF) return
+        FlightMemory.prefs(context).edit().putBoolean(KEY_ARMED, true).apply()
+        checkNow(context)
+    }
+
+    fun rearmAfterRestart(context: Context) {
+        if (FlightMemory.prefs(context).getBoolean(KEY_ARMED, false)) arm(context)
+    }
+
+    fun disarm(context: Context) {
+        FlightMemory.prefs(context).edit().remove(KEY_ARMED).apply()
+        context.getSystemService(ConnectivityManager::class.java)
+            .unregisterNetworkCallback(wifiReadyIntent(context))
+        context.getSystemService(JobScheduler::class.java).run {
+            cancel(JOB_CHECK)
+            cancel(JOB_RECHECK)
+        }
+    }
+
+    /** Asks Android to wake us once Wi-Fi has real internet, which is after any sign-in page. */
+    fun listen(context: Context) {
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            .build()
+        context.getSystemService(ConnectivityManager::class.java)
+            .registerNetworkCallback(request, wifiReadyIntent(context))
+    }
+
+    private fun wifiReadyIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        0,
+        Components.intent(context, Components.FLIGHT_RECEIVER).setAction(Components.ACTION_WIFI_READY),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    fun checkNow(context: Context) {
+        val job = JobInfo.Builder(JOB_CHECK, ComponentName(context, Components.FLIGHT_CHECK))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            job.setExpedited(true)
+        } else {
+            job.setOverrideDeadline(0L)
+        }
+        val scheduler = context.getSystemService(JobScheduler::class.java)
+        if (scheduler.schedule(job.build()) == JobScheduler.RESULT_FAILURE) {
+            // Out of expedited quota: an ordinary job still runs, only later.
+            scheduler.schedule(
+                JobInfo.Builder(JOB_CHECK, ComponentName(context, Components.FLIGHT_CHECK))
+                    .setOverrideDeadline(0L)
+                    .build()
+            )
+        }
+    }
+
+    fun checkLater(context: Context) {
+        val onMobileData = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        context.getSystemService(JobScheduler::class.java).schedule(
+            JobInfo.Builder(JOB_RECHECK, ComponentName(context, Components.FLIGHT_CHECK))
+                .setRequiredNetwork(onMobileData)
+                .setMinimumLatency(RECHECK_MIN_MS)
+                .setOverrideDeadline(RECHECK_MS)
+                .build()
+        )
+    }
+}

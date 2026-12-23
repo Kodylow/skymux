@@ -1,8 +1,10 @@
+use super::code::is_valid_sha256_hex;
 use super::ledger::{AnonAccountRecord, Grant, Term};
+use super::state::BillingService;
 use super::stripe_client::{
     fetch_active_skymux_plans, is_replit_deployment, StripeCredentials, StripePlanPrice,
 };
-use super::{is_valid_sha256_hex, now_unix_secs, BillingService};
+use crate::clock::now_unix_secs;
 use anyhow::{anyhow, Result};
 use serde_json::Value;
 use tracing::{info, warn};
@@ -12,12 +14,6 @@ const PLANS_CACHE_TTL_SECS: u64 = 120;
 const RENEWAL_SLACK_SECS: i64 = 3600;
 /// How long a subscriber keeps access while Stripe retries a failed renewal payment.
 const PAST_DUE_GRACE_SECS: i64 = 3 * 86_400;
-
-#[derive(Debug, Default)]
-pub(crate) struct CachedPlans {
-    pub(crate) fetched_at_unix: u64,
-    pub(crate) plans: Vec<StripePlanPrice>,
-}
 
 /// Why a checkout was not started. The buyer has not been charged in any of these cases.
 #[derive(Debug)]

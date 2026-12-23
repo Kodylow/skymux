@@ -1,8 +1,9 @@
 //! Which TCP ports reach a real server.
 
+use super::measure::millis;
 use super::packets::resolve;
+use super::speed;
 use super::targets::{PortTarget, Targets};
-use super::{millis, speed};
 use rustls::ClientConfig;
 use serde::{Deserialize, Serialize};
 use skymux_net::parse_server_name;

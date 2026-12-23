@@ -1,0 +1,213 @@
+//! What the pool keeps, and the small steps that change it. Everything else in this folder builds
+//! on this.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{anyhow, Result};
+use ring::rand::{SecureRandom, SystemRandom};
+use rustls::pki_types::ServerName;
+use rustls::ClientConfig;
+use tokio::sync::{watch, Mutex, Notify, RwLock};
+use tokio::time::Instant;
+use tracing::{info, warn};
+
+use crate::activity::Activity;
+use crate::carrier::Carrier;
+use crate::config::{is_ws_url, PoolConfig};
+use crate::metrics::{AbProbeRun, DiagnosticEvent};
+use crate::redaction::scrub_endpoint_identifiers;
+use crate::stream::StreamTable;
+
+use super::addrs::KnownAddrs;
+use super::failure::LastFailure;
+
+pub struct CarrierPool {
+    pub(super) config: PoolConfig,
+    pub(super) tls_config: Option<Arc<ClientConfig>>,
+    pub(super) server_name: ServerName<'static>,
+    pub(super) carriers: Arc<RwLock<HashMap<usize, Arc<Carrier>>>>,
+    pub(super) rr: AtomicU64,
+    pub(super) total_streams_opened: AtomicU64,
+    pub(super) blackhole_evictions: Arc<AtomicU64>,
+    pub(super) hedged_failovers: Arc<AtomicU64>,
+    pub(super) edge_requests: AtomicU64,
+    pub(super) edge_cache_hits: AtomicU64,
+    pub(super) zstd_raw_bytes: AtomicU64,
+    pub(super) zstd_wire_bytes: AtomicU64,
+    pub(super) bytes_tx: Arc<AtomicU64>,
+    pub(super) bytes_rx: Arc<AtomicU64>,
+    pub(super) started_at: Instant,
+    pub(super) started_at_unix_ms: u64,
+    /// Every open stream, on whichever carrier.
+    pub(super) streams: Arc<StreamTable>,
+    /// Names this pool to the relay, which lets its carriers take over each other's streams.
+    pub(super) session: std::sync::Mutex<[u8; 16]>,
+    pub(super) next_lane: AtomicU32,
+    /// The relay has answered on this session.
+    pub(super) session_known: AtomicBool,
+    /// Since when there has been no carrier at all.
+    pub(super) cut_off_since: Mutex<Option<Instant>>,
+    /// Carriers that stalled and were replaced, kept while their streams may still recover.
+    pub(super) draining: Mutex<Vec<Arc<Carrier>>>,
+    /// Signalled when carriers become usable, stall or are given up on.
+    pub(super) carriers_changed: Notify,
+    /// Bumped to cut reconnect waits short.
+    pub(super) redial: watch::Sender<u64>,
+    /// Bumped when the device changes network, to abandon dials bound to the old one.
+    pub(super) network_epoch: watch::Sender<u64>,
+    /// Wakes the watchdog ahead of its next heartbeat.
+    pub(super) heartbeat_wake: Notify,
+    /// Signalled per carrier slot when its carrier goes quiet for too long.
+    pub(super) stalled: Vec<Notify>,
+    pub(super) known_addrs: Mutex<KnownAddrs>,
+    pub(super) last_failure: LastFailure,
+    /// The relay has answered a ping since the pool started or the network changed.
+    pub(super) accepted: AtomicBool,
+    pub(super) activity: Arc<Activity>,
+    pub(super) events: Mutex<VecDeque<DiagnosticEvent>>,
+    pub(super) ab_probes: Mutex<VecDeque<AbProbeRun>>,
+}
+
+pub(super) fn random_session() -> Result<[u8; 16]> {
+    let mut session = [0; 16];
+    SystemRandom::new()
+        .fill(&mut session)
+        .map_err(|_| anyhow!("no secure random numbers available"))?;
+    Ok(session)
+}
+
+impl CarrierPool {
+    pub(super) fn session(&self) -> [u8; 16] {
+        *self
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The relay forgot `lost`. Nobody knows what became of its streams, so they end here too.
+    pub(super) async fn start_new_session(&self, lost: [u8; 16]) {
+        let Ok(new) = random_session() else { return };
+        {
+            let mut session = self
+                .session
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Every carrier hears about it, but only the first one acts.
+            if *session != lost {
+                return;
+            }
+            *session = new;
+            self.session_known.store(false, Ordering::Relaxed);
+        }
+        self.streams.reset_all();
+        self.record_event("session_lost", None, "the relay restarted")
+            .await;
+    }
+
+    pub fn config(&self) -> &PoolConfig {
+        &self.config
+    }
+
+    pub async fn record_event(
+        &self,
+        kind: impl Into<String>,
+        carrier_id: Option<usize>,
+        detail: impl Into<String>,
+    ) {
+        let ts_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let mut evs = self.events.lock().await;
+        if evs.len() >= 256 {
+            evs.pop_front();
+        }
+        evs.push_back(DiagnosticEvent {
+            ts_unix_ms,
+            kind: kind.into(),
+            carrier_id,
+            detail: scrub_endpoint_identifiers(&detail.into()),
+        });
+    }
+
+    /// Count a stalled carrier going out of use. One that is drained first counts then.
+    pub(super) async fn record_eviction(&self, c: &Carrier) {
+        warn!(
+            carrier = c.id,
+            "blackhole watchdog replacing stalled carrier"
+        );
+        self.blackhole_evictions.fetch_add(1, Ordering::Relaxed);
+        self.record_event(
+            "blackhole_evict",
+            Some(c.id),
+            "watchdog replaced stalled carrier",
+        )
+        .await;
+    }
+
+    /// Make a connected carrier available to new streams.
+    pub(super) async fn register(&self, carrier: Arc<Carrier>) {
+        let (idx, rtt_ms) = (carrier.id, carrier.load.lock().await.ewma_rtt_ms);
+        self.carriers.write().await.insert(idx, carrier);
+        info!(carrier = idx, rtt_ms = rtt_ms as u64, "carrier ready");
+        self.carriers_changed.notify_waiters();
+        // A WebSocket relay has checked the token by now, so the other slots can dial. An
+        // mTLS relay may still refuse the certificate: they wait for its first answer.
+        if is_ws_url(&self.config.relay_addr) {
+            self.redial_now();
+        }
+        // Measure the real round trip now, not one heartbeat from now.
+        self.heartbeat_wake.notify_one();
+    }
+
+    /// Kill `carrier` and drop it from the pool, unless its slot already has a successor.
+    pub(super) async fn retire(&self, carrier: &Arc<Carrier>) {
+        carrier.mark_dead().await;
+        let mut carriers = self.carriers.write().await;
+        if carriers
+            .get(&carrier.id)
+            .is_some_and(|c| Arc::ptr_eq(c, carrier))
+        {
+            carriers.remove(&carrier.id);
+        }
+        drop(carriers);
+        self.draining
+            .lock()
+            .await
+            .retain(|c| !Arc::ptr_eq(c, carrier));
+        self.carriers_changed.notify_waiters();
+    }
+
+    /// Take `carrier` out of use but leave what is on it a chance to arrive.
+    pub(super) async fn drain(&self, carrier: Arc<Carrier>) {
+        self.record_eviction(&carrier).await;
+        self.draining.lock().await.push(carrier.clone());
+        self.carriers.write().await.remove(&carrier.id);
+    }
+
+    /// Carriers in use, then those being drained.
+    pub(super) async fn all_carriers(&self) -> Vec<Arc<Carrier>> {
+        let mut all: Vec<_> = self.carriers.read().await.values().cloned().collect();
+        all.extend(self.draining.lock().await.iter().cloned());
+        all
+    }
+
+    /// The relay answered a ping, so it is reachable and accepts this device.
+    pub(super) fn relay_answered(&self) {
+        if self.last_failure.clear() || !self.accepted.swap(true, Ordering::Relaxed) {
+            self.redial_now();
+        }
+    }
+
+    /// Cut reconnect waits short, down to their floor.
+    pub(super) fn redial_now(&self) {
+        self.redial.send_modify(|n| *n += 1);
+    }
+
+    pub(super) async fn forget_relay_addrs(&self) {
+        *self.known_addrs.lock().await = KnownAddrs::default();
+    }
+}

@@ -1,7 +1,7 @@
 //! DNS answers served from memory and refreshed in the background.
 
+use super::accelerator::{CachedDns, DirectAccelerator, LookupResult, NetworkState};
 use super::destination::{embedded_ipv4, is_private_network};
-use super::{CachedDns, DirectAccelerator, LookupResult, NetworkState};
 use anyhow::{anyhow, Result};
 use skymux_net::EgressPolicy;
 use std::net::{IpAddr, SocketAddr};

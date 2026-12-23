@@ -5,6 +5,7 @@
 //! privacy policy states both limits, so change them together. The sender's address is used for
 //! rate limiting and never stored.
 
+use crate::clock::now_unix_secs;
 use crate::db::{with_timeout, Database};
 use anyhow::{anyhow, Result};
 use ring::rand::SecureRandom;
@@ -14,7 +15,7 @@ use skymux_relay::{HttpRequest, HttpResponse};
 use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::sync::{Arc, Weak};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::sync::{Mutex, OnceCell};
 use tracing::{info, warn};
 
@@ -186,7 +187,7 @@ impl ReportStore {
 
     /// Stores a report and returns the reference its sender can quote.
     pub(crate) async fn submit(&self, payload: serde_json::Value) -> Result<String> {
-        self.insert(payload, now_unix_secs()).await
+        self.insert(payload, now_unix_secs() as i64).await
     }
 
     async fn insert(&self, payload: serde_json::Value, received_unix_secs: i64) -> Result<String> {
@@ -225,7 +226,7 @@ impl ReportStore {
 
     /// Deletes reports past either limit.
     async fn purge(&self) -> Result<()> {
-        let oldest = now_unix_secs() - MAX_AGE_SECS;
+        let oldest = now_unix_secs() as i64 - MAX_AGE_SECS;
         match &self.backend {
             Backend::Postgres(pg) => {
                 with_timeout(async {
@@ -340,13 +341,6 @@ impl PgReports {
     }
 }
 
-fn now_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 /// Whether a string carries a credential: a bearer header, a device token, a PEM private key
 /// or a paid pass code. The app redacts these before sending; this catches older app versions
 /// and anything it missed.
@@ -444,7 +438,7 @@ mod tests {
     }
 
     async fn keeps_both_limits(store: &ReportStore) {
-        let now = now_unix_secs();
+        let now = now_unix_secs() as i64;
         store
             .insert(note("expired"), now - MAX_AGE_SECS - 1)
             .await

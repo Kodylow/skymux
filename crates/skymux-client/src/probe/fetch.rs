@@ -1,8 +1,8 @@
 //! One HTTP request over an open connection, and what counts as a good answer.
 
 use crate::config::MAX_PROBE_RESPONSE_BYTES;
+use crate::probe::error::{remaining_timeout, ProbeError};
 use crate::probe::url::ParsedProbeUrl;
-use crate::probe::{remaining_timeout, ProbeError};
 use rustls::{ClientConfig, RootCertStore};
 use skymux_net::parse_server_name;
 use std::io::ErrorKind;

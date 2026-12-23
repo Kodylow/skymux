@@ -53,7 +53,7 @@
 
     <LinearLayout style="@style/Card">
 
-        <dev.skymux.RowView
+        <dev.skymux.screens.RowView
             android:id="@+id/boost_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -69,9 +69,9 @@
                 android:textOff="@string/turn_off"
                 android:textOn="@string/turn_on"
                 android:visibility="gone" />
-        </dev.skymux.RowView>
+        </dev.skymux.screens.RowView>
 
-        <dev.skymux.RowView
+        <dev.skymux.screens.RowView
             android:id="@+id/express_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -81,7 +81,7 @@
             android:visibility="gone"
             app:opensScreen="true" />
 
-        <dev.skymux.RowView
+        <dev.skymux.screens.RowView
             android:id="@+id/browse_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -90,7 +90,7 @@
             android:summary="@string/browse_summary"
             app:opensScreen="true" />
 
-        <dev.skymux.RowView
+        <dev.skymux.screens.RowView
             android:id="@+id/speed_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -98,7 +98,7 @@
             android:title="@string/speed_check"
             app:opensScreen="true" />
 
-        <dev.skymux.RowView
+        <dev.skymux.screens.RowView
             android:id="@+id/record_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -106,7 +106,7 @@
             android:title="@string/record_wifi"
             app:opensScreen="true" />
 
-        <dev.skymux.RowView
+        <dev.skymux.screens.RowView
             android:id="@+id/details_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

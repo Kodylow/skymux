@@ -9,6 +9,7 @@ mod private_file;
 mod record;
 mod relay_http;
 mod saved;
+mod secret;
 mod whole_mac;
 
 use anyhow::{anyhow, Context, Result};

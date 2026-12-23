@@ -154,7 +154,8 @@ const CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_THREADS: u64 = 400;
 /// Private and shared memory of all the browser's processes. Shared memory is also measured for the
 /// whole machine, like the disk below, because a process can hold it without it showing as its own.
-const MAX_GROUP_BYTES: u64 = super::BROWSER_BYTES;
+/// A browser is ended above this, and one may run for each time the machine has it.
+pub(super) const BROWSER_BYTES: u64 = 512 * 1024 * 1024;
 /// How far free space may fall on the disk that holds the folder. Measured on the disk, because
 /// deleted files that are still open take space without showing in the folder. Something else that
 /// fills the disk this fast also ends the browser, and the page opens without it.
@@ -307,7 +308,7 @@ impl Running {
         let shared = shared_memory()?.saturating_sub(self.shared);
         Ok(match () {
             () if threads > MAX_THREADS => Some("process"),
-            () if bytes.max(shared) > MAX_GROUP_BYTES => Some("memory"),
+            () if bytes.max(shared) > BROWSER_BYTES => Some("memory"),
             () => None,
         })
     }

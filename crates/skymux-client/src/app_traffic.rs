@@ -3,8 +3,7 @@
 use crate::app_stream::AppStream;
 use crate::direct::DirectAccelerator;
 use crate::pac::SIGN_IN_HOSTS;
-use crate::proxy::http::{HttpClient, PlainRequest};
-use crate::proxy::Route;
+use crate::proxy::{HttpClient, PlainRequest, Route};
 use anyhow::Result;
 use skymux_core::{CarrierPool, MuxStream};
 use std::collections::HashSet;

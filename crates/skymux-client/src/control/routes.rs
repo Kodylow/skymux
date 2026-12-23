@@ -2,7 +2,7 @@ use crate::control::security::{
     is_control_authorized, is_control_csrf_safe, is_sensitive_control_path, sanitize_pac_host,
     scrub_diagnostic_bundle, validate_control_host,
 };
-use crate::control::{
+use crate::control::state::{
     resolve_lan_share_ips, ControlServerState, LanShareCredentialsResponse, LanShareStatus,
     StatusResponse,
 };

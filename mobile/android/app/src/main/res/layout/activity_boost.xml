@@ -258,7 +258,7 @@
         android:orientation="vertical"
         android:visibility="gone">
 
-        <dev.skymux.ValueView
+        <dev.skymux.screens.ValueView
             android:id="@+id/ready_server"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

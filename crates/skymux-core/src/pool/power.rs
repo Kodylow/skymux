@@ -1,6 +1,8 @@
 //! Reaction to device network and power changes.
 
-use super::CarrierPool;
+use std::sync::atomic::Ordering;
+
+use super::state::CarrierPool;
 
 /// A network or power change reported by the device the pool runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +35,26 @@ impl CarrierPool {
                 self.network_changed(false).await;
             }
         }
+    }
+
+    /// React to the device waking up or changing network.
+    ///
+    /// Pings every quiet carrier at once and wakes sleeping reconnects. With
+    /// `sockets_lost`, also drops every carrier and in-progress dial, because sockets
+    /// bound to a network that is gone only fail after long timeouts.
+    pub async fn network_changed(&self, sockets_lost: bool) {
+        if sockets_lost {
+            self.forget_relay_addrs().await;
+            self.last_failure.clear();
+            self.streams.forget_rtt();
+            self.accepted.store(false, Ordering::Relaxed);
+            self.network_epoch.send_modify(|n| *n += 1);
+            for c in self.all_carriers().await {
+                self.retire(&c).await;
+            }
+        }
+        self.redial_now();
+        self.heartbeat_wake.notify_one();
     }
 }
 
