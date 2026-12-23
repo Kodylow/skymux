@@ -8,15 +8,18 @@
 use anyhow::{anyhow, bail, Context, Result};
 use bytes::Bytes;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use skymux_proto::flow::SendCredit;
 use skymux_proto::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
-    read_frame, write_frame, EgressPolicy, Frame, FrameType, MAX_CHUNK_LEN, PROTO_MAGIC,
+    read_frame, write_frame, EgressPolicy, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN,
+    PROTO_MAGIC,
 };
 use skymux_relay::{run_relay, run_ws_relay, RelayConfig};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::task::{ready, Poll};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
@@ -299,7 +302,10 @@ async fn download(
         let (mut rd, mut wr) = relay.carrier().await?;
         for sid in 1..=streams {
             open(&mut wr, sid, origin, b'D').await?;
+            // Enough for the whole run, so the relay is never waiting for this client.
+            write_frame(&mut wr, &Frame::window_update(sid, u32::MAX)).await?;
         }
+        wr.flush().await?;
         tasks.push(tokio::spawn(async move {
             let pinger = tokio::spawn(async move {
                 let mut seq = 0;
@@ -347,14 +353,29 @@ fn rate(bytes: u64, cpu: Duration) -> String {
 }
 
 async fn upload(relay: &Relay, origin: SocketAddr) -> Result<String> {
-    let (_rd, mut wr) = relay.carrier().await?;
+    let (mut rd, mut wr) = relay.carrier().await?;
     open(&mut wr, 1, origin, b'U').await?;
+    let credit = Arc::new(SendCredit::new(DEFAULT_STREAM_WINDOW));
+    let granted = credit.clone();
+    tokio::spawn(async move {
+        while let Ok(frame) = read_frame(&mut rd).await {
+            if frame.frame_type == FrameType::WindowUpdate {
+                if let Some(more) = Frame::parse_window_update(&frame.payload) {
+                    granted.grant(more);
+                }
+            }
+        }
+        // Without a relay there is no more credit; let the next write report the failure.
+        granted.close();
+    });
     let frame = Frame::new(FrameType::Data, 1, vec![0u8; MAX_CHUNK_LEN]);
     let from = Instant::now() + WARMUP;
     let until = from + MEASURE;
     let mut bytes = 0;
     let mut cpu0 = None;
     while Instant::now() < until {
+        credit.ready().await;
+        credit.consume(frame.payload.len());
         write_frame(&mut wr, &frame).await?;
         wr.flush().await?;
         if Instant::now() >= from {

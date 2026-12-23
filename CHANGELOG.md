@@ -11,10 +11,16 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 - The relay serves the SkyMux landing page at `/`, with interactive previews of the Android and
   Mac apps.
+- `SKYMUX_TRUSTED_PROXIES` lets a relay behind an HTTPS front end limit sign-in attempts per user,
+  and `GET /debug/proxy` suggests its value to the operator.
 - Every release archive includes the licences of the open-source libraries SkyMux is built from.
 
 ### Changed
 
+- A paused or slow download no longer holds up everything else on its connection, and pages open
+  sooner while a large download runs.
+- The relay protocol changed. Update the relay and every device together; if they don't match, the
+  device reports it.
 - The Flight Deck demo moved from `/` to `/flight-deck`.
 - Building from source needs Rust 1.88 or newer. Earlier versions already failed to build the
   locked dependencies; the requirement is now stated.

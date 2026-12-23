@@ -60,8 +60,9 @@ mode from `SKYMUX_MODE`/deployment env:
   `POST /debug/report`.
 - **Front proxy → token relay** — TLS normally ends at a proxy, so every socket comes
   from one address. The relay believes `X-Forwarded-For` only from proxies listed in
-  `SKYMUX_TRUSTED_PROXIES` (addresses, CIDR ranges, or `private`). It takes the
-  right-most entry that is not itself a listed proxy. A listed proxy must append to or
+  `SKYMUX_TRUSTED_PROXIES` (addresses, CIDR ranges, or `private`), and takes the
+  right-most entry that is not itself a listed proxy. `hops:N` trusts a number of
+  proxies instead, which is only safe where clients cannot reach the relay directly. A listed proxy must append to or
   replace the header. With no list, the header is ignored and all users share one set
   of attempt limits; valid tokens and public pages still work, but junk pairing
   attempts can delay other people's pairing.

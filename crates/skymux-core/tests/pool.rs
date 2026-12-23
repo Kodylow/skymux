@@ -4,9 +4,9 @@ use bytes::Bytes;
 use skymux_core::{CarrierPool, CarrierSnapshot, MuxStream, PoolConfig, StreamEvent};
 use skymux_proto::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, read_frame, write_frame,
-    Frame, FrameType, MAX_CHUNK_LEN, PROTO_MAGIC,
+    Frame, FrameType, BULK_QUEUE_FRAMES, MAX_CHUNK_LEN, PROTO_MAGIC,
 };
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -191,37 +191,53 @@ async fn new_page_overtakes_a_queued_upload() {
     let (_relay, pool, mut carriers) = ScriptedRelay::with_pool(|_| {}).await;
     let carrier = &mut carriers[0];
 
-    // The relay reads nothing yet, so the upload fills the socket and then the bulk queue.
+    let accepted = Arc::new(AtomicUsize::new(0));
     let mut upload = pool.open_stream("upload.example", 443).await.unwrap();
+    let count = accepted.clone();
     let uploading = tokio::spawn(async move {
         let chunk = vec![0u8; MAX_CHUNK_LEN];
         for _ in 0..UPLOAD_CHUNKS {
             upload.send_data(&chunk).await.unwrap();
+            count.fetch_add(1, Ordering::Relaxed);
         }
         upload.send_fin().await;
         upload
     });
-    wait_until(&pool, |c| c[0].queued_lo >= 256).await;
-    let _page = pool.open_stream("page.example", 443).await.unwrap();
-
     let (upload_sid, _) = carrier.expect(FrameType::Open).await;
-    let mut chunks_after_page = None;
+    let grant = Frame::window_update(upload_sid, u32::MAX);
+    write_frame(&mut carrier.0, &grant).await.unwrap();
+    carrier.0.flush().await.unwrap();
+
+    // The relay reads nothing more yet, so the upload fills the socket and then the bulk queue.
+    let mut queued_by_page = 0;
+    loop {
+        wait_until(&pool, |c| c[0].queued_lo == BULK_QUEUE_FRAMES).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let now = accepted.load(Ordering::Relaxed);
+        if now == queued_by_page {
+            break;
+        }
+        queued_by_page = now;
+    }
+    let _page = tokio::time::timeout(WAIT, pool.open_stream("page.example", 443))
+        .await
+        .expect("a full bulk queue must not hold up a new page")
+        .unwrap();
+
+    let mut chunks_before_page = 0;
     loop {
         let frame = carrier.recv().await;
         match frame.frame_type {
-            FrameType::Open => chunks_after_page = Some(0),
-            FrameType::Data => {
-                assert_eq!(frame.stream_id, upload_sid);
-                chunks_after_page = chunks_after_page.map(|n| n + 1);
-            }
-            FrameType::Fin => break,
+            FrameType::Open => break,
+            FrameType::Data => chunks_before_page += 1,
             other => panic!("unexpected {other:?}"),
         }
     }
-    // Everything still queued when the page opened must arrive after it, except the one batch the
-    // writer may already have taken off the queue.
-    let overtaken = chunks_after_page.expect("the page's OPEN must arrive before the upload ends");
-    assert!(overtaken >= 200, "page overtook only {overtaken} chunks");
+    assert!(
+        chunks_before_page <= queued_by_page - BULK_QUEUE_FRAMES,
+        "{chunks_before_page} of {queued_by_page} chunks came first, including queued ones"
+    );
+    while carrier.recv().await.frame_type != FrameType::Fin {}
     uploading.await.unwrap();
 }
 
@@ -306,7 +322,6 @@ async fn watchdog_replaces_only_the_carrier_that_went_silent() {
 }
 
 #[tokio::test]
-#[ignore = "known bug: one unread stream stops every stream on its carrier"]
 async fn a_stream_nobody_reads_does_not_block_others() {
     let (_relay, pool, mut carriers) = ScriptedRelay::with_pool(|_| {}).await;
     let carrier = &mut carriers[0];
