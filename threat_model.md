@@ -158,7 +158,9 @@ address, a phone number or the like, send nothing, and their fields lose their n
 reads what is searched for. Before that the client withholds text that looks like an email address
 or a card number, and addresses that look like they hold a secret, and opens those directly over
 HTTPS. All of this goes by names and shapes, mostly English ones, so it can miss something private,
-such as a field explained only by the text beside it.
+such as a field explained only by the text beside it. For a page without such a form the relay may
+use a search that the page or its site describes for browsers and search engines, but only one that
+leads to the page's own site, because a visitor's comment could hold such a description.
 
 With sealed Express, a test version that no released list of images turns on yet, a service inside an AWS Nitro
 Enclave loads the pages instead, and the relay only passes on TLS that ends there. The enclave is

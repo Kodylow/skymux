@@ -20,6 +20,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 - Typing something other than an address in the Express box offers a web search.
 - Search a site from its Express page, in the box under the bar. The relay loads the answer, so it
   can read what you search for. Sign-in, payment and contact forms still work only on the full page.
+- That search box also works on sites that build their own with scripts, such as GitHub, MDN and the
+  BBC, and the answer waits for its results.
 - Express opens sites whose program is one very large file, such as Bluesky.
 - On iPhone, save Express pages for the flight, open them without internet, switch back to an earlier
   server, and see a line about the last trip.

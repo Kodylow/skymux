@@ -14,21 +14,17 @@ const WAIT: Duration = Duration::from_millis(1500);
 /// Stands in for the words to search for while a template is read.
 const WORDS: &str = "skymux-words";
 
-/// Sites that say nowhere how to search them: host, address and field.
-const KNOWN_SITES: [(&str, &str, &str); 9] = [
-    ("archive.org", "https://archive.org/search", "query"),
+/// Sites that say nowhere how to search them: host, address and field. Only sites whose answers were
+/// seen to show results in Express.
+const KNOWN_SITES: [(&str, &str, &str); 4] = [
     ("bbc.co.uk", "https://www.bbc.co.uk/search", "q"),
     ("bbc.com", "https://www.bbc.com/search", "q"),
-    ("bsky.app", "https://bsky.app/search", "q"),
-    ("lonelyplanet.com", "https://www.lonelyplanet.com/search", "q"),
-    ("npr.org", "https://www.npr.org/search/", "query"),
-    ("nytimes.com", "https://www.nytimes.com/search", "query"),
-    ("reuters.com", "https://www.reuters.com/site-search/", "query"),
     (
-        "who.int",
-        "https://www.who.int/home/search-results?indexCatalogue=genericsearchindex1&wordsMode=AnyWord",
-        "searchQuery",
+        "lonelyplanet.com",
+        "https://www.lonelyplanet.com/search",
+        "q",
     ),
+    ("nytimes.com", "https://www.nytimes.com/search", "query"),
 ];
 
 #[derive(Debug, PartialEq)]
@@ -125,9 +121,7 @@ pub(super) fn of_known_site(address: &Url) -> Option<Described> {
     let known = KNOWN_SITES
         .iter()
         .find(|(site, ..)| host.ends_with(&format!(".{site}")))?;
-    let action = Url::parse(known.1).ok()?;
-    let start = if action.query().is_some() { '&' } else { '?' };
-    read_template(&format!("{action}{start}{}={WORDS}", known.2))
+    read_template(&format!("{}?{}={WORDS}", known.1, known.2))
 }
 
 #[cfg(test)]
