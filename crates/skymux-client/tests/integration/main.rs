@@ -4,6 +4,8 @@ mod common;
 
 mod control_security;
 mod e2e_tunnel;
+mod edge_cache;
+mod edge_repeat_bench;
 mod lan_proxy_auth;
 mod probes_ssrf;
 mod ws_relay;
