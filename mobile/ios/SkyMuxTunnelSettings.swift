@@ -11,14 +11,25 @@ public enum SkyMuxTunnelSettings {
         "captive.apple.com",
     ] + airlinePortalDomains.flatMap { [$0, "*.\($0)"] }
 
+    /// The same list as `SIGN_IN_HOSTS` in crates/skymux-client/src/pac.rs.
     static let airlinePortalDomains = [
         "aainflight.com",
+        "alaskawifi.com",
         "deltawifi.com",
+        "fly-fi.com",
+        "flyfi.com",
         "gogoinflight.com",
+        "inflight-wifi.com",
+        "inflight.onair.aero",
         "inflightinternet.com",
+        "lufthansa-flynet.com",
+        "pacwisp.net",
         "panasonic.aero",
         "southwestwifi.com",
         "unitedwifi.com",
         "viasat.com",
+        "wifi.delta.com",
+        "wifi.united.com",
+        "wifionboard.com",
     ]
 }
