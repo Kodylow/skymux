@@ -169,8 +169,9 @@ trusted; the relay, the server around the enclave and its operator are not. The 
   every listed image again from its commit. While the list is empty, devices ignore sealed services.
 - The relay offers its service in the answer that opens a WebSocket tunnel. A client with a list
   waits for that answer before the first page, and after one offer uses only the sealed service until
-  it is restarted. A relay can leave the offer out and read pages, as with normal Express: the page
-  then doesn't say that it was sealed. mTLS relays make no offer.
+  it is restarted. A relay can leave the offer out and read pages, as with normal Express. The
+  client's start page, which no relay writes, then says that the server can read them. Pages
+  themselves make no claim, because a relay or a website could write the same words. mTLS relays make no offer.
 - A failed proof never falls back to Express that the relay can read.
 - The service loads only `https`, because the server around it carries its traffic. That server
   still sees site names, times and sizes, and can block or delay anything. It also looks up names,
@@ -190,7 +191,7 @@ trusted; the relay, the server around the enclave and its operator are not. The 
   ready-made Chromium from Playwright, pinned by its hash.
 - The relay lets any signed-in device reach the service, at the one address its operator set, so
   `EgressPolicy` does not apply to it. The service cannot tell people apart, so the relay counts for
-  it: six connections for each pass, or for each device without one. A page that lost its reader
+  it: six connections for each pass or paired device. The operator's own token has no limit. A page that lost its reader
   stays for 30 seconds, but makes room for others when all 32 places are taken.
 
 What this protects, and what is untested, is in `docs/sealed-express.md`.

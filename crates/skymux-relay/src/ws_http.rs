@@ -8,6 +8,7 @@ use crate::device_token::DeviceTokens;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::http::{HttpRequest, HttpResponse};
 use crate::origin::EdgeUpstream;
+use crate::owner::Owner;
 use crate::pairing::PairingCodeStore;
 use crate::session::Sessions;
 use crate::trusted_proxy::forwarded_for;
@@ -201,7 +202,7 @@ impl WsRelay {
         self.is_operator(authorization)
             || authorization
                 .strip_prefix("Bearer ")
-                .is_some_and(|token| self.device_tokens.is_valid(token))
+                .is_some_and(|token| self.device_tokens.device_id(token).is_some())
     }
 
     async fn serve_tunnel(&self, tcp: TcpStream, peer: SocketAddr, peer_ip: IpAddr, token: String) {
@@ -215,6 +216,8 @@ impl WsRelay {
                 Admission::Throttled => (None, StatusCode::TOO_MANY_REQUESTS),
             }
         };
+        let device = self.device_tokens.device_id(&token);
+        let device = device.map(|id| Owner::Device(id.to_string()));
         drop(token);
         let is_guest = guest.is_some();
         #[allow(clippy::result_large_err)]
@@ -265,7 +268,7 @@ impl WsRelay {
             self.config.clone(),
             self.dns_cache.clone(),
             self.sessions.clone(),
-            guest_id,
+            guest_id.map(Owner::Pass).or(device),
         );
         let result = match ended {
             Some(ended) => tokio::select! {

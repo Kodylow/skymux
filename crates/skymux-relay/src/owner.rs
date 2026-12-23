@@ -8,7 +8,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 pub(crate) enum Owner {
     /// The hash of a pass, which covers all of its carriers.
     Pass(String),
-    /// A device signed in with the operator's own token or certificate.
+    /// The id of a paired device.
+    Device(String),
+    /// A session of someone with the operator's own token or certificate, who can open as many
+    /// sessions as they like. So a limit does not hold them back.
     Session(u64),
 }
 

@@ -5,10 +5,11 @@ use crate::common::{
     free_addr, http_get_raw, loopback_egress_policy, percent_encode_url, serve, start_engine,
     start_test_pool_with_relay,
 };
-use skymux_client::{ClientListenConfig, ExpressLoader};
+use skymux_client::{ClientListenConfig, ExpressLoader, SavedPages};
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_eval::fake_enclave::FakeEnclave;
 use skymux_net::{build_https_server_tls_config, generate_mtls_pki, EnclaveTrust};
+use skymux_proto::express::{SEALED_HOST, SEALED_PORT};
 use skymux_relay::{run_sealed, run_ws_relay, NoApp, RelayConfig};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -159,12 +160,15 @@ impl Browser {
 
     async fn on(pool: Arc<CarrierPool>, express_loader: ExpressLoader) -> Self {
         let http = free_addr().await;
+        let dir = std::env::temp_dir().join(format!("skymux-sealed-{}", http.port()));
+        let _ = std::fs::remove_dir_all(&dir);
         let config = ClientListenConfig {
             socks_listen: free_addr().await.to_string(),
             http_listen: http.to_string(),
             accel_listen: None,
             control_listen: None,
             express_loader,
+            saved_pages: Some(SavedPages::new(dir)),
             ..ClientListenConfig::default()
         };
         start_engine(pool, config).await;
@@ -174,6 +178,16 @@ impl Browser {
     async fn express(&self, url: &str) -> String {
         self.get(&format!("/page?url={}", percent_encode_url(url)))
             .await
+    }
+
+    async fn save(&self, url: &str) -> String {
+        let form = format!("url={}", percent_encode_url(url));
+        let request = format!(
+            "POST /save HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Length: {1}\r\n\r\n{form}",
+            self.0,
+            form.len()
+        );
+        String::from_utf8(http_get_raw(self.0, &request).await).unwrap()
     }
 
     async fn get(&self, path: &str) -> String {
@@ -214,6 +228,13 @@ async fn pages_arrive_and_the_relay_cannot_read_them() {
     assert!(page.contains("the-end"));
     let cost = cable.seen.lock().unwrap().len() - before;
     assert!(cost * 10 > seen.len() * 9, "{cost} of {} bytes", seen.len());
+    for _ in 0..2 {
+        let before = cable.seen.lock().unwrap().len();
+        let page = browser.save(&format!("https://{site}/{SECRET}")).await;
+        assert!(page.contains("Saved for the flight"), "{page}");
+        let cost = cable.seen.lock().unwrap().len() - before;
+        assert!(cost * 10 > seen.len() * 9, "{cost} to save it");
+    }
 
     // The computer around the service could read this.
     let page = browser.express(&format!("http://{site}/")).await;
@@ -303,7 +324,6 @@ async fn a_sealed_service_is_used_wherever_the_relay_has_one() {
     let browser = Browser::by_default(&pki, None, trust.clone()).await;
     let page = browser.express(&url).await;
     assert!(page.contains("the-end"), "{page}");
-    assert!(!page.contains("can't read it"));
     let home = browser.get("/").await;
     assert!(home.contains("the server can read that page"), "{home}");
     assert_eq!(hits.load(Ordering::Relaxed), 2);
@@ -315,4 +335,43 @@ async fn a_sealed_service_is_used_wherever_the_relay_has_one() {
     let page = browser.express(&url).await;
     assert!(page.contains("Nothing was sent"), "{page}");
     assert_eq!(hits.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn a_paired_device_gets_one_share_however_often_it_connects() {
+    let service = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = free_addr().await;
+    let config = RelayConfig {
+        listen_addr: relay.to_string(),
+        sealed_express: Some(service.local_addr().unwrap().to_string()),
+        ..RelayConfig::default()
+    };
+    serve(run_ws_relay(config, TOKEN.to_string(), Arc::new(NoApp))).await;
+    let ask = |path: &'static str, body: String| async move {
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: relay\r\nAuthorization: Bearer {TOKEN}\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let answer = String::from_utf8(http_get_raw(relay, &request).await).unwrap();
+        let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+        serde_json::from_str::<serde_json::Value>(body).unwrap()
+    };
+    let code = ask("/pair/issue", String::new()).await["code"].clone();
+    let claim = serde_json::json!({ "code": code }).to_string();
+    let device = ask("/pair/claim", claim).await;
+
+    let mut open = Vec::new();
+    for _session in 0..2 {
+        let mut config = PoolConfig::default();
+        config.relay_addr = format!("ws://{relay}/mux");
+        config.auth_token = Some(device["auth_token"].as_str().unwrap().to_string());
+        config.allow_insecure_ws = true;
+        config.optimistic_open = false;
+        let pool = CarrierPool::start_ws(config).unwrap();
+        for _ in 0..5 {
+            open.extend(pool.open_stream(SEALED_HOST, SEALED_PORT).await);
+        }
+    }
+    assert_eq!(open.len(), 6);
 }

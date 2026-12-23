@@ -401,10 +401,9 @@ impl LocalPages {
             let page = failure("This page is not saved", NO_SERVER);
             return Ok(Some(page.render()));
         };
-        let is_sealed = route.will_be_sealed().await;
-        let bar = live_bar(&url, self.saved.is_some(), is_sealed == Some(true));
+        let bar = live_bar(&url, self.saved.is_some());
         // A sealed server's own operator sees sizes, which would show who has been on a site before.
-        let recent = (is_sealed == Some(false)).then_some(&self.recent);
+        let recent = (!route.is_sealed()).then_some(&self.recent);
         let site = url.host_str().unwrap_or("");
         let had = recent.map_or(Vec::new(), |recent| recent.of(site));
         let known = KnownPieces::of(&had);

@@ -46,7 +46,7 @@ To add an image:
 
 1. Merge the change that the image should contain, and note that commit.
 2. Build the image from that commit, and add its `commit`, `PCR0`, `PCR1` and `PCR2` to the list in a second change. The list can't be in the image's own commit, because it is part of the program and would change the hashes.
-3. GitHub builds the image again and refuses hashes that differ. `scripts/check-sealed-images.sh` does the same on your computer.
+3. GitHub builds the image again. It refuses hashes that differ, and commits that are not on `main` yet. `scripts/check-sealed-images.sh` does the same on your computer.
 4. Release that version. Start the new image only when most devices have it, and until then keep running the old one: a device that doesn't know an image loads no Express pages from it.
 5. Remove the old image from the list once no relay runs it. If an image turns out to be unsafe, remove it at once. Devices go on believing it until they update.
 

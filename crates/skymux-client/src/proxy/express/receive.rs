@@ -38,22 +38,19 @@ impl ExpressRoute {
             Self::Relay(pool) => pool,
             Self::SealedIfOffered(pool, _) if !pool.offers_sealed_express().await? => pool,
             Self::Sealed(sealed) | Self::SealedIfOffered(_, sealed) => {
-                let page = sealed.load(request.clone()).await?;
+                // Leaving out what this device has would make a repeat visit smaller, and whoever
+                // carries the sealed page can see its size.
+                let request = ExpressRequest {
+                    known: Vec::new(),
+                    ..request.clone()
+                };
+                let page = sealed.load(request).await?;
                 return Ok(PageStream::Sealed(page.into()));
             }
         };
         let payload = serde_json::to_vec(request).map_err(anyhow::Error::from)?;
         let stream = pool.open_express(payload.into()).await?;
         Ok(PageStream::Relay(stream))
-    }
-
-    /// Whether the operator will be unable to read the next page. Waits for the relay if only a
-    /// connection can tell, and is `None` if there is none for some seconds.
-    pub(super) async fn will_be_sealed(&self) -> Option<bool> {
-        match self {
-            Self::SealedIfOffered(pool, _) => pool.offers_sealed_express().await.ok(),
-            Self::Relay(_) | Self::Sealed(_) => Some(self.is_sealed()),
-        }
     }
 
     /// Whether it is certain by now that the operator cannot read the next page.

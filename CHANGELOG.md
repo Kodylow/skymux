@@ -24,7 +24,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 - Phones and computers use sealed Express by themselves when the relay has it and this version of
   SkyMux knows its image. No image is listed yet, so nothing changes until one has run on real
   hardware.
-- One person can no longer use up all of a sealed service: a relay gives each at most six connections.
+- One person can no longer use up all of a sealed service: a relay gives each pass and
+  each paired device at most six connections.
 
 ### Faster
 

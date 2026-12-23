@@ -170,7 +170,7 @@ public struct SkyMuxHomeView: View {
             SkyMuxRow(
                 icon: "doc.plaintext",
                 title: "Open a page in Express",
-                subtitle: "A lighter copy, without scripts or sign-in. Your server can read it unless the page says otherwise."
+                subtitle: "A lighter copy, without scripts or sign-in. Your server can read it."
             ) {
                 Image(systemName: "arrow.up.right")
                     .foregroundColor(SkyColor.inkMuted)

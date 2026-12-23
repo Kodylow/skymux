@@ -229,7 +229,7 @@ pub(crate) async fn handle_carrier<S>(
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
     sessions: Arc<Sessions>,
-    pass_hash: Option<String>,
+    owner: Option<Owner>,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -259,7 +259,7 @@ where
     let session = membership.session.clone();
     let outbox = session.outbox.clone();
     let lane = membership.lane;
-    let owner = pass_hash.map_or(Owner::Session(session.number), Owner::Pass);
+    let owner = owner.unwrap_or(Owner::Session(session.number));
 
     let writing = outbox.clone();
     let mut writer_task = tokio::spawn(async move {
