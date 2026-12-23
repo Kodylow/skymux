@@ -112,8 +112,11 @@ impl<'a> KnownPieces<'a> {
         Self(pieces.iter().map(|piece| &piece[..]).collect())
     }
 
-    pub(super) fn ids(&self) -> Vec<u64> {
-        self.0.iter().map(|piece| piece_id(piece)).collect()
+    fn ids(&self, page_id: &[u8; 16]) -> Vec<u64> {
+        self.0
+            .iter()
+            .map(|piece| piece_id(page_id, piece))
+            .collect()
     }
 }
 
@@ -148,6 +151,11 @@ impl<'a> PageWriter<'a> {
             size: 0,
             is_started: false,
         })
+    }
+
+    /// What the request `page_id` calls the pieces that the relay need not send.
+    pub(super) fn known_ids(&self, page_id: &[u8; 16]) -> Vec<u64> {
+        self.known.ids(page_id)
     }
 
     /// Whether the page goes to this device's storage instead of a browser.

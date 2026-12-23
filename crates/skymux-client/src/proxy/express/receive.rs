@@ -64,7 +64,6 @@ pub(super) async fn receive_page(
     route: &ExpressRoute,
     url: &str,
     reader: &Reader,
-    known: Vec<u64>,
     give_up: Duration,
 ) -> Result<Option<ExpressReply>> {
     let mut page_id = [0; 16];
@@ -78,7 +77,7 @@ pub(super) async fn receive_page(
         user_agent: reader.user_agent.clone(),
         accept_language: reader.accept_language.clone(),
         is_for_later: page.is_kept(),
-        known,
+        known: page.known_ids(&page_id),
     };
     let mut heard = Instant::now();
     let mut has_connected = false;

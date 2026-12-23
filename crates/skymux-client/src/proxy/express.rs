@@ -377,11 +377,10 @@ impl LocalPages {
         let site = url.host_str().unwrap_or("");
         let had = recent.map_or(Vec::new(), |recent| recent.of(site));
         let known = KnownPieces::of(&had);
-        let ids = known.ids();
         let seen = Vec::new();
         let mut page = PageWriter::new(Output::Browser { local, bar, seen }, known)?;
         let address = relay_address(&url);
-        let received = receive_page(&mut page, route, &address, &reader, ids, GIVE_UP).await;
+        let received = receive_page(&mut page, route, &address, &reader, GIVE_UP).await;
         if let Some(recent) = recent {
             recent.add(site, page.into_seen());
         }

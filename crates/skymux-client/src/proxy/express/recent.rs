@@ -4,7 +4,6 @@
 //! They stay in this device's memory, never on its disk, and are gone when SkyMux stops. The relay
 //! learns the names of pieces that it sent itself, and keeps nothing.
 
-use skymux_proto::express::piece_id;
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -46,9 +45,9 @@ impl RecentPages {
     }
 
     pub(super) fn add(&self, site: &str, page: Vec<Vec<u8>>) {
-        let new: HashSet<u64> = page.iter().map(|piece| piece_id(piece)).collect();
+        let new: HashSet<&[u8]> = page.iter().map(Vec::as_slice).collect();
         let mut entries = self.entries();
-        entries.retain(|entry| entry.site != site || !new.contains(&piece_id(&entry.piece)));
+        entries.retain(|entry| entry.site != site || !new.contains(&*entry.piece));
         for piece in page {
             if piece.len() >= MIN_PIECE_BYTES {
                 entries.push_back(Entry {

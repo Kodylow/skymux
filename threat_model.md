@@ -183,11 +183,13 @@ the list is served only to the SkyMux app; another app could still ask for one e
 see from the answer whether it was saved.
 
 The client also keeps pieces of recent Express pages, in memory only and for up to an hour, and
-names them to the relay when the next page of the same site is opened. The relay learns nothing
-from the names that it did not know when it sent the pieces, and stores nothing for this. Another
-app on the device that can open the local address could guess from the loading time that a site was
-visited within the hour. Sealed Express names no pieces, because the size of the answer would show
-a repeat visit to whoever carries it.
+names them to the relay when the next page of the same site is opened. The relay stores nothing for
+this. Someone who takes over a running relay can still learn from the names which pages of that site
+were opened within the hour, by loading those pages and comparing. Each name depends on the random
+id of its request, so a site cannot prepare a piece that takes the place of another site's text.
+Another app on the device could guess from the loading time that a site was visited within the hour,
+and so might a website that opens the local address in a new window. Sealed Express names no
+pieces, because the size of the answer would show a repeat visit to whoever carries it.
 
 ### Elevation of Privilege / SSRF
 

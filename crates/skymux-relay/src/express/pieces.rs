@@ -14,17 +14,23 @@ const MAX_PIECE: usize = 8 * 1024;
 const CUT_BITS: u32 = 11;
 
 /// The pieces that the client has already.
-pub(super) struct Known(HashMap<u64, usize>);
+pub(super) struct Known {
+    page_id: [u8; 16],
+    places: HashMap<u64, usize>,
+}
 
 impl Known {
     pub(super) fn new(req: &ExpressRequest) -> Self {
         let ids = req.known.iter().take(MAX_KNOWN_PIECES);
-        Self(ids.enumerate().map(|(place, id)| (*id, place)).collect())
+        Self {
+            page_id: req.page_id,
+            places: ids.enumerate().map(|(place, id)| (*id, place)).collect(),
+        }
     }
 
     /// Append `content` to `out` as one piece.
     pub(super) fn write(&self, content: &[u8], out: &mut Vec<u8>) {
-        match self.0.get(&piece_id(content)) {
+        match self.places.get(&piece_id(&self.page_id, content)) {
             Some(place) => write_known_piece(*place, out),
             _ => write_new_piece(content, out),
         }
@@ -108,7 +114,7 @@ mod tests {
         let new = old
             .replace("<body>", "<body><h1>Breaking</h1>")
             .replace(&story(1500), "");
-        let known = had.iter().map(|p| piece_id(p)).collect();
+        let known = had.iter().map(|p| piece_id(&[0; 16], p)).collect();
         let mut sent = 0;
         let mut whole = Vec::new();
         for piece in send(new.as_bytes(), known) {
