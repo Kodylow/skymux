@@ -2,7 +2,15 @@
 name = "skymux-proto"
 version.workspace = true
 edition.workspace = true
+description = "Wire framing, mTLS helpers and the private-network egress guard used by SkyMux"
+rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["satellite", "multiplexer", "mtls", "protocol"]
+categories = ["network-programming"]
 
 [dependencies]
 anyhow.workspace = true

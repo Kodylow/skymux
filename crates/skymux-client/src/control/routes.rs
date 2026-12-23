@@ -6,6 +6,7 @@ use crate::control::{
     resolve_lan_share_ips, ControlServerState, LanShareCredentialsResponse, LanShareStatus,
     StatusResponse,
 };
+use crate::pac::proxy_pac;
 use crate::probe::runners::run_ab_probe_with_policy_deadline_and_auth;
 use crate::probe::url::{
     parse_probe_query, parse_probe_url, resolve_and_validate_probe_target_with_deadline,
@@ -281,34 +282,7 @@ where
         }
         "/diagnostics/probe" => handle_diagnostics_probe(&mut stream, &method, query, &state).await,
         "/proxy.pac" => {
-            // Universal Android / iOS / macOS / Windows PAC with automatic airline captive-portal bypass!
-            let pac = format!(
-                r#"function FindProxyForURL(url, host) {{
-  if (isPlainHostName(host) ||
-      shExpMatch(host, "localhost") ||
-      shExpMatch(host, "127.*") ||
-      shExpMatch(host, "10.*") ||
-      shExpMatch(host, "192.168.*") ||
-      shExpMatch(host, "172.16.*") ||
-      shExpMatch(host, "*.local") ||
-      dnsDomainIs(host, "captive.apple.com") ||
-      dnsDomainIs(host, "connectivitycheck.gstatic.com") ||
-      dnsDomainIs(host, "clients3.google.com") ||
-      dnsDomainIs(host, "msftconnecttest.com") ||
-      shExpMatch(host, "*.gogoinflight.com") ||
-      shExpMatch(host, "*.viasat.com") ||
-      shExpMatch(host, "*.panasonic.aero") ||
-      shExpMatch(host, "*.inflightinternet.com") ||
-      shExpMatch(host, "*.aainflight.com") ||
-      shExpMatch(host, "*.unitedwifi.com") ||
-      shExpMatch(host, "*.deltawifi.com")) {{
-    return "DIRECT";
-  }}
-  return "PROXY {host_header}:{}; DIRECT";
-}}
-"#,
-                state.http_proxy_port
-            );
+            let pac = proxy_pac(&host_header, state.http_proxy_port);
             write_control_response(
                 &mut stream,
                 "200 OK",
@@ -512,6 +486,13 @@ mod tests {
                 && FLIGHT_DECK_HTML.contains("lanHostCandidates")
                 && FLIGHT_DECK_HTML.contains("socks5h"),
             "Flight Deck must include the Cabin Wi-Fi LAN Proxy Sharing panel with IP auto-detection"
+        );
+
+        assert!(
+            !FLIGHT_DECK_HTML.contains("src=\"http")
+                && !FLIGHT_DECK_HTML.contains("href=\"http")
+                && !FLIGHT_DECK_HTML.contains("@import"),
+            "Flight Deck must load nothing from the network, so it works without internet"
         );
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

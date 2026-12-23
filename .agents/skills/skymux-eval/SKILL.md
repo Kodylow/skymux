@@ -1,37 +1,57 @@
 ---
 name: skymux-eval
 description: >-
-  Measure SkyMux performance and run its C-FFI and security gates. Use before
-  and after any change that claims to make SkyMux faster.
+  Measure SkyMux over a simulated satellite link. Use before and after a change
+  meant to make it faster, and before writing any speed claim.
 ---
 
-# SkyMux Evaluation
+# Measuring SkyMux
 
-Build in release mode first. Quote the exact command and its numbers with every speed claim.
-
-## `skymux-bench`: before and after a performance change
-
-```bash
-cargo gc build --release -p skymux-eval --bin skymux-bench
-./target/release/skymux-bench loopback 5 loopback.json     # about 1 minute
-sudo ./target/release/skymux-bench satellite 3 satellite.json  # about 4 minutes, Linux only
+```sh
+cargo build --release --locked -p skymux
+./target/release/skymux eval-geo --out generated-artifacts/geo_eval.json
 ```
 
-- `loopback`: throughput, CPU and allocations per byte for the relay and the client, and the time to
-  open a connection. The network is free, so this shows what SkyMux itself costs.
-- `satellite`: real TCP across a packet-level 600 ms link with a bottleneck, loss and frozen
-  carriers. Each scenario runs through the relay, through Direct Mode and without SkyMux.
-- Read the `failed` rows first. A fast median over the requests that survived is not an improvement.
-- `net.core.rmem_max` and `wmem_max` change the results. The report records them; compare runs only
-  where they match. Stock Linux has 212992, which is what most relays run with.
-- Run nothing else on the machine during `loopback`.
+`eval-geo` runs SkyMux through a simulated satellite link inside one process. The JSON it writes
+includes the link profile it used. `skymux eval-geo --help` lists the current options, and the code is
+in `crates/skymux-eval`.
 
-## `skymux eval-geo`: a quick look at round trips
+It also sends the same requests without SkyMux and through Direct Mode. Its link ends every TCP
+connection locally, so it shows round trips saved but not slow start, socket buffer limits or loss
+recovery. For those, and for anything about throughput, use `skymux-bench`:
 
-Compares no SkyMux, Direct Mode, the relay and the 1-RTT Edge Gateway in about 10 seconds, without
-root. Its simulated link ends each TCP connection locally, so it cannot show slow start, socket
-buffer limits or loss recovery.
+```sh
+cargo build --release --locked -p skymux-eval --bin skymux-bench
+./target/release/skymux-bench loopback 5 loopback.json          # about 1 minute
+sudo ./target/release/skymux-bench satellite 3 satellite.json   # about 4 minutes, Linux only
+```
 
-## Gate
+- `loopback` gives throughput, CPU and allocations per byte for the relay and the client, and the time
+  to open a connection.
+- `satellite` sends real packets across a 600 ms link with a bottleneck, loss and frozen carriers.
+- Read the `failed` rows first.
+- Compare runs only where the recorded `rmem_max` and `wmem_max` match. Stock Linux has 212992, which
+  is what most relays run with.
 
-Run `./scripts/gate.sh` before claiming completion.
+## Comparing two versions
+
+1. Build both versions the same way, on the same machine. Leave `CARGO_INCREMENTAL` unset or 0: it can
+   change the speed of the release code.
+2. Alternate them, old then new, at least five times each, with nothing else running.
+3. Compare medians. If the two ranges overlap, report no measurable difference.
+4. Check that every request succeeded. A faster run with failures is a regression.
+5. Look at the scenarios you did not aim for, and report the ones that got worse.
+
+Changing the simulator changes what the numbers mean. Do that in its own commit, and measure the old
+code again on the new simulator before you compare.
+
+## Writing the claim
+
+Give the command, commit, machine, link profile, number of runs, and the numbers before and after.
+Say "simulated satellite link" unless it was measured on a flight.
+
+## Other checks in the same binary
+
+- `skymux security-check` runs the security checks.
+- `skymux ffi-check --harness PATH` runs the compiled C test. `scripts/gate.sh` shows how to build it.
+- `skymux bench-origin` and `skymux bench-load` measure throughput without the simulated delay.
