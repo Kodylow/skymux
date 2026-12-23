@@ -5,6 +5,7 @@ pub mod url;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use fetch::{header, parse_status, PUBLIC_TLS};
 pub use runners::{
     compare_with_direct, probe_http_via_edge_pinned, probe_http_via_socks_with_policy,
     run_ab_probe, run_ab_probe_with_policy, run_ab_probe_with_policy_and_deadline,
