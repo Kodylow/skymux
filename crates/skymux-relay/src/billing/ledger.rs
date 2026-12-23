@@ -6,16 +6,13 @@
 //! reloads the success page afterwards. `anon_accounts` holds the result of replaying the grants.
 
 use super::now_unix_secs;
-use super::stripe_client::build_rustls_client_config;
+use crate::db::{with_timeout, Database};
 use anyhow::{anyhow, Context, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::{Mutex, OnceCell};
-use tokio_postgres::{Client, NoTls, Row, Transaction};
-use tracing::warn;
+use tokio_postgres::{Client, Row, Transaction};
 
-const DB_TIMEOUT: Duration = Duration::from_secs(5);
 /// Serializes ledger writes so a refund and a grant for the same payment cannot miss each other.
 const LEDGER_LOCK_ID: i64 = 0x5359_4D58_5041_5353;
 
@@ -141,10 +138,8 @@ impl MemoryLedger {
 }
 
 struct PgLedger {
-    url: String,
+    db: Database,
     schema: OnceCell<()>,
-    /// Shared connection for reads, reopened when it drops.
-    reader: Mutex<Option<Arc<Client>>>,
 }
 
 enum Backend {
@@ -160,9 +155,8 @@ impl Ledger {
     pub(crate) fn new(db_url: Option<String>) -> Self {
         let backend = match db_url {
             Some(url) => Backend::Postgres(PgLedger {
-                url,
+                db: Database::new(url),
                 schema: OnceCell::new(),
-                reader: Mutex::new(None),
             }),
             None => Backend::Memory(Mutex::default()),
         };
@@ -249,42 +243,11 @@ impl Ledger {
     }
 }
 
-async fn with_timeout<T>(work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
-    tokio::time::timeout(DB_TIMEOUT, work)
-        .await
-        .map_err(|_| anyhow!("PostgreSQL did not answer in time"))?
-}
-
 impl PgLedger {
-    async fn connect(&self) -> Result<Client> {
-        if self.url.contains("sslmode=disable") {
-            let (client, conn) = tokio_postgres::connect(&self.url, NoTls)
-                .await
-                .context("PostgreSQL connect failed")?;
-            tokio::spawn(async move {
-                if let Err(e) = conn.await {
-                    warn!(error = %e, "postgres connection ended");
-                }
-            });
-            Ok(client)
-        } else {
-            let tls = tokio_postgres_rustls::MakeRustlsConnect::new(build_rustls_client_config());
-            let (client, conn) = tokio_postgres::connect(&self.url, tls)
-                .await
-                .context("PostgreSQL TLS connect failed")?;
-            tokio::spawn(async move {
-                if let Err(e) = conn.await {
-                    warn!(error = %e, "postgres TLS connection ended");
-                }
-            });
-            Ok(client)
-        }
-    }
-
     async fn ensure_schema(&self) -> Result<()> {
         self.schema
             .get_or_try_init(|| async {
-                let mut client = self.connect().await?;
+                let mut client = self.db.connect().await?;
                 let tx = begin_write(&mut client).await?;
                 tx.batch_execute(SCHEMA_SQL)
                     .await
@@ -297,13 +260,7 @@ impl PgLedger {
 
     async fn reader(&self) -> Result<Arc<Client>> {
         self.ensure_schema().await?;
-        let mut slot = self.reader.lock().await;
-        if let Some(client) = slot.as_ref().filter(|c| !c.is_closed()) {
-            return Ok(client.clone());
-        }
-        let client = Arc::new(self.connect().await?);
-        *slot = Some(client.clone());
-        Ok(client)
+        self.db.shared().await
     }
 
     async fn account(&self, anon_id_hash: &str) -> Result<AnonAccountRecord> {
@@ -342,7 +299,7 @@ impl PgLedger {
 
     async fn record_grant(&self, grant: &Grant) -> Result<AnonAccountRecord> {
         self.ensure_schema().await?;
-        let mut client = self.connect().await?;
+        let mut client = self.db.connect().await?;
         let tx = begin_write(&mut client).await?;
         let (duration_secs, fixed_until) = match grant.term {
             Term::Duration { secs } => (Some(secs), None),
@@ -374,7 +331,7 @@ impl PgLedger {
 
     async fn record_refund(&self, payment_intent: &str) -> Result<Vec<String>> {
         self.ensure_schema().await?;
-        let mut client = self.connect().await?;
+        let mut client = self.db.connect().await?;
         let tx = begin_write(&mut client).await?;
         tx.execute(
             "INSERT INTO public.refunded_payments (payment_intent) VALUES ($1)
@@ -581,7 +538,8 @@ mod tests {
             unreachable!()
         };
         let legacy = format!("legacy-{suffix}");
-        pg.connect()
+        pg.db
+            .connect()
             .await
             .unwrap()
             .execute(
