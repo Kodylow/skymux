@@ -31,6 +31,11 @@ use tokio_rustls::{client::TlsStream, TlsConnector};
 /// Never reaches a server, because the relay replaces it.
 const NOBODY: &str = "nobody.invalid";
 
+/// How to speak to websites, the best first.
+pub(super) fn protocols() -> Vec<Vec<u8>> {
+    vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+}
+
 /// Everything random in a hello.
 struct Tape {
     random: Mutex<Vec<Vec<u8>>>,
@@ -155,7 +160,7 @@ impl EarlyTls {
             .with_no_client_auth();
         // What a ticket adds to a hello depends on the server.
         config.resumption = Resumption::disabled();
-        config.alpn_protocols = super::origins::protocols();
+        config.alpn_protocols = protocols();
         Ok(Self(Arc::new(config)))
     }
 
@@ -183,6 +188,11 @@ impl EarlyTls {
         Ok(bytes)
     }
 
+    /// The hello as the relay sends it to `host`.
+    pub(super) fn renamed(&self, hello: &EarlyHello, host: &str) -> Result<Vec<u8>> {
+        self.write_hello(Head::Playing(hello.tape.clone(), 0), host)
+    }
+
     /// Finishes the connection to `host`. `io` starts with that server's answer to `hello`.
     pub(super) async fn finish<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
@@ -190,7 +200,7 @@ impl EarlyTls {
         host: &str,
         io: S,
     ) -> Result<TlsStream<AlreadySent<S>>> {
-        let sent = self.write_hello(Head::Playing(hello.tape.clone(), 0), host)?;
+        let sent = self.renamed(&hello, host)?;
         let io = AlreadySent { io, sent, at: 0 };
         let name = parse_server_name(host)?;
         let connector = TlsConnector::from(self.0.clone());

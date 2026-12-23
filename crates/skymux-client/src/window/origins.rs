@@ -1,6 +1,6 @@
 //! Connections from this device to websites, encrypted all the way, over the tunnel.
 
-use super::early_hello::{EarlyHello, EarlyTls};
+use super::early_hello::{protocols, EarlyHello, EarlyTls};
 use crate::proxy::bridge_stream;
 use anyhow::{anyhow, Context, Result};
 use bytes::Bytes;
@@ -38,10 +38,6 @@ const CONNECTION_WINDOW: u32 = 15 * 1024 * 1024;
 const MAX_HTTP1_CONNECTIONS: usize = 6;
 /// More hosts than this, and those that are not in use are forgotten.
 const MAX_HOSTS: usize = 512;
-
-pub(super) fn protocols() -> Vec<Vec<u8>> {
-    vec![b"h2".to_vec(), b"http/1.1".to_vec()]
-}
 
 #[derive(Debug, Clone)]
 pub(super) enum OriginError {

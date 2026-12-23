@@ -1,7 +1,7 @@
 //! Answers the requests of the browser window.
 
-use super::origins::{Body, BoxError, OriginError};
-use super::Window;
+use super::ahead::Ahead;
+use super::origins::{Body, BoxError, OriginError, Origins};
 use anyhow::Result;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -12,8 +12,9 @@ use hyper::server::conn::http2;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use std::collections::HashSet;
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
 use tracing::debug;
@@ -38,21 +39,44 @@ const HOP_BY_HOP: [HeaderName; 6] = [
     header::ALT_SVC,
 ];
 
+/// What the connections of one window share.
+pub(super) struct Sites {
+    pub(super) origins: Arc<Origins>,
+    pub(super) ahead: Arc<Ahead>,
+    /// Hosts that the browser connects to by itself.
+    left_alone: Mutex<HashSet<String>>,
+}
+
+impl Sites {
+    pub(super) fn new(origins: Arc<Origins>) -> Self {
+        Self {
+            origins,
+            ahead: Arc::default(),
+            left_alone: Mutex::default(),
+        }
+    }
+
+    pub(super) fn left_alone(&self) -> MutexGuard<'_, HashSet<String>> {
+        let hosts = self.left_alone.lock();
+        hosts.unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// One connection of the browser, to one host.
 struct Visit {
-    window: Arc<Window>,
+    sites: Arc<Sites>,
     host: String,
     /// Asks the browser to connect again.
     leave: Notify,
 }
 
 pub(super) async fn serve(
-    window: Arc<Window>,
+    sites: Arc<Sites>,
     browser: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     host: String,
 ) -> Result<()> {
     let visit = Arc::new(Visit {
-        window,
+        sites,
         host,
         leave: Notify::new(),
     });
@@ -99,16 +123,12 @@ impl Visit {
         let is_page = head.method == Method::GET
             && has(&head.headers, "sec-fetch-mode", "navigate")
             && has(&head.headers, "sec-fetch-dest", "document");
-        let window = &self.window;
+        let sites = &self.sites;
         if is_page {
-            let (ahead, origins) = (&window.ahead, &window.origins);
+            let (ahead, origins) = (&sites.ahead, &sites.origins);
             ahead.page_opened(&self.host, &head.headers, origins);
         } else if head.method == Method::GET {
-            if let Some(answer) = window
-                .ahead
-                .take(&head.uri.to_string(), &head.headers)
-                .await
-            {
+            if let Some(answer) = sites.ahead.take(&head.uri.to_string(), &head.headers).await {
                 return for_browser(answer);
             }
         }
@@ -144,11 +164,11 @@ impl Visit {
 
     async fn ask(&self, head: request::Parts, body: Body) -> Result<Response<Body>, OriginError> {
         let request = Request::from_parts(head, body);
-        self.window.origins.send(&self.host, request).await
+        self.sites.origins.send(&self.host, request).await
     }
 
     fn leave(&self) -> bool {
-        let is_new = self.window.left_alone().insert(self.host.clone());
+        let is_new = self.sites.left_alone().insert(self.host.clone());
         self.leave.notify_one();
         is_new
     }

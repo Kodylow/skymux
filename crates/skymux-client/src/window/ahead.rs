@@ -216,12 +216,7 @@ impl Ahead {
                     tx
                 };
                 let load = pace.asked(file.kind);
-                let (origins, page) = (origins.clone(), page.clone());
-                tokio::spawn(async move {
-                    if let Err(e) = fetch(&origins, &page, &file, load, answer).await {
-                        debug!("a file asked for ahead did not load: {e:#}");
-                    }
-                });
+                spawn_fetch(origins.clone(), page.clone(), file, load, answer);
             }
         }
         reading.await?
@@ -387,6 +382,20 @@ impl Drop for Load {
     }
 }
 
+fn spawn_fetch(
+    origins: Arc<Origins>,
+    page: Arc<Page>,
+    file: AheadFile,
+    load: Load,
+    answer: oneshot::Sender<Answer>,
+) {
+    tokio::spawn(async move {
+        if let Err(e) = fetch(&origins, &page, &file, load, answer).await {
+            debug!("a file asked for ahead did not load: {e:#}");
+        }
+    });
+}
+
 async fn fetch(
     origins: &Arc<Origins>,
     page: &Page,
@@ -541,5 +550,118 @@ impl hyper::body::Body for HeldBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         self.0.poll_recv(cx)
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    pub(in crate::window) fn file(url: &str, kind: FileKind) -> AheadFile {
+        AheadFile {
+            url: url.to_string(),
+            kind,
+            cors: false,
+        }
+    }
+
+    impl Ahead {
+        /// Asks for one file without a relay to name it.
+        pub(in crate::window) fn ask_now(
+            &self,
+            file: AheadFile,
+            site: &str,
+            headers: &HeaderMap,
+            origins: &Arc<Origins>,
+        ) {
+            let page = Page {
+                site: site.to_string(),
+                headers: headers.clone(),
+                is_mobile: false,
+            };
+            let (tx, rx) = oneshot::channel();
+            let mut state = self.state();
+            state.waiting.insert(file.url.clone(), Wait::Asked(rx));
+            let load = Pace::new(Duration::from_millis(100)).asked(file.kind);
+            spawn_fetch(origins.clone(), Arc::new(page), file, load, tx);
+        }
+    }
+
+    fn head(headers: &[(&'static str, &str)]) -> response::Parts {
+        let mut response = hyper::Response::new(());
+        for (name, value) in headers {
+            let value = HeaderValue::from_str(value).unwrap();
+            response.headers_mut().append(*name, value);
+        }
+        response.into_parts().0
+    }
+
+    #[test]
+    fn only_what_everyone_gets_is_kept() {
+        for (control, expected) in [
+            ("max-age=60", true),
+            ("public, max-age=31536000, immutable", true),
+            ("private, max-age=60", false),
+            ("max-age=60, no-store", false),
+            ("no-cache", false),
+            ("max-age=0", false),
+            ("max-age=0, s-maxage=60", true),
+            ("public", false),
+        ] {
+            let head = head(&[("cache-control", control)]);
+            assert_eq!(may_be_kept(&head), expected, "{control}");
+        }
+        assert!(!may_be_kept(&head(&[])));
+        // It starts to follow whoever got it.
+        let cookie = [("cache-control", "max-age=60"), ("set-cookie", "id=1")];
+        assert!(!may_be_kept(&head(&cookie)));
+        let mut missing = head(&[("cache-control", "max-age=60")]);
+        missing.status = StatusCode::NOT_FOUND;
+        assert!(!may_be_kept(&missing));
+    }
+
+    #[test]
+    fn an_answer_fits_only_the_request_it_would_have_had() {
+        let fits = |vary: &str, asked: &[(&'static str, &str)], wanted: &[(&'static str, &str)]| {
+            let answer = Answer {
+                asked: head(asked).headers,
+                head: head(&[("vary", vary)]),
+                body: HeldBody(mpsc::channel(1).1),
+            };
+            answers(&answer, &head(wanted).headers)
+        };
+        assert!(fits("", &[], &[("cookie", "a=1")]));
+        assert!(!fits("Accept, Cookie", &[], &[("cookie", "a=1")]));
+        assert!(fits("Accept", &[("accept", "x")], &[("accept", "x")]));
+        assert!(!fits("accept", &[("accept", "x")], &[("accept", "y")]));
+        assert!(!fits("*", &[], &[]));
+        assert!(!fits("", &[], &[("origin", "https://a.example")]));
+        assert!(!fits("", &[], &[("authorization", "Bearer x")]));
+        assert!(!fits("", &[], &[("if-none-match", "x")]));
+    }
+
+    #[test]
+    fn a_slow_link_is_not_flooded() {
+        // The first round trip brings nothing on any link.
+        assert_eq!(allowed(0.0, 0), FIRST_ROUND);
+        assert_eq!(allowed(1.0, 0), 2 * FIRST_ROUND);
+        // Then 27 KB in a round trip is what a link of 0.36 Mbps carries.
+        assert!(allowed(2.5, 27 * 1024) < FIRST_ROUND);
+        assert!(allowed(2.5, 400 * 1024) >= 800 * 1024);
+    }
+
+    #[test]
+    fn a_file_counts_until_it_has_arrived() {
+        let pace = Pace::new(Duration::from_millis(100));
+        let mut first = pace.asked(FileKind::Script);
+        let second = pace.asked(FileKind::Style);
+        first.arrived(100 * 1024);
+        let expected = || pace.expected.load(Ordering::Relaxed);
+        assert_eq!(expected(), 12 * 1024);
+        drop(second);
+        assert_eq!(expected(), 0);
+        drop(first);
+        assert_eq!(expected(), 0);
+        assert_eq!(pace.arrived.load(Ordering::Relaxed), 100 * 1024);
     }
 }

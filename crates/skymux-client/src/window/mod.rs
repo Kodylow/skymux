@@ -19,22 +19,23 @@ mod early_hello;
 mod identity;
 mod origins;
 mod serve;
+#[cfg(test)]
+mod tests;
 
 use crate::app_stream::AppStream;
 use crate::proxy::{bridge_stream, HttpClient, PlainRequest, Route};
-use ahead::Ahead;
 use anyhow::{Context as _, Result};
 use identity::Identity;
 use origins::Origins;
 use rustls::pki_types::{pem::PemObject, CertificateDer};
 use rustls::server::Acceptor;
 use rustls::RootCertStore;
+use serve::Sites;
 use skymux_core::{CarrierPool, MuxStream};
-use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
@@ -46,11 +47,8 @@ const HTTPS: u16 = 443;
 
 /// Sends the traffic of one browser window, as [`Route`] of a proxy of its own.
 pub(crate) struct Window {
-    origins: Arc<Origins>,
-    ahead: Arc<Ahead>,
+    sites: Arc<Sites>,
     identity: Identity,
-    /// Hosts that the browser connects to by itself.
-    left_alone: Mutex<HashSet<String>>,
 }
 
 impl Window {
@@ -64,22 +62,19 @@ impl Window {
                 roots.add(certificate?)?;
             }
         }
+        Self::trusting(pool, roots)
+    }
+
+    fn trusting(pool: Arc<CarrierPool>, roots: RootCertStore) -> Result<Self> {
         Ok(Self {
-            origins: Origins::new(pool, roots)?,
-            ahead: Arc::default(),
+            sites: Arc::new(Sites::new(Origins::new(pool, roots)?)),
             identity: Identity::new()?,
-            left_alone: Mutex::default(),
         })
     }
 
     /// The hash of the window's key, in the form that Chrome takes.
     pub(crate) fn key_hash(&self) -> &str {
         &self.identity.key_hash
-    }
-
-    fn left_alone(&self) -> MutexGuard<'_, HashSet<String>> {
-        let hosts = self.left_alone.lock();
-        hosts.unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn pass_through<S: AppStream>(
@@ -89,7 +84,7 @@ impl Window {
         host: &str,
         port: u16,
     ) -> Result<()> {
-        let tunnel = self.origins.pool().open_stream(host, port).await?;
+        let tunnel = self.sites.origins.pool().open_stream(host, port).await?;
         bridge_stream(local, tunnel, Some(first)).await
     }
 }
@@ -100,11 +95,17 @@ impl Route for Window {
 
     async fn dial(self: &Arc<Self>, host: &str, port: u16) -> Result<Self::Conn> {
         if port != HTTPS {
-            return self.origins.pool().open_stream(host, port).await.map(Some);
+            return self
+                .sites
+                .origins
+                .pool()
+                .open_stream(host, port)
+                .await
+                .map(Some);
         }
-        if !self.left_alone().contains(host) {
+        if !self.sites.left_alone().contains(host) {
             // Its own first message takes the browser a few milliseconds.
-            self.origins.prepare(host);
+            self.sites.origins.prepare(host);
         }
         Ok(None)
     }
@@ -128,12 +129,13 @@ impl Route for Window {
         };
         let reading = read_hello(&mut local.reader, &mut early);
         let is_ours = tokio::time::timeout(HELLO_TIMEOUT, reading).await?;
-        if !is_ours || self.left_alone().contains(host) {
+        if !is_ours || self.sites.left_alone().contains(host) {
             return self.pass_through(local, early, host, port).await;
         }
         let tls = self.identity.acceptor(host)?;
         local.unread = early;
-        serve::serve(self, tls.accept(local).await?, host.to_string()).await
+        let browser = tls.accept(local).await?;
+        serve::serve(self.sites.clone(), browser, host.to_string()).await
     }
 
     async fn plain_http(
@@ -143,7 +145,8 @@ impl Route for Window {
         conn: Self::Conn,
     ) -> Result<()> {
         let tunnel = conn.context("encrypted sites are not asked in plain text")?;
-        self.origins
+        self.sites
+            .origins
             .pool()
             .clone()
             .plain_http(client, request, tunnel)
