@@ -1,7 +1,7 @@
 //! Receives one page from the relay.
 
 use super::page::PageWriter;
-use super::pictures::{Arriving, Pictures};
+use super::pictures::{Arriving, Picture, Pictures};
 use super::sealed::{SealedError, SealedExpress, SealedPage};
 use crate::config::ExpressLoader;
 use crate::pack_list::Browser;
@@ -9,9 +9,13 @@ use anyhow::{bail, Result};
 use bytes::Buf;
 use ring::rand::{SecureRandom, SystemRandom};
 use skymux_core::{CarrierPool, MuxStream, StreamEvent};
-use skymux_proto::express::{ExpressReply, ExpressRequest, COMING, DOCUMENT, REPLY};
+use skymux_proto::express::{
+    read_picture_address, ExpressReply, ExpressRequest, COMING, DOCUMENT, REPLY,
+};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -100,30 +104,6 @@ impl ExpressRoute {
     }
 }
 
-/// A picture as the browser gets it. Without a body if it could not be loaded.
-#[derive(Default)]
-pub(super) struct Picture {
-    pub(super) kind: String,
-    pub(super) body: Vec<u8>,
-}
-
-impl Picture {
-    /// Reads a type, a line break and a picture.
-    pub(super) fn read(answer: &[u8]) -> Self {
-        let read = || {
-            let end = answer.iter().position(|b| *b == b'\n')?;
-            let kind = std::str::from_utf8(&answer[..end]).ok()?;
-            let is_plain = |c: char| c.is_ascii_alphanumeric() || "/+-.".contains(c);
-            let fits = kind.starts_with("image/") && kind.chars().all(is_plain);
-            fits.then(|| Self {
-                kind: kind.to_string(),
-                body: answer[end + 1..].to_vec(),
-            })
-        };
-        read().unwrap_or_default()
-    }
-}
-
 /// Tell the relay that the browser wants the picture at `url`. `None` if it comes with `page`, or
 /// if the relay cannot be reached.
 pub(super) async fn ask_for_picture(
@@ -187,6 +167,73 @@ async fn is_over(arriving: Option<&Arriving<'_>>) {
     match arriving {
         Some(arriving) => arriving.is_over().await,
         None => std::future::pending().await,
+    }
+}
+
+/// Answer the browser's request for the picture that `query` names.
+pub(super) async fn serve_picture(
+    pictures: &Pictures,
+    local: &mut TcpStream,
+    route: &ExpressRoute,
+    query: &str,
+    browser: &Browser,
+) -> anyhow::Result<bool> {
+    let named = pictures
+        .key()
+        .and_then(|key| read_picture_address(&key, query));
+    let Some((name, url)) = named else {
+        return Ok(false);
+    };
+    let place = pictures.place(name);
+    let mut news = place.subscribe();
+    // One that did not load may load now.
+    let is_here = |p: &Option<Arc<Picture>>| p.as_ref().is_some_and(|p| !p.body.is_empty());
+    let here = Some(news.borrow_and_update().clone()).filter(is_here);
+    let picture = if let Some(picture) = here {
+        picture
+    } else {
+        tokio::select! {
+            biased;
+            _ = news.changed() => news.borrow().clone(),
+            picture = fetch_picture(pictures, route, &url, browser) => {
+                if let Some(picture) = &picture {
+                    place.send_replace(Some(picture.clone()));
+                }
+                picture
+            }
+        }
+    };
+    let Some(picture) = picture.filter(|p| !p.body.is_empty()) else {
+        return Ok(false);
+    };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nCache-Control: no-store\r\n\
+         Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox\r\n\
+         X-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        picture.kind,
+        picture.body.len()
+    );
+    local.write_all(head.as_bytes()).await?;
+    local.write_all(&picture.body).await?;
+    Ok(true)
+}
+
+/// Ask the relay for a picture. If it comes with its page, wait for as long as that lasts.
+async fn fetch_picture(
+    pictures: &Pictures,
+    route: &ExpressRoute,
+    url: &str,
+    browser: &Browser,
+) -> Option<Arc<Picture>> {
+    let mut arriving = pictures.arriving.subscribe();
+    loop {
+        let page = *arriving.borrow_and_update();
+        match ask_for_picture(route, page, url, browser).await {
+            Some(picture) => return Some(picture.into()),
+            None if page.is_none() => return None,
+            // The page brings it, unless it ends first.
+            None => arriving.wait_for(|now| *now != page).await.ok()?,
+        };
     }
 }
 

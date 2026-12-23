@@ -29,8 +29,8 @@ use page::{
 };
 use page::{KnownPieces, Output, PageWriter};
 pub(crate) use pictures::Pictures;
-use receive::receive_page;
 pub(crate) use receive::ExpressRoute;
+use receive::{receive_page, serve_picture};
 pub(crate) use recent::RecentPages;
 pub use save::{is_page_saved, SaveError};
 use save::{on_disk, refresh};
@@ -273,11 +273,7 @@ impl LocalPages {
         let reader = browser(request.headers);
         if path == "/picture" {
             if let (true, Some(route)) = (matches!(dest, "" | "image"), &self.route) {
-                if self
-                    .pictures
-                    .serve(&mut local, route, query, &reader)
-                    .await?
-                {
+                if serve_picture(&self.pictures, &mut local, route, query, &reader).await? {
                     return Ok(());
                 }
             }

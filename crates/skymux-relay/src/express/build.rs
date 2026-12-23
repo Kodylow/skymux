@@ -4,7 +4,7 @@ use super::cpu::on_cpu;
 use super::html::{self, Page};
 use super::loader::{Loader, Response};
 use super::pictures::{self, PictureQueue};
-use super::pieces::Known;
+use super::pieces::{Compressor, Known};
 use super::sink::PageSink;
 use super::{browser, css, images};
 use crate::edge::OriginFetcher;
@@ -12,7 +12,6 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use skymux_proto::express::{picture_address, ExpressReply, ExpressRequest};
 use std::collections::VecDeque;
-use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::debug;
@@ -29,28 +28,6 @@ const PREVIEW_WAIT: Duration = Duration::from_millis(300);
 const UNLOADED_CSS: &str = "img{aspect-ratio:auto 3/2}";
 const MAX_CSS_BYTES: usize = 1024 * 1024;
 const RENDERED_TYPE: &str = "text/html; charset=utf-8";
-/// Text that compresses well costs the relay little and saves satellite time.
-const ZSTD_LEVEL: i32 = 12;
-
-/// Compresses the document as one stream, handing over whatever is ready at each flush.
-pub(super) struct Compressor(zstd::stream::write::Encoder<'static, Vec<u8>>);
-
-impl Compressor {
-    fn new() -> std::io::Result<Self> {
-        zstd::stream::write::Encoder::new(Vec::new(), ZSTD_LEVEL).map(Self)
-    }
-
-    pub(super) fn add(&mut self, content: &[u8]) -> std::io::Result<Vec<u8>> {
-        self.0.write_all(content)?;
-        self.0.flush()?;
-        Ok(std::mem::take(self.0.get_mut()))
-    }
-
-    pub(super) fn finish(self) -> std::io::Result<Vec<u8>> {
-        self.0.finish()
-    }
-}
-
 /// Build the page into `sink`. Returns the pictures that are still to be sent, if the client wants
 /// them by themselves. An error is the reply to send instead of a document.
 pub(super) async fn build(

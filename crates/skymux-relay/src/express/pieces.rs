@@ -3,6 +3,7 @@
 use skymux_proto::express::{piece_id, write_bar, write_known_piece, write_new_piece};
 use skymux_proto::express::{ExpressRequest, MAX_KNOWN_PIECES};
 use std::collections::HashMap;
+use std::io::Write;
 
 /// Marks where the client's bar goes. Comments in the page itself are removed.
 pub(super) const BAR_MARK: &str = "<!--skymux-bar-->";
@@ -71,6 +72,28 @@ fn cut(text: &[u8]) -> usize {
         }
     }
     text.len().min(MAX_PIECE)
+}
+
+/// Text that compresses well costs the relay little and saves satellite time.
+const ZSTD_LEVEL: i32 = 12;
+
+/// Compresses the document as one stream, handing over whatever is ready at each flush.
+pub(super) struct Compressor(zstd::stream::write::Encoder<'static, Vec<u8>>);
+
+impl Compressor {
+    pub(super) fn new() -> std::io::Result<Self> {
+        zstd::stream::write::Encoder::new(Vec::new(), ZSTD_LEVEL).map(Self)
+    }
+
+    pub(super) fn add(&mut self, content: &[u8]) -> std::io::Result<Vec<u8>> {
+        self.0.write_all(content)?;
+        self.0.flush()?;
+        Ok(std::mem::take(self.0.get_mut()))
+    }
+
+    pub(super) fn finish(self) -> std::io::Result<Vec<u8>> {
+        self.0.finish()
+    }
 }
 
 #[cfg(test)]

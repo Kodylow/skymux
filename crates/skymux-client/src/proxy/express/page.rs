@@ -1,7 +1,6 @@
 //! Unpacks a page from the relay, for the browser or to keep on this device.
 
-use super::pictures::Pictures;
-use super::receive::Picture;
+use super::pictures::{Picture, Pictures};
 use crate::saved::{SavedPage, StoredPiece, MAX_PAGE_BYTES};
 use anyhow::{anyhow, bail, Result};
 use skymux_proto::express::{piece_id, read_picture_piece, Piece, PieceReader, MAX_KNOWN_PIECES};
