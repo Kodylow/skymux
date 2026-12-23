@@ -92,6 +92,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 - Downloads and uploads carry on when their relay connection is lost, for example when the plane
   changes satellites. They continue over another connection from the last byte that arrived.
 - A download that can't be finished now fails in the browser instead of looking complete.
+- Downloads, uploads and pages use all relay connections at once, so a lost packet on one of them no
+  longer slows the others. Pages go ahead of large files, whichever connection they use.
 
 ## [0.6.8] - 2026-11-29
 
