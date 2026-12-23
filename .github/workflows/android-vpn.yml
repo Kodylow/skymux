@@ -1,16 +1,14 @@
 name: Android VPN
 
-# Opens the app on an emulator, turns the VPN on and checks that apps are online through it. Only
-# changes to the app or to what carries its traffic start it, because it takes about ten minutes.
+# Opens the app on an emulator, turns the VPN on and checks that apps are online through it. Pull
+# requests run it only for the app and the parts of the engine that nothing else here tests with a
+# real VPN, because it takes about eight minutes. devices.yml runs it on main for every engine change.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - "crates/skymux-client/src/**"
-      - "crates/skymux-core/src/**"
       - "crates/skymux-ffi/build.rs"
       - "crates/skymux-ffi/src/**"
-      - "crates/skymux-net/src/**"
-      - "crates/skymux-proto/src/**"
       - "crates/skymux-tun/src/**"
       - "mobile/android/app/**"
       - "mobile/android/OtherApp.java"
@@ -18,9 +16,10 @@ on:
       - "mobile/android/test-vpn.py"
       - ".github/workflows/android-vpn.yml"
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
-  group: android-vpn-${{ github.ref }}
+  group: ${{ github.workflow }}-android-vpn-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -35,6 +34,7 @@ env:
 
 jobs:
   android-vpn:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Every app through the VPN on an emulator
     runs-on: ubuntu-24.04
     timeout-minutes: 40
