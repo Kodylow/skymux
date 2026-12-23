@@ -31,6 +31,8 @@ async fn upload_and_download_on_one_stream_do_not_deadlock() {
     let config = ClientListenConfig {
         socks_listen: free_addr().await.to_string(),
         http_listen: http_addr.to_string(),
+        accel_listen: None,
+        control_listen: None,
         ..ClientListenConfig::default()
     };
     serve(run_client_listeners(pool, config)).await;

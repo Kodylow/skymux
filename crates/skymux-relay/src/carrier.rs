@@ -11,14 +11,14 @@ use bytes::Bytes;
 use rustls::ServerConfig;
 use skymux_proto::flow::RECV_QUEUE_FRAMES;
 use skymux_proto::{
-    read_frame, tune_tcp_stream, write_frame, Frame, FrameType, BULK_QUEUE_FRAMES, HEADER_LEN,
-    PROTO_MAGIC,
+    read_frame, tune_tcp_stream, write_frame, Frame, FrameType, HostCongestionControl,
+    BULK_QUEUE_FRAMES, HEADER_LEN, PROTO_MAGIC,
 };
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Mutex, Semaphore};
@@ -31,6 +31,29 @@ const WRITE_BATCH_LEN: usize = 192 * 1024;
 const READ_BUFFER_LEN: usize = 32 * 1024;
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
+/// Log the congestion control in use. Without BBR, ordinary packet loss makes long-distance
+/// connections slow down sharply. `behind_proxy` relays usually have the client's connection
+/// ending at a proxy, so there the host's default is what counts.
+pub(crate) fn report_congestion_control(behind_proxy: bool) -> HostCongestionControl {
+    let cc = HostCongestionControl::detect();
+    let in_use = if behind_proxy {
+        &cc.host_default
+    } else {
+        &cc.skymux
+    };
+    if in_use == "bbr" {
+        info!(skymux = %cc.skymux, host_default = %cc.host_default, "BBR is in use");
+    } else {
+        warn!(
+            skymux = %cc.skymux,
+            host_default = %cc.host_default,
+            "BBR is not in use, so downloads will be slow on links that lose packets. \
+             See \"Speed\" in deploy/README.md"
+        );
+    }
+    cc
+}
+
 /// Accept the next connection, riding out transient failures. Running out of file descriptors
 /// must delay new carriers, not end the relay and every carrier already on it.
 pub(crate) async fn accept_carrier(listener: &TcpListener) -> (TcpStream, SocketAddr) {
@@ -41,6 +64,43 @@ pub(crate) async fn accept_carrier(listener: &TcpListener) -> (TcpStream, Socket
                 warn!(error = %e, "accept failed; retrying");
                 tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
             }
+        }
+    }
+}
+
+/// How long a carrier that used up its frame allowance goes unread. Short enough that pings on it
+/// are still answered in time.
+const FRAME_PAUSE: Duration = Duration::from_millis(25);
+
+/// Bounds the frames handled per second by leaving the rest in the socket, so TCP slows the
+/// sender down. Allows bursts of up to one second's worth.
+struct FramePacer {
+    per_sec: f64,
+    allowance: f64,
+    updated: Instant,
+}
+
+impl FramePacer {
+    /// `per_sec` of 0 means unlimited.
+    fn new(per_sec: u32) -> Self {
+        Self {
+            per_sec: f64::from(per_sec),
+            allowance: f64::from(per_sec),
+            updated: Instant::now(),
+        }
+    }
+
+    async fn admit(&mut self) {
+        if self.per_sec == 0.0 {
+            return;
+        }
+        self.allowance -= 1.0;
+        while self.allowance < 0.0 {
+            tokio::time::sleep(FRAME_PAUSE).await;
+            let now = Instant::now();
+            let earned = (now - self.updated).as_secs_f64() * self.per_sec;
+            self.allowance = (self.allowance + earned).min(self.per_sec);
+            self.updated = now;
         }
     }
 }
@@ -116,6 +176,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
         zero_knowledge = config.zero_knowledge,
         "skymux relay listening"
     );
+    report_congestion_control(false);
 
     loop {
         let (tcp, peer) = accept_carrier(&listener).await;
@@ -282,7 +343,7 @@ where
     let mut edge_tasks = tokio::task::JoinSet::new();
     let mut stream_tasks = tokio::task::JoinSet::new();
     let mut ping_limiter = WindowCounter::new(config.max_pings_per_sec);
-    let mut frame_limiter = WindowCounter::new(config.max_frames_per_sec);
+    let mut frame_pacer = FramePacer::new(config.max_frames_per_sec);
 
     let res = async {
         loop {
@@ -294,9 +355,7 @@ where
                     Err(_) => return Err(anyhow!("carrier evicted: idle read timeout")),
                 }
             };
-            if !frame_limiter.check_and_increment() {
-                return Err(anyhow!("carrier evicted: frame rate limit exceeded"));
-            }
+            frame_pacer.admit().await;
             match frame.frame_type {
                 FrameType::Ping => {
                     if !ping_limiter.check_and_increment() {
