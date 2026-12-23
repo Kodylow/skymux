@@ -1,9 +1,10 @@
 use crate::config::RelayConfig;
 use skymux_net::rate_limit_key;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
+use std::sync::{Arc, Mutex as SyncMutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 struct FailureRecord {
     failures: u32,
@@ -97,6 +98,67 @@ impl IpAuthRateLimiter {
     pub(crate) async fn record_success(&self, ip: IpAddr) {
         let key = rate_limit_key(ip);
         self.entries.lock().await.remove(&key);
+    }
+}
+
+/// Unfinished TLS handshakes one address may have at a time.
+pub(crate) const MAX_HANDSHAKES_PER_ADDRESS: usize = 32;
+
+/// The TLS handshakes in progress at each address, oldest first.
+///
+/// A certificate cannot be guessed, so failed handshakes need no waiting time, which would also
+/// lock out everyone else on the same cabin Wi-Fi. What a stranger can do is leave handshakes
+/// unfinished. Over the limit, the oldest one ends, because a real one takes a few round trips.
+#[derive(Default)]
+pub(crate) struct Handshakes(SyncMutex<HashMap<IpAddr, VecDeque<Arc<Notify>>>>);
+
+impl Handshakes {
+    fn lock(&self) -> MutexGuard<'_, HashMap<IpAddr, VecDeque<Arc<Notify>>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn begin(self: &Arc<Self>, ip: IpAddr) -> Handshake {
+        let key = rate_limit_key(ip);
+        let evicted = Arc::new(Notify::new());
+        let mut all = self.lock();
+        let here = all.entry(key).or_default();
+        if here.len() >= MAX_HANDSHAKES_PER_ADDRESS {
+            if let Some(oldest) = here.pop_front() {
+                oldest.notify_one();
+            }
+        }
+        here.push_back(evicted.clone());
+        Handshake {
+            all: self.clone(),
+            key,
+            evicted,
+        }
+    }
+}
+
+/// One handshake in progress. Drop it when the handshake ends.
+pub(crate) struct Handshake {
+    all: Arc<Handshakes>,
+    key: IpAddr,
+    evicted: Arc<Notify>,
+}
+
+impl Handshake {
+    /// Returns when this handshake has to make room for a newer one.
+    pub(crate) async fn evicted(&self) {
+        self.evicted.notified().await;
+    }
+}
+
+impl Drop for Handshake {
+    fn drop(&mut self) {
+        let mut all = self.all.lock();
+        if let Some(here) = all.get_mut(&self.key) {
+            here.retain(|other| !Arc::ptr_eq(other, &self.evicted));
+            if here.is_empty() {
+                all.remove(&self.key);
+            }
+        }
     }
 }
 
