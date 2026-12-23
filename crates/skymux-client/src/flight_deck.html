@@ -220,6 +220,19 @@ tr:last-child td { border-bottom: 0; }
         <button class="main" type="button" id="speedButton">Check speed</button>
       </section>
 
+      <details class="card" id="expressCard" hidden>
+        <summary><h2>Open a page in Express</h2></summary>
+        <form class="stack" id="expressForm" novalidate>
+          <p class="small muted" id="expressNote">For slow Wi‑Fi. The server loads the page and sends one small copy, so it can read that page. It doesn’t get your sign-ins.</p>
+          <div>
+            <label for="expressInput">Web address</label>
+            <input id="expressInput" type="text" inputmode="url" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="example.com" aria-describedby="expressNote expressMsg" />
+            <p class="small" id="expressMsg" role="alert"></p>
+          </div>
+          <button class="wide" type="submit">Open in Express</button>
+        </form>
+      </details>
+
       <section class="card" id="savedCard" aria-labelledby="savedTitle" hidden>
         <h2 id="savedTitle" class="num"></h2>
         <p class="small muted num" id="savedText"></p>
@@ -467,6 +480,7 @@ function showState(state) {
   $("authCard").hidden = !state.locked;
   $("speedCard").hidden = !state.running;
   if (!state.running) $("savedCard").hidden = true;
+  $("expressCard").hidden = !(state.running && canOpenExpress());
   $("setupCard").hidden = !(state.running && canSetUpDevices());
   const hasDetails = Boolean(latest) && !state.locked && !state.isPrivate;
   $("detailsColumn").hidden = !hasDetails;
@@ -607,6 +621,25 @@ function isLoopbackHost(host) {
 
 function canSetUpDevices() {
   return isLoopbackHost(location.hostname) || Boolean(latest && latest.lan_share && latest.lan_share.enabled);
+}
+
+/** Express pages come from the HTTP proxy on this computer. A browser can't send that proxy a password when it opens a page. */
+function canOpenExpress() {
+  const share = latest && latest.lan_share;
+  return Boolean(share) && isLoopbackHost(location.hostname) && !share.proxy_auth_enabled;
+}
+
+// The server can read a page opened this way, so only a person's own click or Enter may call this.
+function openExpress(event) {
+  event.preventDefault();
+  const address = $("expressInput").value.trim();
+  setText("expressMsg", address ? "" : "Enter a web address first.");
+  if (!address) {
+    $("expressInput").focus();
+    return;
+  }
+  const page = "http://127.0.0.1:" + latest.lan_share.http_port + "/page?url=" + encodeURIComponent(address);
+  window.open(page, "_blank", "noopener");
 }
 
 function formatHostForUrl(host) {
@@ -1019,6 +1052,8 @@ async function pollLoop() {
 /* ---------- wiring ---------- */
 
 $("speedButton").addEventListener("click", checkSpeed);
+$("expressForm").addEventListener("submit", openExpress);
+$("expressInput").addEventListener("input", () => setText("expressMsg", ""));
 $("copyReport").addEventListener("click", (e) => sendReport(e.currentTarget, copyText));
 $("downloadReport").addEventListener("click", (e) => sendReport(e.currentTarget, saveReport));
 $("lanHostInput").addEventListener("input", onLanHostInput);

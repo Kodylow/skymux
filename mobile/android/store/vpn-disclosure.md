@@ -8,7 +8,7 @@ Google Play requires this before Android's VPN prompt. It must appear in normal 
 
 With Boost off, SkyMux connects straight to each site and sends nothing about your browsing to us.
 
-With Boost on, secure web traffic (HTTPS), which is most of what apps use, also goes through a relay server. Calls and everything else go straight out. The relay can see which sites you connect to and how much data moves, but not what is on pages that use HTTPS. We don't keep a history of the sites you visit or sell your data.
+With Boost on, most of that traffic also goes through a relay server. Calls go straight out. The relay can see which sites you connect to and how much data moves, but not what is on pages that use HTTPS, unless you open one in Express. We don't keep a history of the sites you visit or sell your data.
 
 **Link:** Privacy policy
 
