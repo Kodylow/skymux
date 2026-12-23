@@ -35,9 +35,9 @@ use skymux_proto::session::SendHalf;
 use skymux_proto::{Frame, MAX_CHUNK_LEN};
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
-use tokio::sync::{watch, Notify};
+use tokio::sync::{watch, Notify, Semaphore};
 
 const BUILD_DEADLINE: Duration = Duration::from_secs(20);
 /// Ends a page whose reader has stopped reading. A whole page needs under a third of this at
@@ -47,6 +47,10 @@ const MAX_PAGE_LIFETIME: Duration = Duration::from_secs(5 * 60);
 const MAX_PAGES: usize = 32;
 /// Pages one person can have in progress, so that nobody can take them all.
 const MAX_PAGES_PER_OWNER: usize = 4;
+/// Pictures being loaded at once. More wait their turn.
+const MAX_PICTURES: usize = 64;
+/// A browser asks for about six at once, for each page that is loading.
+const MAX_PICTURES_PER_OWNER: usize = 16;
 
 type PageId = [u8; 16];
 
@@ -196,7 +200,7 @@ pub(crate) async fn serve(
         send_reply(&mut out, &ExpressReply::TurnedOff).await
     } else if let Ok(request) = request {
         if request.is_picture {
-            send_picture(&mut out, request, origin).await
+            send_picture(&mut out, request, origin, owner).await
         } else {
             answer(out, request, origin, owner).await
         }
@@ -213,12 +217,31 @@ pub(crate) async fn serve(
     }
 }
 
+/// The owner's places for loading pictures.
+fn picture_places(owner: Owner) -> Arc<Semaphore> {
+    static PLACES: LazyLock<Mutex<HashMap<Owner, Weak<Semaphore>>>> = LazyLock::new(Mutex::default);
+    let mut places = PLACES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(theirs) = places.get(&owner).and_then(Weak::upgrade) {
+        return theirs;
+    }
+    places.retain(|_, theirs| theirs.strong_count() > 0);
+    let theirs = Arc::new(Semaphore::new(MAX_PICTURES_PER_OWNER));
+    places.insert(owner, Arc::downgrade(&theirs));
+    theirs
+}
+
 async fn send_picture(
     out: &mut impl Answer,
     request: ExpressRequest,
     origin: OriginFetcher,
+    owner: Owner,
 ) -> Result<()> {
+    static PLACES: Semaphore = Semaphore::const_new(MAX_PICTURES);
+    let theirs = picture_places(owner);
+    // Their own limit first, so that nobody waits in the shared line more than sixteen times.
+    let places = (theirs.acquire().await?, PLACES.acquire().await?);
     let picture = build::picture(request, origin).await.unwrap_or_default();
+    drop(places);
     let answer = Bytes::from([&[DOCUMENT], &picture[..]].concat());
     for start in (0..answer.len()).step_by(MAX_CHUNK_LEN) {
         out.ready().await;

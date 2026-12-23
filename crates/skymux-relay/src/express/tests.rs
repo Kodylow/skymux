@@ -1,10 +1,11 @@
 //! Express pages over whole carriers.
 
-use super::MAX_PAGES_PER_OWNER;
+use super::{picture_places, MAX_PAGES_PER_OWNER, MAX_PICTURES_PER_OWNER};
 use crate::carrier::handle_carrier;
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::origin::EdgeUpstream;
+use crate::owner::Owner;
 use skymux_net::EgressPolicy;
 use skymux_proto::express::{ExpressReply, ExpressRequest, Piece, PieceReader, DOCUMENT, REPLY};
 use skymux_proto::session::is_counted;
@@ -272,4 +273,14 @@ async fn images_show_small_first_unless_the_page_is_for_later() {
             assert!(sizes[..2].iter().max() < sizes[2..].iter().min());
         }
     }
+}
+
+#[test]
+fn one_person_cannot_take_every_picture_place() {
+    let owner = |name: &str| Owner::Pass(format!("picture-places-{name}"));
+    let first = picture_places(owner("a"));
+    let held: Vec<_> = std::iter::from_fn(|| first.try_acquire().ok()).collect();
+    assert_eq!(held.len(), MAX_PICTURES_PER_OWNER);
+    assert!(picture_places(owner("a")).try_acquire().is_err());
+    assert!(picture_places(owner("b")).try_acquire().is_ok());
 }

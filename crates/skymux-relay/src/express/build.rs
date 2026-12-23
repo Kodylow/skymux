@@ -14,13 +14,10 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Semaphore;
 use tracing::debug;
 use url::Url;
 
 const ACCEPT: &str = "text/html,application/xhtml+xml,image/webp,*/*;q=0.8";
-/// Pictures being loaded at once, for everyone.
-const MAX_PICTURES: usize = 64;
 const MAX_STYLESHEETS: usize = 16;
 /// Imports stand at the start of a stylesheet.
 const IMPORT_SCAN_BYTES: usize = 8 * 1024;
@@ -173,10 +170,8 @@ pub(super) async fn build(
     Ok(())
 }
 
-/// One picture that a browser asked for, after its type and a line break.
+/// One picture that a browser asked for: its type, a line break and the picture.
 pub(super) async fn picture(req: ExpressRequest, origin: OriginFetcher) -> Option<Vec<u8>> {
-    static BUSY: Semaphore = Semaphore::const_new(MAX_PICTURES);
-    let _place = BUSY.acquire().await.ok()?;
     let url = Url::parse(&req.url).ok()?;
     let headers = [
         ("User-Agent", req.user_agent),

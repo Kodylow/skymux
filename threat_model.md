@@ -292,7 +292,8 @@ The result is cleaned like any other page, so it cannot run anything on the read
 
 Express pages cost the relay more than tunnels do. Each is limited to 20 seconds of
 loading, 4 MiB per file and 4 MiB sent, at most 32 are held at once, and page work uses at
-most one thread per core. A browser that runs scripts may use 512 MB. One
+most one thread per core. Pictures that a browser asks for are limited to 16 at once per person
+and 64 in all; more wait. A browser that runs scripts may use 512 MB. One
 runs per 512 MB of memory, behind the relay in priority, and is the first thing the kernel ends
 when memory runs out. The relay holds at most 64 MiB of answers for each, and one larger
 file of up to 16 MiB for all of them together. On a small relay one
