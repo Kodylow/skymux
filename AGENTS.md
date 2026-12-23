@@ -56,6 +56,8 @@ denied, all tests, the release build, the C interface and the security checks.
   the machine. Say what you did not run. Use the `skymux-eval` skill.
 - **This repository is public.** Commit no secret, private address, personal data or detail of
   another project.
+- **Fix forward.** SkyMux isn't released yet. When a name, flag, setting or format changes, change
+  every caller and delete the old form: no aliases, legacy flags or migrations.
 - **Change only what the task needs.** Report other problems you find instead of fixing them in the
   same change.
 
