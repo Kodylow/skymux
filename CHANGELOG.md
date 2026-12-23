@@ -73,6 +73,7 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 
 - Set up your own relay with one command. It gets its own HTTPS certificate, needs no domain name,
   and ends with a pairing code. Run it again to upgrade without pairing your devices again.
+  Add `--express` to let it load Express pages too.
 - The website has a privacy policy page, shown once `SKYMUX_SUPPORT_EMAIL` is set.
 - Monthly passes can be cancelled. The time already paid for is kept.
 - Every release archive includes the licences of the open-source libraries SkyMux is built from.

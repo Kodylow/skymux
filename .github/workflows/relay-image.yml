@@ -1,12 +1,14 @@
 name: Relay image
 
 # Builds and starts the self-hosted relay's container. release.yml also calls this, then publishes
-# the same images. Changes to crates/ or Cargo.lock don't run it: ci.yml covers that
-# code, and this takes about five minutes.
+# the same images. Other changes to crates/ or Cargo.lock don't run it: ci.yml
+# covers that code, and this takes about five minutes. The page browser's jail is here because
+# system constants have other types in Alpine's C library.
 on:
   pull_request:
     paths:
       - "deploy/**"
+      - "crates/skymux-relay/src/express/browser/**"
       - ".github/workflows/relay-image.yml"
   workflow_call:
 
