@@ -285,7 +285,7 @@ impl CarrierPool {
     pub async fn open_stream(&self, host: &str, port: u16) -> Result<MuxStream> {
         let deadline = Instant::now() + OPEN_DEADLINE;
         loop {
-            let carrier = self.wait_for_carrier(deadline, &[]).await?;
+            let carrier = self.wait_for_carrier(deadline, None).await?;
             // An error means the OPEN never left this device, so another carrier can
             // take it. Each failure retires a carrier, so this cannot spin.
             let Ok((mut stream, ok_rx)) = self.open_on(carrier, host, port).await else {
@@ -307,39 +307,44 @@ impl CarrierPool {
     }
 
     /// Open a stream to rescue requests waiting on `stuck` carriers. Waits until all of
-    /// those have stalled or died and another carrier is answering.
+    /// those have stalled or died, and takes a carrier heard from since this call. A handoff
+    /// silences every carrier at once, but their verdicts come at slightly different times,
+    /// so one that is merely not late yet may be just as dead.
     pub async fn open_rescue(
         &self,
         stuck: &[Arc<Carrier>],
         host: &str,
         port: u16,
     ) -> Result<MuxStream> {
-        let deadline = Instant::now() + RESCUE_DEADLINE;
+        let since = Instant::now();
+        let deadline = since + RESCUE_DEADLINE;
         loop {
-            let carrier = self.wait_for_carrier(deadline, stuck).await?;
+            let carrier = self
+                .wait_for_carrier(deadline, Some((stuck, since)))
+                .await?;
             if let Ok((stream, _)) = self.open_on(carrier, host, port).await {
                 return Ok(stream);
             }
         }
     }
 
-    /// The best healthy carrier, waiting for one to connect if there is none. With
-    /// `stuck` carriers, first waits for all of them to stall and takes one that has not.
+    /// The best healthy carrier, waiting for one to connect if there is none. A `rescue`
+    /// names stuck carriers: it first waits for all of them to stall, and only takes a
+    /// carrier heard from since the given time.
     async fn wait_for_carrier(
         &self,
         deadline: Instant,
-        stuck: &[Arc<Carrier>],
+        rescue: Option<(&[Arc<Carrier>], Instant)>,
     ) -> Result<Arc<Carrier>> {
+        let (stuck, heard_since) = rescue.unzip();
         loop {
             // Register before looking, so a carrier that connects in between still wakes us.
             let ready = self.carriers_changed.notified();
             tokio::pin!(ready);
             ready.as_mut().enable();
-            if self.all_stalled(stuck).await {
-                if let Some(c) = self.pick_carrier(None).await {
-                    if stuck.is_empty() || !self.is_stalled(&c).await {
-                        return Ok(c);
-                    }
+            if self.all_stalled(stuck.unwrap_or_default()).await {
+                if let Some(c) = self.pick_carrier(None, heard_since).await {
+                    return Ok(c);
                 }
             }
             if self.last_failure.is_rejected() {
@@ -414,11 +419,11 @@ impl CarrierPool {
         let carrier = match exclude_carrier {
             // A backup leg is only worth sending now.
             Some(_) => self
-                .pick_carrier(exclude_carrier)
+                .pick_carrier(exclude_carrier, None)
                 .await
                 .ok_or_else(|| anyhow!("no healthy carrier available for edge request"))?,
             None => {
-                self.wait_for_carrier(Instant::now() + OPEN_DEADLINE, &[])
+                self.wait_for_carrier(Instant::now() + OPEN_DEADLINE, None)
                     .await?
             }
         };
@@ -448,7 +453,7 @@ impl CarrierPool {
         exclude_carrier: usize,
     ) -> Result<MuxStream> {
         let carrier = self
-            .pick_carrier(Some(exclude_carrier))
+            .pick_carrier(Some(exclude_carrier), None)
             .await
             .ok_or_else(|| anyhow!("no alternate healthy carrier available"))?;
         let (stream, _) = self.open_on(carrier, host, port).await?;

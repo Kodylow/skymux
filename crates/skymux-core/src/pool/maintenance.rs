@@ -104,7 +104,13 @@ fn backoff(failures: u32) -> Duration {
 }
 
 impl CarrierPool {
-    pub(super) async fn pick_carrier(&self, exclude_id: Option<usize>) -> Option<Arc<Carrier>> {
+    /// The best carrier for a new stream. With `heard_since`, only one that is not stalled
+    /// and has shown a sign of life after that time.
+    pub(super) async fn pick_carrier(
+        &self,
+        exclude_id: Option<usize>,
+        heard_since: Option<Instant>,
+    ) -> Option<Arc<Carrier>> {
         let all: Vec<Arc<Carrier>> = self
             .carriers
             .read()
@@ -118,6 +124,11 @@ impl CarrierPool {
         for c in all {
             let (ld, rtt) = c.current_load().await;
             let stalled = self.is_stalled(&c).await;
+            if let Some(since) = heard_since {
+                if stalled || c.load.lock().await.last_rx <= since {
+                    continue;
+                }
+            }
             // Counted from the stream table: a hedged leg that loses is removed from it
             // without ever seeing a first byte, which `inflight_opens` does not notice.
             let unanswered = c

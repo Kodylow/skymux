@@ -316,6 +316,49 @@ async fn watchdog_replaces_only_the_carrier_that_went_silent() {
 }
 
 #[tokio::test]
+async fn rescue_waits_for_a_carrier_that_answers() {
+    let (_relay, pool, mut carriers) = ScriptedRelay::with_pool(|cfg| {
+        cfg.num_carriers = 2;
+        cfg.blackhole_watchdog = true;
+    })
+    .await;
+    let (mut slow, mut quick) = (carriers.remove(0), carriers.remove(0));
+
+    // A slower first answer earns this carrier more patience than the other one.
+    let ping = read_frame(&mut slow.0).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    write_frame(&mut slow.0, &Frame::pong(ping.payload))
+        .await
+        .unwrap();
+    slow.0.flush().await.unwrap();
+
+    let first = pool.open_stream("a.example", 443).await.unwrap();
+    let second = pool
+        .open_stream_excluding("b.example", 443, first.carrier_id())
+        .await
+        .unwrap();
+    let (_, target) = quick.expect(FrameType::Open).await;
+    slow.expect(FrameType::Open).await;
+    let on_quick = if Frame::parse_open(&target).unwrap().0 == "a.example" {
+        &first
+    } else {
+        &second
+    };
+
+    // Let the last answers land. Then both go silent, and the quick one is late first.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let stuck = [on_quick.carrier().clone()];
+    let rescue = pool.open_rescue(&stuck, "rescue.example", 443);
+    tokio::pin!(rescue);
+    let early = tokio::time::timeout(Duration::from_millis(1500), &mut rescue).await;
+    assert!(early.is_err(), "took a carrier that may be just as dead");
+
+    let (rescued, (_, target)) = tokio::join!(rescue, slow.expect(FrameType::Open));
+    rescued.unwrap();
+    assert_eq!(Frame::parse_open(&target).unwrap().0, "rescue.example");
+}
+
+#[tokio::test]
 #[ignore = "known bug: one unread stream stops every stream on its carrier"]
 async fn a_stream_nobody_reads_does_not_block_others() {
     let (_relay, pool, mut carriers) = ScriptedRelay::with_pool(|_| {}).await;
