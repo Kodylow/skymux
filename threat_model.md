@@ -138,8 +138,8 @@ The relay sees each destination host and port, when it was opened and how much w
 sent. With `--allow-edge-tls` and an Edge listener it also sees those requests in
 clear text. That mode is off by default.
 
-With `--express-pages`, also off by default, the relay loads pages that a person opens one
-at a time in Express, and can read those pages. The client sends the address, `User-Agent`
+With `--express-pages`, also off by default, the relay loads pages that a person opens or saves
+in Express, or that they let the client pack, and can read those pages. The client sends the address, `User-Agent`
 and `Accept-Language`, never cookies or the part after `#`, and withholds addresses that
 look like they hold a secret: user info, telling field names, or a long random run in the
 path. That check goes by names and shapes, so it can miss one. Pages are
@@ -212,6 +212,20 @@ update or remove a page. Files are readable by the user's account only. On a com
 of that user can read them or open the list. On a phone, where any app can open the local address,
 the list is served only to the SkyMux app; another app could still ask for one exact address and
 see from the answer whether it was saved.
+
+Packing is off until someone turns it on. The client then asks for pages that nobody tapped: stories
+linked from saved pages and, with a second choice, front pages of sites opened often. The relay can
+read them, and learns from the requests which sites someone returns to. The count behind that choice
+holds site origins and days, stays in the folder of saved pages, and is deleted when the choice or
+packing is turned off. IP addresses, names that only work on a private network and names that look
+random are not counted. Links come from pages that the relay wrote, so the client puts each one through the same
+check for secrets as a typed address, and follows only links to the same site, one step deep. It leaves out
+addresses with words such as `unsubscribe`, `delete` or `confirm`, because opening one can do
+something that nobody asked for. That goes by words, so it can miss one. The relay sends no cookies,
+so what such a link can do is limited to what its address alone allows. A
+website can choose which of its own pages are packed, within 12 per page and the limits on number and
+size. On a phone, another app could ask for a page to be loaded later, as it could already ask for one
+to be saved; the choices, the list and the space used are shown only in the SkyMux app.
 
 The client also keeps pieces of recent Express pages, in memory only and for up to an hour, and
 names them to the relay when the next page of the same site is opened. The relay stores nothing for

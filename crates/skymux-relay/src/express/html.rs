@@ -459,10 +459,15 @@ pub(super) fn simplify(
                 }),
                 element!("html, body", |el| {
                     // Pages that hide themselves until a script has run, or that a box covered.
+                    // Only the window may scroll: a body that also scrolls swallows the first swipe.
                     let style = el.get_attribute("style").unwrap_or_default();
-                    let shown = "visibility:visible!important;opacity:1!important;\
-                                 overflow-y:auto!important";
-                    let _ = el.set_attribute("style", &format!("{style};{shown}"));
+                    let overflow = if el.tag_name() == "html" {
+                        "overflow:visible!important"
+                    } else {
+                        "overflow-y:auto!important"
+                    };
+                    let shown = "visibility:visible!important;opacity:1!important";
+                    let _ = el.set_attribute("style", &format!("{style};{shown};{overflow}"));
                     Ok(())
                 }),
                 element!("body", |el| {
@@ -615,6 +620,16 @@ mod tests {
             !html.contains("JavaScript") && !html.contains("noscript"),
             "{html}"
         );
+    }
+
+    #[test]
+    fn only_the_window_scrolls() {
+        let (html, _) =
+            page("<html style='overflow:hidden'><body style='overflow:hidden'><p>Hi</p>");
+        let root = html.split_once("<body").expect("has a body");
+        assert!(root.0.contains("overflow:visible!important"), "{html}");
+        assert!(root.1.contains("overflow-y:auto!important"), "{html}");
+        assert!(!root.0.contains("overflow-y"), "{html}");
     }
 
     #[test]

@@ -14,6 +14,7 @@ internal object Components {
     const val QUICK_CONNECT = "dev.skymux.background.QuickConnectActivity"
     const val VPN_SERVICE = "dev.skymux.background.SkyMuxVpnService"
     const val FLIGHT_CHECK = "dev.skymux.background.FlightCheckService"
+    const val PACK = "dev.skymux.background.PackService"
     const val FLIGHT_RECEIVER = "dev.skymux.background.FlightReceiver"
 
     /** Opens the app to finish turning on, for example when VPN access has not been granted yet. */

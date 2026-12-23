@@ -109,6 +109,7 @@ impl Pair {
                             recv.data(frame.offset, frame.payload).unwrap();
                         }
                         FrameType::Fin => recv.fin(frame.offset).unwrap(),
+                        FrameType::Call => to.call_changed(frame.offset),
                         _ => {}
                     }
                 }
@@ -255,7 +256,7 @@ async fn first_message_arrives_on_time_though_its_carrier_froze() {
 
 /// Sends 5 MB through a router that carries 625 KB a second, and returns how long that took and how
 /// long data waited in the router on average.
-async fn download_through_router(others: usize) -> (Duration, Duration) {
+async fn download_through_router(others: usize, call: bool) -> (Duration, Duration) {
     let router = Router::new(625_000.0);
     let pair = Pair::new();
     for lane in 0..8 {
@@ -265,6 +266,10 @@ async fn download_through_router(others: usize) -> (Duration, Duration) {
     tokio::time::sleep(Duration::from_secs(1)).await;
     router.other_download(others);
     tokio::time::sleep(Duration::from_secs(1)).await;
+    // The device is the far end, so the sender has to be told.
+    pair.far.set_call(call);
+    tokio::time::sleep(NEAR * 2).await;
+    assert_eq!(pair.near.in_call(), call);
     let send = pair.near.stream(1, 1 << 24, None);
     let sent = body(5_000_000);
     let started = Instant::now();
@@ -285,16 +290,34 @@ async fn download_through_router(others: usize) -> (Duration, Duration) {
 #[tokio::test(start_paused = true)]
 async fn someone_elses_download_leaves_us_a_fair_share() {
     // 150 packets of theirs keep the queue at a third of a second.
-    let (took, _) = download_through_router(150).await;
+    let (took, _) = download_through_router(150, false).await;
     // 8 s without them, so 16 s is half of the link.
     assert!(took < Duration::from_secs(22), "{took:?}");
 }
 
 #[tokio::test(start_paused = true)]
 async fn our_own_download_builds_no_queue() {
-    let (took, wait) = download_through_router(0).await;
+    let (took, wait) = download_through_router(0, false).await;
     assert!(took < Duration::from_secs(9), "{took:?}");
     assert!(wait < Duration::from_millis(60), "{wait:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_download_stays_out_of_the_way_of_a_call() {
+    let (took, wait) = download_through_router(0, true).await;
+    assert!(took < Duration::from_secs(14), "{took:?}");
+    assert!(wait < Duration::from_millis(20), "{wait:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_newest_word_about_a_call_counts() {
+    let outbox = Outbox::new(1 << 24, true);
+    // The call ended, but that overtook the news that it began.
+    outbox.call_changed(2);
+    outbox.call_changed(1);
+    assert!(!outbox.in_call());
+    outbox.call_changed(3);
+    assert!(outbox.in_call());
 }
 
 #[tokio::test(start_paused = true)]

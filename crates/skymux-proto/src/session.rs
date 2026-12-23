@@ -66,6 +66,7 @@ pub fn is_counted(frame_type: FrameType) -> bool {
             | LaneClosed
             | LaneStalled
             | Padding
+            | Call
     )
 }
 
@@ -93,6 +94,7 @@ impl Outbox {
                 padding: 0,
                 probes: 0,
                 rescued: 0,
+                call_changes: 0,
             }),
             max_memory,
             fair: !pages_first,
@@ -156,6 +158,41 @@ impl Outbox {
         let mut st = self.lock();
         st.probes = PROBES;
         st.start_probe();
+    }
+
+    /// Makes room for a call, or stops doing so, and tells the other end to do the same. Calls don't
+    /// go through the outbox, but they wait in the same queues on the way.
+    pub fn set_call(&self, on: bool) {
+        let mut st = self.lock();
+        if st.link.in_call() != on {
+            // Even numbers mean that no call is on.
+            st.call_changes += 1;
+            st.link.set_call(on);
+            st.tell_of_call();
+        }
+    }
+
+    pub fn in_call(&self) -> bool {
+        self.lock().link.in_call()
+    }
+
+    /// Repeats that a call is on, for a relay that knows nothing of the session so far.
+    pub fn repeat_call(&self) {
+        let mut st = self.lock();
+        if st.link.in_call() {
+            st.tell_of_call();
+        }
+    }
+
+    /// The other end sent [`Frame::call`].
+    pub fn call_changed(&self, changes: u64) {
+        let mut st = self.lock();
+        if changes > st.call_changes {
+            st.call_changes = changes;
+            st.link.set_call(changes % 2 == 1);
+            // More may go out than before.
+            st.wake(1);
+        }
     }
 
     /// Bytes on their way over a carrier.

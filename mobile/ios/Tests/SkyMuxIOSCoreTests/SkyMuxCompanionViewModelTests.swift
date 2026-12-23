@@ -160,7 +160,7 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
     }
 
     func testListsAndRemovesSavedPagesOnlyWhileOn() {
-        let page = #"{"url":"https://www.example.com/a?b=1","title":"A","saved_at":1766400000,"bytes":9}"#
+        let page = #"{"url":"https://www.example.com/a?b=1","title":"A","kind":"picked","saved_at":1766400000,"bytes":9}"#
         tunnel.answers[.savedPages] = Data("[\(page)]".utf8)
         tunnel.answers[.removePage("https://www.example.com/a?b=1")] = Data("[]".utf8)
         model.loadSavedPages()
@@ -175,6 +175,44 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         model.loadSavedPages()
         tunnel.move(to: .disconnected)
         XCTAssertEqual(model.savedPages, [])
+    }
+
+    func testPacksOnlyWithAServerAndWhileOn() throws {
+        let list = { (isOn: Bool) in
+            Data(#"""
+            {"is_on":\#(isOn),"links":false,"sites":false,"mobile_data":false,"packed_at":0,"problem":null,
+             "later":[{"url":"https://a.b/","problem":"Gone","tries":1}],"bytes":9,"packed":0}
+            """#.utf8)
+        }
+        tunnel.answers[.packList] = list(false)
+        let on = #"{"choices":{"is_on":true,"links":false,"mobile_data":false,"sites":false}}"#
+        tunnel.answers[.changePackList(on)] = list(true)
+        tunnel.answers[.changePackList(#""remove_packed""#)] = list(false)
+        let later = try JSONSerialization.data(withJSONObject: ["forget_later": "https://a.b/"], options: .sortedKeys)
+        tunnel.answers[.changePackList(String(decoding: later, as: UTF8.self))] = list(true)
+
+        tunnel.move(to: .connected)
+        model.loadPackList()
+        XCTAssertFalse(model.offersPacking, "there is no server to load the pages")
+        try saveServer()
+        tunnel.move(to: .connected)
+        XCTAssertFalse(model.offersPacking)
+        model.loadPackList()
+        XCTAssertTrue(model.offersPacking)
+        XCTAssertNil(model.packList?.packedAt)
+        XCTAssertEqual(model.packList?.later.map(\.problem), ["Gone"])
+
+        var choices = model.packList!.choices
+        choices.isOn = true
+        model.changePackList(.choices(choices))
+        XCTAssertEqual(model.packList?.choices.isOn, true)
+        model.changePackList(.removePacked)
+        XCTAssertEqual(model.packList?.choices.isOn, false)
+        model.changePackList(.forgetLater("https://a.b/"))
+        XCTAssertEqual(model.packList?.choices.isOn, true)
+
+        tunnel.move(to: .disconnected)
+        XCTAssertNil(model.packList)
     }
 
     func testShowsTheLastTripOnlyWhileOffAndForADay() {
@@ -195,6 +233,7 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
     func testEveryMessageReachesTheExtensionWhole() {
         let messages: [SkyMuxProviderMessage] = [
             .status, .diagnostics, .speedCheck, .savedPages, .removePage("https://example.com/a b?c=d"),
+            .packList, .changePackList("\"remove_packed\""),
         ]
         XCTAssertEqual(messages.map { SkyMuxProviderMessage(text: $0.text) }, messages)
         XCTAssertNil(SkyMuxProviderMessage(text: "unknown"))

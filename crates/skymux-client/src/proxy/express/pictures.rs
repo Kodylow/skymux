@@ -3,7 +3,8 @@
 //!
 //! They stay in this device's memory, never on its disk, and are gone when SkyMux stops.
 
-use super::receive::{receive_picture, ExpressRoute, Reader};
+use super::receive::{receive_picture, ExpressRoute};
+use crate::pack_list::Browser;
 use ring::rand::{SecureRandom, SystemRandom};
 use skymux_proto::express::{read_picture_address, PICTURE_PATH};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -114,7 +115,7 @@ impl Pictures {
         local: &mut TcpStream,
         route: &ExpressRoute,
         query: &str,
-        reader: &Reader,
+        reader: &Browser,
     ) -> anyhow::Result<bool> {
         let url = self.key.and_then(|key| read_picture_address(&key, query));
         let Some(url) = url else { return Ok(false) };
@@ -154,7 +155,7 @@ impl Pictures {
         page: u64,
         html: Vec<Vec<u8>>,
         route: ExpressRoute,
-        reader: Reader,
+        reader: Browser,
     ) {
         let Some(key) = self.key else { return };
         self.touch();

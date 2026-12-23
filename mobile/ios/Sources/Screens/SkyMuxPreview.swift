@@ -8,7 +8,7 @@ enum SkyMuxPreview {
         case off, permission, declined, connecting, on, slow, boost, reconnecting, failed
         case boostAway = "boost-away", signIn = "sign-in", noInternet = "no-internet"
         case server, serverError = "server-error", settings
-        case savedPages = "saved-pages", lastTrip = "last-trip"
+        case savedPages = "saved-pages", packing, lastTrip = "last-trip"
     }
 
     /// Read `-SkyMuxPreview <scene>`.
@@ -30,7 +30,7 @@ enum SkyMuxPreview {
             previousTokenStore: PreviewTokenStore(),
             pkiDirURL: FileManager.default.temporaryDirectory
         )
-        let usesServer = [.boost, .boostAway, .reconnecting, .failed, .settings, .savedPages].contains(scene)
+        let usesServer = [.boost, .boostAway, .reconnecting, .failed, .settings, .savedPages, .packing].contains(scene)
         if scene == .settings {
             _ = try? store.saveWsPairing(
                 relayRaw: "wss://home.example.com/mux", serverNameRaw: "home.example.com", authTokenRaw: "preview"
@@ -78,7 +78,7 @@ enum SkyMuxPreview {
         case .slow:
             tunnel.delay = 712
             tunnel.move(to: .connected)
-        case .boost, .savedPages:
+        case .boost, .savedPages, .packing:
             tunnel.delay = 640
             tunnel.healthy = 8
             tunnel.move(to: .connected)
@@ -100,6 +100,7 @@ enum SkyMuxPreview {
         }
         model.refreshEngineStatus()
         if scene == .savedPages { model.loadSavedPages() }
+        if scene == .packing { model.loadPackList() }
         return model
     }
 }
@@ -160,7 +161,17 @@ private final class PreviewTunnel: SkyMuxTunnelControlling {
     func send(_ message: SkyMuxProviderMessage, completion: @escaping (Data?) -> Void) {
         if message == .savedPages {
             completion(Data("""
-            [{"url": "https://example.com/guide", "title": "City guide", "saved_at": 1766400000, "bytes": 48000}]
+            [{"url": "https://example.com/guide", "title": "City guide", "kind": "picked",
+              "saved_at": 1766400000, "bytes": 48000},
+             {"url": "https://example.com/harbor", "title": "The harbor reopens after ten years", "kind": "linked",
+              "saved_at": 1766400000, "bytes": 21000}]
+            """.utf8))
+            return
+        }
+        if message == .packList {
+            completion(Data("""
+            {"is_on": true, "links": true, "sites": false, "mobile_data": false, "packed_at": 1766400000,
+             "problem": null, "later": [{"url": "https://example.com/visa", "problem": null}], "bytes": 69000}
             """.utf8))
             return
         }

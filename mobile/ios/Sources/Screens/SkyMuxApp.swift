@@ -7,7 +7,11 @@ struct SkyMuxApp: App {
 
     var body: some Scene {
         WindowGroup {
-            SkyMuxHomeView(model: model, isShowingSettings: Self.startsInSettings)
+            SkyMuxHomeView(
+                model: model,
+                isShowingSettings: Self.starts(in: .settings),
+                isShowingPacking: Self.starts(in: .packing)
+            )
                 .onOpenURL { model.open($0) }
                 .onChange(of: scenePhase) { phase in
                     // Not on `.inactive`: iOS passes through it for its own paste and VPN prompts.
@@ -18,9 +22,14 @@ struct SkyMuxApp: App {
         }
     }
 
-    private static var startsInSettings: Bool {
+    private enum Sheet: String {
+        case settings, packing
+    }
+
+    /// Only for screenshots.
+    private static func starts(in sheet: Sheet) -> Bool {
         #if DEBUG
-        return SkyMuxPreview.launchScene == .settings
+        return SkyMuxPreview.launchScene?.rawValue == sheet.rawValue
         #else
         return false
         #endif

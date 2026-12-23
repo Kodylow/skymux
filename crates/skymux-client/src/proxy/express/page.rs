@@ -12,12 +12,14 @@ use tokio::net::TcpStream;
 use url::Url;
 
 /// Every page shares this address, so nothing in one may run, or load anything but the pictures
-/// that this proxy fetches for it. Its forms can only ask this proxy for a search. `host` is the proxy's own address as the browser knows it.
+/// that this proxy fetches for it. Its forms can only ask this proxy for a search. `host` is the
+/// proxy's own address as the browser knows it.
 pub(super) fn page_head(host: &str) -> String {
     format!(
         "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\n\
          Content-Type: text/html; charset=utf-8\r\n\
-         Content-Security-Policy: default-src 'none'; img-src data: http://{host}/picture; style-src 'unsafe-inline'; \
+         Content-Security-Policy: default-src 'none'; img-src data: http://{host}/picture; \
+         style-src 'unsafe-inline'; \
          form-action http://{host}/find; base-uri 'none'; frame-ancestors 'none'; \
          sandbox allow-forms allow-top-navigation-by-user-activation\r\n\
          Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
@@ -39,6 +41,15 @@ pub(super) fn escape(s: &str) -> String {
 pub(super) fn local_link(path: &str, url: &str) -> String {
     let url: String = url::form_urlencoded::byte_serialize(url.as_bytes()).collect();
     format!("{path}?url={url}")
+}
+
+/// A button that asks the proxy to do something, about the page at `url` if there is one.
+pub(super) fn post_button(action: &str, url: &str, label: &str, name: &str) -> String {
+    let (url, name) = (escape(url), escape(name));
+    format!(
+        "<form action=\"{action}\" method=\"post\"><input type=\"hidden\" name=\"url\" value=\"{url}\">\
+         <button class=\"second\" aria-label=\"{name}\">{label}</button></form>"
+    )
 }
 
 pub(super) fn describe_age(age: Duration) -> String {
