@@ -4,27 +4,29 @@
 //! The text, layout and image slots go first, then the images, so reading can start after a single
 //! round trip. Scripts, frames, web fonts and unused CSS are left out.
 //!
-//! Each page is built once into memory by a task of its own, and streams read from there. A client
-//! that loses its carrier reads on from where it was over another one.
+//! Each page is built once into memory by a task of its own. The client reads it over several
+//! carriers at once, each a [`Lane`], which take the next chunk in turn. A client that loses a
+//! carrier gets what was on it over another one.
 
 mod build;
 mod css;
 mod html;
 mod images;
+mod lane;
 mod pieces;
 #[cfg(test)]
 mod tests;
 
 use crate::edge::OriginFetcher;
-use bytes::Bytes;
+use lane::Handout;
+pub(crate) use lane::Lane;
 use skymux_proto::express::{ExpressReply, ExpressRequest};
-use skymux_proto::flow::SendCredit;
-use skymux_proto::{Frame, FrameType, MAX_CHUNK_LEN};
+use skymux_proto::{Frame, FrameType};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tokio::sync::{mpsc, watch, Notify};
+use tokio::sync::{watch, Notify};
 
 const BUILD_DEADLINE: Duration = Duration::from_secs(20);
 /// How long a page outlives its last reader, for a client that is changing carriers.
@@ -37,8 +39,6 @@ const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PAGES: usize = 32;
 /// Pages one person can have in progress, so that nobody can take them all.
 const MAX_PAGES_PER_OWNER: usize = 4;
-/// The start of a page that may go ahead of other traffic on the carrier.
-const MAX_URGENT_BYTES: usize = 128 * 1024;
 
 type PageId = [u8; 16];
 
@@ -87,6 +87,7 @@ struct PageState {
 struct PageSink {
     page: watch::Sender<PageState>,
     owner: Owner,
+    handout: Handout,
     /// Ends the page to make room for another.
     evicted: Notify,
 }
@@ -148,18 +149,35 @@ fn make_room(
     true
 }
 
+/// A page someone is reading.
+struct OpenPage {
+    sink: Arc<PageSink>,
+    /// Counts as a reader, which keeps the page.
+    state: watch::Receiver<PageState>,
+}
+
+impl OpenPage {
+    fn new(sink: &Arc<PageSink>) -> Self {
+        Self {
+            sink: sink.clone(),
+            state: sink.page.subscribe(),
+        }
+    }
+}
+
 /// Read a page that is already here, or start building it.
 fn open_page(
     req: ExpressRequest,
     origin: OriginFetcher,
     owner: Owner,
-) -> Result<watch::Receiver<PageState>, ExpressReply> {
+) -> Result<OpenPage, ExpressReply> {
     let id = req.page_id;
     let mut pages = pages();
     if let Some(page) = pages.get(&id) {
-        return Ok(page.page.subscribe());
+        return Ok(OpenPage::new(page));
     }
-    if req.offset > 0 {
+    // A client with nothing may never have reached us, so its page is built now.
+    if req.have.as_ref().is_some_and(|have| !have.is_empty()) {
         return Err(ExpressReply::Failed {
             reason: "The SkyMux server no longer has the rest of this page.".to_string(),
         });
@@ -172,14 +190,15 @@ fn open_page(
     if !make_room(&mut pages, MAX_PAGES, |_| true) {
         return Err(too_busy());
     }
-    let (tx, rx) = watch::channel(PageState::default());
     let sink = Arc::new(PageSink {
-        page: tx,
+        page: watch::Sender::new(PageState::default()),
         owner,
+        handout: Handout::default(),
         evicted: Notify::new(),
     });
     pages.insert(id, sink.clone());
     drop(pages);
+    let opened = OpenPage::new(&sink);
     tokio::spawn(async move {
         let building = async {
             let built =
@@ -206,72 +225,5 @@ fn open_page(
         }
         self::pages().remove(&id);
     });
-    Ok(rx)
-}
-
-/// One stream that carries a page, or the rest of one, to a client.
-pub(crate) struct PageReader {
-    pub(crate) sid: u32,
-    pub(crate) hi_tx: mpsc::Sender<Frame>,
-    pub(crate) lo_tx: mpsc::Sender<Frame>,
-    pub(crate) credit: Arc<SendCredit>,
-    pub(crate) owner: Owner,
-}
-
-impl PageReader {
-    pub(crate) async fn run(self, payload: Bytes, origin: OriginFetcher) {
-        let opened = match serde_json::from_slice::<ExpressRequest>(&payload) {
-            Ok(req) => {
-                let offset = req.offset;
-                open_page(req, origin, self.owner.clone()).map(|page| (page, offset))
-            }
-            Err(_) => Err(ExpressReply::Failed {
-                reason: "The SkyMux server could not read the request.".to_string(),
-            }),
-        };
-        let ended = match opened {
-            Ok((page, offset)) => self.send_page(page, offset).await,
-            Err(reply) => Err(reply),
-        };
-        if let Err(reply) = ended {
-            let _ = self.hi_tx.send(reply_frame(self.sid, &reply)).await;
-        }
-    }
-
-    async fn send_page(
-        &self,
-        mut page: watch::Receiver<PageState>,
-        mut offset: usize,
-    ) -> Result<(), ExpressReply> {
-        let mut used_lo = false;
-        loop {
-            // Waiting for credit first leaves the page in one place instead of in every queue.
-            self.credit.ready().await;
-            let (chunk, urgent) = {
-                let ready = page.wait_for(|p| p.done || p.document.len() > offset).await;
-                let Ok(p) = ready else { return Ok(()) };
-                if let Some(reply) = &p.reply {
-                    return Err(reply.clone());
-                }
-                let rest = p.document.get(offset..).unwrap_or_default();
-                let chunk = Bytes::copy_from_slice(&rest[..rest.len().min(MAX_CHUNK_LEN)]);
-                let text_len = p.text_len.unwrap_or(p.document.len());
-                (chunk, offset < text_len.min(MAX_URGENT_BYTES))
-            };
-            // Once on the bulk queue, always there: a stream's frames must stay in order.
-            used_lo |= !urgent;
-            let tx = if used_lo { &self.lo_tx } else { &self.hi_tx };
-            let finished = chunk.is_empty();
-            let frame = if finished {
-                FrameType::Fin
-            } else {
-                FrameType::Data
-            };
-            offset += chunk.len();
-            self.credit.consume(chunk.len());
-            if tx.send(Frame::new(frame, self.sid, chunk)).await.is_err() || finished {
-                return Ok(());
-            }
-        }
-    }
+    Ok(opened)
 }
