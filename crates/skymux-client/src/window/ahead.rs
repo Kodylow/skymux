@@ -49,8 +49,6 @@ const MAX_SEEN: usize = 20_000;
 /// Bytes to ask for in the first round trip. Eight connections that were idle carry about 100 KB in
 /// it, and a little more than arrives keeps the link busy.
 const FIRST_ROUND: u64 = 160 * 1024;
-/// Round trips in which that doubles, as TCP does.
-const DOUBLINGS: f64 = 3.0;
 /// After that, how much more than what arrived in the last round trip.
 const HEADROOM: u64 = 3;
 /// How often to look whether more may go out.
@@ -249,7 +247,7 @@ impl Ahead {
                 },
                 () = tokio::time::sleep(TICK), if !queue.is_empty() => {}
             }
-            while pace.has_room() {
+            while queue.front().is_some_and(|file| pace.has_room(file.kind)) {
                 let Some(file) = queue.pop_front() else { break };
                 // Otherwise the browser has asked for it by itself.
                 let answer = {
@@ -372,7 +370,7 @@ impl Pace {
         }
     }
 
-    fn has_room(&mut self) -> bool {
+    fn has_room(&mut self, kind: FileKind) -> bool {
         let now = Instant::now();
         let arrived = self.arrived.load(Ordering::Relaxed);
         self.history.push_back((now, arrived));
@@ -380,8 +378,12 @@ impl Pace {
             self.history.pop_front();
         }
         let lately = arrived - self.history[0].1;
-        let rounds = (now - self.started).div_duration_f64(self.round_trip);
-        self.expected.load(Ordering::Relaxed) < allowed(rounds, lately)
+        // On a slow link, an image can hold up the text for seconds.
+        if kind >= FileKind::Image && lately == 0 {
+            return false;
+        }
+        self.expected.load(Ordering::Relaxed)
+            < allowed(self.started.elapsed() < 2 * self.round_trip, lately)
     }
 
     fn asked(&self, kind: FileKind) -> Load {
@@ -401,15 +403,15 @@ impl Pace {
     }
 }
 
-/// Bytes that may be on their way after some round trips, given what arrived in the last one.
-fn allowed(rounds: f64, lately: u64) -> u64 {
+/// Bytes that may be on their way, given what arrived in the last round trip.
+fn allowed(is_opening: bool, lately: u64) -> u64 {
     // The first answers take a round trip, and a slow link shows after another one.
-    let opening = if rounds < 2.0 || lately * HEADROOM >= FIRST_ROUND {
-        (FIRST_ROUND as f64 * rounds.min(DOUBLINGS).exp2()) as u64
+    let least = if is_opening {
+        FIRST_ROUND
     } else {
         FIRST_ROUND / 2
     };
-    opening.max(lately * HEADROOM)
+    least.max(lately * HEADROOM)
 }
 
 /// Counts one file, also when it never arrives.
@@ -701,11 +703,13 @@ pub(super) mod tests {
     #[test]
     fn a_slow_link_is_not_flooded() {
         // The first round trip brings nothing on any link.
-        assert_eq!(allowed(0.0, 0), FIRST_ROUND);
-        assert_eq!(allowed(1.0, 0), 2 * FIRST_ROUND);
+        assert_eq!(allowed(true, 0), FIRST_ROUND);
         // Then 27 KB in a round trip is what a link of 0.36 Mbps carries.
-        assert!(allowed(2.5, 27 * 1024) < FIRST_ROUND);
-        assert!(allowed(2.5, 400 * 1024) >= 800 * 1024);
+        assert!(allowed(false, 27 * 1024) < FIRST_ROUND);
+        assert!(allowed(false, 400 * 1024) >= 800 * 1024);
+        let mut pace = Pace::new(Duration::from_secs(600));
+        assert!(pace.has_room(FileKind::Script));
+        assert!(!pace.has_room(FileKind::Image));
     }
 
     #[test]
