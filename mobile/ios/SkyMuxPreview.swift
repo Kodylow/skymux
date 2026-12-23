@@ -6,7 +6,7 @@ import SwiftUI
 enum SkyMuxPreview {
     enum Scene: String, CaseIterable {
         case off, permission, declined, connecting, on, slow, boost, reconnecting, failed
-        case signIn = "sign-in", noInternet = "no-internet"
+        case boostAway = "boost-away", signIn = "sign-in", noInternet = "no-internet"
         case server, serverError = "server-error", settings
     }
 
@@ -28,7 +28,7 @@ enum SkyMuxPreview {
             tokenStore: PreviewTokenStore(),
             pkiDirURL: FileManager.default.temporaryDirectory
         )
-        let usesServer = [.boost, .reconnecting, .failed, .settings].contains(scene)
+        let usesServer = [.boost, .boostAway, .reconnecting, .failed, .settings].contains(scene)
         if usesServer {
             _ = try? store.saveWsPairing(
                 relayRaw: "wss://relay.example.com/mux",
@@ -72,7 +72,8 @@ enum SkyMuxPreview {
             tunnel.delay = 640
             tunnel.healthy = 8
             tunnel.move(to: .connected)
-        case .reconnecting, .failed:
+        case .reconnecting, .failed, .boostAway:
+            network.pageLoads = scene == .boostAway
             tunnel.healthy = 8
             tunnel.move(to: .connected)
             model.refreshEngineStatus()
@@ -101,9 +102,14 @@ private final class PreviewTokenStore: SkyMuxTokenStore {
 
 private final class PreviewNetwork: SkyMuxNetworkChecking {
     var condition = SkyMuxNetworkCondition.online
+    var pageLoads = false
 
     func check(completion: @escaping (SkyMuxNetworkCondition) -> Void) {
         completion(condition)
+    }
+
+    func loadPageThroughSkyMux(completion: @escaping (Bool) -> Void) {
+        completion(pageLoads)
     }
 }
 

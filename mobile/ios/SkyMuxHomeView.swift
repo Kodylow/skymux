@@ -76,7 +76,7 @@ public struct SkyMuxHomeView: View {
         while isPolling && !Task.isCancelled {
             model.refreshEngineStatus()
             // Look often while something is settling, rarely once it works.
-            let isSettled = model.state == .on || model.state == .boost
+            let isSettled = [.on, .boost, .boostAway].contains(model.state)
             try? await Task.sleep(nanoseconds: isSettled ? 3_000_000_000 : 1_000_000_000)
         }
     }
@@ -128,7 +128,7 @@ public struct SkyMuxHomeView: View {
         switch model.state {
         case .needsPermission: return "hand.raised.fill"
         case .failed: return "exclamationmark.triangle.fill"
-        case .signIn, .slow, .reconnecting: return "wifi.exclamationmark"
+        case .signIn, .slow, .reconnecting, .boostAway: return "wifi.exclamationmark"
         case .noInternet: return "wifi.slash"
         case .boost: return "bolt.fill"
         case .off, .connecting, .on: return nil
@@ -138,7 +138,7 @@ public struct SkyMuxHomeView: View {
     private var stateColor: Color {
         switch model.state {
         case .failed: return SkyColor.danger
-        case .needsPermission, .signIn, .noInternet, .slow, .reconnecting: return SkyColor.caution
+        case .needsPermission, .signIn, .noInternet, .slow, .reconnecting, .boostAway: return SkyColor.caution
         case .off, .connecting, .on, .boost: return SkyColor.accent
         }
     }
@@ -158,7 +158,7 @@ public struct SkyMuxHomeView: View {
         case .signIn:
             Button("Open sign-in page") { openURL(SkyMuxNetworkCheck.pageURL) }
                 .buttonStyle(SkyMuxButtonStyle(isMain: true))
-        case .off, .noInternet, .connecting, .reconnecting, .on, .boost:
+        case .off, .noInternet, .connecting, .reconnecting, .on, .boost, .boostAway:
             EmptyView()
         }
     }
@@ -424,7 +424,7 @@ enum SkyMuxFeedback {
         switch state {
         case .on, .boost, .failed:
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        case .needsPermission, .off, .signIn, .noInternet, .connecting, .reconnecting, .slow:
+        case .needsPermission, .off, .signIn, .noInternet, .connecting, .reconnecting, .slow, .boostAway:
             break
         }
         #endif
