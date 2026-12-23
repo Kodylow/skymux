@@ -101,6 +101,7 @@ pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
         Arc::new(DirectAccelerator::new().allow_loopback()),
         format!("127.0.0.1:{direct_socks_port}"),
         format!("127.0.0.1:{}", free_port()?),
+        None,
     ));
     let socks_port = free_port()?;
     let http_port = free_port()?;

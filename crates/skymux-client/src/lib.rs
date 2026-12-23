@@ -7,6 +7,7 @@ pub mod lan_share;
 pub mod pac;
 pub mod probe;
 mod proxy;
+pub mod saved;
 
 pub use auth::ProxyAuth;
 pub use config::{
@@ -22,6 +23,8 @@ pub use probe::{
     resolve_and_validate_probe_target_with_deadline, run_ab_probe, run_ab_probe_with_policy,
     run_ab_probe_with_policy_and_deadline, validate_egress_addrs, ParsedProbeUrl, ProbeError,
 };
+pub use proxy::express::{is_page_saved, save_page, SaveError};
+pub use saved::SavedPages;
 
 use anyhow::{anyhow, Result};
 use cache::EdgeCache;
@@ -173,12 +176,13 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
         proxy_auth.clone(),
         handle_socks5,
     ));
+    let saved_pages = cfg.saved_pages;
     let http_task = tokio::spawn(accept_loop(
         http_listener,
         slots,
         pool.clone(),
         proxy_auth.clone(),
-        handle_http,
+        move |local, route, auth| handle_http(local, route, auth, saved_pages.clone()),
     ));
 
     let (accel_bound_addr, _accel_task) = if let Some((accel_listener, bound)) = accel_listener {

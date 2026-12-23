@@ -11,6 +11,7 @@ mod build;
 mod css;
 mod html;
 mod images;
+mod pieces;
 #[cfg(test)]
 mod tests;
 

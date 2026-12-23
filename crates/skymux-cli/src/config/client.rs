@@ -1,5 +1,6 @@
 use super::{is_non_loopback_listen_addr, resolve_secret_value};
 use crate::args::ConnectArgs;
+use crate::saved;
 use anyhow::{anyhow, Result};
 use skymux_client::{ClientListenConfig, ProxyAuth};
 use skymux_net::build_https_server_tls_config;
@@ -59,6 +60,7 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientLi
             http_listen,
             accel_listen,
             control_listen: Some(shared(&args.control_listen)),
+            saved_pages: saved::pages(),
             proxy_auth,
             lan_share: sharing.lan_share,
             control_auth_token,

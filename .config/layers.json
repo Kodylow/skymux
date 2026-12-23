@@ -19,7 +19,7 @@
     },
     "skymux-client": {
       "layer": "Features",
-      "modules": [["auth"], ["cache"], ["lan_share"], ["pac"], ["config"], ["proxy"], ["direct"], ["probe"], ["control"]]
+      "modules": [["auth"], ["cache"], ["lan_share"], ["pac"], ["saved"], ["config"], ["proxy"], ["direct"], ["probe"], ["control"]]
     },
     "skymux-eval": {
       "layer": "Products",

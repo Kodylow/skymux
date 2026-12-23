@@ -4,6 +4,7 @@ use super::DirectAccelerator;
 use crate::proxy::http::{dial, handle_http, Body, HttpClient, PlainRequest};
 use crate::proxy::socks5::handle_socks5;
 use crate::proxy::{accept_loop, read_proxy_head, Route};
+use crate::saved::SavedPages;
 use anyhow::Result;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -94,6 +95,7 @@ pub async fn run_direct_listeners(
     accel: Arc<DirectAccelerator>,
     socks_listen: String,
     http_listen: String,
+    saved_pages: Option<SavedPages>,
 ) -> Result<()> {
     let socks_listener = TcpListener::bind(&socks_listen).await?;
     let http_listener = TcpListener::bind(&http_listen).await?;
@@ -114,7 +116,13 @@ pub async fn run_direct_listeners(
             None,
             handle_socks5
         ),
-        accept_loop(http_listener, slots, accel, None, handle_http),
+        accept_loop(
+            http_listener,
+            slots,
+            accel,
+            None,
+            move |local, route, auth| handle_http(local, route, auth, saved_pages.clone())
+        ),
     );
     Ok(())
 }

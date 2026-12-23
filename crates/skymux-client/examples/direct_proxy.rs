@@ -18,7 +18,7 @@ async fn main() -> anyhow::Result<()> {
     let mut stdin = tokio::io::stdin();
     let mut sink = Vec::new();
     tokio::select! {
-        r = run_direct_listeners(accel.clone(), socks, http) => r?,
+        r = run_direct_listeners(accel.clone(), socks, http, None) => r?,
         r = stdin.read_to_end(&mut sink) => { r?; }
     }
     println!("{}", serde_json::to_string(&accel.metrics())?);

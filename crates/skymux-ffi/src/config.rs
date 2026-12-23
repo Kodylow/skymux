@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use skymux_client::ClientListenConfig;
+use skymux_client::{ClientListenConfig, SavedPages};
 use skymux_core::PoolConfig;
 use skymux_net::parse_spki_pin_sha256;
 use std::net::SocketAddr;
@@ -41,6 +41,8 @@ pub(crate) struct FfiConfig {
     pub(crate) control_listen: Option<String>,
     #[serde(default)]
     pub(crate) control_auth_token: Option<String>,
+    #[serde(default)]
+    pub(crate) saved_pages_dir: Option<PathBuf>,
 }
 
 impl Drop for FfiConfig {
@@ -75,6 +77,7 @@ pub(crate) enum StartPlan {
     Direct {
         socks_listen: String,
         http_listen: String,
+        saved_pages: Option<SavedPages>,
     },
     Relay(Box<RelayStartPlan>),
 }
@@ -140,6 +143,12 @@ impl FfiConfig {
                 .is_empty()
     }
 
+    /// Unlisted, because every app on a phone can open the local web page.
+    fn saved_pages(&self) -> Option<SavedPages> {
+        let dir = self.saved_pages_dir.as_ref()?;
+        Some(SavedPages::new(dir).unlisted())
+    }
+
     fn into_start_plan(mut self) -> anyhow::Result<StartPlan> {
         self.validate_listeners()?;
 
@@ -147,6 +156,7 @@ impl FfiConfig {
             return Ok(StartPlan::Direct {
                 socks_listen: self.socks_listen.clone(),
                 http_listen: self.http_listen.clone(),
+                saved_pages: self.saved_pages(),
             });
         }
 
@@ -212,6 +222,7 @@ impl FfiConfig {
             http_listen: self.http_listen.clone(),
             accel_listen: accel_listen.clone(),
             control_listen: self.control_listen.take(),
+            saved_pages: self.saved_pages(),
             control_auth_token: self
                 .control_auth_token
                 .take()

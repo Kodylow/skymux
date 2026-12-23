@@ -132,6 +132,14 @@ with no scripts, forms or network loads, and never passes on headers or a redire
 non-web address from the relay. It answers only requests whose `Host` is that address and
 which a browser marks as opening a document.
 
+A reader can save Express pages on the device. The relay stores nothing for this: an update
+names the pieces the device holds by 48-bit hashes, which tell the relay how much of the page the
+reader has seen before. Only a form on the client's own page, checked by its `Origin`, can save,
+update or remove a page. Files are readable by the user's account only. On a computer, any program
+of that user can read them or open the list. On a phone, where any app can open the local address,
+the list is served only to the SkyMux app; another app could still ask for one exact address and
+see from the answer whether it was saved.
+
 ### Elevation of Privilege / SSRF
 
 Every caller-influenced outbound connection from the relay, and every diagnostics

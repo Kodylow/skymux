@@ -4,8 +4,9 @@ mod marshal;
 mod runtime;
 
 pub use abi::{
-    skymux_diagnostics_json, skymux_free_string, skymux_last_error, skymux_network_event,
-    skymux_run_ab_probe, skymux_start, skymux_status_json, skymux_stop,
+    skymux_diagnostics_json, skymux_free_string, skymux_is_page_saved, skymux_last_error,
+    skymux_network_event, skymux_remove_saved_page, skymux_run_ab_probe, skymux_save_page,
+    skymux_saved_pages_json, skymux_start, skymux_status_json, skymux_stop,
 };
 
 #[cfg(test)]
@@ -227,5 +228,37 @@ mod tests {
         let err = take_last_error().unwrap_or_default();
         assert!(err.contains("cannot listen on"), "unexpected error: {err}");
         assert!(skymux_status_json().is_null());
+    }
+
+    #[test]
+    fn saved_pages_are_listed_in_ascii_and_removed_without_an_engine() {
+        let _guard = lock_ffi_tests();
+        let dir = std::env::temp_dir().join(format!("skymux-ffi-saved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let info = "{\"url\":\"https://a.b/\",\"title\":\"Kafé ✈️ 🛫\",\"saved_at\":5}\n";
+        std::fs::write(dir.join("x.page"), info).unwrap();
+        let c_dir = CString::new(dir.to_str().unwrap()).unwrap();
+        let url = CString::new("https://a.b/").unwrap();
+        let empty = CString::new("").unwrap();
+
+        let list = unsafe { skymux_saved_pages_json(c_dir.as_ptr()) };
+        let json = unsafe { CStr::from_ptr(list) }
+            .to_str()
+            .unwrap()
+            .to_string();
+        unsafe { skymux_free_string(list) };
+        assert!(json.is_ascii(), "{json}");
+        let pages: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(pages[0]["title"], "Kafé ✈️ 🛫");
+        assert_eq!(pages[0]["bytes"], info.len());
+
+        unsafe {
+            assert_eq!(skymux_is_page_saved(c_dir.as_ptr(), url.as_ptr()), 0);
+            assert_eq!(skymux_remove_saved_page(c_dir.as_ptr(), url.as_ptr()), 0);
+            assert!(skymux_is_page_saved(std::ptr::null(), url.as_ptr()) < 0);
+            let saved = skymux_save_page(url.as_ptr(), empty.as_ptr(), empty.as_ptr());
+            assert_eq!(saved, 1, "nothing is running");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

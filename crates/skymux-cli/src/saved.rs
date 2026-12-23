@@ -3,6 +3,7 @@
 use crate::private_file::write_private_file;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use skymux_client::SavedPages;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -12,11 +13,20 @@ pub(crate) struct SavedRelay {
     pub(crate) auth_token: String,
 }
 
-fn saved_path() -> Result<PathBuf> {
+fn config_dir() -> Result<PathBuf> {
     let home = std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .context("can't find your home folder. Set HOME, or pass --relay and a token")?;
-    Ok(PathBuf::from(home).join(".config/skymux/relay.json"))
+    Ok(PathBuf::from(home).join(".config/skymux"))
+}
+
+fn saved_path() -> Result<PathBuf> {
+    Ok(config_dir()?.join("relay.json"))
+}
+
+/// Where pages saved for the flight are kept, if there is a home folder.
+pub(crate) fn pages() -> Option<SavedPages> {
+    Some(SavedPages::new(config_dir().ok()?.join("pages")))
 }
 
 pub(crate) fn load() -> Result<Option<SavedRelay>> {

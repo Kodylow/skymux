@@ -2,7 +2,8 @@ use crate::config::{parse_start_plan, RelayStartPlan, RelayTransport, StartPlan}
 use crate::marshal::set_last_error;
 use skymux_client::direct::{run_direct_listeners, DirectAccelerator};
 use skymux_client::{
-    compare_with_direct, run_ab_probe, run_client_listeners, DEFAULT_PROBE_TIMEOUT,
+    compare_with_direct, run_ab_probe, run_client_listeners, SaveError, SavedPages,
+    DEFAULT_PROBE_TIMEOUT,
 };
 use skymux_core::{CarrierPool, DeviceEvent};
 use skymux_net::{build_client_tls_config, EgressPolicy};
@@ -53,6 +54,7 @@ struct RunningInstance {
     listener_handle: JoinHandle<()>,
     socks_listen: String,
     accel_listen: Option<String>,
+    saved_pages: Option<SavedPages>,
 }
 
 static STATE: Mutex<Option<RunningInstance>> = Mutex::new(None);
@@ -101,16 +103,20 @@ pub(crate) fn start(cfg_str: &str) -> anyhow::Result<()> {
         StartPlan::Direct {
             socks_listen,
             http_listen,
+            saved_pages,
         } => {
             stop_running_instance();
             ensure_ports_available([socks_listen.as_str(), http_listen.as_str()])?;
             let rt = build_runtime()?;
             let s_listen = socks_listen.clone();
+            let saved = saved_pages.clone();
             let (accel, listener_handle) = rt.block_on(async move {
                 let accel = Arc::new(DirectAccelerator::new());
                 let a_listen = accel.clone();
                 let handle = tokio::spawn(async move {
-                    if let Err(e) = run_direct_listeners(a_listen, s_listen, http_listen).await {
+                    if let Err(e) =
+                        run_direct_listeners(a_listen, s_listen, http_listen, saved).await
+                    {
                         set_last_error(format!("direct listeners stopped: {e}"));
                     }
                 });
@@ -122,6 +128,7 @@ pub(crate) fn start(cfg_str: &str) -> anyhow::Result<()> {
                 listener_handle,
                 socks_listen,
                 accel_listen: None,
+                saved_pages,
             }
         }
         StartPlan::Relay(relay_plan) => {
@@ -144,6 +151,7 @@ pub(crate) fn start(cfg_str: &str) -> anyhow::Result<()> {
                     &key_path,
                 )?),
             };
+            let saved_pages = listen_cfg.saved_pages.clone();
             stop_running_instance();
             ensure_ports_available(
                 [socks_listen.as_str(), listen_cfg.http_listen.as_str()]
@@ -171,6 +179,7 @@ pub(crate) fn start(cfg_str: &str) -> anyhow::Result<()> {
                 listener_handle,
                 socks_listen,
                 accel_listen,
+                saved_pages,
             }
         }
     };
@@ -218,6 +227,27 @@ pub(crate) fn run_ab_probe_json(url: &str, rounds: usize) -> anyhow::Result<Stri
 
     serde_json::to_string_pretty(&run)
         .map_err(|e| anyhow::anyhow!("failed to serialize probe result: {e}"))
+}
+
+/// Save a page on this device. `Err(None)` when the engine has no relay to load it through, or was
+/// started without a folder for saved pages.
+pub(crate) fn save_page(
+    url: &str,
+    user_agent: &str,
+    accept_language: &str,
+) -> Result<(), Option<SaveError>> {
+    let (handle, pool, saved) = match &*state_lock() {
+        Some(RunningInstance {
+            rt,
+            backend: RunningBackend::Relay(pool),
+            saved_pages: Some(saved),
+            ..
+        }) => (rt.handle().clone(), pool.clone(), saved.clone()),
+        _ => return Err(None),
+    };
+    // The lock is free again here, so status calls don't wait for the page.
+    let saving = skymux_client::save_page(&pool, &saved, url, user_agent, accept_language);
+    handle.block_on(saving).map_err(Some)
 }
 
 pub(crate) fn stop() {

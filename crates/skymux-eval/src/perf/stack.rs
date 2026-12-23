@@ -173,6 +173,7 @@ impl Stack {
                 Arc::new(DirectAccelerator::new()),
                 direct_socks.to_string(),
                 direct_http.to_string(),
+                None,
             ));
             listening(socks).await?;
             listening(direct_socks).await?;

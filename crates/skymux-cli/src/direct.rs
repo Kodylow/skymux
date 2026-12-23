@@ -4,6 +4,7 @@ use crate::config::is_non_loopback_listen_addr;
 use anyhow::{anyhow, Context, Result};
 use skymux_client::direct::{run_direct_listeners, DirectAccelerator};
 use skymux_client::pac::proxy_pac;
+use skymux_client::SavedPages;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -23,6 +24,7 @@ pub(crate) async fn run_direct(
     socks_listen: String,
     http_listen: String,
     control_listen: Option<String>,
+    saved_pages: Option<SavedPages>,
 ) -> Result<()> {
     let listens = [
         ("--socks-listen", Some(&socks_listen)),
@@ -52,7 +54,7 @@ pub(crate) async fn run_direct(
         }
         None => None,
     };
-    let proxies = run_direct_listeners(accel, socks_listen, http_listen);
+    let proxies = run_direct_listeners(accel, socks_listen, http_listen, saved_pages);
     match status {
         Some(status) => tokio::select! {
             res = proxies => res,
@@ -221,7 +223,7 @@ mod tests {
             (loopback(), open(), None),
             (loopback(), loopback(), Some(open())),
         ] {
-            let err = run_direct(socks, http, control).await.unwrap_err();
+            let err = run_direct(socks, http, control, None).await.unwrap_err();
             assert!(err.to_string().contains("127.0.0.1"), "{err}");
         }
     }

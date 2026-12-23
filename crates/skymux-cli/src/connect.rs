@@ -68,7 +68,12 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
             Plan::Direct => {
                 tokio::select! {
                     biased;
-                    res = run_direct(socks.clone(), http.clone(), Some(control.clone())) => res,
+                    res = run_direct(
+                        socks.clone(),
+                        http.clone(),
+                        Some(control.clone()),
+                        listen.saved_pages,
+                    ) => res,
                     never = announce_direct(&args) => match never {},
                 }
             }

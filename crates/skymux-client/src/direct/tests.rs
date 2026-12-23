@@ -87,7 +87,7 @@ async fn proxied_client(accel: &Arc<DirectAccelerator>) -> TcpStream {
         .await
         .unwrap();
     let (server, _) = listener.accept().await.unwrap();
-    tokio::spawn(handle_http(server, accel.clone(), None));
+    tokio::spawn(handle_http(server, accel.clone(), None, None));
     client
 }
 
