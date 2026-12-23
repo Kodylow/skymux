@@ -13,20 +13,22 @@ pub(crate) struct SavedRelay {
     pub(crate) auth_token: String,
 }
 
-fn config_dir() -> Result<PathBuf> {
+/// Where SkyMux keeps this user's files.
+pub(crate) fn folder() -> Result<PathBuf> {
     let home = std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
-        .context("can't find your home folder. Set HOME, or pass --relay and a token")?;
+        .context("can't find your home folder. Set HOME")?;
     Ok(PathBuf::from(home).join(".config/skymux"))
 }
 
 fn saved_path() -> Result<PathBuf> {
-    Ok(config_dir()?.join("relay.json"))
+    let folder = folder().context("nowhere to keep the relay. Pass --relay and a token")?;
+    Ok(folder.join("relay.json"))
 }
 
 /// Where pages saved for the flight are kept, if there is a home folder.
 pub(crate) fn pages() -> Option<SavedPages> {
-    Some(SavedPages::new(config_dir().ok()?.join("pages")))
+    Some(SavedPages::new(folder().ok()?.join("pages")))
 }
 
 pub(crate) fn load() -> Result<Option<SavedRelay>> {

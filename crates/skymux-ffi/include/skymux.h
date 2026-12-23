@@ -139,13 +139,33 @@ int32_t skymux_remove_saved_page(const char *dir, const char *url);
 void skymux_network_event(int32_t event);
 
 /**
+ * Measure the Wi-Fi this device is on (delay, lost packets, speed, open ports, UDP) and save
+ * the record in the folder `dir`. Blocks for about a minute, so call it on a background thread.
+ * Works while the engine is stopped, and uses up to 35 MB of data.
+ *
+ * context_json: optional UTF-8 JSON kept with the record, such as the airline. May be NULL.
+ *
+ * Returns a newly allocated UTF-8 JSON string, either {"record": {...}} or {"error": "<code>"},
+ * where the code is one of sign_in, offline, stopped, busy, storage or failed. Returns NULL only
+ * for invalid arguments. Free with skymux_free_string().
+ */
+char *skymux_record_wifi(const char *dir, const char *context_json);
+
+/** Which step of 1 to 6 a recording is at, or 0 when there is none. */
+int32_t skymux_record_step(void);
+
+/** Stop the recording in progress. Nothing is saved. */
+void skymux_record_stop(void);
+
+/**
  * Stop the embedded SkyMux daemon and release all carrier connections.
  */
 void skymux_stop(void);
 
 /**
  * Free a string returned by skymux_status_json(), skymux_diagnostics_json(),
- * skymux_run_ab_probe(), skymux_saved_pages_json(), or skymux_last_error().
+ * skymux_run_ab_probe(), skymux_saved_pages_json(), skymux_record_wifi(), or
+ * skymux_last_error().
  */
 void skymux_free_string(char *ptr);
 

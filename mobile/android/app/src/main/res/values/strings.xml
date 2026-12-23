@@ -172,6 +172,41 @@
     <string name="seconds">%1$s s</string>
     <string name="milliseconds">%1$d ms</string>
 
+    <!-- Recording the Wi-Fi -->
+    <string name="record_wifi">Record this Wi‑Fi</string>
+    <string name="record_intro">Measures delay, lost data, speed and what this Wi‑Fi blocks, with or without SkyMux on. It takes about a minute and uses up to 35 MB. The result stays on this phone until you share it.</string>
+    <string name="record_keep_open">This takes about a minute. Keep this screen open.</string>
+    <string name="record_start">Start recording</string>
+    <string name="record_stop">Stop</string>
+    <string name="record_again">Record again</string>
+    <string name="record_no_wifi">Join the plane\'s Wi‑Fi and sign in, then try again.</string>
+    <string name="record_offline">Nothing on the internet answered. Check the Wi‑Fi, then try again.</string>
+    <string name="record_storage">This phone couldn\'t save the recording. Free up some space, then try again.</string>
+    <string name="record_failed">The recording didn\'t work. Close SkyMux, open it, and try again.</string>
+    <string name="record_step_connect">Reaching the internet…</string>
+    <string name="record_step_ports">Checking what is blocked…</string>
+    <string name="record_step_packets">Counting lost data…</string>
+    <string name="record_step_download">Timing a download…</string>
+    <string name="record_step_download_many">Timing eight downloads at once…</string>
+    <string name="record_step_upload">Timing an upload…</string>
+    <string name="record_lost">Lost data</string>
+    <string name="record_lost_short">%1$s lost</string>
+    <string name="record_download">Download</string>
+    <string name="record_upload">Upload</string>
+    <string name="record_udp">UDP</string>
+    <string name="record_works">Works</string>
+    <string name="record_blocked">Blocked</string>
+    <string name="record_blocked_ports">Blocked ports</string>
+    <string name="record_unknown">Not measured</string>
+    <string name="record_none">None</string>
+    <string name="record_percent">%1$s%%</string>
+    <string name="record_mbps">%1$s Mbps</string>
+    <string name="record_saved">Recordings</string>
+    <string name="record_share">Share recordings</string>
+    <string name="record_subject">SkyMux Wi‑Fi recordings</string>
+    <string name="record_delete">Delete all recordings</string>
+    <string name="record_delete_title">Delete all recordings?</string>
+
     <!-- Details -->
     <string name="details_off">Turn SkyMux on to see live numbers.</string>
     <string name="detail_connections">Connections</string>
