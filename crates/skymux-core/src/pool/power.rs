@@ -2,6 +2,8 @@
 
 use std::sync::atomic::Ordering;
 
+use skymux_proto::Network;
+
 use super::state::CarrierPool;
 
 /// A network or power change reported by the device the pool runs on.
@@ -44,14 +46,16 @@ impl CarrierPool {
     /// bound to a network that is gone only fail after long timeouts.
     pub async fn network_changed(&self, sockets_lost: bool) {
         if sockets_lost {
-            self.forget_relay_addrs().await;
+            self.forget_relay_addrs(Network::Main).await;
             self.last_failure.clear();
-            self.streams.forget_rtt();
+            self.streams.forget_rtt(Network::Main);
             self.accepted.store(false, Ordering::Relaxed);
             self.pause_calls();
             self.network_epoch.send_modify(|n| *n += 1);
             for c in self.all_carriers().await {
-                self.retire(&c).await;
+                if c.network == Network::Main {
+                    self.retire(&c).await;
+                }
             }
         }
         self.redial_now();

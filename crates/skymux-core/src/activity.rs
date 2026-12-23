@@ -4,6 +4,7 @@
 //! carriers runs only while there is traffic that a stall could hurt.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{watch, Notify};
@@ -92,6 +93,65 @@ impl Activity {
     }
 }
 
+/// This much in this time is a page or a transfer, and not an app checking for messages.
+const BUSY_BYTES: u64 = 64 * 1024;
+const BUSY_WINDOW: Duration = Duration::from_secs(2);
+/// How long after that the device still counts as busy. Long enough to read a page.
+const BUSY_FOR: Duration = Duration::from_secs(120);
+
+/// Whether the device is moving enough data for a second network to be worth its battery and cost.
+pub(crate) struct Demand {
+    window: Mutex<(Instant, u64)>,
+    busy_until: watch::Sender<Option<Instant>>,
+}
+
+impl Demand {
+    pub(crate) fn new() -> Self {
+        Self {
+            window: Mutex::new((Instant::now(), 0)),
+            busy_until: watch::Sender::new(None),
+        }
+    }
+
+    pub(crate) fn record(&self, bytes: usize) {
+        let now = Instant::now();
+        let mut window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+        if now - window.0 > BUSY_WINDOW {
+            *window = (now, 0);
+        }
+        window.1 += bytes as u64;
+        if window.1 >= BUSY_BYTES {
+            *window = (now, 0);
+            drop(window);
+            self.need_now();
+        }
+    }
+
+    /// The main network fails while something waits for it.
+    pub(crate) fn need_now(&self) {
+        self.busy_until
+            .send_replace(Some(Instant::now() + BUSY_FOR));
+    }
+
+    pub(crate) async fn wait_busy(&self) {
+        let mut busy = self.busy_until.subscribe();
+        // The sender lives as long as `self`.
+        let _ = busy
+            .wait_for(|until| until.is_some_and(|at| at > Instant::now()))
+            .await;
+    }
+
+    pub(crate) async fn wait_quiet(&self) {
+        loop {
+            let until = *self.busy_until.borrow();
+            match until.filter(|at| *at > Instant::now()) {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => return,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,5 +215,20 @@ mod tests {
             device.set_online(true);
         });
         assert_eq!(elapsed_ms(activity.wait_online()).await, 2000);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn small_checks_do_not_count_as_demand_but_a_page_does() {
+        let demand = Arc::new(Demand::new());
+        let app = demand.clone();
+        tokio::spawn(async move {
+            for _ in 0..10 {
+                app.record(20_000);
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+            (0..5).for_each(|_| app.record(16_000));
+        });
+        assert_eq!(elapsed_ms(demand.wait_busy()).await, 300_000);
+        assert_eq!(elapsed_ms(demand.wait_quiet()).await, BUSY_FOR.as_millis());
     }
 }

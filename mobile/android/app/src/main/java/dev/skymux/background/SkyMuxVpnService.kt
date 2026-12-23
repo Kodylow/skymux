@@ -41,6 +41,7 @@ class SkyMuxVpnService : VpnService() {
     private val worker = Executors.newSingleThreadExecutor()
     private val stopping = AtomicBoolean(false)
     private val trip = TripMeter()
+    private lateinit var mobileData: MobileData
 
     /**
      * This app is excluded from its own VPN, so its default network is the real cabin Wi-Fi or
@@ -51,6 +52,7 @@ class SkyMuxVpnService : VpnService() {
         private var wasValidated = false
 
         override fun onAvailable(network: Network) {
+            Log.i(TAG, "The phone uses network $network")
             // The first network is the one the engine started on, so only later ones are a move.
             if (current != null && current != network) {
                 notifyEngine(SkyMuxBridge.NETWORK_CHANGED)
@@ -85,6 +87,7 @@ class SkyMuxVpnService : VpnService() {
             Log.w(TAG, "Network callback unavailable; recovery falls back to heartbeats", t)
         }
         registerReceiver(screenOnReceiver, IntentFilter(Intent.ACTION_SCREEN_ON))
+        mobileData = MobileData(this).apply { attach() }
     }
 
     private fun notifyEngine(event: Int) {
@@ -154,6 +157,7 @@ class SkyMuxVpnService : VpnService() {
 
         // Starting again replaces an engine that is already running, and its numbers with it.
         countTrip()
+        mobileData.engineStopping()
 
         val rc = try {
             SkyMuxBridge.start(cfg.toString())
@@ -231,6 +235,8 @@ class SkyMuxVpnService : VpnService() {
         trip.start(SystemClock.elapsedRealtime())
         VpnState.current = VpnState.State.CONNECTED
         VpnState.lastError = null
+        // Without a relay, nothing could put the two networks together.
+        if (!isDirectMode) mobileData.engineStarted()
     }
 
     private fun countTrip() {
@@ -257,6 +263,7 @@ class SkyMuxVpnService : VpnService() {
     private fun stopSkyMux(clearError: Boolean) {
         stopping.set(true)
         countTrip()
+        mobileData.engineStopping()
         trip.finish(SystemClock.elapsedRealtime())?.let { LastTrip(this).save(it) }
         try {
             SkyMuxBridge.stop()
@@ -292,6 +299,7 @@ class SkyMuxVpnService : VpnService() {
             // Registration failed in onCreate.
         }
         unregisterReceiver(screenOnReceiver)
+        mobileData.detach()
         PackJobs.finishLater(this)
         worker.shutdownNow()
         super.onDestroy()

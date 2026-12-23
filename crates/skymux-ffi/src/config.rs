@@ -1,8 +1,8 @@
 use rustls::ClientConfig;
 use serde::Deserialize;
 use skymux_client::{ClientListenConfig, SavedPages};
-use skymux_core::PoolConfig;
-use skymux_net::{build_client_tls_config, parse_spki_pin_sha256};
+use skymux_core::{ExtraNetwork, PoolConfig};
+use skymux_net::{build_client_tls_config, parse_spki_pin_sha256, DeviceNetwork};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -72,6 +72,37 @@ pub(crate) fn parse_tun_options(json: &str) -> anyhow::Result<TunOptions> {
         return Err(anyhow::anyhow!("invalid mtu {}", options.mtu));
     }
     Ok(options)
+}
+
+/// A second network to use, from the JSON given to `skymux_use_extra_network`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExtraNetworkOptions {
+    #[serde(default)]
+    interface: Option<String>,
+    #[serde(default)]
+    android_network: Option<u64>,
+    allowance_bytes: u64,
+}
+
+pub(crate) fn parse_extra_network(json: &str) -> anyhow::Result<ExtraNetwork> {
+    let options: ExtraNetworkOptions = serde_json::from_str(json)?;
+    let network = match (options.interface, options.android_network) {
+        (Some(name), None) => DeviceNetwork::Interface(name),
+        #[cfg(target_os = "android")]
+        (None, Some(handle)) => DeviceNetwork::Android(handle),
+        #[cfg(not(target_os = "android"))]
+        (None, Some(_)) => return Err(anyhow::anyhow!("android_network only works on Android")),
+        _ => {
+            return Err(anyhow::anyhow!(
+                "expected either interface or android_network"
+            ))
+        }
+    };
+    Ok(ExtraNetwork {
+        network,
+        allowance: options.allowance_bytes,
+    })
 }
 
 pub(crate) enum Route {

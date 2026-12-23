@@ -1,6 +1,7 @@
 package dev.skymux.flight
 
 import android.net.Network
+import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -25,6 +26,7 @@ internal data class FlightCheck(val flight: FlightContext, val conclusive: Boole
  * actual flight data, because some of these hosts also answer from the ground.
  */
 object FlightDetector {
+    private const val TAG = "FlightDetector"
     private const val PORTAL_TIMEOUT_MS = 2_500
     private const val PORTAL_DEADLINE_MS = 4_000L
 
@@ -177,9 +179,13 @@ object FlightDetector {
             val started = System.nanoTime()
             try {
                 val conn = open(LINK_CHECK_URL, PROVIDER_TIMEOUT_MS, network)
-                if (conn.responseCode != HttpURLConnection.HTTP_NO_CONTENT) return null
+                if (conn.responseCode != HttpURLConnection.HTTP_NO_CONTENT) {
+                    Log.i(TAG, "The link check on $network answered ${conn.responseCode}")
+                    return null
+                }
                 conn.inputStream.close()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.i(TAG, "No answer to the link check on $network: $e")
                 return null
             }
             elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)

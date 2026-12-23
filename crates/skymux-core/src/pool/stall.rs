@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use skymux_proto::Network;
 use tokio::time::Instant;
 
 use crate::carrier::{Carrier, LoadState};
@@ -93,6 +94,7 @@ impl CarrierPool {
             let rtt = c.load.lock().await.ewma_rtt_ms;
             let key = (
                 stalled,
+                c.network == Network::Extra,
                 in_flight / 4096,
                 (rtt / 50.0) as u64,
                 (c.id + rr) % 97,
@@ -143,6 +145,7 @@ mod tests {
             acked_bytes: 0,
             last_acked: now - Duration::from_secs(60),
             pending_ping_sent: Some(now - Duration::from_millis(ping_age_ms)),
+            last_ping: now,
             congestion_control: String::new(),
         };
         stall_state(&st, now).0
@@ -171,6 +174,7 @@ mod tests {
             acked_bytes: 0,
             last_acked: at(20),
             pending_ping_sent: Some(start),
+            last_ping: start,
             congestion_control: String::new(),
         };
         assert_eq!(stall_state(&st, at(24)).0, Stall::Lost);

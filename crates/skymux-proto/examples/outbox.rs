@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use skymux_proto::session::{is_counted, Outbox};
-use skymux_proto::Frame;
+use skymux_proto::{Frame, Network};
 
 struct Counting;
 
@@ -43,7 +43,7 @@ const PIECE: usize = 4 * 1024;
 fn run(streams: u32, lanes: u32, backlog: usize) -> (f64, f64) {
     let outbox = Outbox::new(1 << 30, true);
     for lane in 0..lanes {
-        outbox.open_lane(lane);
+        outbox.open_lane(lane, Network::Main);
     }
     let halves: Vec<_> = (0..streams)
         .map(|id| outbox.stream(id, u64::MAX, None))

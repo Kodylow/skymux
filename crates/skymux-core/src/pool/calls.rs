@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::PoisonError;
 
 use skymux_proto::calls::CallPath;
+use skymux_proto::Network;
 
 use super::state::CarrierPool;
 use crate::calls::{CallFlow, CallLink};
@@ -47,7 +48,8 @@ impl CarrierPool {
     }
 
     async fn relay_addr(&self) -> Option<SocketAddr> {
-        self.known_addrs.lock().await.addrs.first().copied()
+        let main = &self.known_addrs[Network::Main as usize];
+        main.lock().await.addrs.first().copied()
     }
 
     /// A place for an app's UDP socket on the relay's path for calls. `None` if the relay has none

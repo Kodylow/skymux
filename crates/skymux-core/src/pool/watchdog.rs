@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use skymux_proto::Frame;
+use skymux_proto::{Frame, Network};
 use tokio::time::Instant;
 
 use crate::carrier::Carrier;
@@ -15,6 +15,8 @@ use super::state::CarrierPool;
 const CUT_OFF_LIMIT: Duration = Duration::from_secs(60);
 /// Hedged requests need two carriers that answer.
 const MIN_ANSWERING: usize = 2;
+/// Between pings on an extra network that nothing else is on.
+const EXTRA_HEARTBEAT: Duration = Duration::from_secs(20);
 
 impl CarrierPool {
     /// Wait for the next heartbeat, or first for the moment to see whether it can wait longer.
@@ -38,6 +40,14 @@ impl CarrierPool {
             }
         }
         false
+    }
+
+    /// Pings cost data on the extra network, so they are only sent there while something is on its
+    /// way, or to keep the connection open.
+    async fn is_worth_a_ping(&self, c: &Carrier) -> bool {
+        c.network == Network::Main
+            || c.outbox.in_flight(c.lane) > 0
+            || c.load.lock().await.last_ping.elapsed() >= EXTRA_HEARTBEAT
     }
 
     pub(super) async fn keepalive_and_watchdog_loop(&self) {
@@ -78,13 +88,14 @@ impl CarrierPool {
                     Wake::Early => c.load.lock().await.pending_ping_sent.is_none(),
                     Wake::Verdict => false,
                 };
-                if !ping || !c.is_alive() {
+                if !ping || !c.is_alive() || !self.is_worth_a_ping(&c).await {
                     continue;
                 }
                 seq += 1;
                 let sent_ms = self.started_at.elapsed().as_millis() as u64;
                 let _ = c.send_frame(Frame::ping(seq, sent_ms));
                 let mut st = c.load.lock().await;
+                st.last_ping = Instant::now();
                 if st.pending_ping_sent.is_none() {
                     let now = Instant::now();
                     st.pending_ping_sent = Some(now);
@@ -101,7 +112,7 @@ impl CarrierPool {
     async fn judge_carriers(&self) -> Option<Instant> {
         let mut next: Option<Instant> = None;
         let mut stalled = Vec::new();
-        let mut answering = 0;
+        let mut answering = [0; 2];
         for c in self.all_carriers().await {
             if !c.is_alive() {
                 continue;
@@ -114,8 +125,8 @@ impl CarrierPool {
             let outbox = &self.streams.outbox;
             outbox.set_stalled(c.lane, stall >= Stall::Late);
             match stall {
-                Stall::None => answering += 1,
-                Stall::Late | Stall::Lost => stalled.push((c.id, stall)),
+                Stall::None => answering[c.network as usize] += 1,
+                Stall::Late | Stall::Lost => stalled.push((c.clone(), stall)),
                 Stall::Dead => self.evict_stalled(&c).await,
             }
         }
@@ -132,16 +143,20 @@ impl CarrierPool {
             self.retire(&c).await;
         }
         if !stalled.is_empty() {
-            if answering == 0 && self.streams.count().1 > 0 {
+            let (open, unanswered) = self.streams.count();
+            if answering[Network::Main as usize] == 0 && open > 0 {
+                self.demand.need_now();
+            }
+            if answering == [0; 2] && unanswered > 0 {
                 self.redial_now();
             }
             self.carriers_changed.notify_waiters();
         }
-        for (id, stall) in stalled {
+        for (c, stall) in stalled {
             // One quiet carrier is probably resending a lost packet, and pages can use
             // the others. When nearly all are quiet, the link moved: replace them now.
-            if stall >= Stall::Lost || answering < MIN_ANSWERING {
-                self.stalled[id - 1].notify_one();
+            if stall >= Stall::Lost || answering[c.network as usize] < MIN_ANSWERING {
+                self.stalled[c.id - 1].notify_one();
             }
         }
         next

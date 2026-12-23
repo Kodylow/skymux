@@ -1,6 +1,7 @@
 package dev.skymux.screens
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -9,6 +10,8 @@ import android.provider.Settings
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
+import android.text.format.DateUtils
+import android.text.format.Formatter
 import android.text.style.RelativeSizeSpan
 import android.view.View
 import android.widget.RadioButton
@@ -21,9 +24,12 @@ import dev.skymux.flight.FlightMemory
 import dev.skymux.flight.FlightMode
 import dev.skymux.state.AppPrefs
 import dev.skymux.state.CredentialStore
+import dev.skymux.state.MobileDataPlan
 import dev.skymux.state.savedServerName
+import java.time.ZoneId
 
 class SettingsActivity : Page() {
+    private lateinit var mobileData: MobileDataPlan
     private val flightChoices = mapOf(
         R.id.flights_off to FlightMode.OFF,
         R.id.flights_ask to FlightMode.ASK,
@@ -48,6 +54,9 @@ class SettingsActivity : Page() {
             showNotificationNotice()
         }
 
+        mobileData = MobileDataPlan(this)
+        onTap(R.id.mobile_limit_row) { chooseMobileLimit() }
+
         val prefs = AppPrefs(this)
         val store = CredentialStore(this)
         toggle(R.id.shake_row, R.id.shake_switch, prefs.shakeToReport) { prefs.shakeToReport = it }
@@ -59,6 +68,7 @@ class SettingsActivity : Page() {
     override fun onStart() {
         super.onStart()
         showBoost()
+        showMobileData()
         showNotificationNotice()
     }
 
@@ -72,6 +82,61 @@ class SettingsActivity : Page() {
             else -> getString(R.string.boost_for_slow)
         }
     }
+
+    /** Only a server can put two networks together, so without one there is nothing to choose. */
+    private fun showMobileData() {
+        val hasServer = CredentialStore(this).hasRelay()
+        findViewById<View>(R.id.mobile_title).show(hasServer)
+        findViewById<View>(R.id.mobile_card).show(hasServer)
+        toggle(R.id.mobile_row, R.id.mobile_switch, mobileData.isOn) { on ->
+            if (on) {
+                askForMobileData()
+            } else {
+                mobileData.isOn = false
+                showMobileData()
+            }
+        }
+        findViewById<RowView>(R.id.mobile_row).summary = when {
+            !mobileData.isOn -> getString(R.string.mobile_text)
+            mobileData.isUsedUp -> getString(R.string.mobile_used_up, renewalDate())
+            else -> getString(R.string.mobile_used, size(mobileData.usedBytes), size(mobileData.limitBytes))
+        }
+        val limit = findViewById<RowView>(R.id.mobile_limit_row)
+        limit.show(mobileData.isOn)
+        limit.summary = size(mobileData.limitBytes)
+    }
+
+    private fun askForMobileData() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.mobile_ask)
+            .setMessage(getString(R.string.mobile_ask_text, size(mobileData.limitBytes)))
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.mobile_accept) { _, _ -> mobileData.isOn = true }
+            // The switch goes back unless the person agreed.
+            .setOnDismissListener { showMobileData() }
+            .show()
+    }
+
+    private fun chooseMobileLimit() {
+        val limits = MobileDataPlan.LIMITS
+        val labels = limits.map(::size).toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle(R.string.mobile_limit)
+            .setSingleChoiceItems(labels, limits.indexOf(mobileData.limitBytes)) { dialog, chosen ->
+                mobileData.limitBytes = limits[chosen]
+                dialog.dismiss()
+                showMobileData()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun renewalDate(): String {
+        val start = mobileData.renewsOn.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        return DateUtils.formatDateTime(this, start, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_NO_YEAR)
+    }
+
+    private fun size(bytes: Long): String = Formatter.formatShortFileSize(this, bytes)
 
     /** "Ask me" can't work without notifications, so say so where it is chosen. */
     private fun showNotificationNotice() {

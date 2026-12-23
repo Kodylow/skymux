@@ -6,6 +6,7 @@ use super::*;
 use crate::flow::{Received, RecvHalf};
 
 mod arrivals;
+mod two_networks;
 
 const LINK: Duration = Duration::from_millis(300);
 /// The same on ordinary Wi-Fi.
@@ -76,8 +77,8 @@ impl Pair {
     /// Adds a carrier to a relay nearby. What it sends goes through `there`, and the
     /// acknowledgements through `back`.
     fn near_lane(&self, lane: u32, there: &Arc<Router>, back: &Arc<Router>) {
-        self.near.open_lane(lane);
-        self.far.open_lane(lane);
+        self.near.open_lane(lane, Network::Main);
+        self.far.open_lane(lane, Network::Main);
         for forward in [true, false] {
             let (from, to) = if forward {
                 (self.near.clone(), self.far.clone())
@@ -119,8 +120,8 @@ impl Pair {
     /// Adds a carrier that sends `rate` bytes a second. It works until `frozen_at`, and then
     /// swallows everything.
     fn lane(&self, lane: u32, rate: f64, frozen_at: Option<Instant>) {
-        self.near.open_lane(lane);
-        self.far.open_lane(lane);
+        self.near.open_lane(lane, Network::Main);
+        self.far.open_lane(lane, Network::Main);
         self.pump(lane, rate, frozen_at, true);
         self.pump(lane, rate, frozen_at, false);
     }
@@ -269,7 +270,7 @@ async fn download_through_router(
     for lane in 0..8 {
         pair.near_lane(lane, &router, &back);
     }
-    pair.near.probe();
+    pair.near.probe(Network::Main);
     tokio::time::sleep(Duration::from_secs(1)).await;
     router.other_download(others);
     back.other_download(uploads);
@@ -347,7 +348,7 @@ async fn the_newest_word_about_a_call_counts() {
 #[tokio::test(start_paused = true)]
 async fn page_overtakes_a_download() {
     let outbox = Outbox::new(1 << 24, true);
-    outbox.open_lane(0);
+    outbox.open_lane(0, Network::Main);
     let download = outbox.stream(1, 1 << 24, None);
     download.write(body(200_000).into()).unwrap();
     let mut out = Vec::new();
@@ -405,7 +406,7 @@ async fn all_from(outbox: &Outbox, lane: u32) -> Vec<Frame> {
 #[tokio::test(start_paused = true)]
 async fn page_goes_before_a_download_that_fills_the_link() {
     let outbox = Outbox::new(1 << 24, true);
-    outbox.open_lane(0);
+    outbox.open_lane(0, Network::Main);
     let download = outbox.stream(1, 1 << 24, None);
     download.write(body(1 << 20).into()).unwrap();
     let sent = all_from(&outbox, 0).await;
@@ -423,7 +424,7 @@ async fn page_goes_before_a_download_that_fills_the_link() {
 #[tokio::test(start_paused = true)]
 async fn connections_that_accept_everything_still_share_a_page() {
     let outbox = Outbox::new(1 << 24, true);
-    (0..8).for_each(|lane| outbox.open_lane(lane));
+    (0..8).for_each(|lane| outbox.open_lane(lane, Network::Main));
     let page = outbox.stream(1, 1 << 24, None);
     page.write(body(200_000).into()).unwrap();
     let mut writers = Vec::new();
@@ -446,9 +447,9 @@ async fn connections_that_accept_everything_still_share_a_page() {
 #[tokio::test(start_paused = true)]
 async fn padding_is_sent_only_while_nobody_waits() {
     let outbox = Outbox::new(1 << 24, true);
-    (0..4).for_each(|lane| outbox.open_lane(lane));
+    (0..4).for_each(|lane| outbox.open_lane(lane, Network::Main));
     let page = outbox.stream(1, 1 << 24, None);
-    outbox.probe();
+    outbox.probe(Network::Main);
     assert!(all_from(&outbox, 0).await.is_empty());
     drop(page);
     let mut padding = 0;
@@ -464,8 +465,8 @@ async fn padding_is_sent_only_while_nobody_waits() {
 /// pieces of padding were sent in all.
 async fn padding_sent(gap: Duration) -> usize {
     let outbox = Outbox::new(1 << 24, true);
-    (0..4).for_each(|lane| outbox.open_lane(lane));
-    outbox.probe();
+    (0..4).for_each(|lane| outbox.open_lane(lane, Network::Main));
+    outbox.probe(Network::Main);
     let mut counts = [0; 4];
     loop {
         let before: usize = counts.iter().sum();
@@ -493,7 +494,7 @@ async fn an_unclear_probe_is_repeated_once() {
 #[tokio::test(start_paused = true)]
 async fn small_replies_go_out_one_after_the_other() {
     let outbox = Outbox::new(1 << 24, true);
-    outbox.open_lane(0);
+    outbox.open_lane(0, Network::Main);
     let streams: Vec<_> = (1..=3)
         .map(|id| {
             let send = outbox.stream(id, 1 << 24, None);
@@ -510,8 +511,8 @@ async fn small_replies_go_out_one_after_the_other() {
 #[tokio::test(start_paused = true)]
 async fn carrier_the_other_end_hears_nothing_from_is_avoided_until_it_speaks() {
     let outbox = Outbox::new(1 << 24, true);
-    outbox.open_lane(0);
-    outbox.open_lane(1);
+    outbox.open_lane(0, Network::Main);
+    outbox.open_lane(1, Network::Main);
     let first = outbox.stream(1, 1 << 24, None);
     first.write(body(5000).into()).unwrap();
     assert!(!all_from(&outbox, 0).await.is_empty());
@@ -534,7 +535,7 @@ async fn carrier_the_other_end_hears_nothing_from_is_avoided_until_it_speaks() {
 #[tokio::test]
 async fn an_end_that_acknowledges_nothing_cannot_fill_memory() {
     let outbox = Outbox::new(1 << 24, true);
-    outbox.open_lane(1);
+    outbox.open_lane(1, Network::Main);
     let mut out = Vec::new();
     for sid in 0..=MAX_UNACKNOWLEDGED as u32 {
         outbox.send(Frame::rst(sid));
@@ -553,8 +554,8 @@ async fn waiting_acknowledgements_do_not_look_like_a_slow_link() {
     let far = Outbox::new(1 << 26, true);
     for (from, to) in [(&near, &far), (&far, &near)] {
         for lane in 0..2 {
-            from.open_lane(lane);
-            to.open_lane(lane);
+            from.open_lane(lane, Network::Main);
+            to.open_lane(lane, Network::Main);
             let (from, to) = (from.clone(), to.clone());
             tokio::spawn(async move {
                 let mut out = Vec::new();
@@ -587,7 +588,7 @@ async fn waiting_acknowledgements_do_not_look_like_a_slow_link() {
 #[tokio::test(start_paused = true)]
 async fn pieces_of_a_closed_stream_leave_no_trace() {
     let outbox = Outbox::new(1 << 24, true);
-    (0..2).for_each(|lane| outbox.open_lane(lane));
+    (0..2).for_each(|lane| outbox.open_lane(lane, Network::Main));
     let page = outbox.stream(1, 1 << 24, None);
     page.write(body(40_000).into()).unwrap();
     let sent = all_from(&outbox, 0).await.len();

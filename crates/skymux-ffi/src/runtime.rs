@@ -1,4 +1,4 @@
-use crate::config::{parse_start_plan, parse_tun_options, Route, StartPlan};
+use crate::config::{parse_extra_network, parse_start_plan, parse_tun_options, Route, StartPlan};
 use skymux_client::direct::DirectAccelerator;
 use skymux_client::{Engine, Mode, SaveError};
 use skymux_core::{CarrierPool, DeviceEvent};
@@ -139,6 +139,12 @@ fn stop_running() {
         drop(engine);
         rt.shutdown_timeout(Duration::from_millis(300));
     }
+}
+
+pub(crate) fn use_extra_network(options: Option<&str>) -> anyhow::Result<()> {
+    let extra = options.map(parse_extra_network).transpose()?;
+    let (handle, engine) = running().ok_or_else(|| anyhow::anyhow!("SkyMux is not running"))?;
+    handle.block_on(engine.set_extra_network(extra))
 }
 
 /// Hand a device change to the running engine without waiting for it to be processed.

@@ -214,6 +214,29 @@ void skymux_pack_stop(void);
 void skymux_network_event(int32_t event);
 
 /**
+ * Use a second network of this device beside the main one, such as mobile data beside Wi-Fi. The
+ * relay puts the two together, so this needs Relay Mode. It connects only while the device moves
+ * enough data to need it, and stops by itself at the allowance.
+ *
+ * Mobile data costs money: call this only when the person asked for it, and never while the device
+ * is in flight mode or on a plane.
+ *
+ * options_json: UTF-8 JSON object, or NULL to stop:
+ * {
+ *   "android_network": 432902426637,   Network.getNetworkHandle(), on Android
+ *   "interface": "en7",                or the name of an interface, on other systems
+ *   "allowance_bytes": 500000000       most it may carry from now on, in both directions
+ * }
+ *
+ * skymux_status_json() has "extra_network": {"on", "carriers", "used_bytes"}, where used_bytes
+ * counts from skymux_start(). Calling this again starts a new allowance. skymux_start() turns the
+ * second network off.
+ *
+ * Returns 0 on success, non-zero on error.
+ */
+int32_t skymux_use_extra_network(const char *options_json);
+
+/**
  * Tell the running engine whether data costs money on the current network (non-zero when it does).
  * After this, the engine packs what was turned on with skymux_pack_change() by itself, over the
  * connections it already has. Say it after every start and whenever the network changes. An app

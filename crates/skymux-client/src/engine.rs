@@ -17,7 +17,7 @@ use crate::proxy::socks5::handle_socks5;
 use crate::proxy::{accept_loop, Route};
 use crate::saved::{PageKind, SavedPages};
 use anyhow::{anyhow, Context, Result};
-use skymux_core::{AbProbeRun, DeviceEvent};
+use skymux_core::{AbProbeRun, DeviceEvent, ExtraNetwork};
 use skymux_net::{EgressPolicy, PerIpRateLimiter};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -235,6 +235,19 @@ impl Engine {
             self.traffic.network_changed();
         }
         self.mode.device_event(event).await;
+    }
+
+    /// Use a second network of this device beside the main one, or stop with `None`.
+    pub async fn set_extra_network(&self, extra: Option<ExtraNetwork>) -> Result<()> {
+        match &self.mode {
+            Mode::Relay(pool) => pool.set_extra_network(extra).await,
+            // Without a relay nobody puts the two halves together.
+            Mode::Direct(_) if extra.is_some() => {
+                return Err(anyhow!("using two networks at once needs a relay"));
+            }
+            Mode::Direct(_) => {}
+        }
+        Ok(())
     }
 
     /// Wait for a server to stop. They run until the engine is dropped, so this returns only if
