@@ -80,7 +80,16 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientLi
 /// Which sealed services to believe. The hashes are the ones that `nitro-cli build-enclave` prints.
 fn read_trust(path: &Path) -> Result<EnclaveTrust> {
     let file = std::fs::read(path).with_context(|| format!("can't read {}", path.display()))?;
-    serde_json::from_slice(&file).with_context(|| format!("can't use {}", path.display()))
+    let trust: EnclaveTrust =
+        serde_json::from_slice(&file).with_context(|| format!("can't use {}", path.display()))?;
+    if !trust.is_aws() {
+        eprintln!(
+            "Warning: {} replaces Amazon's root certificate. Whoever made that file can read your \
+             Express pages. Use it only for testing.",
+            path.display()
+        );
+    }
+    Ok(trust)
 }
 
 #[cfg(test)]

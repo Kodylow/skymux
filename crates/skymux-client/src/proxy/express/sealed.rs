@@ -24,7 +24,7 @@ use skymux_proto::MAX_CHUNK_LEN;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Waker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::sync::Notify;
 use tokio_rustls::client::TlsStream;
@@ -44,6 +44,8 @@ const PIPE_BYTES: usize = 4 * MAX_CHUNK_LEN;
 /// open. A page needs one round trip more without that.
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
 
+/// Limits how long a key that was somehow stolen from an enclave is of use.
+const PROOF_LASTS: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often to look whether the waiting connection is still there. It sends nothing.
 const SPARE_CHECK: Duration = Duration::from_secs(20);
 const OFFLINE_CHECK: Duration = Duration::from_secs(1);
@@ -66,8 +68,8 @@ impl From<anyhow::Error> for SealedError {
 
 #[derive(Default)]
 struct State {
-    /// The hash of the certificate that the hardware vouched for.
-    proven: Option<[u8; 32]>,
+    /// The hash of the certificate that the hardware vouched for, and when it did.
+    proven: Option<([u8; 32], Instant)>,
     /// A connection to a proven service.
     spare: Option<Connection>,
 }
@@ -187,7 +189,8 @@ impl SealedExpress {
         let certificate = certificate.context("the sealed server has no certificate")?;
         let mut hash = [0; 32];
         hash.copy_from_slice(digest(&SHA256, certificate).as_ref());
-        if self.state().proven == Some(hash) {
+        let proven = self.state().proven;
+        if proven.is_some_and(|(known, at)| known == hash && at.elapsed() < PROOF_LASTS) {
             return Ok(connection);
         }
         let mut challenge = [0; 32];
@@ -198,7 +201,7 @@ impl SealedExpress {
         self.trust
             .verify(&document, &challenge, &hash, UnixTime::now())
             .map_err(SealedError::NotProven)?;
-        self.state().proven = Some(hash);
+        self.state().proven = Some((hash, Instant::now()));
         Ok(connection)
     }
 }

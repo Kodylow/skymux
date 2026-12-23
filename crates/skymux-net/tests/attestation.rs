@@ -19,6 +19,7 @@ fn check(trust: &EnclaveTrust, document: &[u8]) -> Result<(), AttestationError> 
 fn believes_the_expected_program_and_nothing_else() {
     let mut enclave = FakeEnclave::new(PROGRAM).unwrap();
     let trust = enclave.trust().unwrap();
+    assert!(!trust.is_aws());
     let document = enclave.attest(&CHALLENGE, &STATEMENT).unwrap();
     assert_eq!(check(&trust, &document), Ok(()));
 
@@ -59,6 +60,7 @@ fn reads_what_real_hardware_signs() {
     let mut file: serde_json::Value = serde_json::from_str(&some_program).unwrap();
     file.as_object_mut().unwrap().remove("root_pem");
     let trust: EnclaveTrust = serde_json::from_value(file).unwrap();
+    assert!(trust.is_aws());
     let verify = |document: &[u8], at: u64| {
         let at = UnixTime::since_unix_epoch(Duration::from_secs(at));
         trust.verify(document, &CHALLENGE, &STATEMENT, at)

@@ -93,8 +93,14 @@ pub(super) async fn receive_page(
                 stream
             }
             Err(SealedError::NotProven(e)) => {
+                // An earlier try may have reached a server that did prove itself.
+                let sent = if has_connected {
+                    "Loading stopped"
+                } else {
+                    "Nothing was sent"
+                };
                 let reason = format!(
-                    "Nothing was sent, because the sealed SkyMux server did not prove what it is: {e}."
+                    "{sent}, because the sealed SkyMux server did not prove what it is: {e}."
                 );
                 return Ok((!page.cut_short().await?).then_some(ExpressReply::Failed { reason }));
             }

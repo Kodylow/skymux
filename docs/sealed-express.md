@@ -17,10 +17,12 @@ This happens before you open a page, and one checked connection always waits. So
 
 | Who | Can see | Cannot see |
 | --- | --- | --- |
-| The relay | That you use Express, when, and how much data | Addresses, pages, site names |
+| The relay | That you use Express, when, and how much data | Addresses, pages, site names of sealed pages |
 | The server around the enclave | The names of the sites that pages load from, when, and how much data | Which page, what is on it, or your address on the internet |
 | Both together, if one operator runs them | Which sites you likely visited, by matching the times | Which page, or what is on it |
-| The website | A visit from the server, without cookies | You |
+| The website | A visit from the server, with your browser's name and languages | Your cookies, or your address on the internet |
+
+Some pages open directly instead, through the relay as usual, and then the relay sees the site's name: pages with no simple version, addresses that look private, and any page where you choose "Open the full page".
 
 So the operator learns about as much as from normal browsing through a relay. Hiding site names too would take a second, independent operator.
 
@@ -53,7 +55,7 @@ skymux relay --sealed-express 127.0.0.1:8445
 skymux connect --relay http://127.0.0.1:8080 --http-listen 127.0.0.1:8081 --sealed-express trust.json
 ```
 
-Then open `http://127.0.0.1:8081/`.
+Then open `http://127.0.0.1:8081/`. SkyMux warns that this trust file replaces Amazon's root certificate. Whoever made such a file can fake the proof, so never use one from someone else.
 
 ## What real hardware still needs
 
@@ -65,6 +67,7 @@ Then open `http://127.0.0.1:8081/`.
   ```
 
 - A network bridge. An enclave has no network of its own, only a socket to its server, so a forwarder has to connect the two, such as [nitriding](https://github.com/brave/nitriding-daemon).
+- A check that the enclave has good random numbers before the service makes its key.
 - A build that gives everyone the same hashes, and a safe way to get new hashes to devices with each release.
 - Its own test of the browser that runs page scripts, which needs Linux 6.2 or later inside the enclave.
 - A fair limit for each person. The service cannot tell people apart, so one of them can take all of its 32 pages at once.

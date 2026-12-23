@@ -85,6 +85,7 @@ pub struct EnclaveImage {
 pub struct EnclaveTrust {
     root: TrustAnchor<'static>,
     images: Vec<EnclaveImage>,
+    is_aws: bool,
 }
 
 #[derive(Deserialize)]
@@ -141,7 +142,11 @@ impl std::error::Error for AttestationError {}
 impl EnclaveTrust {
     /// Believe real AWS enclaves that run one of `images`.
     pub fn aws(images: Vec<EnclaveImage>) -> Result<Self> {
-        Self::with_root(AWS_ROOT_PEM, images)
+        let trust = Self::with_root(AWS_ROOT_PEM, images)?;
+        Ok(Self {
+            is_aws: true,
+            ..trust
+        })
     }
 
     /// Believe another root than Amazon's, for tests and simulations without the hardware.
@@ -152,7 +157,13 @@ impl EnclaveTrust {
         Ok(Self {
             root: root.to_owned(),
             images,
+            is_aws: false,
         })
+    }
+
+    /// Whether the root is Amazon's. Whoever holds another root can fake every proof.
+    pub fn is_aws(&self) -> bool {
+        self.is_aws
     }
 
     /// Check that `document` comes from an enclave to believe, answers `challenge`, and speaks for

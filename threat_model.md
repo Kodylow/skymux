@@ -160,7 +160,10 @@ trusted; the relay, the server around the enclave and its operator are not. The 
   hardware has vouched for that certificate's hash, under Amazon's root, for that challenge, and
   for an image on the client's list. Debug enclaves report hashes of zero, which no list may hold.
 - Later connections skip the proof only if they show the same certificate, whose key TLS checks
-  each time and which never leaves the enclave. TLS sessions are not resumed.
+  each time and which never leaves the enclave. TLS sessions are not resumed. A proof counts for
+  a day.
+- A trust file can replace Amazon's root, for tests. The command line warns about it, because
+  whoever made the file can then fake every proof.
 - A failed proof never falls back to Express that the relay can read.
 - The service loads only `https`, because the server around it carries its traffic. That server
   still sees site names, times and sizes, and can block or delay anything. It also provides DNS and
