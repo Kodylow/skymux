@@ -1,0 +1,10 @@
+#!/bin/sh
+# Prints a new one-time pairing code for this relay.
+set -eu
+
+if ! reason=$(healthy 2>&1); then
+    echo "This relay isn't ready yet: ${reason#curl: }" >&2
+    exit 1
+fi
+exec skymux pair --relay http://127.0.0.1:8000 --auth-token-file /data/token \
+    --address "$(cat /data/site)"

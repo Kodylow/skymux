@@ -1,0 +1,96 @@
+#!/bin/sh
+# Runs the relay with Caddy in front of it, which gets and renews the HTTPS certificate.
+set -eu
+
+[ $# -eq 0 ] || exec skymux "$@"
+
+fail() {
+    echo "skymux-relay: $*" >&2
+    exit 1
+}
+
+[ -w /data ] || fail "can't write to /data. Use a Docker volume, or give the folder to user 65532."
+umask 077
+
+if [ -n "${SKYMUX_ADDRESS:-}" ]; then
+    address=${SKYMUX_ADDRESS#https://}
+    address=${address%/}
+    printf '%s\n' "$address" >/data/address
+elif [ -s /data/address ]; then
+    address=$(cat /data/address)
+else
+    fail "set SKYMUX_ADDRESS to this server's public IP address or domain name."
+fi
+case $address in
+*[!A-Za-z0-9.:-]*) fail "\"$address\" isn't an IP address or domain name." ;;
+esac
+
+# The token every pairing is derived from. A token passed in is only used on the first start.
+if [ ! -s /data/token ]; then
+    token=${SKYMUX_AUTH_TOKEN:-$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')}
+    printf '%s\n' "$token" >/data/token.new
+    mv /data/token.new /data/token
+fi
+unset SKYMUX_AUTH_TOKEN
+
+# Let's Encrypt gives IP addresses only its six-day certificates, which must be asked for by name.
+ip_tls='tls {
+        issuer acme {
+            profile shortlived
+        }
+    }'
+case $address in
+*:*) site="[$address]" tls=$ip_tls ;;
+*[!0-9.]*) site=$address tls= ;;
+*) site=$address tls=$ip_tls ;;
+esac
+printf '%s\n' "$site" >/data/site
+
+# Every open page holds a socket, and Docker's usual limit of 1024 is soon used up.
+# shellcheck disable=SC3045
+ulimit -Sn "$(ulimit -Hn)"
+
+# Caddy is the only client the relay sees, so it must take each device's address from Caddy.
+SKYMUX_TRUSTED_PROXIES=127.0.0.1 \
+    skymux relay --listen 127.0.0.1:8000 --auth-token-file /data/token &
+relay=$!
+
+# A client that connects to an IP address doesn't name it, so default_sni picks the certificate.
+caddy run --adapter caddyfile --config - <<EOF &
+{
+    admin off
+    persist_config off
+    http_port 8080
+    https_port 8443
+    default_sni $address
+    ${SKYMUX_ACME_CA:+acme_ca $SKYMUX_ACME_CA}
+    servers {
+        protocols h1 h2
+    }
+    log {
+        level WARN
+    }
+}
+https://$site {
+    $tls
+    reverse_proxy 127.0.0.1:8000
+}
+EOF
+
+caddy=$!
+
+stop() {
+    kill "$relay" "$caddy" 2>/dev/null || true
+    wait
+}
+trap 'trap - TERM INT; stop; exit 0' TERM INT
+
+# Neither half is any use alone. Stop both when one stops, so Docker starts them again.
+# This polls because `wait -n` in Alpine's shell misses a process that was killed.
+while kill -0 "$relay" 2>/dev/null && kill -0 "$caddy" 2>/dev/null; do
+    sleep 2 &
+    wait $!
+done
+echo "skymux-relay: a process stopped, restarting" >&2
+stop
+exit 1
