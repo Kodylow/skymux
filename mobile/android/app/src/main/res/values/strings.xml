@@ -173,7 +173,11 @@
     <string name="error_address">That address doesn\'t look right. Try something like relay.example.com.</string>
     <string name="error_no_code">Enter the 6-digit code from your server.</string>
     <string name="error_code_length">The code has 6 digits.</string>
-    <string name="error_code_rejected">%1$s didn\'t accept that code. Codes work once and expire, so run skymux pair for a new one.</string>
+    <string name="error_code_unknown">%1$s doesn\'t know that code. Check the digits and the server\'s address.</string>
+    <string name="error_code_expired">That code has expired. Run skymux pair on your server for a new one.</string>
+    <string name="error_code_used">That code was already used. Run skymux pair on your server for a new one.</string>
+    <string name="error_code_cancelled">That code was cancelled. Run skymux pair on your server for a new one.</string>
+    <string name="error_code_rejected">%1$s didn\'t accept that code. Check the server\'s address, or run skymux pair for a new code.</string>
     <string name="error_too_many">Too many tries. Wait a few minutes, then try again.</string>
     <string name="error_unreachable">Couldn\'t reach %1$s. Close other VPN or proxy apps, then try again.</string>
     <string name="error_server">%1$s had a problem. Try again in a minute.</string>
