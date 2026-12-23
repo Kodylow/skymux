@@ -1,10 +1,14 @@
-use std::net::TcpListener;
+use std::net::{TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Pick a port for a server that is started next.
 ///
 /// Ports come from below the kernel's ephemeral range, so no outgoing connection can take one
 /// before the server binds it.
+///
+/// Test programs run side by side and probe the same ports. The server is another process that takes
+/// a moment to bind, so until this process ends it holds the UDP port of the same number, which tells
+/// the others to leave the TCP port alone.
 pub fn free_port() -> u16 {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     (0..20_000)
@@ -14,6 +18,15 @@ pub fn free_port() -> u16 {
                 .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
             10_000 + (offset % 20_000) as u16
         })
-        .find(|&port| TcpListener::bind(("0.0.0.0", port)).is_ok())
+        .find(|&port| {
+            let Ok(claim) = UdpSocket::bind(("127.0.0.1", port)) else {
+                return false;
+            };
+            let free = TcpListener::bind(("0.0.0.0", port)).is_ok();
+            if free {
+                std::mem::forget(claim);
+            }
+            free
+        })
         .expect("a free port below the ephemeral range")
 }

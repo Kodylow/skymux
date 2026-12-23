@@ -95,7 +95,10 @@ pub async fn relay_pool() -> Arc<CarrierPool> {
             let offset = std::process::id().wrapping_mul(101).wrapping_add(n) % 20_000;
             SocketAddr::from(([127, 0, 0, 1], 10_000 + offset as u16))
         })
-        .find(|addr| std::net::TcpListener::bind(addr).is_ok())
+        // Another test program holds the UDP port when its own server is about to use the number.
+        .find(|addr| {
+            std::net::UdpSocket::bind(addr).is_ok() && std::net::TcpListener::bind(addr).is_ok()
+        })
         .unwrap()
         .to_string();
     let relay = RelayConfig {

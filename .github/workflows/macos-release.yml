@@ -1,27 +1,12 @@
 name: Build macOS Menu Bar App
 
-# Version tags go through release.yml, which calls this workflow.
-#
-# On pull requests this runs only for files that behave differently on a Mac. GitHub runs just a
-# few Mac jobs at once, so building every Rust change here would hold up the ones that need it.
-# Every change to the Rust code is still built on a Mac once it reaches main.
+# macos-app-tests.yml already compiles the app for pull requests, so they run this only when the way
+# it is packaged changes. devices.yml builds main, and release.yml builds version tags.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "rust-toolchain.toml"
-      - "crates/**"
-      - "!crates/*/tests/**"
-      - "macos/**"
-      - ".github/actions/rust/**"
-      - ".github/workflows/macos-release.yml"
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - "macos/**"
-      - "crates/skymux-cli/src/macos_proxy.rs"
-      - ".github/actions/rust/**"
+      - "macos/package-app.sh"
       - ".github/workflows/macos-release.yml"
   workflow_dispatch:
   workflow_call:
@@ -57,6 +42,7 @@ env:
 
 jobs:
   macos-app:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -74,7 +60,7 @@ jobs:
           swift build -c release --package-path macos/SkyMuxMenuBar > "$RUNNER_TEMP/swift.log" 2>&1 &
           swift_pid=$!
           cargo_status=0
-          cargo build --locked --release --bin skymux || cargo_status=$?
+          cargo build --locked --profile dist --bin skymux || cargo_status=$?
           swift_status=0
           wait "$swift_pid" || swift_status=$?
           cat "$RUNNER_TEMP/swift.log"

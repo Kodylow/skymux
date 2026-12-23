@@ -71,8 +71,9 @@ impl Pair {
         }
     }
 
-    /// Adds a carrier to a relay nearby, with what it sends going through `router`.
-    fn near_lane(&self, lane: u32, router: &Arc<Router>) {
+    /// Adds a carrier to a relay nearby. What it sends goes through `there`, and the
+    /// acknowledgements through `back`.
+    fn near_lane(&self, lane: u32, there: &Arc<Router>, back: &Arc<Router>) {
         self.near.open_lane(lane);
         self.far.open_lane(lane);
         for forward in [true, false] {
@@ -81,19 +82,15 @@ impl Pair {
             } else {
                 (self.far.clone(), self.near.clone())
             };
-            let (recv, router) = (self.recv.clone(), router.clone());
+            let router = if forward { there } else { back }.clone();
+            let recv = self.recv.clone();
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(Instant, Frame)>();
             tokio::spawn(async move {
                 let mut out = Vec::new();
                 while from.next(lane, &mut out).await {
                     for frame in out.drain(..) {
                         let bytes = HEADER_LEN + frame.payload.len();
-                        let left = if forward {
-                            router.pass(bytes)
-                        } else {
-                            Instant::now()
-                        };
-                        let _ = tx.send((left + NEAR, frame));
+                        let _ = tx.send((router.pass(bytes) + NEAR, frame));
                     }
                 }
             });
@@ -103,7 +100,7 @@ impl Pair {
                     to.count_received(lane, &frame);
                     match frame.frame_type {
                         FrameType::Ack => {
-                            to.acknowledge(frame.stream_id, frame.offset, frame.held());
+                            to.acknowledge(frame.stream_id, frame.offset, frame.arrival());
                         }
                         FrameType::Data => {
                             recv.data(frame.offset, frame.payload).unwrap();
@@ -153,7 +150,9 @@ impl Pair {
                 }
                 to.count_received(lane, &frame);
                 match frame.frame_type {
-                    FrameType::Ack => to.acknowledge(frame.stream_id, frame.offset, frame.held()),
+                    FrameType::Ack => {
+                        to.acknowledge(frame.stream_id, frame.offset, frame.arrival())
+                    }
                     FrameType::LaneClosed => to.lane_closed(frame.stream_id, frame.offset),
                     FrameType::LaneStalled => to.lane_stalled(frame.stream_id, frame.offset),
                     FrameType::Open => {
@@ -255,16 +254,23 @@ async fn first_message_arrives_on_time_though_its_carrier_froze() {
 }
 
 /// Sends 5 MB through a router that carries 625 KB a second, and returns how long that took and how
-/// long data waited in the router on average.
-async fn download_through_router(others: usize, call: bool) -> (Duration, Duration) {
+/// long data waited in the router on average. Other people keep `others` packets of a download on
+/// the way, and `uploads` packets on the way back, which carries 125 KB a second.
+async fn download_through_router(
+    others: usize,
+    uploads: usize,
+    call: bool,
+) -> (Duration, Duration) {
     let router = Router::new(625_000.0);
+    let back = Router::new(125_000.0);
     let pair = Pair::new();
     for lane in 0..8 {
-        pair.near_lane(lane, &router);
+        pair.near_lane(lane, &router, &back);
     }
     pair.near.probe();
     tokio::time::sleep(Duration::from_secs(1)).await;
     router.other_download(others);
+    back.other_download(uploads);
     tokio::time::sleep(Duration::from_secs(1)).await;
     // The device is the far end, so the sender has to be told.
     pair.far.set_call(call);
@@ -290,21 +296,29 @@ async fn download_through_router(others: usize, call: bool) -> (Duration, Durati
 #[tokio::test(start_paused = true)]
 async fn someone_elses_download_leaves_us_a_fair_share() {
     // 150 packets of theirs keep the queue at a third of a second.
-    let (took, _) = download_through_router(150, false).await;
+    let (took, _) = download_through_router(150, 0, false).await;
     // 8 s without them, so 16 s is half of the link.
     assert!(took < Duration::from_secs(22), "{took:?}");
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_upload_does_not_slow_a_download() {
+    // Acknowledgements wait for almost half a second, but the download has the link to itself.
+    let (took, wait) = download_through_router(0, 40, false).await;
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    assert!(wait < Duration::from_millis(100), "{wait:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn our_own_download_builds_no_queue() {
-    let (took, wait) = download_through_router(0, false).await;
+    let (took, wait) = download_through_router(0, 0, false).await;
     assert!(took < Duration::from_secs(9), "{took:?}");
     assert!(wait < Duration::from_millis(60), "{wait:?}");
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_download_stays_out_of_the_way_of_a_call() {
-    let (took, wait) = download_through_router(0, true).await;
+    let (took, wait) = download_through_router(0, 0, true).await;
     assert!(took < Duration::from_secs(14), "{took:?}");
     assert!(wait < Duration::from_millis(20), "{wait:?}");
 }
@@ -391,37 +405,106 @@ async fn page_goes_before_a_download_that_fills_the_link() {
     let page = outbox.stream(2, 1 << 24, None);
     page.write(body(20_000).into()).unwrap();
     tokio::time::sleep(LINK).await;
-    outbox.acknowledge(0, sent.len() as u64, Duration::ZERO);
+    outbox.acknowledge(0, sent.len() as u64, None);
     let sent = all_from(&outbox, 0).await;
     assert!(sent[..3].iter().all(|f| f.stream_id == 2));
 }
 
-/// Sends `pieces` at once over a link of `rate` bytes a second, and returns what large transfers
-/// and pages may have on the way afterwards. They arrive in the order `arrival` gives.
-fn limits_after_burst(rate: f64, arrival: &[usize]) -> (usize, usize) {
+/// Several carriers seen from the sender, with arrivals written out by hand.
+struct Arrivals {
+    link: Link,
+    lanes: Vec<Lane>,
+    ids: Slots<()>,
+}
+
+impl Arrivals {
     const PIECE: usize = 4 * 1024;
-    let pieces = arrival.len();
-    let start = Instant::now();
-    let mut link = Link::new(start);
-    let mut lanes: Vec<_> = (0..8).map(|id| Lane::new(id, start)).collect();
-    let mut ids = Slots::default();
-    for i in 0..pieces {
-        lanes[i % 8].sending(ids.insert(()), PIECE, &mut link, start);
+
+    fn new(lanes: u32) -> Self {
+        let now = Instant::now();
+        Self {
+            link: Link::new(now),
+            lanes: Vec::from_iter((0..lanes).map(|id| Lane::new(id, now))),
+            ids: Slots::default(),
+        }
     }
-    for (i, piece) in arrival.iter().enumerate() {
-        let lane = &mut lanes[piece % 8];
-        let carried = Duration::from_secs_f64(((i + 1) * PIECE) as f64 / rate);
+
+    fn send(&mut self, lane: usize, at: Instant) {
+        let id = self.ids.insert(());
+        self.lanes[lane].sending(id, Self::PIECE, &mut self.link, at);
+    }
+
+    /// The oldest piece of a carrier arrives, and took `rtt` there and back.
+    fn arrive(&mut self, lane: usize, rtt: Duration) {
+        let l = &mut self.lanes[lane];
+        let sent = l.sent.pop_front().unwrap();
+        l.delivered(Self::PIECE, sent.at + rtt);
         let acked = Acked {
-            lane: *piece as u32 % 8,
-            sent: lane.sent.pop_front().unwrap(),
-            rtt: 2 * LINK + carried,
-            bytes: PIECE,
-            in_flight: (pieces - i - 1) * PIECE,
-            lanes: 8,
+            lane: lane as u32,
+            sent,
+            rtt,
+            clock: None,
+            bytes: Self::PIECE,
+            in_flight: self.lanes.iter().map(|l| l.in_flight).sum(),
+            lanes: self.lanes.len(),
         };
-        link.acknowledged(&acked, start + 2 * LINK + carried);
+        self.link.acknowledged(&acked, sent.at + rtt);
     }
-    (link.bulk_limit(), link.page_limit())
+}
+
+/// Twice what 2.5 Mbps holds on the way makes the first page during a download wait for seconds.
+#[tokio::test(start_paused = true)]
+async fn two_pieces_that_arrive_together_do_not_make_a_link_fast() {
+    let mut seen = Arrivals::new(8);
+    let start = Instant::now();
+    (0..PROBE_PIECES).for_each(|lane| seen.send(lane, start));
+    // The first three come 4 ms apart, and the rest at the 13 ms that 2.5 Mbps takes.
+    for (lane, ms) in [0, 4, 8, 21, 34, 47].into_iter().enumerate() {
+        seen.arrive(lane, 2 * LINK + Duration::from_millis(ms));
+    }
+    let limit = seen.link.bulk_limit();
+    assert!((150_000..350_000).contains(&limit), "{limit}");
+}
+
+/// One carrier loses a packet of every piece. The other delivers what was sent later, which shows
+/// that the first one's piece has left the link.
+#[tokio::test(start_paused = true)]
+async fn pieces_behind_a_lost_packet_make_room_on_a_link_that_loses_a_lot() {
+    let mut seen = Arrivals::new(8);
+    let start = Instant::now();
+    // A slow link first, so that a queue shows and ends the start.
+    (0..24).for_each(|i| seen.send(i % 8, start));
+    for i in 0..24 {
+        seen.arrive(i % 8, 2 * LINK + Duration::from_millis(100) * i as u32);
+    }
+    let mut held_up = Vec::new();
+    for round in 0..40 {
+        let at = start + 4 * LINK * (round + 2);
+        seen.send(0, at);
+        seen.send(1, at + LINK);
+        seen.arrive(1, 2 * LINK);
+        held_up.push(seen.link.held_up(&seen.lanes[0]));
+        seen.arrive(0, 4 * LINK);
+    }
+    // One loss says little about a link.
+    assert_eq!(held_up[0], 0);
+    assert_eq!(held_up[39], Arrivals::PIECE);
+    // What nothing has overtaken may still be on its way.
+    seen.send(0, start + 400 * LINK);
+    assert_eq!(seen.link.held_up(&seen.lanes[0]), 0);
+}
+
+/// Sends pieces at once over a link of `rate` bytes a second, and returns what large transfers and
+/// pages may have on the way afterwards. They arrive in the order `arrival` gives.
+fn limits_after_burst(rate: f64, arrival: &[usize]) -> (usize, usize) {
+    let mut seen = Arrivals::new(8);
+    let start = Instant::now();
+    (0..arrival.len()).for_each(|i| seen.send(i % 8, start));
+    for (i, piece) in arrival.iter().enumerate() {
+        let carried = ((i + 1) * Arrivals::PIECE) as f64 / rate;
+        seen.arrive(piece % 8, 2 * LINK + Duration::from_secs_f64(carried));
+    }
+    (seen.link.bulk_limit(), seen.link.page_limit())
 }
 
 #[tokio::test(start_paused = true)]
@@ -503,7 +586,7 @@ async fn padding_sent(gap: Duration) -> usize {
         }
         tokio::time::sleep(2 * LINK).await;
         for (lane, count) in counts.iter().enumerate() {
-            outbox.acknowledge(lane as u32, *count as u64, Duration::ZERO);
+            outbox.acknowledge(lane as u32, *count as u64, None);
             tokio::time::sleep(gap).await;
         }
     }
@@ -589,7 +672,7 @@ async fn waiting_acknowledgements_do_not_look_like_a_slow_link() {
                     for frame in out.drain(..) {
                         to.count_received(lane, &frame);
                         if frame.frame_type == FrameType::Ack {
-                            to.acknowledge(frame.stream_id, frame.offset, frame.held());
+                            to.acknowledge(frame.stream_id, frame.offset, frame.arrival());
                         }
                     }
                 }
@@ -621,7 +704,7 @@ async fn pieces_of_a_closed_stream_leave_no_trace() {
     page.close();
     tokio::time::sleep(Duration::from_secs(10)).await;
     all_from(&outbox, 1).await;
-    outbox.acknowledge(0, sent as u64, Duration::ZERO);
+    outbox.acknowledge(0, sent as u64, None);
     assert_eq!(outbox.in_flight(0), 0);
 }
 

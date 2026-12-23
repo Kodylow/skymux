@@ -12,6 +12,7 @@ use skymux_proto::session::is_counted;
 use skymux_proto::{
     read_frame, write_frame, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN, PROTO_MAGIC,
 };
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -261,16 +262,24 @@ async fn images_show_small_first_unless_the_page_is_for_later() {
         }
         assert_eq!(document.remove(0), DOCUMENT);
         let html = unpack(&document);
-        let sizes: Vec<usize> = html
-            .split("url(data:image/webp;base64,")
-            .skip(1)
-            .map(|rest| rest.find(')').unwrap())
-            .collect();
-        if is_for_later {
-            assert_eq!(sizes.len(), 2);
-        } else {
-            assert_eq!(sizes.len(), 4);
-            assert!(sizes[..2].iter().max() < sizes[2..].iter().min());
+        // By the rule that shows each image. The relay sends a full image before the preview of the
+        // next one if that takes long, as it does on a busy computer.
+        let mut sizes: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut styles = html
+            .split("{content:url(data:image/webp;base64,")
+            .peekable();
+        while let (Some(before), Some(after)) = (styles.next(), styles.peek()) {
+            let rule = before.rsplit('.').next().unwrap();
+            let size = after.find(')').unwrap();
+            sizes.entry(rule).or_default().push(size);
+        }
+        assert_eq!(sizes.len(), 2);
+        for sizes in sizes.values() {
+            if is_for_later {
+                assert_eq!(sizes.len(), 1);
+            } else {
+                assert!(sizes.len() == 2 && sizes[0] < sizes[1], "{sizes:?}");
+            }
         }
     }
 }
@@ -283,4 +292,42 @@ fn one_person_cannot_take_every_picture_place() {
     assert_eq!(held.len(), MAX_PICTURES_PER_OWNER);
     assert!(picture_places(owner("a")).try_acquire().is_err());
     assert!(picture_places(owner("b")).try_acquire().is_ok());
+}
+
+#[tokio::test]
+async fn a_page_gets_the_search_that_its_site_describes() {
+    let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", site.local_addr().unwrap());
+    let template = format!("{url}find?q={{searchTerms}}");
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = site.accept().await {
+            let mut head = [0; 1024];
+            let n = sock.read(&mut head).await.unwrap_or(0);
+            let body = if head[..n].starts_with(b"GET / ") {
+                "<link rel=search type=application/opensearchdescription+xml href=/os.xml><body>Hi"
+                    .to_string()
+            } else {
+                format!("<Url type=\"text/html\" template=\"{template}\"/>")
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            let _ = sock.write_all((head + &body).as_bytes()).await;
+        }
+    });
+    let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
+    carrier.send(&express_request(1, 210, &url, 0)).await;
+    let mut document = Vec::new();
+    loop {
+        let frame = carrier.next(Duration::from_secs(15)).await.unwrap();
+        if frame.frame_type == FrameType::Fin {
+            break;
+        }
+        document.extend_from_slice(&frame.payload);
+    }
+    assert_eq!(document.remove(0), DOCUMENT);
+    let html = unpack(&document);
+    let action = format!("name=\"url\" value=\"{url}find\"");
+    assert!(html.contains(&action), "{html}");
 }

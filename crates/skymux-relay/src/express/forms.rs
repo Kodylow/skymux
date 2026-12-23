@@ -5,6 +5,7 @@
 //! nothing about the person. This goes by names and types, so it can take a harmless form for a
 //! private one. The client also withholds typed text that looks private.
 
+use super::described::{self, Described};
 use super::sources::{attribute, web_url};
 use lol_html::html_content::{ContentType, Element};
 use skymux_proto::express::piece_id;
@@ -60,6 +61,7 @@ const REDIRECTING: [&str; 6] = [
     "autofocus",
 ];
 
+/// A form, or a search that something else describes.
 struct Form {
     /// Where it sends a search. `None` when it is sent in another way or nowhere.
     action: Option<Url>,
@@ -80,6 +82,19 @@ struct Label {
     text: String,
 }
 
+impl From<Described> for Form {
+    fn from(search: Described) -> Self {
+        Self {
+            action: Some(search.action),
+            is_search: true,
+            is_personal: false,
+            field: Some(search.field),
+            field_id: String::new(),
+            hidden: search.hidden,
+        }
+    }
+}
+
 impl Form {
     fn works(&self) -> Option<(&Url, &str)> {
         let (action, field) = (self.action.as_ref()?, self.field.as_deref()?);
@@ -94,8 +109,13 @@ pub(super) type OpenForm = Rc<Cell<Option<usize>>>;
 pub(super) struct Forms {
     found: Vec<Form>,
     labels: Vec<Label>,
-    /// The search that the page describes for search engines, for pages without a usable form.
-    described: Option<Form>,
+    /// The page's descriptions of itself for search engines, as JSON.
+    data: Vec<String>,
+    /// Searches that the page describes for search engines or browsers, for pages without a usable
+    /// form.
+    described: Vec<Form>,
+    /// Address of the description for browsers.
+    description: Option<Url>,
     /// Marks places to fill in once a form has been seen whole. No page can hold its own mark.
     mark: String,
     /// Whether the page has a place for a password.
@@ -115,6 +135,12 @@ fn hidden_field(name: &str, value: &str) -> String {
 
 fn has_any(text: &str, words: &[&str]) -> bool {
     words.iter().any(|word| text.contains(word))
+}
+
+/// Whether a field of this name usually holds the words to search for.
+pub(super) fn is_search_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    SEARCH_FIELDS.contains(&&*name) || has_any(&name, &SEARCH_WORDS)
 }
 
 /// Not `/research`, so only where a word starts.
@@ -138,15 +164,65 @@ impl Forms {
         Self {
             found: Vec::new(),
             labels: Vec::new(),
-            described: described_search(source),
+            data: Vec::new(),
+            described: Vec::new(),
+            description: None,
             mark: format!("skymux-{:x}", piece_id(&[0; 16], source.as_bytes())),
             has_password: false,
         }
     }
 
-    /// Use the search that an earlier copy of the page describes. Running its scripts loses that.
+    /// Use what an earlier copy of the page describes. Running its scripts loses that.
     pub(super) fn take_described(&mut self, earlier: &mut Self) {
-        self.described = self.described.take().or(earlier.described.take());
+        self.described.append(&mut earlier.described);
+        self.description = self.description.take().or(earlier.description.take());
+    }
+
+    /// For each `script`. Most hold a program and are skipped.
+    pub(super) fn add_script(&mut self, el: &Element, reading: &Cell<bool>) {
+        let kind = attribute(el, "type").unwrap_or_default();
+        reading.set(kind.trim().eq_ignore_ascii_case("application/ld+json"));
+        if reading.get() {
+            self.data.push(String::new());
+        }
+    }
+
+    pub(super) fn add_data_text(&mut self, text: &str) {
+        if let Some(data) = self.data.last_mut() {
+            data.push_str(text);
+        }
+    }
+
+    /// Call this once the page has been read.
+    pub(super) fn read_data(&mut self) {
+        let data = std::mem::take(&mut self.data);
+        self.add_described(data.iter().find_map(|data| described::in_json(data)));
+    }
+
+    pub(super) fn add_description(&mut self, url: Option<Url>) {
+        self.description = self.description.take().or(url);
+    }
+
+    pub(super) fn add_described(&mut self, search: Option<Described>) {
+        self.described.extend(search.map(Form::from));
+    }
+
+    /// The first search that works. `address` is the page's own.
+    fn search(&self, address: &Url) -> Option<(&Form, &Url, &str)> {
+        // Anyone who can write on the page can write such a description.
+        let described = self.described.iter().filter(|form| {
+            let action = form.action.as_ref();
+            action.is_some_and(|action| is_same_site(action, address))
+        });
+        let mut forms = self.found.iter().chain(described);
+        forms.find_map(|form| form.works().map(|(action, field)| (form, action, field)))
+    }
+
+    /// The description to load, for a page without any other search.
+    pub(super) fn missing_description(&mut self, address: &Url) -> Option<Url> {
+        self.read_labels();
+        let url = self.description.take()?;
+        (self.search(address).is_none() && is_same_site(&url, address)).then_some(url)
     }
 
     /// Where a search box of the relay's own goes, if the page has a search.
@@ -162,11 +238,31 @@ impl Forms {
         format!("action=\"{}-{place}\"", self.mark)
     }
 
-    pub(super) fn rewrite_form(&mut self, el: &mut Element, base: &Url, open: &OpenForm) {
+    pub(super) fn rewrite_form(
+        &mut self,
+        el: &mut Element,
+        base: &Url,
+        address: &Url,
+        open: &OpenForm,
+    ) {
         let read = |name: &str| attribute(el, name).unwrap_or_default().to_ascii_lowercase();
         let is_get = matches!(read("method").trim(), "" | "get");
-        let is_search = read("role") == "search";
-        let action = attribute(el, "action").and_then(|action| web_url(base, &action));
+        let mut is_search = read("role") == "search";
+        let action = attribute(el, "action").filter(|action| !action.trim().is_empty());
+        let action = match action {
+            Some(action) => {
+                let action = web_url(base, &action);
+                let path = action.as_ref().map(|url| url.path().to_ascii_lowercase());
+                is_search |= path.is_some_and(|path| is_search_path(&path));
+                action
+            }
+            // Goes to the page's own address, which only a search page surely answers. That page
+            // can have other forms, so this one has to say itself that it is a search.
+            None => {
+                let path = address.path().to_ascii_lowercase();
+                is_search_path(&path).then(|| address.clone())
+            }
+        };
         for name in ["method", "action", "enctype", "target", "accept-charset"] {
             el.remove_attribute(name);
         }
@@ -175,9 +271,8 @@ impl Forms {
             open.set(None);
             return;
         }
-        let path = action.as_ref().map(|url| url.path().to_ascii_lowercase());
         self.found.push(Form {
-            is_search: is_search || path.is_some_and(|path| is_search_path(&path)),
+            is_search,
             action: action.filter(|_| is_get),
             is_personal: false,
             field: None,
@@ -226,8 +321,7 @@ impl Forms {
             return;
         }
         let lower = name.to_ascii_lowercase();
-        let is_search =
-            kind == "search" || SEARCH_FIELDS.contains(&&*lower) || has_any(&lower, &SEARCH_WORDS);
+        let is_search = kind == "search" || is_search_name(&lower);
         let about = [lower, read("id"), read("autocomplete")];
         let hints = [read("placeholder"), read("aria-label")];
         let about = [about.concat(), hints.concat()].map(|text| text.to_ascii_lowercase());
@@ -301,14 +395,11 @@ impl Forms {
     pub(super) fn finish(&mut self, html: &[u8], address: &Url) -> Vec<u8> {
         self.read_labels();
         let mut html = String::from_utf8_lossy(html).into_owned();
-        // Anyone who can write on the page can write such a description.
-        let described = self.described.iter().filter(|form| {
-            let action = form.action.as_ref();
-            action.is_some_and(|action| is_same_site(action, address))
-        });
-        let mut forms = self.found.iter().chain(described);
-        let search = forms.find_map(|form| Some((form, form.works()?)));
-        let search = search.map(|(form, (action, field))| search_box(form, action, field));
+        if self.search(address).is_none() {
+            self.add_described(described::of_known_site(address));
+        }
+        let search = self.search(address);
+        let search = search.map(|(form, action, field)| search_box(form, action, field));
         html = html.replacen(&self.search_mark(), &search.unwrap_or_default(), 1);
         let mut notes = 0;
         for (place, form) in self.found.iter().enumerate() {
@@ -330,30 +421,6 @@ impl Forms {
         }
         html.into_bytes()
     }
-}
-
-/// The search in a page's `SearchAction`, such as
-/// `"urlTemplate": "https://a.example/search?q={search_term_string}"`.
-fn described_search(source: &str) -> Option<Form> {
-    let (before, after) = source.split_once("={search_term")?;
-    let (_, after) = after.split_once('}')?;
-    let start = before.rfind(['"', '\''])? + 1;
-    let after = after.split(['"', '\'']).next()?;
-    let template = format!("{}=skymux-words{after}", &before[start..]);
-    let mut action = Url::parse(&template.replace("\\/", "/").replace("&amp;", "&")).ok()?;
-    let fields: Vec<_> = action.query_pairs().into_owned().collect();
-    let (words, hidden): (Vec<_>, Vec<_>) = fields.into_iter().partition(|f| f.1 == "skymux-words");
-    let (field, _) = words.into_iter().next()?;
-    action.set_query(None);
-    let is_web = matches!(action.scheme(), "http" | "https");
-    is_web.then_some(Form {
-        action: Some(action),
-        is_search: true,
-        is_personal: false,
-        field: Some(field),
-        field_id: String::new(),
-        hidden,
-    })
 }
 
 /// Under a form that does not work here.
@@ -440,9 +507,10 @@ mod tests {
     #[test]
     fn a_search_that_the_page_only_describes_works() {
         let html = body(
-            r#"<script type="application/ld+json">{"potentialAction":{"@type":"SearchAction","target":
+            r#"<script>let a = 1;</script><script type="application/ld+json">{"potentialAction":
+            {"@type":"SearchAction","target":
             {"urlTemplate":"https:\/\/shop.example\/find?in=all&words={search_term_string}"},
-            "query-input":"required name=search_term_string"}}</script>"#,
+            "query-input":"required name=search_term_string"}}</script><script>let b = 2;</script>"#,
         );
         for field in [
             "name=\"url\" value=\"https://shop.example/find\"",
@@ -452,11 +520,12 @@ mod tests {
             assert!(html.contains(field), "{field} in {html}");
         }
         for other in [
-            "\"/search/{search_term_string}\"",
-            "\"app:x?q={search_term_string}\"",
-            "={search_term",
+            "/search/{search_term_string}",
+            "app:x?q={search_term_string}",
         ] {
-            assert!(!body(&format!("<script>{other}</script>")).contains("/find"));
+            let data = format!("{{\"@type\":\"SearchAction\",\"target\":\"{other}\"}}");
+            let html = format!("<script type=application/ld+json>{data}</script>");
+            assert!(!body(&html).contains("/find"));
         }
     }
 
@@ -533,7 +602,54 @@ mod tests {
 
     #[test]
     fn a_visitors_text_adds_no_search_of_another_site() {
-        let text = "<p>\"https://evil.example/?q={search_term_string}\"</p>";
-        assert!(!body(text).contains("evil.example\""), "{}", body(text));
+        let comment = "<p>\"https://evil.shop.example/?q={search_term_string}\"</p>";
+        assert!(!body(comment).contains("/find"), "{}", body(comment));
+        let data = "{\"@type\":\"SearchAction\",\"target\":\"https://b.example/?q={search_term}\"}";
+        let foreign = format!("<script type=application/ld+json>{data}</script>");
+        assert!(!body(&foreign).contains("/find"), "{}", body(&foreign));
+    }
+
+    #[test]
+    fn a_search_page_may_leave_out_where_its_form_goes() {
+        let body = |address: &str| {
+            let base = Url::parse(address).unwrap();
+            let form = b"<body><form role=search><input name=q></form>";
+            let mut page = simplify(form, "", &base).unwrap();
+            page.finish_forms();
+            String::from_utf8(page.html).unwrap()
+        };
+        assert!(body("https://a.example/search?x=1").contains("action=\"/find\""));
+        assert!(!body("https://a.example/research").contains("action=\"/find\""));
+        for form in [
+            "<form><input name=message placeholder='Tell us what went wrong'></form>",
+            "<form method=get action=''><input name=reference placeholder='Your reference number'></form>",
+        ] {
+            let base = Url::parse("https://a.example/search?q=x").unwrap();
+            let mut page = simplify(format!("<body>{form}").as_bytes(), "", &base).unwrap();
+            page.finish_forms();
+            let html = String::from_utf8(page.html).unwrap();
+            assert!(!html.contains("/find\"") && !html.contains("name=message"), "{html}");
+        }
+    }
+
+    #[test]
+    fn a_description_is_loaded_only_when_needed() {
+        let link = "<link rel=search type=application/opensearchdescription+xml href=";
+        let wanted = |html: &str| {
+            let base = Url::parse("https://a.example/x").unwrap();
+            let mut page = simplify(html.as_bytes(), "", &base).unwrap();
+            page.missing_description().map(String::from)
+        };
+        let description = Some("https://a.example/os.xml".to_string());
+        assert_eq!(wanted(&format!("{link}/os.xml><body>Hi")), description);
+        let post = "<form method=post action=/s><input name=q></form>";
+        assert_eq!(wanted(&format!("{link}/os.xml><body>{post}")), description);
+        let search = "<form action=/s><input name=q></form>";
+        assert_eq!(wanted(&format!("{link}/os.xml><body>{search}")), None);
+        assert_eq!(
+            wanted(&format!("{link}//evil.example/os.xml><body>Hi")),
+            None
+        );
+        assert_eq!(wanted("<link rel=search href=/search.html><body>Hi"), None);
     }
 }

@@ -249,18 +249,15 @@ async fn a_saved_page_opens_without_a_connection_or_a_relay() {
         dir: device.dir.clone(),
     };
     cut_off.listen(unreachable.unwrap(), true).await;
-    // The browser shows the page as loading until the check ends.
-    let copy = tokio::time::timeout(Duration::from_secs(12), cut_off.open(&url))
-        .await
-        .expect("kept looking for the relay");
-    assert!(copy.contains(&noise(2)));
-    assert!(copy.contains("SkyMux could not check for a newer version."));
-    let other = tokio::time::timeout(
-        Duration::from_secs(12),
-        cut_off.open("https://example.com/"),
-    )
+    // The browser shows the page as loading until the check ends. Each check takes seconds, so both
+    // pages open side by side.
+    let (copy, other) = tokio::time::timeout(Duration::from_secs(12), async {
+        tokio::join!(cut_off.open(&url), cut_off.open("https://example.com/"))
+    })
     .await
     .expect("kept looking for the relay");
+    assert!(copy.contains(&noise(2)));
+    assert!(copy.contains("SkyMux could not check for a newer version."));
     assert!(other.contains(">Load it later</button>"), "{other}");
 }
 

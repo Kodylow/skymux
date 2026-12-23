@@ -7,11 +7,13 @@
 //! Each page is built once into memory by a task of its own, and streams read from there. A client
 //! whose stream broke off reads on from where it was.
 
+mod answers;
 #[cfg_attr(not(target_os = "linux"), path = "no_browser.rs")]
 mod browser;
 mod build;
 mod cpu;
 mod css;
+mod described;
 mod forms;
 mod html;
 mod images;

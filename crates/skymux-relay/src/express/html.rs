@@ -1,5 +1,6 @@
 //! Rewrites a page's HTML so that it needs nothing else, and lists what must be sent with it.
 
+use super::described::Described;
 use super::forms::{Forms, OpenForm};
 use super::pieces::BAR_MARK;
 use super::sources::{attribute, image_source, is_tracker, pick_srcset, web_url};
@@ -7,7 +8,7 @@ use encoding_rs::Encoding;
 use lol_html::html_content::{ContentType, Element, TextType};
 use lol_html::{doc_comments, element, text, HtmlRewriter, MemorySettings, Settings};
 use skymux_proto::express::piece_id;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use url::Url;
@@ -96,6 +97,10 @@ impl Page {
         self.parts.images.is_empty() && self.text().all < MIN_RENDERED_CHARS
     }
 
+    pub(super) fn has_scripts(&self) -> bool {
+        self.parts.has_scripts
+    }
+
     /// True when its scripts probably add something worth reading.
     pub(super) fn wants_scripts(&self) -> bool {
         let text = self.text();
@@ -111,6 +116,15 @@ impl Page {
     /// Call this on a page whose scripts have run, with the page as it was before.
     pub(super) fn keep_search_of(&mut self, earlier: &mut Self) {
         self.forms.take_described(&mut earlier.forms);
+    }
+
+    /// Where the site describes its search, if the page has none that works.
+    pub(super) fn missing_description(&mut self) -> Option<Url> {
+        self.forms.missing_description(&self.address)
+    }
+
+    pub(super) fn add_search(&mut self, search: Option<Described>) {
+        self.forms.add_described(search);
     }
 
     /// Turn on the page's searches. What this adds is not part of the page's own text.
@@ -352,12 +366,21 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
     let parts = RefCell::new(Parts::default());
     let forms = RefCell::new(Forms::new(&source));
     let open_form = OpenForm::default();
+    // Whether the open script describes the page.
+    let in_data = Cell::new(false);
     let mut html = Vec::with_capacity(source.len());
     let mut rewriter = HtmlRewriter::new(
         Settings {
             element_content_handlers: vec![
-                element!("script", |_| {
+                element!("script", |el| {
                     parts.borrow_mut().has_scripts = true;
+                    forms.borrow_mut().add_script(el, &in_data);
+                    Ok(())
+                }),
+                text!("script", |t| {
+                    if in_data.get() {
+                        forms.borrow_mut().add_data_text(t.as_str());
+                    }
                     Ok(())
                 }),
                 element!("base[href]", |el| {
@@ -428,7 +451,7 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
                     Ok(())
                 }),
                 element!("form", |el| {
-                    forms.borrow_mut().rewrite_form(el, &base.borrow(), &open_form);
+                    forms.borrow_mut().rewrite_form(el, &base.borrow(), address, &open_form);
                     Ok(())
                 }),
                 element!("input, select, textarea, button", |el| {
@@ -449,6 +472,11 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
                     if rel.eq_ignore_ascii_case("stylesheet") && !print {
                         let url = attribute(el, "href").and_then(|h| web_url(&base.borrow(), &h));
                         parts.borrow_mut().stylesheets.extend(url);
+                    }
+                    let kind = el.get_attribute("type").unwrap_or_default();
+                    if kind.eq_ignore_ascii_case("application/opensearchdescription+xml") {
+                        let url = attribute(el, "href").and_then(|h| web_url(&base.borrow(), &h));
+                        forms.borrow_mut().add_description(url);
                     }
                     el.remove();
                     Ok(())
@@ -501,10 +529,12 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
     }
     rewriter.end().ok()?;
     let parts = parts.into_inner();
+    let mut forms = forms.into_inner();
+    forms.read_data();
     Some(Page {
         html,
         parts,
-        forms: forms.into_inner(),
+        forms,
         address: address.clone(),
     })
 }

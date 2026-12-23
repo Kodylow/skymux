@@ -10,7 +10,7 @@ use tokio::time::Instant;
 use super::lanes::Lanes;
 use super::link::{Link, Sent, FIRST_WINDOW, MIN_PIECE};
 use crate::flow::ByteQueue;
-use crate::frame::{Frame, FrameType, HEADER_LEN};
+use crate::frame::{Arrival, Frame, FrameType, HEADER_LEN};
 use crate::slots::{Key, Slots};
 
 /// Pieces of padding that are enough to tell a slow link by, 24 KB in all.
@@ -82,6 +82,8 @@ impl OutStream {
 }
 
 pub(super) struct State {
+    /// Zero on the clock that acknowledgements tell the other end.
+    pub(super) started: Instant,
     pub(super) lanes: Lanes,
     pub(super) streams: Slots<OutStream>,
     pub(super) items: Slots<Item>,
@@ -123,10 +125,15 @@ impl State {
         }
     }
 
-    /// Bytes on the way, except on late carriers, where they no longer occupy the link.
+    /// Bytes on the way, except where they no longer occupy the link: on late carriers, and behind
+    /// a lost packet.
     pub(super) fn occupied(&self, now: Instant) -> usize {
         let lanes = self.lanes.iter().filter(|l| !l.is_late(now));
-        lanes.map(|l| l.in_flight).sum()
+        let (on_way, held_up) = lanes.fold((0, 0), |(on_way, held_up), l| {
+            (on_way + l.in_flight, held_up + self.link.held_up(l))
+        });
+        // Some of it may be on the link after all.
+        on_way - held_up.min(self.link.bulk_limit())
     }
 
     pub(super) fn tell_of_call(&mut self) {
@@ -301,7 +308,11 @@ impl State {
         out.extend(this.direct.drain(..));
         let budget = this.piece;
         if this.report_at.is_some_and(|at| at <= now) {
-            out.push(Frame::ack(lane, this.received).held_for(now - this.received_at));
+            let arrival = Arrival {
+                held: now - this.received_at,
+                clock: this.received_at - self.started,
+            };
+            out.push(Frame::ack(lane, this.received).with_arrival(arrival));
             this.unreported_bytes = 0;
             this.report_at = None;
         }
