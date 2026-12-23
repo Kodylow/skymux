@@ -27,6 +27,9 @@ public struct SkyMuxHomeView: View {
                     if model.state != .slow {
                         boostRow
                     }
+                    if model.state == .boost && model.offersExpress {
+                        expressRow
+                    }
                     if model.state == .boost {
                         SkyMuxSpeedCheckRow(model: model)
                     }
@@ -158,6 +161,24 @@ public struct SkyMuxHomeView: View {
         case .off, .noInternet, .connecting, .reconnecting, .on, .boost:
             EmptyView()
         }
+    }
+
+    private var expressRow: some View {
+        Button {
+            openURL(SkyMuxExpress.addressBoxURL)
+        } label: {
+            SkyMuxRow(
+                icon: "doc.plaintext",
+                title: "Open a page in Express",
+                subtitle: "A lighter copy, without scripts or sign-in. Your server can read it."
+            ) {
+                Image(systemName: "arrow.up.right")
+                    .foregroundColor(SkyColor.inkMuted)
+                    .accessibilityHidden(true)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens in your browser")
     }
 
     @ViewBuilder
