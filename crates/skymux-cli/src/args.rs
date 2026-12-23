@@ -327,6 +327,14 @@ pub(crate) struct RelayArgs {
         requires = "express_pages"
     )]
     pub(crate) express_browser: Option<PathBuf>,
+    /// UDP address to carry calls on, such as 0.0.0.0:8446. Open that port in the firewall too
+    #[arg(
+        long,
+        env = "SKYMUX_CALLS_LISTEN",
+        help_heading = "Access",
+        value_name = "ADDRESS"
+    )]
+    pub(crate) calls_listen: Option<String>,
     /// Address of a sealed Express service, which loads pages that this relay can't read (test
     /// version)
     #[arg(

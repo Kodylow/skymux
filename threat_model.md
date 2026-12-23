@@ -102,6 +102,7 @@ mode from `SKYMUX_MODE`/deployment env:
   `crates/skymux-service/src/service.rs`.
 - Relay sign-in: `trusted_proxy.rs`, `device_token.rs`, `pairing.rs`, `auth.rs`, and `passes.rs` in
   `skymux-service`.
+- UDP relay for calls: `crates/skymux-relay/src/calls.rs`.
 - SSRF enforcement: `crates/skymux-net/src/egress.rs`, applied by
   `select_allowed_addr` in the relay's `stream.rs` and `edge.rs`, and by the
   client's `probe/`.
@@ -277,6 +278,39 @@ can read all of the folder it is installed in; the relay refuses one that holds 
 home folder, but cannot know of keys kept elsewhere in it. A hostile page can also send requests of
 its choice to public sites from the relay's address. No reader's cookies or sign-in go with them.
 The result is cleaned like any other page, so it cannot run anything on the reader's device.
+
+### Calls over UDP
+
+With `--calls-listen`, off by default, the relay also carries UDP between Android phones and the people
+they call (`calls.rs` in `skymux-proto`, `skymux-relay` and `skymux-core`). An open UDP relay would
+hide attackers and multiply floods, so:
+
+- **Only signed-in devices.** The relay makes a path with fresh random keys for each session and sends
+  them over a carrier. Every packet carries a ChaCha20-Poly1305 tag. Packets that do not open, or
+  that arrived before, get no answer, so scanning the port shows nothing.
+- **Only call destinations.** Every datagram passes `EgressPolicy::check_addr`, so private, loopback and
+  cloud metadata addresses stay out of reach. Ports below 1024 are refused, and so are the ports of
+  servers known to answer small questions with large replies. There are no names, so there is no
+  rebinding.
+- **Only wanted traffic.** A destination gets 20 datagrams, and no more until it has answered. Only
+  addresses that the device wrote to can write back.
+- **No forged return address.** A device may change address in the middle of a call. A new one gets
+  at most three times what came from there, until the device proves that it receives there.
+- **Limits.** One path for each session and 4 for each pass or paired device, 32 app sockets on a
+  path, 64 destinations for each socket, and 750 KB/s and 1500 datagrams a second each way for a path.
+  People with the operator's own token or a certificate can open any number of sessions.
+
+What remains: a signed-in person can send up to 20 datagrams each to many public addresses from the
+relay's address, which amounts to a slow port scan. The relay learns who a device calls and when, and
+the other people in a call see the relay's address instead of the device's. The path hides what it
+carries from the cabin network, but the relay sees what the app sent, so a call app without
+encryption of its own can be overheard there.
+
+The path must not get around an airline's block on calls. The Android app sends the first datagrams
+both ways and uses what the relay brings only after the network has let an answer through directly.
+Servers on the usual ports of call apps must each answer directly. After a change of network a call
+starts over directly. This is a promise about the app; it does not bind a client that someone else
+writes.
 
 ### Denial of Service
 

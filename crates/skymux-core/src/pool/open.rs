@@ -1,15 +1,18 @@
 //! Opens streams and sends requests for whoever uses the pool.
 
+use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
+use skymux_proto::calls::CallPath;
 use skymux_proto::{Frame, FrameType};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::calls::{CallFlow, CallLink};
 use crate::carrier::Carrier;
 use crate::stream::{MuxStream, StreamEvent};
 
@@ -94,6 +97,53 @@ impl CarrierPool {
                 .await
                 .map_err(|_| anyhow!("no healthy carriers available"))?;
         }
+    }
+
+    /// The relay offers to carry calls.
+    pub(super) async fn use_call_path(&self, path: CallPath) {
+        let Some(relay) = self.relay_addr().await else {
+            return;
+        };
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        // The offer may arrive on two carriers. Starting over would use up numbers twice.
+        if calls.as_ref().is_none_or(|(known, _)| *known != path) {
+            let link = CallLink::start(&path, relay);
+            *calls = Some((path, link));
+        }
+    }
+
+    /// The device left the network that calls took.
+    pub(super) fn pause_calls(&self) {
+        let calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, link)) = &*calls {
+            link.stop();
+        }
+        self.calls_moved.store(true, Ordering::Relaxed);
+    }
+
+    /// Offers calls the path on a new network, now that the relay has been reached from there.
+    pub(super) async fn resume_calls(&self) {
+        if !self.calls_moved.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let Some(relay) = self.relay_addr().await else {
+            return;
+        };
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((path, link)) = &mut *calls {
+            link.move_to(relay, path.port);
+        }
+    }
+
+    async fn relay_addr(&self) -> Option<SocketAddr> {
+        self.known_addrs.lock().await.addrs.first().copied()
+    }
+
+    /// A place for an app's UDP socket on the relay's path for calls. `None` if the relay has none
+    /// or this network does not let it through.
+    pub fn open_call_flow(&self) -> Option<CallFlow> {
+        let calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        calls.as_ref()?.1.flow()
     }
 
     /// Leaves room for a call that goes past the pool, in both directions, until told otherwise.

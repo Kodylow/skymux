@@ -5,10 +5,12 @@ use crate::direct::DirectAccelerator;
 use crate::pac::SIGN_IN_HOSTS;
 use crate::proxy::{HttpClient, PlainRequest, Route};
 use anyhow::Result;
-use skymux_core::{CarrierPool, MuxStream};
+use skymux_core::{CallFlow, CarrierPool, MuxStream};
+use skymux_net::EgressPolicy;
+use skymux_proto::calls::is_call_port;
 use std::collections::HashSet;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddrV4};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -81,6 +83,18 @@ impl AppTraffic {
     /// Names that lead to this device or an unexpected private service are refused.
     pub async fn resolve_direct(&self, host: &str, port: u16) -> Result<Vec<IpAddr>> {
         self.direct.resolve_allowed(host, port).await
+    }
+
+    /// A place for an app's UDP socket on the relay's path for calls, if there is one that works.
+    pub fn call_flow(&self) -> Option<CallFlow> {
+        self.relay.as_ref()?.open_call_flow()
+    }
+
+    /// Whether the relay would carry a call to `peer`. Private addresses mean something else there.
+    pub fn relay_carries_call_to(&self, peer: SocketAddrV4) -> bool {
+        is_call_port(peer.port())
+            && (self.relay_takes_any_port
+                || EgressPolicy::default().check_addr(peer.into()).is_ok())
     }
 
     pub fn call_began(self: &Arc<Self>) -> Call {

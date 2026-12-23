@@ -77,6 +77,21 @@ async fn answer(mut conn: TcpStream, site: Arc<Site>) -> std::io::Result<()> {
 
 /// A relay on loopback and a pool connected to it.
 pub async fn relay_pool() -> Arc<CarrierPool> {
+    start_relay(None).await
+}
+
+/// A relay that carries calls, once the path for them works.
+pub async fn calling_relay_pool() -> Arc<CarrierPool> {
+    let pool = start_relay(Some("127.0.0.1:0".to_string())).await;
+    let deadline = Instant::now() + DEADLINE;
+    while pool.open_call_flow().is_none() {
+        assert!(Instant::now() < deadline, "no path for calls");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    pool
+}
+
+async fn start_relay(calls_listen: Option<String>) -> Arc<CarrierPool> {
     static NEXT: AtomicU16 = AtomicU16::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("skymux-tun-test-{}-{n}", std::process::id()));
@@ -100,6 +115,7 @@ pub async fn relay_pool() -> Arc<CarrierPool> {
         .to_string();
     let relay = RelayConfig {
         listen_addr: relay_addr.clone(),
+        calls_listen,
         egress_policy: EgressPolicy {
             allow_loopback: true,
             ..EgressPolicy::default()

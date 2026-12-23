@@ -67,6 +67,7 @@ pub fn is_counted(frame_type: FrameType) -> bool {
             | LaneStalled
             | Padding
             | Call
+            | CallPath
     )
 }
 

@@ -25,6 +25,7 @@ pub(crate) fn build_relay_config(args: &RelayArgs, listen_addr: String) -> Relay
         express_pages: args.express_pages,
         express_browser: args.express_browser.clone(),
         sealed_express: args.sealed_express.clone(),
+        calls_listen: args.calls_listen.clone(),
         ..RelayConfig::default()
     }
 }

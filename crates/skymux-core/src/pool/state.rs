@@ -10,11 +10,13 @@ use anyhow::{anyhow, Result};
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
+use skymux_proto::calls::CallPath;
 use tokio::sync::{watch, Mutex, Notify, RwLock};
 use tokio::time::Instant;
 use tracing::{info, warn};
 
 use crate::activity::Activity;
+use crate::calls::CallLink;
 use crate::carrier::Carrier;
 use crate::config::{is_ws_url, PoolConfig};
 use crate::metrics::{AbProbeRun, DiagnosticEvent};
@@ -51,6 +53,10 @@ pub struct CarrierPool {
     /// The relay said so on some connection. It cannot take that back while this pool runs, or it
     /// could switch to reading pages in the middle of a flight.
     pub(super) offers_sealed_express: watch::Sender<bool>,
+    /// Where calls go, if the relay carries them.
+    pub(super) calls: std::sync::Mutex<Option<(CallPath, CallLink)>>,
+    /// The device changed network since, so that path has to be tried again.
+    pub(super) calls_moved: AtomicBool,
     /// Since when there has been no carrier at all.
     pub(super) cut_off_since: Mutex<Option<Instant>>,
     /// Carriers that stalled and were replaced, kept while their streams may still recover.

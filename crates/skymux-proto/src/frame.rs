@@ -63,6 +63,8 @@ pub enum FrameType {
     Padding = 19,
     /// A call began or ended on the device. See [`Outbox::set_call`](crate::session::Outbox::set_call).
     Call = 20,
+    /// Where a device may send its calls. See [`crate::calls::CallPath`].
+    CallPath = 21,
 }
 
 impl FrameType {
@@ -88,6 +90,7 @@ impl FrameType {
             18 => Ok(Self::ExpressReq),
             19 => Ok(Self::Padding),
             20 => Ok(Self::Call),
+            21 => Ok(Self::CallPath),
             other => Err(anyhow!("unknown frame type: {other}")),
         }
     }
