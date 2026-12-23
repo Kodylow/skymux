@@ -24,8 +24,9 @@ env:
   NDK_VERSION: 27.3.13750724
   CMAKE_VERSION: 3.22.1
   CARGO_NDK_VERSION: 4.1.2
-  # Its WebView must be new enough to load whole pages early.
-  SYSTEM_IMAGE: system-images;android-37.0;google_apis;x86_64
+  # Its WebView must be new enough to load whole pages early. The display of the Android 37.0 image
+  # crashes and restarts Android when drawn in software, as it is here.
+  SYSTEM_IMAGE: system-images;android-36.1;google_apis;x86_64
 
 jobs:
   android-browser:
