@@ -1,6 +1,6 @@
 use crate::auth::WindowCounter;
 use futures_util::{Sink, Stream};
-use std::io;
+use std::io::{self, IoSlice};
 use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -82,19 +82,38 @@ where
     S: Sink<Message, Error = WsError> + Unpin,
 {
     fn poll_write(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        if buf.is_empty() {
+        self.poll_write_vectored(cx, &[IoSlice::new(buf)])
+    }
+
+    /// Joins `bufs` into one message, so that a frame's header does not travel alone.
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let total: usize = bufs.iter().map(|b| b.len()).sum();
+        let len = total.min(MAX_WS_MESSAGE);
+        if len == 0 {
             return Poll::Ready(Ok(0));
         }
         ready!(Pin::new(&mut self.ws).poll_ready(cx)).map_err(to_io_error)?;
-        let n = buf.len().min(MAX_WS_MESSAGE);
+        let mut message = Vec::with_capacity(len);
+        for buf in bufs {
+            let room = len - message.len();
+            message.extend_from_slice(&buf[..buf.len().min(room)]);
+        }
         Pin::new(&mut self.ws)
-            .start_send(Message::Binary(buf[..n].to_vec()))
+            .start_send(Message::Binary(message))
             .map_err(to_io_error)?;
-        Poll::Ready(Ok(n))
+        Poll::Ready(Ok(len))
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        true
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
