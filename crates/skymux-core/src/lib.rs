@@ -11,6 +11,6 @@ pub use config::{validate_ws_transport_security, PoolConfig};
 pub use metrics::{
     AbProbeModeStats, AbProbeRun, CarrierSnapshot, DiagnosticBundle, DiagnosticEvent, PoolMetrics,
 };
-pub use pool::CarrierPool;
+pub use pool::{CarrierPool, DeviceEvent};
 pub use redaction::scrub_endpoint_identifiers;
 pub use stream::{MuxStream, StreamEvent};
