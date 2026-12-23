@@ -7,6 +7,7 @@ pub mod lan_share;
 pub mod pac;
 pub mod probe;
 pub mod proxy;
+pub mod recorder;
 
 pub use auth::ProxyAuth;
 pub use config::{

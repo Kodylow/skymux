@@ -19,6 +19,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+httpdate = "1"
 ring.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true

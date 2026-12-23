@@ -14,7 +14,7 @@ use tokio_rustls::TlsConnector;
 
 /// Trusts the public certificate authorities, like a browser. Each fetch makes a full handshake:
 /// a resumed one would let whichever side runs second start ahead.
-pub(super) static PUBLIC_TLS: LazyLock<Arc<ClientConfig>> = LazyLock::new(|| {
+pub(crate) static PUBLIC_TLS: LazyLock<Arc<ClientConfig>> = LazyLock::new(|| {
     let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     Arc::new(full_handshake_config(roots))
 });
@@ -101,6 +101,20 @@ impl ProbeResponse {
     }
 }
 
+/// The status code in the first line of a response head.
+pub(crate) fn parse_status(head: &str) -> Option<u16> {
+    head.lines().next()?.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The first header called `name`, whatever its capitals.
+pub(crate) fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines()
+        .skip(1)
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.trim())
+}
+
 /// Whether a response that ended with the connection holds all it promised. `head` is the start
 /// of the response, `tail` its last bytes, `total` its full size, and `cut_off` says that TLS
 /// ended without a proper close.
@@ -110,17 +124,12 @@ fn is_complete_response(head: &[u8], tail: &[u8], total: usize, cut_off: bool) -
     };
     let body_len = total - (header_end + 4);
     let text = String::from_utf8_lossy(&head[..header_end]);
-    let header = |name: &str| {
-        text.lines()
-            .skip(1)
-            .filter_map(|l| l.split_once(':'))
-            .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.trim())
-    };
-    if header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().ends_with("chunked")) {
+    if header(&text, "transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().ends_with("chunked"))
+    {
         return tail.ends_with(b"0\r\n\r\n");
     }
-    match header("content-length") {
+    match header(&text, "content-length") {
         Some(v) => v.parse() == Ok(body_len),
         None => !cut_off,
     }
@@ -132,20 +141,8 @@ fn parse_http_status_and_location(head: &[u8]) -> (Option<u16>, Option<String>, 
         .position(|w| w == b"\r\n\r\n")
         .unwrap_or(head.len());
     let text = String::from_utf8_lossy(&head[..header_end]);
-    let mut lines = text.lines();
-    let status = lines
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|code| code.parse::<u16>().ok());
-    let mut location = None;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("location") {
-                location = Some(v.trim().to_string());
-                break;
-            }
-        }
-    }
+    let status = parse_status(&text);
+    let location = header(&text, "location").map(str::to_string);
     let body_preview = if header_end + 4 <= head.len() {
         String::from_utf8_lossy(&head[header_end + 4..])
     } else {

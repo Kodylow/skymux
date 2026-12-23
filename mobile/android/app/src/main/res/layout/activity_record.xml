@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <TextView
+        android:id="@+id/intro"
+        style="@style/Text.Body.Muted"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:accessibilityLiveRegion="polite"
+        android:text="@string/record_intro" />
+
+    <LinearLayout
+        android:id="@+id/progress"
+        style="@style/Card"
+        android:layout_marginTop="16dp"
+        android:divider="@null"
+        android:padding="16dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/step"
+            style="@style/Text.Title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite" />
+
+        <ProgressBar
+            android:id="@+id/step_bar"
+            style="@android:style/Widget.Material.ProgressBar.Horizontal"
+            android:layout_width="match_parent"
+            android:layout_height="10dp"
+            android:layout_marginTop="16dp"
+            android:importantForAccessibility="no"
+            android:progressDrawable="@drawable/bar"
+            android:progressTint="@color/sky_accent" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/result"
+        style="@style/Card"
+        android:visibility="gone" />
+
+    <Button
+        android:id="@+id/run"
+        style="@style/Button.Main"
+        android:layout_marginTop="24dp"
+        android:text="@string/record_start" />
+
+    <LinearLayout
+        android:id="@+id/saved"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            style="@style/Text.Title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="32dp"
+            android:layout_marginBottom="12dp"
+            android:accessibilityHeading="true"
+            android:text="@string/record_saved" />
+
+        <LinearLayout
+            android:id="@+id/saved_list"
+            style="@style/Card" />
+
+        <Button
+            android:id="@+id/share"
+            style="@style/Button.Quiet"
+            android:layout_marginTop="24dp"
+            android:text="@string/record_share" />
+
+        <Button
+            android:id="@+id/delete"
+            style="@style/Button.Text"
+            android:layout_marginTop="8dp"
+            android:text="@string/record_delete" />
+    </LinearLayout>
+</merge>

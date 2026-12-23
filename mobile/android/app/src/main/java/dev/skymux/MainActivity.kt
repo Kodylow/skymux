@@ -64,6 +64,7 @@ class MainActivity : Page() {
         onTap(R.id.settings) { open(SettingsActivity::class.java) }
         onTap(R.id.boost_row) { open(BoostActivity::class.java) }
         onTap(R.id.speed_row) { open(SpeedCheckActivity::class.java) }
+        onTap(R.id.record_row) { open(RecordActivity::class.java) }
         onTap(R.id.details_row) { open(DetailsActivity::class.java) }
         onTap(R.id.crash_report) { open(ReportActivity::class.java) }
         onTap(R.id.crash_dismiss) {

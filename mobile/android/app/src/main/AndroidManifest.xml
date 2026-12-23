@@ -43,6 +43,7 @@
         <activity android:name=".BoostActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".ConsentActivity" android:exported="false" />
         <activity android:name=".DetailsActivity" android:exported="false" />
+        <activity android:name=".RecordActivity" android:exported="false" />
         <activity android:name=".ReportActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".SettingsActivity" android:exported="false" />
         <activity android:name=".SpeedCheckActivity" android:exported="false" />

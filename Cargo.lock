@@ -1024,6 +1024,7 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "clap",
+ "httpdate",
  "ring",
  "rustls",
  "rustls-pki-types",

@@ -1,6 +1,7 @@
 use crate::marshal::{
     c_str_to_str, ffi_guard, free_c_string, into_raw_c_string, last_error_c_string, set_last_error,
 };
+use crate::record;
 use crate::runtime::{self, BackendSnapshot};
 use skymux_client::DEFAULT_PROBE_URL;
 use skymux_core::DeviceEvent;
@@ -119,6 +120,58 @@ pub extern "C" fn skymux_network_event(event: i32) {
     });
 }
 
+/// Measure the Wi-Fi this device is on and save the record in the folder `dir`. Blocks for about a
+/// minute, needs no running engine, and uses up to 35 MB. `context_json` is kept with the record
+/// and may be NULL.
+///
+/// Returns a newly allocated UTF-8 JSON string (free with `skymux_free_string`): either
+/// `{"record": {…}}`, or `{"error": "<code>"}` with `sign_in`, `offline`, `stopped`, `busy`,
+/// `storage` or `failed`. NULL only for invalid arguments.
+///
+/// # Safety
+/// `dir` must be NULL or a valid, NUL-terminated UTF-8 C string readable for the duration of this
+/// call, and so must `context_json`.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_record_wifi(
+    dir: *const c_char,
+    context_json: *const c_char,
+) -> *mut c_char {
+    ffi_guard("skymux_record_wifi", std::ptr::null_mut(), || {
+        if dir.is_null() {
+            set_last_error("dir pointer was NULL");
+            return std::ptr::null_mut();
+        }
+        let context = if context_json.is_null() {
+            Ok("null")
+        } else {
+            c_str_to_str(context_json)
+        };
+        let (Ok(dir), Ok(context)) = (c_str_to_str(dir), context) else {
+            set_last_error("invalid UTF-8 argument");
+            return std::ptr::null_mut();
+        };
+        match serde_json::from_str(context) {
+            Ok(context) => into_raw_c_string(record::run(dir.as_ref(), context).to_string()),
+            Err(e) => {
+                set_last_error(format!("invalid context_json: {e}"));
+                std::ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Which step of 1 to 6 a recording is at, or 0 when there is none.
+#[no_mangle]
+pub extern "C" fn skymux_record_step() -> i32 {
+    record::step()
+}
+
+/// Stop the recording in progress. Nothing is saved.
+#[no_mangle]
+pub extern "C" fn skymux_record_stop() {
+    ffi_guard("skymux_record_stop", (), record::stop);
+}
+
 /// Stop the embedded SkyMux daemon and close all carriers.
 #[no_mangle]
 pub extern "C" fn skymux_stop() {
@@ -126,7 +179,7 @@ pub extern "C" fn skymux_stop() {
 }
 
 /// Free a string returned by `skymux_status_json`, `skymux_diagnostics_json`,
-/// `skymux_run_ab_probe`, or `skymux_last_error`.
+/// `skymux_run_ab_probe`, `skymux_record_wifi`, or `skymux_last_error`.
 ///
 /// # Safety
 /// `ptr` must be NULL or a pointer previously returned by this library
