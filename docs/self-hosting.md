@@ -148,7 +148,7 @@ It changes the network you are using when SkyMux connects. If you switch between
 
 ## Share one connection with other devices
 
-A laptop that is already paired with a relay can share SkyMux with phones on the same Wi-Fi. Nothing is installed on the phone.
+A laptop can share SkyMux with phones on the same Wi-Fi. Nothing is installed on the phone.
 
 ```bash
 SKYMUX_BIN=./target/release/skymux deploy/share-from-laptop.sh
