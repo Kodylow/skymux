@@ -72,12 +72,14 @@ mod tests {
     #[test]
     fn the_phones_skip_the_same_sign_in_pages() {
         let android = quoted(
-            include_str!("../../../mobile/android/app/src/main/java/dev/skymux/FlightDetector.kt"),
+            include_str!(
+                "../../../mobile/android/app/src/main/java/dev/skymux/flight/FlightDetector.kt"
+            ),
             "PORTAL_BYPASS_HOSTS: List<String> = listOf(",
             ')',
         );
         let iphone = quoted(
-            include_str!("../../../mobile/ios/SkyMuxTunnelSettings.swift"),
+            include_str!("../../../mobile/ios/Sources/Engine/SkyMuxTunnelSettings.swift"),
             "airlinePortalDomains = [",
             ']',
         );

@@ -38,6 +38,9 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 webpki-roots.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+mimalloc.workspace = true
+
 # `cargo binstall skymux` downloads the archives that scripts/package-cli.sh builds.
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/skymux-v{ version }-{ target }{ archive-suffix }"

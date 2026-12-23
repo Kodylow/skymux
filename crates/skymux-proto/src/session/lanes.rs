@@ -1,0 +1,45 @@
+//! The open carriers of a session.
+
+use super::link::Lane;
+
+/// In one block of memory, by id. There are few, and whatever goes out looks at all of them.
+#[derive(Default)]
+pub(super) struct Lanes(Vec<Lane>);
+
+impl Lanes {
+    fn position(&self, id: u32) -> Result<usize, usize> {
+        self.0.binary_search_by_key(&id, |l| l.id)
+    }
+
+    /// Adds a carrier, in place of one with the same id.
+    pub(super) fn insert(&mut self, lane: Lane) {
+        match self.position(lane.id) {
+            Ok(at) => self.0[at] = lane,
+            Err(at) => self.0.insert(at, lane),
+        }
+    }
+
+    pub(super) fn get(&self, id: u32) -> Option<&Lane> {
+        self.position(id).ok().map(|at| &self.0[at])
+    }
+
+    pub(super) fn get_mut(&mut self, id: u32) -> Option<&mut Lane> {
+        self.position(id).ok().map(|at| &mut self.0[at])
+    }
+
+    pub(super) fn remove(&mut self, id: u32) -> Option<Lane> {
+        self.position(id).ok().map(|at| self.0.remove(at))
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(super) fn iter(&self) -> std::slice::Iter<'_, Lane> {
+        self.0.iter()
+    }
+
+    pub(super) fn iter_mut(&mut self) -> std::slice::IterMut<'_, Lane> {
+        self.0.iter_mut()
+    }
+}

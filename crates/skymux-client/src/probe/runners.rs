@@ -1,10 +1,11 @@
 use crate::auth::ProxyAuth;
 use crate::config::{DEFAULT_PROBE_TIMEOUT, MAX_PROBE_REDIRECTS, MAX_PROBE_ROUNDS};
+use crate::probe::error::{remaining_timeout, ProbeError};
 use crate::probe::fetch::{fetch, read_http_probe_response, ProbeResponse, PUBLIC_TLS};
+use crate::probe::url::build_pinned_edge_url;
 use crate::probe::url::{
     parse_probe_url, resolve_and_validate_probe_target_with_deadline, ParsedProbeUrl,
 };
-use crate::probe::{build_pinned_edge_url, remaining_timeout, ProbeError};
 use anyhow::{anyhow, Result};
 use skymux_core::{scrub_endpoint_identifiers, AbProbeModeStats, AbProbeRun, CarrierPool};
 use skymux_net::EgressPolicy;

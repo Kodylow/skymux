@@ -29,7 +29,7 @@ use crate::config::{is_plaintext_ws_url, is_ws_url, validate_ws_transport_securi
 
 use crate::ws_io::WsIo;
 
-use super::CarrierPool;
+use super::state::CarrierPool;
 
 /// Read-ahead between the socket and the decoder above it. Without it, tungstenite makes one system
 /// call per 4 KiB, and rustls about one per 16 KiB record.
@@ -57,14 +57,6 @@ pub(super) struct Link {
 enum LinkIo {
     Tls(Box<TlsStream<Socket>>),
     Ws(Box<WsIo<MaybeTlsStream<Socket>>>),
-}
-
-/// Relay addresses remembered between dials.
-#[derive(Default)]
-pub(crate) struct KnownAddrs {
-    addrs: Vec<SocketAddr>,
-    /// `addrs[0]` accepted a connection the last time it was tried.
-    proven: bool,
 }
 
 impl CarrierPool {
@@ -182,10 +174,6 @@ impl CarrierPool {
             return Err(anyhow!("relay name has no addresses"));
         }
         Ok((known.addrs.clone(), known.proven))
-    }
-
-    pub(super) async fn forget_relay_addrs(&self) {
-        *self.known_addrs.lock().await = KnownAddrs::default();
     }
 
     /// Carry frames over `link` until it dies.

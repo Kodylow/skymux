@@ -72,6 +72,8 @@ Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address
 - Expect to read, not to use an app. Search boxes, forms, video and anything that needs you to sign in work only on the full page.
 - The relay keeps a page in memory while it is being sent and for 30 seconds after, so that a dropped connection can pick up where it stopped. It does not log the address, and writes no page to disk. A browser on the relay uses a temporary folder of its own, which is deleted with it a few seconds later.
 
+A [test version](sealed-express.md) loads these pages inside a sealed part of a server, where not even its owner can read them.
+
 ### Save pages for the flight
 
 On good Wi-Fi before you board, tap **Save for the flight** on an Express page, or type an address at `http://127.0.0.1:8080/` and press the same button. The page then opens from your device at once, whether or not there is Wi-Fi, a relay or a connection to it. SkyMux itself has to be running.

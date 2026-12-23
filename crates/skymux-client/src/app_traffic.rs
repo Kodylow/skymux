@@ -3,8 +3,7 @@
 use crate::app_stream::AppStream;
 use crate::direct::DirectAccelerator;
 use crate::pac::SIGN_IN_HOSTS;
-use crate::proxy::http::{HttpClient, PlainRequest};
-use crate::proxy::Route;
+use crate::proxy::{HttpClient, PlainRequest, Route};
 use anyhow::Result;
 use skymux_core::{CarrierPool, MuxStream};
 use std::collections::HashSet;
@@ -122,10 +121,6 @@ pub(crate) enum AppConn {
 impl Route for AppTraffic {
     type Conn = AppConn;
 
-    fn express_pool(self: &Arc<Self>) -> Option<&Arc<CarrierPool>> {
-        self.relay.as_ref()
-    }
-
     async fn dial(self: &Arc<Self>, host: &str, port: u16) -> Result<AppConn> {
         let relayed = (port == RELAY_PORT || self.relay_takes_any_port) && !self.goes_direct(host);
         if let Some(pool) = self.relay.as_ref().filter(|_| relayed) {
@@ -239,6 +234,7 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for WatchedWriter<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::express::LocalPages;
     use crate::proxy::http::handle_http;
     use skymux_core::PoolConfig;
     use std::net::SocketAddr;
@@ -264,7 +260,12 @@ mod tests {
             .await
             .unwrap();
         let (proxy_side, _) = listener.accept().await.unwrap();
-        tokio::spawn(handle_http(proxy_side, traffic.clone(), None, None));
+        tokio::spawn(handle_http(
+            proxy_side,
+            traffic.clone(),
+            None,
+            LocalPages::default(),
+        ));
         app.write_all(request.as_bytes()).await.unwrap();
         let mut reply = String::new();
         app.read_to_string(&mut reply).await.unwrap();

@@ -1,6 +1,6 @@
 use super::checkout::id_of;
+use super::state::BillingService;
 use super::stripe_client::verify_stripe_signature;
-use super::BillingService;
 use anyhow::anyhow;
 use serde_json::Value;
 use tracing::info;

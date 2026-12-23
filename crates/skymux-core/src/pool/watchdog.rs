@@ -1,0 +1,161 @@
+//! Pings the carriers and acts on the ones that stop answering.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use skymux_proto::Frame;
+use tokio::time::Instant;
+
+use crate::carrier::Carrier;
+
+use super::stall::{stall_limits, Stall};
+use super::state::CarrierPool;
+
+/// How long streams wait when there is no carrier. The relay gives up on them after as long.
+const CUT_OFF_LIMIT: Duration = Duration::from_secs(60);
+/// Hedged requests need two carriers that answer.
+const MIN_ANSWERING: usize = 2;
+
+impl CarrierPool {
+    /// Return when the next heartbeat is due.
+    async fn heartbeat(&self) {
+        if !self.config.blackhole_watchdog {
+            return tokio::time::sleep(Duration::from_secs(12)).await;
+        }
+        self.activity.wait_active().await;
+        if !self.awaiting_pong().await {
+            self.activity.wait_idle().await;
+        }
+    }
+
+    async fn awaiting_pong(&self) -> bool {
+        for c in self.all_carriers().await {
+            if c.is_alive() && c.load.lock().await.pending_ping_sent.is_some() {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) async fn keepalive_and_watchdog_loop(&self) {
+        enum Wake {
+            Heartbeat,
+            Early,
+            Verdict,
+        }
+        let mut seq: u64 = 0;
+        let mut next_verdict: Option<Instant> = None;
+        let mut heartbeat = Box::pin(self.heartbeat());
+        loop {
+            let verdict_due = async {
+                match next_verdict {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let wake = tokio::select! {
+                () = &mut heartbeat => Wake::Heartbeat,
+                () = self.heartbeat_wake.notified() => Wake::Early,
+                () = verdict_due => Wake::Verdict,
+            };
+            if matches!(wake, Wake::Heartbeat) {
+                heartbeat.set(self.heartbeat());
+            }
+            next_verdict = self.judge_carriers().await;
+            for c in self.all_carriers().await {
+                // An early wake only pings carriers that have no answer on the way, so
+                // a burst of wakes stays under the relay's ping limit.
+                let ping = match wake {
+                    Wake::Heartbeat => true,
+                    Wake::Early => c.load.lock().await.pending_ping_sent.is_none(),
+                    Wake::Verdict => false,
+                };
+                if !ping || !c.is_alive() {
+                    continue;
+                }
+                seq += 1;
+                let sent_ms = self.started_at.elapsed().as_millis() as u64;
+                let _ = c.send_frame(Frame::ping(seq, sent_ms));
+                let mut st = c.load.lock().await;
+                if st.pending_ping_sent.is_none() {
+                    let now = Instant::now();
+                    st.pending_ping_sent = Some(now);
+                    if self.config.blackhole_watchdog {
+                        let at = now + stall_limits(&st)[0].1;
+                        next_verdict = Some(next_verdict.map_or(at, |v| v.min(at)));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Act on every carrier's verdict, and return when the next one is due.
+    async fn judge_carriers(&self) -> Option<Instant> {
+        let mut next: Option<Instant> = None;
+        let mut stalled = Vec::new();
+        let mut answering = 0;
+        for c in self.all_carriers().await {
+            if !c.is_alive() {
+                continue;
+            }
+            let (stall, worsens_in) = self.stall_of(&c).await;
+            if let Some(after) = worsens_in {
+                let at = Instant::now() + after;
+                next = Some(next.map_or(at, |v| v.min(at)));
+            }
+            let outbox = &self.streams.outbox;
+            outbox.set_stalled(c.lane, stall >= Stall::Late);
+            match stall {
+                Stall::None => answering += 1,
+                Stall::Late | Stall::Lost => stalled.push((c.id, stall)),
+                Stall::Dead => self.evict_stalled(&c).await,
+            }
+        }
+        self.give_up_when_cut_off().await;
+        // Drained carriers are only kept until what is on them has arrived.
+        let mut finished = Vec::new();
+        for c in self.draining.lock().await.iter() {
+            let recovered = c.load.lock().await.pending_ping_sent.is_none();
+            if recovered && c.edge_requests.lock().await.is_empty() {
+                finished.push(c.clone());
+            }
+        }
+        for c in finished {
+            self.retire(&c).await;
+        }
+        if !stalled.is_empty() {
+            if answering == 0 && self.streams.count().1 > 0 {
+                self.redial_now();
+            }
+            self.carriers_changed.notify_waiters();
+        }
+        for (id, stall) in stalled {
+            // One quiet carrier is probably resending a lost packet, and pages can use
+            // the others. When nearly all are quiet, the link moved: replace them now.
+            if stall >= Stall::Lost || answering < MIN_ANSWERING {
+                self.stalled[id - 1].notify_one();
+            }
+        }
+        next
+    }
+
+    /// End all streams after too long without any carrier. The relay does the same.
+    async fn give_up_when_cut_off(&self) {
+        let connected = !self.carriers.read().await.is_empty();
+        let mut since = self.cut_off_since.lock().await;
+        if connected {
+            *since = None;
+        } else if since.get_or_insert_with(Instant::now).elapsed() >= CUT_OFF_LIMIT {
+            self.streams.reset_all();
+        }
+    }
+
+    /// Give up on a dead carrier.
+    async fn evict_stalled(&self, c: &Arc<Carrier>) {
+        let drained = self.draining.lock().await.iter().any(|d| Arc::ptr_eq(d, c));
+        if !drained {
+            self.record_eviction(c).await;
+        }
+        self.retire(c).await;
+    }
+}

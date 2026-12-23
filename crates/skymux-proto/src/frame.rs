@@ -4,6 +4,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Names the protocol version. Change it with any incompatible change to the wire format.
@@ -11,15 +12,22 @@ pub const PROTO_MAGIC: &[u8; 4] = b"SKM3";
 /// Frame type (1 byte), stream id (4), payload length (4) and stream offset (8).
 pub const HEADER_LEN: usize = 17;
 pub const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
-pub const MAX_CHUNK_LEN: usize = 64 * 1024;
+/// Most data in one frame. With the header it fills 64 KB, which TLS takes in one write. Any more
+/// would leave a tiny packet after every frame.
+pub const MAX_CHUNK_LEN: usize = 64 * 1024 - HEADER_LEN;
 /// The credit every stream starts with in each direction. Both ends must agree on it.
 pub const DEFAULT_STREAM_WINDOW: u32 = 1024 * 1024;
 
-/// How much [`FrameReader`] asks the transport for at a time.
+/// How much [`FrameReader`] asks the transport for at a time while large frames arrive.
 const READ_CHUNK: usize = 64 * 1024;
+/// The same after a small one, so that this is all an idle connection holds. It takes one TLS
+/// record.
+const QUIET_READ_CHUNK: usize = 16 * 1024;
 /// Payloads shorter than this are copied out of the read buffer, so that a queue of small frames
 /// cannot keep whole read buffers alive.
 const MIN_SHARED_PAYLOAD: usize = 4 * 1024;
+/// Frames that [`write_frames`] sends without allocating.
+const USUAL_BATCH: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -307,8 +315,8 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &Frame) -> Res
 /// Writes `frames` in order with vectored writes, without copying payloads into a staging buffer.
 /// The caller flushes.
 pub async fn write_frames<W: AsyncWrite + Unpin>(w: &mut W, frames: &[Frame]) -> io::Result<()> {
-    let headers: Vec<_> = frames.iter().map(encode_header).collect();
-    let mut slices = Vec::with_capacity(frames.len() * 2);
+    let headers: SmallVec<[_; USUAL_BATCH]> = frames.iter().map(encode_header).collect();
+    let mut slices = SmallVec::<[_; 2 * USUAL_BATCH]>::new();
     for (header, frame) in headers.iter().zip(frames) {
         slices.push(IoSlice::new(header));
         if !frame.payload.is_empty() {
@@ -346,6 +354,10 @@ pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Frame> {
 pub struct FrameReader<R> {
     inner: R,
     buf: BytesMut,
+    /// The last frame was a large one, so more are likely.
+    bulk: bool,
+    /// `buf` was made for large frames.
+    roomy: bool,
 }
 
 impl<R: AsyncRead + Unpin> FrameReader<R> {
@@ -353,6 +365,8 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
         Self {
             inner,
             buf: BytesMut::new(),
+            bulk: false,
+            roomy: false,
         }
     }
 
@@ -375,6 +389,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
                 frame_len += len;
                 if self.buf.len() >= frame_len {
                     self.buf.advance(HEADER_LEN);
+                    self.bulk = len >= MIN_SHARED_PAYLOAD;
                     let payload = if len < MIN_SHARED_PAYLOAD {
                         let copy = Bytes::copy_from_slice(&self.buf[..len]);
                         self.buf.advance(len);
@@ -385,9 +400,19 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
                     return Ok(Frame { payload, ..frame });
                 }
             }
+            if self.buf.is_empty() && self.roomy && !self.bulk {
+                self.buf = BytesMut::new();
+                self.roomy = false;
+            }
             if self.buf.capacity() < frame_len || self.buf.capacity() == self.buf.len() {
                 let missing = frame_len - self.buf.len();
-                self.buf.reserve(missing.max(READ_CHUNK));
+                self.roomy |= self.bulk || frame_len > QUIET_READ_CHUNK;
+                let chunk = if self.roomy {
+                    READ_CHUNK
+                } else {
+                    QUIET_READ_CHUNK
+                };
+                self.buf.reserve(missing.max(chunk));
             }
             if self.inner.read_buf(&mut self.buf).await? == 0 {
                 return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());

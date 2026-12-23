@@ -23,7 +23,7 @@
             android:layout_height="wrap_content"
             android:accessibilityLiveRegion="polite" />
 
-        <dev.skymux.ValueView
+        <dev.skymux.screens.ValueView
             android:id="@+id/without"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -39,7 +39,7 @@
             android:progressDrawable="@drawable/bar"
             android:progressTint="@color/sky_control_line" />
 
-        <dev.skymux.ValueView
+        <dev.skymux.screens.ValueView
             android:id="@+id/with"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

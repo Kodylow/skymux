@@ -36,7 +36,7 @@ fn check_static_android_invariants(root: &Path) -> Result<()> {
         "AndroidManifest.xml must disable cleartext traffic"
     );
     ensure!(
-        manifest.contains(r#"android:name=".SkyMuxVpnService""#)
+        manifest.contains(r#"android:name=".background.SkyMuxVpnService""#)
             && manifest.contains(r#"android:exported="false""#)
             && manifest.contains(r#"android:permission="android.permission.BIND_VPN_SERVICE""#),
         "SkyMuxVpnService must be non-exported and require BIND_VPN_SERVICE"
@@ -56,7 +56,7 @@ fn check_static_android_invariants(root: &Path) -> Result<()> {
 }
 
 fn check_static_ios_invariants(root: &Path) -> Result<()> {
-    let provider_path = root.join("mobile/ios/PacketTunnelProvider.swift");
+    let provider_path = root.join("mobile/ios/Sources/PacketTunnel/PacketTunnelProvider.swift");
     let provider = std::fs::read_to_string(&provider_path)?;
     ensure!(
         provider.contains("skymux_stop()"),
@@ -67,7 +67,7 @@ fn check_static_ios_invariants(root: &Path) -> Result<()> {
         "PacketTunnelProvider.swift must validate providerConfiguration against plaintext secrets"
     );
 
-    let store_path = root.join("mobile/ios/SkyMuxCredentialStore.swift");
+    let store_path = root.join("mobile/ios/Sources/Engine/SkyMuxCredentialStore.swift");
     let store = std::fs::read_to_string(&store_path)?;
     ensure!(
         store.contains("edgeEnabled") && store.contains("accel_listen"),

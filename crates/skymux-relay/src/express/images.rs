@@ -1,12 +1,12 @@
 //! Makes images small enough for a satellite link and a phone-sized column.
 
 use super::html::Slot;
+use super::sources::MAX_WIDTH;
 use base64::Engine;
 use bytes::Bytes;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use std::io::Cursor;
 
-pub(super) const MAX_WIDTH: u32 = 640;
 /// WebP at 45 looks as good as JPEG at 50 and takes about half the bytes.
 const QUALITY: f32 = 45.0;
 /// Effort from 0 to 6. The default, 4, takes three times as long to save 6% of the bytes, which

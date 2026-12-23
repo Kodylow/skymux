@@ -1,6 +1,6 @@
 //! Keeps recordings in a folder on this device, one readable JSON file each.
 
-use super::WifiRecord;
+use super::result::WifiRecord;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

@@ -20,66 +20,16 @@
 //! 19. Static architectural hygiene invariant (<=750 LOC per `crates/*/src/*.rs` & single canonical `constant_time_eq`).
 
 mod static_invariants;
+mod tools;
 mod transport;
 mod web_control;
 
+use crate::children::ChildGuard;
 use crate::origin_fixtures::{generate_test_pki, OriginCluster};
 use crate::{skymux_path, TempDir};
 use anyhow::{anyhow, Result};
 use skymux_net::generate_mtls_pki;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::process::{Child, Command};
-
-pub(super) struct ChildCleanup(pub(super) Vec<Child>);
-
-impl ChildCleanup {
-    async fn stop_all(&mut self) {
-        for child in self.0.iter_mut().rev() {
-            let _ = child.start_kill();
-        }
-        for child in self.0.iter_mut() {
-            let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
-        }
-        self.0.clear();
-    }
-}
-
-impl Drop for ChildCleanup {
-    fn drop(&mut self) {
-        for child in self.0.iter_mut().rev() {
-            let _ = child.start_kill();
-        }
-    }
-}
-
-/// Build a `skymux` subprocess command with all inherited `SKYMUX_*`
-/// environment variables removed so deployment/host secrets (such as
-/// `SKYMUX_AUTH_TOKEN`, `SKYMUX_CONTROL_TOKEN`, or `SKYMUX_PROXY_AUTH`)
-/// cannot conflict with or leak into security-judge test fixtures.
-pub(super) fn skymux_cmd(exe: &Path) -> Command {
-    let mut cmd = Command::new(exe);
-    for (k, _) in std::env::vars() {
-        if k.starts_with("SKYMUX_") {
-            cmd.env_remove(k);
-        }
-    }
-    cmd
-}
-
-pub(super) async fn send_raw_http(port: u16, req: &[u8]) -> Result<String> {
-    let mut s = tokio::time::timeout(
-        Duration::from_secs(5),
-        TcpStream::connect(("127.0.0.1", port)),
-    )
-    .await??;
-    s.write_all(req).await?;
-    let mut resp = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut resp)).await;
-    Ok(String::from_utf8_lossy(&resp).to_string())
-}
+use std::path::PathBuf;
 
 fn find_workspace_root() -> Result<PathBuf> {
     let mut cur = std::env::current_dir()?;
@@ -112,7 +62,7 @@ pub async fn run_security_check() -> Result<()> {
     let cluster = OriginCluster::start(&origin_pki.srv_crt, &origin_pki.srv_key, 1).await?;
     let oport = cluster.ports()[0];
 
-    let mut procs = ChildCleanup(Vec::new());
+    let mut procs = ChildGuard::new();
     let res = async {
         let open_handles = transport::run_transport_checks(
             &exe,
@@ -142,28 +92,7 @@ pub async fn run_security_check() -> Result<()> {
     }
     .await;
 
-    procs.stop_all().await;
+    procs.terminate_all().await;
     cluster.stop();
     res
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn skymux_cmd_strips_inherited_skymux_credential_env_vars() {
-        // Spawn a shell/printenv-style probe via `env` using the same stripping logic
-        // to verify no SKYMUX_* vars leak into child processes even if set in parent.
-        let mut cmd = skymux_cmd(Path::new("env"));
-        let out = cmd.output().await.expect("failed to execute env");
-        assert!(out.status.success());
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        for line in stdout.lines() {
-            assert!(
-                !line.starts_with("SKYMUX_"),
-                "child process inherited SKYMUX_* env var: {line}"
-            );
-        }
-    }
 }

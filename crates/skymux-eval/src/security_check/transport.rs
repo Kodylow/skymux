@@ -1,6 +1,7 @@
 //! Transport, mTLS, SSRF egress, bearer token, and frame/header cap security checks (SEC 1–9).
 
-use super::{send_raw_http, skymux_cmd, ChildCleanup};
+use super::tools::{send_raw_http, skymux_cmd};
+use crate::children::ChildGuard;
 use crate::{free_port, wait_port};
 use anyhow::{anyhow, ensure, Result};
 use skymux_net::EgressPolicy;
@@ -94,7 +95,7 @@ pub(super) async fn run_transport_checks(
     pki_rogue: &Path,
     origin_ca_crt: &Path,
     oport: u16,
-    procs: &mut ChildCleanup,
+    procs: &mut ChildGuard,
 ) -> Result<OpenRelayHandles> {
     // --- Check 1 & 2: Strict relay (no --allow-loopback) ---
     let strict_port = free_port()?;

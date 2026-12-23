@@ -11,14 +11,14 @@ mod jail;
 mod tests;
 
 use crate::config::RelayConfig;
-use crate::express::build::{BrowserRequest, Loader, Response};
+use crate::express::loader::{BrowserRequest, Loader, Response};
 use anyhow::{bail, Context, Result};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use cdp::{Commands, Messages};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
-use jail::Jailed;
+use jail::{Jailed, BROWSER_BYTES};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -64,8 +64,6 @@ const MAX_REQUESTS: usize = 400;
 const MAX_PARALLEL_REQUESTS: usize = 8;
 /// What a page may send and receive.
 const MAX_LOADED_BYTES: usize = 32 * 1024 * 1024;
-/// Memory for one browser. It is ended above this, and one may run for each time the machine has it.
-const BROWSER_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Hosts that only measure or advertise. Skipping them saves the relay time and changes nothing
 /// the reader sees.

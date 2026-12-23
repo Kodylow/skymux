@@ -1,7 +1,8 @@
 //! In-memory Stripe stand-in and end-to-end payment stories driven through the HTTP handler.
 
 use super::stripe_client::{StripeApi, StripeCredentials};
-use super::{handle_billing_request, hash_anon_code, now_unix_secs, BillingService};
+use super::{handle_billing_request, hash_anon_code, BillingService};
+use crate::clock::now_unix_secs;
 use anyhow::{anyhow, Result};
 use ring::hmac;
 use serde_json::{json, Value};

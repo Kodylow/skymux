@@ -1,6 +1,20 @@
 name: Test macOS app
 
+# release.yml also calls this, so no release goes out unless these tests pass on its commit.
+# Pull requests run it only for Mac files, because GitHub runs few Mac jobs at once. Main runs it
+# for every Rust change, so an engine change that breaks the Mac app shows up there.
 on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
+      - "crates/**"
+      - "!crates/*/tests/**"
+      - "macos/**"
+      - ".github/actions/rust/**"
+      - ".github/workflows/macos-app-tests.yml"
   pull_request:
     paths:
       - "macos/**"
@@ -10,10 +24,11 @@ on:
       - "crates/skymux-cli/src/connect.rs"
       - ".github/workflows/macos-app-tests.yml"
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
-  group: macos-app-tests-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-macos-app-tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -22,7 +37,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: macos-app-tests
 
       - name: Build skymux
         run: cargo build -p skymux
@@ -39,7 +56,7 @@ jobs:
         if: success() || failure()
         run: macos/SkyMuxMenuBar/scripts/check-crash-safety.sh target/debug/skymux
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: macos-screenshots

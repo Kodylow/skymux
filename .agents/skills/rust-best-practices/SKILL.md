@@ -25,6 +25,16 @@ Drawn from the Google Rust Style Guide, the Rust API Guidelines, Effective Rust 
 - **Assume any `.await` inside `select!` can be cancelled.** Partly read frames belong in the struct, not in a local variable.
 - **On the per-frame path, pass `Bytes`** instead of copying into a new `Vec`. Measure with the `skymux-eval` skill before adding complexity for speed.
 
+## Data Layout
+
+For whatever exists once per frame, stream or connection:
+
+- **Find it by a key, not a hash.** `skymux_proto`'s `Slots` hands out keys that find a value with one array read and never match a later one. Keep `HashMap` where the peer chooses the key, with its default hasher.
+- **Keep what is scanned together in one `Vec`,** and store the answer a scan needs instead of working it out for every row.
+- **Box what is rarely there,** such as state for opening a stream. Keep short lists inline with `SmallVec`.
+- **Give idle things small buffers** and grow them when data flows. Hand a buffer on instead of joining it into another.
+- **Install the allocator users get in a benchmark.** On Linux the `skymux` command uses mimalloc. The system's own, above all musl's, gives very different numbers.
+
 ## Errors, Types and Lints
 
 - Use `anyhow` with `.context(...)` in the CLI. Give library crates error types a caller can match on.

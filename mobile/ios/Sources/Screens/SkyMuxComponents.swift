@@ -1,0 +1,113 @@
+#if canImport(SwiftUI)
+import SwiftUI
+
+struct SkyMuxButtonStyle: ButtonStyle {
+    let isMain: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .foregroundColor(isMain ? SkyColor.onAccent : SkyColor.ink)
+            .background(isMain ? SkyColor.accent : SkyColor.surface2)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
+struct SkyMuxCard: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+            .background(SkyColor.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 20))
+    }
+}
+
+struct SkyMuxRowLabel: View {
+    let icon: String
+    let title: String
+    var subtitle: String?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .foregroundColor(SkyColor.accent)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.body)
+                if let subtitle = subtitle {
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundColor(SkyColor.inkMuted)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct SkyMuxRow<Trailing: View>: View {
+    let icon: String
+    let title: String
+    var subtitle: String?
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack {
+            SkyMuxRowLabel(icon: icon, title: title, subtitle: subtitle)
+            Spacer()
+            trailing()
+        }
+        .contentShape(Rectangle())
+        .modifier(SkyMuxCard())
+    }
+}
+
+/// A label and its value, side by side until the text is too large for that.
+struct SkyMuxValueLine: View {
+    let title: String
+    let value: String
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) { content }
+            } else {
+                HStack(alignment: .firstTextBaseline) { content }
+            }
+        }
+        .font(.subheadline)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        Text(title).foregroundColor(SkyColor.inkMuted)
+        if !typeSize.isAccessibilitySize {
+            Spacer(minLength: 12)
+        }
+        Text(value).monospacedDigit()
+    }
+}
+
+enum SkyMuxFeedback {
+    /// Tell VoiceOver once, and give one light tap when SkyMux turns on or fails.
+    static func stateChanged(to state: SkyMuxHomeState) {
+        #if canImport(UIKit)
+        UIAccessibility.post(notification: .announcement, argument: "\(state.title). \(state.sentence)")
+        switch state {
+        case .on, .boost, .failed:
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        case .needsPermission, .off, .signIn, .noInternet, .connecting, .reconnecting, .slow, .boostAway:
+            break
+        }
+        #endif
+    }
+}
+#endif

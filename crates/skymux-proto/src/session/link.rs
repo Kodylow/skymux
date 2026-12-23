@@ -7,9 +7,11 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use super::ACK_DELAY;
 use crate::frame::{Frame, MAX_CHUNK_LEN};
+use crate::slots::Key;
 
+/// How long an acknowledgement waits for company.
+pub(super) const ACK_DELAY: Duration = Duration::from_millis(25);
 /// Smallest piece, and the size on a slow link. A late piece holds up everything after it.
 pub(super) const MIN_PIECE: usize = 4 * 1024;
 /// Pieces a carrier's round trip is cut into.
@@ -36,8 +38,10 @@ pub(super) const MIN_WINDOW: usize = 32 * 1024;
 /// What may be on the way while nothing is known about the link. At 0.36 Mbps it already takes
 /// 1.5 s to arrive.
 pub(super) const FIRST_WINDOW: usize = 64 * 1024;
-/// A burst of this size that arrives without delay proves that the link is not a slow one. From
-/// then on TCP alone finds its limits, until a queue shows.
+/// A link is a fast one if it carries this much in a small part of its round trip. How far apart
+/// the pieces of a burst arrive tells how fast it is at least. Large transfers may then send what
+/// such a link holds. Pages are only limited by TCP until a queue shows, because one page seldom
+/// fills a link for long.
 const PROOF: usize = 16 * 1024;
 /// How long sent bytes count as one burst.
 const BURST_TIME: Duration = Duration::from_millis(100);
@@ -61,13 +65,17 @@ pub(super) struct Link {
     draining: bool,
     /// Bytes that may be on the way while the speed of the link is unknown.
     window: usize,
+    /// A burst has told how fast the link is at least.
+    pub(super) measured: bool,
     /// No queue has shown yet, so the link may be faster than anything seen so far.
     starting: bool,
     /// Acknowledgements in a row that took longer than the link alone, and their carriers.
     queued_acks: u32,
     queued_lanes: Vec<u32>,
-    burst: usize,
     burst_start: Instant,
+    /// The newest burst with an acknowledgement: when it began, when its first piece arrived, and
+    /// the bytes that arrived since.
+    arrived: Option<(Instant, Instant, usize)>,
     round_start: Instant,
     round_bytes: usize,
     /// Lowest round trip in this round. Above the lowest of all, everything waited in a queue.
@@ -79,6 +87,9 @@ pub(super) struct Link {
     rates: VecDeque<f64>,
     /// Between `MIN_GAIN` and `MAX_GAIN`.
     gain: f64,
+    /// See [`bulk_limit`](Self::bulk_limit). Only an acknowledgement changes it, and every piece
+    /// that goes out asks for it.
+    limit: usize,
 }
 
 /// What an acknowledgement says about the newest frame it covers.
@@ -102,17 +113,19 @@ impl Link {
             epoch_start: now,
             draining: false,
             window: FIRST_WINDOW,
+            measured: false,
             starting: true,
             queued_acks: 0,
             queued_lanes: Vec::new(),
-            burst: 0,
             burst_start: now,
+            arrived: None,
             round_start: now,
             round_bytes: 0,
             round_rtt: None,
             round_full: false,
             rates: VecDeque::new(),
             gain: FIRST_GAIN,
+            limit: FIRST_WINDOW,
         }
     }
 
@@ -121,27 +134,51 @@ impl Link {
         known.copied().unwrap_or(FIRST_RTT)
     }
 
-    /// Notes that `bytes` go out, and returns how many went just before them.
-    fn sending(&mut self, bytes: usize, now: Instant) -> usize {
+    /// Notes that something goes out, and returns when its burst began.
+    fn sending(&mut self, now: Instant) -> Instant {
         if now - self.burst_start > BURST_TIME {
             self.burst_start = now;
-            self.burst = 0;
         }
-        self.burst += bytes;
-        self.burst - bytes
+        self.burst_start
+    }
+
+    /// How long the pieces of a burst took to arrive after the first one, once there are enough of
+    /// them to tell. The first one may have waited behind others, so its own time says little.
+    fn burst_spread(&mut self, acked: &Acked) -> Option<(usize, Duration)> {
+        let burst = acked.sent.burst;
+        let at = acked.sent.at + acked.rtt;
+        match &mut self.arrived {
+            Some((known, first, bytes)) if *known == burst => {
+                *bytes += acked.bytes;
+                (*bytes >= 2 * MIN_PIECE).then(|| (*bytes, at.saturating_duration_since(*first)))
+            }
+            Some((known, ..)) if *known > burst => None,
+            // A tiny frame takes less time on a slow connection than a piece does.
+            _ if acked.bytes < MIN_PIECE => None,
+            newest => {
+                *newest = Some((burst, at, 0));
+                None
+            }
+        }
     }
 
     pub(super) fn acknowledged(&mut self, acked: &Acked, now: Instant) {
+        self.learn(acked, now);
+        self.limit = self.work_out_limit();
+    }
+
+    fn learn(&mut self, acked: &Acked, now: Instant) {
         if now - self.epoch_start >= RTT_EPOCH {
             self.min_rtt = [None, self.min_rtt[0]];
             self.epoch_start = now;
             self.draining = true;
         }
         let rtt = acked.rtt;
+        let spread = self.burst_spread(acked);
         self.min_rtt[0] = Some(self.min_rtt[0].map_or(rtt, |min| min.min(rtt)));
         if acked.sent.at_once {
             self.round_rtt = Some(self.round_rtt.map_or(rtt, |min| min.min(rtt)));
-            if self.starting && self.queue_shows(acked, rtt) {
+            if self.starting && self.queue_shows(acked, spread) {
                 self.starting = false;
                 self.queued_acks = 0;
                 self.queued_lanes.clear();
@@ -158,18 +195,30 @@ impl Link {
     }
 
     /// Whether everything sent lately waited in a queue. Allows more on the way if it did not.
-    fn queue_shows(&mut self, acked: &Acked, rtt: Duration) -> bool {
+    fn queue_shows(&mut self, acked: &Acked, spread: Option<(usize, Duration)>) -> bool {
         let min = self.min_rtt();
-        if rtt <= min + (min / 6).max(PIECE_TIME * 2) {
-            self.queued_acks = 0;
-            self.queued_lanes.clear();
-            self.window = if acked.sent.ahead >= PROOF {
-                usize::MAX
-            } else {
-                self.window.saturating_add(acked.bytes)
-            };
-            return false;
+        let little = (min / 6).max(PIECE_TIME * 2);
+        let queued = acked.rtt > min + little;
+        // Bytes a second. Even two pieces tell a fast link, because nothing arrives closer
+        // together than the link carries it.
+        let rate = spread.map(|(bytes, took)| bytes as f64 / took.max(PIECE_TIME).as_secs_f64());
+        let fast = rate.filter(|rate| rate * little.as_secs_f64() >= PROOF as f64);
+        if let Some(rate) = fast.filter(|_| !queued || !self.measured) {
+            let holds = rate * (min + ACK_DELAY).as_secs_f64();
+            self.window = self.window.max(holds as usize);
+            self.measured = true;
+        } else if queued {
+            return self.count_queued(acked);
+        } else if !self.measured {
+            self.window = self.window.saturating_add(acked.bytes);
         }
+        self.queued_acks = 0;
+        self.queued_lanes.clear();
+        false
+    }
+
+    /// Whether enough acknowledgements in a row waited in a queue, this one included.
+    fn count_queued(&mut self, acked: &Acked) -> bool {
         // With so little on the way, any queue belongs to someone else.
         if acked.in_flight < PROOF {
             return false;
@@ -224,6 +273,10 @@ impl Link {
     /// Bytes that may be on the way before large transfers wait. More would only sit in a queue,
     /// and pages behind them.
     pub(super) fn bulk_limit(&self) -> usize {
+        self.limit
+    }
+
+    fn work_out_limit(&self) -> usize {
         // What has arrived stays on the books until the other end reports it.
         let fits = self.rate() * (self.min_rtt() + ACK_DELAY).as_secs_f64();
         let gain = if self.draining { DRAIN_GAIN } else { self.gain };
@@ -237,6 +290,9 @@ impl Link {
 
     /// The same for pages. A queue that overflows costs them more than waiting here.
     pub(super) fn page_limit(&self) -> usize {
+        if self.starting && self.measured {
+            return usize::MAX;
+        }
         (self.bulk_limit() as f64 * PAGE_SHARE) as usize
     }
 }
@@ -244,16 +300,17 @@ impl Link {
 /// A counted frame on its way.
 #[derive(Clone, Copy)]
 pub(super) struct Sent {
-    pub(super) id: u64,
+    pub(super) id: Key,
     pub(super) at: Instant,
     /// The connection could send it at once, so its round trip is that of the link. TCP holds
     /// the rest back until earlier bytes were acknowledged.
     pub(super) at_once: bool,
-    /// Bytes sent just before it, which the link had to carry first.
-    pub(super) ahead: usize,
+    /// When the burst it belongs to began.
+    pub(super) burst: Instant,
 }
 
 pub(super) struct Lane {
+    pub(super) id: u32,
     pub(super) wake: Arc<Notify>,
     /// Its writer waits for something to send.
     pub(super) idle: bool,
@@ -263,6 +320,12 @@ pub(super) struct Lane {
     pub(super) direct: VecDeque<Frame>,
     /// Counted frames the other end has not acknowledged, oldest first.
     pub(super) sent: VecDeque<Sent>,
+    /// When the oldest of them counts as late. Every piece that goes out asks this of every
+    /// carrier, so it is kept here rather than worked out each time.
+    pub(super) late_at: Option<Instant>,
+    /// When to give up waiting for it, if the carrier's owner did not notice by then. Later than
+    /// `late_at`, because sending twice costs data.
+    pub(super) silent_at: Option<Instant>,
     pub(super) acked: u64,
     pub(super) in_flight: usize,
     /// What TCP lets out at once: ten packets at first, and more with everything that arrives.
@@ -284,13 +347,16 @@ pub(super) struct Lane {
 }
 
 impl Lane {
-    pub(super) fn new(now: Instant) -> Self {
+    pub(super) fn new(id: u32, now: Instant) -> Self {
         Self {
+            id,
             wake: Arc::default(),
             idle: false,
             writing: false,
             direct: VecDeque::new(),
             sent: VecDeque::new(),
+            late_at: None,
+            silent_at: None,
             acked: 0,
             in_flight: 0,
             flight: FIRST_FLIGHT,
@@ -315,7 +381,7 @@ impl Lane {
     }
 
     /// Notes that a frame goes out.
-    pub(super) fn sending(&mut self, id: u64, bytes: usize, link: &mut Link, now: Instant) {
+    pub(super) fn sending(&mut self, id: Key, bytes: usize, link: &mut Link, now: Instant) {
         if self.in_flight == 0 && now - self.last_sent > FLIGHT_EXPIRES {
             self.flight = FIRST_FLIGHT;
         }
@@ -325,8 +391,11 @@ impl Lane {
             id,
             at: now,
             at_once: self.in_flight <= self.flight,
-            ahead: link.sending(bytes, now),
+            burst: link.sending(now),
         });
+        if self.sent.len() == 1 {
+            self.time_oldest();
+        }
     }
 
     /// Notes that `bytes` arrived, and sizes pieces by how much gets through.
@@ -347,26 +416,24 @@ impl Lane {
     }
 
     /// How long an acknowledgement may take before a piece counts as late.
-    pub(super) fn patience(&self) -> Duration {
+    fn patience(&self) -> Duration {
         let (rtt, var) = self.rtt.unwrap_or((FIRST_RTT, FIRST_RTT / 2));
         rtt + (4 * var).max(rtt / 4).max(Duration::from_millis(50))
     }
 
-    pub(super) fn late_at(&self) -> Option<Instant> {
-        Some(self.sent.front()?.at + self.patience())
-    }
-
-    /// When to give up waiting for what is on it, if its owner did not notice by then. Later than
-    /// `late_at`, because sending twice costs data.
-    pub(super) fn silent_at(&self) -> Option<Instant> {
-        Some(self.sent.front()?.at + 2 * self.patience())
+    /// Call it when the oldest frame or the round trip changed.
+    pub(super) fn time_oldest(&mut self) {
+        let oldest = self.sent.front().map(|sent| sent.at);
+        let patience = self.patience();
+        self.late_at = oldest.map(|at| at + patience);
+        self.silent_at = oldest.map(|at| at + 2 * patience);
     }
 
     pub(super) fn is_silent(&self, now: Instant) -> bool {
-        self.stalled || self.silent_at().is_some_and(|at| at <= now)
+        self.stalled || self.silent_at.is_some_and(|at| at <= now)
     }
 
     pub(super) fn is_late(&self, now: Instant) -> bool {
-        self.stalled || self.late_at().is_some_and(|at| at <= now)
+        self.stalled || self.late_at.is_some_and(|at| at <= now)
     }
 }

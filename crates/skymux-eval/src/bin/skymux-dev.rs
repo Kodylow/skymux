@@ -3,8 +3,11 @@
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use skymux_eval::fake_enclave::FakeEnclave;
+use skymux_relay::{run_sealed, RelayConfig};
 use std::num::NonZeroU16;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -43,8 +46,29 @@ enum Cmd {
         #[arg(long, default_value_t = 8)]
         requests: usize,
     },
+    /// Run sealed Express without the hardware that protects it, to test and time it
+    FakeSealedExpress {
+        /// Address to listen on, for `skymux relay --sealed-express`
+        #[arg(long, default_value = "127.0.0.1:8445")]
+        listen: String,
+        /// Where to write the file for `skymux connect --sealed-express`
+        #[arg(long)]
+        trust_out: PathBuf,
+        /// Extra certificate authority for the websites
+        #[arg(long)]
+        edge_ca_cert: Option<PathBuf>,
+        /// Load pages from private addresses
+        #[arg(long)]
+        allow_private: bool,
+    },
     /// Attack a running relay and client, and check the security rules in the source
     SecurityCheck,
+    /// Check that no code uses a layer above its own, and draw the layers
+    Layers {
+        /// Web page to write the graph to
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Run the compiled C test against a temporary relay
     FfiCheck {
         /// Compiled test program
@@ -99,7 +123,25 @@ async fn main() -> Result<()> {
             )
             .await
         }
+        Cmd::FakeSealedExpress {
+            listen,
+            trust_out,
+            edge_ca_cert,
+            allow_private,
+        } => {
+            let enclave = FakeEnclave::new([[1; 48]; 3])?;
+            std::fs::write(trust_out, enclave.trust_file())?;
+            let mut config = RelayConfig {
+                listen_addr: listen,
+                edge_ca_cert,
+                ..RelayConfig::default()
+            };
+            config.egress_policy.allow_private = allow_private;
+            config.egress_policy.allowed_ports = Some(vec![443]);
+            run_sealed(config, Arc::new(enclave)).await
+        }
         Cmd::SecurityCheck => skymux_eval::security_check::run_security_check().await,
+        Cmd::Layers { out } => skymux_eval::layers::run(out.as_deref()),
         Cmd::FfiCheck { harness } => skymux_eval::ffi_check::run_ffi_check(&harness).await,
         Cmd::ReplitRun { port, mode } => {
             skymux_eval::preview::run_replit_supervisor(port.get(), mode).await

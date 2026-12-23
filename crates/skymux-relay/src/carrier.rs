@@ -10,7 +10,7 @@ use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use rustls::ServerConfig;
 use skymux_net::{tune_tcp_stream, HostCongestionControl};
-use skymux_proto::{read_frame, write_frame, Frame, FrameType, HEADER_LEN, PROTO_MAGIC};
+use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, PROTO_MAGIC};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -264,13 +264,7 @@ where
         let mut frames = Vec::new();
         while writing.next(lane, &mut frames).await {
             let write_batch = async {
-                // Dropped after the flush, so an idle carrier holds no write buffer.
-                let len = frames.iter().map(|f| HEADER_LEN + f.payload.len()).sum();
-                let mut batch = Vec::with_capacity(len);
-                for frame in frames.drain(..) {
-                    write_frame(&mut batch, &frame).await?;
-                }
-                wr.write_all(&batch).await?;
+                write_frames(&mut wr, &frames).await?;
                 wr.flush().await?;
                 Ok::<(), anyhow::Error>(())
             };
@@ -284,6 +278,8 @@ where
             if written.is_err() {
                 break;
             }
+            // An idle carrier must not keep payloads that have arrived.
+            frames.clear();
         }
     });
 

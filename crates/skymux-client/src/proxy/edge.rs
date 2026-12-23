@@ -1,7 +1,7 @@
 use crate::auth::ProxyAuth;
 use crate::cache::{CacheMode, EdgeCache, Fetch, FetchLead, Lookup, StoredResponse};
+use crate::proxy::head::{read_proxy_head, PROXY_HEADER_LINE_TIMEOUT};
 use crate::proxy::http::PROXY_AUTH_REQUIRED;
-use crate::proxy::{read_proxy_head, PROXY_HEADER_LINE_TIMEOUT};
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use skymux_core::{CarrierPool, StreamEvent};

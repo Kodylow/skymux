@@ -7,8 +7,8 @@ on:
       - "extension/links.js"
       - "mobile/android/app/build.gradle.kts"
       - "mobile/android/app/src/androidTest/**"
-      - "mobile/android/app/src/main/java/dev/skymux/BrowserActivity.kt"
-      - "mobile/android/app/src/main/java/dev/skymux/ReadAhead.kt"
+      - "mobile/android/app/src/main/java/dev/skymux/screens/BrowserActivity.kt"
+      - "mobile/android/app/src/main/java/dev/skymux/state/ReadAhead.kt"
       - ".github/workflows/android-browser.yml"
   workflow_dispatch:
 

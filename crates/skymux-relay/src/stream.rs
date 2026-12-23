@@ -4,6 +4,7 @@ use crate::edge::select_allowed_addr;
 use crate::session::RelayStream;
 use bytes::{Bytes, BytesMut};
 use skymux_net::tune_tcp_stream;
+use skymux_proto::express::SEALED_HOST;
 use skymux_proto::flow::Received;
 use skymux_proto::{Frame, FrameType, MAX_CHUNK_LEN};
 use std::io;
@@ -11,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::ReadHalf;
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, ToSocketAddrs};
 use tracing::warn;
 
 const MIN_READ_LEN: usize = 16 * 1024;
@@ -51,6 +52,9 @@ pub(crate) async fn run_target_stream(
         stream.control(Frame::rst(stream.id));
         return;
     };
+    if host == SEALED_HOST {
+        stream.send.mark_as_page();
+    }
     stream.control(Frame::new(FrameType::OpenOk, stream.id, Bytes::new()));
     let (t_rd, mut t_wr) = target.split();
 
@@ -115,6 +119,10 @@ async fn connect_target(
     config: &RelayConfig,
     dns_cache: &DnsCache,
 ) -> Option<TcpStream> {
+    // The operator chose this address, so the policy for what devices may reach does not apply.
+    if host == SEALED_HOST {
+        return dial(config.sealed_express.as_deref()?).await;
+    }
     let addrs = tokio::time::timeout(Duration::from_secs(6), dns_cache.resolve(host, port))
         .await
         .ok()?
@@ -126,6 +134,10 @@ async fn connect_target(
         }
         return None;
     };
+    dial(addr).await
+}
+
+async fn dial(addr: impl ToSocketAddrs) -> Option<TcpStream> {
     let target = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(addr))
         .await
         .ok()?

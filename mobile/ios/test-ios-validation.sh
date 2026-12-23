@@ -27,18 +27,13 @@ typecheck() {
 }
 
 echo "==> Type-check the app against the iOS SDK"
-app_sources=()
-for file in Sky*.swift; do
-  app_sources+=("$file")
-done
-typecheck -parse-as-library "${app_sources[@]}"
+typecheck -parse-as-library Sources/{Engine,State,Screens}/*.swift
 
 echo "==> Type-check the tunnel extension against the iOS SDK"
 typecheck -parse-as-library -application-extension -I FFIModule \
-  PacketTunnelProvider.swift SkyMuxCredentialStore.swift \
-  SkyMuxTunnelManager.swift SkyMuxTunnelSettings.swift
+  Sources/{Engine,PacketTunnel}/*.swift
 
 echo "==> Type-check Open in Express against the iOS SDK"
 typecheck -parse-as-library -application-extension \
-  ExpressAction/ActionHandler.swift SkyMuxCredentialStore.swift SkyMuxExpress.swift \
-  SkyMuxNetworkCheck.swift SkyMuxTunnelManager.swift SkyMuxTunnelSettings.swift
+  ExpressAction/ActionHandler.swift Sources/Engine/*.swift \
+  Sources/State/{SkyMuxExpress,SkyMuxNetworkCheck}.swift
