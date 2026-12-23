@@ -13,7 +13,7 @@ use skymux_net::{
 };
 use skymux_relay::{run_relay, RelayConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 
 use link::{Link, LinkProfile, Namespace, CLIENT_IP, RELAY_IP};
 
@@ -233,6 +233,9 @@ async fn relay_side(tls: Arc<rustls::ServerConfig>) -> Result<()> {
         while let Ok((mut conn, _)) = origin.accept().await {
             tokio::spawn(async move {
                 let mut left = conn.read_u32().await? as usize;
+                if left == 0 {
+                    return receive_upload(conn).await;
+                }
                 let chunk = [0x5a; 16 * 1024];
                 while left > 0 {
                     let n = left.min(chunk.len());
@@ -253,6 +256,26 @@ async fn relay_side(tls: Arc<rustls::ServerConfig>) -> Result<()> {
         ..RelayConfig::default()
     };
     run_relay(config, tls).await
+}
+
+/// Bytes of uploads that reached the origin.
+static UPLOADED: AtomicUsize = AtomicUsize::new(0);
+
+async fn receive_upload(mut conn: TcpStream) -> std::io::Result<()> {
+    let mut buf = vec![0; 64 * 1024];
+    while let n @ 1.. = conn.read(&mut buf).await? {
+        UPLOADED.fetch_add(n, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+/// Upload until cancelled.
+async fn endless_upload(pool: Arc<CarrierPool>) -> Result<()> {
+    loop {
+        let mut stream = pool.open_stream("127.0.0.1", ORIGIN_PORT).await?;
+        stream.send_data(&0u32.to_be_bytes()).await?;
+        while stream.send_data(&[0x5a; 16 * 1024]).await.is_ok() {}
+    }
 }
 
 struct Fetch {
@@ -397,6 +420,12 @@ async fn client_side(
     let after = trickle(&pool, 10).await?;
     report["after_cancel_p50_ms"] = ms(after[after.len() / 2]).into();
     report["after_cancel_max_ms"] = ms(after[after.len() - 1]).into();
+
+    let upload = tokio::spawn(endless_upload(pool.clone()));
+    tokio::time::sleep(BULK_WINDOW).await;
+    let bits = UPLOADED.load(Ordering::Relaxed) as f64 * 8.0;
+    report["upload_mbps"] = (bits / 1e6 / BULK_WINDOW.as_secs_f64()).into();
+    upload.abort();
     Ok(report)
 }
 

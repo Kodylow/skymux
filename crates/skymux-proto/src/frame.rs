@@ -6,15 +6,13 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Names the protocol version. Change it with any incompatible change to the wire format.
-pub const PROTO_MAGIC: &[u8; 4] = b"SKM2";
-pub const HEADER_LEN: usize = 9; // 1B frame_type + 4B stream_id + 4B payload_len
+pub const PROTO_MAGIC: &[u8; 4] = b"SKM3";
+/// Frame type (1 byte), stream id (4), payload length (4) and stream offset (8).
+pub const HEADER_LEN: usize = 17;
 pub const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
 pub const MAX_CHUNK_LEN: usize = 64 * 1024;
 /// The credit every stream starts with in each direction. Both ends must agree on it.
 pub const DEFAULT_STREAM_WINDOW: u32 = 1024 * 1024;
-/// Slots in each carrier's bulk queue. Streams take turns for a slot, so a short queue keeps one
-/// large transfer from putting its whole backlog ahead of the others.
-pub const BULK_QUEUE_FRAMES: usize = 16;
 
 /// How much [`FrameReader`] asks the transport for at a time.
 const READ_CHUNK: usize = 64 * 1024;
@@ -38,8 +36,20 @@ pub enum FrameType {
     EdgeRespZstd = 11,
     /// The relay speaks another protocol version, which the payload names. It then hangs up.
     WrongVersion = 12,
+    /// Joins the carrier to the device's session, so that it shares the streams of the other
+    /// carriers. Without it a carrier has a session of its own, which ends with it.
+    Join = 13,
+    /// How many counted frames arrived on a carrier so far. It may travel on any carrier.
+    Ack = 14,
+    /// The same, and the sender has given up on that carrier.
+    LaneClosed = 15,
+    /// The relay restarted or forgot the session, and its streams with it. It then hangs up.
+    SessionLost = 16,
+    /// `Ack` for a silent carrier, sent on another one: nothing arrives there any more, so the
+    /// other end should not use it until it hears from it.
+    LaneStalled = 17,
     /// Asks for an Express page. See [`crate::express`].
-    ExpressReq = 13,
+    ExpressReq = 18,
 }
 
 impl FrameType {
@@ -57,7 +67,12 @@ impl FrameType {
             10 => Ok(Self::EdgeResp),
             11 => Ok(Self::EdgeRespZstd),
             12 => Ok(Self::WrongVersion),
-            13 => Ok(Self::ExpressReq),
+            13 => Ok(Self::Join),
+            14 => Ok(Self::Ack),
+            15 => Ok(Self::LaneClosed),
+            16 => Ok(Self::SessionLost),
+            17 => Ok(Self::LaneStalled),
+            18 => Ok(Self::ExpressReq),
             other => Err(anyhow!("unknown frame type: {other}")),
         }
     }
@@ -72,10 +87,34 @@ pub struct EdgeRequest {
     pub body: Vec<u8>,
 }
 
+/// What a device tells the relay when a carrier joins its session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Join {
+    /// Random and secret: whoever knows it can take over the session's streams.
+    pub session: [u8; 16],
+    /// Names this carrier within the session. Never used twice.
+    pub lane: u32,
+    /// The relay has already answered on this session. If it does not know the session, it lost
+    /// it, and must not guess what became of requests that the device sends again.
+    pub known: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Open {
+    pub host: String,
+    pub port: u16,
+    /// Offset up to which the relay may send.
+    pub limit: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Frame {
     pub frame_type: FrameType,
     pub stream_id: u32,
+    /// Where a `Data` or `Fin` frame belongs in its stream. For `Open`, `ExpressReq` and `WindowUpdate`, the
+    /// offset up to which the other end may send. For `Ack`, `LaneClosed` and
+    /// `LaneStalled`, a count of frames.
+    pub offset: u64,
     pub payload: Bytes,
 }
 
@@ -84,34 +123,107 @@ impl Frame {
         Self {
             frame_type,
             stream_id,
+            offset: 0,
             payload: payload.into(),
         }
     }
 
-    pub fn open(stream_id: u32, host: &str, port: u16) -> Self {
-        let mut buf = BytesMut::with_capacity(host.len() + 3);
-        buf.put_slice(host.as_bytes());
-        buf.put_u8(0);
-        buf.put_u16(port);
-        Self::new(FrameType::Open, stream_id, buf.freeze())
+    pub fn data(stream_id: u32, offset: u64, payload: impl Into<Bytes>) -> Self {
+        Self {
+            offset,
+            ..Self::new(FrameType::Data, stream_id, payload)
+        }
     }
 
-    pub fn parse_open(payload: &[u8]) -> Result<(String, u16)> {
-        let nul = payload
-            .iter()
-            .position(|&b| b == 0)
-            .ok_or_else(|| anyhow!("malformed OPEN payload: missing NUL"))?;
-        if payload.len() < nul + 3 {
-            return Err(anyhow!("malformed OPEN payload: truncated port"));
+    /// Ends one direction of a stream after `len` bytes.
+    pub fn fin(stream_id: u32, len: u64) -> Self {
+        Self {
+            offset: len,
+            ..Self::new(FrameType::Fin, stream_id, Bytes::new())
         }
-        let host = std::str::from_utf8(&payload[..nul])
+    }
+
+    pub fn rst(stream_id: u32) -> Self {
+        Self::new(FrameType::Rst, stream_id, Bytes::new())
+    }
+
+    pub fn join(join: Join) -> Self {
+        let mut buf = BytesMut::with_capacity(17);
+        buf.put_slice(&join.session);
+        buf.put_u8(join.known.into());
+        Self::new(FrameType::Join, join.lane, buf.freeze())
+    }
+
+    pub fn parse_join(&self) -> Result<Join> {
+        let payload: &[u8; 17] = self.payload[..]
+            .try_into()
+            .map_err(|_| anyhow!("malformed JOIN payload"))?;
+        let (known, session) = payload.split_last().expect("17 bytes");
+        Ok(Join {
+            session: session.try_into().expect("16 bytes"),
+            lane: self.stream_id,
+            known: *known != 0,
+        })
+    }
+
+    /// Acknowledges `count` frames that arrived on `lane`. See [`is_counted`](crate::session::is_counted).
+    pub fn ack(lane: u32, count: u64) -> Self {
+        Self {
+            offset: count,
+            ..Self::new(FrameType::Ack, lane, Bytes::new())
+        }
+    }
+
+    pub fn lane_closed(lane: u32, count: u64) -> Self {
+        Self {
+            offset: count,
+            ..Self::new(FrameType::LaneClosed, lane, Bytes::new())
+        }
+    }
+
+    /// Says that `count` frames arrived on a carrier, which has been silent for too long since.
+    pub fn lane_stalled(lane: u32, count: u64) -> Self {
+        Self {
+            offset: count,
+            ..Self::new(FrameType::LaneStalled, lane, Bytes::new())
+        }
+    }
+
+    pub fn open(stream_id: u32, host: &str, port: u16) -> Self {
+        let mut buf = BytesMut::with_capacity(host.len() + 2);
+        buf.put_u16(port);
+        buf.put_slice(host.as_bytes());
+        Self {
+            offset: DEFAULT_STREAM_WINDOW.into(),
+            ..Self::new(FrameType::Open, stream_id, buf.freeze())
+        }
+    }
+
+    /// Opens a stream that an Express page arrives on. See [`crate::express`].
+    pub fn express(stream_id: u32, request: Bytes) -> Self {
+        Self {
+            offset: DEFAULT_STREAM_WINDOW.into(),
+            ..Self::new(FrameType::ExpressReq, stream_id, request)
+        }
+    }
+
+    pub fn parse_open(&self) -> Result<Open> {
+        let mut rest = &self.payload[..];
+        if rest.len() < 2 {
+            return Err(anyhow!("malformed OPEN payload"));
+        }
+        let port = rest.get_u16();
+        let host = std::str::from_utf8(rest)
             .context("invalid UTF-8 host in OPEN")?
             .to_string();
-        let port = u16::from_be_bytes([payload[nul + 1], payload[nul + 2]]);
-        if host.is_empty() || host.len() > 255 || port == 0 {
+        if host.is_empty() || host.len() > 255 || host.contains('\0') || port == 0 {
             return Err(anyhow!("invalid target in OPEN: {host}:{port}"));
         }
-        Ok((host, port))
+        Ok(Open {
+            host,
+            port,
+            limit: self.offset,
+        })
     }
 
     pub fn ping(seq: u64, ts_ms: u64) -> Self {
@@ -125,21 +237,17 @@ impl Frame {
         Self::new(FrameType::Pong, 0, payload)
     }
 
-    pub fn window_update(stream_id: u32, delta: u32) -> Self {
-        let mut buf = BytesMut::with_capacity(4);
-        buf.put_u32(delta);
-        Self::new(FrameType::WindowUpdate, stream_id, buf.freeze())
-    }
-
-    pub fn parse_window_update(payload: &[u8]) -> Option<u32> {
-        payload.try_into().ok().map(u32::from_be_bytes)
+    /// Allows sending up to `limit`, which is an offset, so a repeated update does no harm.
+    pub fn window_update(stream_id: u32, limit: u64) -> Self {
+        Self {
+            offset: limit,
+            ..Self::new(FrameType::WindowUpdate, stream_id, Bytes::new())
+        }
     }
 
     pub fn encode(&self) -> Bytes {
         let mut buf = BytesMut::with_capacity(HEADER_LEN + self.payload.len());
-        buf.put_u8(self.frame_type as u8);
-        buf.put_u32(self.stream_id);
-        buf.put_u32(self.payload.len() as u32);
+        buf.put_slice(&encode_header(self));
         buf.put_slice(&self.payload);
         buf.freeze()
     }
@@ -150,18 +258,24 @@ fn encode_header(frame: &Frame) -> [u8; HEADER_LEN] {
     hdr[0] = frame.frame_type as u8;
     hdr[1..5].copy_from_slice(&frame.stream_id.to_be_bytes());
     hdr[5..9].copy_from_slice(&(frame.payload.len() as u32).to_be_bytes());
+    hdr[9..].copy_from_slice(&frame.offset.to_be_bytes());
     hdr
 }
 
-/// Returns the frame type, stream id, and payload length, rejecting oversized payloads.
-fn decode_header(hdr: &[u8; HEADER_LEN]) -> Result<(FrameType, u32, usize)> {
-    let frame_type = FrameType::from_u8(hdr[0])?;
-    let stream_id = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]);
-    let len = u32::from_be_bytes([hdr[5], hdr[6], hdr[7], hdr[8]]) as usize;
+/// The frame with an empty payload, and the length of its payload. Rejects oversized payloads.
+fn decode_header(hdr: &[u8; HEADER_LEN]) -> Result<(Frame, usize)> {
+    let mut rest = &hdr[..];
+    let frame_type = FrameType::from_u8(rest.get_u8())?;
+    let stream_id = rest.get_u32();
+    let len = rest.get_u32() as usize;
     if len > MAX_FRAME_LEN {
         return Err(anyhow!("frame payload too large: {len} > {MAX_FRAME_LEN}"));
     }
-    Ok((frame_type, stream_id, len))
+    let frame = Frame {
+        offset: rest.get_u64(),
+        ..Frame::new(frame_type, stream_id, Bytes::new())
+    };
+    Ok((frame, len))
 }
 
 pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &Frame) -> Result<()> {
@@ -197,15 +311,14 @@ pub async fn write_frames<W: AsyncWrite + Unpin>(w: &mut W, frames: &[Frame]) ->
 pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Frame> {
     let mut hdr = [0u8; HEADER_LEN];
     r.read_exact(&mut hdr).await?;
-    let (frame_type, stream_id, len) = decode_header(&hdr)?;
+    let (frame, len) = decode_header(&hdr)?;
     let mut payload = vec![0u8; len];
     if len > 0 {
         r.read_exact(&mut payload).await?;
     }
     Ok(Frame {
-        frame_type,
-        stream_id,
         payload: Bytes::from(payload),
+        ..frame
     })
 }
 
@@ -230,7 +343,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
         self.buf
             .first_chunk::<HEADER_LEN>()
             .is_some_and(|hdr| match decode_header(hdr) {
-                Ok((_, _, len)) => self.buf.len() >= HEADER_LEN + len,
+                Ok((_, len)) => self.buf.len() >= HEADER_LEN + len,
                 Err(_) => true,
             })
     }
@@ -240,7 +353,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
         loop {
             let mut frame_len = HEADER_LEN;
             if let Some(hdr) = self.buf.first_chunk::<HEADER_LEN>() {
-                let (frame_type, stream_id, len) = decode_header(hdr)?;
+                let (frame, len) = decode_header(hdr)?;
                 frame_len += len;
                 if self.buf.len() >= frame_len {
                     self.buf.advance(HEADER_LEN);
@@ -251,11 +364,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
                     } else {
                         self.buf.split_to(len).freeze()
                     };
-                    return Ok(Frame {
-                        frame_type,
-                        stream_id,
-                        payload,
-                    });
+                    return Ok(Frame { payload, ..frame });
                 }
             }
             if self.buf.capacity() < frame_len || self.buf.capacity() == self.buf.len() {
@@ -277,9 +386,15 @@ mod tests {
     #[test]
     fn open_frame_roundtrip() {
         let f = Frame::open(42, "example.com", 443);
-        let (h, p) = Frame::parse_open(&f.payload).unwrap();
-        assert_eq!(h, "example.com");
-        assert_eq!(p, 443);
+        let open = f.parse_open().unwrap();
+        assert_eq!((open.host.as_str(), open.port), ("example.com", 443));
+        assert_eq!(open.limit, u64::from(DEFAULT_STREAM_WINDOW));
+        let join = Join {
+            session: [7; 16],
+            lane: 3,
+            known: true,
+        };
+        assert_eq!(Frame::join(join).parse_join().unwrap(), join);
     }
 
     #[tokio::test]
@@ -287,7 +402,7 @@ mod tests {
         let (mut a, mut b) = tokio::io::duplex(64 * 1024);
         let frames = vec![
             Frame::open(7, "api.example.com", 443),
-            Frame::new(FrameType::Data, 7, Bytes::from_static(b"hello satellite")),
+            Frame::data(7, 1 << 40, Bytes::from_static(b"hello satellite")),
             Frame::new(
                 FrameType::EdgeReq,
                 9,
@@ -299,7 +414,7 @@ mod tests {
                 Bytes::from_static(b"\x28\xb5\x2f\xfd"),
             ),
             Frame::ping(1, 123456),
-            Frame::new(FrameType::Fin, 7, Bytes::new()),
+            Frame::fin(7, 99),
         ];
         for f in &frames {
             write_frame(&mut a, f).await.unwrap();
@@ -309,21 +424,21 @@ mod tests {
             let got = read_frame(&mut b).await.unwrap();
             assert_eq!(got.frame_type, expected.frame_type);
             assert_eq!(got.stream_id, expected.stream_id);
+            assert_eq!(got.offset, expected.offset);
             assert_eq!(got.payload, expected.payload);
         }
         assert!(read_frame(&mut b).await.is_err());
 
         // Invalid frame type must error cleanly
         let (mut c, mut d) = tokio::io::duplex(64);
-        c.write_all(&[0xFF, 0, 0, 0, 1, 0, 0, 0, 0]).await.unwrap();
+        c.write_all(&[0xFF; HEADER_LEN]).await.unwrap();
         drop(c);
         assert!(read_frame(&mut d).await.is_err());
 
         // Truncated payload must error cleanly
         let (mut e, mut f) = tokio::io::duplex(64);
-        e.write_all(&[FrameType::Data as u8, 0, 0, 0, 1, 0, 0, 0, 10, 1, 2])
-            .await
-            .unwrap();
+        let whole = Frame::data(1, 0, vec![1; 10]).encode();
+        e.write_all(&whole[..HEADER_LEN + 2]).await.unwrap();
         drop(e);
         assert!(read_frame(&mut f).await.is_err());
     }
@@ -332,7 +447,7 @@ mod tests {
         let frames: Vec<_> = [0, 1, MIN_SHARED_PAYLOAD, 3 * READ_CHUNK, 10, READ_CHUNK]
             .into_iter()
             .zip(1..)
-            .map(|(len, sid)| Frame::new(FrameType::Data, sid, vec![sid as u8; len]))
+            .map(|(len, sid)| Frame::data(sid, 0, vec![sid as u8; len]))
             .collect();
         // A pipe this small forces partial vectored writes and frames that span many reads.
         for pipe in [7, 1000, 1 << 20] {
@@ -352,13 +467,10 @@ mod tests {
 
     #[tokio::test]
     async fn frame_reader_rejects_invalid_and_truncated_frames() {
-        let too_long = (MAX_FRAME_LEN as u32 + 1).to_be_bytes();
-        let [a, b, c, d] = too_long;
-        let cases: [&[u8]; 3] = [
-            &[0xFF, 0, 0, 0, 1, 0, 0, 0, 0],
-            &[FrameType::Data as u8, 0, 0, 0, 1, a, b, c, d],
-            &[FrameType::Data as u8, 0, 0, 0, 1, 0, 0, 0, 10, 1, 2],
-        ];
+        let whole = Frame::data(1, 0, vec![1; 10]).encode();
+        let mut too_long = whole.to_vec();
+        too_long[5..9].copy_from_slice(&(MAX_FRAME_LEN as u32 + 1).to_be_bytes());
+        let cases: [&[u8]; 3] = [&[0xFF; HEADER_LEN], &too_long, &whole[..HEADER_LEN + 2]];
         for wire in cases {
             assert!(FrameReader::new(wire).read_frame().await.is_err());
         }

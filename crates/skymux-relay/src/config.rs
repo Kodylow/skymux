@@ -22,6 +22,8 @@ pub const DEFAULT_AUTH_BACKOFF_MAX_MS: u64 = 60_000;
 pub const DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS: u64 = 300;
 pub const DEFAULT_AUTH_RATE_LIMIT_MAX_ENTRIES: usize = 4096;
 pub const DEFAULT_CARRIER_IDLE_TIMEOUT_SECS: u64 = 90;
+/// Long enough for a device to notice that its carriers died and connect new ones.
+pub const DEFAULT_STREAM_GRACE_SECS: u64 = 60;
 pub const DEFAULT_MAX_PINGS_PER_SEC: u32 = 20;
 pub const DEFAULT_MAX_FRAMES_PER_SEC: u32 = 4096;
 
@@ -45,7 +47,10 @@ pub struct RelayConfig {
     /// Load Express pages for clients that ask. The relay reads those pages and nothing else, so
     /// this does not depend on `zero_knowledge`.
     pub express_pages: bool,
-    /// Consecutive auth/handshake failures from one IP before exponential backoff engages.
+    /// The Chromium that runs a page's scripts for Express. Without one, pages that need scripts
+    /// open directly.
+    pub express_browser: Option<PathBuf>,
+    /// Consecutive wrong tokens or codes from one IP before exponential backoff engages.
     pub auth_failure_threshold: u32,
     /// Initial per-IP backoff duration in milliseconds after reaching `auth_failure_threshold`.
     pub auth_backoff_base_ms: u64,
@@ -57,6 +62,8 @@ pub struct RelayConfig {
     pub auth_rate_limit_max_entries: usize,
     /// Maximum idle duration waiting for the next carrier frame before evicting the carrier.
     pub carrier_idle_timeout: Duration,
+    /// How long streams wait for their device to come back after losing their carrier.
+    pub stream_grace: Duration,
     /// Maximum Ping frames accepted per second per carrier before eviction (0 = unlimited).
     pub max_pings_per_sec: u32,
     /// Total frames read per second per carrier; a faster sender is slowed down (0 = unlimited).
@@ -82,12 +89,14 @@ impl Default for RelayConfig {
             edge_ca_cert: None,
             zero_knowledge: true,
             express_pages: false,
+            express_browser: None,
             auth_failure_threshold: DEFAULT_AUTH_FAILURE_THRESHOLD,
             auth_backoff_base_ms: DEFAULT_AUTH_BACKOFF_BASE_MS,
             auth_backoff_max_ms: DEFAULT_AUTH_BACKOFF_MAX_MS,
             auth_rate_limit_window_secs: DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS,
             auth_rate_limit_max_entries: DEFAULT_AUTH_RATE_LIMIT_MAX_ENTRIES,
             carrier_idle_timeout: Duration::from_secs(DEFAULT_CARRIER_IDLE_TIMEOUT_SECS),
+            stream_grace: Duration::from_secs(DEFAULT_STREAM_GRACE_SECS),
             max_pings_per_sec: DEFAULT_MAX_PINGS_PER_SEC,
             max_frames_per_sec: DEFAULT_MAX_FRAMES_PER_SEC,
             trusted_proxies: TrustedProxies::default(),

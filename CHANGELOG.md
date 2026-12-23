@@ -24,6 +24,8 @@ command-line options, the relay protocol or the C interface; a patch version won
   only those, so it must be started with `--express-pages`.
 - Save pages for the flight: `http://127.0.0.1:8080/` and every Express page can save a page on this
   device. It then opens at once, even without Wi-Fi or a relay, and SkyMux loads only what changed.
+- Express opens pages that are blank without scripts, when the relay has a browser to run them
+  (`--express-browser`), and shows more of a page's images and text.
 - The relay serves the SkyMux landing page at `/`, with interactive previews of the Android and
   Mac apps.
 - `SKYMUX_TRUSTED_PROXIES` lets a relay behind an HTTPS front end limit sign-in attempts per user,
@@ -39,7 +41,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 - `skymux connect --whole-mac` sends all of a Mac's traffic through SkyMux and puts the Mac's own
   proxy settings back when SkyMux stops.
 - `skymux connect` says when the relay stops answering and when it is back.
-- The iPhone app opens Express pages from its main screen while Boost is on.
+- The iPhone app opens Express pages from its main screen while Boost is on, and "Open in Express" in
+  Safari's share sheet opens the page you are on.
 - Every release archive includes the licences of the open-source libraries SkyMux is built from.
 - Direct Mode on a computer has the same dashboard, speed check, problem report and Wi-Fi sharing
   as a relay connection.
@@ -89,7 +92,11 @@ command-line options, the relay protocol or the C interface; a patch version won
   reconnects without a growing delay over a long flight.
 - SkyMux no longer drops working relay connections because of a single lost packet, or because a
   slow link is busy. On very slow links that made many of a page's files fail.
-- A download cut off by a lost connection now fails in the browser instead of looking complete.
+- Downloads and uploads carry on when their relay connection is lost, for example when the plane
+  changes satellites. They continue over another connection from the last byte that arrived.
+- A download that can't be finished now fails in the browser instead of looking complete.
+- Downloads, uploads and pages use all relay connections at once, so a lost packet on one of them no
+  longer slows the others. Pages go ahead of large files, whichever connection they use.
 
 ## [0.6.8] - 2026-11-29
 

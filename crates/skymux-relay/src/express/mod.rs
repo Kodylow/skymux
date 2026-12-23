@@ -4,26 +4,30 @@
 //! The text, layout and image slots go first, then the images, so reading can start after a single
 //! round trip. Scripts, frames, web fonts and unused CSS are left out.
 //!
-//! Each page is built once into memory by a task of its own. The client reads it over several
-//! carriers at once, each a [`Lane`], which take the next chunk in turn. A client that loses a
-//! carrier gets what was on it over another one.
+//! Each page is built once into memory by a task of its own, and streams read from there. A client
+//! whose stream broke off reads on from where it was.
 
+#[cfg_attr(not(target_os = "linux"), path = "no_browser.rs")]
+mod browser;
 mod build;
 mod css;
 mod html;
 mod images;
-mod lane;
 mod pieces;
+mod sources;
 #[cfg(test)]
 mod tests;
 
+pub use browser::prepare as prepare_express;
+
 use crate::edge::OriginFetcher;
-use lane::Handout;
-pub(crate) use lane::Lane;
-use skymux_proto::express::{ExpressReply, ExpressRequest};
-use skymux_proto::{Frame, FrameType};
+use crate::session::RelayStream;
+use anyhow::{ensure, Result};
+use bytes::Bytes;
+use skymux_proto::express::{ExpressReply, ExpressRequest, DOCUMENT, REPLY};
+use skymux_proto::session::SendHalf;
+use skymux_proto::{Frame, MAX_CHUNK_LEN};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{watch, Notify};
@@ -47,30 +51,14 @@ type PageId = [u8; 16];
 pub(crate) enum Owner {
     /// The hash of a pass, which covers all of its carriers.
     Pass(String),
-    /// A carrier signed in with the operator's own token or certificate.
-    Carrier(u64),
+    /// A device signed in with the operator's own token or certificate.
+    Session(u64),
 }
 
-impl Owner {
-    pub(crate) fn new(pass_hash: Option<String>) -> Self {
-        static NEXT_CARRIER: AtomicU64 = AtomicU64::new(0);
-        pass_hash.map_or_else(
-            || Self::Carrier(NEXT_CARRIER.fetch_add(1, Ordering::Relaxed)),
-            Self::Pass,
-        )
-    }
-}
-
-pub(crate) fn too_busy() -> ExpressReply {
+fn too_busy() -> ExpressReply {
     ExpressReply::Failed {
         reason: "The SkyMux server is busy with other pages. Try again in a minute.".to_string(),
     }
-}
-
-pub(crate) fn reply_frame(sid: u32, reply: &ExpressReply) -> Frame {
-    // Serializing strings into memory cannot fail.
-    let payload = serde_json::to_vec(reply).unwrap_or_default();
-    Frame::new(FrameType::EdgeResp, sid, payload)
 }
 
 #[derive(Default)]
@@ -87,7 +75,6 @@ struct PageState {
 struct PageSink {
     page: watch::Sender<PageState>,
     owner: Owner,
-    handout: Handout,
     /// Ends the page to make room for another.
     evicted: Notify,
 }
@@ -149,35 +136,18 @@ fn make_room(
     true
 }
 
-/// A page someone is reading.
-struct OpenPage {
-    sink: Arc<PageSink>,
-    /// Counts as a reader, which keeps the page.
-    state: watch::Receiver<PageState>,
-}
-
-impl OpenPage {
-    fn new(sink: &Arc<PageSink>) -> Self {
-        Self {
-            sink: sink.clone(),
-            state: sink.page.subscribe(),
-        }
-    }
-}
-
 /// Read a page that is already here, or start building it.
 fn open_page(
     req: ExpressRequest,
     origin: OriginFetcher,
     owner: Owner,
-) -> Result<OpenPage, ExpressReply> {
+) -> Result<watch::Receiver<PageState>, ExpressReply> {
     let id = req.page_id;
     let mut pages = pages();
     if let Some(page) = pages.get(&id) {
-        return Ok(OpenPage::new(page));
+        return Ok(page.page.subscribe());
     }
-    // A client with nothing may never have reached us, so its page is built now.
-    if req.have.as_ref().is_some_and(|have| !have.is_empty()) {
+    if req.offset > 0 {
         return Err(ExpressReply::Failed {
             reason: "The SkyMux server no longer has the rest of this page.".to_string(),
         });
@@ -190,15 +160,14 @@ fn open_page(
     if !make_room(&mut pages, MAX_PAGES, |_| true) {
         return Err(too_busy());
     }
+    let (tx, rx) = watch::channel(PageState::default());
     let sink = Arc::new(PageSink {
-        page: watch::Sender::new(PageState::default()),
+        page: tx,
         owner,
-        handout: Handout::default(),
         evicted: Notify::new(),
     });
     pages.insert(id, sink.clone());
     drop(pages);
-    let opened = OpenPage::new(&sink);
     tokio::spawn(async move {
         let building = async {
             let built =
@@ -225,5 +194,79 @@ fn open_page(
         }
         self::pages().remove(&id);
     });
-    Ok(opened)
+    Ok(rx)
+}
+
+/// Answers one request for a page, or for the rest of one.
+pub(crate) async fn serve(
+    stream: Arc<RelayStream>,
+    request: Bytes,
+    origin: OriginFetcher,
+    owner: Owner,
+) {
+    let page = if !origin.config.express_pages {
+        Err(ExpressReply::TurnedOff)
+    } else {
+        match serde_json::from_slice::<ExpressRequest>(&request) {
+            Ok(req) => {
+                let offset = req.offset;
+                open_page(req, origin, owner).map(|page| (page, offset))
+            }
+            Err(_) => Err(ExpressReply::Failed {
+                reason: "The SkyMux server could not read the request.".to_string(),
+            }),
+        }
+    };
+    let sent = match page {
+        Ok((page, offset)) => send_page(&stream.send, page, offset).await,
+        Err(reply) => send_reply(&stream.send, &reply),
+    };
+    if sent.is_ok() {
+        stream.send.finish();
+        stream.send.finished().await;
+    } else {
+        // The document broke off. The client hears why when it asks for the rest.
+        stream.send.drained().await;
+        stream.control(Frame::rst(stream.id));
+    }
+}
+
+fn send_reply(send: &SendHalf, reply: &ExpressReply) -> Result<()> {
+    let mut answer = vec![REPLY];
+    serde_json::to_writer(&mut answer, reply)?;
+    send.write(answer.into())
+}
+
+async fn send_page(
+    send: &SendHalf,
+    mut page: watch::Receiver<PageState>,
+    mut offset: usize,
+) -> Result<()> {
+    let mut started = false;
+    loop {
+        // Waiting for room first leaves the page in one place instead of in every queue.
+        send.ready().await;
+        let chunk = {
+            let ready = page.wait_for(|p| p.done || p.document.len() > offset);
+            let p = ready.await?;
+            if let Some(reply) = &p.reply {
+                ensure!(!started, "the page could not be finished");
+                return send_reply(send, reply);
+            }
+            let rest = p.document.get(offset..).unwrap_or_default();
+            let chunk = &rest[..rest.len().min(MAX_CHUNK_LEN - 1)];
+            offset += chunk.len();
+            if started {
+                Bytes::copy_from_slice(chunk)
+            } else {
+                [&[DOCUMENT], chunk].concat().into()
+            }
+        };
+        let finished = chunk.len() <= usize::from(!started);
+        started = true;
+        send.write(chunk)?;
+        if finished {
+            return Ok(());
+        }
+    }
 }

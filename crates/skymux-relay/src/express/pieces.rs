@@ -75,10 +75,11 @@ mod tests {
     fn send(html: &[u8], known: Vec<u64>) -> Vec<Piece> {
         let req = ExpressRequest {
             page_id: [0; 16],
-            have: None,
+            offset: 0,
             url: String::new(),
             user_agent: String::new(),
             accept_language: String::new(),
+            is_for_later: false,
             known,
         };
         let mut wire = Vec::new();

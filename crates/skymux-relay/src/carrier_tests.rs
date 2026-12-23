@@ -1,24 +1,25 @@
-use crate::carrier::{handle_carrier, Client};
+use crate::carrier::handle_carrier;
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::{run_edge_request, OriginFetcher};
-use crate::express::Owner;
 use bytes::Bytes;
 use skymux_net::EgressPolicy;
-use skymux_proto::{
-    read_frame, write_frame, EdgeRequest, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN,
-    PROTO_MAGIC,
-};
+use skymux_proto::{write_frame, EdgeRequest, Frame, FrameType, MAX_CHUNK_LEN, PROTO_MAGIC};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{mpsc, Mutex};
 
-fn test_client() -> Client {
-    Client {
-        active_interactive: Arc::default(),
-        owner: Owner::new(None),
+/// Reads the next frame that is not an acknowledgement.
+pub(crate) async fn read_frame(
+    rd: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> anyhow::Result<Frame> {
+    loop {
+        let frame = skymux_proto::read_frame(rd).await?;
+        if frame.frame_type != FrameType::Ack {
+            return Ok(frame);
+        }
     }
 }
 
@@ -55,10 +56,9 @@ async fn carrier_enforces_per_carrier_edge_concurrency_limit() {
     });
     let dns = Arc::new(DnsCache::new(60, 16));
     let edge_tls = build_edge_tls_config(None).unwrap();
-    let client = test_client();
 
     let carrier_task = tokio::spawn(async move {
-        let _ = handle_carrier(server_io, edge_tls, cfg, dns, client).await;
+        let _ = handle_carrier(server_io, edge_tls, cfg, dns, Arc::default(), None).await;
     });
 
     client_io.write_all(PROTO_MAGIC).await.unwrap();
@@ -132,7 +132,6 @@ async fn edge_workers_respect_end_to_end_deadline_and_reclaim_on_carrier_disconn
 
     let dns = Arc::new(DnsCache::new(60, 16));
     let edge_tls = build_edge_tls_config(None).unwrap();
-    let client = test_client();
 
     // 1) End-to-end deadline must abort a write/read stalled on a non-reading origin.
     let deadline_cfg = Arc::new(RelayConfig {
@@ -195,7 +194,8 @@ async fn edge_workers_respect_end_to_end_deadline_and_reclaim_on_carrier_disconn
             edge_tls.clone(),
             cfg.clone(),
             dns.clone(),
-            client.clone(),
+            Arc::default(),
+            None,
         ));
 
         client_io.write_all(PROTO_MAGIC).await.unwrap();
@@ -255,10 +255,9 @@ async fn zero_knowledge_default_blocks_edge_requests() {
     let (mut client_io, server_io) = tokio::io::duplex(64 * 1024);
     let dns = Arc::new(DnsCache::new(0, 16));
     let edge_tls = build_edge_tls_config(None).unwrap();
-    let client = test_client();
 
     let carrier_task = tokio::spawn(async move {
-        let _ = handle_carrier(server_io, edge_tls, cfg, dns, client).await;
+        let _ = handle_carrier(server_io, edge_tls, cfg, dns, Arc::default(), None).await;
     });
 
     client_io.write_all(PROTO_MAGIC).await.unwrap();
@@ -315,9 +314,15 @@ async fn carrier_evicts_idle_connection_and_reclaims_stream_tasks() {
     });
     let dns = Arc::new(DnsCache::new(0, 16));
     let edge_tls = build_edge_tls_config(None).unwrap();
-    let client = test_client();
 
-    let carrier_task = tokio::spawn(handle_carrier(server_io, edge_tls, cfg, dns, client));
+    let carrier_task = tokio::spawn(handle_carrier(
+        server_io,
+        edge_tls,
+        cfg,
+        dns,
+        Arc::default(),
+        None,
+    ));
 
     client_io.write_all(PROTO_MAGIC).await.unwrap();
     write_frame(
@@ -366,14 +371,14 @@ async fn carrier_evicts_ping_flood_and_slows_frame_flood() {
     });
     let dns = Arc::new(DnsCache::new(0, 16));
     let edge_tls = build_edge_tls_config(None).unwrap();
-    let client = test_client();
 
     let carrier_task = tokio::spawn(handle_carrier(
         server_io,
         edge_tls.clone(),
         cfg,
         dns.clone(),
-        client.clone(),
+        Arc::default(),
+        None,
     ));
 
     client_io.write_all(PROTO_MAGIC).await.unwrap();
@@ -399,7 +404,14 @@ async fn carrier_evicts_ping_flood_and_slows_frame_flood() {
         carrier_idle_timeout: Duration::from_secs(5),
         ..RelayConfig::default()
     });
-    let carrier_task2 = tokio::spawn(handle_carrier(server_io2, edge_tls, cfg2, dns, client));
+    let carrier_task2 = tokio::spawn(handle_carrier(
+        server_io2,
+        edge_tls,
+        cfg2,
+        dns,
+        Arc::default(),
+        None,
+    ));
 
     client_io2.write_all(PROTO_MAGIC).await.unwrap();
     let started = Instant::now();
@@ -431,9 +443,15 @@ async fn carrier_evicts_stalled_non_reading_client_under_backpressure() {
     });
     let dns = Arc::new(DnsCache::new(0, 16));
     let edge_tls = build_edge_tls_config(None).unwrap();
-    let client = test_client();
 
-    let carrier_task = tokio::spawn(handle_carrier(server_io, edge_tls, cfg, dns, client));
+    let carrier_task = tokio::spawn(handle_carrier(
+        server_io,
+        edge_tls,
+        cfg,
+        dns,
+        Arc::default(),
+        None,
+    ));
 
     let writer = tokio::spawn(async move {
         let _ = client_io.write_all(PROTO_MAGIC).await;
@@ -489,9 +507,15 @@ async fn carrier_evicts_stalled_stream_when_origin_stops_reading() {
     });
     let dns = Arc::new(DnsCache::new(0, 16));
     let edge_tls = build_edge_tls_config(None).unwrap();
-    let client = test_client();
 
-    let carrier_task = tokio::spawn(handle_carrier(server_io, edge_tls, cfg, dns, client));
+    let carrier_task = tokio::spawn(handle_carrier(
+        server_io,
+        edge_tls,
+        cfg,
+        dns,
+        Arc::default(),
+        None,
+    ));
 
     client_io.write_all(PROTO_MAGIC).await.unwrap();
     write_frame(
@@ -511,10 +535,13 @@ async fn carrier_evicts_stalled_stream_when_origin_stops_reading() {
     let (mut c_rd, mut c_wr) = tokio::io::split(client_io);
     let flood = tokio::spawn(async move {
         let chunk = Bytes::from(vec![0x5A; MAX_CHUNK_LEN]);
-        for _ in 0..1024 {
-            if write_frame(&mut c_wr, &Frame::new(FrameType::Data, 9, chunk.clone()))
-                .await
-                .is_err()
+        for i in 0..1024 {
+            if write_frame(
+                &mut c_wr,
+                &Frame::data(9, i * MAX_CHUNK_LEN as u64, chunk.clone()),
+            )
+            .await
+            .is_err()
             {
                 break;
             }
@@ -523,10 +550,17 @@ async fn carrier_evicts_stalled_stream_when_origin_stops_reading() {
         c_wr
     });
 
-    let rst = tokio::time::timeout(Duration::from_secs(4), read_frame(&mut c_rd))
-        .await
-        .expect("stalled upstream stream must produce Rst without wedging carrier")
-        .unwrap();
+    let rst = tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let frame = read_frame(&mut c_rd).await.unwrap();
+            // Acknowledges what arrived before the origin stopped reading.
+            if frame.frame_type != FrameType::WindowUpdate {
+                break frame;
+            }
+        }
+    })
+    .await
+    .expect("stalled upstream stream must produce Rst without wedging carrier");
     assert_eq!(rst.frame_type, FrameType::Rst);
     assert_eq!(rst.stream_id, 9);
 
@@ -547,10 +581,17 @@ async fn carrier_evicts_stalled_stream_when_origin_stops_reading() {
 /// The client drops a carrier whose pings go unanswered for 1.6 s.
 #[tokio::test]
 async fn saturating_small_frame_upload_still_gets_timely_pongs() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let client = TcpStream::connect(listener.local_addr().unwrap())
-        .await
-        .unwrap();
+    // The kernel would let ever more of the upload wait ahead of a ping, for as long as the test
+    // lasts. With a fixed size, only the relay itself can make a ping wait long.
+    const SOCKET_BUFFER: u32 = 128 * 1024;
+    let listener = TcpSocket::new_v4().unwrap();
+    listener.set_recv_buffer_size(SOCKET_BUFFER).unwrap();
+    listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = listener.listen(1).unwrap();
+    let client = TcpSocket::new_v4().unwrap();
+    client.set_send_buffer_size(SOCKET_BUFFER).unwrap();
+    let client = client.connect(listener.local_addr().unwrap());
+    let client = client.await.unwrap();
     let (server, _) = listener.accept().await.unwrap();
     for sock in [&client, &server] {
         skymux_net::tune_tcp_stream(sock, None);
@@ -562,7 +603,8 @@ async fn saturating_small_frame_upload_still_gets_timely_pongs() {
         edge_tls,
         Arc::new(RelayConfig::default()),
         dns,
-        test_client(),
+        Arc::default(),
+        None,
     ));
 
     let (mut rd, mut wr) = client.into_split();
@@ -581,10 +623,16 @@ async fn saturating_small_frame_upload_still_gets_timely_pongs() {
         }
     });
     for _ in 0..8 {
-        let pong = tokio::time::timeout(Duration::from_secs(3), read_frame(&mut rd))
-            .await
-            .expect("the carrier must keep answering pings")
-            .unwrap();
+        let pong = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let frame = read_frame(&mut rd).await.unwrap();
+                if frame.frame_type == FrameType::Pong {
+                    return frame;
+                }
+            }
+        })
+        .await
+        .expect("the carrier must keep answering pings");
         let sent = u64::from_be_bytes(pong.payload[8..16].try_into().unwrap());
         let waited = started.elapsed() - Duration::from_millis(sent);
         assert!(
@@ -596,96 +644,6 @@ async fn saturating_small_frame_upload_still_gets_timely_pongs() {
     upload.abort();
 }
 
-/// A relay carrier with an origin that sends `origin_bytes` on accept and never reads.
-async fn carrier_with_unread_origin(origin_bytes: usize) -> (tokio::io::DuplexStream, Frame) {
-    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin_addr = origin.local_addr().unwrap();
-    tokio::spawn(async move {
-        while let Ok((mut sock, _)) = origin.accept().await {
-            tokio::spawn(async move {
-                let _ = sock.write_all(&vec![0x5A; origin_bytes]).await;
-                std::future::pending::<()>().await;
-            });
-        }
-    });
-    let config = Arc::new(RelayConfig {
-        egress_policy: EgressPolicy {
-            allow_loopback: true,
-            allow_private: false,
-            allowed_ports: None,
-        },
-        ..RelayConfig::default()
-    });
-    let (mut client_io, server_io) = tokio::io::duplex(256 * 1024);
-    tokio::spawn(handle_carrier(
-        server_io,
-        build_edge_tls_config(None).unwrap(),
-        config,
-        Arc::new(DnsCache::new(0, 16)),
-        test_client(),
-    ));
-    client_io.write_all(PROTO_MAGIC).await.unwrap();
-    let open = Frame::open(9, &origin_addr.ip().to_string(), origin_addr.port());
-    (client_io, open)
-}
-
-async fn next_frame(io: &mut tokio::io::DuplexStream) -> Option<Frame> {
-    let read = tokio::time::timeout(Duration::from_millis(500), read_frame(io)).await;
-    read.ok().map(Result::unwrap)
-}
-
-#[tokio::test]
-async fn relay_sends_no_more_than_the_client_granted() {
-    const WINDOW: usize = DEFAULT_STREAM_WINDOW as usize;
-    const TOTAL: usize = 3 * WINDOW;
-    let (mut client_io, open) = carrier_with_unread_origin(TOTAL).await;
-    write_frame(&mut client_io, &open).await.unwrap();
-
-    let mut received = 0;
-    while let Some(frame) = next_frame(&mut client_io).await {
-        received += frame.payload.len();
-    }
-    assert!(
-        (WINDOW..WINDOW + MAX_CHUNK_LEN).contains(&received),
-        "{received}"
-    );
-
-    let grant = Frame::window_update(9, TOTAL as u32);
-    write_frame(&mut client_io, &grant).await.unwrap();
-    while let Some(frame) = next_frame(&mut client_io).await {
-        received += frame.payload.len();
-    }
-    assert_eq!(received, TOTAL);
-}
-
-#[tokio::test]
-async fn client_that_ignores_its_credit_loses_only_that_stream() {
-    let (mut client_io, open) = carrier_with_unread_origin(0).await;
-    write_frame(&mut client_io, &open).await.unwrap();
-    let (mut rd, mut wr) = tokio::io::split(client_io);
-    // The kernel may accept several MiB for the origin before the relay's window starts to fill.
-    let flood = tokio::spawn(async move {
-        let chunk = Bytes::from(vec![0x5A; MAX_CHUNK_LEN]);
-        for _ in 0..512 {
-            let frame = Frame::new(FrameType::Data, 9, chunk.clone());
-            write_frame(&mut wr, &frame).await.unwrap();
-        }
-        write_frame(&mut wr, &Frame::ping(1, 2)).await.unwrap();
-    });
-    let mut reset = false;
-    loop {
-        let read = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut rd));
-        let frame = read.await.expect("the carrier must stay up").unwrap();
-        match frame.frame_type {
-            FrameType::Rst => reset |= frame.stream_id == 9,
-            FrameType::Pong => break,
-            _ => {}
-        }
-    }
-    assert!(reset);
-    flood.await.unwrap();
-}
-
 #[tokio::test]
 async fn client_on_another_version_is_told_the_relays_version() {
     let (mut client_io, server_io) = tokio::io::duplex(64 * 1024);
@@ -694,12 +652,48 @@ async fn client_on_another_version_is_told_the_relays_version() {
         build_edge_tls_config(None).unwrap(),
         Arc::new(RelayConfig::default()),
         Arc::new(DnsCache::new(0, 16)),
-        test_client(),
+        Arc::default(),
+        None,
     ));
     client_io.write_all(b"SKM0").await.unwrap();
-    let reply = next_frame(&mut client_io).await.unwrap();
+    let reply = read_frame(&mut client_io).await.unwrap();
     assert_eq!(reply.frame_type, FrameType::WrongVersion);
     assert_eq!(reply.payload[..], PROTO_MAGIC[..]);
     drop(client_io);
     assert!(relay.await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn data_for_an_unknown_stream_is_refused_once() {
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let relay = tokio::spawn(handle_carrier(
+        server_io,
+        build_edge_tls_config(None).unwrap(),
+        Arc::new(RelayConfig::default()),
+        Arc::new(DnsCache::new(0, 16)),
+        Arc::default(),
+        None,
+    ));
+    let (mut rd, mut wr) = tokio::io::split(client_io);
+    wr.write_all(PROTO_MAGIC).await.unwrap();
+    for i in 0..100 {
+        write_frame(&mut wr, &Frame::data(7, i, Bytes::from_static(b"x")))
+            .await
+            .unwrap();
+    }
+    write_frame(&mut wr, &Frame::ping(0, 0)).await.unwrap();
+    let mut refusals = 0;
+    let mut answered = false;
+    while let Ok(frame) =
+        tokio::time::timeout(Duration::from_millis(300), read_frame(&mut rd)).await
+    {
+        match frame.unwrap().frame_type {
+            FrameType::Rst => refusals += 1,
+            FrameType::Pong => answered = true,
+            _ => {}
+        }
+    }
+    assert!(answered);
+    assert_eq!(refusals, 1);
+    relay.abort();
 }

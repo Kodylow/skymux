@@ -5,6 +5,7 @@
 //!
 //! Each trial drives the real SOCKS5 proxy, pool and mTLS relay. Like a browser, it
 //! opens a new connection when one closes before replying, and counts those failures.
+//! It also moves a file each way while a handoff freezes every connection.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -27,6 +28,7 @@ const HANDOFFS: usize = 6;
 const HANDOFF_SPACING: Duration = Duration::from_secs(8);
 const OUTAGE: Duration = Duration::from_secs(25);
 const GIVE_UP: Duration = Duration::from_secs(60);
+const FILE: usize = 4 << 20;
 
 struct Open {
     ms: f64,
@@ -50,8 +52,19 @@ impl Bench {
         tokio::spawn(async move {
             while let Ok((mut s, _)) = origin.accept().await {
                 tokio::spawn(async move {
-                    let mut buf = [0u8; 2048];
-                    while matches!(s.read(&mut buf).await, Ok(n) if n > 0) {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    let mut kind = 0;
+                    let mut received = 0;
+                    while let Ok(n @ 1..) = s.read(&mut buf).await {
+                        received += n;
+                        kind = if received == n { buf[0] } else { kind };
+                        if kind == b'D' {
+                            let _ = s.write_all(&vec![0; FILE]).await;
+                            break;
+                        }
+                        if kind == b'U' && received < FILE {
+                            continue;
+                        }
                         if s.write_all(b"reply").await.is_err() {
                             break;
                         }
@@ -172,7 +185,40 @@ impl Bench {
         }
     }
 
+    /// Move a file with a handoff halfway, and return how long it took if it arrived whole.
+    async fn transfer(&self, kind: u8) -> Result<Option<f64>> {
+        let mut s = self.connect().await?;
+        let t0 = Instant::now();
+        let moving = async {
+            if kind == b'U' {
+                s.write_all(&vec![kind; FILE]).await?;
+                s.read_exact(&mut [0u8; 5]).await?;
+                return Ok(());
+            }
+            s.write_all(&[kind]).await?;
+            s.read_exact(&mut vec![0; FILE]).await?;
+            Ok::<(), std::io::Error>(())
+        };
+        let cut = async {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            self.handoff().await;
+        };
+        let (moved, ()) = tokio::join!(tokio::time::timeout(GIVE_UP, moving), cut);
+        let whole = matches!(moved, Ok(Ok(())));
+        Ok(whole.then(|| t0.elapsed().as_secs_f64()))
+    }
+
     async fn connect_once(&self) -> Result<()> {
+        let mut s = self.connect().await?;
+        // The proxy only looks at the record header, so an otherwise empty hello will do.
+        let mut hello = vec![0x16, 3, 1, 1, 0, 1];
+        hello.resize(5 + 256, 0);
+        s.write_all(&hello).await?;
+        s.read_exact(&mut [0u8; 5]).await?;
+        Ok(())
+    }
+
+    async fn connect(&self) -> Result<TcpStream> {
         let mut s = TcpStream::connect(("127.0.0.1", self.socks_port)).await?;
         s.write_all(&[5, 1, 0]).await?;
         s.read_exact(&mut [0u8; 2]).await?;
@@ -182,12 +228,7 @@ impl Bench {
         let mut resp = [0u8; 10];
         s.read_exact(&mut resp).await?;
         ensure!(resp[1] == 0, "proxy refused");
-        // The proxy only looks at the record header, so an otherwise empty hello will do.
-        let mut hello = vec![0x16, 3, 1, 1, 0, 1];
-        hello.resize(5 + 256, 0);
-        s.write_all(&hello).await?;
-        s.read_exact(&mut [0u8; 5]).await?;
-        Ok(())
+        Ok(s)
     }
 }
 
@@ -215,6 +256,15 @@ async fn outage(pki: &Path, seed: u64) -> Result<Vec<(String, Open)>> {
     Ok(vec![(label, bench.open_page().await?)])
 }
 
+async fn transfers(pki: &Path, seed: u64) -> Result<Vec<(&'static str, Option<f64>)>> {
+    let bench = Bench::start(pki, seed).await?;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let download = bench.transfer(b'D').await?;
+    tokio::time::sleep(HANDOFF_SPACING).await;
+    let upload = bench.transfer(b'U').await?;
+    Ok(vec![("download", download), ("upload", upload)])
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let td = TempDir::new("skymux-page-open-", None)?;
@@ -227,6 +277,11 @@ async fn main() -> Result<()> {
         trials.spawn(async move { startup_and_handoffs(&p, seed).await });
         let p = pki.clone();
         trials.spawn(async move { outage(&p, seed).await });
+    }
+    let mut moving = JoinSet::new();
+    for seed in 1..=TRIALS {
+        let p = pki.clone();
+        moving.spawn(async move { transfers(&p, seed).await });
     }
     let mut results: Vec<(String, Vec<Open>)> = Vec::new();
     while let Some(trial) = trials.join_next().await {
@@ -251,6 +306,21 @@ async fn main() -> Result<()> {
             opens[opens.len() - 1].ms,
             opens.iter().map(|o| o.failed_connections).sum::<usize>()
         );
+    }
+
+    let mut moved: Vec<(&str, Option<f64>)> = Vec::new();
+    while let Some(trial) = moving.join_next().await {
+        moved.extend(trial??);
+    }
+    println!("\n{} MiB file with a handoff on the way", FILE >> 20);
+    println!("{:<24}{:>10}{:>10}", "", "median s", "cut off");
+    for kind in ["download", "upload"] {
+        let all = moved.iter().filter(|(k, _)| *k == kind);
+        let mut whole: Vec<f64> = all.clone().filter_map(|(_, secs)| *secs).collect();
+        whole.sort_by(f64::total_cmp);
+        let median = whole.get(whole.len() / 2).copied().unwrap_or(f64::NAN);
+        let cut_off = format!("{} of {TRIALS}", all.count() - whole.len());
+        println!("{kind:<24}{median:>10.1}{cut_off:>10}");
     }
     Ok(())
 }

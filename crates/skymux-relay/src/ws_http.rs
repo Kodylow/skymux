@@ -2,15 +2,14 @@
 
 use crate::app::{Admission, App, Guest};
 use crate::auth::IpAuthRateLimiter;
-use crate::carrier::{accept_carrier, handle_carrier, report_congestion_control, Client};
+use crate::carrier::{accept_carrier, handle_carrier, report_congestion_control};
 use crate::config::{validate_auth_token, RelayConfig};
 use crate::device_token::DeviceTokens;
 use crate::dns::{build_edge_tls_config, DnsCache};
-use crate::express::Owner;
 use crate::http::{HttpRequest, HttpResponse};
 use crate::origin::EdgeUpstream;
 use crate::pairing::PairingCodeStore;
-use crate::stream::InteractiveRegistry;
+use crate::session::Sessions;
 use crate::trusted_proxy::forwarded_for;
 use crate::ws_io::WsIo;
 use anyhow::Result;
@@ -90,7 +89,7 @@ struct WsRelay {
     pair_store: PairingCodeStore,
     edge_tls: Arc<EdgeUpstream>,
     dns_cache: Arc<DnsCache>,
-    interactive: InteractiveRegistry,
+    sessions: Arc<Sessions>,
     congestion_control: HostCongestionControl,
 }
 
@@ -132,7 +131,7 @@ pub async fn run_ws_relay(
             dns_ttl,
             config.effective_dns_cache_max_entries(),
         )),
-        interactive: InteractiveRegistry::default(),
+        sessions: Arc::default(),
         congestion_control: report_congestion_control(true),
         config: Arc::new(config),
     });
@@ -261,10 +260,8 @@ impl WsRelay {
             self.edge_tls.clone(),
             self.config.clone(),
             self.dns_cache.clone(),
-            Client {
-                active_interactive: self.interactive.for_client(peer_ip),
-                owner: Owner::new(guest_id),
-            },
+            self.sessions.clone(),
+            guest_id,
         );
         let result = match ended {
             Some(ended) => tokio::select! {

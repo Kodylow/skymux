@@ -418,6 +418,30 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         XCTAssertFalse(model.offersExpress)
     }
 
+    func testExpressPageKeepsTheWholeAddress() {
+        XCTAssertEqual(
+            SkyMuxExpress.pageURL(for: "https://example.com/a?b=1&c=x+y#top")?.absoluteString,
+            "http://127.0.0.1:8080/page?url=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1%26c%3Dx%2By%23top"
+        )
+        for address in ["", "about:blank", "file:///etc/hosts", "javascript:alert(1)"] {
+            XCTAssertNil(SkyMuxExpress.pageURL(for: address), address)
+        }
+    }
+
+    func testOpenInExpressSaysWhyItCannotOpen() {
+        let done = expectation(description: "answered")
+        SkyMuxExpress.open("about:blank") {
+            XCTAssertEqual($0, .notAWebPage)
+            XCTAssertNil($0.scriptArguments["page"])
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 1)
+        XCTAssertEqual(
+            SkyMuxExpress.Outcome.boostIsOff.scriptArguments,
+            ["message": "Turn on Boost in SkyMux first, then try again."]
+        )
+    }
+
     func testReadsExpressSupportFromTheServer() {
         XCTAssertEqual(
             SkyMuxExpress.healthURL(relay: "wss://relay.example.com:8443/mux?a=1")?.absoluteString,
