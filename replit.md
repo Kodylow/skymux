@@ -28,6 +28,9 @@ Click **Run** (or start the **Run SkyMux** workflow). It runs
   set) to run `skymux relay-ws` directly on `0.0.0.0:$PORT` for real laptop or
   mobile clients over `wss://`.
 
+Set `SKYMUX_SUPPORT_EMAIL` in **Tools > Secrets** to publish the privacy policy at
+`/privacy` and link it from the website. Until it is set, the page returns 404.
+
 Only the allowlisted dashboard gateway listens on `0.0.0.0:5000` in demo modes.
 It rejects custom probe URLs and does not expose proxy or pairing endpoints.
 
