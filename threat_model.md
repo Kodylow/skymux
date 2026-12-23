@@ -152,11 +152,13 @@ non-web address from the relay. It answers only requests whose `Host` is that ad
 which a browser marks as opening a document.
 
 A page's form can reach only the proxy's `/find`, which the browser enforces through the page's
-content policy. The relay points a form there only if it is a search sent as an address. Forms that
-use POST, or ask for a password, an email address, a phone number or the like, send nothing. The
-relay reads what is searched for. Before that the client withholds text that looks like an email
-address or a card number, and addresses that look like they hold a secret, and opens those
-directly. All of this goes by names and shapes, so it can miss something private.
+content policy. The relay points a form there only if it is a search with one field to type in, sent
+as an address. Forms that use POST, or whose names, hints or labels ask for a password, an email
+address, a phone number or the like, send nothing, and their fields lose their names. The relay
+reads what is searched for. Before that the client withholds text that looks like an email address
+or a card number, and addresses that look like they hold a secret, and opens those directly over
+HTTPS. All of this goes by names and shapes, mostly English ones, so it can miss something private,
+such as a field explained only by the text beside it.
 
 With sealed Express, a test version that no released list of images turns on yet, a service inside an AWS Nitro
 Enclave loads the pages instead, and the relay only passes on TLS that ends there. The enclave is

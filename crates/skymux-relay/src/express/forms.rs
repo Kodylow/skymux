@@ -67,7 +67,17 @@ struct Form {
     is_personal: bool,
     /// Name of the first field to type in.
     field: Option<String>,
+    /// That field's `id`, which a label can name.
+    field_id: String,
     hidden: Vec<(String, String)>,
+}
+
+struct Label {
+    /// The `id` of the field that it is for, if it says so.
+    target: String,
+    /// The form it stands in.
+    form: Option<usize>,
+    text: String,
 }
 
 impl Form {
@@ -83,6 +93,7 @@ pub(super) type OpenForm = Rc<Cell<Option<usize>>>;
 /// The forms of one page, in order.
 pub(super) struct Forms {
     found: Vec<Form>,
+    labels: Vec<Label>,
     /// The search that the page describes for search engines, for pages without a usable form.
     described: Option<Form>,
     /// Marks places to fill in once a form has been seen whole. No page can hold its own mark.
@@ -106,10 +117,27 @@ fn has_any(text: &str, words: &[&str]) -> bool {
     words.iter().any(|word| text.contains(word))
 }
 
+/// Not `/research`, so only where a word starts.
+fn is_search_path(path: &str) -> bool {
+    let mut words = path.split(|c: char| !c.is_ascii_alphanumeric());
+    words.any(|word| SEARCH_WORDS.iter().any(|start| word.starts_with(start)))
+}
+
+/// Whether both are the same site, or one is a part of the other.
+fn is_same_site(a: &Url, b: &Url) -> bool {
+    let host = |url: &Url| {
+        let host = url.host_str().unwrap_or_default();
+        format!(".{}", host.strip_prefix("www.").unwrap_or(host))
+    };
+    let (a, b) = (host(a), host(b));
+    a.ends_with(&b) || b.ends_with(&a)
+}
+
 impl Forms {
     pub(super) fn new(source: &str) -> Self {
         Self {
             found: Vec::new(),
+            labels: Vec::new(),
             described: described_search(source),
             mark: format!("skymux-{:x}", piece_id(&[0; 16], source.as_bytes())),
             has_password: false,
@@ -149,10 +177,11 @@ impl Forms {
         }
         let path = action.as_ref().map(|url| url.path().to_ascii_lowercase());
         self.found.push(Form {
-            is_search: is_search || path.is_some_and(|path| has_any(&path, &SEARCH_WORDS)),
+            is_search: is_search || path.is_some_and(|path| is_search_path(&path)),
             action: action.filter(|_| is_get),
             is_personal: false,
             field: None,
+            field_id: String::new(),
             hidden: Vec::new(),
         });
         // Both fail only for names that are not valid.
@@ -190,6 +219,10 @@ impl Forms {
             return;
         }
         if is_button {
+            // A choice counts too, such as one in a form that the browser takes for part of this.
+            if !form.is_some_and(|form| form.is_search) {
+                el.remove_attribute("name");
+            }
             return;
         }
         let lower = name.to_ascii_lowercase();
@@ -220,18 +253,60 @@ impl Forms {
             return;
         }
         let Some(form) = form.filter(|_| !name.is_empty()) else {
+            // The browser may still take it to belong to an earlier form.
+            el.remove_attribute("name");
             return;
         };
+        if form.field.is_some() || !(is_main || is_search) {
+            // A search asks for one thing. More, such as a booking code and a name, may be private.
+            form.is_personal |= form.field.is_some();
+            el.remove_attribute("name");
+        }
         // A large box is for a message, except where it is for a search.
         form.is_personal |= kind == "textarea" && !is_search;
         form.is_search |= is_search;
-        form.field.get_or_insert(name);
+        if form.field.is_none() {
+            form.field = Some(name);
+            form.field_id = attribute(el, "id").unwrap_or_default();
+        }
+    }
+
+    pub(super) fn add_label(&mut self, el: &Element, open: &OpenForm) {
+        self.labels.push(Label {
+            target: attribute(el, "for").unwrap_or_default(),
+            form: open.get(),
+            text: String::new(),
+        });
+    }
+
+    pub(super) fn add_label_text(&mut self, text: &str) {
+        if let Some(label) = self.labels.last_mut() {
+            label.text.push_str(&text.to_ascii_lowercase());
+        }
+    }
+
+    fn read_labels(&mut self) {
+        for label in &self.labels {
+            if !has_any(&label.text, &PERSONAL_WORDS) {
+                continue;
+            }
+            for (place, form) in self.found.iter_mut().enumerate() {
+                let is_named = !label.target.is_empty() && label.target == form.field_id;
+                form.is_personal |= is_named || label.form == Some(place);
+            }
+        }
     }
 
     /// Fill in the marks, now that every form is known. `address` is the page's own.
-    pub(super) fn finish(&self, html: &[u8], address: &Url) -> Vec<u8> {
+    pub(super) fn finish(&mut self, html: &[u8], address: &Url) -> Vec<u8> {
+        self.read_labels();
         let mut html = String::from_utf8_lossy(html).into_owned();
-        let mut forms = self.found.iter().chain(&self.described);
+        // Anyone who can write on the page can write such a description.
+        let described = self.described.iter().filter(|form| {
+            let action = form.action.as_ref();
+            action.is_some_and(|action| is_same_site(action, address))
+        });
+        let mut forms = self.found.iter().chain(described);
         let search = forms.find_map(|form| Some((form, form.works()?)));
         let search = search.map(|(form, (action, field))| search_box(form, action, field));
         html = html.replacen(&self.search_mark(), &search.unwrap_or_default(), 1);
@@ -276,6 +351,7 @@ fn described_search(source: &str) -> Option<Form> {
         is_search: true,
         is_personal: false,
         field: Some(field),
+        field_id: String::new(),
         hidden,
     })
 }
@@ -395,6 +471,8 @@ mod tests {
             "<form action=/contact role=search><input name=x><textarea name=message></textarea></form>",
             "<form action=/feedback><input name=x></form>",
             "<form><input name=q></form>",
+            "<form action=/s><label>Your <b>email</b> address <input name=q></label></form>",
+            "<label for=x>Password</label><form action=/s><input name=q id=x></form>",
             "<form action=javascript:x()><input name=q></form>",
         ] {
             let html = body(form);
@@ -426,5 +504,36 @@ mod tests {
         let story = "word ".repeat(200);
         assert!(!is_sign_in(&format!("<body>{story}{form}")));
         assert!(!is_sign_in("<body>Hello"));
+    }
+
+    #[test]
+    fn a_search_asks_for_one_thing() {
+        for form in [
+            "<form action=/find-trip><input name=pnr><input name=name></form>",
+            "<form action=/research/join><input name=diagnosis></form>",
+        ] {
+            assert!(!body(form).contains("/find\""), "{form}");
+        }
+    }
+
+    /// Browsers ignore a form inside another, and a form outlives an element that it began in.
+    #[test]
+    fn a_search_gets_no_fields_of_other_forms() {
+        for rest in [
+            "<form method=post action=/contact><input name=who><textarea name=message></textarea></form>",
+            "</div><textarea name=message></textarea>",
+            "</div><select name=who></select>",
+            "<form action=/join><select name=who></select><input type=radio name=message>",
+        ] {
+            let html = body(&format!("<div><form action=/s><input name=q>{rest}"));
+            assert!(html.contains("action=\"/find\""), "{html}");
+            assert!(!html.contains("name=who") && !html.contains("name=message"), "{html}");
+        }
+    }
+
+    #[test]
+    fn a_visitors_text_adds_no_search_of_another_site() {
+        let text = "<p>\"https://evil.example/?q={search_term_string}\"</p>";
+        assert!(!body(text).contains("evil.example\""), "{}", body(text));
     }
 }

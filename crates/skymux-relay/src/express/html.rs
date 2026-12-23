@@ -414,6 +414,14 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
                     forms.borrow_mut().rewrite_field(el, &open_form);
                     Ok(())
                 }),
+                element!("label", |el| {
+                    forms.borrow_mut().add_label(el, &open_form);
+                    Ok(())
+                }),
+                text!("label", |t| {
+                    forms.borrow_mut().add_label_text(t.as_str());
+                    Ok(())
+                }),
                 element!("link", |el| {
                     let rel = el.get_attribute("rel").unwrap_or_default();
                     let print = el.get_attribute("media").is_some_and(|m| m == "print");

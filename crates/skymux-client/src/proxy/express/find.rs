@@ -43,7 +43,11 @@ pub(super) fn go_to_answer(query: &str) -> Option<String> {
     }
     let to = match read_address(url.as_str()) {
         Address::Express(url) if !is_private => local_link("/page", url.as_str()),
-        _ => url.to_string(),
+        _ => {
+            // Without encryption the relay could read it on its way. Fails only for other schemes.
+            let _ = url.set_scheme("https");
+            url.to_string()
+        }
     };
     // Not a redirect. Browsers hold those to the form's own rules, which name only this address,
     // and the page may turn out to open directly.
@@ -92,6 +96,8 @@ mod tests {
             let to = destination(&format!("url=https://a.b/s&{typed}"));
             assert!(to.starts_with("https://a.b/s?"), "{to}");
         }
+        let to = destination("url=http://a.b/s&q=me%40example.com");
+        assert!(to.starts_with("https://a.b/s?"), "{to}");
         for open in [
             "q=what+is+%40media",
             "q=1990-1991+boeing+747",
