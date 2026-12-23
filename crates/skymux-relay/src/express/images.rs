@@ -9,6 +9,9 @@ use std::io::Cursor;
 pub(super) const MAX_WIDTH: u32 = 640;
 /// WebP at 45 looks as good as JPEG at 50 and takes about half the bytes.
 const QUALITY: f32 = 45.0;
+/// Effort from 0 to 6. The default, 4, takes three times as long to save 6% of the bytes, which
+/// makes pages later on a fast link.
+const METHOD: i32 = 2;
 const PREVIEW_WIDTH: u32 = 160;
 const PREVIEW_QUALITY: f32 = 30.0;
 /// A preview is worth sending only when the image is this many times larger.
@@ -111,11 +114,14 @@ fn fit(img: DynamicImage, max_width: u32) -> DynamicImage {
 }
 
 fn encode(img: &DynamicImage, quality: f32) -> Option<Bytes> {
+    let mut config = webp::WebPConfig::new().ok()?;
+    config.quality = quality;
+    config.method = METHOD;
     let (width, height) = (img.width(), img.height());
     let encoded = if img.color().has_alpha() {
-        webp::Encoder::from_rgba(&img.to_rgba8(), width, height).encode_simple(false, quality)
+        webp::Encoder::from_rgba(&img.to_rgba8(), width, height).encode_advanced(&config)
     } else {
-        webp::Encoder::from_rgb(&img.to_rgb8(), width, height).encode_simple(false, quality)
+        webp::Encoder::from_rgb(&img.to_rgb8(), width, height).encode_advanced(&config)
     };
     Some(Bytes::copy_from_slice(&encoded.ok()?))
 }
