@@ -13,6 +13,7 @@ let expected: [String: [String]] = [
     "sign-in": ["Sign in to the", "Open sign-in page"],
     "no-internet": ["No internet"],
     "boost": ["On with Boost", "Open a page in Express", "Speed check", "Details"],
+    "boost-away": ["On, without Boost", "It will come back by itself"],
     "reconnecting": ["Reconnecting"],
     "failed": ["Couldn't connect", "Turn off Boost"],
     "server": ["Connect your server", "Server address", "6-digit code", "Connect and turn on"],

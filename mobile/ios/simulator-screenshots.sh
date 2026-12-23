@@ -49,7 +49,7 @@ shoot() {
   done
 }
 
-scenes=(off permission declined connecting on slow sign-in no-internet boost reconnecting failed server server-error settings)
+scenes=(off permission declined connecting on slow sign-in no-internet boost boost-away reconnecting failed server server-error settings)
 for appearance in light dark; do
   xcrun simctl ui "$UDID" appearance "$appearance"
   for scene in "${scenes[@]}"; do

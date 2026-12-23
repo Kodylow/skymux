@@ -153,6 +153,8 @@ public enum SkyMuxHomeState: Equatable {
     case slow
     case on
     case boost
+    /// Boost is chosen but its server doesn't answer, so the engine opens pages directly.
+    case boostAway
 
     public var title: String {
         switch self {
@@ -166,6 +168,7 @@ public enum SkyMuxHomeState: Equatable {
         case .slow: return "On, but Wi\u{2011}Fi is slow"
         case .on: return "On"
         case .boost: return "On with Boost"
+        case .boostAway: return "On, without Boost"
         }
     }
 
@@ -181,6 +184,7 @@ public enum SkyMuxHomeState: Equatable {
         case .slow: return "Boost may help."
         case .on: return "Working on this Wi\u{2011}Fi."
         case .boost: return "Using several connections at once."
+        case .boostAway: return "Boost can't be reached. It will come back by itself."
         }
     }
 
@@ -200,12 +204,16 @@ struct SkyMuxHomeInputs {
     var engineIsSilent = false
     /// `nil` until a real request has been tried.
     var network: SkyMuxNetworkCondition?
+    /// Whether a page loads while Boost's server is away. `nil` until one has been tried.
+    var pageLoads: Bool?
     var wasHealthy = false
     /// Seconds since Boost last had, or first tried for, a working connection.
     var secondsWithoutServer: TimeInterval = 0
 
     static let slowDelayMs = 350.0
     static let reconnectingAfter: TimeInterval = 2
+    /// A first connection over a satellite can take this long.
+    static let awayAtStartAfter: TimeInterval = 8
     static let unreachableAfter: TimeInterval = 15
 
     var state: SkyMuxHomeState {
@@ -238,12 +246,19 @@ struct SkyMuxHomeInputs {
         }
         // The tunnel reports "connected" as soon as the engine runs, even if the server is down.
         guard let engine = engine else { return .connecting }
-        switch engine.lastFailure?.reason {
-        case "pass_rejected": return .failed(.serverRejected)
-        case "tls_failed": return .failed(.serverNotTrusted)
-        default: break // The engine keeps retrying by itself, so give it time.
+        let failure = engine.lastFailure?.reason
+        if failure == "pass_rejected" { return .failed(.serverRejected) }
+        switch pageLoads {
+        case true?:
+            let patience = wasHealthy ? Self.reconnectingAfter : Self.awayAtStartAfter
+            if secondsWithoutServer >= patience { return .boostAway }
+        case false?:
+            if failure == "tls_failed" { return .failed(.serverNotTrusted) }
+            // The engine keeps retrying by itself, so give it time.
+            if secondsWithoutServer >= Self.unreachableAfter { return .failed(.serverUnreachable) }
+        case nil:
+            break
         }
-        if secondsWithoutServer >= Self.unreachableAfter { return .failed(.serverUnreachable) }
         guard wasHealthy else { return .connecting }
         return secondsWithoutServer >= Self.reconnectingAfter ? .reconnecting : .boost
     }
