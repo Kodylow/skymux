@@ -68,8 +68,8 @@ fn pages() -> MutexGuard<'static, HashMap<PageId, Arc<PageSink>>> {
 }
 
 /// Whether there is room for another page that satisfies `counts`, after making some if needed by
-/// ending the oldest that nobody is reading. A newer one may have lost its connection just now, and
-/// its reader comes back for the rest.
+/// ending one that nobody is reading. That is the oldest, because the reader of a newer one may only
+/// have lost its connection and be on the way back.
 fn make_room(
     pages: &mut HashMap<PageId, Arc<PageSink>>,
     limit: usize,
@@ -81,7 +81,7 @@ fn make_room(
     let unread = pages
         .iter()
         .filter(|(_, p)| p.page.is_closed() && counts(p));
-    let oldest = unread.min_by_key(|(_, p)| p.opened);
+    let oldest = unread.min_by_key(|(_, p)| p.started);
     let Some(id) = oldest.map(|(id, _)| *id) else {
         return false;
     };
@@ -119,7 +119,7 @@ fn open_page(
     let sink = Arc::new(PageSink {
         page: tx,
         owner,
-        opened: Instant::now(),
+        started: Instant::now(),
         evicted: Notify::new(),
     });
     pages.insert(id, sink.clone());

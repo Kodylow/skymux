@@ -1,6 +1,7 @@
 //! Express pages over whole carriers.
 
-use super::{make_room, PageSink, PageState, MAX_PAGES_PER_OWNER};
+use super::sink::{PageSink, PageState};
+use super::{make_room, MAX_PAGES_PER_OWNER};
 use crate::carrier::handle_carrier;
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
@@ -210,25 +211,26 @@ async fn one_person_cannot_take_every_page_but_can_move_on() {
     assert!(greedy.next_soon().await.is_none(), "refused");
 }
 
-#[test]
-fn a_page_that_just_lost_its_reader_outlives_older_ones() {
-    let start = Instant::now();
+#[tokio::test(start_paused = true)]
+async fn room_for_a_page_comes_from_the_oldest_that_nobody_reads() {
     let mut pages = HashMap::new();
-    for age in 0..20 {
+    for n in 0..20 {
         let sink = PageSink {
             page: watch::channel(PageState::default()).0,
             owner: Owner::Session(1),
-            opened: start - Duration::from_secs(age.into()),
+            started: Instant::now(),
             evicted: Notify::new(),
         };
-        pages.insert([age; 16], Arc::new(sink));
+        pages.insert([n; 16], Arc::new(sink));
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    for oldest in (1..20).rev() {
+    let _reader = pages[&[0; 16]].page.subscribe();
+    for gone in 1..10 {
         let limit = pages.len();
         assert!(make_room(&mut pages, limit, |_| true));
-        assert!(!pages.contains_key(&[oldest; 16]), "{oldest}");
+        assert!(!pages.contains_key(&[gone; 16]), "kept page {gone}");
     }
-    assert!(pages.contains_key(&[0; 16]));
+    assert_eq!(pages.len(), 11);
 }
 
 #[tokio::test]

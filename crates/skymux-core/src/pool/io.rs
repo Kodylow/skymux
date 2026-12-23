@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
 use skymux_net::SendQueue;
+use skymux_proto::calls::CallPath;
 use skymux_proto::{
     write_frames, Frame, FrameReader, FrameType, Join, Network, HEADER_LEN, MAX_CHUNK_LEN,
 };
@@ -122,6 +123,11 @@ impl CarrierPool {
                             stream.send.allow(frame.offset);
                         }
                     }
+                    FrameType::CallPath => {
+                        if let Ok(path) = CallPath::parse(&frame.payload) {
+                            self.use_call_path(path).await;
+                        }
+                    }
                     FrameType::SessionLost => {
                         self.start_new_session(join.session).await;
                         return Err(anyhow!("the relay restarted"));
@@ -138,6 +144,10 @@ impl CarrierPool {
                     }
                     FrameType::Pong => {
                         self.session_known.store(true, Ordering::Relaxed);
+                        // Calls take the main network, so only an answer there says it works.
+                        if network == Network::Main {
+                            self.resume_calls().await;
+                        }
                         let mut st = c_rd.load.lock().await;
                         st.pending_ping_sent = None;
                         if frame.payload.len() == 16 {

@@ -1,4 +1,5 @@
 mod activity;
+mod calls;
 mod carrier;
 mod config;
 mod metrics;
@@ -7,6 +8,7 @@ mod redaction;
 mod stream;
 mod ws_io;
 
+pub use calls::CallFlow;
 pub use config::{validate_ws_transport_security, ExtraNetwork, PoolConfig};
 pub use metrics::{
     AbProbeModeStats, AbProbeRun, CarrierSnapshot, ConnectFailure, ConnectFailureReason,

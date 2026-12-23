@@ -219,13 +219,7 @@ async fn pages_arrive_and_the_relay_cannot_read_them() {
     cable.cut_after.store(100_000, Ordering::Relaxed);
     let page = browser.express(&format!("https://{site}/")).await;
     assert_eq!(cable.cut_after.load(Ordering::Relaxed), usize::MAX);
-    let end = page.len().saturating_sub(500);
-    assert!(
-        page.contains(SECRET) && page.contains("the-end"),
-        "{} bytes that end in {:?}",
-        page.len(),
-        page.as_bytes()[end..].escape_ascii().to_string()
-    );
+    assert!(page.contains(SECRET) && page.contains("the-end"));
     assert_eq!(page.matches("</body>").count(), 1);
 
     // A page that cost less the second time would tell whoever counts bytes that it was the second.

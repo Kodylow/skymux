@@ -5,12 +5,34 @@
 
 mod phone;
 
-use phone::{query, relay_pool, serve, unreachable_relay, Answer, Phone, RawPhone, Site};
-use std::net::{Ipv4Addr, SocketAddrV4};
+use phone::{
+    calling_relay_pool, query, relay_pool, serve, unreachable_relay, Answer, Phone, RawPhone, Site,
+};
+use std::collections::HashMap;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::{Arc, Mutex};
 use tokio::net::UdpSocket;
 
 fn bytes(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i % 251) as u8).collect()
+}
+
+/// Someone who repeats every datagram, and how often each address has written to them.
+async fn echo() -> (SocketAddrV4, Arc<Mutex<HashMap<SocketAddr, usize>>>) {
+    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let SocketAddr::V4(addr) = peer.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let heard = Arc::<Mutex<HashMap<_, _>>>::default();
+    let from_whom = heard.clone();
+    tokio::spawn(async move {
+        let mut buf = [0; 2048];
+        while let Ok((len, from)) = peer.recv_from(&mut buf).await {
+            *from_whom.lock().unwrap().entry(from).or_default() += 1;
+            let _ = peer.send_to(&buf[..len], from).await;
+        }
+    });
+    (addr, heard)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -96,16 +118,7 @@ async fn a_placeholder_that_stands_for_nothing_is_refused_at_once() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn calls_go_out_directly_but_quic_is_refused_while_the_relay_is_used() {
-    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let std::net::SocketAddr::V4(peer_addr) = peer.local_addr().unwrap() else {
-        unreachable!()
-    };
-    tokio::spawn(async move {
-        let mut buf = [0; 2048];
-        while let Ok((len, from)) = peer.recv_from(&mut buf).await {
-            let _ = peer.send_to(&buf[..len], from).await;
-        }
-    });
+    let (peer_addr, _) = echo().await;
     let phone = RawPhone::start(Some(relay_pool().await), Vec::new());
     assert_eq!(
         phone.ask(peer_addr, b"ring").await,
@@ -120,16 +133,7 @@ async fn calls_go_out_directly_but_quic_is_refused_while_the_relay_is_used() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn downloads_make_room_while_an_app_is_in_a_call() {
-    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let std::net::SocketAddr::V4(peer_addr) = peer.local_addr().unwrap() else {
-        unreachable!()
-    };
-    tokio::spawn(async move {
-        let mut buf = [0; 2048];
-        while let Ok((len, from)) = peer.recv_from(&mut buf).await {
-            let _ = peer.send_to(&buf[..len], from).await;
-        }
-    });
+    let (peer_addr, _) = echo().await;
     let pool = relay_pool().await;
     let phone = RawPhone::start(Some(pool.clone()), Vec::new());
     phone.ask(peer_addr, b"one packet is no call").await;
@@ -143,6 +147,39 @@ async fn downloads_make_room_while_an_app_is_in_a_call() {
     tokio::time::timeout(std::time::Duration::from_secs(5), calling)
         .await
         .expect("steady packets both ways are a call");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_moves_to_the_relay_once_the_network_has_let_it_through() {
+    let (peer_addr, heard) = echo().await;
+    let pool = calling_relay_pool().await;
+    let phone = RawPhone::start(Some(pool.clone()), Vec::new());
+    let sorted = || {
+        let mut heard: Vec<_> = heard.lock().unwrap().values().copied().collect();
+        heard.sort();
+        heard
+    };
+    // How call apps begin (STUN).
+    let question = |n: u8| [&[0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42][..], &[n; 12]].concat();
+    for n in 0..50 {
+        let answer = phone.ask(peer_addr, &question(n)).await;
+        assert_eq!(answer, Answer::Udp(question(n)));
+    }
+    let before = sorted();
+    assert_eq!(
+        before.len(),
+        2,
+        "one address of the phone, one of the relay"
+    );
+    assert!(before[0] < 5 && before[1] == 50, "{before:?}");
+
+    // Another network may forbid calls, so this one goes on directly.
+    pool.network_changed(true).await;
+    for n in 0..20 {
+        let answer = phone.ask(peer_addr, &question(n)).await;
+        assert_eq!(answer, Answer::Udp(question(n)));
+    }
+    assert_eq!(sorted(), [before[0] + 20, 50]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

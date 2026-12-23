@@ -25,7 +25,7 @@ pub(super) struct PageState {
 pub(super) struct PageSink {
     pub(super) page: watch::Sender<PageState>,
     pub(super) owner: Owner,
-    pub(super) opened: Instant,
+    pub(super) started: Instant,
     /// Ends the page to make room for another.
     pub(super) evicted: Notify,
 }
