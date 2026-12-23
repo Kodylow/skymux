@@ -97,11 +97,48 @@ impl DebugReportStore {
     }
 }
 
+/// Whether a string carries a credential: a bearer header, a device token, a PEM private key
+/// or a paid pass code. The app redacts these before sending; this catches older app versions
+/// and anything it missed.
+fn contains_secret(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    ["bearer ", "skd1.", "private key-----"]
+        .iter()
+        .any(|marker| lower.contains(marker))
+        || lower.split("skymux-").skip(1).any(starts_with_code_group)
+}
+
+/// Pass codes are `SKYMUX-` followed by groups of four hex digits. Requiring a whole group
+/// keeps ordinary names such as `skymux-relay` readable.
+fn starts_with_code_group(rest: &str) -> bool {
+    let bytes = rest.as_bytes();
+    bytes.len() > 4 && bytes[..4].iter().all(u8::is_ascii_hexdigit) && bytes[4] == b'-'
+}
+
+const LOG_LABEL_MAX_CHARS: usize = 32;
+
+/// Reduce a report field to something safe to log. Reports are unauthenticated input, so a
+/// raw value could forge log lines or send escape codes to the operator's terminal.
+pub(crate) fn log_label(value: Option<&serde_json::Value>) -> String {
+    let label: String = value
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+        .take(LOG_LABEL_MAX_CHARS)
+        .collect();
+    if label.is_empty() {
+        "unknown".to_string()
+    } else {
+        label
+    }
+}
+
 pub(crate) fn scrub_debug_json(val: &mut serde_json::Value) {
     match val {
         serde_json::Value::String(s) => {
-            if s.to_ascii_lowercase().contains("bearer ") {
-                *s = "[REDACTED-BEARER]".to_string();
+            if contains_secret(s) {
+                *s = "[REDACTED-SECRET]".to_string();
             }
         }
         serde_json::Value::Array(arr) => {
@@ -144,7 +181,7 @@ mod tests {
         });
         scrub_debug_json(&mut payload);
         assert_eq!(payload["auth_token"], "[REDACTED]");
-        assert_eq!(payload["note"], "[REDACTED-BEARER]");
+        assert_eq!(payload["note"], "[REDACTED-SECRET]");
 
         let id = store.submit(peer, payload).await.expect("first submit");
         assert!(id.starts_with("BUG-"));
@@ -152,5 +189,32 @@ mod tests {
         assert_eq!(latest.report_id, id);
         assert_eq!(latest.payload["app_version"], "0.6.3");
         assert_eq!(store.list().await.len(), 1);
+    }
+
+    #[test]
+    fn scrubber_catches_every_credential_the_apps_hold() {
+        let mut payload = serde_json::json!({
+            "app_logs": [
+                "claimed skd1.0011223344556677.aabb",
+                "pass SKYMUX-ABCD-1234-ABCD-1234",
+                "-----BEGIN EC PRIVATE KEY-----",
+                "skymux-relay: carrier 3 evicted"
+            ]
+        });
+        scrub_debug_json(&mut payload);
+        let logs = payload["app_logs"].as_array().unwrap();
+        assert!(logs[..3].iter().all(|l| l == "[REDACTED-SECRET]"));
+        assert_eq!(logs[3], "skymux-relay: carrier 3 evicted");
+    }
+
+    #[test]
+    fn log_labels_cannot_forge_log_lines() {
+        let evil = serde_json::json!("0.6.7\n\u{1b}[2J ERROR fake");
+        assert_eq!(log_label(Some(&evil)), "0.6.72JERRORfake");
+        assert_eq!(
+            log_label(Some(&serde_json::json!("x".repeat(500)))).len(),
+            32
+        );
+        assert_eq!(log_label(None), "unknown");
     }
 }

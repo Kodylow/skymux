@@ -226,17 +226,26 @@ async fn check_cert_relay(
         write_frame(&mut stream, &Frame::ping(1, 0)).await?;
         stream.flush().await?;
         let answer = read_frame(&mut stream).await?;
-        anyhow::ensure!(answer.frame_type == FrameType::Pong, "unexpected answer");
-        anyhow::Ok(sent.elapsed())
+        anyhow::Ok((answer.frame_type, sent.elapsed()))
     };
     let certs = match timeout(STEP_TIMEOUT, ping).await {
-        Ok(Ok(delay)) => Check::ok(
+        Ok(Ok((FrameType::WrongVersion, _))) => Check::problem(
+            "Version",
+            "the relay runs another version of SkyMux",
+            "Update SkyMux here and on the relay to the same version",
+        ),
+        Ok(Ok((FrameType::Pong, delay))) => Check::ok(
             CERTS,
             format!(
                 "accepted, {} ms delay, {} congestion control",
                 delay.as_millis(),
                 tuning.congestion_control
             ),
+        ),
+        Ok(Ok(_)) => Check::problem(
+            RELAY,
+            format!("{relay} didn't answer like a SkyMux relay"),
+            "Check the address, and that `skymux relay` is what runs there",
         ),
         Ok(Err(e)) => Check::problem(
             CERTS,

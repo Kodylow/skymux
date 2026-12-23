@@ -1,9 +1,11 @@
 use crate::config::{parse_start_plan, RelayStartPlan, RelayTransport, StartPlan};
+use crate::marshal::set_last_error;
 use skymux_client::direct::{run_direct_listeners, DirectAccelerator};
 use skymux_client::{run_ab_probe, run_client_listeners};
-use skymux_core::CarrierPool;
+use skymux_core::{CarrierPool, DeviceEvent};
 use skymux_proto::build_client_tls_config;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
@@ -51,52 +53,64 @@ struct RunningInstance {
     accel_listen: Option<String>,
 }
 
-static STATE: OnceLock<Mutex<Option<RunningInstance>>> = OnceLock::new();
+static STATE: Mutex<Option<RunningInstance>> = Mutex::new(None);
 
-fn state_lock() -> &'static Mutex<Option<RunningInstance>> {
-    STATE.get_or_init(|| Mutex::new(None))
+/// Serializes `start` and `stop` so status calls never wait on an engine that is starting.
+static LIFECYCLE: Mutex<()> = Mutex::new(());
+
+fn state_lock() -> MutexGuard<'static, Option<RunningInstance>> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn lifecycle_lock() -> MutexGuard<'static, ()> {
+    LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn build_runtime() -> anyhow::Result<Runtime> {
     Ok(tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
+        .thread_name("skymux")
         .enable_all()
         .build()?)
 }
 
-fn replace_instance(next: RunningInstance) -> anyhow::Result<()> {
-    let mut guard = state_lock()
-        .lock()
-        .map_err(|_| anyhow::anyhow!("state mutex poisoned"))?;
-    if let Some(prev) = guard.take() {
-        prev.listener_handle.abort();
-        drop(prev.rt);
+/// Fail `start` when a listener port is taken. The listeners bind on a background task, so
+/// without this check the caller would be told the engine is running with no proxy behind it.
+fn ensure_ports_available<'a>(addrs: impl IntoIterator<Item = &'a str>) -> anyhow::Result<()> {
+    for addr in addrs {
+        TcpListener::bind(addr).map_err(|e| anyhow::anyhow!("cannot listen on {addr}: {e}"))?;
     }
-    *guard = Some(next);
     Ok(())
 }
 
 fn running_backend() -> Option<(Handle, RunningBackend)> {
-    let guard = state_lock().lock().ok()?;
+    let guard = state_lock();
     let inst = guard.as_ref()?;
     Some((inst.rt.handle().clone(), inst.backend.clone()))
 }
 
+/// Start the engine, replacing any running one. An invalid config leaves the running engine
+/// untouched; a valid one stops it first, because both use the same listener ports.
 pub(crate) fn start(cfg_str: &str) -> anyhow::Result<()> {
     let plan = parse_start_plan(cfg_str)?;
+    let _lifecycle = lifecycle_lock();
 
     let instance = match plan {
         StartPlan::Direct {
             socks_listen,
             http_listen,
         } => {
+            stop_running_instance();
+            ensure_ports_available([socks_listen.as_str(), http_listen.as_str()])?;
             let rt = build_runtime()?;
             let s_listen = socks_listen.clone();
             let (accel, listener_handle) = rt.block_on(async move {
                 let accel = Arc::new(DirectAccelerator::new());
                 let a_listen = accel.clone();
                 let handle = tokio::spawn(async move {
-                    let _ = run_direct_listeners(a_listen, s_listen, http_listen).await;
+                    if let Err(e) = run_direct_listeners(a_listen, s_listen, http_listen).await {
+                        set_last_error(format!("direct listeners stopped: {e}"));
+                    }
                 });
                 Ok::<_, anyhow::Error>((accel, handle))
             })?;
@@ -128,6 +142,13 @@ pub(crate) fn start(cfg_str: &str) -> anyhow::Result<()> {
                     &key_path,
                 )?),
             };
+            stop_running_instance();
+            ensure_ports_available(
+                [socks_listen.as_str(), listen_cfg.http_listen.as_str()]
+                    .into_iter()
+                    .chain(accel_listen.as_deref())
+                    .chain(listen_cfg.control_listen.as_deref()),
+            )?;
             let rt = build_runtime()?;
             let (pool, listener_handle) = rt.block_on(async move {
                 let pool = match tls_cfg {
@@ -136,7 +157,9 @@ pub(crate) fn start(cfg_str: &str) -> anyhow::Result<()> {
                 };
                 let p_listen = pool.clone();
                 let handle = tokio::spawn(async move {
-                    let _ = run_client_listeners(p_listen, listen_cfg).await;
+                    if let Err(e) = run_client_listeners(p_listen, listen_cfg).await {
+                        set_last_error(format!("relay listeners stopped: {e}"));
+                    }
                 });
                 Ok::<_, anyhow::Error>((pool, handle))
             })?;
@@ -150,7 +173,8 @@ pub(crate) fn start(cfg_str: &str) -> anyhow::Result<()> {
         }
     };
 
-    replace_instance(instance)
+    *state_lock() = Some(instance);
+    Ok(())
 }
 
 pub(crate) fn serialize_backend_snapshot(snapshot: BackendSnapshot) -> Option<String> {
@@ -160,9 +184,7 @@ pub(crate) fn serialize_backend_snapshot(snapshot: BackendSnapshot) -> Option<St
 
 pub(crate) fn run_ab_probe_json(url: &str, rounds: usize) -> anyhow::Result<String> {
     let (handle, backend, socks_listen, accel_listen) = {
-        let guard = state_lock()
-            .lock()
-            .map_err(|_| anyhow::anyhow!("state mutex poisoned"))?;
+        let guard = state_lock();
         let Some(inst) = guard.as_ref() else {
             return Err(anyhow::anyhow!("SkyMux daemon is not running"));
         };
@@ -193,10 +215,28 @@ pub(crate) fn run_ab_probe_json(url: &str, rounds: usize) -> anyhow::Result<Stri
 }
 
 pub(crate) fn stop() {
-    if let Ok(mut guard) = state_lock().lock() {
-        if let Some(inst) = guard.take() {
-            inst.listener_handle.abort();
-            inst.rt.shutdown_timeout(Duration::from_millis(300));
+    let _lifecycle = lifecycle_lock();
+    stop_running_instance();
+}
+
+fn stop_running_instance() {
+    let prev = state_lock().take();
+    if let Some(inst) = prev {
+        inst.listener_handle.abort();
+        inst.rt.shutdown_timeout(Duration::from_millis(300));
+    }
+}
+
+/// Hand a device change to the running engine without waiting for it to be processed.
+pub(crate) fn device_event(event: DeviceEvent) {
+    match running_backend() {
+        Some((handle, RunningBackend::Relay(pool))) => {
+            handle.spawn(async move { pool.handle_device_event(event).await });
         }
+        // Waking or losing the network invalidates nothing that Direct Mode remembers.
+        Some((_, RunningBackend::Direct(accel))) if event == DeviceEvent::NetworkChanged => {
+            accel.network_changed();
+        }
+        _ => {}
     }
 }

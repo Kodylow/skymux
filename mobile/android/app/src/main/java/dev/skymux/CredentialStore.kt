@@ -123,15 +123,32 @@ class CredentialStore internal constructor(
         val hex = bytes.joinToString("") { "%02X".format(it) }
         val grouped = hex.chunked(4).joinToString("-")
         val code = "SKYMUX-$grouped"
-        prefs.edit().putString(KEY_PENDING_ANON_CODE, code).apply()
+        prefs.edit().putString(KEY_PENDING_PASS_ENC, encryptToken(code)).apply()
         return code
     }
 
-    fun getPendingAnonCode(): String? =
-        prefs.getString(KEY_PENDING_ANON_CODE, null)?.trim()?.takeIf { it.startsWith("SKYMUX-") }
+    /** Cheap enough for the main thread, unlike [getPendingAnonCode], which decrypts. */
+    fun hasPendingAnonCode(): Boolean = prefs.contains(KEY_PENDING_PASS_ENC)
+
+    fun getPendingAnonCode(): String? = prefs.getString(KEY_PENDING_PASS_ENC, null)?.let(::decryptToken)
 
     fun clearPendingAnonCode() {
-        prefs.edit().remove(KEY_PENDING_ANON_CODE).apply()
+        prefs.edit().remove(KEY_PENDING_PASS_ENC).apply()
+    }
+
+    /** The saved server's address, without touching the encrypted token. */
+    fun relayAddress(): String? = prefs.getString(KEY_RELAY, null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** Forgets the saved server and its credentials. SkyMux keeps working without it. */
+    fun clearRelay() {
+        prefs.edit()
+            .remove(KEY_RELAY)
+            .remove(KEY_SERVER_NAME)
+            .remove(KEY_AUTH_TOKEN_ENC)
+            .remove(KEY_SPKI_PIN)
+            .putString(KEY_MODE, MODE_DIRECT)
+            .apply()
+        clearMtlsKeyMaterial()
     }
 
     fun saveWsPairing(
@@ -154,7 +171,6 @@ class CredentialStore internal constructor(
             .putString(KEY_SERVER_NAME, serverName)
             .putString(KEY_AUTH_TOKEN_ENC, encryptedToken)
             .putString(KEY_MODE, MODE_RELAY)
-            .remove(KEY_LEGACY_AUTH_TOKEN)
         if (spkiPin != null) {
             editor.putString(KEY_SPKI_PIN, spkiPin)
         } else {
@@ -199,7 +215,6 @@ class CredentialStore internal constructor(
             .putString(KEY_SERVER_NAME, serverName)
             .putString(KEY_MODE, MODE_RELAY)
             .remove(KEY_AUTH_TOKEN_ENC)
-            .remove(KEY_LEGACY_AUTH_TOKEN)
             .remove(KEY_SPKI_PIN)
             .apply()
 
@@ -220,26 +235,7 @@ class CredentialStore internal constructor(
             .takeUnless { it.isNullOrEmpty() } ?: DEFAULT_SERVER_NAME
         val spkiPin = prefs.getString(KEY_SPKI_PIN, null)?.trim().takeUnless { it.isNullOrEmpty() }
 
-        val encrypted = prefs.getString(KEY_AUTH_TOKEN_ENC, null)
-        val legacyPlaintext = prefs.getString(KEY_LEGACY_AUTH_TOKEN, null)
-        val authToken = when {
-            !encrypted.isNullOrBlank() -> {
-                if (legacyPlaintext != null) {
-                    prefs.edit().remove(KEY_LEGACY_AUTH_TOKEN).apply()
-                }
-                decryptToken(encrypted)
-            }
-            !legacyPlaintext.isNullOrBlank() -> {
-                // Migrate any pre-existing plaintext token into Keystore-encrypted storage immediately.
-                val migrated = encryptToken(legacyPlaintext)
-                prefs.edit()
-                    .putString(KEY_AUTH_TOKEN_ENC, migrated)
-                    .remove(KEY_LEGACY_AUTH_TOKEN)
-                    .apply()
-                legacyPlaintext
-            }
-            else -> null
-        }
+        val authToken = prefs.getString(KEY_AUTH_TOKEN_ENC, null)?.let(::decryptToken)
 
         return PairingConfig(
             relay = relay,
@@ -282,11 +278,10 @@ class CredentialStore internal constructor(
         internal const val KEY_RELAY = "relay"
         internal const val KEY_SERVER_NAME = "server_name"
         internal const val KEY_AUTH_TOKEN_ENC = "auth_token_enc"
-        internal const val KEY_LEGACY_AUTH_TOKEN = "auth_token"
         internal const val KEY_SPKI_PIN = "relay_spki_pin_sha256"
         internal const val KEY_EDGE_ENABLED = "edge_enabled"
         internal const val KEY_MODE = "connection_mode"
-        internal const val KEY_PENDING_ANON_CODE = "pending_anon_code"
+        internal const val KEY_PENDING_PASS_ENC = "pending_pass_enc"
         const val MODE_DIRECT = "direct"
         const val MODE_RELAY = "relay"
         private const val DEFAULT_SERVER_NAME = "localhost"

@@ -4,26 +4,23 @@ Every speed claim in this repository should point to a command and its result. T
 
 ## With and without SkyMux
 
-A simulator adds satellite delay (600–640 ms, plus jitter), limits bandwidth, resets some connections when many open at once, and freezes some without closing them. `curl` fetches pages from local test sites over real TLS, first directly and then through SkyMux with a relay. Each number is the median of three runs.
+On a simulated 600 ms satellite link, new secure connections through a relay start in about 1.2 seconds instead of 1.8.
 
-| Test | Measure | Without | With |
-| --- | --- | ---: | ---: |
-| `tr_cold_single_ttfb`, pages one at a time | typical page | 1,835 ms | 1,215 ms |
-| `te_burst_8_origins`, eight at once | typical page | 1,912 ms | 1,310 ms |
-| | finished | 4 of 8 | 8 of 8 |
-| `te_interactive_under_dual_bulk`, small pages during two downloads | slowest page | 1,908 ms | 1,347 ms |
-| | finished | 5 of 8 | 8 of 8 |
-| `te_double_blackhole`, two connections freeze | slowest page | 7,512 ms (gave up) | 1,272 ms |
-| | finished | 4 of 8 | 8 of 8 |
-| All 11 tests | finished, per run | 55, 54, 55 of 73 | 73, 73, 73 of 73 |
+A simulator adds satellite delay (600–640 ms, plus jitter) and limits bandwidth. `curl` fetches small pages from local test sites over real TLS, first directly and then through SkyMux with a relay. Each number is the median of three runs of the typical request.
 
-In plain terms, pages arrived about 1.5 times sooner, saving one satellite round trip, and no request failed.
+| Test | Without | With a relay |
+| --- | ---: | ---: |
+| Pages one at a time (`tr_cold_single_ttfb`) | 1,835 ms | 1,215 ms |
+| Several pages in a row (`te_sequential_navigation`) | 1,880 ms | 1,269 ms |
+
+The saving is about one satellite round trip per new connection.
 
 What this does not show:
 
-- It is a simulator. The reset and freeze rates are assumptions, and they drive the difference in failures.
-- Results vary. In one run, a small page during a download took 2,307 ms with SkyMux instead of the usual 1,250 ms.
-- Direct Mode is not covered.
+- It is a simulator. Nothing here was measured on a plane.
+- The test also resets and freezes some connections on purpose. The rates are invented, so do not quote how many requests finish with and without SkyMux.
+- Large downloads can be slower through a relay than without one.
+- Direct Mode showed no speedup in this test: 1.80 seconds with and without it. [The test below](#direct-mode) adds lost packets.
 
 ### Repeat it
 
@@ -46,6 +43,32 @@ python3 /tmp/skymux-judge/run_eval.py --system skymux_rs \
   --skymux-bin "$PWD/target/release/skymux"
 ```
 
+## Direct Mode
+
+Measured on 23 December 2026 on the same kind of machine. Two isolated networks are joined by a link that adds delay and drops packets, and real kernel TCP runs across it. Each number is the time to open a connection. "Without" is a client that races addresses the way browsers do.
+
+| Situation | Without | With |
+| --- | ---: | ---: |
+| 40 ms link, 5% of packets lost, slowest 1 in 20 | 1,058 ms | 194 ms |
+| 600 ms link, 5% of packets lost, slowest 1 in 20 | 1,617 ms | 1,004 ms |
+| Second connection to a site, 0.6 s after the first, 600 ms link | 603 ms | 2 ms |
+| First visit to a site, 600 ms link, nothing lost | 1,213 ms | 1,209 ms |
+| First two addresses for a site are dead, 600 ms link | 1,712 ms | 2,014 ms |
+
+What this does not show:
+
+- The 5% loss rate is an assumption, not a measurement from a plane.
+- Direct Mode does not make downloads or a clean first visit faster. On the lossy 600 ms link, the slowest 1 in 20 first replies took about 2.6 s with and without it.
+- On a 600 ms link nearly every connection opens a second one, which costs a little data.
+- No phone or real flight was tested, and neither was a network that silently drops IPv6.
+
+It needs Linux, root and Python 3.12 or later. Nothing leaves the machine.
+
+```bash
+cargo build --release -p skymux-client --example direct_proxy
+sudo python3 eval/direct_bench.py after=target/release/examples/direct_proxy
+```
+
 ## Quick check
 
 `skymux eval-geo` tests SkyMux alone on a 600 ms, 2.5 Mbps link, with four requests per test. It has no "without SkyMux" result to compare with.
@@ -64,4 +87,4 @@ In the second run, one of the four requests after the freeze failed. The other 1
 
 ## Updating these numbers
 
-Run each side at least three times on the same machine, report every failure, and update the table, date and commit together. The README quotes the first table.
+Run each side at least three times on the same machine, report every failure, and update the table, date and commit together. The README quotes the first sentence of the results.

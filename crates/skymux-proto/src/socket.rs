@@ -32,6 +32,16 @@ pub fn tune_tcp_stream(stream: &TcpStream, mss: Option<u32>) -> SocketTuneReport
                 mss_applied = rc == 0;
             }
         }
+        // Keep unsent data in our own queues, where urgent frames can still overtake bulk ones.
+        unsafe {
+            let _ = setsockopt_raw(
+                fd,
+                IPPROTO_TCP,
+                TCP_NOTSENT_LOWAT,
+                &MAX_UNSENT_BYTES as *const _ as *const _,
+                4,
+            );
+        }
         // Try BBR; then query what the kernel actually selected.
         let bbr = b"bbr\0";
         unsafe {
@@ -77,6 +87,10 @@ const IPPROTO_TCP: i32 = 6;
 const TCP_MAXSEG: i32 = 2;
 #[cfg(target_os = "linux")]
 const TCP_CONGESTION: i32 = 13;
+#[cfg(target_os = "linux")]
+const TCP_NOTSENT_LOWAT: i32 = 25;
+#[cfg(target_os = "linux")]
+const MAX_UNSENT_BYTES: LibcCInt = 128 * 1024;
 
 #[cfg(target_os = "linux")]
 extern "C" {

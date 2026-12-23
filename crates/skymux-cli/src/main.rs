@@ -21,7 +21,7 @@ use config::{
 use macos_proxy::handle_macos_proxy;
 use pairing::run_pair;
 use skymux_proto::{build_server_tls_config, generate_mtls_pki};
-use skymux_relay::{run_relay, run_ws_relay};
+use skymux_relay::{run_relay, run_ws_relay, TrustedProxies};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -124,7 +124,8 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
             )
         })?;
         let listen = resolve_relay_ws_listen(args.listen.clone(), std::env::var("PORT"))?;
-        let config = build_relay_config(args, listen.clone());
+        let mut config = build_relay_config(args, listen.clone());
+        config.trusted_proxies = TrustedProxies::from_env()?;
         (listen, run_ws_relay(config, token).await)
     };
     match served {

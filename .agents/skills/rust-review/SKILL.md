@@ -30,8 +30,9 @@ without being asked for.
    a `select!` branch is dropped.
 4. **Streams:** order within a stream, `FIN` after `DATA`, one slow reader holding up the others, and
    what happens when the carrier dies halfway.
-5. **Compatibility:** old mobile apps against a new relay, the C header, saved settings, and command
-   names and flags.
+5. **Callers:** when a name, flag, setting, wire format or the C header changed, does everything in the
+   repository use the new form, and is the old one gone? Check the mobile and Mac apps, scripts,
+   workflows and docs.
 6. **Speed:** a copy, allocation or system call added per frame. Ask for the `skymux-eval` numbers.
 7. **Tests:** would any test fail if this change were reverted?
 8. **Clarity:** names, duplicated logic, and options nothing uses.

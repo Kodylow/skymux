@@ -17,6 +17,34 @@ To run a relay in the workspace instead, also set `SKYMUX_MODE` to `relay-ws`.
 
 To publish the privacy policy at `/privacy`, set `SKYMUX_SUPPORT_EMAIL` in **Tools > Secrets** to a contact address. Until then the page returns 404 and the website does not link to it.
 
+### Tell your users apart
+
+Replit's HTTPS front end sits between your users and the relay, so the relay sees them all as one address. They then share one set of limits on pairing attempts, unknown passes and checkout. Valid tokens keep working either way. To limit each user separately, tell the relay which proxies to trust. Replit does not document how many there are, so ask your relay:
+
+1. Publish the relay. In a terminal on your computer, set two variables, using your own address. Paste the token when asked; it does not show.
+
+   ```bash
+   RELAY=https://your-app.replit.app
+   read -rs TOKEN
+   ```
+
+2. Ask how your request arrived:
+
+   ```bash
+   curl -s -H "Authorization: Bearer $TOKEN" $RELAY/debug/proxy
+   ```
+
+3. Repeat step 2 a few times. If `suggested_trusted_proxies` is the same each time, add that value in **Tools > Secrets** as `SKYMUX_TRUSTED_PROXIES`. It is probably `hops:2`. If it changes or is `null`, leave the setting out.
+4. Publish again, then check it with a made-up address:
+
+   ```bash
+   curl -s -H "Authorization: Bearer $TOKEN" -H "X-Forwarded-For: 203.0.113.99" $RELAY/debug/proxy
+   ```
+
+   `limits_apply_to` must be your own public address, the first entry you saw in `x_forwarded_for` in step 2. If it is `203.0.113.99`, remove the setting, because visitors could make up addresses to avoid the limits. Ignore the suggestion in this reply, because the made-up address throws it off.
+
+The page needs the relay's main token and describes only the request you send, never a visitor's.
+
 ## Modes
 
 Set `SKYMUX_MODE` to choose one.
@@ -32,7 +60,7 @@ In the demo modes only port 5000 is public, and it offers the website and a limi
 ## Check your changes
 
 ```bash
-RUSTUP_TOOLCHAIN=1.89.0 ./scripts/gate.sh
+./scripts/gate.sh
 ```
 
 See [Development](docs/development.md) for what it runs and [Benchmarks](docs/benchmarks.md) for speed tests. The Mac and iOS apps cannot be built on Replit.
