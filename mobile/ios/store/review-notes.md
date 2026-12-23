@@ -4,7 +4,7 @@ Paste the text below into App Store Connect, under App Review Information. Repla
 
 > SkyMux helps web pages load on slow in-flight Wi-Fi. It needs no account and sells nothing.
 >
-> **How it uses NetworkExtension.** The app installs one VPN configuration through NETunnelProviderManager. While it is on, HTTP and HTTPS traffic goes through the SkyMux packet tunnel extension. Traffic is never inspected, filtered or changed, and HTTPS stays encrypted between the device and the site.
+> **How it uses NetworkExtension.** The app installs one VPN configuration through NETunnelProviderManager. While it is on, HTTP and HTTPS traffic goes through the SkyMux packet tunnel extension. SkyMux does not filter or change what sites send, and HTTPS stays encrypted between the device and the site.
 >
 > **Boost off:** the extension connects directly to each site, reuses DNS answers and retries stalled connections. There is no remote server.
 >
@@ -19,4 +19,4 @@ Paste the text below into App Store Connect, under App Review Information. Repla
 >
 > **Data:** we receive nothing from the app. The relay used for review is ours and keeps no history of sites visited.
 
-A 6-digit code lasts 5 minutes, so don't give reviewers one. Run a relay for the review with its own token, make the bundle with `skymux pair`, and turn the relay off after approval.
+A 6-digit code lasts 5 minutes, so don't give reviewers one. Run a relay for the review with `--zero-knowledge` and its own token, make the bundle with `skymux pair`, and turn the relay off after approval.
