@@ -25,6 +25,10 @@ if (!playStoreBuild && gradle.startParameter.taskNames.any { it.substringAfterLa
 // -Pskymux.abis=arm64-v8a packages one ABI for a faster local loop.
 val abis = providers.gradleProperty("skymux.abis").getOrElse("arm64-v8a,x86_64").split(',').map(String::trim)
 
+// The website's APK is often fetched on slow Wi-Fi right before a flight, so it carries only what
+// phones run. Emulators use debug builds, and Google Play picks one ABI per device by itself.
+val releaseAbis = if (playStoreBuild) abis else listOf("arm64-v8a")
+
 val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
 val releaseKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
 val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() }
@@ -66,9 +70,6 @@ android {
         versionName = "$versionMajor.$versionMinor.$versionPatch"
         buildConfigField("boolean", "PLAY_STORE", playStoreBuild.toString())
 
-        ndk {
-            abiFilters += abis
-        }
         externalNativeBuild {
             cmake {
                 arguments += listOf(
@@ -98,8 +99,19 @@ android {
         }
     }
 
+    // Compressed, the website's APK is less than half the size. Android then unpacks the engine at
+    // install, so the installed app is larger. Play compresses downloads itself.
+    packaging {
+        jniLibs.useLegacyPackaging = !playStoreBuild
+        dex.useLegacyPackaging = !playStoreBuild
+    }
+
     buildTypes {
+        debug {
+            ndk.abiFilters += abis
+        }
         release {
+            ndk.abiFilters += releaseAbis
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

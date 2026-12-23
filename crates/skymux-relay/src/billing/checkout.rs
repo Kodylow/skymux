@@ -238,7 +238,7 @@ impl BillingService {
     pub(crate) async fn create_anonymous_checkout(
         &self,
         anon_id_hash: &str,
-        price_id: &str,
+        plan_tier: &str,
         origin: &str,
     ) -> Result<(String, String), CheckoutError> {
         let creds = self.stripe.credentials().await?;
@@ -257,7 +257,7 @@ impl BillingService {
         let plans = self.list_or_seed_plans(false).await?;
         let plan = plans
             .iter()
-            .find(|p| p.price_id == price_id)
+            .find(|p| p.plan_tier == plan_tier)
             .ok_or(CheckoutError::UnknownPlan)?;
         let mode = if plan.is_recurring {
             "subscription"
@@ -270,7 +270,7 @@ impl BillingService {
 
         let mut form: Vec<(&str, &str)> = vec![
             ("mode", mode),
-            ("line_items[0][price]", price_id),
+            ("line_items[0][price]", &plan.price_id),
             ("line_items[0][quantity]", "1"),
             ("client_reference_id", anon_id_hash),
             ("metadata[anon_id_hash]", anon_id_hash),

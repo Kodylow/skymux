@@ -120,16 +120,15 @@ function note(kind, text, link) {
 }
 
 // Prices are in the page so it reads at once. Stripe's are the real ones and replace them.
-let plans;
-const getPlans = () => plans ||= api('plans').then(d => {
-  if (!d.ok || !d.plans?.length) throw 0;
+// Buying does not wait for them: Stripe shows the price again before anyone pays.
+api('plans').then(d => {
+  if (!d.ok || !d.plans?.length) return;
   const by = {};
   for (const p of d.plans) if (!by[p.plan_tier]) by[p.plan_tier] = p;
   for (const tier in names) if (by[tier]) $('p-' + tier).textContent =
     new Intl.NumberFormat('en-US', { style: 'currency', currency: by[tier].currency || 'usd' }).format(by[tier].unit_amount / 100);
   if (by.flight_pass && by.pro) $('days').textContent = Math.floor(by.pro.unit_amount / by.flight_pass.unit_amount) + 1;
-  return by;
-}).catch(e => { plans = null; throw e; });
+}).catch(() => {});
 
 async function check(typed) {
   const d = await api('status', { headers: { 'X-SkyMux-Account': typed } });
@@ -149,8 +148,7 @@ for (const b of document.querySelectorAll('[data-tier]')) {
     b.textContent = 'Opening checkout…';
     $('note').hidden = true;
     try {
-      const plan = (await getPlans())[b.dataset.tier];
-      const body = { price_id: plan.price_id };
+      const body = { plan_tier: b.dataset.tier };
       if (okCode(code)) body.account_code = code;
       const d = await api('checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       if (d.status === 409) { reset(); return note('warn', 'This pass code already has Monthly, so there is nothing more to buy.'); }
@@ -215,7 +213,6 @@ if (handed && okCode(handed)) {
   history.replaceState(null, '', location.pathname + location.search);
 }
 if (/canceled=1/.test(location.search) || location.pathname === '/checkout/cancel') note('warn', 'You left checkout, and you have not been charged.');
-getPlans().catch(() => {});
 if (okCode(code)) check(code).then(r => r.active && note('good', r.text, openLink(code))).catch(() => {});
 </script>
 </body>
