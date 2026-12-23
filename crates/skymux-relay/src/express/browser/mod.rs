@@ -393,9 +393,6 @@ impl Visit<'_> {
                 }
                 message = self.browser.messages.next() => {
                     let message = message?;
-                    if message["method"] == "Fetch.requestPaused" {
-                        tracing::debug!("DIAG asks {} {}", message["params"]["requestId"], message["params"]["request"]["url"].as_str().unwrap_or("").chars().take(200).collect::<String>());
-                    }
                     if counting.is_some_and(|id| message["id"] == id) {
                         counting = None;
                         let count = message["result"]["result"]["value"].as_u64().unwrap_or(0);
@@ -491,13 +488,11 @@ impl Visit<'_> {
     async fn answer(&mut self, id: String, response: Option<Response>) -> Result<()> {
         let commands = &mut self.browser.commands;
         let Some(response) = response else {
-            tracing::debug!("DIAG no answer {id}");
             let refusal = json!({ "requestId": id, "errorReason": "Failed" });
             commands.send("Fetch.failRequest", refusal).await?;
             return Ok(());
         };
         self.bytes += response.body.len();
-        if response.status >= 400 { tracing::debug!("DIAG {id} status {} {}", response.status, String::from_utf8_lossy(&response.body[..response.body.len().min(200)])); }
         let headers: Vec<_> = response
             .head
             .headers()
