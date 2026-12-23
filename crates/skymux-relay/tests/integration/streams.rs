@@ -3,13 +3,15 @@
 use crate::common::MtlsRelay;
 use bytes::Bytes;
 use skymux_net::EgressPolicy;
-use skymux_proto::{read_frame, write_frame, Frame, FrameType, MAX_CHUNK_LEN};
+use skymux_proto::flow::{Received, RecvHalf};
+use skymux_proto::{read_frame, write_frame, Frame, FrameType, Join, MAX_CHUNK_LEN};
 use skymux_relay::RelayConfig;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::client::TlsStream;
 
 fn loopback_config() -> RelayConfig {
     RelayConfig {
@@ -40,10 +42,15 @@ async fn start_echo_after_eof_origin() -> SocketAddr {
 }
 
 async fn next_frame(rd: &mut (impl AsyncRead + Unpin)) -> Frame {
-    tokio::time::timeout(Duration::from_secs(10), read_frame(rd))
-        .await
-        .expect("relay should send another frame")
-        .expect("carrier should stay open")
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(10), read_frame(rd))
+            .await
+            .expect("relay should send another frame")
+            .expect("carrier should stay open");
+        if frame.frame_type != FrameType::Ack {
+            return frame;
+        }
+    }
 }
 
 fn open_frame(sid: u32, target: SocketAddr) -> Frame {
@@ -77,12 +84,13 @@ async fn concurrent_streams_keep_their_own_bytes_in_order_through_half_close() {
         for chunk in 0..chunks {
             for (sid, payload) in (1..).zip(&payloads) {
                 let data = payload.chunks(MAX_CHUNK_LEN).nth(chunk).unwrap();
-                let frame = Frame::new(FrameType::Data, sid, Bytes::copy_from_slice(data));
+                let offset = (chunk * MAX_CHUNK_LEN) as u64;
+                let frame = Frame::data(sid, offset, Bytes::copy_from_slice(data));
                 write_frame(&mut wr, &frame).await.unwrap();
             }
         }
         for sid in 1..=STREAMS {
-            write_frame(&mut wr, &Frame::new(FrameType::Fin, sid, Bytes::new()))
+            write_frame(&mut wr, &Frame::fin(sid, payloads[0].len() as u64))
                 .await
                 .unwrap();
         }
@@ -111,6 +119,7 @@ async fn concurrent_streams_keep_their_own_bytes_in_order_through_half_close() {
                 );
                 finished += 1;
             }
+            FrameType::WindowUpdate => {}
             other => panic!("unexpected {other:?} on stream {}", frame.stream_id),
         }
     }
@@ -163,9 +172,7 @@ async fn refused_streams_are_reset_without_disturbing_the_carrier() {
     );
 
     // Resetting that stream frees its slot at once.
-    write_frame(&mut carrier, &Frame::new(FrameType::Rst, 4, Bytes::new()))
-        .await
-        .unwrap();
+    write_frame(&mut carrier, &Frame::rst(4)).await.unwrap();
     write_frame(&mut carrier, &open_frame(6, origin))
         .await
         .unwrap();
@@ -190,9 +197,7 @@ async fn resetting_a_stream_closes_its_origin_connection() {
     let (mut accepted, _) = origin.accept().await.unwrap();
     assert_eq!(next_frame(&mut carrier).await.frame_type, FrameType::OpenOk);
 
-    write_frame(&mut carrier, &Frame::new(FrameType::Rst, 1, Bytes::new()))
-        .await
-        .unwrap();
+    write_frame(&mut carrier, &Frame::rst(1)).await.unwrap();
     carrier.flush().await.unwrap();
     let mut rest = Vec::new();
     tokio::time::timeout(Duration::from_secs(2), accepted.read_to_end(&mut rest))
@@ -200,4 +205,161 @@ async fn resetting_a_stream_closes_its_origin_connection() {
         .expect("relay must close the origin connection on reset")
         .unwrap();
     assert!(rest.is_empty());
+}
+
+const SESSION: [u8; 16] = [7; 16];
+
+async fn send(carrier: &mut (impl tokio::io::AsyncWrite + Unpin), frame: Frame) {
+    write_frame(carrier, &frame).await.unwrap();
+    carrier.flush().await.unwrap();
+}
+
+async fn joined(relay: &MtlsRelay, session: [u8; 16], lane: u32) -> TlsStream<TcpStream> {
+    let mut carrier = relay.carrier().await;
+    let join = Join {
+        session,
+        lane,
+        known: lane > 1,
+    };
+    send(&mut carrier, Frame::join(join)).await;
+    carrier
+}
+
+/// Feed stream data to `recv` until `len` bytes or the end arrived.
+async fn read_data(rd: &mut (impl AsyncRead + Unpin), recv: &RecvHalf, len: usize) -> usize {
+    let mut got = 0;
+    while got < len {
+        let frame = next_frame(rd).await;
+        match frame.frame_type {
+            FrameType::Data => {
+                got += frame.payload.len();
+                recv.data(frame.offset, frame.payload).unwrap();
+            }
+            FrameType::Fin => {
+                recv.fin(frame.offset).unwrap();
+                break;
+            }
+            FrameType::OpenOk | FrameType::WindowUpdate | FrameType::LaneClosed => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    got
+}
+
+/// Everything in `recv`, which must have ended.
+async fn whole(recv: &RecvHalf) -> Vec<u8> {
+    let mut all = Vec::new();
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(5), recv.next()).await;
+        match next.expect("bytes are missing") {
+            Some(Received::Data(bytes)) => all.extend_from_slice(&bytes),
+            other => {
+                assert_eq!(other, Some(Received::Fin));
+                return all;
+            }
+        }
+    }
+}
+
+/// An upload and its reply each lose a carrier halfway, without the destination noticing.
+#[tokio::test]
+async fn stream_continues_on_another_carrier_after_losing_its_own() {
+    let origin = start_echo_after_eof_origin().await;
+    let relay = MtlsRelay::start(loopback_config()).await;
+    let body = payload_for(1);
+
+    let mut first = joined(&relay, SESSION, 1).await;
+    send(&mut first, open_frame(1, origin)).await;
+    send(&mut first, Frame::data(1, 0, body[..50_000].to_vec())).await;
+    assert_eq!(next_frame(&mut first).await.frame_type, FrameType::OpenOk);
+    drop(first);
+
+    // The device does not know how much arrived, so it repeats everything.
+    let mut second = joined(&relay, SESSION, 2).await;
+    send(&mut second, open_frame(1, origin)).await;
+    for (i, chunk) in body.chunks(50_000).enumerate() {
+        let frame = Frame::data(1, i as u64 * 50_000, chunk.to_vec());
+        send(&mut second, frame).await;
+    }
+    send(&mut second, Frame::fin(1, body.len() as u64)).await;
+    let reply = RecvHalf::new(1 << 24);
+    let got = read_data(&mut second, &reply, 60_000).await;
+    assert!(got < body.len());
+
+    // What was on its way over the second carrier comes again on the third.
+    let mut third = joined(&relay, SESSION, 3).await;
+    drop(second);
+    let mut rest = 0;
+    while rest + got < body.len() {
+        rest += read_data(&mut third, &reply, usize::MAX).await;
+    }
+    assert!(whole(&reply).await == body, "bytes were lost or changed");
+}
+
+/// Connecting again could repeat a request that the destination already acted on.
+#[tokio::test]
+async fn stream_is_never_opened_twice() {
+    let origin = start_echo_after_eof_origin().await;
+    let relay = MtlsRelay::start(loopback_config()).await;
+    let mut carrier = joined(&relay, SESSION, 1).await;
+    send(&mut carrier, open_frame(1, origin)).await;
+    assert_eq!(next_frame(&mut carrier).await.frame_type, FrameType::OpenOk);
+    for ended in [false, true] {
+        if ended {
+            send(&mut carrier, Frame::rst(1)).await;
+        }
+        send(&mut carrier, open_frame(1, origin)).await;
+        send(&mut carrier, Frame::ping(1, 1)).await;
+        assert_eq!(next_frame(&mut carrier).await.frame_type, FrameType::Pong);
+    }
+
+    // A relay that restarted cannot know, so the device must start over.
+    let mut carrier = joined(&relay, [8; 16], 2).await;
+    let reply = next_frame(&mut carrier).await;
+    assert_eq!(reply.frame_type, FrameType::SessionLost);
+}
+
+#[tokio::test]
+async fn streams_end_when_the_device_does_not_come_back() {
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = MtlsRelay::start(RelayConfig {
+        stream_grace: Duration::from_millis(300),
+        ..loopback_config()
+    })
+    .await;
+    let mut carrier = joined(&relay, SESSION, 1).await;
+    let target = origin.local_addr().unwrap();
+    send(&mut carrier, open_frame(1, target)).await;
+    let (mut accepted, _) = origin.accept().await.unwrap();
+    drop(carrier);
+    let mut buf = [0; 1];
+    let early = tokio::time::timeout(Duration::from_millis(100), accepted.read(&mut buf)).await;
+    assert!(early.is_err(), "closed before the grace period");
+    tokio::time::timeout(Duration::from_secs(2), accepted.read(&mut buf))
+        .await
+        .expect("the relay must close it after the grace period")
+        .unwrap();
+}
+
+/// Streams belong to whoever knows the session's secret id.
+#[tokio::test]
+async fn another_session_cannot_take_over_a_stream() {
+    let origin = start_echo_after_eof_origin().await;
+    let relay = MtlsRelay::start(loopback_config()).await;
+    let mut owner = joined(&relay, SESSION, 1).await;
+    send(&mut owner, open_frame(1, origin)).await;
+    send(&mut owner, Frame::data(1, 0, b"secret".to_vec())).await;
+    assert_eq!(next_frame(&mut owner).await.frame_type, FrameType::OpenOk);
+
+    let mut other = joined(&relay, [9; 16], 1).await;
+    send(&mut other, open_frame(1, origin)).await;
+    send(&mut other, Frame::fin(1, 0)).await;
+    let stolen = RecvHalf::new(1 << 20);
+    read_data(&mut other, &stolen, usize::MAX).await;
+    assert!(whole(&stolen).await.is_empty());
+
+    send(&mut owner, Frame::fin(1, 6)).await;
+    let reply = RecvHalf::new(1 << 20);
+    read_data(&mut owner, &reply, usize::MAX).await;
+    assert_eq!(whole(&reply).await, b"secret");
 }

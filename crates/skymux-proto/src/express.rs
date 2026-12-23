@@ -1,23 +1,21 @@
 //! Express pages: the relay loads a whole web page and sends one small document.
 //!
-//! The client sends an `ExpressReq` frame holding an [`ExpressRequest`] on several carriers at
-//! once, all with the same `page_id`. The relay splits the document between them, so that a new
-//! page has the starting speed of every carrier instead of one. It answers with `Data` frames
-//! under each stream's credit, or with one `EdgeResp` frame holding an [`ExpressReply`] when there
-//! is no document to send.
-//!
-//! Each `Data` payload is a [`Chunk`]: its place in the document, then the bytes. Chunks may
-//! arrive in any order and more than once. An empty chunk tells how long the document is, and is
-//! the last on its stream. The client asks again for whatever a carrier lost.
+//! The client opens a stream with an `ExpressReq` frame holding an [`ExpressRequest`]. The relay
+//! answers on it with [`DOCUMENT`] and then the document, or with [`REPLY`] and then an
+//! [`ExpressReply`] when there is no document to send.
 //!
 //! The document is one zstd stream of [`Piece`]s, which joined together are UTF-8 HTML. A client
 //! that saved the page earlier names the pieces it still has, and the relay refers to those instead
-//! of sending them again, so an update costs what changed.
+//! of sending them again, so an update costs what changed. If the stream breaks off, the client
+//! asks again with the same `page_id` and the number of bytes it already has.
 
-use bytes::{BufMut, Bytes, BytesMut};
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
-use std::ops::Range;
+
+/// First byte of an answer that is a document.
+pub const DOCUMENT: u8 = 0;
+/// First byte of an answer that is an [`ExpressReply`] in JSON.
+pub const REPLY: u8 = 1;
 
 /// Most pieces a request may name.
 pub const MAX_KNOWN_PIECES: usize = 1000;
@@ -26,9 +24,8 @@ pub const MAX_KNOWN_PIECES: usize = 1000;
 pub struct ExpressRequest {
     /// Random, so that nobody else can ask for the page while the relay still holds it.
     pub page_id: [u8; 16],
-    /// The parts of the document the client has, in order, when it is replacing a stream that
-    /// failed. The relay then sends the gaps first. `None` when it is asking for a new page.
-    pub have: Option<Vec<Range<usize>>>,
+    /// Compressed bytes the client already has.
+    pub offset: usize,
     pub url: String,
     pub user_agent: String,
     pub accept_language: String,
@@ -46,31 +43,6 @@ pub enum ExpressReply {
     TurnedOff,
     /// The page could not be loaded. `reason` is a sentence for the reader.
     Failed { reason: String },
-}
-
-/// Bytes of the document at `offset`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Chunk {
-    pub offset: usize,
-    pub bytes: Bytes,
-}
-
-impl Chunk {
-    pub fn encode(offset: usize, bytes: &[u8]) -> Bytes {
-        let mut payload = BytesMut::with_capacity(4 + bytes.len());
-        // The relay caps documents far below 4 GiB.
-        payload.put_u32(u32::try_from(offset).unwrap_or(u32::MAX));
-        payload.put_slice(bytes);
-        payload.freeze()
-    }
-
-    pub fn decode(payload: &Bytes) -> Option<Self> {
-        let offset = u32::from_be_bytes(payload.get(..4)?.try_into().ok()?);
-        Some(Self {
-            offset: offset as usize,
-            bytes: payload.slice(4..),
-        })
-    }
 }
 
 /// Names a piece by its content. 48 bits keep a request small, and are enough to tell the pieces of
@@ -191,17 +163,5 @@ mod tests {
         assert!(reader.is_empty());
         reader.add(&[9; 5]);
         assert!(reader.take().is_err());
-    }
-
-    #[test]
-    fn pieces_survive_the_wire_and_short_ones_are_refused() {
-        let payload = Chunk::encode(70_000, b"abc");
-        let chunk = Chunk::decode(&payload).unwrap();
-        assert_eq!((chunk.offset, &chunk.bytes[..]), (70_000, &b"abc"[..]));
-        assert!(Chunk::decode(&Chunk::encode(9, b""))
-            .unwrap()
-            .bytes
-            .is_empty());
-        assert_eq!(Chunk::decode(&Bytes::from_static(b"abc")), None);
     }
 }

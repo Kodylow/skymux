@@ -1,30 +1,54 @@
 //! Express pages over whole carriers.
 
-use super::{Owner, MAX_PAGES_PER_OWNER};
-use crate::carrier::{handle_carrier, Client};
+use super::MAX_PAGES_PER_OWNER;
+use crate::carrier::handle_carrier;
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::origin::EdgeUpstream;
 use skymux_net::EgressPolicy;
-use skymux_proto::express::{Chunk, ExpressReply, ExpressRequest, Piece, PieceReader};
-use skymux_proto::{read_frame, write_frame, Frame, FrameType, DEFAULT_STREAM_WINDOW, PROTO_MAGIC};
+use skymux_proto::express::{ExpressReply, ExpressRequest, Piece, PieceReader, DOCUMENT, REPLY};
+use skymux_proto::session::is_counted;
+use skymux_proto::{
+    read_frame, write_frame, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN, PROTO_MAGIC,
+};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-/// The next frame, or `None` if none comes.
-async fn next_frame(io: &mut tokio::io::DuplexStream) -> Option<Frame> {
-    let read = tokio::time::timeout(Duration::from_millis(500), read_frame(io)).await;
-    read.ok().map(Result::unwrap)
+/// The client's end of a carrier.
+struct Carrier {
+    io: tokio::io::DuplexStream,
+    /// Frames acknowledged so far.
+    counted: u64,
+}
+
+impl Carrier {
+    async fn send(&mut self, frame: &Frame) {
+        write_frame(&mut self.io, frame).await.unwrap();
+    }
+
+    /// The next frame about a stream, acknowledged, or `None` if none comes.
+    async fn next(&mut self, wait: Duration) -> Option<Frame> {
+        loop {
+            let read = tokio::time::timeout(wait, read_frame(&mut self.io)).await;
+            let frame = read.ok()?.unwrap();
+            if is_counted(frame.frame_type) {
+                self.counted += 1;
+                self.send(&Frame::ack(0, self.counted)).await;
+                return Some(frame);
+            }
+        }
+    }
+
+    async fn next_soon(&mut self) -> Option<Frame> {
+        self.next(Duration::from_millis(500)).await
+    }
 }
 
 /// Connect a carrier whose relay may reach this machine.
-async fn express_carrier(
-    upstream: Arc<EdgeUpstream>,
-    express_pages: bool,
-) -> tokio::io::DuplexStream {
+async fn express_carrier(upstream: Arc<EdgeUpstream>, express_pages: bool) -> Carrier {
     let (mut client_io, server_io) = tokio::io::duplex(8 * 1024 * 1024);
     let config = RelayConfig {
         egress_policy: EgressPolicy {
@@ -40,19 +64,20 @@ async fn express_carrier(
         upstream,
         Arc::new(config),
         Arc::new(DnsCache::new(0, 16)),
-        Client {
-            active_interactive: Arc::default(),
-            owner: Owner::new(None),
-        },
+        Arc::default(),
+        None,
     ));
     client_io.write_all(PROTO_MAGIC).await.unwrap();
-    client_io
+    Carrier {
+        io: client_io,
+        counted: 0,
+    }
 }
 
-fn express_request(sid: u32, page: u8, url: &str) -> Frame {
+fn express_request(sid: u32, page: u8, url: &str, offset: usize) -> Frame {
     let request = ExpressRequest {
         page_id: [page; 16],
-        have: None,
+        offset,
         url: url.to_string(),
         user_agent: String::new(),
         accept_language: String::new(),
@@ -60,7 +85,7 @@ fn express_request(sid: u32, page: u8, url: &str) -> Frame {
         known: Vec::new(),
     };
     let payload = serde_json::to_vec(&request).unwrap();
-    Frame::new(FrameType::ExpressReq, sid, payload)
+    Frame::express(sid, payload.into())
 }
 
 /// The HTML in a compressed document.
@@ -75,7 +100,7 @@ fn unpack(document: &[u8]) -> String {
 }
 
 #[tokio::test]
-async fn a_page_shared_by_two_carriers_survives_losing_both() {
+async fn express_page_respects_credit_and_resumes_on_another_carrier() {
     // Text that barely compresses, so the page outgrows the first window of credit.
     let mut n = 1u64;
     let text: String = std::iter::repeat_with(|| {
@@ -101,79 +126,49 @@ async fn a_page_shared_by_two_carriers_survives_losing_both() {
         }
     });
 
-    // One carrier brings the page until its credit runs out, then another joins in and is lost.
     let upstream = build_edge_tls_config(None).unwrap();
-    let mut document = std::collections::BTreeMap::new();
     let mut first = express_carrier(upstream.clone(), true).await;
-    write_frame(&mut first, &express_request(1, 7, &url))
-        .await
-        .unwrap();
-    let mut got = 0;
-    while got < DEFAULT_STREAM_WINDOW as usize {
-        let frame = tokio::time::timeout(Duration::from_secs(15), read_frame(&mut first));
-        let payload = frame.await.unwrap().unwrap().payload;
-        got += payload.len();
-        let chunk = Chunk::decode(&payload).unwrap();
-        document.insert(chunk.offset, chunk.bytes);
+    first.send(&express_request(1, 7, &url, 0)).await;
+    let mut document = Vec::new();
+    let window = DEFAULT_STREAM_WINDOW as usize;
+    let mut wait = Duration::from_secs(15);
+    while let Some(frame) = first.next(wait).await {
+        assert_eq!(frame.frame_type, FrameType::Data);
+        document.extend_from_slice(&frame.payload);
+        wait = Duration::from_millis(500);
     }
-    assert!(
-        next_frame(&mut first).await.is_none(),
-        "sent past its credit"
-    );
-    let mut lost = express_carrier(upstream.clone(), true).await;
-    write_frame(&mut lost, &express_request(1, 7, &url))
-        .await
-        .unwrap();
-    let share = Chunk::decode(&next_frame(&mut lost).await.unwrap().payload).unwrap();
-    assert!(!document.contains_key(&share.offset), "sent twice");
-    drop((first, lost));
+    assert!((window..window + MAX_CHUNK_LEN).contains(&document.len()));
+    assert_eq!(document.remove(0), DOCUMENT);
+    drop(first);
 
-    let mut request = ExpressRequest {
-        page_id: [7; 16],
-        have: Some(document.iter().map(|(at, b)| *at..at + b.len()).collect()),
-        url: url.clone(),
-        user_agent: String::new(),
-        accept_language: String::new(),
-        is_for_later: false,
-        known: Vec::new(),
-    };
-    let mut rounds = 0;
-    let mut length = None;
-    while length != Some(document.values().map(|b| b.len()).sum::<usize>()) {
-        rounds += 1;
-        assert!(rounds < 20, "the page never became complete");
-        request.have = Some(document.iter().map(|(at, b)| *at..at + b.len()).collect());
-        let payload = serde_json::to_vec(&request).unwrap();
-        let mut again = express_carrier(upstream.clone(), true).await;
-        write_frame(&mut again, &Frame::new(FrameType::ExpressReq, 1, payload))
-            .await
-            .unwrap();
-        while let Some(frame) = next_frame(&mut again).await {
-            assert_eq!(frame.frame_type, FrameType::Data);
-            let chunk = Chunk::decode(&frame.payload).unwrap();
-            if chunk.bytes.is_empty() {
-                length = Some(chunk.offset);
-            } else {
-                document.insert(chunk.offset, chunk.bytes);
-            }
+    let mut second = express_carrier(upstream.clone(), true).await;
+    second
+        .send(&express_request(1, 7, &url, document.len()))
+        .await;
+    let mut rest = Vec::new();
+    loop {
+        let frame = second.next_soon().await.unwrap();
+        if frame.frame_type == FrameType::Fin {
+            break;
         }
+        assert_eq!(frame.frame_type, FrameType::Data);
+        rest.extend_from_slice(&frame.payload);
     }
-    let html = unpack(&document.into_values().collect::<Vec<_>>().concat());
-    assert!(html.contains(&text));
+    assert_eq!(rest.remove(0), DOCUMENT);
+    document.append(&mut rest);
+    assert!(unpack(&document).contains(&text));
     assert_eq!(loads.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]
 async fn express_is_refused_unless_the_relay_allows_it() {
     let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), false).await;
-    let request = express_request(3, 7, "http://127.0.0.1:1/");
-    write_frame(&mut carrier, &request).await.unwrap();
-    let frame = next_frame(&mut carrier).await.unwrap();
-    assert_eq!(
-        (frame.frame_type, frame.stream_id),
-        (FrameType::EdgeResp, 3)
-    );
-    let reply: ExpressReply = serde_json::from_slice(&frame.payload).unwrap();
+    let request = express_request(3, 7, "http://127.0.0.1:1/", 0);
+    carrier.send(&request).await;
+    let frame = carrier.next_soon().await.unwrap();
+    assert_eq!((frame.frame_type, frame.stream_id), (FrameType::Data, 3));
+    assert_eq!(frame.payload[0], REPLY);
+    let reply: ExpressReply = serde_json::from_slice(&frame.payload[1..]).unwrap();
     assert_eq!(reply, ExpressReply::TurnedOff);
 }
 
@@ -186,28 +181,29 @@ async fn one_person_cannot_take_every_page_but_can_move_on() {
     let mut greedy = express_carrier(upstream.clone(), true).await;
     let max = MAX_PAGES_PER_OWNER as u8;
     for n in 1..=max + 1 {
-        let request = express_request(n.into(), 100 + n, &url);
-        write_frame(&mut greedy, &request).await.unwrap();
+        let request = express_request(n.into(), 100 + n, &url, 0);
+        greedy.send(&request).await;
     }
-    let refused = next_frame(&mut greedy).await.unwrap();
-    assert_eq!(refused.stream_id, u32::from(max) + 1);
-    assert!(next_frame(&mut greedy).await.is_none());
+    for expected in [FrameType::Data, FrameType::Fin] {
+        let refused = greedy.next_soon().await.unwrap();
+        assert_eq!(
+            (refused.stream_id, refused.frame_type),
+            (u32::from(max) + 1, expected)
+        );
+    }
+    assert!(greedy.next_soon().await.is_none());
 
     let mut other = express_carrier(upstream, true).await;
-    write_frame(&mut other, &express_request(1, 90, &url))
-        .await
-        .unwrap();
-    assert!(next_frame(&mut other).await.is_none(), "refused");
+    other.send(&express_request(1, 90, &url, 0)).await;
+    assert!(other.next_soon().await.is_none(), "refused");
 
     // Leaving a page makes room for the next at once.
-    write_frame(&mut greedy, &Frame::new(FrameType::Rst, 1, Vec::new()))
-        .await
-        .unwrap();
+    greedy
+        .send(&Frame::new(FrameType::Rst, 1, Vec::new()))
+        .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    write_frame(&mut greedy, &express_request(9, 99, &url))
-        .await
-        .unwrap();
-    assert!(next_frame(&mut greedy).await.is_none(), "refused");
+    greedy.send(&express_request(9, 99, &url, 0)).await;
+    assert!(greedy.next_soon().await.is_none(), "refused");
 }
 
 #[tokio::test]
@@ -241,7 +237,7 @@ async fn images_show_small_first_unless_the_page_is_for_later() {
     for (sid, is_for_later) in [(1, false), (3, true)] {
         let request = ExpressRequest {
             page_id: [200 + sid as u8; 16],
-            have: None,
+            offset: 0,
             url: url.clone(),
             user_agent: String::new(),
             accept_language: String::new(),
@@ -249,22 +245,16 @@ async fn images_show_small_first_unless_the_page_is_for_later() {
             known: Vec::new(),
         };
         let payload = serde_json::to_vec(&request).unwrap();
-        write_frame(
-            &mut carrier,
-            &Frame::new(FrameType::ExpressReq, sid, payload),
-        )
-        .await
-        .unwrap();
+        carrier.send(&Frame::express(sid, payload.into())).await;
         let mut document = Vec::new();
         loop {
-            let frame = tokio::time::timeout(Duration::from_secs(15), read_frame(&mut carrier));
-            let chunk = Chunk::decode(&frame.await.unwrap().unwrap().payload).unwrap();
-            if chunk.bytes.is_empty() {
+            let frame = carrier.next(Duration::from_secs(15)).await.unwrap();
+            if frame.frame_type == FrameType::Fin {
                 break;
             }
-            assert_eq!(chunk.offset, document.len());
-            document.extend_from_slice(&chunk.bytes);
+            document.extend_from_slice(&frame.payload);
         }
+        assert_eq!(document.remove(0), DOCUMENT);
         let html = unpack(&document);
         let sizes: Vec<usize> = html
             .split("url(data:image/webp;base64,")
