@@ -319,13 +319,18 @@ async fn handle_preview_conn(
         Some((p, q)) => (p, q),
         None => (raw_target.as_str(), ""),
     };
-    let accepts_html = headers
-        .iter()
-        .any(|(k, v)| k.eq_ignore_ascii_case("accept") && v.to_ascii_lowercase().contains("text/html"));
-    let is_browser_root_landing = req_path == "/" && accepts_html && method.eq_ignore_ascii_case("GET");
+    let accepts_html = headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("accept") && v.to_ascii_lowercase().contains("text/html")
+    });
+    let is_browser_root_landing =
+        req_path == "/" && accepts_html && method.eq_ignore_ascii_case("GET");
     if is_browser_root_landing || skymux_relay::billing::is_billing_path(req_path) {
         let method_upper = method.to_ascii_uppercase();
-        let billing_path = if is_browser_root_landing { "/landing" } else { req_path };
+        let billing_path = if is_browser_root_landing {
+            "/landing"
+        } else {
+            req_path
+        };
         // Enforce CSRF protection on browser-facing billing POSTs; Stripe webhooks are HMAC-verified.
         if method_upper == "POST"
             && billing_path != "/api/stripe/webhook"
