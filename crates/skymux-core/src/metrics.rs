@@ -53,7 +53,6 @@ pub struct PoolMetrics {
     pub priority_scheduling: bool,
     pub blackhole_watchdog: bool,
     /// The latest connection failure, or `None` once the relay is answering.
-    #[serde(default)]
     pub last_failure: Option<ConnectFailure>,
     pub carriers: Vec<CarrierSnapshot>,
 }
