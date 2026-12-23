@@ -17,6 +17,7 @@
 mod lanes;
 mod link;
 mod schedule;
+mod share;
 #[cfg(test)]
 mod tests;
 
