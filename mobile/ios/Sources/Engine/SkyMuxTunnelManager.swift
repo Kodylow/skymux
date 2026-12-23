@@ -156,10 +156,36 @@ public enum SkyMuxTunnelTarget: Equatable {
 }
 
 /// Questions the app can ask the running tunnel extension.
-public enum SkyMuxProviderMessage: String {
+public enum SkyMuxProviderMessage: Hashable {
     case status
     case diagnostics
-    case speedCheck = "speed-check"
+    case speedCheck
+    case savedPages
+    /// Answered with the pages that are left.
+    case removePage(String)
+
+    private static let removePrefix = "remove-page "
+
+    public var text: String {
+        switch self {
+        case .status: return "status"
+        case .diagnostics: return "diagnostics"
+        case .speedCheck: return "speed-check"
+        case .savedPages: return "saved-pages"
+        case .removePage(let url): return Self.removePrefix + url
+        }
+    }
+
+    public init?(text: String) {
+        let plain: [SkyMuxProviderMessage] = [.status, .diagnostics, .speedCheck, .savedPages]
+        if let message = plain.first(where: { $0.text == text }) {
+            self = message
+        } else if text.hasPrefix(Self.removePrefix) {
+            self = .removePage(String(text.dropFirst(Self.removePrefix.count)))
+        } else {
+            return nil
+        }
+    }
 }
 
 /// Abstraction over `NETunnelProviderManager` lifecycle for the host app UI and tests.
@@ -351,7 +377,7 @@ public final class SkyMuxTunnelManager: SkyMuxTunnelControlling {
             return
         }
         do {
-            try session.sendProviderMessage(Data(message.rawValue.utf8)) { response in
+            try session.sendProviderMessage(Data(message.text.utf8)) { response in
                 DispatchQueue.main.async {
                     completion(response)
                 }

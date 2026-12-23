@@ -136,6 +136,10 @@ struct SkyMuxSettingsSheet: View {
                 model.isConnectingServer = true
             }
             .buttonStyle(SkyMuxButtonStyle(isMain: false))
+            if let previous = model.previousServer {
+                Button("Switch back to \(previous.hostLabel)") { model.usePreviousServer() }
+                    .buttonStyle(SkyMuxButtonStyle(isMain: false))
+            }
             if model.savedConfig != nil {
                 Button("Remove server") { isConfirmingRemoval = true }
                     .foregroundColor(SkyColor.danger)
