@@ -76,4 +76,4 @@ jobs:
         with:
           tool: cargo-deny@0.22.3
           fallback: none
-      - run: cargo deny --locked --all-features check advisories licenses sources
+      - run: cargo deny --locked --all-features check

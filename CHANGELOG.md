@@ -20,6 +20,16 @@ command-line options, the relay protocol or the C interface; a patch version won
   locked dependencies; the requirement is now stated.
 - `skymux --version` and diagnostic reports show the release version. Every earlier release
   reported 0.1.0.
+- SkyMux checks its relay connections every 20 seconds when nothing is loading, instead of every
+  0.75 seconds, so the phone can rest.
+- On Android, SkyMux reacts as soon as the phone changes network. Turbo Boost reconnects, and
+  Direct Mode forgets addresses it looked up on the old network.
+
+### Fixed
+
+- Switching between Direct Mode and Turbo Boost while connected no longer cuts off the internet
+  while the app still says it is connected.
+- The app reports an error when another app is using the port SkyMux needs.
 
 ## [0.6.8] - 2026-11-29
 

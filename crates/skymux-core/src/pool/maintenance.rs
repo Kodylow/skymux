@@ -1,8 +1,9 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use skymux_proto::Frame;
+use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 use tracing::{debug, warn};
 

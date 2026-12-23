@@ -1,0 +1,5 @@
+# The one Rust version for local work, CI and Nix. Replit is the exception: see scripts/replit-env.sh.
+[toolchain]
+channel = "1.97.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

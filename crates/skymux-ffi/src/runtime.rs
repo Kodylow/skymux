@@ -229,7 +229,14 @@ fn stop_running_instance() {
 
 /// Hand a device change to the running engine without waiting for it to be processed.
 pub(crate) fn device_event(event: DeviceEvent) {
-    if let Some((handle, RunningBackend::Relay(pool))) = running_backend() {
-        handle.spawn(async move { pool.handle_device_event(event).await });
+    match running_backend() {
+        Some((handle, RunningBackend::Relay(pool))) => {
+            handle.spawn(async move { pool.handle_device_event(event).await });
+        }
+        // Waking or losing the network invalidates nothing that Direct Mode remembers.
+        Some((_, RunningBackend::Direct(accel))) if event == DeviceEvent::NetworkChanged => {
+            accel.network_changed();
+        }
+        _ => {}
     }
 }

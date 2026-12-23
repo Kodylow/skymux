@@ -19,7 +19,7 @@ is rejected.
    ```bash
    scripts/third-party-licenses.sh
    cargo deny --locked --all-features check
-   scripts/gate.sh
+   scripts/gate.sh --release
    cargo publish --workspace --dry-run --locked
    ```
 
