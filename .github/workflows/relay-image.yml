@@ -7,12 +7,18 @@ name: Relay image
 # code it brings in, such as its allocator, has to build there too.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "deploy/**"
       - "crates/skymux-relay/src/express/browser/**"
       - "crates/skymux-cli/Cargo.toml"
       - ".github/workflows/relay-image.yml"
   workflow_call:
+    inputs:
+      release:
+        description: Build for both kinds of processor and keep the images. Otherwise only test one.
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-relay-image-${{ github.ref }}
@@ -23,14 +29,13 @@ permissions:
 
 jobs:
   image:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Relay image (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       matrix:
-        include:
-          - { arch: amd64, os: ubuntu-24.04 }
-          - { arch: arm64, os: ubuntu-24.04-arm }
+        include: ${{ fromJSON(inputs.release && '[{"arch":"amd64","os":"ubuntu-24.04"},{"arch":"arm64","os":"ubuntu-24.04-arm"}]' || '[{"arch":"amd64","os":"ubuntu-24.04"}]') }}
     env:
       ARCH: ${{ matrix.arch }}
     steps:
@@ -74,8 +79,10 @@ jobs:
           curl -kfsS --retry 30 --retry-delay 1 --retry-all-errors https://localhost:9443/health
 
       - name: Save the images
+        if: inputs.release
         run: docker save skymux-relay:latest skymux-relay:express | gzip > "skymux-relay-$ARCH.tar.gz"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: inputs.release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: skymux-relay-image-${{ matrix.arch }}
           path: skymux-relay-${{ matrix.arch }}.tar.gz

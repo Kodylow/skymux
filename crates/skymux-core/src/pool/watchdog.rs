@@ -17,14 +17,17 @@ const CUT_OFF_LIMIT: Duration = Duration::from_secs(60);
 const MIN_ANSWERING: usize = 2;
 
 impl CarrierPool {
-    /// Return when the next heartbeat is due.
-    async fn heartbeat(&self) {
+    /// Wait for the next heartbeat, or first for the moment to see whether it can wait longer.
+    ///
+    /// The loop below does other work while this is unfinished, so this must not take a lock: it
+    /// could be handed one then, and everyone else, the loop included, would wait for it forever.
+    async fn heartbeat(&self, idle: bool) {
         if !self.config.blackhole_watchdog {
-            return tokio::time::sleep(Duration::from_secs(12)).await;
-        }
-        self.activity.wait_active().await;
-        if !self.awaiting_pong().await {
+            tokio::time::sleep(Duration::from_secs(12)).await;
+        } else if idle {
             self.activity.wait_idle().await;
+        } else {
+            self.activity.wait_active().await;
         }
     }
 
@@ -45,7 +48,8 @@ impl CarrierPool {
         }
         let mut seq: u64 = 0;
         let mut next_verdict: Option<Instant> = None;
-        let mut heartbeat = Box::pin(self.heartbeat());
+        let mut idle = false;
+        let mut heartbeat = Box::pin(self.heartbeat(idle));
         loop {
             let verdict_due = async {
                 match next_verdict {
@@ -59,7 +63,11 @@ impl CarrierPool {
                 () = verdict_due => Wake::Verdict,
             };
             if matches!(wake, Wake::Heartbeat) {
-                heartbeat.set(self.heartbeat());
+                idle = self.config.blackhole_watchdog && !idle && !self.awaiting_pong().await;
+                heartbeat.set(self.heartbeat(idle));
+                if idle {
+                    continue;
+                }
             }
             next_verdict = self.judge_carriers().await;
             for c in self.all_carriers().await {
@@ -157,5 +165,32 @@ impl CarrierPool {
             self.record_eviction(c).await;
         }
         self.retire(c).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PoolConfig;
+
+    #[tokio::test(start_paused = true)]
+    async fn carriers_that_connect_while_a_heartbeat_starts_freeze_nothing() {
+        let mut config = PoolConfig::default();
+        config.relay_addr = "ws://127.0.0.1:1/mux".to_string();
+        config.blackhole_watchdog = true;
+        let pool = CarrierPool::start_ws(config).unwrap();
+        // Two carriers register one after the other, just as a heartbeat looks at the list.
+        let first = pool.carriers.write().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let second = tokio::spawn({
+            let pool = pool.clone();
+            async move { drop(pool.carriers.write().await) }
+        });
+        tokio::task::yield_now().await;
+        pool.heartbeat_wake.notify_one();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        drop(first);
+        let registered = tokio::time::timeout(Duration::from_secs(60), second).await;
+        assert!(registered.is_ok(), "the second one still waits");
     }
 }

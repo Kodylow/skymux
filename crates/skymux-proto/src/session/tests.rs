@@ -410,33 +410,101 @@ async fn page_goes_before_a_download_that_fills_the_link() {
     assert!(sent[..3].iter().all(|f| f.stream_id == 2));
 }
 
-/// Sends `pieces` at once over a link of `rate` bytes a second, and returns what large transfers
-/// and pages may have on the way afterwards. They arrive in the order `arrival` gives.
-fn limits_after_burst(rate: f64, arrival: &[usize]) -> (usize, usize) {
+/// Several carriers seen from the sender, with arrivals written out by hand.
+struct Arrivals {
+    link: Link,
+    lanes: Vec<Lane>,
+    ids: Slots<()>,
+}
+
+impl Arrivals {
     const PIECE: usize = 4 * 1024;
-    let pieces = arrival.len();
-    let start = Instant::now();
-    let mut link = Link::new(start);
-    let mut lanes: Vec<_> = (0..8).map(|id| Lane::new(id, start)).collect();
-    let mut ids = Slots::default();
-    for i in 0..pieces {
-        lanes[i % 8].sending(ids.insert(()), PIECE, &mut link, start);
+
+    fn new(lanes: u32) -> Self {
+        let now = Instant::now();
+        Self {
+            link: Link::new(now),
+            lanes: Vec::from_iter((0..lanes).map(|id| Lane::new(id, now))),
+            ids: Slots::default(),
+        }
     }
-    for (i, piece) in arrival.iter().enumerate() {
-        let lane = &mut lanes[piece % 8];
-        let carried = Duration::from_secs_f64(((i + 1) * PIECE) as f64 / rate);
+
+    fn send(&mut self, lane: usize, at: Instant) {
+        let id = self.ids.insert(());
+        self.lanes[lane].sending(id, Self::PIECE, &mut self.link, at);
+    }
+
+    /// The oldest piece of a carrier arrives, and took `rtt` there and back.
+    fn arrive(&mut self, lane: usize, rtt: Duration) {
+        let l = &mut self.lanes[lane];
+        let sent = l.sent.pop_front().unwrap();
+        l.delivered(Self::PIECE, sent.at + rtt);
         let acked = Acked {
-            lane: *piece as u32 % 8,
-            sent: lane.sent.pop_front().unwrap(),
-            rtt: 2 * LINK + carried,
+            lane: lane as u32,
+            sent,
+            rtt,
             clock: None,
-            bytes: PIECE,
-            in_flight: (pieces - i - 1) * PIECE,
-            lanes: 8,
+            bytes: Self::PIECE,
+            in_flight: self.lanes.iter().map(|l| l.in_flight).sum(),
+            lanes: self.lanes.len(),
         };
-        link.acknowledged(&acked, start + 2 * LINK + carried);
+        self.link.acknowledged(&acked, sent.at + rtt);
     }
-    (link.bulk_limit(), link.page_limit())
+}
+
+/// Twice what 2.5 Mbps holds on the way makes the first page during a download wait for seconds.
+#[tokio::test(start_paused = true)]
+async fn two_pieces_that_arrive_together_do_not_make_a_link_fast() {
+    let mut seen = Arrivals::new(8);
+    let start = Instant::now();
+    (0..PROBE_PIECES).for_each(|lane| seen.send(lane, start));
+    // The first three come 4 ms apart, and the rest at the 13 ms that 2.5 Mbps takes.
+    for (lane, ms) in [0, 4, 8, 21, 34, 47].into_iter().enumerate() {
+        seen.arrive(lane, 2 * LINK + Duration::from_millis(ms));
+    }
+    let limit = seen.link.bulk_limit();
+    assert!((150_000..350_000).contains(&limit), "{limit}");
+}
+
+/// One carrier loses a packet of every piece. The other delivers what was sent later, which shows
+/// that the first one's piece has left the link.
+#[tokio::test(start_paused = true)]
+async fn pieces_behind_a_lost_packet_make_room_on_a_link_that_loses_a_lot() {
+    let mut seen = Arrivals::new(8);
+    let start = Instant::now();
+    // A slow link first, so that a queue shows and ends the start.
+    (0..24).for_each(|i| seen.send(i % 8, start));
+    for i in 0..24 {
+        seen.arrive(i % 8, 2 * LINK + Duration::from_millis(100) * i as u32);
+    }
+    let mut held_up = Vec::new();
+    for round in 0..40 {
+        let at = start + 4 * LINK * (round + 2);
+        seen.send(0, at);
+        seen.send(1, at + LINK);
+        seen.arrive(1, 2 * LINK);
+        held_up.push(seen.link.held_up(&seen.lanes[0]));
+        seen.arrive(0, 4 * LINK);
+    }
+    // One loss says little about a link.
+    assert_eq!(held_up[0], 0);
+    assert_eq!(held_up[39], Arrivals::PIECE);
+    // What nothing has overtaken may still be on its way.
+    seen.send(0, start + 400 * LINK);
+    assert_eq!(seen.link.held_up(&seen.lanes[0]), 0);
+}
+
+/// Sends pieces at once over a link of `rate` bytes a second, and returns what large transfers and
+/// pages may have on the way afterwards. They arrive in the order `arrival` gives.
+fn limits_after_burst(rate: f64, arrival: &[usize]) -> (usize, usize) {
+    let mut seen = Arrivals::new(8);
+    let start = Instant::now();
+    (0..arrival.len()).for_each(|i| seen.send(i % 8, start));
+    for (i, piece) in arrival.iter().enumerate() {
+        let carried = ((i + 1) * Arrivals::PIECE) as f64 / rate;
+        seen.arrive(piece % 8, 2 * LINK + Duration::from_secs_f64(carried));
+    }
+    (seen.link.bulk_limit(), seen.link.page_limit())
 }
 
 #[tokio::test(start_paused = true)]

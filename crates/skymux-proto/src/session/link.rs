@@ -67,6 +67,14 @@ const QUEUED_LANES: usize = 4;
 const FIRST_FLIGHT: usize = 12 * 1024;
 /// A connection that sent nothing for this long starts slowly again.
 const FLIGHT_EXPIRES: Duration = Duration::from_secs(1);
+/// A piece that arrives before one sent this much earlier has overtaken it. The link keeps the
+/// order, so the earlier one waits for a lost packet, or for its connection to let it out.
+const OVERTAKEN: Duration = Duration::from_millis(50);
+/// Over how many pieces losses are averaged.
+const LOSS_PIECES: f64 = 32.0;
+/// Share of pieces that wait for a lost packet from which on a link loses a lot. With no loss at
+/// all, slow connections reach half of this. With 6% of packets lost, most links exceed it.
+const LOSES_A_LOT: f64 = 0.2;
 /// Below this round trip, look for queues that other people fill. It takes a few round trips with
 /// a longer queue to find out, which pages would feel on a satellite link.
 const NEARBY: Duration = Duration::from_millis(200);
@@ -89,6 +97,8 @@ pub(super) struct Link {
     window: usize,
     /// A burst has told how fast the link is at least.
     pub(super) measured: bool,
+    /// That burst was large enough to trust.
+    proven: bool,
     /// No queue has shown yet, so the link may be faster than anything seen so far.
     starting: bool,
     /// Acknowledgements in a row that took longer than the link alone, and their carriers.
@@ -100,7 +110,13 @@ pub(super) struct Link {
     arrived: Option<(Instant, Duration, usize)>,
     round_start: Instant,
     round_bytes: usize,
-    /// Lowest in this round. If it waited, everything did.
+    /// When the newest piece that arrived was sent.
+    newest: Instant,
+    /// The last trip of a piece that no other had overtaken, without a queue on the way back.
+    clear_trip: Duration,
+    /// Share of the latest pieces that waited for a lost packet.
+    loss: f64,
+    /// Lowest in this round, without overtaken pieces. If it waited, everything did.
     round_trip: Option<Trip>,
     /// How long acknowledgements waited on their way back in the last round. What they are about
     /// has left the link, but still counts as on the way.
@@ -157,6 +173,7 @@ impl Link {
             draining: false,
             window: FIRST_WINDOW,
             measured: false,
+            proven: false,
             starting: true,
             queued_acks: 0,
             queued_lanes: Vec::new(),
@@ -164,6 +181,9 @@ impl Link {
             arrived: None,
             round_start: now,
             round_bytes: 0,
+            newest: now,
+            clear_trip: FIRST_RTT,
+            loss: 0.0,
             round_trip: None,
             behind: Duration::ZERO,
             round_full: false,
@@ -263,9 +283,14 @@ impl Link {
         let spread = self.burst_spread(acked);
         self.min_rtt[0] = Some(self.min_rtt[0].map_or(rtt, |min| min.min(rtt)));
         let there = self.way_there(acked);
+        let overtaken = self.is_overtaken(&acked.sent);
+        self.newest = self.newest.max(acked.sent.at);
         if acked.sent.at_once {
-            let lowest = self.round_trip.filter(|trip| trip.there <= there);
-            self.round_trip = Some(lowest.unwrap_or(Trip { rtt, there }));
+            self.count_loss(there, overtaken);
+            if !overtaken {
+                let lowest = self.round_trip.filter(|trip| trip.there <= there);
+                self.round_trip = Some(lowest.unwrap_or(Trip { rtt, there }));
+            }
             if self.starting && self.queue_shows(acked, there, spread) {
                 self.starting = false;
                 self.queued_acks = 0;
@@ -295,6 +320,34 @@ impl Link {
         (self.min_rtt() + waited).min(acked.rtt)
     }
 
+    /// Whether something sent later has arrived already.
+    fn is_overtaken(&self, sent: &Sent) -> bool {
+        sent.at + OVERTAKEN < self.newest
+    }
+
+    /// Repairing a loss takes at least a round trip more. Anything shorter was held back by its
+    /// connection.
+    fn count_loss(&mut self, there: Duration, overtaken: bool) {
+        let lost = overtaken && there > self.clear_trip + self.min_rtt() * 7 / 10;
+        self.loss += (f64::from(u8::from(lost)) - self.loss) / LOSS_PIECES;
+        if !overtaken {
+            self.clear_trip = there;
+        }
+    }
+
+    /// Bytes of `lane` that have left the link, though the other end can't report them before a
+    /// lost packet is repaired. Zero unless the link loses a lot, because connections hold
+    /// pieces back too, and those are still to come. Zero during a call, which waits behind any
+    /// wrong guess.
+    pub(super) fn held_up(&self, lane: &Lane) -> usize {
+        if self.starting || self.call || self.loss < LOSES_A_LOT {
+            return 0;
+        }
+        let overtaken = lane.sent.iter().take_while(|sent| self.is_overtaken(sent));
+        let held_up = overtaken.filter(|sent| sent.at_once).map(|sent| sent.bytes);
+        held_up.sum::<usize>().min(lane.in_flight)
+    }
+
     /// Whether everything sent lately waited in a queue. Allows more on the way if it did not.
     fn queue_shows(
         &mut self,
@@ -310,8 +363,14 @@ impl Link {
         let rate = spread.map(|(bytes, took)| bytes as f64 / took.max(PIECE_TIME).as_secs_f64());
         let fast = rate.filter(|rate| rate * little.as_secs_f64() >= PROOF as f64);
         if let Some(rate) = fast.filter(|_| !queued || !self.measured) {
-            let holds = rate * (min + ACK_DELAY).as_secs_f64();
-            self.window = self.window.max(holds as usize);
+            // Two pieces may come together by chance, so they count only until there is more.
+            let enough = spread.is_some_and(|(bytes, _)| bytes >= PROOF);
+            if enough || !self.proven {
+                let holds = (rate * (min + ACK_DELAY).as_secs_f64()) as usize;
+                let replaces = enough && self.measured && !self.proven;
+                self.window = holds.max(if replaces { FIRST_WINDOW } else { self.window });
+                self.proven = enough;
+            }
             self.measured = true;
         } else if queued {
             return self.count_queued(acked);
@@ -465,6 +524,7 @@ impl Link {
 #[derive(Clone, Copy)]
 pub(super) struct Sent {
     pub(super) id: Key,
+    pub(super) bytes: usize,
     pub(super) at: Instant,
     /// The connection could send it at once, so its round trip is that of the link. TCP holds
     /// the rest back until earlier bytes were acknowledged.
@@ -553,6 +613,7 @@ impl Lane {
         self.in_flight += bytes;
         self.sent.push_back(Sent {
             id,
+            bytes,
             at: now,
             at_once: self.in_flight <= self.flight,
             burst: link.sending(now),
