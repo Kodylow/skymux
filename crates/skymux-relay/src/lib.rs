@@ -19,6 +19,8 @@ mod ws_io;
 
 #[cfg(test)]
 mod carrier_tests;
+#[cfg(test)]
+mod flow_tests;
 
 pub use app::{Admission, App, Guest, NoApp};
 pub use carrier::run_relay;
