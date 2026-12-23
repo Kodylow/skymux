@@ -235,7 +235,7 @@ struct GetBoostPage: View {
                 Button("Flight Pass · $4.99", action: model.buyPass)
                     .buttonStyle(MainButtonStyle())
                     .keyboardShortcut(.defaultAction)
-                Button("Monthly · $14.99 a month", action: model.buyPass)
+                Button("Monthly · $14.99", action: model.buyPass)
                     .buttonStyle(QuietButtonStyle())
                 Button("Use your own server, free") { model.page = .ownServer }
                     .buttonStyle(QuietButtonStyle())
