@@ -20,6 +20,9 @@ command-line options, the relay protocol or the C interface; a patch version won
   failed the security check.
 - The Mac app opens a page in Express from its menu, and "Open in Express" in the Services menu
   opens a link from any app.
+- `skymux connect --whole-mac` sends all of a Mac's traffic through SkyMux and puts the Mac's own
+  proxy settings back when SkyMux stops.
+- `skymux connect` says when the relay stops answering and when it is back.
 - Every release archive includes the licences of the open-source libraries SkyMux is built from.
 
 - Direct Mode on a computer has the same dashboard, speed check, problem report and Wi-Fi sharing
@@ -34,6 +37,8 @@ command-line options, the relay protocol or the C interface; a patch version won
   Intel or AMD chips.
 - A paused or slow download no longer holds up everything else on its connection, and pages open
   sooner while a large download runs.
+- The command line is smaller. `skymux connect` replaces `client` and `direct`, `relay` also covers
+  `relay-ws`, and `pair` replaces `pair-code`. The old names are gone.
 - The relay protocol changed. Update the relay and every device together; if they don't match, the
   device reports it.
 - A refused pairing code now says whether it is unknown, expired, already used or cancelled, and

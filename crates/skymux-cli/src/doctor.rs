@@ -337,9 +337,15 @@ async fn check_this_computer() -> Vec<Check> {
         return vec![if live > 0 {
             Check::ok(APP, "on")
         } else {
+            let why = match status["last_failure"]["reason"].as_str() {
+                Some("pass_rejected") => ": it refused the token or pass",
+                Some("relay_unreachable") => ": it can't be reached",
+                Some("tls_failed") => ": no secure connection could be made",
+                _ => "",
+            };
             Check::problem(
                 APP,
-                "on, but not connected to its relay",
+                format!("on, but not connected to its relay{why}"),
                 "See the relay check above, or restart with `skymux connect --direct`",
             )
         }];
