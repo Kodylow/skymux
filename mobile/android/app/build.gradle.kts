@@ -48,6 +48,8 @@ val hasReleaseSigning = configuredSigningCount == releaseSigningEnv.size
 android {
     namespace = "dev.skymux"
     compileSdk = 36
+    // Use the NDK that built the Rust engine, instead of downloading AGP's default one.
+    providers.environmentVariable("ANDROID_NDK_HOME").orNull?.takeIf { it.isNotBlank() }?.let { ndkPath = it }
 
     defaultConfig {
         applicationId = "dev.skymux"
