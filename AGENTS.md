@@ -51,6 +51,10 @@ denied, all tests, the release build, the C interface and the security checks.
   requests alike. Keep one definition of each security rule, in `skymux-proto`.
 - **Input from the network or the C interface never panics.** Return an error.
 - **Bytes of one stream stay in order.** `FIN` never overtakes that stream's `DATA`.
+- **Code uses only its own layer and the ones below it.** Every crate, and most modules, have a place
+  in `.config/layers.json`, bottom first. When you add a module or crate, add it to that list. Check
+  with `cargo test -p skymux-eval --test layers`. If the check fails, move the code or pass in what
+  it needs; don't reorder the list to get past it.
 - **The Rust side stays Rust.** No Node or TypeScript in the server, client, billing or tools.
 - **A speed claim comes with its evidence:** the exact command, the numbers before and after, and
   the machine. Say what you did not run. Use the `skymux-eval` skill.
