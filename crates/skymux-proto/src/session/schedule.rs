@@ -169,7 +169,10 @@ impl State {
         let waiting = self.ready.iter().any(|streams| !streams.is_empty());
         let late = self.lanes.values().filter_map(Lane::late_at);
         let late = late.filter(|at| waiting && *at > now).min();
-        [late, self.lanes[&lane].report_at]
+        let others = self.lanes.iter().filter(|(other, _)| **other != lane);
+        let silent = others.filter_map(|(_, l)| l.silent_at());
+        let silent = silent.filter(|at| *at > now).min();
+        [late, silent, self.lanes[&lane].report_at]
             .into_iter()
             .flatten()
             .min()
@@ -286,19 +289,7 @@ impl State {
         }
         for level in 0..self.ready.len() {
             if level == PAGE_LEVELS {
-                for _ in 0..self.eager.len() {
-                    let id = self.eager.pop_front().expect("within its length");
-                    if !self.is_wanted(id) {
-                        continue;
-                    }
-                    if self.items[&id].lanes.contains(&lane) {
-                        self.eager.push_back(id);
-                    } else {
-                        return Some(id);
-                    }
-                }
-                // Pages do not wait for a silent carrier behind a download.
-                if let Some(id) = self.stuck(lane, true) {
+                if let Some(id) = self.second_copy(lane, now) {
                     return Some(id);
                 }
             }
@@ -309,13 +300,16 @@ impl State {
             };
             if !self.ready[level].is_empty() && self.occupied(now) >= limit {
                 self.link.round_full = true;
+                return self.second_copy(lane, now);
+            }
+            if !self.ready[level].is_empty() && self.yields(lane, now) {
                 return None;
             }
             if let Some(id) = self.new_piece(level, now, fair, max) {
                 return Some(id);
             }
         }
-        while let Some(id) = self.stuck(lane, false) {
+        while let Some(id) = self.stuck(lane, false, now) {
             if self.is_wanted(id) {
                 return Some(id);
             }
@@ -405,13 +399,45 @@ impl State {
         }
     }
 
-    /// The oldest item that is only on carriers the other end hears nothing from.
-    fn stuck(&self, lane: u32, urgent: bool) -> Option<u64> {
-        if self.lanes[&lane].stalled {
+    /// Leaves new data to a carrier that has less on the way and is ready for more. A connection
+    /// may accept everything at once, and would hold up everything if it froze.
+    fn yields(&mut self, lane: u32, now: Instant) -> bool {
+        let mine = self.lanes[&lane].in_flight;
+        let others = self.lanes.iter_mut().filter(|(other, l)| {
+            **other != lane && !l.writing && !l.is_late(now) && l.in_flight + MIN_PIECE <= mine
+        });
+        let Some((_, other)) = others.min_by_key(|(_, l)| l.in_flight) else {
+            return false;
+        };
+        other.idle = false;
+        other.wake.notify_one();
+        true
+    }
+
+    /// What is worth sending on a second carrier: the start of a stream, or a piece of a page on
+    /// a silent carrier.
+    fn second_copy(&mut self, lane: u32, now: Instant) -> Option<u64> {
+        for _ in 0..self.eager.len() {
+            let id = self.eager.pop_front().expect("within its length");
+            if !self.is_wanted(id) {
+                continue;
+            }
+            if self.items[&id].lanes.contains(&lane) {
+                self.eager.push_back(id);
+            } else {
+                return Some(id);
+            }
+        }
+        self.stuck(lane, true, now)
+    }
+
+    /// The oldest item that is only on silent carriers.
+    fn stuck(&self, lane: u32, urgent: bool, now: Instant) -> Option<u64> {
+        if self.lanes[&lane].is_late(now) {
             return None;
         }
-        let silent = |l: &u32| self.lanes.get(l).is_none_or(|l| l.stalled);
-        let sent = self.lanes.values().filter(|l| l.stalled);
+        let silent = |l: &u32| self.lanes.get(l).is_none_or(|l| l.is_silent(now));
+        let sent = self.lanes.values().filter(|l| l.is_silent(now));
         sent.flat_map(|l| l.sent.iter().map(|sent| sent.id))
             .filter(|id| {
                 self.items.get(id).is_some_and(|item| {

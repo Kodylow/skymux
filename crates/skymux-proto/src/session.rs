@@ -253,8 +253,10 @@ impl Outbox {
                 if !st.lanes.contains_key(&lane) || waiting > MAX_UNACKNOWLEDGED {
                     return false;
                 }
+                st.lanes.get_mut(&lane).expect("checked above").writing = false;
                 st.fill(lane, now, self.fair, out);
                 if !out.is_empty() {
+                    st.lanes.get_mut(&lane).expect("checked above").writing = true;
                     st.wake(1);
                     return true;
                 }

@@ -137,10 +137,8 @@ async fn frozen_carriers_cost_a_round_trip_not_the_stream() {
     let sent = body(1_000_000);
     let near = pair.near.clone();
     let dying = async {
-        // The owner of the carriers notices the silence, and later gives up on some.
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        (0..6).for_each(|lane| near.set_stalled(lane, true));
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        // Nobody notices the silence before this, and three of them are never given up.
+        tokio::time::sleep(Duration::from_secs(8)).await;
         (0..3).for_each(|lane| near.close_lane(lane));
     };
     let (got, (), ()) = tokio::join!(pair.receive(), write(&send, &sent), dying);
@@ -272,6 +270,25 @@ async fn a_short_burst_tells_a_fast_link_from_a_slow_one() {
     // 0.36 Mbps holds 27 KB in 600 ms.
     assert!(limit_after_burst(45_000.0, PROBE_PIECES) <= FIRST_WINDOW * 3 / 2);
     assert_eq!(limit_after_burst(45_000.0, 16), MIN_WINDOW);
+}
+
+#[tokio::test(start_paused = true)]
+async fn connections_that_accept_everything_still_share_a_page() {
+    let outbox = Outbox::new(1 << 24, true);
+    (0..8).for_each(|lane| outbox.open_lane(lane));
+    let page = outbox.stream(1, 1 << 24, None);
+    page.write(body(200_000).into()).unwrap();
+    let mut writers = Vec::new();
+    for lane in 0..8 {
+        let outbox = outbox.clone();
+        writers.push(tokio::spawn(
+            async move { all_from(&outbox, lane).await.len() },
+        ));
+    }
+    for writer in writers {
+        let pieces = writer.await.unwrap();
+        assert!((1..=4).contains(&pieces), "{pieces} on one connection");
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -253,6 +253,8 @@ pub(super) struct Lane {
     pub(super) wake: Arc<Notify>,
     /// Its writer waits for something to send.
     pub(super) idle: bool,
+    /// Its connection has not taken the last frames yet.
+    pub(super) writing: bool,
     /// Frames that must use this carrier.
     pub(super) direct: VecDeque<Frame>,
     /// Counted frames the other end has not acknowledged, oldest first.
@@ -281,6 +283,7 @@ impl Lane {
         Self {
             wake: Arc::default(),
             idle: false,
+            writing: false,
             direct: VecDeque::new(),
             sent: VecDeque::new(),
             acked: 0,
@@ -345,6 +348,16 @@ impl Lane {
 
     pub(super) fn late_at(&self) -> Option<Instant> {
         Some(self.sent.front()?.at + self.patience())
+    }
+
+    /// When to give up waiting for what is on it, if its owner did not notice by then. Later than
+    /// `late_at`, because sending twice costs data.
+    pub(super) fn silent_at(&self) -> Option<Instant> {
+        Some(self.sent.front()?.at + 2 * self.patience())
+    }
+
+    pub(super) fn is_silent(&self, now: Instant) -> bool {
+        self.stalled || self.silent_at().is_some_and(|at| at <= now)
     }
 
     pub(super) fn is_late(&self, now: Instant) -> bool {
