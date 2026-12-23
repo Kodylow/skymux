@@ -10,6 +10,7 @@ mod edge;
 mod origin;
 mod pairing;
 mod pass_auth;
+mod public_tls;
 mod stream;
 mod trusted_proxy;
 mod web;

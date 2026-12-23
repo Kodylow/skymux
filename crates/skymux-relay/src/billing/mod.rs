@@ -28,8 +28,6 @@ pub use http::{handle_billing_request, is_billing_path};
 pub use ledger::AnonAccountRecord;
 pub use stripe_client::{verify_stripe_signature, StripePlanPrice};
 
-pub(crate) use stripe_client::build_rustls_client_config;
-
 use accounts::AccessCache;
 use anyhow::{anyhow, Result};
 use checkout::CachedPlans;

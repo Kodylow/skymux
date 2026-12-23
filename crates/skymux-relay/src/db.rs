@@ -1,5 +1,6 @@
 //! PostgreSQL access shared by everything the relay stores.
 
+use crate::public_tls;
 use anyhow::{anyhow, Context, Result};
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,9 +53,7 @@ impl Database {
             });
             Ok(client)
         } else {
-            let tls = tokio_postgres_rustls::MakeRustlsConnect::new(
-                crate::billing::build_rustls_client_config(),
-            );
+            let tls = tokio_postgres_rustls::MakeRustlsConnect::new(public_tls::client_config());
             let (client, conn) = tokio_postgres::connect(&self.url, tls)
                 .await
                 .context("PostgreSQL TLS connect failed")?;
