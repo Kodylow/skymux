@@ -340,7 +340,11 @@ impl CarrierPool {
     /// Opens a connection to `host` through the relay. It keeps working for as long as any carrier
     /// does.
     pub async fn open_stream(&self, host: &str, port: u16) -> Result<MuxStream> {
-        self.wait_for_carrier().await?;
+        let best = self.wait_for_carrier().await?;
+        if self.is_stalled(&best).await {
+            // They all are, and now someone is waiting.
+            self.redial_now();
+        }
         let (mut stream, reached) = self.streams.open(|id| Frame::open(id, host, port));
         self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
         if !self.config.optimistic_open {

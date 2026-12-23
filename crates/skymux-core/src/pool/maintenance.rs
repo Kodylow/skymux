@@ -280,6 +280,9 @@ impl CarrierPool {
             self.retire(&c).await;
         }
         if !stalled.is_empty() {
+            if answering == 0 && self.streams.count().1 > 0 {
+                self.redial_now();
+            }
             self.carriers_changed.notify_waiters();
         }
         for (id, stall) in stalled {
