@@ -19,7 +19,8 @@ use tracing::warn;
 
 /// The release that the website offers.
 const RELEASE: &str = "/Kodylow/skymux/releases/download/v0.6.8";
-const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_HEAD_BYTES: usize = 16 * 1024;
 const MAX_REDIRECTS: usize = 3;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a tap waits for the first copy to arrive before going to GitHub instead.
@@ -303,24 +304,18 @@ where
 {
     // HTTP/1.0, so the body is never chunked.
     let request = format!(
-        "GET /{path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: skymux-relay\r\nAccept: */*\r\n\r\n"
+        "GET /{path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: skymux-relay\r\nAccept: */*\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(request.as_bytes()).await?;
     stream.flush().await?;
-    let mut raw = Vec::new();
-    stream
-        .take(MAX_FILE_BYTES)
-        .read_to_end(&mut raw)
-        .await
-        // Some servers close without a TLS goodbye. The length check below catches a short file.
-        .or_else(|e| match e.kind() {
-            std::io::ErrorKind::UnexpectedEof => Ok(0),
-            _ => Err(e),
-        })?;
-    let head_end = raw
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .context("no HTTP header in the answer")?;
+    let mut raw = Vec::with_capacity(MAX_HEAD_BYTES);
+    let head_end = loop {
+        if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break end;
+        }
+        ensure!(raw.len() < MAX_HEAD_BYTES, "HTTP header is too long");
+        ensure!(stream.read_buf(&mut raw).await? > 0, "no HTTP header");
+    };
     let head = std::str::from_utf8(&raw[..head_end])?;
     let mut lines = head.split("\r\n");
     let status = lines
@@ -336,9 +331,17 @@ where
     match status {
         "200" => {
             let length: usize = header("content-length").context("no length")?.parse()?;
-            let body = head_end + 4;
-            ensure!(length > 0 && raw.len() - body == length, "incomplete file");
-            Ok(Answer::File(Bytes::from(raw).slice(body..)))
+            ensure!(
+                (1..=MAX_FILE_BYTES).contains(&length),
+                "bad length {length}"
+            );
+            let mut file = raw.split_off(head_end + 4);
+            ensure!(file.len() <= length, "more data than promised");
+            let have = file.len();
+            file.resize(length, 0);
+            // Stops at the promised length, because the file host may keep the connection open.
+            stream.read_exact(&mut file[have..]).await?;
+            Ok(Answer::File(file.into()))
         }
         "301" | "302" | "303" | "307" | "308" => {
             let location = header("location").context("redirect without an address")?;
@@ -375,6 +378,15 @@ mod tests {
         theirs.write_all(answer.as_bytes()).await.unwrap();
         theirs.shutdown().await.unwrap();
         get(&mut ours, "github.com", "file").await
+    }
+
+    #[test]
+    fn the_landing_page_links_to_files_that_exist_here() {
+        let landing = include_str!("landing.html");
+        for download in [&ANDROID, &MAC] {
+            let link = format!("href=\"/download/{}\"", download.name);
+            assert!(landing.contains(&link), "{link}");
+        }
     }
 
     #[test]
@@ -417,10 +429,19 @@ mod tests {
         assert!(head.ends_with("\r\n\r\n"));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_file_is_complete_even_if_the_host_keeps_the_connection_open() {
+        let (mut ours, mut theirs) = tokio::io::duplex(4096);
+        theirs
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfile")
+            .await
+            .unwrap();
+        let answer = timeout(FETCH_TIMEOUT, get(&mut ours, "github.com", "file")).await;
+        assert!(matches!(answer.unwrap().unwrap(), Answer::File(f) if &f[..] == b"file"));
+    }
+
     #[tokio::test]
     async fn a_short_or_missing_file_is_never_offered() {
-        let whole = github_says("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfile").await;
-        assert!(matches!(whole.unwrap(), Answer::File(f) if &f[..] == b"file"));
         let moved = github_says("HTTP/1.1 302 Found\r\nLocation: https://a.test/b\r\n\r\n").await;
         assert!(matches!(moved.unwrap(), Answer::Redirect(to) if to == "https://a.test/b"));
         for bad in [
