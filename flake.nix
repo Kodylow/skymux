@@ -18,9 +18,30 @@
         overlays = [ rust-overlay.overlays.default ];
       }));
 
-      toolchain = pkgs: pkgs.rust-bin.stable.latest.minimal.override {
-        extensions = [ "clippy" "rustfmt" "rust-src" ];
-      };
+      toolchain = pkgs: pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+
+      version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
+
+      # Same revision as scripts/replit-env.sh, which says why it is pinned.
+      cargoGc = pkgs:
+        let
+          rustPlatform = pkgs.makeRustPlatform {
+            cargo = toolchain pkgs;
+            rustc = toolchain pkgs;
+          };
+          src = pkgs.fetchFromGitHub {
+            owner = "leostera";
+            repo = "cargo-gc";
+            rev = "d7a3f3ee0a58355f3446161ddebbf3750f772c83";
+            hash = "sha256-lwP3irWKrquUF62sEuT5IRA4HmdyTA+HCjrWyTnwKMA=";
+          };
+        in rustPlatform.buildRustPackage {
+          pname = "cargo-gc";
+          version = "0.2.0";
+          inherit src;
+          cargoLock.lockFile = "${src}/Cargo.lock";
+          doCheck = false;
+        };
 
       # Explicit Rust source filter so docs/eval/mobile edits never invalidate Crane builds.
       # Includes embedded assets (flight_deck.html) and C-FFI headers (skymux.h).
@@ -47,7 +68,7 @@
           craneLib = (crane.mkLib pkgs).overrideToolchain (toolchain pkgs);
           common = {
             pname = "skymux";
-            version = "0.3.0";
+            inherit version;
             src = source pkgs;
             strictDeps = true;
             nativeBuildInputs = [ pkgs.pkg-config ];
@@ -90,6 +111,7 @@
         default = pkgs.mkShell {
           packages = [
             (toolchain pkgs)
+            (cargoGc pkgs)
             pkgs.pkg-config
             pkgs.cargo-deny
             pkgs.python3
@@ -97,7 +119,7 @@
             pkgs.openssl
           ];
           shellHook = ''
-            echo "SkyMux devShell ready. Run Cargo through cargo-gc: cargo gc build | cargo gc test | ./scripts/gate.sh"
+            echo "SkyMux devShell ready. While editing: ./scripts/gate.sh --fast. Before a pull request: ./scripts/gate.sh"
           '';
         };
       });

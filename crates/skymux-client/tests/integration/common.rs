@@ -1,21 +1,77 @@
-#![allow(dead_code)]
-
+use anyhow::Result;
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_proto::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
     EgressPolicy,
 };
 use skymux_relay::{run_relay, RelayConfig};
+use std::future::{poll_fn, Future};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+/// Reserve a loopback address for a listener that the test starts next.
+///
+/// Ports come from below the kernel's ephemeral range, so an outgoing connection made by another
+/// test can never take the port between this check and the real bind.
 pub async fn free_addr() -> SocketAddr {
-    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    l.local_addr().unwrap()
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let offset = std::process::id()
+            .wrapping_mul(101)
+            .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
+        let port = 10_000 + (offset % 20_000) as u16;
+        if std::net::TcpListener::bind(("0.0.0.0", port)).is_ok() {
+            return SocketAddr::from(([127, 0, 0, 1], port));
+        }
+    }
+}
+
+/// Run a server in the background, returning once its listeners are bound.
+///
+/// The servers under test bind every listener before they first wait for anything, so polling one
+/// once is enough. A server that fails to start fails the test with its own error.
+pub async fn serve(server: impl Future<Output = Result<()>> + Send + 'static) {
+    let mut server = Box::pin(server);
+    let first_poll = poll_fn(|cx| Poll::Ready(server.as_mut().poll(cx))).await;
+    if let Poll::Ready(result) = first_poll {
+        panic!("server stopped during startup: {result:?}");
+    }
+    tokio::spawn(server);
+}
+
+/// Wait until every configured carrier is connected.
+pub async fn wait_for_carriers(pool: &CarrierPool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let metrics = pool.metrics().await;
+        if metrics.healthy_carriers == metrics.target_carriers {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "carriers did not connect: {metrics:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+/// Connect to a listener, retrying briefly while it starts.
+pub async fn connect(addr: SocketAddr) -> TcpStream {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match TcpStream::connect(addr).await {
+            Ok(stream) => return stream,
+            Err(_) if Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Err(e) => panic!("failed to connect to {addr}: {e}"),
+        }
+    }
 }
 
 /// Start a tiny in-process HTTP/1.1 origin server with:
@@ -136,17 +192,7 @@ pub async fn start_header_inspecting_origin() -> (SocketAddr, Arc<std::sync::Mut
 }
 
 pub async fn http_get_raw(addr: SocketAddr, req_raw: &str) -> Vec<u8> {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut s = loop {
-        match TcpStream::connect(addr).await {
-            Ok(stream) => break stream,
-            Err(e) if Instant::now() < deadline => {
-                let _ = e;
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            Err(e) => panic!("failed to connect to {addr}: {e}"),
-        }
-    };
+    let mut s = connect(addr).await;
     s.write_all(req_raw.as_bytes()).await.unwrap();
     let mut out = Vec::new();
     s.read_to_end(&mut out).await.unwrap();
@@ -159,17 +205,7 @@ pub async fn https_request_raw(
     server_name: &str,
     req_raw: &str,
 ) -> Vec<u8> {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let tcp = loop {
-        match TcpStream::connect(addr).await {
-            Ok(stream) => break stream,
-            Err(e) if Instant::now() < deadline => {
-                let _ = e;
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            Err(e) => panic!("failed to connect to {addr}: {e}"),
-        }
-    };
+    let tcp = connect(addr).await;
     let connector = tokio_rustls::TlsConnector::from(tls_cfg);
     let sname = parse_server_name(server_name).unwrap();
     let mut tls = connector.connect(sname, tcp).await.unwrap();
@@ -254,10 +290,7 @@ pub async fn start_test_pool_with_addr(
         zero_knowledge: false,
         ..RelayConfig::default()
     };
-    tokio::spawn(async move {
-        let _ = run_relay(relay_cfg, srv_tls).await;
-    });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    serve(run_relay(relay_cfg, srv_tls)).await;
 
     let cli_tls = build_client_tls_config(
         &tmp.join("ca.crt"),
@@ -281,6 +314,7 @@ pub async fn start_test_pool_with_addr(
         cli_tls,
     )
     .unwrap();
+    wait_for_carriers(&pool).await;
     (tmp, relay_addr, pool)
 }
 

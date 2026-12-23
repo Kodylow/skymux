@@ -1,0 +1,5 @@
+//! Relay integration tests over real sockets, built as one program so they link once.
+
+mod admission;
+mod common;
+mod streams;

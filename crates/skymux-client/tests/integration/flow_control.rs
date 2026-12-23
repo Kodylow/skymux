@@ -1,7 +1,5 @@
-mod common;
-
+use crate::common::{connect, free_addr, loopback_egress_policy, serve, start_test_pool};
 use bytes::Bytes;
-use common::{free_addr, loopback_egress_policy, start_test_pool};
 use skymux_client::{run_client_listeners, ClientListenConfig};
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_proto::{
@@ -10,7 +8,7 @@ use skymux_proto::{
 };
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
 const MIB: usize = 1024 * 1024;
@@ -35,10 +33,9 @@ async fn upload_and_download_on_one_stream_do_not_deadlock() {
         http_listen: http_addr.to_string(),
         ..ClientListenConfig::default()
     };
-    tokio::spawn(async move { run_client_listeners(pool, config).await.unwrap() });
-    tokio::time::sleep(Duration::from_millis(350)).await;
+    serve(run_client_listeners(pool, config)).await;
 
-    let mut sock = TcpStream::connect(http_addr).await.unwrap();
+    let mut sock = connect(http_addr).await;
     let connect = format!("CONNECT {echo_addr} HTTP/1.1\r\nHost: {echo_addr}\r\n\r\n");
     sock.write_all(connect.as_bytes()).await.unwrap();
     let mut reply = Vec::new();

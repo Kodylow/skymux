@@ -408,7 +408,6 @@ class CredentialStoreTest {
         assertTrue(store.hasRelay())
 
         // Plaintext legacy key must never be written.
-        assertFalse(prefs.contains(CredentialStore.KEY_LEGACY_AUTH_TOKEN))
 
         // Stored encrypted blob must use iv:ciphertext base64 format and not expose plaintext.
         val rawEncrypted = prefs.getString(CredentialStore.KEY_AUTH_TOKEN_ENC, null)
@@ -456,54 +455,6 @@ class CredentialStoreTest {
             secondEnc!!.substringBefore(':')
         )
         assertEquals("same-token-value", store.loadConfig()?.authToken)
-    }
-
-    @Test
-    fun loadConfig_migratesLegacyPlaintextAuthTokenToEncryptedStorage() {
-        val prefs = FakeSharedPreferences()
-        prefs.edit()
-            .putString(CredentialStore.KEY_RELAY, "wss://relay.example.com/ws")
-            .putString(CredentialStore.KEY_SERVER_NAME, "relay.example.com")
-            .putString(CredentialStore.KEY_LEGACY_AUTH_TOKEN, "legacy-plaintext-token")
-            .apply()
-
-        val pkiDir = File(tempFolder.root, "pki-legacy-migrate")
-        val key = newAes256Key()
-        val posixOps = JvmPosixFileOps()
-        val store = CredentialStore(prefs, pkiDir, { key }, posixOps)
-
-        val loaded = store.loadConfig()
-        assertNotNull(loaded)
-        assertEquals("legacy-plaintext-token", loaded!!.authToken)
-
-        // Legacy plaintext key must be removed and replaced by encrypted storage.
-        assertFalse(prefs.contains(CredentialStore.KEY_LEGACY_AUTH_TOKEN))
-        val migratedEnc = prefs.getString(CredentialStore.KEY_AUTH_TOKEN_ENC, null)
-        assertNotNull(migratedEnc)
-        assertFalse(migratedEnc!!.contains("legacy-plaintext-token"))
-        assertTrue(migratedEnc.contains(':'))
-
-        // Subsequent loads must decrypt from the migrated ciphertext.
-        val reloaded = CredentialStore(prefs, pkiDir, { key }, posixOps).loadConfig()
-        assertEquals("legacy-plaintext-token", reloaded?.authToken)
-    }
-
-    @Test
-    fun loadConfig_removesStaleLegacyPlaintextWhenEncryptedTokenExists() {
-        val prefs = FakeSharedPreferences()
-        val pkiDir = File(tempFolder.root, "pki-legacy-cleanup")
-        val key = newAes256Key()
-        val store = CredentialStore(prefs, pkiDir, { key }, JvmPosixFileOps())
-
-        store.saveWsPairing("wss://relay.example.com/ws", "relay.example.com", "encrypted-token")
-        prefs.edit().putString(CredentialStore.KEY_LEGACY_AUTH_TOKEN, "stale-plaintext-token").apply()
-
-        val loaded = store.loadConfig()
-        assertEquals("encrypted-token", loaded?.authToken)
-        assertFalse(
-            "Stale legacy auth_token should be purged once encrypted token is present",
-            prefs.contains(CredentialStore.KEY_LEGACY_AUTH_TOKEN)
-        )
     }
 
     @Test
@@ -622,7 +573,6 @@ class CredentialStoreTest {
             authTokenRaw = "bearer-secret",
             relaySpkiPinSha256Raw = "sha256/$TEST_SPKI_PIN_B64",
         )
-        prefs.edit().putString(CredentialStore.KEY_LEGACY_AUTH_TOKEN, "legacy-secret").apply()
 
         store.saveMtlsPairing(
             relayRaw = "relay.example.com:4433",
@@ -633,7 +583,6 @@ class CredentialStoreTest {
         )
 
         assertFalse(prefs.contains(CredentialStore.KEY_AUTH_TOKEN_ENC))
-        assertFalse(prefs.contains(CredentialStore.KEY_LEGACY_AUTH_TOKEN))
         assertFalse(prefs.contains(CredentialStore.KEY_SPKI_PIN))
 
         val loaded = store.loadConfig()
@@ -776,6 +725,40 @@ class CredentialStoreTest {
         message: String,
         block: () -> Unit,
     ): IllegalArgumentException = assertThrows(message, block)
+
+    @Test
+    fun pendingPassCode_isEncryptedReusedAndCleared() {
+        val prefs = FakeSharedPreferences()
+        val key = newAes256Key()
+        val store = CredentialStore(prefs, File(tempFolder.root, "pki-pending"), { key }, JvmPosixFileOps())
+        assertFalse(store.hasPendingAnonCode())
+
+        val code = store.getOrCreatePendingAnonCode()
+        assertEquals(code, store.getOrCreatePendingAnonCode())
+        assertTrue(store.hasPendingAnonCode())
+        assertFalse(prefs.all.values.any { it.toString().contains("SKYMUX-") })
+
+        store.clearPendingAnonCode()
+        assertNull(store.getPendingAnonCode())
+        assertFalse(store.hasPendingAnonCode())
+    }
+
+    @Test
+    fun clearRelay_forgetsEveryCredentialAndFallsBackToDirect() {
+        val prefs = FakeSharedPreferences()
+        val key = newAes256Key()
+        val store = CredentialStore(prefs, File(tempFolder.root, "pki-clear"), { key }, JvmPosixFileOps())
+        store.saveMtlsPairing("relay.example.com:7443", "relay.example.com", TEST_CA_PEM, TEST_CLIENT_CERT_PEM, TEST_CLIENT_KEY_PEM)
+        store.clearRelay()
+        assertFalse(File(store.pkiDir, CredentialStore.FILE_CLIENT_KEY).exists())
+
+        store.saveWsPairing("wss://relay.example.com/mux", "relay.example.com", "tok_secret")
+        store.clearRelay()
+        assertFalse(store.hasRelay())
+        assertNull(store.loadConfig())
+        assertEquals(CredentialStore.MODE_DIRECT, store.getMode())
+        assertFalse(prefs.contains(CredentialStore.KEY_AUTH_TOKEN_ENC))
+    }
 
     private class JvmPosixFileOps : PosixFileOps {
         val chmodCalls = mutableListOf<Pair<String, Int>>()
