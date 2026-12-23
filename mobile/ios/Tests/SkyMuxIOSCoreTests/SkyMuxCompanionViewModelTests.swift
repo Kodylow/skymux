@@ -388,7 +388,8 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         try saveServer()
         tunnel.move(to: .connected)
         tunnel.answers[.speedCheck] = Data("""
-        {"baseline_direct":{"ok":3,"p50_ms":2100.0},"skymux_socks_e2e":{"ok":3,"p50_ms":1000.0}}
+        {"baseline_direct":{"ok":3,"total":3,"bytes":900,"p50_ms":2100.0},
+         "skymux_socks_e2e":{"ok":3,"total":3,"bytes":900,"p50_ms":1000.0}}
         """.utf8)
         model.checkSpeed()
         XCTAssertEqual(model.speedCheck?.headline, "Pages start 2.1× sooner with SkyMux.")
@@ -398,5 +399,16 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         XCTAssertNil(model.speedCheck)
         XCTAssertTrue(model.speedCheckFailed)
         XCTAssertFalse(model.isCheckingSpeed)
+    }
+
+    func testSpeedCheckClaimsNothingWithoutDataOrAfterAFailedRound() {
+        let good = SkyMuxSpeedCheck.Sample(ok: 3, total: 3, bytes: 900, p50Ms: 2100)
+        let empty = SkyMuxSpeedCheck.Sample(ok: 3, total: 3, bytes: 0, p50Ms: 0.5)
+        let partial = SkyMuxSpeedCheck.Sample(ok: 2, total: 3, bytes: 600, p50Ms: 500)
+        for (direct, skymux) in [(good, empty), (good, partial), (empty, good), (partial, good)] {
+            let check = SkyMuxSpeedCheck(baselineDirect: direct, withSkyMux: skymux)
+            XCTAssertEqual(check.headline, "The check couldn't be completed. Try again in a moment.")
+        }
+        XCTAssertEqual(SkyMuxSpeedCheck.timeLabel(empty), "No result")
     }
 }

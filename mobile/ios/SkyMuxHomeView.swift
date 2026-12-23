@@ -205,7 +205,7 @@ private struct SkyMuxSpeedCheckRow: View {
                 SkyMuxValueLine(title: "Without SkyMux", value: SkyMuxSpeedCheck.timeLabel(check.baselineDirect))
                 SkyMuxValueLine(title: "With SkyMux", value: SkyMuxSpeedCheck.timeLabel(check.withSkyMux))
             } else if model.speedCheckFailed {
-                Text("The check didn't finish. Try again in a moment.")
+                Text("The check couldn't be completed. Try again in a moment.")
                     .font(.subheadline)
                     .foregroundColor(SkyColor.inkMuted)
             }
