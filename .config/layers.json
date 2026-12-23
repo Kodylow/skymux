@@ -19,7 +19,7 @@
     },
     "skymux-eval": {
       "layer": "Products",
-      "modules": [["lib"], ["curl"], ["geo_sim"], ["origin_fixtures"], ["bench"], ["ffi_check"], ["preview"], ["security_check"]]
+      "modules": [["lib"], ["curl"], ["geo_sim"], ["origin_fixtures"], ["perf"], ["bench"], ["ffi_check"], ["preview"], ["security_check"]]
     },
     "skymux-ffi": {
       "layer": "Products",
