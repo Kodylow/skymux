@@ -29,7 +29,7 @@ public struct ServerAddress: Equatable, Sendable {
     }
 }
 
-/// The 6-digit code from `skymux pair-code`.
+/// The 6-digit code from `skymux pair`.
 public enum SixDigitCode {
     /// "482917" and "482 917" both become "482-917" while typing.
     public static func format(_ text: String) -> String {

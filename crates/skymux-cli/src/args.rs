@@ -1,10 +1,11 @@
+use crate::config::resolve_secret_value;
 use clap::{Parser, Subcommand};
 use skymux_relay::{
     DEFAULT_DNS_CACHE_MAX_ENTRIES, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER,
     DEFAULT_MAX_EDGE_RESPONSE_BYTES, MAX_ALLOWED_CONNECTIONS, MAX_ALLOWED_DNS_CACHE_ENTRIES,
     MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER, MAX_ALLOWED_EDGE_RESPONSE_BYTES,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 macro_rules! everyday_commands {
     () => {
@@ -15,8 +16,8 @@ macro_rules! everyday_commands {
   forget          Remove the saved relay from this computer
 
 Run your own relay
-  relay-ws        Start a relay that phones and laptops can use
-  pair-code       Get a 6-digit code to connect a device
+  relay           Start a relay that phones and laptops can use
+  pair            Get a 6-digit code to connect a device
 "
     };
 }
@@ -24,18 +25,14 @@ Run your own relay
 const EVERYDAY_HELP: &str = concat!(
     everyday_commands!(),
     "
-Run `skymux help` for every command, or `skymux connect -h` for one."
+Run `skymux help` for every command, and `skymux connect --help` for every option."
 );
 
 const FULL_HELP: &str = concat!(
     everyday_commands!(),
     "
 Advanced
-  direct          Turn SkyMux on without a relay, for scripts and apps
-  client          Turn SkyMux on with every setting exposed
-  relay           Start a relay that uses certificates instead of a token
-  keygen          Create the certificates for `relay`
-  pair            Write a setup file for the phone apps
+  keygen          Create certificates, for a relay that uses them instead of a token
 
 SkyMux development
   eval-geo        Benchmark against a simulated 600 ms satellite link
@@ -124,7 +121,8 @@ pub(crate) fn parse_nonzero_port(raw: &str) -> std::result::Result<u16, String> 
     Ok(port)
 }
 
-#[derive(clap::Args, Debug, Clone)]
+#[derive(clap::Args)]
+#[command(next_help_heading = "Limits")]
 pub(crate) struct RelayLimitsArgs {
     /// Maximum concurrent client carrier connections accepted by the relay
     #[arg(
@@ -132,6 +130,7 @@ pub(crate) struct RelayLimitsArgs {
         env = "SKYMUX_MAX_CONNECTIONS",
         default_value_t = DEFAULT_MAX_CONNECTIONS,
         value_parser = parse_max_connections,
+        hide_short_help = true,
     )]
     pub(crate) max_connections: usize,
 
@@ -141,6 +140,7 @@ pub(crate) struct RelayLimitsArgs {
         env = "SKYMUX_MAX_EDGE_REQUESTS_PER_CARRIER",
         default_value_t = DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER,
         value_parser = parse_max_edge_requests_per_carrier,
+        hide_short_help = true,
     )]
     pub(crate) max_edge_requests_per_carrier: usize,
 
@@ -150,6 +150,7 @@ pub(crate) struct RelayLimitsArgs {
         env = "SKYMUX_MAX_EDGE_RESPONSE_BYTES",
         default_value_t = DEFAULT_MAX_EDGE_RESPONSE_BYTES,
         value_parser = parse_max_edge_response_bytes,
+        hide_short_help = true,
     )]
     pub(crate) max_edge_response_bytes: usize,
 
@@ -159,8 +160,61 @@ pub(crate) struct RelayLimitsArgs {
         env = "SKYMUX_DNS_CACHE_MAX_ENTRIES",
         default_value_t = DEFAULT_DNS_CACHE_MAX_ENTRIES,
         value_parser = parse_dns_cache_max_entries,
+        hide_short_help = true,
     )]
     pub(crate) dns_cache_max_entries: usize,
+}
+
+/// The relay's shared secret.
+#[derive(clap::Args)]
+pub(crate) struct TokenArgs {
+    /// The relay's token, or a pass code (the variable or the file keep it out of your shell history)
+    #[arg(long, env = "SKYMUX_AUTH_TOKEN", hide_env_values = true)]
+    pub(crate) auth_token: Option<String>,
+    /// Read the token from a file
+    #[arg(long, env = "SKYMUX_AUTH_TOKEN_FILE")]
+    pub(crate) auth_token_file: Option<PathBuf>,
+}
+
+impl TokenArgs {
+    pub(crate) fn resolve(&self) -> anyhow::Result<Option<String>> {
+        resolve_secret_value(
+            self.auth_token.clone(),
+            self.auth_token_file.clone(),
+            "auth-token",
+        )
+    }
+}
+
+/// Certificates from `skymux keygen`, for relays that use them instead of a token.
+#[derive(clap::Args)]
+#[command(next_help_heading = "Certificates instead of a token")]
+pub(crate) struct CertArgs {
+    /// Certificate authority file, ca.crt
+    #[arg(long, requires_all = ["cert", "key"], hide_short_help = true)]
+    ca_cert: Option<PathBuf>,
+    /// This side's certificate: relay.crt on the relay, client.crt on a device
+    #[arg(long, requires_all = ["ca_cert", "key"], hide_short_help = true)]
+    cert: Option<PathBuf>,
+    /// This side's key: relay.key on the relay, client.key on a device
+    #[arg(long, requires_all = ["ca_cert", "cert"], hide_short_help = true)]
+    key: Option<PathBuf>,
+}
+
+pub(crate) struct Certs<'a> {
+    pub(crate) ca_cert: &'a Path,
+    pub(crate) cert: &'a Path,
+    pub(crate) key: &'a Path,
+}
+
+impl CertArgs {
+    pub(crate) fn get(&self) -> Option<Certs<'_>> {
+        Some(Certs {
+            ca_cert: self.ca_cert.as_deref()?,
+            cert: self.cert.as_deref()?,
+            key: self.key.as_deref()?,
+        })
+    }
 }
 
 /// Options of `skymux connect`.
@@ -169,24 +223,17 @@ pub(crate) struct ConnectArgs {
     /// A 6-digit code, a skymux://pair link in quotes, or a relay address
     #[arg(value_name = "CODE|LINK|RELAY")]
     pub(crate) target: Option<String>,
-    /// Relay address, such as https://relay.example.com
+    /// Relay address, such as https://relay.example.com (host:port with certificates)
     #[arg(long)]
     pub(crate) relay: Option<String>,
-    /// Token or pass code for the relay (SKYMUX_AUTH_TOKEN or --auth-token-file keep it out of your shell history)
-    #[arg(long, env = "SKYMUX_AUTH_TOKEN", hide_env_values = true)]
-    pub(crate) auth_token: Option<String>,
-    /// Read the token from a file
-    #[arg(long, env = "SKYMUX_AUTH_TOKEN_FILE")]
-    pub(crate) auth_token_file: Option<PathBuf>,
+    #[command(flatten)]
+    pub(crate) token: TokenArgs,
     /// Remember --relay and its token for next time (codes and links are always remembered)
-    #[arg(long)]
+    #[arg(long, conflicts_with = "ca_cert")]
     pub(crate) save: bool,
     /// Go without a relay, even if one is saved
-    #[arg(long, conflicts_with_all = ["target", "relay", "save"])]
+    #[arg(long, conflicts_with_all = ["target", "relay", "save", "ca_cert"])]
     pub(crate) direct: bool,
-    /// How many connections to keep open to the relay
-    #[arg(long, default_value_t = 8, value_parser = parse_carriers)]
-    pub(crate) carriers: usize,
     /// Address for the SOCKS5 proxy
     #[arg(long, default_value = "127.0.0.1:1080")]
     pub(crate) socks_listen: String,
@@ -196,6 +243,172 @@ pub(crate) struct ConnectArgs {
     /// Address for the dashboard and automatic proxy setup
     #[arg(long, default_value = "127.0.0.1:19840")]
     pub(crate) control_listen: String,
+    /// How many connections to keep open to the relay
+    #[arg(long, default_value_t = 8, value_parser = parse_carriers, hide_short_help = true)]
+    pub(crate) carriers: usize,
+    /// Address for the edge proxy, which lets the relay read plain requests (off by default)
+    #[arg(long, hide_short_help = true)]
+    pub(crate) accel_listen: Option<String>,
+    #[command(flatten)]
+    pub(crate) sharing: SharingArgs,
+    #[command(flatten)]
+    pub(crate) certs: CertArgs,
+    /// Name in the relay's certificate
+    #[arg(long, default_value = "localhost", hide_short_help = true)]
+    pub(crate) server_name: String,
+}
+
+/// Options for letting other devices use this computer's SkyMux.
+#[derive(clap::Args)]
+#[command(next_help_heading = "Sharing with other devices")]
+pub(crate) struct SharingArgs {
+    /// Listen on every network address, with a proxy password
+    #[arg(long, hide_short_help = true)]
+    pub(crate) lan_share: bool,
+    /// Proxy login as username:password (created for you when sharing)
+    #[arg(
+        long,
+        env = "SKYMUX_PROXY_AUTH",
+        hide_env_values = true,
+        hide_short_help = true
+    )]
+    pub(crate) proxy_auth: Option<String>,
+    /// Read the proxy login from a file
+    #[arg(long, env = "SKYMUX_PROXY_AUTH_FILE", hide_short_help = true)]
+    pub(crate) proxy_auth_file: Option<PathBuf>,
+    /// Token for the dashboard, required when it is shared
+    #[arg(
+        long,
+        env = "SKYMUX_CONTROL_TOKEN",
+        hide_env_values = true,
+        hide_short_help = true
+    )]
+    pub(crate) control_auth_token: Option<String>,
+    /// Read the dashboard token from a file
+    #[arg(long, env = "SKYMUX_CONTROL_TOKEN_FILE", hide_short_help = true)]
+    pub(crate) control_auth_token_file: Option<PathBuf>,
+    /// Certificate for serving the dashboard over HTTPS
+    #[arg(
+        long,
+        env = "SKYMUX_CONTROL_TLS_CERT",
+        requires = "control_tls_key",
+        hide_short_help = true
+    )]
+    pub(crate) control_tls_cert: Option<PathBuf>,
+    /// Key for serving the dashboard over HTTPS
+    #[arg(
+        long,
+        env = "SKYMUX_CONTROL_TLS_KEY",
+        requires = "control_tls_cert",
+        hide_short_help = true
+    )]
+    pub(crate) control_tls_key: Option<PathBuf>,
+    /// Share the dashboard without HTTPS, for example behind an HTTPS proxy
+    #[arg(long, hide_short_help = true)]
+    pub(crate) allow_insecure_control_http: bool,
+}
+
+/// Options of `skymux relay`.
+#[derive(clap::Args)]
+pub(crate) struct RelayArgs {
+    /// Address to listen on (default: port $PORT or 8080 with a token, 8444 with certificates)
+    #[arg(long, env = "SKYMUX_LISTEN")]
+    pub(crate) listen: Option<String>,
+    #[command(flatten)]
+    pub(crate) token: TokenArgs,
+    #[command(flatten)]
+    pub(crate) certs: CertArgs,
+    /// Let the relay read edge requests, log hosts, and reach ports other than 443
+    #[arg(
+        long,
+        env = "SKYMUX_ALLOW_EDGE_TLS",
+        help_heading = "Access",
+        hide_short_help = true
+    )]
+    pub(crate) allow_edge_tls: bool,
+    /// Extra certificate authority for edge requests (needs --allow-edge-tls)
+    #[arg(long, help_heading = "Access", hide_short_help = true)]
+    pub(crate) edge_ca_cert: Option<PathBuf>,
+    /// Let devices reach the relay's private network
+    #[arg(long, help_heading = "Access", hide_short_help = true)]
+    pub(crate) allow_private: bool,
+    /// Let devices reach the relay's own localhost (testing only)
+    #[arg(long, help_heading = "Access", hide_short_help = true)]
+    pub(crate) allow_loopback: bool,
+    /// Seconds to remember DNS answers (needs --allow-edge-tls)
+    #[arg(
+        long,
+        default_value_t = 60,
+        help_heading = "Limits",
+        hide_short_help = true
+    )]
+    pub(crate) dns_cache_ttl: u64,
+    /// Largest TCP segment to send, in bytes
+    #[arg(
+        long,
+        default_value_t = 1280,
+        help_heading = "Limits",
+        hide_short_help = true
+    )]
+    pub(crate) mss: u32,
+    #[command(flatten)]
+    pub(crate) limits: RelayLimitsArgs,
+}
+
+/// Options of `skymux pair`.
+#[derive(clap::Args)]
+pub(crate) struct PairArgs {
+    /// Relay address, such as https://relay.example.com (default: the relay on this computer)
+    #[arg(long)]
+    pub(crate) relay: Option<String>,
+    #[command(flatten)]
+    pub(crate) token: TokenArgs,
+    /// Address that devices use, when it isn't the one in --relay
+    #[arg(long, conflicts_with = "bundle")]
+    pub(crate) address: Option<String>,
+    /// Print a JSON setup file instead of a code. It holds the token or certificates
+    #[arg(long, requires = "relay")]
+    pub(crate) bundle: bool,
+    /// Write the setup file here, readable only by you
+    #[arg(long, requires = "bundle")]
+    pub(crate) out: Option<PathBuf>,
+    /// Folder with the certificates from `skymux keygen`
+    #[arg(
+        long,
+        default_value = "./pki",
+        requires = "bundle",
+        hide_short_help = true
+    )]
+    pub(crate) pki_dir: PathBuf,
+    /// Name in the relay's certificate
+    #[arg(
+        long,
+        default_value = "localhost",
+        requires = "bundle",
+        hide_short_help = true
+    )]
+    pub(crate) server_name: String,
+    /// How many connections the device should keep open
+    #[arg(long, default_value_t = 8, value_parser = parse_carriers, requires = "bundle", hide_short_help = true)]
+    pub(crate) carriers: usize,
+}
+
+/// Options of `skymux doctor`.
+#[derive(clap::Args)]
+pub(crate) struct DoctorArgs {
+    /// Relay to check instead of the saved one
+    #[arg(long)]
+    pub(crate) relay: Option<String>,
+    #[command(flatten)]
+    pub(crate) token: TokenArgs,
+    /// Print the results as JSON
+    #[arg(long)]
+    pub(crate) json: bool,
+    #[command(flatten)]
+    pub(crate) certs: CertArgs,
+    /// Name in the relay's certificate
+    #[arg(long, default_value = "localhost", hide_short_help = true)]
+    pub(crate) server_name: String,
 }
 
 fn parse_carriers(raw: &str) -> std::result::Result<usize, String> {
@@ -223,250 +436,25 @@ pub(crate) enum Cmd {
         sans: Vec<String>,
     },
 
-    /// Run the ground Linux mTLS relay server
-    Relay {
-        /// Address to listen on
-        #[arg(long, default_value = "0.0.0.0:8444")]
-        listen: String,
-        /// Certificate authority file
-        #[arg(long)]
-        ca_cert: PathBuf,
-        /// Relay certificate file
-        #[arg(long)]
-        cert: PathBuf,
-        /// Relay key file
-        #[arg(long)]
-        key: PathBuf,
-        /// Let devices reach the relay's own localhost (testing only)
-        #[arg(long, default_value_t = false)]
-        allow_loopback: bool,
-        /// Let devices reach the relay's private network
-        #[arg(long, default_value_t = false)]
-        allow_private: bool,
-        /// Seconds to remember DNS answers (needs --allow-edge-tls)
-        #[arg(long, default_value_t = 60)]
-        dns_cache_ttl: u64,
-        /// Send taps and page loads ahead of downloads
-        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
-        priority_scheduling: bool,
-        /// Largest TCP segment to send, in bytes
-        #[arg(long, default_value_t = 1280)]
-        mss: u32,
-        /// Extra certificate authority for edge requests
-        #[arg(long)]
-        edge_ca_cert: Option<PathBuf>,
-        /// Explicitly opt in to 1-RTT Edge TLS termination, DNS caching, unrestricted egress ports, and peer/host logging (disabled by default)
-        #[arg(long, env = "SKYMUX_ALLOW_EDGE_TLS", default_value_t = false)]
-        allow_edge_tls: bool,
-        /// Force blind zero-knowledge mode (enabled by default unless --allow-edge-tls is set)
-        #[arg(long, env = "SKYMUX_ZERO_KNOWLEDGE", default_value_t = false)]
-        zero_knowledge: bool,
-        #[command(flatten)]
-        limits: RelayLimitsArgs,
-    },
+    /// Start a relay for your devices
+    ///
+    /// With a token, serves WebSockets over plain HTTP; put an HTTPS proxy or host in front.
+    /// With certificates, serves TLS itself. Either way it can't read your traffic unless you
+    /// add --allow-edge-tls.
+    Relay(RelayArgs),
 
-    /// Run a WebSocket relay (for Replit Reserved VM or behind HTTPS-only airline firewalls)
-    RelayWs {
-        /// Listen address (overrides PORT env var; defaults to 0.0.0.0:$PORT or 0.0.0.0:8080)
-        #[arg(long, env = "SKYMUX_WS_LISTEN")]
-        listen: Option<String>,
-        /// Bearer auth token (prefer SKYMUX_AUTH_TOKEN env var or --auth-token-file to keep secrets out of process args)
-        #[arg(long, env = "SKYMUX_AUTH_TOKEN", hide_env_values = true)]
-        auth_token: Option<String>,
-        /// Read bearer auth token from a file (recommended over passing --auth-token on the command line)
-        #[arg(long, env = "SKYMUX_AUTH_TOKEN_FILE")]
-        auth_token_file: Option<PathBuf>,
-        /// Let devices reach the relay's own localhost (testing only)
-        #[arg(long, default_value_t = false)]
-        allow_loopback: bool,
-        /// Let devices reach the relay's private network
-        #[arg(long, default_value_t = false)]
-        allow_private: bool,
-        /// Seconds to remember DNS answers (needs --allow-edge-tls)
-        #[arg(long, default_value_t = 60)]
-        dns_cache_ttl: u64,
-        /// Send taps and page loads ahead of downloads
-        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
-        priority_scheduling: bool,
-        /// Largest TCP segment to send, in bytes
-        #[arg(long, default_value_t = 1280)]
-        mss: u32,
-        /// Extra certificate authority for edge requests
-        #[arg(long)]
-        edge_ca_cert: Option<PathBuf>,
-        /// Explicitly opt in to 1-RTT Edge TLS termination and non-zero-knowledge logging (disabled by default)
-        #[arg(long, env = "SKYMUX_ALLOW_EDGE_TLS", default_value_t = false)]
-        allow_edge_tls: bool,
-        /// Force blind zero-knowledge mode (enabled by default for relay-ws unless --allow-edge-tls is set)
-        #[arg(long, env = "SKYMUX_ZERO_KNOWLEDGE", default_value_t = false)]
-        zero_knowledge: bool,
-        #[command(flatten)]
-        limits: RelayLimitsArgs,
-    },
-
-    /// Run the local client (SOCKS5 + HTTP CONNECT + 1-RTT Edge Gateway + Flight Deck UI)
-    Client {
-        /// Relay address: wss://relay.example.com/mux, or host:port with certificates
-        #[arg(long)]
-        relay: String,
-        /// Name in the relay's certificate
-        #[arg(long, default_value = "localhost")]
-        server_name: String,
-        /// Certificate authority file (relays that use certificates)
-        #[arg(long)]
-        ca_cert: Option<PathBuf>,
-        /// Client certificate file
-        #[arg(long)]
-        cert: Option<PathBuf>,
-        /// Client key file
-        #[arg(long)]
-        key: Option<PathBuf>,
-        /// Relay bearer auth token (prefer SKYMUX_AUTH_TOKEN env var or --auth-token-file)
-        #[arg(long, env = "SKYMUX_AUTH_TOKEN", hide_env_values = true)]
-        auth_token: Option<String>,
-        /// Read relay bearer auth token from a file (keeps secrets out of process args)
-        #[arg(long, env = "SKYMUX_AUTH_TOKEN_FILE")]
-        auth_token_file: Option<PathBuf>,
-        /// Allow sending bearer auth token over plaintext ws:// (local testing only)
-        #[arg(long, default_value_t = false)]
-        allow_insecure_ws: bool,
-        /// How many connections to keep open to the relay
-        #[arg(long, default_value_t = 12)]
-        carriers: usize,
-        /// Address for the SOCKS5 proxy
-        #[arg(long, default_value = "127.0.0.1:1080")]
-        socks_listen: String,
-        /// Address for the HTTP proxy
-        #[arg(long, default_value = "127.0.0.1:8080")]
-        http_listen: String,
-        /// Address for the edge proxy, which lets the relay read plain requests (off by default)
-        #[arg(long)]
-        accel_listen: Option<String>,
-        /// Address for the dashboard (off by default)
-        #[arg(long)]
-        control_listen: Option<String>,
-        /// Proxy credentials (`username:password`) for SOCKS5 RFC 1929 and HTTP Proxy-Authorization.
-        /// Auto-generated per session when --lan-share or a non-loopback proxy address is used without explicit credentials.
-        #[arg(long, env = "SKYMUX_PROXY_AUTH", hide_env_values = true)]
-        proxy_auth: Option<String>,
-        /// Read proxy credentials (`username:password`) from a file (keeps secrets out of process args)
-        #[arg(long, env = "SKYMUX_PROXY_AUTH_FILE")]
-        proxy_auth_file: Option<PathBuf>,
-        /// Bearer token protecting sensitive Flight Deck / control routes (required for non-loopback control_listen)
-        #[arg(long, env = "SKYMUX_CONTROL_TOKEN", hide_env_values = true)]
-        control_auth_token: Option<String>,
-        /// Read control server bearer token from a file (keeps secrets out of process args)
-        #[arg(long, env = "SKYMUX_CONTROL_TOKEN_FILE")]
-        control_auth_token_file: Option<PathBuf>,
-        /// PEM certificate chain for HTTPS on the control listener (dedicated server cert or existing PKI server cert; requires --control-tls-key)
-        #[arg(long, env = "SKYMUX_CONTROL_TLS_CERT")]
-        control_tls_cert: Option<PathBuf>,
-        /// PEM private key for HTTPS on the control listener (requires --control-tls-cert)
-        #[arg(long, env = "SKYMUX_CONTROL_TLS_KEY")]
-        control_tls_key: Option<PathBuf>,
-        /// Allow serving plaintext HTTP on a non-loopback control listener (e.g. behind a TLS reverse proxy)
-        #[arg(long, default_value_t = false)]
-        allow_insecure_control_http: bool,
-        /// Cabin Hub mode: bind SOCKS5/HTTP/Flight Deck on 0.0.0.0 with mandatory proxy authentication
-        #[arg(long, default_value_t = false)]
-        lan_share: bool,
-        /// Send the first data before the relay confirms a connection
-        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
-        optimistic_open: bool,
-        /// Send taps and page loads ahead of downloads
-        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
-        priority_scheduling: bool,
-        /// Replace connections that stop answering
-        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
-        blackhole_watchdog: bool,
-    },
-
-    /// Run Direct Mode: steadier Wi-Fi with no relay (local DNS cache + retried connections)
-    Direct {
-        /// Address for the SOCKS5 proxy (this computer only)
-        #[arg(long, default_value = "127.0.0.1:1080")]
-        socks_listen: String,
-        /// Address for the HTTP proxy (this computer only)
-        #[arg(long, default_value = "127.0.0.1:8080")]
-        http_listen: String,
-        /// Address for the JSON status endpoint, such as 127.0.0.1:19840 (off by default)
-        #[arg(long)]
-        control_listen: Option<String>,
-    },
+    /// Get a 6-digit code to connect a device
+    Pair(PairArgs),
 
     /// Find out why SkyMux isn't working
     ///
-    /// Checks the Wi-Fi, the relay, its token, and this computer's ports and proxy settings.
-    /// For a relay that uses certificates, give --ca-cert, --cert and --key; the report is JSON.
-    Doctor {
-        /// Relay to check instead of the saved one
-        #[arg(long)]
-        relay: Option<String>,
-        /// Token to check instead of the saved one
-        #[arg(long, env = "SKYMUX_AUTH_TOKEN", hide_env_values = true)]
-        auth_token: Option<String>,
-        /// Read the token from a file
-        #[arg(long, env = "SKYMUX_AUTH_TOKEN_FILE")]
-        auth_token_file: Option<PathBuf>,
-        /// Print the results as JSON
-        #[arg(long)]
-        json: bool,
-        /// Name in the relay's certificate
-        #[arg(long, default_value = "localhost")]
-        server_name: String,
-        /// Certificate authority file from `skymux keygen`
-        #[arg(long, requires_all = ["relay", "cert", "key"])]
-        ca_cert: Option<PathBuf>,
-        /// Client certificate file
-        #[arg(long, requires = "ca_cert")]
-        cert: Option<PathBuf>,
-        /// Client key file
-        #[arg(long, requires = "ca_cert")]
-        key: Option<PathBuf>,
-    },
+    /// Checks the Wi-Fi, the relay, how it lets you in, and this computer's ports and proxy.
+    Doctor(DoctorArgs),
 
     /// Turn macOS proxy settings on, and always restore what was there before
     MacosProxy {
         #[command(subcommand)]
         action: MacosProxyAction,
-    },
-
-    /// Generate a single copy-pasteable JSON pairing bundle for the Android/iOS app
-    Pair {
-        /// Relay address: wss://relay.example.com/mux, or host:port with certificates
-        #[arg(long)]
-        relay: String,
-        /// Name in the relay's certificate
-        #[arg(long, default_value = "localhost")]
-        server_name: String,
-        /// Folder with the certificates from `skymux keygen`
-        #[arg(long, default_value = "./pki")]
-        pki_dir: PathBuf,
-        /// Relay token
-        #[arg(long, env = "SKYMUX_AUTH_TOKEN", hide_env_values = true)]
-        auth_token: Option<String>,
-        /// Read bearer auth token from a file (keeps secrets out of process args)
-        #[arg(long, env = "SKYMUX_AUTH_TOKEN_FILE")]
-        auth_token_file: Option<PathBuf>,
-        /// How many connections to keep open to the relay
-        #[arg(long, default_value_t = 8)]
-        carriers: usize,
-        /// Write the pairing JSON bundle to a file with owner-only (0600) permissions instead of stdout
-        #[arg(long)]
-        out: Option<PathBuf>,
-    },
-
-    /// Issue a 6-digit one-time pairing code and skymux://pair magic link from a live WebSocket relay
-    PairCode {
-        /// Relay address, such as https://relay.example.com (default: the relay running on this computer)
-        #[arg(long)]
-        relay: Option<String>,
-        /// Relay token
-        #[arg(long, env = "SKYMUX_AUTH_TOKEN", hide_env_values = true)]
-        auth_token: Option<String>,
-        /// Read bearer auth token from a file (keeps secrets out of process args)
-        #[arg(long, env = "SKYMUX_AUTH_TOKEN_FILE")]
-        auth_token_file: Option<PathBuf>,
     },
 
     /// High-speed native Rust HTTP/1.1 origin for throughput & concurrency benchmarks
@@ -567,6 +555,7 @@ pub(crate) enum MacosProxyAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_env::{EnvGuard, ENV_LOCK};
     use clap::CommandFactory;
 
     #[test]
@@ -600,75 +589,53 @@ mod tests {
 
     #[test]
     fn printed_and_scripted_command_lines_keep_parsing() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for line in [
             // checkout_success.html
             "skymux connect --relay wss://relay.example.com/mux --auth-token CODE",
-            // SkyMuxMenuBarApp.swift
-            "skymux direct --socks-listen 127.0.0.1:1080 --http-listen 127.0.0.1:8080 --control-listen 127.0.0.1:19840",
-            "skymux client --relay wss://r.example/mux --carriers 8 --control-listen 127.0.0.1:19840",
+            // The Mac app
+            "skymux connect --direct --socks-listen 127.0.0.1:1080 --http-listen 127.0.0.1:8080 --control-listen 127.0.0.1:19840",
+            "skymux connect --relay wss://r.example/mux --carriers 8 --control-listen 127.0.0.1:19840",
             "skymux macos-proxy on",
-            // README.md and security_check
+            // docs/self-hosting.md
+            "skymux relay --listen 127.0.0.1:5000 --auth-token-file relay-token",
+            "skymux relay --listen 0.0.0.0:443 --ca-cert ca.crt --cert relay.crt --key relay.key",
+            "skymux pair --relay https://relay.example.com --auth-token-file relay-token",
+            "skymux pair --relay http://127.0.0.1:8000 --address 203.0.113.7",
+            "skymux pair --bundle --relay r.example:443 --server-name r.example --pki-dir pki --out pair.json",
             "skymux doctor --relay r.example:443 --server-name r.example --ca-cert a --cert b --key c",
-            "skymux pair-code --relay https://relay.example.com",
         ] {
             let parsed = Cli::try_parse_from(line.split(' '));
             assert!(parsed.is_ok(), "{line}: {}", parsed.err().unwrap());
         }
     }
-    use crate::test_env::{EnvGuard, ENV_LOCK};
 
     #[test]
-    fn relay_and_relay_ws_reject_zero_and_out_of_range_limits() {
+    fn half_a_set_of_certificates_is_refused() {
+        for cmd in ["connect", "relay", "doctor"] {
+            let line = ["skymux", cmd, "--ca-cert", "ca.crt", "--cert", "x.crt"];
+            assert!(Cli::try_parse_from(line).is_err(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn relay_limits_reject_zero_and_out_of_range() {
         let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let bad_cases: &[(&str, String)] = &[
-            ("--max-connections", "0".to_string()),
-            ("--max-connections", "-1".to_string()),
-            ("--max-connections", "abc".to_string()),
-            (
-                "--max-connections",
-                (MAX_ALLOWED_CONNECTIONS + 1).to_string(),
-            ),
-            ("--max-edge-requests-per-carrier", "0".to_string()),
+        for (flag, max) in [
+            ("--max-connections", MAX_ALLOWED_CONNECTIONS),
             (
                 "--max-edge-requests-per-carrier",
-                (MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER + 1).to_string(),
+                MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER,
             ),
-            ("--max-edge-response-bytes", "0".to_string()),
-            (
-                "--max-edge-response-bytes",
-                (MAX_ALLOWED_EDGE_RESPONSE_BYTES + 1).to_string(),
-            ),
-            ("--dns-cache-max-entries", "0".to_string()),
-            (
-                "--dns-cache-max-entries",
-                (MAX_ALLOWED_DNS_CACHE_ENTRIES + 1).to_string(),
-            ),
-        ];
-
-        for (flag, val) in bad_cases {
-            let res_relay = Cli::try_parse_from([
-                "skymux",
-                "relay",
-                "--ca-cert",
-                "ca.crt",
-                "--cert",
-                "relay.crt",
-                "--key",
-                "relay.key",
-                flag,
-                val,
-            ]);
-            assert!(res_relay.is_err(), "relay should reject {flag}={val}");
-
-            let res_ws = Cli::try_parse_from([
-                "skymux",
-                "relay-ws",
-                "--auth-token",
-                "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e",
-                flag,
-                val,
-            ]);
-            assert!(res_ws.is_err(), "relay-ws should reject {flag}={val}");
+            ("--max-edge-response-bytes", MAX_ALLOWED_EDGE_RESPONSE_BYTES),
+            ("--dns-cache-max-entries", MAX_ALLOWED_DNS_CACHE_ENTRIES),
+        ] {
+            for bad in ["0", "-1", "abc", &(max + 1).to_string()] {
+                let res = Cli::try_parse_from(["skymux", "relay", flag, bad]);
+                assert!(res.is_err(), "relay should reject {flag}={bad}");
+            }
+            let res = Cli::try_parse_from(["skymux", "relay", flag, &max.to_string()]);
+            assert!(res.is_ok(), "relay should accept {flag}={max}");
         }
     }
 
@@ -681,58 +648,20 @@ mod tests {
             ("SKYMUX_MAX_EDGE_RESPONSE_BYTES", "262144"),
             ("SKYMUX_DNS_CACHE_MAX_ENTRIES", "256"),
         ]);
+        let limits = |line: &[&str]| match Cli::try_parse_from(line).unwrap().cmd {
+            Cmd::Relay(args) => args.limits,
+            _ => panic!("unexpected command"),
+        };
 
-        let parsed_ws = Cli::try_parse_from([
-            "skymux",
-            "relay-ws",
-            "--auth-token",
-            "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e",
-            "--max-connections",
-            "500",
-        ]);
-        let parsed_relay = Cli::try_parse_from([
-            "skymux",
-            "relay",
-            "--ca-cert",
-            "ca.crt",
-            "--cert",
-            "relay.crt",
-            "--key",
-            "relay.key",
-        ]);
+        let from_env = limits(&["skymux", "relay"]);
+        assert_eq!(from_env.max_connections, 400);
+        assert_eq!(from_env.max_edge_requests_per_carrier, 24);
+        assert_eq!(from_env.max_edge_response_bytes, 262_144);
+        assert_eq!(from_env.dns_cache_max_entries, 256);
+        let flag = limits(&["skymux", "relay", "--max-connections", "500"]);
+        assert_eq!(flag.max_connections, 500);
 
-        // Also verify invalid env var value is rejected
         std::env::set_var("SKYMUX_MAX_CONNECTIONS", "0");
-        let parsed_bad_env = Cli::try_parse_from([
-            "skymux",
-            "relay-ws",
-            "--auth-token",
-            "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e",
-        ]);
-
-        match parsed_ws.unwrap().cmd {
-            Cmd::RelayWs { limits, .. } => {
-                assert_eq!(limits.max_connections, 500); // CLI flag overrides env var
-                assert_eq!(limits.max_edge_requests_per_carrier, 24);
-                assert_eq!(limits.max_edge_response_bytes, 262_144);
-                assert_eq!(limits.dns_cache_max_entries, 256);
-            }
-            _ => panic!("unexpected command"),
-        }
-
-        match parsed_relay.unwrap().cmd {
-            Cmd::Relay { limits, .. } => {
-                assert_eq!(limits.max_connections, 400);
-                assert_eq!(limits.max_edge_requests_per_carrier, 24);
-                assert_eq!(limits.max_edge_response_bytes, 262_144);
-                assert_eq!(limits.dns_cache_max_entries, 256);
-            }
-            _ => panic!("unexpected command"),
-        }
-
-        assert!(
-            parsed_bad_env.is_err(),
-            "zero SKYMUX_MAX_CONNECTIONS env var should be rejected"
-        );
+        assert!(Cli::try_parse_from(["skymux", "relay"]).is_err());
     }
 }

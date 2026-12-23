@@ -294,7 +294,7 @@ struct OwnServerPage: View {
 
     var body: some View {
         SubPage(title: "Connect your server", back: { model.page = .getBoost }) {
-            Text("Run `skymux pair-code` on your server. It prints a 6-digit code.")
+            Text("Run `skymux pair` on your server. It prints a 6-digit code.")
                 .fixedSize(horizontal: false, vertical: true)
             LabeledField(label: "Server address", prompt: "relay.example.com", text: $model.serverDraft)
                 .focused($focus, equals: .server)

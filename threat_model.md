@@ -11,7 +11,7 @@ Cargo workspace:
 - `skymux-net` — mTLS PKI helpers, certificate pinning, rate limits, and the SSRF
   `EgressPolicy`.
 - `skymux-core` — the client carrier pool / scheduler / metrics.
-- `skymux-relay` — the ground relay (mTLS `relay` and WebSocket `relay-ws`) that
+- `skymux-relay` — the ground relay (`skymux relay`: a WebSocket relay with a token, or mTLS with certificates) that
   performs the actual egress to the public internet.
 - `skymux-client` — local SOCKS5 (`:1080`), HTTP CONNECT (`:8080`), 1-RTT Zstd
   "Edge" accelerator, and a local **control API** (`:19840`) that backs the
@@ -32,7 +32,7 @@ mode from `SKYMUX_MODE`/deployment env:
 
 ## Assets
 
-- **Operator token** (`SKYMUX_AUTH_TOKEN`) — authorizes `relay-ws`, mints pairing
+- **Operator token** (`SKYMUX_AUTH_TOKEN`) — authorizes the token relay, mints pairing
   codes, reads bug reports, and is the key that device tokens are derived from.
   Compromise turns the relay into an open proxy for the attacker.
 - **Device tokens** (`skd1.<id>.<mac>`) — what a paired device receives. They open
@@ -44,7 +44,7 @@ mode from `SKYMUX_MODE`/deployment env:
 - **mTLS PKI** — CA + relay/client key pairs generated privately in `.cache/`.
 - **User tunneled traffic** — end-to-end TLS is preserved for `:1080`/`:8080`;
   the relay sees destination host/port (and, for Edge mode, terminates TLS to the
-  origin unless `--zero-knowledge`).
+  origin, which only happens with `--allow-edge-tls`).
 - **The relay host's own network** — loopback / RFC1918 / link-local / cloud
   metadata reachable from the relay or client host; protected by `EgressPolicy`.
 - **Operational telemetry** — metrics, carrier state, A/B probe results, and the
@@ -56,11 +56,11 @@ mode from `SKYMUX_MODE`/deployment env:
   reachable surface in demo modes. Enforces a strict method+path allowlist and
   forwards a fixed set of GET read paths plus `POST /diagnostics/probe?rounds=3`
   to the loopback control API.
-- **Public internet → `relay-ws` (`0.0.0.0:$PORT`)** — production relay. A WS
+- **Public internet → token relay (`0.0.0.0:$PORT`)** — production relay. A WS
   upgrade requires the operator token, a device token, or an active pass. Without
   one a caller reaches the public pages, billing routes, `POST /pair/claim` and
   `POST /debug/report`.
-- **Front proxy → `relay-ws`** — TLS normally ends at a proxy, so every socket comes
+- **Front proxy → token relay** — TLS normally ends at a proxy, so every socket comes
   from one address. The relay believes `X-Forwarded-For` only from proxies listed in
   `SKYMUX_TRUSTED_PROXIES` (addresses, CIDR ranges, or `private`), and takes the
   right-most entry that is not itself a listed proxy. `hops:N` trusts a number of
@@ -124,7 +124,7 @@ clear text. That mode is off by default.
 Every caller-influenced outbound connection from the relay, and every diagnostics
 probe, must pass `EgressPolicy` on all resolved addresses and then dial one of those
 addresses without resolving again. That ordering is what defeats DNS rebinding. The
-default zero-knowledge relay allows port 443 only; port 25 always needs an explicit
+default blind relay allows port 443 only; port 25 always needs an explicit
 opt-in.
 
 ### Denial of Service

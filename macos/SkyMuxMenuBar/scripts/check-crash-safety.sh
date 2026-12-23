@@ -35,7 +35,7 @@ SWIFT
 swiftc -o "$work/fetch" "$work/fetch.swift"
 
 start_helper() {
-  "$skymux" direct --socks-listen 127.0.0.1:1080 --http-listen 127.0.0.1:8080 \
+  "" connect --direct --socks-listen 127.0.0.1:1080 --http-listen 127.0.0.1:8080 \
     --control-listen 127.0.0.1:19840 > "$work/helper.log" 2>&1 &
   helper=$!
   curl --noproxy '*' -s --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null "$pac"

@@ -60,7 +60,7 @@ struct BoostService {
             throw SetupError(message: "\(server.host) isn't a SkyMux server. Check the address.")
         }
         guard answer.ok, let key = answer.auth_token, !key.isEmpty else {
-            throw SetupError(message: "That code is wrong or has expired. Run skymux pair-code for a new one.")
+            throw SetupError(message: "That code is wrong or has expired. Run skymux pair for a new one.")
         }
         let url = server.connectionURL(path: answer.ws_path)
         return (BoostServer(kind: .own, host: server.host, url: url), key)
