@@ -41,6 +41,9 @@ mode from `SKYMUX_MODE`/deployment env:
   operator token; rotate it and pair them again.
 - **Pass codes** (`SKYMUX-…`) — bearer credentials for the paid relay. The relay
   stores only a SHA-256 hash.
+- **Problem reports** — what people send from the apps, scrubbed of credentials and
+  stored without the sender's address. Kept in PostgreSQL when `DATABASE_URL` is set,
+  otherwise in memory. Deleted after 30 days, and only the 500 newest are kept.
 - **mTLS PKI** — CA + relay/client key pairs generated privately in `.cache/`.
 - **User tunneled traffic** — end-to-end TLS is preserved for `:1080`/`:8080`;
   the relay sees destination host/port (and, for Edge mode, terminates TLS to the
@@ -144,8 +147,10 @@ opt-in.
 
 Express pages cost the relay more than tunnels do. Each is limited to 20 seconds of
 loading, 4 MiB per file and 4 MiB sent, at most 32 are held at once, and page work uses at
-most one thread per core. The 32 are shared by everyone on the relay, so one person with
-a valid pass can use them up and deny Express, though not tunnels, to others.
+most one thread per core. One pass holds at most four of those pages, on all of its
+connections together. A client signed in with the operator's own token or a certificate
+gets four per connection, so such clients can still use up all 32 and deny Express, though
+not tunnels, to others.
 
 Request sizes, connection counts and the total time to send a request are bounded.
 Unauthenticated callers still share the relay's connection cap with signed-in users.

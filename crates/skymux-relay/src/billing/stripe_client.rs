@@ -1,4 +1,5 @@
 use super::now_unix_secs;
+use crate::public_tls;
 use anyhow::{anyhow, Context, Result};
 use ring::hmac;
 use rustls_pki_types::ServerName;
@@ -176,16 +177,6 @@ pub fn verify_stripe_signature(payload: &[u8], sig_header: &str, secret: &str) -
     Ok(())
 }
 
-pub(crate) fn build_rustls_client_config() -> rustls::ClientConfig {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .expect("default TLS versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth()
-}
-
 async fn https_request(
     method: &str,
     host: &str,
@@ -198,7 +189,7 @@ async fn https_request(
         let tcp = TcpStream::connect((host, 443))
             .await
             .with_context(|| format!("TCP connect to {host}:443 failed"))?;
-        let tls_cfg = Arc::new(build_rustls_client_config());
+        let tls_cfg = Arc::new(public_tls::client_config());
         let connector = TlsConnector::from(tls_cfg);
         let server_name = ServerName::try_from(host.to_string())
             .map_err(|_| anyhow!("invalid TLS hostname: {host}"))?;

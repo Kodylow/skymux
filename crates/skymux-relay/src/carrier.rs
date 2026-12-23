@@ -2,7 +2,7 @@ use crate::auth::{IpAuthRateLimiter, WindowCounter};
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::{edge_error_frame, run_edge_request, OriginFetcher};
-use crate::express;
+use crate::express::{self, Owner};
 use crate::origin::EdgeUpstream;
 use crate::stream::{
     run_target_stream, InteractiveRegistry, StreamFlow, StreamHandle, UpstreamMsg,
@@ -210,7 +210,10 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
         let config = config.clone();
         let dns_cache = dns_cache.clone();
         let auth_limiter = auth_limiter.clone();
-        let active_interactive = interactive.for_client(peer_ip);
+        let client = Client {
+            active_interactive: interactive.for_client(peer_ip),
+            owner: Owner::new(None),
+        };
 
         tokio::spawn(async move {
             let _conn_permit = conn_permit;
@@ -222,8 +225,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
                 Ok(Ok(tls)) => {
                     auth_limiter.record_success(peer_ip).await;
                     if let Err(e) =
-                        handle_carrier(tls, edge_tls, config.clone(), dns_cache, active_interactive)
-                            .await
+                        handle_carrier(tls, edge_tls, config.clone(), dns_cache, client).await
                     {
                         if !config.zero_knowledge {
                             debug!(%peer, error = %e, "carrier ended");
@@ -256,12 +258,20 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
     }
 }
 
+/// Who is at the other end of a carrier.
+#[derive(Clone)]
+pub(crate) struct Client {
+    /// Loading streams of everyone at the client's address.
+    pub(crate) active_interactive: Arc<AtomicUsize>,
+    pub(crate) owner: Owner,
+}
+
 pub(crate) async fn handle_carrier<S>(
     stream: S,
     edge_tls: Arc<EdgeUpstream>,
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
-    active_interactive: Arc<AtomicUsize>,
+    client: Client,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -412,7 +422,7 @@ where
                     let hi = hi_tx.clone();
                     let lo = lo_tx.clone();
                     let map_ref = streams.clone();
-                    let inter_ref = active_interactive.clone();
+                    let inter_ref = client.active_interactive.clone();
 
                     let task_flow = flow.clone();
                     let abort = stream_tasks.spawn(async move {
@@ -532,6 +542,7 @@ where
                         hi_tx: hi_tx.clone(),
                         lo_tx: lo_tx.clone(),
                         credit: flow.send_credit.clone(),
+                        owner: client.owner.clone(),
                     };
                     let (origin, map_ref) = (origin.clone(), streams.clone());
                     let abort = stream_tasks.spawn(async move {
