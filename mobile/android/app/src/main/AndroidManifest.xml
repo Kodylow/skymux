@@ -44,6 +44,13 @@
         <activity android:name=".ConsentActivity" android:exported="false" />
         <activity android:name=".DetailsActivity" android:exported="false" />
         <activity android:name=".RecordActivity" android:exported="false" />
+        <activity android:name=".ExpressActivity" android:exported="true" android:label="@string/express_share">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
         <activity android:name=".ReportActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".SettingsActivity" android:exported="false" />
         <activity android:name=".SpeedCheckActivity" android:exported="false" />

@@ -75,6 +75,7 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
     private var tunnel: FakeTunnel!
     private var pairing: FakePairing!
     private var network: FakeNetwork!
+    private var expressChecks: [String] = []
     private var clock = Date(timeIntervalSince1970: 0)
     private var model: SkyMuxCompanionViewModel!
 
@@ -105,6 +106,10 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
             tunnelController: tunnel,
             pairingClient: pairing,
             networkCheck: network,
+            checkExpress: { [unowned self] relay, completion in
+                self.expressChecks.append(relay)
+                completion(true)
+            },
             now: { [unowned self] in self.clock }
         )
         model.loadInitialState()
@@ -396,6 +401,32 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         model.setBoost(true)
         XCTAssertTrue(model.isConnectingServer)
         XCTAssertFalse(model.isBoostOn)
+    }
+
+    // MARK: - Express pages
+
+    func testExpressIsOfferedOnlyWhileBoostWorksAndAskedOnce() throws {
+        try saveServer()
+        tunnel.move(to: .connected)
+        answerStatus(healthy: 0)
+        XCTAssertFalse(model.offersExpress)
+        answerStatus(healthy: 8)
+        answerStatus(healthy: 8)
+        XCTAssertTrue(model.offersExpress)
+        XCTAssertEqual(expressChecks, ["wss://relay.example.com/mux"])
+        model.setOn(false)
+        XCTAssertFalse(model.offersExpress)
+    }
+
+    func testReadsExpressSupportFromTheServer() {
+        XCTAssertEqual(
+            SkyMuxExpress.healthURL(relay: "wss://relay.example.com:8443/mux?a=1")?.absoluteString,
+            "https://relay.example.com:8443/health"
+        )
+        XCTAssertNil(SkyMuxExpress.healthURL(relay: "relay.example.com:4433"))
+        XCTAssertTrue(SkyMuxExpress.isOffered(health: Data(#"{"ok":true,"express_pages":true}"#.utf8)))
+        XCTAssertFalse(SkyMuxExpress.isOffered(health: Data(#"{"ok":true}"#.utf8)))
+        XCTAssertFalse(SkyMuxExpress.isOffered(health: Data("<html>".utf8)))
     }
 
     // MARK: - Speed check

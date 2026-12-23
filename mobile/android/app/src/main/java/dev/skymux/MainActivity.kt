@@ -65,6 +65,7 @@ class MainActivity : Page() {
         onTap(R.id.boost_row) { open(BoostActivity::class.java) }
         onTap(R.id.speed_row) { open(SpeedCheckActivity::class.java) }
         onTap(R.id.record_row) { open(RecordActivity::class.java) }
+        onTap(R.id.express_row) { open(ExpressActivity::class.java) }
         onTap(R.id.details_row) { open(DetailsActivity::class.java) }
         onTap(R.id.crash_report) { open(ReportActivity::class.java) }
         onTap(R.id.crash_dismiss) {
@@ -249,6 +250,8 @@ class MainActivity : Page() {
             else -> getString(R.string.boost_for_slow)
         }
         row.opensScreen = !isSetUp
+        // Rows that can't work right now would only be in the way.
+        findViewById<View>(R.id.express_row).show(state == HomeState.BOOST && Express.isAllowed(store.relayAddress()))
         rendering = true
         boostSwitch.show(isSetUp)
         boostSwitch.isChecked = boost
@@ -259,6 +262,7 @@ class MainActivity : Page() {
     private fun onChange(state: HomeState) {
         if (state == lastState) return
         lastState = state
+        if (state == HomeState.BOOST) Express.askServer(store.relayAddress()) { refresh() }
         val working = state == HomeState.ON || state == HomeState.BOOST || state == HomeState.SLOW
         if (state == HomeState.REFUSED || state == HomeState.BOOST_FAILED || state == HomeState.RECONNECTING) refreshPass()
         if (!announceResult || !(working || state.failed)) return
