@@ -250,7 +250,6 @@ class SkyMuxVpnService : VpnService() {
             put("mtu", VPN_MTU)
             // Link-local servers need an interface name, which the engine doesn't take.
             put("dns_servers", JSONArray(dns.filterNot { it.isLinkLocalAddress }.map { it.hostAddress }))
-            put("direct_hosts", JSONArray(FlightDetector.PORTAL_HOSTS))
         }.toString()
     }
 

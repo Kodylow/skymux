@@ -205,7 +205,7 @@ pub(crate) fn attach_tun(fd: OwnedFd, options: &str) -> anyhow::Result<()> {
         RunningBackend::Relay(pool) => (Some(pool.clone()), Arc::new(DirectAccelerator::new())),
         RunningBackend::Direct(accel) => (None, accel.clone()),
     };
-    let traffic = Arc::new(AppTraffic::new(relay, direct, options.direct_hosts));
+    let traffic = Arc::new(AppTraffic::new(relay, direct));
     let config = TunConfig {
         mtu: options.mtu,
         dns_servers: options.dns_servers,

@@ -1,0 +1,139 @@
+import AppKit
+import SkyMuxKit
+import SwiftUI
+import XCTest
+@testable import SkyMuxMenuBar
+
+final class MemorySecrets: SecretStore {
+    var values: [Secret: String] = [:]
+    func read(_ secret: Secret) -> String? { values[secret] }
+    func write(_ value: String, to secret: Secret) -> Bool { values[secret] = value; return true }
+    func remove(_ secret: Secret) { values[secret] = nil }
+}
+
+/// Draws every screen in light and dark. Set SKYMUX_SCREENSHOTS to a folder to keep them.
+@MainActor
+final class ScreenTests: XCTestCase {
+    private let own = BoostServer(kind: .own, host: "relay.example.com", url: "wss://relay.example.com/mux")
+    private var defaults: UserDefaults!
+    private let secrets = MemorySecrets()
+
+    override func setUp() async throws {
+        defaults = UserDefaults(suiteName: "skymux-tests-\(UUID().uuidString)")
+    }
+
+    private func model(
+        _ state: ConnectionState, _ page: Page = .main, boost: BoostServer? = nil, pass: Pass? = nil,
+        status: HelperStatus? = nil
+    ) -> AppModel {
+        .preview(state, page: page, boost: boost, pass: pass, status: status, secrets: secrets, defaults: defaults)
+    }
+
+    func testEveryScreenDraws() throws {
+        let flightPass = Pass(expires: Date().addingTimeInterval(21.5 * 3600))
+        let status = HelperStatus(live: 8, target: 8, delayMs: 612, backupFirst: 19, replaced: 3)
+        var screens: [(String, AppModel)] = [
+            ("off", model(.off)),
+            ("connecting", model(.connecting)),
+            ("on", model(.on, status: status)),
+            ("boost", model(.boost, boost: .skymux, pass: flightPass, status: status)),
+            ("slow", model(.slow, status: status)),
+            ("reconnecting", model(.reconnecting)),
+            ("sign-in", model(.signIn)),
+            ("no-internet", model(.noInternet)),
+            ("failed", model(.failed(.noConnection))),
+            ("failed-locked", model(.failed(.networkSettingsLocked))),
+            ("welcome", model(.off, .welcome)),
+            ("get-boost", model(.off, .getBoost)),
+            ("pass-code", model(.off, .passCode)),
+            ("own-server", model(.off, .ownServer)),
+            ("details", model(.boost, .details, boost: own, status: status)),
+            ("settings", model(.boost, .settings, boost: .skymux, pass: flightPass)),
+        ]
+        let ended = model(.on, boost: .skymux, pass: Pass(expires: .distantPast), status: status)
+        ended.notice = .passEnded
+        screens.append(("pass-ended", ended))
+        let checked = model(.on, status: status)
+        checked.previewSpeedCheck(.done(SpeedCheck(without: [2100, 2000, 2200], with: [1000, 990, 1010])!))
+        screens.append(("speed-check", checked))
+        let express = model(.boost, boost: own, status: status)
+        express.previewExpress()
+        XCTAssertTrue(express.offersExpress)
+        screens.append(("express", express))
+
+        for (name, model) in screens {
+            for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+                let image = try draw(RootView(model: model), appearance)
+                XCTAssertEqual(image.size.width, 320, name)
+                XCTAssertLessThan(image.size.height, 620, "\(name) would not fit a small laptop screen")
+                try save(image, "\(name)-\(appearance == .aqua ? "light" : "dark")")
+            }
+        }
+    }
+
+    func testMenuBarMarksAreTemplatesAndAllDiffer() throws {
+        let drawn = try MenuBarMark.allCases.map { mark -> Data in
+            let image = WingMark.menuBarImage(mark)
+            XCTAssertTrue(image.isTemplate)
+            return try XCTUnwrap(image.tiffRepresentation)
+        }
+        XCTAssertEqual(Set(drawn).count, drawn.count)
+        let strip = HStack(spacing: 12) {
+            ForEach(Array(MenuBarMark.allCases.enumerated()), id: \.offset) {
+                Image(nsImage: WingMark.menuBarImage($0.element))
+            }
+        }.padding(8)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            try save(try draw(strip, appearance), "menu-bar-marks-\(appearance == .aqua ? "light" : "dark")")
+        }
+    }
+
+    func testALinkOnlyFillsInTheForm() {
+        let model = AppModel(secrets: secrets, defaults: defaults)
+        model.open(SetupLink("skymux://pair?relay=relay.example.com&code=482917")!)
+        XCTAssertEqual(model.page, .ownServer)
+        XCTAssertEqual(model.codeDraft, "482-917")
+        XCTAssertNil(model.boostServer)
+    }
+
+    func testExpressExplainsWhyALinkDidNotOpen() async {
+        let model = model(.on)
+        let openedText = await model.openInExpress("no link here")
+        XCTAssertFalse(openedText)
+        XCTAssertEqual(model.notice, .expressNeedsLink)
+        let openedLink = await model.openInExpress("https://example.com")
+        XCTAssertFalse(openedLink)
+        XCTAssertEqual(model.notice, .expressNeedsBoost)
+    }
+
+    private func draw(_ view: some View, _ name: NSAppearance.Name) throws -> NSImage {
+        let host = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
+        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: name)
+        window.contentView = host
+        host.setFrameSize(host.fittingSize)
+        window.setContentSize(host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let size = host.bounds.size
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        bitmap.size = size
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let image = NSImage(size: size)
+        image.addRepresentation(bitmap)
+        return image
+    }
+
+    private func save(_ image: NSImage, _ name: String) throws {
+        guard let folder = ProcessInfo.processInfo.environment["SKYMUX_SCREENSHOTS"] else { return }
+        let bitmap = try XCTUnwrap(image.representations.first as? NSBitmapImageRep)
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let url = URL(fileURLWithPath: folder)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try png.write(to: url.appendingPathComponent(name + ".png"))
+    }
+}

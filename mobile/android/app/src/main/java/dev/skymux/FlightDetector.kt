@@ -140,7 +140,7 @@ object FlightDetector {
     )
 
     /** Airline sign-in and portal hosts that must be reached directly, never through the tunnel. */
-    val PORTAL_HOSTS: List<String> = listOf(
+    val PORTAL_BYPASS_HOSTS: List<String> = listOf(
         "southwestwifi.com",
         "deltawifi.com",
         "wifi.delta.com",
@@ -159,11 +159,7 @@ object FlightDetector {
         "panasonic.aero",
         "pacwisp.net",
         "inflight.onair.aero",
-        "connectivitycheck.gstatic.com",
-    )
-
-    /** [PORTAL_HOSTS] as Android's proxy setting wants them, where a subdomain needs its own entry. */
-    val PORTAL_BYPASS_HOSTS: List<String> = PORTAL_HOSTS.flatMap { listOf(it, "*.$it") }
+    ).flatMap { listOf(it, "*.$it") } + "connectivitycheck.gstatic.com"
 
     /** Check run while the app is open. */
     fun detect(): FlightContext = check(network = null, nameProvider = true).flight

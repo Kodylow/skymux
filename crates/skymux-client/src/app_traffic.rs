@@ -2,7 +2,8 @@
 
 use crate::app_stream::AppStream;
 use crate::direct::DirectAccelerator;
-use crate::proxy::bridge::bridge_stream;
+use crate::pac::SIGN_IN_HOSTS;
+use crate::proxy::Route;
 use anyhow::Result;
 use skymux_core::CarrierPool;
 use std::collections::HashSet;
@@ -27,25 +28,17 @@ pub struct AppTraffic {
     direct: Arc<DirectAccelerator>,
     relay_takes_any_port: bool,
     relay_down: AtomicBool,
-    /// Hosts that only the plane's own network can reach, such as the Wi-Fi sign-in page.
-    /// Each covers its subdomains.
-    direct_hosts: Vec<String>,
     /// Hosts found to be on board after the relay could not reach them.
     learned: Mutex<HashSet<String>>,
 }
 
 impl AppTraffic {
-    pub fn new(
-        relay: Option<Arc<CarrierPool>>,
-        direct: Arc<DirectAccelerator>,
-        direct_hosts: Vec<String>,
-    ) -> Self {
+    pub fn new(relay: Option<Arc<CarrierPool>>, direct: Arc<DirectAccelerator>) -> Self {
         Self {
             relay,
             direct,
             relay_takes_any_port: false,
             relay_down: AtomicBool::new(false),
-            direct_hosts,
             learned: Mutex::default(),
         }
     }
@@ -65,17 +58,21 @@ impl AppTraffic {
             } else {
                 RELAY_WAIT
             };
-            let opened = tokio::time::timeout(wait, pool.open_stream(host, port)).await;
+            let opened = tokio::time::timeout(wait, pool.dial(host, port)).await;
             self.relay_down
                 .store(!matches!(opened, Ok(Ok(_))), Ordering::Relaxed);
             if let Ok(Ok(stream)) = opened {
-                return bridge_stream(app, stream, pool.clone(), host, port, None).await;
+                let route = pool.clone();
+                return route.tunnel(app, Vec::new(), stream, host, port).await;
             }
         }
-        let (reader, writer) = app.into_halves();
-        match self.direct.dial_hedged(host, port).await {
-            Ok(upstream) => Ok(self.direct.bridge((reader, writer), upstream).await?),
+        match self.direct.dial(host, port).await {
+            Ok(site) => {
+                let route = self.direct.clone();
+                route.tunnel(app, Vec::new(), site, host, port).await
+            }
             Err(e) => {
+                let (reader, writer) = app.into_halves();
                 S::reset(reader, writer);
                 Err(e)
             }
@@ -115,11 +112,11 @@ impl AppTraffic {
     }
 
     fn goes_direct(&self, host: &str) -> bool {
-        let listed = self.direct_hosts.iter().any(|known| {
-            host.strip_suffix(known.as_str())
+        let signs_in = SIGN_IN_HOSTS.iter().any(|known| {
+            host.strip_suffix(known)
                 .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
         });
-        listed
+        signs_in
             || self
                 .learned
                 .lock()

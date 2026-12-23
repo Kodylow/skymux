@@ -199,9 +199,7 @@ mod tests {
 
         let _guard = lock_ffi_tests();
         skymux_stop();
-        let options =
-            CString::new(r#"{"mtu": 1500, "dns_servers": ["192.0.2.1"], "direct_hosts": []}"#)
-                .unwrap();
+        let options = CString::new(r#"{"mtu": 1500, "dns_servers": ["192.0.2.1"]}"#).unwrap();
         assert_ne!(unsafe { skymux_attach_tun(-1, options.as_ptr()) }, 0);
 
         let (tun, peer) = UnixStream::pair().unwrap();

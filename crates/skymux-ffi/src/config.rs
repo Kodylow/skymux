@@ -60,7 +60,6 @@ impl Drop for FfiConfig {
 pub(crate) struct TunOptions {
     pub(crate) mtu: usize,
     pub(crate) dns_servers: Vec<IpAddr>,
-    pub(crate) direct_hosts: Vec<String>,
 }
 
 pub(crate) fn parse_tun_options(json: &str) -> anyhow::Result<TunOptions> {

@@ -40,11 +40,10 @@ int32_t skymux_start(const char *config_json);
  * closes it on failure, on skymux_stop() and when skymux_start() replaces the engine. On Android
  * pass the result of ParcelFileDescriptor.detachFd().
  *
- * options_json: UTF-8 JSON object with all of these keys:
+ * options_json: UTF-8 JSON object with both of these keys:
  * {
  *   "mtu": 1500,
- *   "dns_servers": ["192.0.2.53"],       the network's own, for unusual record types only
- *   "direct_hosts": ["wifi.example.com"] never sent to the relay, with their subdomains
+ *   "dns_servers": ["192.0.2.53"]   the network's own, for unusual record types only
  * }
  *
  * The VPN must send DNS queries to 198.18.0.1 and route 198.18.0.0/15 to the interface.

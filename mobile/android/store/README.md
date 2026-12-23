@@ -9,7 +9,7 @@ Everything Play Console asks for, ready to copy in. Nothing here submits anythin
    `keytool -genkeypair -v -keystore skymux-upload.jks -alias skymux-upload -keyalg RSA -keysize 4096 -validity 10000`
    Copies signed with a different key cannot update each other, so people with the GitHub APK must uninstall it before installing from Play.
 3. **Fill in `privacy-policy.md`** (date and support email; the publisher name must match the developer name on the Play listing) and publish it at `/privacy` on the relay.
-4. **Run the SkyMux server with `--zero-knowledge`.** Without it, the relay logs client addresses on failed connections and the names of blocked destinations, and the privacy policy would be wrong.
+4. **Run the SkyMux server without `--allow-edge-tls`.** With it, the relay logs client addresses on failed connections and the names of blocked destinations, and the privacy policy would be wrong.
 5. **Ship the in-app disclosure** in `vpn-disclosure.md`.
 6. **Take at least two phone screenshots** of the finished app, 320 to 3,840 px a side, with the long side at most 2.3 times the short one ([specs](https://support.google.com/googleplay/android-developer/answer/9866151?hl=en)).
 

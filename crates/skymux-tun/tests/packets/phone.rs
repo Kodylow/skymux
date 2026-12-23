@@ -202,7 +202,7 @@ pub struct Phone {
 
 fn traffic(relay: Option<Arc<CarrierPool>>) -> Arc<AppTraffic> {
     let direct = Arc::new(DirectAccelerator::new().allow_loopback());
-    Arc::new(AppTraffic::new(relay, direct, Vec::new()).relay_any_port())
+    Arc::new(AppTraffic::new(relay, direct).relay_any_port())
 }
 
 /// Start the engine on one end of a socket pair and return the other.

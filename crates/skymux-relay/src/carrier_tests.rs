@@ -1,7 +1,7 @@
 use crate::carrier::handle_carrier;
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
-use crate::edge::run_edge_request;
+use crate::edge::{run_edge_request, OriginFetcher};
 use bytes::Bytes;
 use skymux_net::EgressPolicy;
 use skymux_proto::{
@@ -150,9 +150,11 @@ async fn edge_workers_respect_end_to_end_deadline_and_reclaim_on_carrier_disconn
         run_edge_request(
             1,
             payload.clone(),
-            deadline_cfg,
-            dns.clone(),
-            edge_tls.clone(),
+            OriginFetcher {
+                config: deadline_cfg,
+                dns_cache: dns.clone(),
+                upstream: edge_tls.clone(),
+            },
             hi_tx,
         ),
     )

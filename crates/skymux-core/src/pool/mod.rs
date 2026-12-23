@@ -391,6 +391,20 @@ impl CarrierPool {
         Ok((stream, ok_rx))
     }
 
+    /// Ask the relay for an Express page. The answer arrives as `Data` and `Fin`, or one
+    /// `EdgeResp`. See [`skymux_proto::express`].
+    pub async fn open_express(&self, request: Bytes) -> Result<MuxStream> {
+        let carrier = self
+            .wait_for_carrier(Instant::now() + OPEN_DEADLINE, None)
+            .await?;
+        let (ok_tx, _) = oneshot::channel();
+        let stream = register_stream(&carrier, ok_tx).await;
+        let request = Frame::new(FrameType::ExpressReq, stream.stream_id(), request);
+        self.send_request(&carrier, request).await?;
+        self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
+        Ok(stream)
+    }
+
     /// Send the frame that starts a stream already registered on `carrier`.
     async fn send_request(&self, carrier: &Arc<Carrier>, frame: Frame) -> Result<()> {
         let sid = frame.stream_id;

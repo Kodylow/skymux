@@ -134,7 +134,7 @@ pub(super) async fn run_web_control_checks(
 
     let cli_lan = skymux_cmd(exe)
         .args([
-            "client",
+            "connect",
             "--relay",
             &format!("127.0.0.1:{open_port}"),
             "--server-name",
@@ -262,6 +262,7 @@ pub(super) async fn run_web_control_checks(
     let pair_cmd = skymux_cmd(exe)
         .args([
             "pair",
+            "--bundle",
             "--relay",
             "wss://relay.example.com/mux",
             "--auth-token-file",
@@ -273,7 +274,7 @@ pub(super) async fn run_web_control_checks(
         .await?;
     ensure!(
         pair_cmd.status.success(),
-        "skymux pair --auth-token-file --out failed: {}",
+        "skymux pair --bundle --auth-token-file --out failed: {}",
         String::from_utf8_lossy(&pair_cmd.stderr)
     );
     #[cfg(unix)]
@@ -294,6 +295,7 @@ pub(super) async fn run_web_control_checks(
     let conflict = skymux_cmd(exe)
         .args([
             "pair",
+            "--bundle",
             "--relay",
             "wss://relay.example.com/mux",
             "--auth-token",
