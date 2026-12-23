@@ -179,6 +179,17 @@ Java_dev_skymux_engine_SkyMuxBridge_networkEvent(JNIEnv *env, jobject thiz, jint
     skymux_network_event((int32_t)event);
 }
 
+JNIEXPORT jint JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_useExtraNetwork(JNIEnv *env, jobject thiz, jstring options_json) {
+    (void)thiz;
+    if (!options_json) return (jint)skymux_use_extra_network(NULL);
+    const char *options = (*env)->GetStringUTFChars(env, options_json, NULL);
+    if (!options) return -1;
+    int32_t rc = skymux_use_extra_network(options);
+    (*env)->ReleaseStringUTFChars(env, options_json, options);
+    return (jint)rc;
+}
+
 JNIEXPORT void JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_stop(JNIEnv *env, jobject thiz) {
     (void)env;

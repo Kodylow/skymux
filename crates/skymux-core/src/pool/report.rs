@@ -107,6 +107,7 @@ impl CarrierPool {
             blackhole_watchdog: self.config.blackhole_watchdog,
             last_failure: self.last_failure.get(),
             carriers: snaps,
+            extra_network: self.extra_use().await,
         }
     }
 

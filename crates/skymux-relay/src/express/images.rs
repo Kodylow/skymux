@@ -31,6 +31,11 @@ pub(super) struct Image {
 }
 
 impl Image {
+    /// What a browser that asked for this image alone gets.
+    pub(super) fn into_answer(self) -> Vec<u8> {
+        [self.mime.as_bytes(), b"\n", &self.body].concat()
+    }
+
     /// The style that shows this image in the `slot`.
     pub(super) fn into_style(self, slot: &Slot) -> String {
         let data = base64::engine::general_purpose::STANDARD.encode(&self.body);

@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Names the protocol version. Change it with any incompatible change to the wire format.
-pub const PROTO_MAGIC: &[u8; 4] = b"SKM4";
+pub const PROTO_MAGIC: &[u8; 4] = b"SKM5";
 /// Frame type (1 byte), stream id (4), payload length (4) and stream offset (8).
 pub const HEADER_LEN: usize = 17;
 pub const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
@@ -105,6 +105,16 @@ pub struct EdgeRequest {
     pub body: Vec<u8>,
 }
 
+/// Which of the device's networks a carrier runs over. Their speeds have nothing to do with each
+/// other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Network {
+    /// The one the device uses for everything.
+    Main,
+    /// Another one that helps, such as mobile data beside Wi-Fi. Each byte on it may cost money.
+    Extra,
+}
+
 /// What a device tells the relay when a carrier joins its session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Join {
@@ -115,6 +125,7 @@ pub struct Join {
     /// The relay has already answered on this session. If it does not know the session, it lost
     /// it, and must not guess what became of requests that the device sends again.
     pub known: bool,
+    pub network: Network,
 }
 
 /// When a frame arrived, as an `Ack` tells it.
@@ -177,21 +188,28 @@ impl Frame {
     }
 
     pub fn join(join: Join) -> Self {
-        let mut buf = BytesMut::with_capacity(17);
+        let mut buf = BytesMut::with_capacity(18);
         buf.put_slice(&join.session);
         buf.put_u8(join.known.into());
+        buf.put_u8((join.network == Network::Extra).into());
         Self::new(FrameType::Join, join.lane, buf.freeze())
     }
 
     pub fn parse_join(&self) -> Result<Join> {
-        let payload: &[u8; 17] = self.payload[..]
-            .try_into()
-            .map_err(|_| anyhow!("malformed JOIN payload"))?;
-        let (known, session) = payload.split_last().expect("17 bytes");
+        let malformed = || anyhow!("malformed JOIN payload");
+        let (session, rest) = self.payload.split_first_chunk().ok_or_else(malformed)?;
+        let &[known, extra] = rest else {
+            return Err(malformed());
+        };
         Ok(Join {
-            session: session.try_into().expect("16 bytes"),
+            session: *session,
             lane: self.stream_id,
-            known: *known != 0,
+            known: known != 0,
+            network: if extra == 0 {
+                Network::Main
+            } else {
+                Network::Extra
+            },
         })
     }
 
@@ -466,6 +484,7 @@ mod tests {
             session: [7; 16],
             lane: 3,
             known: true,
+            network: Network::Extra,
         };
         assert_eq!(Frame::join(join).parse_join().unwrap(), join);
     }

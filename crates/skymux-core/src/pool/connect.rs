@@ -9,13 +9,15 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
-use skymux_net::{tune_tcp_stream, SendQueue};
+use skymux_net::{tune_tcp_stream, DeviceNetwork, SendQueue};
 use skymux_proto::api::SEALED_HEADER;
+use skymux_proto::Network;
 use tokio::io::BufReader;
 use tokio::net::TcpStream;
 use tokio::time::Instant;
@@ -61,20 +63,21 @@ enum LinkIo {
 }
 
 impl CarrierPool {
-    pub(super) async fn dial_link(&self) -> Result<Link> {
+    pub(super) async fn dial_link(&self, network: Network) -> Result<Link> {
+        self.count_dial(network);
         if is_ws_url(&self.config.relay_addr) {
-            self.dial_ws().await
+            self.dial_ws(network).await
         } else {
-            self.dial_mtls().await
+            self.dial_mtls(network).await
         }
     }
 
-    async fn dial_mtls(&self) -> Result<Link> {
+    async fn dial_mtls(&self, network: Network) -> Result<Link> {
         let tls_config = self
             .tls_config
             .clone()
             .ok_or_else(|| anyhow!("missing mTLS client config"))?;
-        let (tcp, congestion_control, t0) = self.dial_tcp(&self.config.relay_addr).await?;
+        let (tcp, congestion_control, t0) = self.dial_tcp(&self.config.relay_addr, network).await?;
         let send_queue = SendQueue::of(tcp.get_ref())?;
         let tls = tokio::time::timeout(
             HANDSHAKE_TIMEOUT,
@@ -91,7 +94,7 @@ impl CarrierPool {
         })
     }
 
-    async fn dial_ws(&self) -> Result<Link> {
+    async fn dial_ws(&self, network: Network) -> Result<Link> {
         validate_ws_transport_security(&self.config)?;
         let mut req = self.config.relay_addr.as_str().into_client_request()?;
         if let Some(ref token) = self.config.auth_token {
@@ -105,7 +108,7 @@ impl CarrierPool {
         // Dialing the socket here, not through `connect_async`, is what turns Nagle off.
         // With Nagle on, a small frame waits for the previous one to be acknowledged,
         // so an OPEN followed by a ClientHello costs one extra round trip per page.
-        let (tcp, _, t0) = self.dial_tcp(&target).await?;
+        let (tcp, _, t0) = self.dial_tcp(&target, network).await?;
         let send_queue = SendQueue::of(tcp.get_ref())?;
         let connector = self
             .tls_config
@@ -131,13 +134,25 @@ impl CarrierPool {
 
     /// Connect to `target` (`host:port`), returning the tuned socket, its congestion
     /// control, and when dialing began (name lookup excluded).
-    async fn dial_tcp(&self, target: &str) -> Result<(Socket, String, Instant)> {
-        let (addrs, proven) = self.relay_addrs(target).await?;
+    async fn dial_tcp(&self, target: &str, network: Network) -> Result<(Socket, String, Instant)> {
+        let device_network = match network {
+            Network::Main => None,
+            Network::Extra => {
+                let extra = self.extra.borrow().as_ref().map(|e| e.network.clone());
+                Some(extra.ok_or_else(|| anyhow!("the second network is off"))?)
+            }
+        };
+        let through = device_network.as_ref();
+        let (addrs, proven) = self.relay_addrs(target, network, through).await?;
         let t0 = Instant::now();
         let raced = tokio::time::timeout(
             TCP_TIMEOUT,
             race_connect(&addrs, proven, |addr| async move {
-                Ok((addr, TcpStream::connect(addr).await?))
+                let tcp = match through {
+                    Some(network) => network.connect(addr).await?,
+                    None => TcpStream::connect(addr).await?,
+                };
+                Ok((addr, tcp))
             }),
         )
         .await;
@@ -145,14 +160,14 @@ impl CarrierPool {
             Ok(Ok(won)) => won,
             failed => {
                 // The relay may have moved: look its name up again next time.
-                self.forget_relay_addrs().await;
+                self.forget_relay_addrs(network).await;
                 return Err(match failed {
                     Ok(Err(e)) => anyhow!(e).context("relay connect failed"),
                     _ => anyhow!("relay connect timed out"),
                 });
             }
         };
-        let mut known = self.known_addrs.lock().await;
+        let mut known = self.known_addrs[network as usize].lock().await;
         if let Some(pos) = known.addrs.iter().position(|a| *a == addr) {
             known.addrs[..=pos].rotate_right(1);
             known.proven = true;
@@ -165,13 +180,24 @@ impl CarrierPool {
 
     /// Relay addresses, best first. Holding the lock across the lookup means carriers
     /// that start together share one DNS round trip.
-    async fn relay_addrs(&self, target: &str) -> Result<(Vec<SocketAddr>, bool)> {
-        let mut known = self.known_addrs.lock().await;
+    async fn relay_addrs(
+        &self,
+        target: &str,
+        network: Network,
+        through: Option<&DeviceNetwork>,
+    ) -> Result<(Vec<SocketAddr>, bool)> {
+        let mut known = self.known_addrs[network as usize].lock().await;
         if known.addrs.is_empty() {
-            let found = tokio::time::timeout(LOOKUP_TIMEOUT, tokio::net::lookup_host(target))
+            let lookup = async {
+                match through {
+                    Some(network) => network.lookup(target).await,
+                    None => Ok(tokio::net::lookup_host(target).await?.collect()),
+                }
+            };
+            let found = tokio::time::timeout(LOOKUP_TIMEOUT, lookup)
                 .await
                 .context("relay name lookup timed out")??;
-            known.addrs = interleave_families(found);
+            known.addrs = interleave_families(found.into_iter());
             known.proven = false;
         }
         if known.addrs.is_empty() {
@@ -181,7 +207,7 @@ impl CarrierPool {
     }
 
     /// Carry frames over `link` until it dies.
-    pub(super) async fn serve_link(&self, idx: usize, link: Link) -> Result<()> {
+    pub(super) async fn serve_link(self: &Arc<Self>, idx: usize, link: Link) -> Result<()> {
         let Link {
             io,
             rtt_ms,

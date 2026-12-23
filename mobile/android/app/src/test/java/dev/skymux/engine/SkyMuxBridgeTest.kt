@@ -32,6 +32,7 @@ class SkyMuxBridgeTest {
             Triple("diagnosticsJson", emptyArray<Class<*>>(), String::class.java),
             Triple("lastError", emptyArray<Class<*>>(), String::class.java),
             Triple("networkEvent", arrayOf<Class<*>>(Int::class.javaPrimitiveType!!), Void.TYPE),
+            Triple("useExtraNetwork", arrayOf<Class<*>>(String::class.java), Int::class.javaPrimitiveType),
             Triple("stop", emptyArray<Class<*>>(), Void.TYPE),
         )
 

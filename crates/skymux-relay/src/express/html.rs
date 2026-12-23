@@ -60,6 +60,12 @@ pub(super) struct Parts {
     has_scripts: bool,
 }
 
+/// The site marks its main picture.
+const HINT_FIRST: u8 = 0;
+const HINT_NONE: u8 = 1;
+/// The site says that it can wait, or it is behind something.
+const HINT_LATER: u8 = 2;
+
 /// An image to send after the text, and where the page shows it.
 #[derive(Debug, PartialEq)]
 pub(super) struct Slot {
@@ -68,13 +74,19 @@ pub(super) struct Slot {
     pub(super) content: bool,
     /// Behind something, which has the class `skymux-b` and the slot's id.
     pub(super) background: bool,
+    /// How early the site's own hints put it. The smallest comes first.
+    pub(super) hint: u8,
 }
 
 impl Slot {
     /// Comes from the address, not from the image's place in the page, so a new image at the top
     /// doesn't change the text around all the others.
     pub(super) fn id(&self) -> String {
-        format!("{:x}", piece_id(&[0; 16], self.url.as_str().as_bytes()))
+        format!("{:x}", self.number())
+    }
+
+    pub(super) fn number(&self) -> u64 {
+        piece_id(&[0; 16], self.url.as_str().as_bytes())
     }
 }
 
@@ -219,6 +231,7 @@ impl Parts {
                 url,
                 content: false,
                 background: false,
+                hint: HINT_LATER,
             });
         }
         self.images.get_mut(at)
@@ -238,7 +251,18 @@ fn empty_slot(el: &mut Element, base: &Url, from_picture: Option<Url>, parts: &m
     let inline = el.get_attribute("src").filter(|src| {
         source.is_none() && src.starts_with("data:image/") && src.len() <= MAX_DATA_URL_BYTES
     });
-    for attr in ["srcset", "sizes", "loading"] {
+    let says = |name, value| {
+        let given = el.get_attribute(name);
+        given.is_some_and(|v| v.eq_ignore_ascii_case(value))
+    };
+    let hint = if says("fetchpriority", "high") {
+        HINT_FIRST
+    } else if says("loading", "lazy") {
+        HINT_LATER
+    } else {
+        HINT_NONE
+    };
+    for attr in ["srcset", "sizes", "loading", "fetchpriority"] {
         el.remove_attribute(attr);
     }
     if inline.is_some() {
@@ -247,6 +271,7 @@ fn empty_slot(el: &mut Element, base: &Url, from_picture: Option<Url>, parts: &m
     el.remove_attribute("src");
     if let Some(slot) = source.and_then(|url| parts.slot(url)) {
         slot.content = true;
+        slot.hint = slot.hint.min(hint);
         add_class(el, &format!("skymux-i{}", slot.id()));
     }
 }
@@ -470,10 +495,15 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
                 }),
                 element!("html, body", |el| {
                     // Pages that hide themselves until a script has run, or that a box covered.
+                    // Only the window may scroll: a body that also scrolls swallows the first swipe.
                     let style = el.get_attribute("style").unwrap_or_default();
-                    let shown = "visibility:visible!important;opacity:1!important;\
-                                 overflow-y:auto!important";
-                    let _ = el.set_attribute("style", &format!("{style};{shown}"));
+                    let overflow = if el.tag_name() == "html" {
+                        "overflow:visible!important"
+                    } else {
+                        "overflow-y:auto!important"
+                    };
+                    let shown = "visibility:visible!important;opacity:1!important";
+                    let _ = el.set_attribute("style", &format!("{style};{shown};{overflow}"));
                     Ok(())
                 }),
                 element!("body", |el| {
@@ -628,6 +658,16 @@ mod tests {
             !html.contains("JavaScript") && !html.contains("noscript"),
             "{html}"
         );
+    }
+
+    #[test]
+    fn only_the_window_scrolls() {
+        let (html, _) =
+            page("<html style='overflow:hidden'><body style='overflow:hidden'><p>Hi</p>");
+        let root = html.split_once("<body").expect("has a body");
+        assert!(root.0.contains("overflow:visible!important"), "{html}");
+        assert!(root.1.contains("overflow-y:auto!important"), "{html}");
+        assert!(!root.0.contains("overflow-y"), "{html}");
     }
 
     #[test]

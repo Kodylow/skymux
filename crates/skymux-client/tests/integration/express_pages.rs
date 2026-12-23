@@ -56,7 +56,8 @@ async fn start_site() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
                           <a href=/two>next</a><img src=/i.svg></body>"[..],
                     ),
                     "/s.css" => ("text/css", &b".big{color:red}.gone{color:blue}"[..]),
-                    "/i.svg" => ("image/svg+xml", &b"<svg xmlns='http://www.w3.org/2000/svg'/>"[..]),
+                    "/more" => ("text/html", &b"<body><p>More</p><img src=/late.svg><img src=/gone.png></body>"[..]),
+                    "/i.svg" | "/late.svg" => ("image/svg+xml", &b"<svg xmlns='http://www.w3.org/2000/svg'/>"[..]),
                     "/app" => ("text/html", &b"<body><div id=root></div><script>x</script></body>"[..]),
                     "/shop" => (
                         "text/html",
@@ -142,11 +143,12 @@ async fn a_page_arrives_whole_and_the_site_learns_nothing_extra() {
     let page = browser.express(&format!("http://{site}/news")).await;
 
     assert!(page.starts_with("HTTP/1.1 200 OK\r\n"), "{page}");
-    assert!(page.contains("Content-Security-Policy: default-src 'none'; img-src data:;"));
+    assert!(page
+        .contains("Content-Security-Policy: default-src 'none'; img-src data: http://127.0.0.1:"));
     assert!(page.contains("; sandbox allow-forms allow-top-navigation-by-user-activation\r\n"));
     assert!(page.contains(">Café</h1>"), "{page}");
     assert!(page.contains(".big{color:red}") && !page.contains(".gone"));
-    assert!(page.contains("{content:url(data:image/svg+xml;base64,"));
+    assert!(page.contains("/picture?") && !page.contains("data:image"));
     assert!(!page.contains("<script"));
     let next = percent_encode_url(&format!("http://{site}/two"));
     assert!(page.contains(&format!("/page?url={next}")), "{page}");
@@ -286,4 +288,72 @@ async fn the_next_page_of_a_site_costs_less() {
     }
     assert!(pages[0].contains("</body>") && pages[0] == pages[1]);
     assert!(costs[1] * 10 < costs[0] * 8, "{costs:?}");
+}
+
+/// The picture addresses in a page.
+fn pictures(page: &str) -> Vec<String> {
+    let found = page.split("url(/picture?").skip(1);
+    let found = found.map(|rest| format!("/picture?{}", rest.split(')').next().unwrap()));
+    found.collect()
+}
+
+#[tokio::test]
+async fn pictures_follow_the_page_and_the_browser_asks_for_them() {
+    let (site, requests) = start_site().await;
+    let browser = Browser::new("express-pictures", loopback_egress_policy()).await;
+    let asked = || {
+        let requests = requests.lock().unwrap();
+        let pictures = requests.iter().filter(|r| r.starts_with("GET /i.svg"));
+        pictures.count()
+    };
+
+    let page = browser.express(&format!("http://{site}/news")).await;
+    assert!(!page.contains("data:image"), "{page}");
+    let pictures = pictures(&page);
+    assert_eq!(pictures.len(), 2, "{page}");
+
+    let image = "Sec-Fetch-Dest: image\r\n";
+    let picture = browser.get(&pictures[0], image).await;
+    assert!(picture.contains("Content-Type: image/svg+xml") && picture.contains("<svg"));
+    // The site is asked once, whether the page or the browser wanted it.
+    assert_eq!(browser.get(&pictures[0], image).await, picture);
+    assert_eq!(asked(), 1);
+
+    // A website can work out the first half of an address, but not the name in the other.
+    let guess = format!("{}000000000000", &pictures[0][..pictures[0].len() - 12]);
+    assert!(browser.get(&guess, image).await.starts_with("HTTP/1.1 403"));
+    let script = browser
+        .get(&pictures[0], "Sec-Fetch-Dest: script\r\n")
+        .await;
+    assert!(script.starts_with("HTTP/1.1 403"));
+
+    // Pictures come whether or not anyone asks for them.
+    let page = browser.express(&format!("http://{site}/news?other")).await;
+    assert!(page.contains("/picture?"));
+    let more = browser.express(&format!("http://{site}/more")).await;
+    assert!(more.contains("/picture?"), "{more}");
+    let late = || {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.starts_with("GET /late.svg"))
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !late() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    // One that did not load is not asked for again, or a style could tell the site what the reader
+    // does.
+    let gone = self::pictures(&more).pop().unwrap();
+    let before = requests.lock().unwrap().len();
+    for _ in 0..2 {
+        let answer = browser.get(&gone, image).await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    }
+    assert_eq!(requests.lock().unwrap().len(), before);
 }

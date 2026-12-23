@@ -1,23 +1,26 @@
 //! Unpacks a page from the relay, for the browser or to keep on this device.
 
+use super::pictures::{Picture, Pictures};
 use crate::saved::{SavedPage, StoredPiece, MAX_PAGE_BYTES};
 use anyhow::{anyhow, bail, Result};
-use skymux_proto::express::{piece_id, Piece, PieceReader, MAX_KNOWN_PIECES};
+use skymux_proto::express::{piece_id, read_picture_piece, Piece, PieceReader, MAX_KNOWN_PIECES};
 use std::cmp::Reverse;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use url::Url;
 
-/// Every page shares this address, so nothing in one may run or load anything. Its forms can only
-/// ask this proxy for a search. `host` is the proxy's own address as the browser knows it.
+/// Every page shares this address, so nothing in one may run, or load anything but the pictures
+/// that this proxy fetches for it. Its forms can only ask this proxy for a search. `host` is the
+/// proxy's own address as the browser knows it.
 pub(super) fn page_head(host: &str) -> String {
     format!(
         "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\n\
          Content-Type: text/html; charset=utf-8\r\n\
-         Content-Security-Policy: default-src 'none'; img-src data:; style-src 'unsafe-inline'; \
+         Content-Security-Policy: default-src 'none'; img-src data: http://{host}/picture; \
+         style-src 'unsafe-inline'; \
          form-action http://{host}/find; base-uri 'none'; frame-ancestors 'none'; \
          sandbox allow-forms allow-top-navigation-by-user-activation\r\n\
          Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
@@ -140,6 +143,8 @@ pub(super) enum Output<'a> {
         local: &'a mut TcpStream,
         head: String,
         bar: String,
+        /// Where the page's pictures go.
+        pictures: &'a Pictures,
         /// The pieces that went to the browser.
         seen: Vec<Vec<u8>>,
     },
@@ -155,6 +160,8 @@ pub(super) struct PageWriter<'a> {
     size: usize,
     /// Whether the browser has part of the page, so that nothing else can be sent instead.
     is_started: bool,
+    /// Whether only pictures are still to come.
+    has_all_text: bool,
 }
 
 impl<'a> PageWriter<'a> {
@@ -166,7 +173,33 @@ impl<'a> PageWriter<'a> {
             pieces: PieceReader::default(),
             size: 0,
             is_started: false,
+            has_all_text: false,
         })
+    }
+
+    pub(super) fn pictures(&self) -> Option<&'a Pictures> {
+        match self.output {
+            Output::Browser { pictures, .. } => Some(pictures),
+            Output::Keep(_) => None,
+        }
+    }
+
+    /// Returns once a reader who has all the text goes elsewhere. Until then, nothing is written
+    /// that would show it.
+    pub(super) async fn reader_left(&self) {
+        let Output::Browser { local, .. } = &self.output else {
+            return std::future::pending().await;
+        };
+        if !self.has_all_text {
+            return std::future::pending().await;
+        }
+        while local.readable().await.is_ok() {
+            match local.try_read(&mut [0; 512]) {
+                Ok(1..) => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                _ => return,
+            }
+        }
     }
 
     /// What the request `page_id` calls the pieces that the relay need not send.
@@ -213,8 +246,16 @@ impl<'a> PageWriter<'a> {
                     local,
                     head,
                     bar,
+                    pictures,
                     seen,
                 } => {
+                    let picture = content.as_deref().and_then(read_picture_piece);
+                    if let Some((name, picture)) = picture {
+                        self.has_all_text = true;
+                        pictures.add(name, Picture::read(picture));
+                        seen.extend(content);
+                        continue;
+                    }
                     if !std::mem::replace(&mut self.is_started, true) {
                         local.write_all(head.as_bytes()).await?;
                     }
@@ -241,7 +282,7 @@ impl<'a> PageWriter<'a> {
     /// was such a reader.
     pub(super) async fn cut_short(&mut self) -> Result<bool> {
         if let Output::Browser { local, .. } = &mut self.output {
-            if self.is_started {
+            if self.is_started && !self.has_all_text {
                 local.write_all(CUT_SHORT.as_bytes()).await?;
             }
         }

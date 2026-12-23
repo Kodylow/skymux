@@ -4,16 +4,16 @@ use super::answers::{sought_word, Answer};
 use super::cpu::on_cpu;
 use super::html::{self, Page};
 use super::loader::{Loader, Response};
-use super::pieces::Known;
+use super::pictures::PictureQueue;
+use super::pieces::{Compressor, Known};
 use super::sink::PageSink;
 use super::{browser, css, described, images};
 use crate::edge::OriginFetcher;
 use anyhow::anyhow;
 use bytes::Bytes;
 use futures_util::StreamExt;
-use skymux_proto::express::{ExpressReply, ExpressRequest};
+use skymux_proto::express::{picture_address, picture_name, ExpressReply, ExpressRequest};
 use std::collections::VecDeque;
-use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::debug;
@@ -26,34 +26,20 @@ const IMPORT_SCAN_BYTES: usize = 8 * 1024;
 const PARALLEL_FETCHES: usize = 8;
 /// Wait for another preview before sending a full image, which on a slow link would delay it.
 const PREVIEW_WAIT: Duration = Duration::from_millis(300);
+/// Room for a picture that is not here yet. Its own shape replaces this once it is.
+const UNLOADED_CSS: &str = "img{aspect-ratio:auto 3/2}";
 const MAX_CSS_BYTES: usize = 1024 * 1024;
 const RENDERED_TYPE: &str = "text/html; charset=utf-8";
 /// How long scripts may take to add results to an answer that may already have them.
 const DOUBTFUL_ANSWER_TIME: Duration = Duration::from_secs(4);
-/// Text that compresses well costs the relay little and saves satellite time.
-const ZSTD_LEVEL: i32 = 12;
 
-/// Compresses the document as one stream, handing over whatever is ready at each flush.
-struct Compressor(zstd::stream::write::Encoder<'static, Vec<u8>>);
-
-impl Compressor {
-    fn new() -> std::io::Result<Self> {
-        zstd::stream::write::Encoder::new(Vec::new(), ZSTD_LEVEL).map(Self)
-    }
-
-    fn add(&mut self, content: &[u8]) -> std::io::Result<Vec<u8>> {
-        self.0.write_all(content)?;
-        self.0.flush()?;
-        Ok(std::mem::take(self.0.get_mut()))
-    }
-}
-
-/// Build the page into `sink`. An error is the reply to send instead of a document.
+/// Build the page into `sink`. Returns the pictures that are still to be sent, if the client wants
+/// them by themselves. An error is the reply to send instead of a document.
 pub(super) async fn build(
     req: ExpressRequest,
     origin: OriginFetcher,
     sink: &PageSink,
-) -> Result<(), ExpressReply> {
+) -> Result<Option<PictureQueue>, ExpressReply> {
     let failed = |reason: &str| ExpressReply::Failed {
         reason: reason.to_string(),
     };
@@ -89,6 +75,25 @@ pub(super) async fn build(
     };
 
     let slots = std::mem::take(&mut page.parts.images);
+    if let Some(key) = req.picture_key {
+        for slot in &slots {
+            let (id, address) = (slot.id(), picture_address(&key, slot.number()));
+            let uses = [
+                (slot.content, "i", "content"),
+                (slot.background, "b", "background-image"),
+            ];
+            for (_, kind, property) in uses.into_iter().filter(|(is_used, ..)| *is_used) {
+                let class = format!("skymux-{kind}{id}");
+                page.parts.inline_css += &format!(".{class}{{{property}:url({address})}}");
+                page.parts.names.insert(class);
+            }
+        }
+        page.parts.inline_css += UNLOADED_CSS;
+        *sink.pictures() = slots
+            .iter()
+            .map(|slot| picture_name(&key, slot.number()))
+            .collect();
+    }
     let stylesheets = std::mem::take(&mut page.parts.stylesheets);
     let description = page.missing_description();
     let search = async { described::load(loader.clone(), description?).await };
@@ -112,6 +117,15 @@ pub(super) async fn build(
     }
     sink.push(text);
     sink.text_done();
+    if let Some(key) = req.picture_key {
+        return Ok(Some(PictureQueue {
+            slots,
+            key,
+            loader,
+            known,
+            out,
+        }));
+    }
 
     // They finish in any order, because each one names the slot it fills.
     let images = slots.into_iter().map(|slot| {
@@ -153,13 +167,13 @@ pub(super) async fn build(
         match out.add(&piece) {
             Ok(bytes) if sink.has_room(bytes.len()) => sink.push(bytes),
             // Full. What is there is a complete page with some images missing.
-            _ => return Ok(()),
+            _ => return Ok(None),
         }
     }
-    if let Ok(end) = out.0.finish() {
+    if let Ok(end) = out.finish() {
         sink.push(end);
     }
-    Ok(())
+    Ok(None)
 }
 
 /// The page in a form that shows without scripts, or `None` when there is no such form.

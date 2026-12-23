@@ -8,9 +8,10 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::lanes::Lanes;
-use super::link::{Link, Sent, FIRST_WINDOW, MIN_PIECE};
+use super::link::{Lane, Link, Sent, FIRST_WINDOW, MIN_PIECE};
+use super::networks::{other, Choice, Networks, View};
 use crate::flow::ByteQueue;
-use crate::frame::{Arrival, Frame, FrameType, HEADER_LEN};
+use crate::frame::{Arrival, Frame, FrameType, Network, HEADER_LEN};
 use crate::slots::{Key, Slots};
 
 /// Pieces of padding that are enough to tell a slow link by, 24 KB in all.
@@ -94,30 +95,31 @@ pub(super) struct State {
     pub(super) eager: VecDeque<Key>,
     /// Streams with something to send, by how much they sent lately.
     pub(super) ready: [VecDeque<Key>; LEVELS.len() + 1],
-    pub(super) link: Link,
+    pub(super) networks: Networks,
     /// Bytes waiting or not acknowledged.
     pub(super) memory: usize,
-    /// Pieces of padding to send while no stream is open.
-    pub(super) padding: usize,
-    /// How often such padding may still be sent.
-    pub(super) probes: usize,
     pub(super) rescued: u64,
     /// How often a call began or ended. Odd while one is on.
     pub(super) call_changes: u64,
 }
 
 impl State {
-    /// Wakes up to `n` waiting carriers, best first.
+    /// Wakes up to `n` waiting carriers of each network, best first.
     pub(super) fn wake(&mut self, n: usize) {
         if !self.lanes.iter().any(|l| l.idle) {
             return;
         }
+        self.wake_on(Network::Main, n);
+        self.wake_on(Network::Extra, n);
+    }
+
+    fn wake_on(&mut self, network: Network, n: usize) {
         let now = Instant::now();
         for _ in 0..n {
             let best = self
                 .lanes
                 .iter_mut()
-                .filter(|l| l.idle)
+                .filter(|l| l.idle && l.network == network)
                 .min_by_key(|l| (l.is_late(now), l.in_flight, l.acked));
             let Some(l) = best else { return };
             l.idle = false;
@@ -125,15 +127,18 @@ impl State {
         }
     }
 
-    /// Bytes on the way, except where they no longer occupy the link: on late carriers, and behind
-    /// a lost packet.
-    pub(super) fn occupied(&self, now: Instant) -> usize {
-        let lanes = self.lanes.iter().filter(|l| !l.is_late(now));
-        let (on_way, held_up) = lanes.fold((0, 0), |(on_way, held_up), l| {
-            (on_way + l.in_flight, held_up + self.link.held_up(l))
-        });
-        // Some of it may be on the link after all.
-        on_way - held_up.min(self.link.bulk_limit())
+    fn view(&self, here: Network, now: Instant) -> View<'_> {
+        View {
+            networks: &self.networks,
+            lanes: &self.lanes,
+            here,
+            now,
+        }
+    }
+
+    /// Where calls go.
+    pub(super) fn main_link(&mut self) -> &mut Link {
+        &mut self.networks.get_mut(Network::Main).link
     }
 
     pub(super) fn tell_of_call(&mut self) {
@@ -141,17 +146,19 @@ impl State {
         self.wake(1);
     }
 
-    pub(super) fn start_probe(&mut self) {
-        self.probes -= 1;
-        self.padding = PROBE_PIECES;
-        self.wake(PROBE_PIECES);
+    pub(super) fn start_probe(&mut self, network: Network) {
+        let state = self.networks.get_mut(network);
+        state.probes -= 1;
+        state.padding = PROBE_PIECES;
+        self.wake_on(network, PROBE_PIECES);
     }
 
     /// Sends padding once more if everything arrived and the speed of the link is still unknown.
-    pub(super) fn probe_again(&mut self) {
-        let idle = self.items.is_empty() && self.streams.is_empty() && self.padding == 0;
-        if idle && self.probes > 0 && !self.link.measured {
-            self.start_probe();
+    pub(super) fn probe_again(&mut self, network: Network) {
+        let state = self.networks.get(network);
+        let idle = self.items.is_empty() && self.streams.is_empty() && state.padding == 0;
+        if idle && state.probes > 0 && !state.link.measured {
+            self.start_probe(network);
         }
     }
 
@@ -222,12 +229,14 @@ impl State {
     pub(super) fn deadline(&self, lane: u32, now: Instant) -> Option<Instant> {
         // What a late carrier holds no longer counts against the limits.
         let waiting = self.ready.iter().any(|streams| !streams.is_empty());
-        let late = self.lanes.iter().filter_map(|l| l.late_at);
-        let late = late.filter(|at| waiting && *at > now).min();
+        let here = self.lanes.get(lane)?.network;
+        let late = self.lanes.iter().filter(|l| waiting || l.network != here);
+        let late = late.filter_map(|l| l.late_at).filter(|at| *at > now).min();
         let others = self.lanes.iter().filter(|l| l.id != lane);
         let silent = others.filter_map(|l| l.silent_at);
         let silent = silent.filter(|at| *at > now).min();
-        let paced = self.link.next_piece_at().filter(|at| waiting && *at > now);
+        let link = &self.networks.get(here).link;
+        let paced = link.next_piece_at().filter(|at| waiting && *at > now);
         [
             paced,
             late,
@@ -256,7 +265,8 @@ impl State {
         }
         let bytes = HEADER_LEN + frame.payload.len();
         let l = self.lanes.get_mut(lane).expect("the caller's carrier");
-        l.sending(id, bytes, &mut self.link, now);
+        let link = &mut self.networks.get_mut(l.network).link;
+        l.sending(id, bytes, link, now);
         out.push(frame);
     }
 
@@ -306,7 +316,7 @@ impl State {
     pub(super) fn fill(&mut self, lane: u32, now: Instant, fair: bool, out: &mut Vec<Frame>) {
         let this = self.lanes.get_mut(lane).expect("checked by the caller");
         out.extend(this.direct.drain(..));
-        let budget = this.piece;
+        let (budget, here) = (this.piece, this.network);
         if this.report_at.is_some_and(|at| at <= now) {
             let arrival = Arrival {
                 held: now - this.received_at,
@@ -318,6 +328,12 @@ impl State {
         }
         if this.is_late(now) && self.lanes.iter().any(|l| !l.is_late(now)) {
             // Anything put here would wait behind what is stuck already.
+            return;
+        }
+        if !(self.control.is_empty() && self.lost.is_empty())
+            && self.view(here, now).is_faster_elsewhere()
+        {
+            self.wake_on(other(here), 1);
             return;
         }
         while let Some(frame) = self.control.pop_front() {
@@ -345,6 +361,7 @@ impl State {
                 return Some(id);
             }
         }
+        let here = self.lanes.get(lane)?.network;
         for level in 0..self.ready.len() {
             if level == PAGE_LEVELS {
                 if let Some(id) = self.second_copy(lane, now) {
@@ -354,19 +371,37 @@ impl State {
             if self.ready[level].is_empty() {
                 continue;
             }
+            let link = &mut self.networks.get_mut(here).link;
             let limit = if level >= PAGE_LEVELS {
-                self.link.bulk_limit()
+                link.bulk_limit()
             } else {
-                self.link.page_limit()
+                link.page_limit()
             };
-            if self.occupied(now) >= limit {
-                self.link.round_full = true;
+            if self.lanes.occupied(here, link, now) >= limit {
+                link.round_full = true;
                 return self.second_copy(lane, now);
             }
-            if self.link.next_piece_at().is_some_and(|at| at > now) || self.yields(lane, now) {
+            if link.holds_back(now) || self.yields(lane, now) {
                 return None;
             }
-            if let Some(id) = self.new_piece(level, now, fair, max) {
+            let choice = self.view(here, now).choose(level >= PAGE_LEVELS, || {
+                let ahead = self.ready[..=level].iter().flatten();
+                let streams = ahead.filter_map(|key| self.streams.get(*key));
+                streams.map(|stream| stream.queue.len()).sum()
+            });
+            if matches!(choice, Choice::Leave | Choice::LeaveNow) {
+                if choice == Choice::LeaveNow {
+                    self.wake_on(other(here), 1);
+                }
+                return self.second_copy(lane, now);
+            }
+            if choice == Choice::Last {
+                self.ready[level].rotate_right(1);
+            }
+            if let Some(id) = self.new_piece(here, level, now, fair, max) {
+                if level >= PAGE_LEVELS {
+                    self.networks.get_mut(here).large_at = Some(now);
+                }
                 return Some(id);
             }
         }
@@ -375,18 +410,23 @@ impl State {
                 return Some(id);
             }
         }
+        if let Some(id) = self.overtaken(here, now) {
+            return Some(id);
+        }
         let on_way = self.lanes.get(lane)?.in_flight;
-        if self.padding == 0 || !self.streams.is_empty() || on_way > 2 * MIN_PIECE {
+        let state = self.networks.get_mut(here);
+        if state.padding == 0 || !self.streams.is_empty() || on_way > 2 * MIN_PIECE {
             return None;
         }
-        self.padding -= 1;
-        self.wake(1);
+        state.padding -= 1;
+        self.wake_on(here, 1);
         let frame = Frame::new(FrameType::Padding, 0, vec![0; MIN_PIECE]);
         Some(self.add(frame, None, false))
     }
 
     pub(super) fn new_piece(
         &mut self,
+        here: Network,
         level: usize,
         now: Instant,
         fair: bool,
@@ -426,7 +466,8 @@ impl State {
             } else {
                 continue;
             };
-            self.link.sends_piece(HEADER_LEN + frame.payload.len(), now);
+            let link = &mut self.networks.get_mut(here).link;
+            link.sends_piece(HEADER_LEN + frame.payload.len(), now);
             stream.in_flight += 1;
             stream.last_sent = now;
             stream.changed.notify_waiters();
@@ -464,12 +505,20 @@ impl State {
     /// has its share. A connection may accept everything at once, and would hold up everything if
     /// it froze. Smaller shares recover worse from lost packets.
     fn yields(&mut self, lane: u32, now: Instant) -> bool {
-        let mine = self.lanes.get(lane).map_or(0, |l| l.in_flight);
-        if mine < self.link.page_limit().min(4 * FIRST_WINDOW) / 4 {
+        let Some(this) = self.lanes.get(lane) else {
+            return false;
+        };
+        let (mine, here) = (this.in_flight, this.network);
+        let limit = self.networks.get(here).link.page_limit();
+        if mine < limit.min(4 * FIRST_WINDOW) / 4 {
             return false;
         }
         let others = self.lanes.iter_mut().filter(|l| {
-            l.id != lane && !l.writing && !l.is_late(now) && l.in_flight + MIN_PIECE <= mine
+            l.id != lane
+                && l.network == here
+                && !l.writing
+                && !l.is_late(now)
+                && l.in_flight + MIN_PIECE <= mine
         });
         let Some(other) = others.min_by_key(|l| l.in_flight) else {
             return false;
@@ -487,13 +536,42 @@ impl State {
             if !self.is_wanted(id) {
                 continue;
             }
-            if self.items.get(id)?.lanes.contains(&lane) {
+            let on = &self.items.get(id)?.lanes;
+            if on.contains(&lane) {
                 self.eager.push_back(id);
-            } else {
-                return Some(id);
+                continue;
             }
+            let here = self.lanes.get(lane)?.network;
+            let beside = |l: &u32| self.lanes.get(*l).is_some_and(|l| l.network == here);
+            if on.iter().any(beside) && self.view(here, now).copy_elsewhere() {
+                self.eager.push_back(id);
+                self.wake_on(other(here), 1);
+                continue;
+            }
+            return Some(id);
         }
         self.stuck(lane, true, now)
+    }
+
+    /// The oldest item that the other network would deliver later than this one if it were sent
+    /// again.
+    fn overtaken(&self, here: Network, now: Instant) -> Option<Key> {
+        if self.lanes.count(other(here)) == 0 {
+            return None;
+        }
+        let beside = |l: &u32| self.lanes.get(*l).is_some_and(|l| l.network == here);
+        let view = self.view(here, now);
+        // A call may wait behind whatever goes out here, so then only pages are worth it.
+        let call = self.networks.get(here).link.in_call();
+        let any = !call && (here == Network::Main || view.needs_both());
+        view.overtakes()
+            .map(|sent| sent.id)
+            .filter(|id| {
+                self.items.get(*id).is_some_and(|item| {
+                    !item.lanes.iter().any(beside) && (any || self.is_urgent(item))
+                })
+            })
+            .min()
     }
 
     /// The oldest item that is only on silent carriers.
@@ -501,8 +579,14 @@ impl State {
         if self.lanes.get(lane)?.is_late(now) {
             return None;
         }
-        let silent = |l: &u32| self.lanes.get(*l).is_none_or(|l| l.is_silent(now));
-        let sent = self.lanes.iter().filter(|l| l.is_silent(now));
+        let quiet = [Network::Main, Network::Extra].map(|n| self.view(n, now).has_gone_quiet());
+        let here = self.lanes.get(lane)?.network;
+        let is_silent = |l: &Lane| {
+            let elsewhere = l.network != here && urgent;
+            l.is_silent(now) || (elsewhere || quiet[l.network as usize]) && l.is_late(now)
+        };
+        let silent = |l: &u32| self.lanes.get(*l).is_none_or(is_silent);
+        let sent = self.lanes.iter().filter(|l| is_silent(l));
         sent.flat_map(|l| l.sent.iter().map(|sent| sent.id))
             .filter(|id| {
                 self.items.get(*id).is_some_and(|item| {

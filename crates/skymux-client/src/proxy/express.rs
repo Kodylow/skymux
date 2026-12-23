@@ -12,6 +12,7 @@ mod address;
 mod find;
 mod pack_page;
 mod page;
+mod pictures;
 mod receive;
 mod recent;
 mod save;
@@ -27,8 +28,9 @@ use page::{
     send_stored,
 };
 use page::{KnownPieces, Output, PageWriter};
-use receive::receive_page;
+pub(crate) use pictures::Pictures;
 pub(crate) use receive::ExpressRoute;
+use receive::{receive_page, serve_picture};
 pub(crate) use recent::RecentPages;
 pub use save::{is_page_saved, SaveError};
 use save::{on_disk, refresh};
@@ -65,7 +67,7 @@ pub(super) fn is_for_us(target: &str, headers: &[String], local: SocketAddr) -> 
     let path = target.split('?').next().unwrap_or("");
     let ours = [
         "/", "/page", "/find", "/save", "/remove", "/update", "/later", "/forget", "/pack",
-        "/unpack",
+        "/unpack", "/picture",
     ];
     if !ours.contains(&path) {
         return false;
@@ -211,6 +213,7 @@ pub(crate) struct LocalPages {
     pub(crate) route: Option<ExpressRoute>,
     pub(crate) saved: Option<SavedPages>,
     pub(crate) recent: RecentPages,
+    pub(crate) pictures: Arc<Pictures>,
     /// Told when there may be something new to load.
     pub(crate) list_changed: Arc<Notify>,
 }
@@ -267,6 +270,14 @@ impl LocalPages {
             .target
             .split_once('?')
             .unwrap_or((request.target, ""));
+        if path == "/picture" {
+            if let (true, Some(route)) = (matches!(dest, "" | "image"), &self.route) {
+                if serve_picture(&self.pictures, &mut local, route, query).await? {
+                    return Ok(());
+                }
+            }
+            return Ok(local.write_all(FORBIDDEN.as_bytes()).await?);
+        }
         let answer = if !matches!(dest, "" | "document") {
             None
         } else if request.method == "GET" {
@@ -535,6 +546,7 @@ impl LocalPages {
             local,
             head,
             bar,
+            pictures: &self.pictures,
             seen: Vec::new(),
         };
         let mut page = PageWriter::new(output, known)?;

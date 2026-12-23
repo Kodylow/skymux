@@ -69,6 +69,42 @@
     </LinearLayout>
 
     <TextView
+        android:id="@+id/mobile_title"
+        style="@style/Text.Title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:layout_marginBottom="12dp"
+        android:accessibilityHeading="true"
+        android:text="@string/mobile_title" />
+
+    <LinearLayout
+        android:id="@+id/mobile_card"
+        style="@style/Card">
+
+        <dev.skymux.screens.RowView
+            android:id="@+id/mobile_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/mobile">
+
+            <Switch
+                android:id="@+id/mobile_switch"
+                style="@style/SwitchSmall"
+                android:contentDescription="@string/mobile"
+                android:saveEnabled="false"
+                android:textOff="@string/turn_off"
+                android:textOn="@string/turn_on" />
+        </dev.skymux.screens.RowView>
+
+        <dev.skymux.screens.RowView
+            android:id="@+id/mobile_limit_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/mobile_limit" />
+    </LinearLayout>
+
+    <TextView
         style="@style/Text.Title"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

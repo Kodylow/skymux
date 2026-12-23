@@ -364,6 +364,33 @@ pub extern "C" fn skymux_network_event(event: i32) {
     });
 }
 
+/// Use a second network of the device beside the main one, or stop when `options_json` is NULL.
+/// Returns 0 on success, non-zero on failure (call `skymux_last_error` for details).
+///
+/// # Safety
+/// `options_json` must be NULL or a valid, NUL-terminated C string readable for the duration of
+/// this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_use_extra_network(options_json: *const c_char) -> i32 {
+    ffi_guard("skymux_use_extra_network", -99, || {
+        let options = if options_json.is_null() {
+            None
+        } else {
+            match read_arg("options_json", options_json) {
+                Some(options) => Some(options),
+                None => return -1,
+            }
+        };
+        match runtime::use_extra_network(options) {
+            Ok(()) => 0,
+            Err(e) => {
+                set_last_error(e.to_string());
+                -3
+            }
+        }
+    })
+}
+
 /// Tell the running engine whether data costs money on the current network. It packs pages by itself
 /// only after it was told so. Returns without blocking, and does nothing when the engine is stopped.
 #[no_mangle]

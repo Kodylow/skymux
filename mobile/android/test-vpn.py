@@ -22,6 +22,7 @@ import tempfile
 import time
 import traceback
 import xml.etree.ElementTree as ElementTree
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
@@ -269,6 +270,104 @@ def boost_carries_every_app(_):
     assert ask_stun() > 0, "calls stopped"
 
 
+def moves():
+    """How often the app was told that the phone uses another network."""
+    return shell("logcat -d -s SkyMuxVpnService").count("The phone uses network")
+
+
+def moving_between_networks_interrupts_nothing(_):
+    before = moves()
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            # Cloudflare refuses 100 MB.
+            going = pool.submit(load, "https://speed.cloudflare.com/__down?bytes=50000000", seconds=60)
+            time.sleep(1.5)
+            assert not going.done(), f"over before the move: {going.result()}"
+            shell("svc wifi disable")
+            reply = going.result()
+        print(f"    50 MB while Wi-Fi goes away: {reply}")
+        assert reply.size == "50000000", f"{reply} instead of 50 MB"
+        wait_for("the app knows", 10, lambda: moves() > before)
+    finally:
+        shell("svc wifi enable")
+
+    def back_on_wifi():
+        reply = load()
+        assert reply.status == "204", f"{reply} while Wi-Fi comes back"
+        return moves() > before + 1
+
+    wait_for("back on Wi-Fi with every page loaded", 60, back_on_wifi)
+    every_app_is_online(5)
+    wait_for("On with Boost", 40, lambda: title() == "On with Boost")
+
+
+def mobile_data_used():
+    """What the settings screen says, in bytes, or None while it says something else."""
+    texts = (node.get("text") or "" for node in screen())
+    said = next((found for text in texts if (found := re.match(r"([\d.]+)\s(k?B|MB) of 500\sMB used", text))), None)
+    return said and float(said[1]) * {"B": 1, "kB": 1e3, "MB": 1e6}[said[2]]
+
+
+def leave_settings():
+    # Opening the app again only shows the screen that was open last.
+    if title() is None:
+        shell("input keyevent BACK")
+    open_app()
+
+
+def reopen_settings():
+    leave_settings()
+    tap("settings")
+    for _ in range(4):
+        if find("mobile_switch") is not None:
+            return
+        shell("input swipe 500 1500 500 700 300")
+        time.sleep(1)
+
+
+def download():
+    reply = load("https://speed.cloudflare.com/__down?bytes=20000000", seconds=60)
+    assert reply.size == "20000000", f"{reply} instead of 20 MB"
+
+
+def mobile_data_helps_only_while_it_may(_):
+    def used():
+        reopen_settings()
+        used = mobile_data_used()
+        if used is None:
+            print("    no count on", [text for node in screen() if (text := node.get("text"))])
+        return used
+
+    def used_some():
+        download()
+        return used() or None
+
+    try:
+        # Off until the person says yes.
+        download()
+        reopen_settings()
+        assert find("mobile_switch").get("checked") == "false"
+        tap("mobile_switch")
+        tap("android:id/button1")
+        wait_for("the count starts", 10, lambda: mobile_data_used() is not None)
+        screenshot("mobile-data")
+        wait_for("mobile data carries a part", 120, used_some)
+        shell("cmd connectivity airplane-mode enable; svc wifi enable")
+        # The app reads the count every 15 seconds.
+        time.sleep(20)
+        before = used()
+        for _ in range(2):
+            download()
+        time.sleep(20)
+        assert used() == before, f"{before} bytes became {used()} in flight mode"
+    finally:
+        shell("cmd connectivity airplane-mode disable; svc wifi enable")
+        print(shell("logcat -d -s MobileData FlightDetector SkyMuxVpnService | tail -40"))
+        leave_settings()
+    wait_for("On with Boost", 60, lambda: title() == "On with Boost")
+    every_app_is_online(20)
+
+
 def apps_stay_online_when_the_relay_goes_away(relay):
     relay.stop()
     every_app_is_online()
@@ -329,6 +428,8 @@ CHECKS = [
     it_moves_to_mobile_data_and_back,
     boost_turns_on_from_a_link,
     boost_carries_every_app,
+    moving_between_networks_interrupts_nothing,
+    mobile_data_helps_only_while_it_may,
     apps_stay_online_when_the_relay_goes_away,
     boost_comes_back_with_the_relay,
     apps_stay_online_after_a_crash,
@@ -356,10 +457,11 @@ def prepare_phone():
 
 def explain_failure():
     print("::group::What the phone looked like")
-    print([text[:60] for node in screen() if (text := node.get("text"))])
+    print([text[:120] for node in screen() if (text := node.get("text"))])
     print("\n".join(shell("logcat -d -b crash").splitlines()[-25:]))
     print(shell("dumpsys activity activities | grep -m 3 ResumedActivity"))
     print(shell("ip -br addr | grep UP; dumpsys connectivity | grep -m 12 NetworkAgentInfo"))
+    print(shell("dumpsys connectivity requests | grep -i cellular | grep skymux | cut -c1-400"))
     print(shell("logcat -d -t 4000 | grep -iE 'skymux|DEBUG  |vpn|FATAL|ActivityTaskManager' | grep -vE 'AppsFilter|Ims|Satellite' | cut -c1-260 | tail -80"))
     print("::endgroup::", flush=True)
 

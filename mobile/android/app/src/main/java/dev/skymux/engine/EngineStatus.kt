@@ -15,6 +15,8 @@ internal data class EngineStatus(
     val opened: Long,
     val sentBytes: Long,
     val receivedBytes: Long,
+    /** Sent and received over mobile data beside Wi-Fi. */
+    val mobileBytes: Long,
     /** The server answered and turned this phone's pass or token away, so retrying won't help. */
     val refused: Boolean,
 ) {
@@ -36,6 +38,7 @@ internal data class EngineStatus(
                 opened = m.optLong("total_streams_opened"),
                 sentBytes = m.optLong("bytes_tx"),
                 receivedBytes = m.optLong("bytes_rx"),
+                mobileBytes = m.optJSONObject("extra_network")?.optLong("used_bytes") ?: 0L,
                 refused = m.optJSONObject("last_failure")?.optString("reason") == "pass_rejected",
             )
         }

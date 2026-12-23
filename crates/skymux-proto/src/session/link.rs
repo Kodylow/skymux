@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::frame::{Frame, MAX_CHUNK_LEN};
+use crate::frame::{Frame, Network, MAX_CHUNK_LEN};
 use crate::slots::Key;
 
 use super::share::{Round, Share};
@@ -219,6 +219,11 @@ impl Link {
         self.limit = self.work_out_limit();
     }
 
+    /// Whether the next piece has to wait because of a call.
+    pub(super) fn holds_back(&self, now: Instant) -> bool {
+        self.next_piece_at().is_some_and(|at| at > now)
+    }
+
     /// When the next piece may go out. Without a call, that is always at once.
     pub(super) fn next_piece_at(&self) -> Option<Instant> {
         self.call.then(|| self.carried_at - CALL_BURST)
@@ -233,7 +238,7 @@ impl Link {
         }
     }
 
-    fn min_rtt(&self) -> Duration {
+    pub(super) fn min_rtt(&self) -> Duration {
         let known = self.min_rtt.iter().flatten().min();
         known.copied().unwrap_or(FIRST_RTT)
     }
@@ -514,6 +519,15 @@ impl Link {
         }
     }
 
+    /// Bytes per second it carries, as far as that is known.
+    pub(super) fn speed(&self) -> f64 {
+        if self.rates.len() >= 2 && !self.starting {
+            return self.rate().max(1.0);
+        }
+        self.rate()
+            .max(self.window as f64 / (self.min_rtt() + ACK_DELAY).as_secs_f64())
+    }
+
     fn average_rate(&self) -> f64 {
         self.rates.iter().sum::<f64>() / self.rates.len().max(1) as f64
     }
@@ -573,6 +587,7 @@ pub(super) struct Sent {
 
 pub(super) struct Lane {
     pub(super) id: u32,
+    pub(super) network: Network,
     pub(super) wake: Arc<Notify>,
     /// Its writer waits for something to send.
     pub(super) idle: bool,
@@ -609,9 +624,10 @@ pub(super) struct Lane {
 }
 
 impl Lane {
-    pub(super) fn new(id: u32, now: Instant) -> Self {
+    pub(super) fn new(id: u32, network: Network, now: Instant) -> Self {
         Self {
             id,
+            network,
             wake: Arc::default(),
             idle: false,
             writing: false,
@@ -678,8 +694,13 @@ impl Lane {
         }
     }
 
+    /// How long an acknowledgement takes, give or take what it usually varies.
+    pub(super) fn usual_rtt(&self) -> Option<Duration> {
+        self.rtt.map(|(rtt, var)| rtt + var)
+    }
+
     /// How long an acknowledgement may take before a piece counts as late.
-    fn patience(&self) -> Duration {
+    pub(super) fn patience(&self) -> Duration {
         let (rtt, var) = self.rtt.unwrap_or((FIRST_RTT, FIRST_RTT / 2));
         rtt + (4 * var).max(rtt / 4).max(Duration::from_millis(50))
     }

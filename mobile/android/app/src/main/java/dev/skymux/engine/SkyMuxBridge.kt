@@ -30,6 +30,12 @@ object SkyMuxBridge {
     external fun networkEvent(event: Int)
 
     /**
+     * Lets the running engine use a second network, or stops that when [optionsJson] is null. The
+     * options are described at `skymux_use_extra_network` in skymux.h. Returns 0 on success.
+     */
+    external fun useExtraNetwork(optionsJson: String?): Int
+
+    /**
      * Saves the page at [url] for the flight, or loads what changed in it. Returns one of the
      * `SKYMUX_SAVE_*` values in skymux.h, where 0 is success. Needs Boost on. Blocks for seconds
      * and at worst about a minute, so call it on a background thread.

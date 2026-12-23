@@ -56,6 +56,19 @@ pub struct PoolMetrics {
     /// The latest connection failure, or `None` once the relay is answering.
     pub last_failure: Option<ConnectFailure>,
     pub carriers: Vec<CarrierSnapshot>,
+    pub extra_network: ExtraNetworkUse,
+}
+
+/// What the second network does and has cost since the engine started.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExtraNetworkUse {
+    /// It may be used. It turns off by itself once its allowance is used up.
+    pub on: bool,
+    /// Connections to the relay over it that work.
+    pub carriers: usize,
+    /// Everything sent and received over it, with an estimate of what packets add. Rather a little
+    /// too much than too little.
+    pub used_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

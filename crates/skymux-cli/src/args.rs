@@ -213,6 +213,12 @@ pub(crate) struct ConnectArgs {
     /// Send this whole Mac's traffic through SkyMux, and put its proxy settings back at the end
     #[arg(long, conflicts_with_all = ["lan_share", "proxy_auth", "proxy_auth_file", "control_tls_cert"])]
     pub(crate) whole_mac: bool,
+    /// Also use this second network, such as a phone on a cable, by its interface name (en7, usb0)
+    #[arg(long, value_name = "INTERFACE", conflicts_with = "direct")]
+    pub(crate) also_use: Option<String>,
+    /// Most data to use on the second network, in megabytes, until SkyMux is started again
+    #[arg(long, value_name = "MB", default_value_t = 500, requires = "also_use")]
+    pub(crate) also_use_limit: u64,
     /// Address for the SOCKS5 proxy
     #[arg(long, default_value = "127.0.0.1:1080")]
     pub(crate) socks_listen: String,

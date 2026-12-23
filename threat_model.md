@@ -139,6 +139,12 @@ The relay sees each destination host and port, when it was opened and how much w
 sent. With `--allow-edge-tls` and an Edge listener it also sees those requests in
 clear text. That mode is off by default.
 
+A client that was asked to use a second network joins it to the same session, so the relay learns
+the device's address on both, and that they belong together. The client ties those connections to
+that network and never uses it unasked. It counts what it carries and stops at the limit it was given.
+On Android this is off by default. Once a person turns it on, the app asks each Wi-Fi network it joins
+while SkyMux is on the same questions as flight detection does, to keep mobile data off on planes.
+
 With `--express-pages`, also off by default, the relay loads pages that a person opens or saves
 in Express, or that they let the client pack, and can read those pages. The client sends the address, `User-Agent`
 and `Accept-Language`, never cookies or the part after `#`, and withholds addresses that
@@ -150,7 +156,22 @@ never longer than five minutes.
 All Express pages share the local proxy's address, so the client serves them sandboxed,
 with no scripts or network loads, and never passes on headers or a redirect to a
 non-web address from the relay. It answers only requests whose `Host` is that address and
-which a browser marks as opening a document.
+which a browser marks as opening a document. The exception is `/picture`, the only address a page
+may load from, which a browser must mark as an image. Each picture's address holds a name that the
+relay makes with a random key, new each time the client starts, so a website
+cannot find out which pictures the client holds.
+
+The relay loads the pictures that a page lists as soon as it sends the page, and nothing else: a
+request from the browser only changes the order in which they are sent. A picture that failed, or that no page is
+bringing, is never loaded again for that page. Otherwise a site could hide a missing picture behind
+a style for `:hover` or a filled-in field, and learn when the reader moves the pointer or types.
+The relay
+always loads them in the same order, so what the browser asks for does not change what the site
+sees. The site can tell when the reader leaves before all are loaded, because the requests stop. A
+page with more than 4 MB of pictures loads at the pace of the reader's link. The relay learns which
+pictures the browser asks for. Someone who only sees the encrypted link sees
+sizes and times, as with ordinary browsing. Sealed Express sends all pictures in the page and asks
+for none.
 
 A page's form can reach only the proxy's `/find`, which the browser enforces through the page's
 content policy. The relay points a form there only if it is a search with one field to type in, sent
@@ -327,8 +348,9 @@ about the app; it does not bind a client that someone else writes.
 
 ### Denial of Service
 
-Express pages cost the relay more than tunnels do. Each is limited to 20 seconds of
-loading, 4 MiB per file and 4 MiB sent, at most 32 are held at once, and page work uses at
+Express pages cost the relay more than tunnels do. Each has 20 seconds
+to load its text. Its pictures then go at the pace of the reader's link, for up to five minutes.
+Each is limited to 4 MiB per file and 4 MiB sent, at most 32 are held at once, and page work uses at
 most one thread per core. A browser that runs scripts may use 512 MB. One
 runs per 512 MB of memory, behind the relay in priority, and is the first thing the kernel ends
 when memory runs out. The relay holds at most 64 MiB of answers for each, and one larger

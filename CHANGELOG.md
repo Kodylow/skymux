@@ -9,6 +9,13 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- **Use two networks at once.** `skymux connect --also-use en7` adds a second network, such as a phone
+  on a cable, to your Wi-Fi. Their speeds add up, and a download survives losing one of them. It is off
+  until you turn it on, and stops at a data limit. It needs a relay. See
+  [Using two networks at once](docs/two-networks.md).
+- **Add mobile data to weak Wi-Fi on Android.** Turn on "Add mobile data" in Settings, and SkyMux with
+  Boost uses both at once. You choose a monthly limit and see how much was used. It is off by default,
+  and stays off in flight mode, while roaming and with Data Saver on.
 - **SkyMux can pack for a flight by itself.** Turn on "Pack for me", and it keeps your saved pages
   current on good Wi-Fi. If you allow it, it also saves the stories they link to and the front pages
   of sites you open often. It is off by default, waits for Wi-Fi on phones unless you allow mobile
@@ -45,8 +52,18 @@ command-line options, the relay protocol or the C interface; a patch version won
 - One person can no longer use up all of a sealed service: a relay gives each pass and
   each paired device at most six connections.
 
+### Fixed
+
+- On Android, SkyMux now notices at once when the phone moves between Wi-Fi and mobile data. While it was
+  on, Android told it only about its own VPN, so it had to find out from connections that stopped working.
+
 ### Faster
 
+- **Express pages load the pictures you can see first.** The relay sends pictures in the order it
+  guesses you will see them, and what your browser asks for moves to the front. Before, small
+  previews of all pictures came first, even of those in closed menus. On 23 real sites over simulated
+  links, the first screen was complete about 8% sooner on satellite links and 31% sooner on a fast
+  one, with a little less data. Saved pages and sealed Express work as before.
 - **Pages load much faster during an upload.** An upload also delays the reports about what has
   arrived, and SkyMux took that for a full link and slowed the page down. On two simulated satellite
   links, a heavy page during an upload now finishes in less than half of the time it took before.
@@ -74,6 +91,7 @@ command-line options, the relay protocol or the C interface; a patch version won
   server made room by discarding any page that nobody was reading at that moment. Now it is the oldest.
 - Turning on Boost, or changing networks, could now and then freeze everything that goes through the
   server until SkyMux was turned off and on. The app still said "On with Boost".
+- On some older websites, the first swipe or turn of the mouse wheel on an Express page did nothing.
 - Express pages of sites whose style sheet loads Google Fonts before other style sheets could lose
   those other styles.
 

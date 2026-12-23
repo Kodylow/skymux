@@ -10,8 +10,8 @@ use crate::whole_mac::WholeMac;
 use anyhow::{anyhow, Context, Result};
 use skymux_client::direct::DirectAccelerator;
 use skymux_client::{detect_lan_ipv4_candidates, ClientListenConfig, Engine};
-use skymux_core::{CarrierPool, ConnectFailureReason, PoolConfig};
-use skymux_net::build_client_tls_config;
+use skymux_core::{CarrierPool, ConnectFailureReason, ExtraNetwork, PoolConfig};
+use skymux_net::{build_client_tls_config, DeviceNetwork};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -77,6 +77,7 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
             Plan::CertRelay { address, tls } => {
                 let pool = CarrierPool::start(pool_config(&args, address.clone(), None), tls)?;
                 let mut engine = Engine::start(pool.clone(), listen).await?;
+                use_extra_network(&args, &pool).await;
                 let announce = async {
                     println!("Connecting to {address}…");
                     if !connected(&pool).await {
@@ -100,6 +101,16 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
             println!("\nSkyMux is off.");
             Ok(())
         }
+    }
+}
+
+/// Starts using the second network that was asked for.
+async fn use_extra_network(args: &ConnectArgs, pool: &CarrierPool) {
+    if let Some(name) = &args.also_use {
+        let network = DeviceNetwork::Interface(name.clone());
+        let allowance = args.also_use_limit.saturating_mul(1_000_000);
+        pool.set_extra_network(Some(ExtraNetwork { network, allowance }))
+            .await;
     }
 }
 
@@ -248,6 +259,7 @@ async fn run_token_relay(
 
     let pool = CarrierPool::start_ws(pool_config(args, url.ws_url(), Some(token.clone())))?;
     let mut engine = Engine::start(pool.clone(), listen).await?;
+    use_extra_network(args, &pool).await;
     tokio::select! {
         err = engine.stopped() => Err(err),
         err = announce_relay(args, &pool, &url, &token) => Err(err),

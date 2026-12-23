@@ -1,6 +1,6 @@
 //! What the sender makes of arrivals written out by hand.
 
-use super::super::link::{FIRST_WINDOW, MIN_WINDOW};
+use super::super::link::{Link, FIRST_WINDOW, MIN_WINDOW};
 use super::super::schedule::PROBE_PIECES;
 use super::super::*;
 use super::LINK;
@@ -19,7 +19,7 @@ impl Arrivals {
         let now = Instant::now();
         Self {
             link: Link::new(now),
-            lanes: Vec::from_iter((0..lanes).map(|id| Lane::new(id, now))),
+            lanes: Vec::from_iter((0..lanes).map(|id| Lane::new(id, Network::Main, now))),
             ids: Slots::default(),
         }
     }

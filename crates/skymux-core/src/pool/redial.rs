@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use skymux_proto::Network;
+use tokio::sync::watch;
 use tokio::task::JoinError;
 use tokio::time::Instant;
 use tracing::debug;
@@ -47,7 +49,7 @@ fn backoff(failures: u32) -> Duration {
 impl CarrierPool {
     pub(super) async fn maintain_carrier(self: &Arc<Self>, idx: usize) {
         let mut failures = 0;
-        let mut network = self.network_epoch.subscribe();
+        let mut network = self.epoch_of(idx);
         // A link that is already connected, or being dialed, to replace a dying carrier.
         let mut spare: Option<Link> = None;
         let mut rejected_waits = 0;
@@ -66,8 +68,10 @@ impl CarrierPool {
                         rejected_waits = 0;
                     }
                     let dial = async {
-                        self.activity.wait_online().await;
-                        self.dial_link().await
+                        if self.network_of(idx) == Network::Main {
+                            self.activity.wait_online().await;
+                        }
+                        self.dial_link(self.network_of(idx)).await
                     };
                     tokio::select! {
                         res = dial => res,
@@ -116,6 +120,40 @@ impl CarrierPool {
         }
     }
 
+    /// Keeps slot `idx` of the extra network connected while that network is on and needed.
+    pub(super) async fn maintain_extra_carrier(self: &Arc<Self>, idx: usize) {
+        let mut extra = self.extra.subscribe();
+        loop {
+            // The sender lives as long as `self`.
+            let _ = extra.wait_for(Option::is_some).await;
+            let helping = async {
+                self.demand.wait_busy().await;
+                tokio::select! {
+                    () = self.maintain_carrier(idx) => {}
+                    () = self.demand.wait_quiet() => {}
+                }
+            };
+            tokio::select! {
+                () = helping => {}
+                _ = extra.changed() => {}
+            }
+            for c in self.all_carriers().await {
+                if c.id == idx {
+                    self.retire(&c).await;
+                }
+            }
+        }
+    }
+
+    /// Changes when the connections of slot `idx` have lost their network. The extra network is
+    /// turned off and on instead.
+    fn epoch_of(&self, idx: usize) -> watch::Receiver<u64> {
+        match self.network_of(idx) {
+            Network::Main => self.network_epoch.subscribe(),
+            Network::Extra => self.extra_epoch.subscribe(),
+        }
+    }
+
     /// Serve `link` until its carrier dies. If the carrier stalls, dial a spare while
     /// waiting to see whether it recovers. If it has not when the spare connects, return
     /// the spare and leave the old carrier draining, in case what is on it still arrives.
@@ -140,8 +178,8 @@ impl CarrierPool {
             if Instant::now() < quiet_until || !self.is_stalled(&carrier).await {
                 continue;
             }
-            let mut network = self.network_epoch.subscribe();
-            let dialing = self.dial_link();
+            let mut network = self.epoch_of(idx);
+            let dialing = self.dial_link(self.network_of(idx));
             tokio::pin!(dialing);
             let spare = tokio::select! {
                 res = &mut serving => {
@@ -194,7 +232,7 @@ impl CarrierPool {
     /// the others wait until it gets through or the network changes.
     async fn wait_out_rejection(&self, idx: usize, waits: u32) {
         let mut redial = self.redial.subscribe();
-        let mut network = self.network_epoch.subscribe();
+        let mut network = self.epoch_of(idx);
         let retry = async {
             match (idx, waits) {
                 (1, 0) => tokio::time::sleep(REJECTED_FIRST_RETRY).await,
@@ -228,7 +266,7 @@ impl CarrierPool {
             BACKOFF_FLOOR_REPEATED
         };
         let mut redial = self.redial.subscribe();
-        let mut network = self.network_epoch.subscribe();
+        let mut network = self.epoch_of(idx);
         let wait = async {
             tokio::time::sleep(floor.min(full)).await;
             tokio::select! {

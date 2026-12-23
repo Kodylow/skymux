@@ -1,6 +1,15 @@
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
+use skymux_net::DeviceNetwork;
 use zeroize::Zeroize;
+
+/// A second network of this device that helps the main one, such as mobile data beside Wi-Fi.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraNetwork {
+    pub network: DeviceNetwork,
+    /// Bytes it may carry from now on, in both directions. It is turned off after that.
+    pub allowance: u64,
+}
 
 /// Configuration for the carrier pool and scheduler.
 #[derive(Debug, Clone, Serialize, Deserialize)]
