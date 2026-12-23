@@ -24,9 +24,8 @@ env:
   NDK_VERSION: 27.3.13750724
   CMAKE_VERSION: 3.22.1
   CARGO_NDK_VERSION: 4.1.2
-  # Its WebView must be new enough to load whole pages early. The display of the Android 37.0 image
-  # crashes and restarts Android when drawn in software, as it is here.
-  SYSTEM_IMAGE: system-images;android-36.1;google_apis;x86_64
+  # Its WebView must be new enough to load whole pages early.
+  SYSTEM_IMAGE: system-images;android-37.0;google_apis;x86_64
 
 jobs:
   android-browser:
@@ -82,6 +81,10 @@ jobs:
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd" # The two tools below have different defaults.
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n skymux -k "$SYSTEM_IMAGE" -d pixel_6
+          # This version of avdmanager can't read "37.0" and writes android-0. The emulator then runs the
+          # wrong graphics code, and Android's display crashes again and again.
+          grep -r '^target=' "$ANDROID_AVD_HOME"
+          sed -i 's/^target=.*/target=android-37.0/' "$ANDROID_AVD_HOME/skymux.ini"
           trap 'grep -v INFO emulator.log | tail -40; timeout 60 adb logcat -d -b crash,system -v brief *:E | tail -150' ERR
           emulator -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -partition-size 8192 -gpu swiftshader_indirect -memory 4096 >emulator.log 2>&1 &
           sleep 5 && kill -0 $! # Stops here when the emulator can't start.
