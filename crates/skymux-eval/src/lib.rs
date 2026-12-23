@@ -7,18 +7,30 @@ pub mod perf;
 pub mod preview;
 pub mod security_check;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpStream;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// Pick a loopback port for a server that is started next.
+///
+/// Ports come from below the kernel's ephemeral range. A port taken from that range can be handed
+/// to any outgoing connection before the server binds it, which then fails to start.
 pub fn free_port() -> Result<u16> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    Ok(listener.local_addr()?.port())
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    (0..20_000)
+        .map(|_| {
+            let offset = std::process::id()
+                .wrapping_mul(101)
+                .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
+            10_000 + (offset % 20_000) as u16
+        })
+        .find(|&port| TcpListener::bind(("127.0.0.1", port)).is_ok())
+        .context("no free loopback port")
 }
 
 pub async fn wait_port(port: u16, timeout: Duration) -> bool {

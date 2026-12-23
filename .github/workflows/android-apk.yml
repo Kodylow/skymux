@@ -1,6 +1,6 @@
 name: Build Android APK
 
-# release: true is for a release workflow that calls this one.
+# Version tags go through release.yml, which calls this workflow with release: true.
 on:
   push:
     branches: [main]
@@ -55,12 +55,23 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up JDK 17 and the Gradle cache
+      - name: Set up JDK 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 17
-          cache: gradle
+
+      # Falls back to the newest older cache, so editing one Gradle file doesn't make every open
+      # pull request download everything again. Only main saves.
+      - name: Restore the Gradle cache
+        id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &gradle-paths |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('mobile/android/**/*.gradle.kts', 'mobile/android/gradle.properties', 'mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
 
       - uses: ./.github/actions/rust
         with:
@@ -135,6 +146,13 @@ jobs:
           DEBUG_TASK: ${{ steps.signing.outputs.signed != 'true' && 'assembleDebug' || '' }}
         working-directory: mobile/android
         run: ./gradlew --build-cache --parallel testDebugUnitTest assembleRelease ${DEBUG_TASK:+"$DEBUG_TASK"}
+
+      - name: Save the Gradle cache
+        if: github.event_name != 'pull_request' && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *gradle-paths
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
       - name: Verify R8 preserved SkyMuxBridge JNI symbols in release APK
         run: |

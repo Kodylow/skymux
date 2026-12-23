@@ -1,0 +1,114 @@
+//! DNS answers served from memory and refreshed in the background.
+
+use super::destination::embedded_ipv4;
+use super::{CachedDns, DirectAccelerator, LookupResult, NetworkState};
+use anyhow::{anyhow, Result};
+use skymux_proto::EgressPolicy;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::watch;
+
+/// An answer younger than this is used as is.
+pub(super) const DNS_FRESH: Duration = Duration::from_secs(60);
+/// An older answer, up to this age, is still used at once while a new lookup runs behind it.
+pub(super) const DNS_STALE: Duration = Duration::from_secs(600);
+/// Private answers for public names usually come from a cabin login page, so drop them quickly.
+pub(super) const DNS_PRIVATE_TTL: Duration = Duration::from_secs(5);
+const DNS_TIMEOUT: Duration = Duration::from_secs(10);
+const DNS_MAX_ENTRIES: usize = 1024;
+
+impl DirectAccelerator {
+    /// Resolve `host`, reporting whether the answer came from the cache.
+    pub(super) async fn resolve(self: &Arc<Self>, host: &str) -> Result<(Vec<IpAddr>, bool)> {
+        let mut lookup = {
+            let mut net = self.network();
+            if let Some(entry) = net.dns.get(host) {
+                let age = entry.resolved_at.elapsed();
+                let (fresh, usable) = if entry.private {
+                    (DNS_PRIVATE_TTL, DNS_PRIVATE_TTL)
+                } else {
+                    (DNS_FRESH, DNS_STALE)
+                };
+                if age < usable {
+                    let addrs = entry.addrs.clone();
+                    if age >= fresh {
+                        self.start_lookup(&mut net, host);
+                    }
+                    self.dns_hits.fetch_add(1, Ordering::Relaxed);
+                    return Ok((addrs, true));
+                }
+            }
+            self.dns_misses.fetch_add(1, Ordering::Relaxed);
+            self.start_lookup(&mut net, host)
+        };
+        let done = tokio::time::timeout(DNS_TIMEOUT, lookup.wait_for(Option::is_some))
+            .await
+            .map_err(|_| anyhow!("DNS lookup timed out for {host}"))?
+            .map_err(|_| anyhow!("DNS lookup for {host} was cancelled"))?;
+        match done.as_ref() {
+            Some(Ok(addrs)) => Ok((addrs.clone(), false)),
+            Some(Err(e)) => Err(anyhow!("DNS lookup failed for {host}: {e}")),
+            None => unreachable!("wait_for returned before the lookup finished"),
+        }
+    }
+
+    /// Join the lookup already running for `host`, or start one. It runs in its own task, so it
+    /// still fills the cache if the connection that asked for it goes away.
+    fn start_lookup(
+        self: &Arc<Self>,
+        net: &mut NetworkState,
+        host: &str,
+    ) -> watch::Receiver<Option<LookupResult>> {
+        if let Some(running) = net.lookups.get(host) {
+            return running.clone();
+        }
+        let (tx, rx) = watch::channel(None);
+        net.lookups.insert(host.to_string(), rx.clone());
+        let (accel, host, generation) = (self.clone(), host.to_string(), net.generation);
+        tokio::spawn(async move {
+            let result = match (accel.resolver)(host.clone()).await {
+                Ok(addrs) if addrs.is_empty() => Err("no addresses".to_string()),
+                Ok(addrs) => Ok(addrs),
+                Err(e) => Err(e.to_string()),
+            };
+            {
+                let mut net = accel.network();
+                if net.generation == generation {
+                    net.lookups.remove(&host);
+                    if let Ok(addrs) = &result {
+                        net.insert_dns(host, addrs.clone());
+                    }
+                }
+            }
+            let _ = tx.send(Some(result));
+        });
+        rx
+    }
+}
+
+impl NetworkState {
+    fn insert_dns(&mut self, host: String, addrs: Vec<IpAddr>) {
+        if self.dns.len() >= DNS_MAX_ENTRIES && !self.dns.contains_key(&host) {
+            let oldest = self.dns.iter().min_by_key(|(_, v)| v.resolved_at);
+            if let Some(key) = oldest.map(|(k, _)| k.clone()) {
+                self.dns.remove(&key);
+            }
+        }
+        let public = EgressPolicy::default();
+        let private = addrs.iter().any(|ip| {
+            public
+                .check_addr(SocketAddr::new(embedded_ipv4(*ip), 0))
+                .is_err()
+        });
+        self.dns.insert(
+            host,
+            CachedDns {
+                addrs,
+                resolved_at: Instant::now(),
+                private,
+            },
+        );
+    }
+}

@@ -41,6 +41,8 @@ pub(crate) async fn handle_http(
     }
     let (method, target, proto) = (parts[0], parts[1], parts[2]);
 
+    // Bytes that arrived with the head: the start of the tunnel, or of the request body.
+    let early = br.buffer().to_vec();
     let mut local = br.into_inner();
     if let Some(ref auth) = proxy_auth {
         if !auth.verify_http_proxy_authorization(&headers) {
@@ -60,7 +62,15 @@ pub(crate) async fn handle_http(
         local
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             .await?;
-        bridge_stream(local, stream, pool, &host, port, None).await
+        bridge_stream(
+            local,
+            stream,
+            pool,
+            &host,
+            port,
+            (!early.is_empty()).then_some(early),
+        )
+        .await
     } else {
         let (hostport, path) = if let Some(rest) = target.strip_prefix("http://") {
             match rest.find('/') {
@@ -84,14 +94,30 @@ pub(crate) async fn handle_http(
                 return Err(e);
             }
         };
+        let mut keep_open = false;
         let mut rebuilt = format!("{method} {path} {proto}\r\n");
         for h in &headers {
-            if !h.trim_start().to_ascii_lowercase().starts_with("proxy-") {
-                rebuilt.push_str(h);
+            let name = h.trim_start().to_ascii_lowercase();
+            let upgrade = name.starts_with("connection:") && name.contains("upgrade");
+            if upgrade {
+                keep_open = true;
+            } else if name.starts_with("proxy-")
+                || name.starts_with("connection:")
+                || name.starts_with("keep-alive:")
+            {
+                continue;
             }
+            rebuilt.push_str(h);
+        }
+        // Everything after this request goes to the same server, but the client may send its next
+        // one for another host on this connection. Ending it here keeps requests apart.
+        if !keep_open {
+            rebuilt.push_str("Connection: close\r\n");
         }
         rebuilt.push_str("\r\n");
-        bridge_stream(local, stream, pool, &host, port, Some(rebuilt.into_bytes())).await
+        let mut first = rebuilt.into_bytes();
+        first.extend_from_slice(&early);
+        bridge_stream(local, stream, pool, &host, port, Some(first)).await
     }
 }
 

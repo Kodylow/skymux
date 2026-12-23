@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <declare-styleable name="RowView">
+        <attr name="android:icon" />
+        <attr name="android:title" />
+        <attr name="android:summary" />
+        <!-- Shows the arrow that means "opens another screen". -->
+        <attr name="opensScreen" format="boolean" />
+    </declare-styleable>
+</resources>
