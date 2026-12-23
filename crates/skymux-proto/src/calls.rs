@@ -33,8 +33,9 @@ const TAG_LEN: usize = 16;
 const RECORD_HEAD: usize = 15;
 const _: () = assert!(HEAD_LEN + RECORD_HEAD + 5 + MAX_DATAGRAM + TAG_LEN + 28 < 1400);
 
-/// Datagrams up to this size are sent again whole.
-const SMALL: usize = 300;
+/// Datagrams up to this size are sent again whole. Sound is shorter. Copies of short pieces of pictures
+/// took more from the picture's quality than they saved.
+const SMALL: usize = 160;
 /// Packets remembered to tell second copies. More than a second of a video call.
 const WINDOW: u64 = 1024;
 /// How often each end reports what it lost.
@@ -48,6 +49,11 @@ const BURST_WEIGHT: f32 = 0.1;
 
 const REPORT: u8 = 1;
 const DATAGRAM: u8 = 2;
+const CHALLENGE: u8 = 3;
+const RESPONSE: u8 = 4;
+
+/// What the relay sends to a new address of a device, to learn whether the device receives there.
+pub type Challenge = [u8; 8];
 
 /// Whether calls may use a port. The rest are ports of servers that answer a small question from a
 /// forged address with a large reply, and ports below 1024, which no call uses.
@@ -126,8 +132,10 @@ pub struct Arrived {
     pub newest: bool,
     /// It is a [`hello`](CallEnd::hello).
     pub hello: bool,
-    /// The highest counter that the other end has seen, if it said so.
-    pub seen: Option<u64>,
+    /// It asks for proof that this end receives what is sent here. The next packet has it.
+    pub challenged: bool,
+    /// The challenge that the other end received.
+    pub response: Option<Challenge>,
 }
 
 /// One end of a call path. It does no input or output of its own.
@@ -140,6 +148,9 @@ pub struct CallEnd {
     out: Outgoing,
     incoming: Incoming,
     reported_at: Option<Instant>,
+    /// Goes into every packet until the device has proven its address.
+    challenge: Option<Challenge>,
+    response: Option<Challenge>,
 }
 
 fn key(bytes: &[u8; KEY_LEN]) -> LessSafeKey {
@@ -170,12 +181,14 @@ impl CallEnd {
             out: Outgoing::default(),
             incoming: Incoming::default(),
             reported_at: None,
+            challenge: None,
+            response: None,
         }
     }
 
-    /// Counter of the last packet sent.
-    pub fn last_sent(&self) -> u64 {
-        self.counter
+    /// Asks the other end, from now on, to prove that it receives what is sent. `None` stops that.
+    pub fn challenge(&mut self, challenge: Option<Challenge>) {
+        self.challenge = challenge;
     }
 
     /// Share of packets lost on the way to the other end, as it says.
@@ -204,7 +217,7 @@ impl CallEnd {
     fn seal(&mut self, records: &[u8], now: Instant) -> Vec<u8> {
         // Zero stands for nothing seen.
         self.counter += 1;
-        let mut packet = Vec::with_capacity(HEAD_LEN + 11 + records.len() + TAG_LEN);
+        let mut packet = Vec::with_capacity(HEAD_LEN + 21 + records.len() + TAG_LEN);
         packet.put_slice(&self.id);
         packet.put_u64(self.counter);
         if self.reported_at.is_none_or(|at| now - at >= REPORT_EVERY) {
@@ -213,7 +226,15 @@ impl CallEnd {
             let (loss, burst) = self.incoming.take_loss();
             packet.put_u8(loss);
             packet.put_u8(burst);
-            packet.put_u64(self.incoming.highest);
+        }
+        for (kind, value) in [
+            (CHALLENGE, self.challenge),
+            (RESPONSE, self.response.take()),
+        ] {
+            if let Some(value) = value {
+                packet.put_u8(kind);
+                packet.put_slice(&value);
+            }
         }
         packet.put_slice(records);
         let (head, body) = packet.split_at_mut(HEAD_LEN);
@@ -253,11 +274,21 @@ impl CallEnd {
             match *kind {
                 REPORT => {
                     let ([loss, burst], tail) = rest.split_first_chunk()?;
-                    let (seen, tail) = tail.split_first_chunk()?;
                     rest = tail;
                     self.out
                         .learn_loss(f32::from(*loss) / 255.0, f32::from(*burst));
-                    arrived.seen = Some(u64::from_be_bytes(*seen));
+                }
+                CHALLENGE => {
+                    let (challenge, tail) = rest.split_first_chunk()?;
+                    rest = tail;
+                    self.response = Some(*challenge);
+                    arrived.challenged = true;
+                }
+                RESPONSE => {
+                    let (response, tail) = rest.split_first_chunk()?;
+                    rest = tail;
+                    arrived.response = Some(*response);
+                    arrived.hello = false;
                 }
                 DATAGRAM => {
                     arrived.hello = false;

@@ -105,17 +105,17 @@ impl CarrierPool {
             return;
         };
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        // The offer may arrive on two carriers. Starting over would use up numbers twice.
-        if calls.as_ref().is_none_or(|(known, _)| *known != path) {
+        // The offer may arrive on two carriers.
+        if calls.known.insert(path.id) {
             let link = CallLink::start(&path, relay);
-            *calls = Some((path, link));
+            calls.path = Some((path, link));
         }
     }
 
     /// The device left the network that calls took.
     pub(super) fn pause_calls(&self) {
         let calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, link)) = &*calls {
+        if let Some((_, link)) = &calls.path {
             link.stop();
         }
         self.calls_moved.store(true, Ordering::Relaxed);
@@ -130,7 +130,7 @@ impl CarrierPool {
             return;
         };
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((path, link)) = &mut *calls {
+        if let Some((path, link)) = &mut calls.path {
             link.move_to(relay, path.port);
         }
     }
@@ -143,7 +143,7 @@ impl CarrierPool {
     /// or this network does not let it through.
     pub fn open_call_flow(&self) -> Option<CallFlow> {
         let calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        calls.as_ref()?.1.flow()
+        calls.path.as_ref()?.1.flow()
     }
 
     /// Leaves room for a call that goes past the pool, in both directions, until told otherwise.

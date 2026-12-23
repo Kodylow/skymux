@@ -194,7 +194,10 @@ pub(crate) struct Sessions {
 impl Sessions {
     pub(crate) async fn new(config: &RelayConfig) -> anyhow::Result<Self> {
         let calls = match &config.calls_listen {
-            Some(addr) => Some(CallServer::start(addr, &config.egress_policy).await?),
+            Some(addr) => {
+                let own = config.public_address.as_deref();
+                Some(CallServer::start(addr, &config.egress_policy, own).await?)
+            }
             None => None,
         };
         Ok(Self {

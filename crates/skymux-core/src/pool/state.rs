@@ -1,7 +1,7 @@
 //! What the pool keeps, and the small steps that change it. Everything else in this folder builds
 //! on this.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -25,6 +25,13 @@ use crate::stream::StreamTable;
 
 use super::addrs::KnownAddrs;
 use super::failure::LastFailure;
+
+#[derive(Default)]
+pub(super) struct Calls {
+    pub(super) path: Option<(CallPath, CallLink)>,
+    /// Ids of every path so far. Starting one over would encrypt two packets under one number.
+    pub(super) known: HashSet<[u8; 8]>,
+}
 
 pub struct CarrierPool {
     pub(super) config: PoolConfig,
@@ -54,7 +61,7 @@ pub struct CarrierPool {
     /// could switch to reading pages in the middle of a flight.
     pub(super) offers_sealed_express: watch::Sender<bool>,
     /// Where calls go, if the relay carries them.
-    pub(super) calls: std::sync::Mutex<Option<(CallPath, CallLink)>>,
+    pub(super) calls: std::sync::Mutex<Calls>,
     /// The device changed network since, so that path has to be tried again.
     pub(super) calls_moved: AtomicBool,
     /// Since when there has been no carrier at all.

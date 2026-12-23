@@ -157,8 +157,8 @@ async fn run(state: Arc<Mutex<State>>, relay: SocketAddr) {
         if st.socket.is_none() {
             st.socket = Some(socket.clone());
         }
-        if !arrived.hello && st.end.owes_report(Instant::now()) {
-            // An app that only listens sends nothing that could carry it.
+        if arrived.challenged || !arrived.hello && st.end.owes_report(Instant::now()) {
+            // The app may send nothing for a while that could carry it.
             let report = st.end.hello(Instant::now());
             let _ = socket.try_send(&report);
         }

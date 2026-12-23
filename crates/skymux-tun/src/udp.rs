@@ -3,8 +3,9 @@
 
 use crate::packet;
 use anyhow::{anyhow, Result};
-use skymux_client::{is_call_server_port, AppTraffic, Call};
-use std::collections::{HashMap, HashSet};
+use ring::rand::{SecureRandom, SystemRandom};
+use skymux_client::{is_call_server_port, AppTraffic, Call, CallFlow};
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
@@ -137,47 +138,128 @@ impl CallMeter {
 const PROOF_TIME: Duration = Duration::from_secs(3);
 /// Answers kept until it has.
 const MAX_HELD: usize = 32;
+/// How often it has to show that again.
+const CHECK_EVERY: Duration = Duration::from_secs(5);
+/// Questions in a row that may stay without a direct answer. On the worst links one in eight does.
+const MAX_UNANSWERED: u32 = 5;
+/// A destination that the app has not written to for this long is no longer part of the call.
+const IN_USE: Duration = Duration::from_secs(10);
+
+/// Marks the messages with which call apps find a way to each other (STUN, RFC 8489).
+const STUN_COOKIE: [u8; 4] = [0x21, 0x12, 0xa4, 0x42];
+const STUN_HEAD: usize = 20;
+
+/// Whether a datagram is a STUN question, which every call begins with and repeats every few seconds.
+fn is_question(data: &[u8]) -> bool {
+    data.len() >= STUN_HEAD
+        && data[0] & 0xc1 == 0
+        && data[1] & 0x10 == 0
+        && data[4..8] == STUN_COOKIE
+}
 
 /// An app socket's way through the relay, which repairs what the link loses.
 ///
 /// Some airlines forbid calls and block them. The relay must not become a way around that, so it
 /// carries only what the network lets through anyway: the first datagrams go out both ways, and the
-/// relay's answers count once an answer came directly too. Otherwise everything goes directly, as if
-/// there were no relay.
+/// relay's answers count once an answer came directly too. From then on a question goes out directly
+/// every few seconds. Without direct answers everything goes directly, as if there were no relay.
 #[derive(Default)]
 struct Proof {
-    /// When the flow began, and when each destination was first written to.
+    /// When the flow began.
     since: Option<Instant>,
-    asked: HashMap<SocketAddrV4, Instant>,
-    /// Destinations that answered directly.
-    proven: HashSet<SocketAddrV4>,
+    next_check: Option<Instant>,
+    peers: HashMap<SocketAddrV4, Peer>,
     /// The relay has brought something.
     relay_works: bool,
     held: Vec<(SocketAddrV4, Vec<u8>)>,
 }
 
+/// Someone the app writes to.
+struct Peer {
+    first: Instant,
+    last: Instant,
+    /// It answered directly.
+    proven: bool,
+    /// Questions it was asked directly since then.
+    unanswered: u32,
+    asked: Instant,
+    /// The number of SkyMux's own last question, and whether it answers those.
+    own: [u8; 12],
+    answers_own: bool,
+}
+
 impl Proof {
+    fn proven(&self) -> impl Iterator<Item = &Peer> {
+        self.peers.values().filter(|peer| peer.proven)
+    }
+
     /// Servers of call apps are what a network would block, so each has to answer by itself. Other
     /// people's phones often can't, because their own router expects only the relay.
     fn allows(&self, peer: SocketAddrV4) -> bool {
-        self.proven.contains(&peer) || !self.proven.is_empty() && !is_call_server_port(peer.port())
+        self.peers.get(&peer).is_some_and(|p| p.proven)
+            || !is_call_server_port(peer.port()) && self.proven().next().is_some()
     }
 
-    /// When to give up on the relay, unless what is missing arrives.
+    /// When to [`check`](Self::check).
     fn due(&self) -> Option<Instant> {
-        let complete = !self.proven.is_empty() && self.relay_works;
-        self.since.filter(|_| !complete).map(|at| at + PROOF_TIME)
+        self.next_check.or(self.since.map(|at| at + PROOF_TIME))
+    }
+
+    /// Returns questions to ask directly, or `None` if it is time to give up on the relay.
+    fn check(&mut self, now: Instant) -> Option<Vec<(SocketAddrV4, Vec<u8>)>> {
+        if !self.relay_works || self.proven().next().is_none() {
+            return None;
+        }
+        self.next_check = Some(now + CHECK_EVERY);
+        let in_use = |peer: &Peer| peer.proven && now - peer.last < IN_USE;
+        let any_in_use = self.peers.values().any(in_use);
+        let mut questions = Vec::new();
+        for (addr, peer) in &mut self.peers {
+            // In a call between two phones, only the server they met at may have answered.
+            if !peer.proven || any_in_use && !in_use(peer) {
+                continue;
+            }
+            if peer.unanswered >= MAX_UNANSWERED {
+                return None;
+            }
+            peer.own = random();
+            peer.unanswered += u32::from(peer.answers_own);
+            // A question for one's own address, which needs no password.
+            let mut question = vec![0, 1, 0, 0];
+            question.extend(STUN_COOKIE);
+            question.extend(peer.own);
+            questions.push((*addr, question));
+        }
+        Some(questions)
     }
 
     /// Notes that something goes to `peer` through the relay. Returns whether it has to go out
     /// directly too.
-    fn sending(&mut self, peer: SocketAddrV4, now: Instant) -> bool {
+    fn sending(&mut self, peer: SocketAddrV4, data: &[u8], now: Instant) -> bool {
         self.since.get_or_insert(now);
-        if self.asked.len() >= MAX_PEERS {
-            self.asked.clear();
+        if self.peers.len() >= MAX_PEERS && !self.peers.contains_key(&peer) {
+            self.peers
+                .retain(|_, peer| peer.proven || now - peer.last < IN_USE);
         }
-        let asked = *self.asked.entry(peer).or_insert(now);
-        !self.proven.contains(&peer) && now - asked < PROOF_TIME
+        let peer = self.peers.entry(peer).or_insert(Peer {
+            first: now,
+            last: now,
+            proven: false,
+            unanswered: 0,
+            asked: now,
+            own: [0; 12],
+            answers_own: false,
+        });
+        peer.last = now;
+        if !peer.proven {
+            return now - peer.first < PROOF_TIME;
+        }
+        let ask = is_question(data) && now - peer.asked >= CHECK_EVERY;
+        if ask {
+            peer.asked = now;
+            peer.unanswered += 1;
+        }
+        ask
     }
 
     /// Takes an answer from the relay, and returns it if the app may have it.
@@ -193,13 +275,25 @@ impl Proof {
     }
 
     /// Notes that `peer` answered directly, and returns what the app may have now.
-    fn answered(&mut self, peer: SocketAddrV4) -> Vec<(SocketAddrV4, Vec<u8>)> {
-        self.proven.insert(peer);
+    fn answered(&mut self, peer: SocketAddrV4, data: &[u8]) -> Vec<(SocketAddrV4, Vec<u8>)> {
+        let Some(peer) = self.peers.get_mut(&peer) else {
+            return Vec::new();
+        };
+        peer.proven = true;
+        peer.unanswered = 0;
+        peer.answers_own |= data.get(8..STUN_HEAD) == Some(&peer.own);
         let held = std::mem::take(&mut self.held);
         let (allowed, held) = held.into_iter().partition(|(peer, _)| self.allows(*peer));
         self.held = held;
         allowed
     }
+}
+
+fn random() -> [u8; 12] {
+    let mut bytes = [0; 12];
+    // Without random numbers the answer is still told apart from others by its sender.
+    let _ = SystemRandom::new().fill(&mut bytes);
+    bytes
 }
 
 fn v4(addr: SocketAddr) -> Option<SocketAddrV4> {
@@ -229,12 +323,16 @@ async fn run_flow(
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
     let mut real_by_seen: HashMap<SocketAddrV4, SocketAddr> = HashMap::new();
     let mut seen_by_real: HashMap<SocketAddr, SocketAddrV4> = HashMap::new();
-    let mut relayed = traffic.call_flow().map(|flow| (flow, Proof::default()));
+    // Until the first datagram, nobody knows whether this is a call.
+    let mut relayed = None;
+    let mut is_new = true;
     let mut buf = vec![0u8; 64 * 1024];
     let mut meter = CallMeter::new(traffic.clone());
     let mut last_packet = Instant::now();
     loop {
-        let proof_due = relayed.as_ref().and_then(|(_, proof)| proof.due());
+        let proof_due = relayed
+            .as_ref()
+            .and_then(|(_, proof): &(CallFlow, Proof)| proof.due());
         let event = tokio::select! {
             datagram = outgoing.recv() => match datagram {
                 Some(datagram) => Event::FromApp(datagram),
@@ -275,11 +373,14 @@ async fn run_flow(
                 };
                 last_packet = Instant::now();
                 meter.count(1, 0);
+                if std::mem::take(&mut is_new) && is_question(&datagram.data) {
+                    relayed = traffic.call_flow().map(|flow| (flow, Proof::default()));
+                }
                 let mut directly = true;
                 if let (Some((flow, proof)), Some(peer)) = (&mut relayed, v4(real)) {
                     if traffic.relay_carries_call_to(peer) {
                         if flow.send(peer, &datagram.data) {
-                            directly = proof.sending(peer, last_packet);
+                            directly = proof.sending(peer, &datagram.data, last_packet);
                         } else {
                             relayed = None;
                         }
@@ -294,7 +395,7 @@ async fn run_flow(
                 // Only from places the app has written to, as a home router would allow.
                 (Some((_, proof)), Some(peer)) if traffic.relay_carries_call_to(peer) => {
                     if seen_by_real.contains_key(&from) {
-                        let allowed = proof.answered(peer).into_iter();
+                        let allowed = proof.answered(peer, &buf[..len]).into_iter();
                         answers.extend(allowed.map(|(peer, data)| (peer.into(), data)));
                     }
                 }
@@ -304,7 +405,18 @@ async fn run_flow(
                 let (_, proof) = relayed.as_mut().expect("it sent this");
                 answers.extend(proof.arrived(peer, data).map(|data| (peer.into(), data)));
             }
-            Event::RelayGone | Event::ProofDue => relayed = None,
+            Event::RelayGone => relayed = None,
+            Event::ProofDue => {
+                let (_, proof) = relayed.as_mut().expect("it is due");
+                match proof.check(Instant::now()) {
+                    Some(questions) => {
+                        for (peer, question) in questions {
+                            let _ = socket.send_to(&question, peer).await;
+                        }
+                    }
+                    None => relayed = None,
+                }
+            }
             Event::Look => meter.count(0, 0),
             Event::Nothing => {}
         }
@@ -370,33 +482,103 @@ mod tests {
     const SERVER: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(93, 184, 216, 34), 3478);
     const PERSON: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(93, 184, 216, 35), 40_000);
 
+    fn question() -> Vec<u8> {
+        let mut question = vec![0, 1, 0, 0];
+        question.extend(STUN_COOKIE);
+        question.extend([9; 12]);
+        question
+    }
+
     #[test]
     fn the_relay_gives_nothing_that_the_network_blocks() {
         let now = Instant::now();
         let mut proof = Proof::default();
-        assert!(proof.sending(SERVER, now), "asked directly too");
+        assert!(
+            proof.sending(SERVER, &question(), now),
+            "asked directly too"
+        );
         assert_eq!(proof.arrived(SERVER, vec![1]), None);
         assert_eq!(proof.due(), Some(now + PROOF_TIME));
         // Some other server is not blocked, which doesn't open this one.
         let other = SocketAddrV4::new(*PERSON.ip(), 19302);
-        proof.sending(other, now);
-        assert!(proof.answered(other).is_empty());
+        proof.sending(other, &question(), now);
+        assert!(proof.answered(other, &[]).is_empty());
         assert_eq!(proof.arrived(SERVER, vec![2]), None);
-        assert_eq!(proof.due(), None);
+
+        let mut blocked = Proof::default();
+        blocked.sending(SERVER, &question(), now);
+        blocked.arrived(SERVER, vec![1]);
+        assert!(blocked.check(now + PROOF_TIME).is_none());
     }
 
     #[test]
     fn a_call_uses_the_relay_once_the_network_lets_it_through() {
         let now = Instant::now();
         let mut proof = Proof::default();
-        proof.sending(SERVER, now);
+        proof.sending(SERVER, &question(), now);
         proof.arrived(SERVER, vec![1]);
-        assert_eq!(proof.answered(SERVER), [(SERVER, vec![1])]);
-        assert!(!proof.sending(SERVER, now), "no longer sent twice");
+        assert_eq!(proof.answered(SERVER, &[]), [(SERVER, vec![1])]);
+        assert!(
+            !proof.sending(SERVER, b"sound", now),
+            "no longer sent twice"
+        );
         assert_eq!(proof.arrived(SERVER, vec![2]), Some(vec![2]));
         // The other person's router lets only the relay in.
-        assert!(proof.sending(PERSON, now));
+        assert!(proof.sending(PERSON, &question(), now));
         assert_eq!(proof.arrived(PERSON, vec![3]), Some(vec![3]));
-        assert!(!proof.sending(PERSON, now + PROOF_TIME));
+        assert!(!proof.sending(PERSON, &question(), now + PROOF_TIME));
+    }
+
+    /// Runs a call for a minute. Returns when it left the relay, in seconds. The network blocks it
+    /// after `blocked` seconds.
+    fn call(app_asks: bool, server_answers_own: bool, blocked: u64) -> Option<u64> {
+        let start = Instant::now();
+        let mut proof = Proof::default();
+        proof.sending(SERVER, &question(), start);
+        proof.arrived(SERVER, vec![1]);
+        proof.answered(SERVER, &question());
+        for second in 1..60 {
+            let now = start + Duration::from_secs(second);
+            let mut answers = Vec::new();
+            if app_asks && proof.sending(SERVER, &question(), now) {
+                answers.push(question());
+            }
+            proof.sending(SERVER, b"sound", now);
+            if proof.due().unwrap() <= now {
+                let Some(questions) = proof.check(now) else {
+                    return Some(second);
+                };
+                if server_answers_own {
+                    answers.extend(questions.into_iter().map(|(_, question)| question));
+                }
+            }
+            if second < blocked {
+                for answer in answers {
+                    proof.answered(SERVER, &answer);
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_call_leaves_the_relay_when_the_network_blocks_it_later() {
+        for (app_asks, server_answers_own) in [(true, true), (true, false), (false, true)] {
+            assert_eq!(call(app_asks, server_answers_own, 99), None);
+            let left = call(app_asks, server_answers_own, 20).unwrap();
+            assert!((25..=50).contains(&left), "{left}");
+        }
+        // Some servers answer only the app.
+        assert_eq!(call(false, false, 99), None);
+    }
+
+    #[test]
+    fn only_calls_begin_with_a_question() {
+        assert!(is_question(&question()));
+        assert!(!is_question(&question()[..19]));
+        let mut answer = question();
+        answer[0] = 1;
+        assert!(!is_question(&answer));
+        assert!(!is_question(&[0; 40]));
     }
 }

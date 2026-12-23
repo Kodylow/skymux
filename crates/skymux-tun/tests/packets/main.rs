@@ -159,8 +159,11 @@ async fn a_call_moves_to_the_relay_once_the_network_has_let_it_through() {
         heard.sort();
         heard
     };
-    for n in 0..50u8 {
-        assert_eq!(phone.ask(peer_addr, &[n]).await, Answer::Udp(vec![n]));
+    // How call apps begin (STUN).
+    let question = |n: u8| [&[0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42][..], &[n; 12]].concat();
+    for n in 0..50 {
+        let answer = phone.ask(peer_addr, &question(n)).await;
+        assert_eq!(answer, Answer::Udp(question(n)));
     }
     let before = sorted();
     assert_eq!(
@@ -172,8 +175,9 @@ async fn a_call_moves_to_the_relay_once_the_network_has_let_it_through() {
 
     // Another network may forbid calls, so this one goes on directly.
     pool.network_changed(true).await;
-    for n in 0..20u8 {
-        assert_eq!(phone.ask(peer_addr, &[n]).await, Answer::Udp(vec![n]));
+    for n in 0..20 {
+        let answer = phone.ask(peer_addr, &question(n)).await;
+        assert_eq!(answer, Answer::Udp(question(n)));
     }
     assert_eq!(sorted(), [before[0] + 20, 50]);
 }

@@ -335,6 +335,14 @@ pub(crate) struct RelayArgs {
         value_name = "ADDRESS"
     )]
     pub(crate) calls_listen: Option<String>,
+    /// This server's public IP address or domain name, so that calls can't reach its other services
+    #[arg(
+        long,
+        env = "SKYMUX_ADDRESS",
+        help_heading = "Access",
+        value_name = "ADDRESS"
+    )]
+    pub(crate) public_address: Option<String>,
     /// Address of a sealed Express service, which loads pages that this relay can't read (test
     /// version)
     #[arg(

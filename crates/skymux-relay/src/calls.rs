@@ -3,27 +3,29 @@
 //! An open UDP relay is a gift to attackers, so this one is closed on every side:
 //! - A path exists only inside a signed-in session, and its keys are sent there. Any packet that they
 //!   don't open is dropped without an answer.
-//! - Destinations are public addresses, never on the ports of servers that amplify attacks.
-//! - A destination that doesn't answer gets a few datagrams and then no more.
+//! - Destinations are public addresses other than this server's own, never on the ports of servers
+//!   that amplify attacks.
+//! - An address that doesn't answer gets a few datagrams from each person and then no more, and
+//!   each person can try only so many. New sessions don't change that.
 //! - Only destinations that the device wrote to can write back, as behind a home router.
-//! - A device that seems to have moved gets little until it proves that it receives what is sent
+//! - A device that seems to have moved gets little until it sends back a random value that was sent
 //!   there, so nobody can point someone else's address at a flood.
 //! - Each path has a rate that suits a video call, and each person a few paths.
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use ring::rand::{SecureRandom, SystemRandom};
 use skymux_net::EgressPolicy;
-use skymux_proto::calls::{is_call_port, path_id, CallEnd, CallPath, Datagram};
+use skymux_proto::calls::{is_call_port, path_id, Arrived, CallEnd, CallPath, Challenge, Datagram};
 use tokio::net::UdpSocket;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::owner::Owner;
 
@@ -33,8 +35,17 @@ const MAX_PATHS_PER_OWNER: usize = 4;
 const MAX_FLOWS: usize = 32;
 /// Destinations of one app socket. Finding a way to the other person tries a dozen.
 const MAX_PEERS: usize = 64;
-/// Datagrams a destination gets before it has answered. Call apps repeat a question about 10 times.
-const UNANSWERED: u32 = 20;
+/// Datagrams that an address gets from one person without answering, on all of its ports. Call apps
+/// repeat a question about 10 times on each of a few ports.
+const UNANSWERED: u32 = 60;
+/// Addresses that one person can write to without an answer.
+const MAX_SILENT: usize = 128;
+/// How long both are remembered.
+const SILENCE_COUNTS: Duration = Duration::from_secs(300);
+/// How long an answer allows more. Call apps ask every few seconds whether the other is still there.
+const ANSWER_HOLDS: Duration = Duration::from_secs(60);
+/// Paths of everyone with the operator's own token or certificate, who can't be told apart.
+const MAX_OPERATOR_PATHS: usize = 64;
 /// Closes an app socket's flow. RFC 4787 asks for at least two minutes.
 const IDLE: Duration = Duration::from_secs(120);
 /// What a path may carry each way, in bytes a second. A sharp group call takes half of it.
@@ -86,17 +97,66 @@ impl Budget {
 /// Where a device is reached.
 struct Device {
     addr: SocketAddr,
-    /// It has seen a packet that was sent here.
+    /// What it has to send back.
+    challenge: Challenge,
     proven: bool,
-    /// Counter of the first packet that was sent here.
-    since: u64,
     /// Bytes it may still get before that.
     credit: usize,
 }
 
+#[derive(Default)]
 struct Peer {
-    answered: bool,
-    sent: u32,
+    answered: Option<Instant>,
+    /// Datagrams counted against its address since then.
+    unanswered: u32,
+}
+
+/// What each person sent to addresses that have not answered.
+#[derive(Default)]
+struct Silent(HashMap<Owner, HashMap<Ipv4Addr, (u32, Instant)>>);
+
+impl Silent {
+    /// Counts a datagram to `ip`, unless there were too many.
+    fn count(&mut self, owner: &Owner, ip: Ipv4Addr) -> Result<()> {
+        let now = Instant::now();
+        let addresses = self.0.entry(owner.clone()).or_default();
+        if addresses.len() >= MAX_SILENT {
+            addresses.retain(|_, (_, since)| now - *since < SILENCE_COUNTS);
+        }
+        if addresses.len() >= MAX_SILENT && !addresses.contains_key(&ip) {
+            return Err(anyhow!("too many addresses that do not answer"));
+        }
+        let (count, since) = addresses.entry(ip).or_insert((0, now));
+        if now - *since >= SILENCE_COUNTS {
+            (*count, *since) = (0, now);
+        }
+        if *count >= UNANSWERED {
+            return Err(anyhow!("the destination does not answer"));
+        }
+        *count += 1;
+        Ok(())
+    }
+
+    /// Forgets `datagrams` to `ip`, because they were answered.
+    fn answered(&mut self, owner: &Owner, ip: Ipv4Addr, datagrams: u32) {
+        let Some(addresses) = self.0.get_mut(owner) else {
+            return;
+        };
+        if let Some((count, _)) = addresses.get_mut(&ip) {
+            *count = count.saturating_sub(datagrams);
+            if *count == 0 {
+                addresses.remove(&ip);
+            }
+        }
+    }
+
+    fn forget_old(&mut self) {
+        let now = Instant::now();
+        self.0.retain(|_, addresses| {
+            addresses.retain(|_, (_, since)| now - *since < SILENCE_COUNTS);
+            !addresses.is_empty()
+        });
+    }
 }
 
 struct Flow {
@@ -113,6 +173,7 @@ impl Drop for Flow {
 }
 
 struct Path {
+    owner: Owner,
     end: CallEnd,
     device: Option<Device>,
     flows: HashMap<u16, Flow>,
@@ -130,7 +191,40 @@ pub(crate) struct CallServer {
     socket: UdpSocket,
     port: u16,
     policy: EgressPolicy,
+    /// This server as the internet sees it, where that differs from what it sees itself.
+    own: Vec<IpAddr>,
     paths: Mutex<Paths>,
+    silent: Mutex<Silent>,
+}
+
+/// The one to count for. Whoever has the operator's token could make up any number of sessions.
+fn person(owner: &Owner) -> Owner {
+    match owner {
+        Owner::Session(_) => Owner::Session(0),
+        other => other.clone(),
+    }
+}
+
+/// Looks up the server's own name, or gives nothing if that fails.
+async fn addresses_of(name: &str) -> Vec<IpAddr> {
+    if let Ok(ip) = name.parse() {
+        return vec![ip];
+    }
+    match tokio::net::lookup_host((name, 0)).await {
+        Ok(found) => found.map(|addr| addr.ip()).collect(),
+        Err(e) => {
+            warn!(name, error = %e, "cannot look up this server's own address");
+            Vec::new()
+        }
+    }
+}
+
+/// Whether `ip` is an address of this machine, which the system then also uses as the sender.
+fn is_this_machine(ip: Ipv4Addr) -> io::Result<bool> {
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    // Sends nothing.
+    socket.connect((ip, 9))?;
+    Ok(socket.local_addr()?.ip() == ip)
 }
 
 /// A session's path. Dropping it closes the path.
@@ -160,8 +254,12 @@ impl Drop for OpenPath {
 
 impl CallServer {
     /// Serves calls on `addr`. `policy` is the one for everything that devices reach, except that
-    /// calls have ports of their own.
-    pub(crate) async fn start(addr: &str, policy: &EgressPolicy) -> Result<Arc<Self>> {
+    /// calls have ports of their own. `public_address` is this server's name or address.
+    pub(crate) async fn start(
+        addr: &str,
+        policy: &EgressPolicy,
+        public_address: Option<&str>,
+    ) -> Result<Arc<Self>> {
         let socket = UdpSocket::bind(addr)
             .await
             .with_context(|| format!("cannot listen for calls on UDP {addr}"))?;
@@ -176,6 +274,11 @@ impl CallServer {
                 by_id: HashMap::new(),
                 by_owner: HashMap::new(),
             }),
+            own: match public_address {
+                Some(name) => addresses_of(name).await,
+                None => Vec::new(),
+            },
+            silent: Mutex::default(),
         });
         info!(port = server.port, "carrying calls over UDP");
         let receiving = server.clone();
@@ -207,13 +310,20 @@ impl CallServer {
         random.fill(&mut path.to_relay).ok()?;
         random.fill(&mut path.to_device).ok()?;
 
+        lock(&self.silent).forget_old();
+        let owner = person(owner);
+        let most = match owner {
+            Owner::Session(_) => MAX_OPERATOR_PATHS,
+            _ => MAX_PATHS_PER_OWNER,
+        };
         let mut paths = lock(&self.paths);
-        let open = paths.by_owner.get(owner).copied().unwrap_or(0);
-        if open >= MAX_PATHS_PER_OWNER || paths.by_id.contains_key(&path.id) {
+        let open = paths.by_owner.get(&owner).copied().unwrap_or(0);
+        if open >= most || paths.by_id.contains_key(&path.id) {
             return None;
         }
         paths.by_owner.insert(owner.clone(), open + 1);
         let state = Path {
+            owner: owner.clone(),
             end: CallEnd::relay(&path),
             device: None,
             flows: HashMap::new(),
@@ -223,7 +333,7 @@ impl CallServer {
         paths.by_id.insert(path.id, Arc::new(Mutex::new(state)));
         Some(OpenPath {
             server: self.clone(),
-            owner: owner.clone(),
+            owner,
             path,
         })
     }
@@ -238,7 +348,7 @@ impl CallServer {
         let Some(arrived) = path.end.receive(packet) else {
             return;
         };
-        path.heard_from(from, len, arrived.newest, arrived.seen);
+        path.heard_from(from, len, &arrived);
         if arrived.hello && arrived.newest {
             // The device asks whether the path works.
             let hello = path.end.hello(Instant::now());
@@ -260,7 +370,15 @@ impl CallServer {
         if !is_call_port(datagram.peer.port()) {
             return Err(anyhow!("not a port that calls use"));
         }
+        let ip = *datagram.peer.ip();
         self.policy.check_addr(datagram.peer.into())?;
+        let known = path.flows.get(&datagram.flow);
+        if !known.is_some_and(|flow| lock(&flow.peers).contains_key(&datagram.peer))
+            && !ip.is_loopback()
+            && (self.own.contains(&ip.into()) || is_this_machine(ip)?)
+        {
+            return Err(anyhow!("this server's own address"));
+        }
         if !path.up.take(datagram.data.len()) {
             return Err(anyhow!("more than a call needs"));
         }
@@ -269,7 +387,7 @@ impl CallServer {
             if path.flows.len() >= MAX_FLOWS {
                 return Err(anyhow!("too many app sockets"));
             }
-            let flow = self.start_flow(shared.clone(), datagram.flow)?;
+            let flow = self.start_flow(shared.clone(), path.owner.clone(), datagram.flow)?;
             path.flows.insert(datagram.flow, flow);
         }
         let flow = &path.flows[&datagram.flow];
@@ -277,14 +395,11 @@ impl CallServer {
         if peers.len() >= MAX_PEERS && !peers.contains_key(&datagram.peer) {
             return Err(anyhow!("too many destinations"));
         }
-        let peer = peers.entry(datagram.peer).or_insert(Peer {
-            answered: false,
-            sent: 0,
-        });
-        if !peer.answered && peer.sent >= UNANSWERED {
-            return Err(anyhow!("the destination does not answer"));
+        let peer = peers.entry(datagram.peer).or_default();
+        if peer.answered.is_none_or(|at| at.elapsed() >= ANSWER_HOLDS) {
+            lock(&self.silent).count(&path.owner, ip)?;
+            peer.unanswered += 1;
         }
-        peer.sent = peer.sent.saturating_add(1);
         *lock(&flow.used) = Instant::now();
         let (socket, to) = (&flow.socket, datagram.peer);
         match socket.try_send_to(&datagram.data, to.into()) {
@@ -300,7 +415,12 @@ impl CallServer {
         Ok(())
     }
 
-    fn start_flow(self: &Arc<Self>, shared: Arc<Mutex<Path>>, id: u16) -> io::Result<Flow> {
+    fn start_flow(
+        self: &Arc<Self>,
+        shared: Arc<Mutex<Path>>,
+        owner: Owner,
+        id: u16,
+    ) -> io::Result<Flow> {
         let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
         socket.set_nonblocking(true)?;
         let socket = Arc::new(UdpSocket::from_std(socket)?);
@@ -308,6 +428,7 @@ impl CallServer {
         let used = Arc::new(Mutex::new(Instant::now()));
         let replies = Replies {
             server: self.clone(),
+            owner,
             path: shared,
             flow: id,
             socket: socket.clone(),
@@ -338,28 +459,34 @@ impl CallServer {
 }
 
 impl Path {
-    fn heard_from(&mut self, from: SocketAddr, bytes: usize, newest: bool, seen: Option<u64>) {
+    fn heard_from(&mut self, from: SocketAddr, bytes: usize, arrived: &Arrived) {
         let known = self.device.as_ref().is_some_and(|d| d.addr == from);
         if !known {
-            if !newest {
+            let mut challenge = Challenge::default();
+            if !arrived.newest || SystemRandom::new().fill(&mut challenge).is_err() {
                 return;
             }
+            self.end.challenge(Some(challenge));
             self.device = Some(Device {
                 addr: from,
+                challenge,
                 proven: false,
-                since: self.end.last_sent() + 1,
                 credit: 0,
             });
         }
         let device = self.device.as_mut().expect("set above");
         device.credit += bytes * UNPROVEN_FACTOR;
-        device.proven |= seen.is_some_and(|seen| seen >= device.since);
+        if arrived.response == Some(device.challenge) {
+            device.proven = true;
+            self.end.challenge(None);
+        }
     }
 }
 
 /// What comes back to one app socket.
 struct Replies {
     server: Arc<CallServer>,
+    owner: Owner,
     path: Arc<Mutex<Path>>,
     flow: u16,
     socket: Arc<UdpSocket>,
@@ -387,7 +514,13 @@ impl Replies {
             };
             let SocketAddr::V4(peer) = from else { continue };
             match lock(&self.peers).get_mut(&peer) {
-                Some(known) => known.answered = true,
+                Some(known) => {
+                    known.answered = Some(Instant::now());
+                    let datagrams = std::mem::take(&mut known.unanswered);
+                    if datagrams > 0 {
+                        lock(&self.server.silent).answered(&self.owner, *peer.ip(), datagrams);
+                    }
+                }
                 None => continue,
             }
             if len > MAX_ANSWER {
@@ -414,6 +547,7 @@ mod tests {
     use super::*;
 
     struct Caller {
+        flow: u16,
         socket: UdpSocket,
         end: CallEnd,
         relay: SocketAddr,
@@ -422,6 +556,7 @@ mod tests {
     impl Caller {
         async fn new(open: &OpenPath) -> Self {
             Self {
+                flow: 1,
                 socket: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
                 end: CallEnd::device(&open.path),
                 relay: SocketAddr::from(([127, 0, 0, 1], open.path.port)),
@@ -430,7 +565,7 @@ mod tests {
 
         async fn send(&mut self, peer: SocketAddrV4, data: &[u8]) {
             let datagram = Datagram {
-                flow: 1,
+                flow: self.flow,
                 peer,
                 data: data.to_vec(),
             };
@@ -452,7 +587,9 @@ mod tests {
             allow_loopback,
             ..EgressPolicy::default()
         };
-        CallServer::start("127.0.0.1:0", &policy).await.unwrap()
+        CallServer::start("127.0.0.1:0", &policy, Some("8.8.4.4"))
+            .await
+            .unwrap()
     }
 
     async fn peer() -> (UdpSocket, SocketAddrV4) {
@@ -503,12 +640,16 @@ mod tests {
     #[tokio::test]
     async fn stops_writing_to_someone_who_does_not_answer() {
         let server = server(true).await;
-        let open = server.open(&Owner::Session(1)).unwrap();
-        let mut caller = Caller::new(&open).await;
         let (victim, victim_addr) = peer().await;
-        for _ in 0..200 {
-            caller.send(victim_addr, b"flood").await;
-            tokio::task::yield_now().await;
+        // Neither another app socket nor another session starts the count over.
+        for session in 0..3 {
+            let open = server.open(&Owner::Session(session)).unwrap();
+            let mut caller = Caller::new(&open).await;
+            for n in 0..150 {
+                caller.flow = n % 3;
+                caller.send(victim_addr, b"flood").await;
+                tokio::task::yield_now().await;
+            }
         }
         assert_eq!(count(&victim).await, UNANSWERED as usize);
     }
@@ -528,6 +669,7 @@ mod tests {
             "10.0.0.1:5000",
             "8.8.8.8:53",
             "8.8.8.8:11211",
+            "8.8.4.4:5000",
         ] {
             let datagram = Datagram {
                 flow: 1,
@@ -551,20 +693,30 @@ mod tests {
         caller.send(friend_addr, b"hello").await;
         let mut buf = [0; 99];
         let (_, relay) = friend.recv_from(&mut buf).await.unwrap();
-        let hello = caller.end.hello(Instant::now());
-        caller.socket.send_to(&hello, caller.relay).await.unwrap();
-        caller.receive().await.unwrap();
+        let shared = lock(&server.paths).by_id[&open.path.id].clone();
+        let proven = || lock(&shared).device.as_ref().unwrap().proven;
+        for _ in 0..2 {
+            assert!(!proven());
+            let hello = caller.end.hello(Instant::now());
+            caller.socket.send_to(&hello, caller.relay).await.unwrap();
+            // The answer brings a challenge, which the next packet responds to.
+            caller.receive().await;
+        }
+        assert!(proven());
 
-        // The next packet seems to come from someone who asked for nothing.
+        // The next packets seem to come from someone who asked for nothing.
         let (victim, _) = peer().await;
-        let packet = caller.end.hello(Instant::now());
-        victim.send_to(&packet, caller.relay).await.unwrap();
+        for _ in 0..2 {
+            let packet = caller.end.hello(Instant::now());
+            victim.send_to(&packet, caller.relay).await.unwrap();
+        }
         for _ in 0..50 {
             friend.send_to(&[1; 1200], relay).await.unwrap();
             tokio::task::yield_now().await;
         }
         let packets = count(&victim).await;
-        assert!(packets <= 1, "{packets} packets");
+        assert!(packets <= 2, "{packets} packets");
+        assert!(!proven());
     }
 
     #[tokio::test]

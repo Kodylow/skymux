@@ -289,28 +289,38 @@ hide attackers and multiply floods, so:
   them over a carrier. Every packet carries a ChaCha20-Poly1305 tag. Packets that do not open, or
   that arrived before, get no answer, so scanning the port shows nothing.
 - **Only call destinations.** Every datagram passes `EgressPolicy::check_addr`, so private, loopback and
-  cloud metadata addresses stay out of reach. Ports below 1024 are refused, and so are the ports of
+  cloud metadata addresses stay out of reach, and so do the server's own addresses. Behind address
+  translation, as in Docker, the relay knows its public address only from `--public-address`
+  (`SKYMUX_ADDRESS`), which the container sets. Ports below 1024 are refused, and so are the ports of
   servers known to answer small questions with large replies. There are no names, so there is no
   rebinding.
-- **Only wanted traffic.** A destination gets 20 datagrams, and no more until it has answered. Only
-  addresses that the device wrote to can write back.
+- **Only wanted traffic.** One person can send an address 60 datagrams on all of its ports together
+  without an answer, and can write to 128 addresses that do not answer. Both count for 5 minutes, over
+  all sessions of a pass or a paired device. Everyone with the operator's own token or a certificate
+  counts as one person. An answer allows more for 60 seconds. Only addresses that the device wrote to
+  can write back.
 - **No forged return address.** A device may change address in the middle of a call. A new one gets
-  at most three times what came from there, until the device proves that it receives there.
-- **Limits.** One path for each session and 4 for each pass or paired device, 32 app sockets on a
-  path, 64 destinations for each socket, and 750 KB/s and 1500 datagrams a second each way for a path.
-  People with the operator's own token or a certificate can open any number of sessions.
+  at most three times what came from there, until the device sends back a random value that the relay
+  sent there.
+- **Limits.** One path for each session, 4 for each pass or paired device, and 64 for everyone with the
+  operator's own token or a certificate. A path has at most 32 app sockets with 64 destinations each,
+  and carries 750 KB/s and 1500 datagrams a second each way.
 
-What remains: a signed-in person can send up to 20 datagrams each to many public addresses from the
-relay's address, which amounts to a slow port scan. The relay learns who a device calls and when, and
-the other people in a call see the relay's address instead of the device's. The path hides what it
-carries from the cabin network, but the relay sees what the app sent, so a call app without
-encryption of its own can be overheard there.
+What remains: a signed-in person can still probe 128 silent addresses in 5 minutes from the relay's
+address, and any number that answer. The relay learns who a device calls and when, and the other
+people in a call see the relay's address instead of the device's. The path hides what it carries from
+the cabin network, but the relay sees what the app sent, so a call app without encryption of its own
+can be overheard there.
 
-The path must not get around an airline's block on calls. The Android app sends the first datagrams
-both ways and uses what the relay brings only after the network has let an answer through directly.
-Servers on the usual ports of call apps must each answer directly. After a change of network a call
-starts over directly. This is a promise about the app; it does not bind a client that someone else
-writes.
+The path must not get around an airline's block on calls (`Proof` in `skymux-tun`). Only app sockets
+that begin with STUN, as call apps do, use the relay at all. Their first datagrams go out both ways, and
+what the relay brings counts only after an answer came directly. Servers on the usual ports of call
+apps must each answer directly. From then on, one question goes out directly every 5 seconds, and the
+call leaves the relay after 5 of them in a row stay unanswered. After a change of network it starts over
+directly. Two gaps remain. The other person's phone often can't answer directly, because its router
+expects only the relay, so the server where the two met has to stand in for it. And a network that
+recognizes calls only by the amount of sound and pictures sees too little of them. This is a promise
+about the app; it does not bind a client that someone else writes.
 
 ### Denial of Service
 
