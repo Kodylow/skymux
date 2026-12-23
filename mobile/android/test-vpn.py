@@ -273,10 +273,11 @@ def boost_carries_every_app(_):
 def a_download_survives_moving_between_networks(_):
     for wifi in ("disable", "enable"):
         with ThreadPoolExecutor(1) as pool:
-            size = 100_000_000
+            # Cloudflare refuses 100 MB.
+            size = 50_000_000
             going = pool.submit(load, f"https://speed.cloudflare.com/__down?bytes={size}", seconds=90)
-            time.sleep(2)
-            assert not going.done(), f"too fast for this test: {going.result()}"
+            time.sleep(1.5)
+            assert not going.done(), f"over before the move: {going.result()}"
             shell(f"svc wifi {wifi}")
             reply = going.result()
         print(f"    wifi {wifi}: {reply}")
