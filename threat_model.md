@@ -13,6 +13,8 @@ Cargo workspace:
 - `skymux-core` — the client carrier pool / scheduler / metrics.
 - `skymux-relay` — the ground relay (`skymux relay`: a WebSocket relay with a token, or mTLS with certificates) that
   performs the actual egress to the public internet.
+- `skymux-service` — the website, paid passes and problem reports that `skymux relay` adds to it.
+  The relay checks the operator token before it hands over an operator-only request.
 - `skymux-client` — local SOCKS5 (`:1080`), HTTP CONNECT (`:8080`), 1-RTT Zstd
   "Edge" accelerator, and a local **control API** (`:19840`) that backs the
   Flight Deck dashboard.
@@ -41,6 +43,9 @@ mode from `SKYMUX_MODE`/deployment env:
   operator token; rotate it and pair them again.
 - **Pass codes** (`SKYMUX-…`) — bearer credentials for the paid relay. The relay
   stores only a SHA-256 hash.
+- **Problem reports** — what people send from the apps, scrubbed of credentials and
+  stored without the sender's address. Kept in PostgreSQL when `DATABASE_URL` is set,
+  otherwise in memory. Deleted after 30 days, and only the 500 newest are kept.
 - **mTLS PKI** — CA + relay/client key pairs generated privately in `.cache/`.
 - **User tunneled traffic** — end-to-end TLS is preserved for `:1080`/`:8080`;
   the relay sees destination host/port (and, for Edge mode, terminates TLS to the
@@ -81,8 +86,10 @@ mode from `SKYMUX_MODE`/deployment env:
 ## Scan Anchors
 
 - Internet entry points: `crates/skymux-eval/src/preview/` (Preview gateway) and
-  `crates/skymux-relay/src/ws_http.rs` (`run_ws_relay`).
-- Relay sign-in: `trusted_proxy.rs`, `device_token.rs`, `pass_auth.rs`, `pairing.rs`, `auth.rs`.
+  `crates/skymux-relay/src/ws_http.rs` (`run_ws_relay`), which passes other HTTP requests to
+  `crates/skymux-service/src/service.rs`.
+- Relay sign-in: `trusted_proxy.rs`, `device_token.rs`, `pairing.rs`, `auth.rs`, and `passes.rs` in
+  `skymux-service`.
 - SSRF enforcement: `crates/skymux-net/src/egress.rs`, applied by
   `select_allowed_addr` in the relay's `stream.rs` and `edge.rs`, and by the
   client's `probe/`.
@@ -132,6 +139,14 @@ with no scripts, forms or network loads, and never passes on headers or a redire
 non-web address from the relay. It answers only requests whose `Host` is that address and
 which a browser marks as opening a document.
 
+A reader can save Express pages on the device. The relay stores nothing for this: an update
+names the pieces the device holds by 48-bit hashes, which tell the relay how much of the page the
+reader has seen before. Only a form on the client's own page, checked by its `Origin`, can save,
+update or remove a page. Files are readable by the user's account only. On a computer, any program
+of that user can read them or open the list. On a phone, where any app can open the local address,
+the list is served only to the SkyMux app; another app could still ask for one exact address and
+see from the answer whether it was saved.
+
 ### Elevation of Privilege / SSRF
 
 Every caller-influenced outbound connection from the relay, and every diagnostics
@@ -158,8 +173,8 @@ Unauthenticated callers still share the relay's connection cap with signed-in us
   can keep other devices from connecting by sending junk handshakes.
 - mTLS client certificates cannot be revoked individually, and generated certificates
   effectively never expire. Losing one means generating a new CA.
-- Direct Mode resolves names itself and applies no address policy. A website can point
-  its own name at a loopback address, and the browser cannot tell because it only sees
-  the proxy.
+- Direct Mode never connects to this device. It does follow a site name to a private address on
+  ports 80 and 443, because airline sign-in pages live there, so a website can point its own name
+  at a web server on the local network.
 - `--lan-share` credentials cross the cabin Wi-Fi in clear text (HTTP Basic, SOCKS5).
 - Any app on the same device can use the loopback proxy ports.

@@ -4,9 +4,11 @@
 //! 600 ms link before the first byte. The browser already has a connection to this server, so
 //! from here the file starts after one round trip. GitHub stays the source and the fallback.
 
+use crate::public_tls;
 use anyhow::{bail, ensure, Context, Result};
 use bytes::Bytes;
 use rustls_pki_types::ServerName;
+use skymux_relay::{HttpRequest, HttpResponse};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -28,8 +30,6 @@ const FIRST_COPY_WAIT: Duration = Duration::from_secs(4);
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(60);
 /// Downloads share the relay's connection limit with people's tunnels, so they get a part of it.
 static SLOTS: Semaphore = Semaphore::const_new(64);
-const CHUNK_BYTES: usize = 64 * 1024;
-const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 
 static ANDROID: LazyLock<Arc<Download>> = LazyLock::new(|| {
     Download::new(
@@ -133,69 +133,51 @@ pub(crate) fn warm(user_agent: &str) {
     tokio::spawn(async move { download.load().await });
 }
 
-/// Answers `/download/...`. Returns `false`, having written nothing, for any other request.
-pub(crate) async fn serve(
-    tcp: &mut TcpStream,
-    method: &str,
-    path: &str,
-    headers: &[(String, String)],
-) -> bool {
-    let Some(name) = path.strip_prefix("/download/") else {
-        return false;
-    };
-    let Some(download) = [&ANDROID, &MAC].into_iter().find(|d| d.name == name) else {
-        return false;
-    };
-    if method != "GET" && method != "HEAD" {
-        return false;
+/// Answers `/download/...`.
+pub(crate) async fn respond(request: &HttpRequest) -> Option<HttpResponse> {
+    let name = request.path.strip_prefix("/download/")?;
+    let download = [&ANDROID, &MAC].into_iter().find(|d| d.name == name)?;
+    if !request.is_read() {
+        return None;
     }
-    let slot = SLOTS.try_acquire();
-    let file = if slot.is_ok() {
-        let loading = Arc::clone(download);
-        // Spawned, so the copy still completes when this visitor stops waiting.
-        let loading = tokio::spawn(async move { loading.load().await });
-        timeout(FIRST_COPY_WAIT, loading)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten()
-    } else {
-        None
+    let Ok(slot) = SLOTS.try_acquire() else {
+        return Some(redirect(&download.github_url()));
     };
-    // A failed write means the visitor left; their browser resumes or retries.
-    let _ = match file {
-        Some(file) => write_file(tcp, method, headers, download, &file).await,
-        None => write_redirect(tcp, &download.github_url()).await,
-    };
-    true
+    let loading = Arc::clone(download);
+    // Spawned, so the copy still completes when this visitor stops waiting.
+    let loading = tokio::spawn(async move { loading.load().await });
+    let file = timeout(FIRST_COPY_WAIT, loading)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
+    Some(match file {
+        Some(file) => {
+            let mut answer = file_response(request, download, &file);
+            answer.hold = Some(Box::new(slot));
+            answer
+        }
+        None => redirect(&download.github_url()),
+    })
 }
 
-async fn write_redirect(tcp: &mut (impl AsyncWrite + Unpin), location: &str) -> Result<()> {
-    let head = format!(
-        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    );
-    Ok(tcp.write_all(head.as_bytes()).await?)
+fn redirect(location: &str) -> HttpResponse {
+    let mut answer = HttpResponse::uncached("302 Found", "text/plain", "");
+    answer
+        .headers
+        .push_str(&format!("Location: {location}\r\n"));
+    answer
 }
 
-async fn write_file(
-    tcp: &mut (impl AsyncWrite + Unpin),
-    method: &str,
-    headers: &[(String, String)],
-    download: &Download,
-    file: &File,
-) -> Result<()> {
-    let header = |name: &str| {
-        headers
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
-    };
+fn file_response(request: &HttpRequest, download: &Download, file: &File) -> HttpResponse {
     let size = file.bytes.len();
     // Only resume the same file: after an update the browser must start again.
-    let same_file = header("if-range").is_none_or(|etag| etag == file.etag);
-    let wanted = match header("range").filter(|_| same_file) {
-        Some(value) => parse_range(value, size),
-        None => Wanted::All,
+    let if_range = request.header("if-range");
+    let same_file = if_range.is_empty() || if_range == file.etag;
+    let wanted = match request.header("range") {
+        "" => Wanted::All,
+        range if same_file => parse_range(range, size),
+        _ => Wanted::All,
     };
     let (status, range, content_range) = match wanted {
         Wanted::All => ("200 OK", 0..size, String::new()),
@@ -213,23 +195,17 @@ async fn write_file(
             format!("Content-Range: bytes */{size}\r\n"),
         ),
     };
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {}\r\nContent-Disposition: attachment; filename=\"{}\"\r\n\
-         Content-Length: {}\r\n{content_range}Accept-Ranges: bytes\r\nETag: {}\r\n\
-         Cache-Control: public, max-age=600\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
-        download.content_type,
-        download.name,
-        range.len(),
-        file.etag,
-    );
-    tcp.write_all(head.as_bytes()).await?;
-    if method == "HEAD" {
-        return Ok(());
+    HttpResponse {
+        status,
+        content_type: download.content_type,
+        headers: format!(
+            "Content-Disposition: attachment; filename=\"{}\"\r\n{content_range}\
+             Accept-Ranges: bytes\r\nETag: {}\r\nCache-Control: public, max-age=600\r\n",
+            download.name, file.etag,
+        ),
+        body: file.bytes.slice(range),
+        hold: None,
     }
-    for chunk in file.bytes[range].chunks(CHUNK_BYTES) {
-        timeout(CHUNK_TIMEOUT, tcp.write_all(chunk)).await??;
-    }
-    Ok(())
 }
 
 #[derive(Debug, PartialEq)]
@@ -271,25 +247,15 @@ async fn fetch(url: &str) -> Result<Bytes> {
         let (host, path) = rest.split_once('/').context("address has no path")?;
         let tcp = TcpStream::connect((host, 443)).await?;
         let name = ServerName::try_from(host.to_string())?;
-        let mut tls = TlsConnector::from(tls_config()).connect(name, tcp).await?;
+        let mut tls = TlsConnector::from(Arc::new(public_tls::client_config()))
+            .connect(name, tcp)
+            .await?;
         match get(&mut tls, host, path).await? {
             Answer::File(bytes) => return Ok(bytes),
             Answer::Redirect(location) => url = location,
         }
     }
     bail!("too many redirects")
-}
-
-fn tls_config() -> Arc<rustls::ClientConfig> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .expect("ring supports the default TLS versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Arc::new(config)
 }
 
 #[derive(Debug)]
@@ -357,20 +323,19 @@ mod tests {
 
     const NAME: &str = "skymux-android.apk";
 
-    fn headers(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
-    async fn answer(method: &str, request: &[(&str, &str)], file: &File) -> String {
+    fn answer(request: &[(&str, &str)], file: &File) -> HttpResponse {
+        let request = HttpRequest {
+            peer: std::net::Ipv4Addr::LOCALHOST.into(),
+            method: "GET".to_string(),
+            path: format!("/download/{NAME}"),
+            headers: request
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            body: Vec::new(),
+        };
         let download = Download::new(NAME, "x.apk", "application/octet-stream");
-        let mut out = Vec::new();
-        write_file(&mut out, method, &headers(request), &download, file)
-            .await
-            .unwrap();
-        String::from_utf8(out).unwrap()
+        file_response(&request, &download, file)
     }
 
     async fn github_says(answer: &str) -> Result<Answer> {
@@ -405,28 +370,24 @@ mod tests {
         assert_eq!(parse_range(&max, 10), Wanted::Part(0..10));
     }
 
-    #[tokio::test]
-    async fn an_interrupted_download_resumes_only_if_the_file_is_the_same() {
+    #[test]
+    fn an_interrupted_download_resumes_only_if_the_file_is_the_same() {
         let file = File::new(Bytes::from_static(b"0123456789"));
-        let whole = answer("GET", &[], &file).await;
-        assert!(whole.starts_with("HTTP/1.1 200 OK"));
-        assert!(whole.contains("filename=\"skymux-android.apk\""));
-        assert!(whole.ends_with("\r\n\r\n0123456789"));
+        let whole = answer(&[], &file);
+        assert_eq!(whole.status, "200 OK");
+        assert!(whole.headers.contains("filename=\"skymux-android.apk\""));
+        assert_eq!(&whole.body[..], b"0123456789");
 
         let rest = [("range", "bytes=6-"), ("if-range", file.etag.as_str())];
-        let resumed = answer("GET", &rest, &file).await;
-        assert!(resumed.starts_with("HTTP/1.1 206 "));
-        assert!(resumed.contains("Content-Range: bytes 6-9/10\r\n"));
-        assert!(resumed.ends_with("\r\n\r\n6789"));
+        let resumed = answer(&rest, &file);
+        assert_eq!(resumed.status, "206 Partial Content");
+        assert!(resumed.headers.contains("Content-Range: bytes 6-9/10\r\n"));
+        assert_eq!(&resumed.body[..], b"6789");
 
         let updated = File::new(Bytes::from_static(b"abcdefghij"));
-        let restarted = answer("GET", &rest, &updated).await;
-        assert!(restarted.starts_with("HTTP/1.1 200 OK"));
-        assert!(restarted.ends_with("abcdefghij"));
-
-        let head = answer("HEAD", &[], &file).await;
-        assert!(head.contains("Content-Length: 10\r\n"));
-        assert!(head.ends_with("\r\n\r\n"));
+        let restarted = answer(&rest, &updated);
+        assert_eq!(restarted.status, "200 OK");
+        assert_eq!(&restarted.body[..], b"abcdefghij");
     }
 
     #[tokio::test(start_paused = true)]
@@ -460,13 +421,10 @@ mod tests {
         download.copy.lock().await.failed_at = Some(Instant::now());
         assert!(download.load().await.is_none());
 
-        let mut out = Vec::new();
-        write_redirect(&mut out, &download.github_url())
-            .await
-            .unwrap();
-        let out = String::from_utf8(out).unwrap();
-        assert!(
-            out.starts_with("HTTP/1.1 302 Found\r\nLocation: https://github.com/Kodylow/skymux/")
-        );
+        let answer = redirect(&download.github_url());
+        assert_eq!(answer.status, "302 Found");
+        assert!(answer
+            .headers
+            .contains("Location: https://github.com/Kodylow/skymux/"));
     }
 }

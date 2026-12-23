@@ -2,14 +2,15 @@ mod args;
 mod bench;
 mod config;
 mod connect;
-mod direct;
 mod doctor;
 mod listen_error;
 mod macos_proxy;
 mod pairing;
 mod private_file;
+mod record;
 mod relay_http;
 mod saved;
+mod whole_mac;
 
 use anyhow::{anyhow, Context, Result};
 use args::{Cli, Cmd, RelayArgs};
@@ -22,6 +23,7 @@ use macos_proxy::handle_macos_proxy;
 use pairing::run_pair;
 use skymux_net::{build_server_tls_config, generate_mtls_pki};
 use skymux_relay::{run_relay, run_ws_relay, TrustedProxies};
+use skymux_service::Service;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -126,7 +128,10 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
         let listen = resolve_relay_ws_listen(args.listen.clone(), std::env::var("PORT"))?;
         let mut config = build_relay_config(args, listen.clone());
         config.trusted_proxies = TrustedProxies::from_env()?;
-        (listen, run_ws_relay(config, token).await)
+        (
+            listen,
+            run_ws_relay(config, token, Service::from_env().await).await,
+        )
     };
     match served {
         Ok(()) => Ok(()),
@@ -137,6 +142,12 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
 async fn run(cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Connect(args) => connect::run_connect(args).await?,
+        Cmd::Record {
+            note,
+            list: false,
+            json,
+        } => record::run_record(note, json).await?,
+        Cmd::Record { json, .. } => record::list_records(json)?,
         Cmd::Forget => {
             if saved::forget()? {
                 println!("Removed the saved relay. `skymux connect` now goes without one.");

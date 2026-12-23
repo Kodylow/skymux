@@ -10,7 +10,9 @@ on top.
 - `crates/skymux-net`: TLS, certificate pinning, socket tuning and the shared security rules
   (`egress.rs`, `security.rs`).
 - `crates/skymux-core`: carrier pool, streams, scheduling, stall detection and metrics.
-- `crates/skymux-relay`: the ground relay, the WebSocket relay, and billing.
+- `crates/skymux-relay`: the ground relay over certificates or WebSocket, pairing and device tokens.
+- `crates/skymux-service`: the website, paid passes and problem reports, added to a relay through its
+  `App` trait.
 - `crates/skymux-client`: SOCKS5 and HTTP proxies, Direct Mode, the cache, the control API and the
   Flight Deck page (`src/flight_deck.html`).
 - `crates/skymux-tun`: turns packets from the Android VPN into app connections, answers DNS and

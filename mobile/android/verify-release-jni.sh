@@ -89,6 +89,9 @@ check_native_method "diagnosticsJson" "'()Ljava/lang/String;'"
 check_native_method "lastError" "'()Ljava/lang/String;'"
 check_native_method "networkEvent" "'(I)V'"
 check_native_method "stop" "'()V'"
+check_native_method "recordWifi" "'(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;'"
+check_native_method "recordStep" "'()I'"
+check_native_method "stopRecording" "'()V'"
 
 echo "OK: Verified all dev.skymux.SkyMuxBridge JNI symbols are preserved in $APK_PATH"
 

@@ -90,6 +90,14 @@
             app:opensScreen="true" />
 
         <dev.skymux.RowView
+            android:id="@+id/record_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:icon="@drawable/ic_record"
+            android:title="@string/record_wifi"
+            app:opensScreen="true" />
+
+        <dev.skymux.RowView
             android:id="@+id/details_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

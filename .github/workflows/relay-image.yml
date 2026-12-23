@@ -1,0 +1,63 @@
+name: Relay image
+
+# Builds and starts the self-hosted relay's container. release.yml also calls this, then publishes
+# the same images. Changes to crates/ or Cargo.lock don't run it: ci.yml covers that
+# code, and this takes about five minutes.
+on:
+  pull_request:
+    paths:
+      - "deploy/**"
+      - ".github/workflows/relay-image.yml"
+  workflow_call:
+
+concurrency:
+  group: ${{ github.workflow }}-relay-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Relay image (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the setup scripts
+        if: matrix.arch == 'amd64'
+        run: shellcheck deploy/*.sh deploy/image/*
+      - name: Build the image
+        run: docker build -f deploy/Dockerfile -t skymux-relay .
+
+      # For localhost, Caddy makes its own certificate, so this needs no domain name. The flags are
+      # the ones deploy/install.sh uses.
+      - name: Start it and load the relay over HTTPS
+        run: |
+          set -euo pipefail
+          docker run --rm skymux-relay --version
+          docker run -d --name relay -e SKYMUX_ADDRESS=localhost -p 8443:8443 \
+            --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+            --memory 512m --pids-limit 512 skymux-relay
+          if ! curl -kfsS --retry 30 --retry-delay 1 --retry-all-errors https://localhost:8443/health; then
+            docker logs relay
+            exit 1
+          fi
+
+      - name: Save the image
+        run: docker save skymux-relay | gzip > "skymux-relay-$ARCH.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skymux-relay-image-${{ matrix.arch }}
+          path: skymux-relay-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 14

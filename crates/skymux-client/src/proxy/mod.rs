@@ -3,7 +3,7 @@
 
 mod bridge;
 pub(crate) mod edge;
-mod express;
+pub(crate) mod express;
 pub(crate) mod http;
 pub(crate) mod socks5;
 

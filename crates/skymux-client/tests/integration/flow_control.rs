@@ -1,6 +1,6 @@
-use crate::common::{connect, free_addr, loopback_egress_policy, serve, start_test_pool};
+use crate::common::{connect, free_addr, loopback_egress_policy, start_engine, start_test_pool};
 use bytes::Bytes;
-use skymux_client::{run_client_listeners, ClientListenConfig};
+use skymux_client::ClientListenConfig;
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_net::{build_client_tls_config, build_server_tls_config, generate_mtls_pki};
 use skymux_proto::{write_frame, Frame, FrameType, PROTO_MAGIC};
@@ -33,7 +33,7 @@ async fn upload_and_download_on_one_stream_do_not_deadlock() {
         control_listen: None,
         ..ClientListenConfig::default()
     };
-    serve(run_client_listeners(pool, config)).await;
+    start_engine(pool, config).await;
 
     let mut sock = connect(http_addr).await;
     let connect = format!("CONNECT {echo_addr} HTTP/1.1\r\nHost: {echo_addr}\r\n\r\n");

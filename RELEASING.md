@@ -25,12 +25,26 @@ is rejected.
 
 4. Merge that as a pull request.
 
+## Apple signing, once
+
+Without these repository secrets the release still builds, but Macs block the app's first launch.
+Set all five. They need a paid Apple Developer account.
+
+| Secret | Where it comes from |
+| --- | --- |
+| `APPLE_CERTIFICATE_BASE64` | A "Developer ID Application" certificate with its key, exported from Keychain Access as a `.p12`, then `base64 -i certificate.p12` |
+| `APPLE_CERTIFICATE_PASSWORD` | The password chosen for that export |
+| `NOTARY_KEY_BASE64` | An API key from App Store Connect, under Users and Access > Integrations, then `base64 -i AuthKey_*.p8` |
+| `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID` | Shown beside that key |
+
 ## Publish
 
 Do these in order. A crates.io version can't be replaced or deleted, so it comes last.
 
-1. Tag the merged commit. The release workflow builds the apps and archives and creates the GitHub
-   release.
+1. Tag the merged commit. The release workflow builds the apps, archives and relay image, creates the
+   GitHub release, then publishes the image as `ghcr.io/kodylow/skymux-relay`. After the first
+   release only, make that package public in its settings on GitHub, or `deploy/install.sh` can't
+   download it.
 
    ```bash
    git switch main && git pull
@@ -48,11 +62,14 @@ Do these in order. A crates.io version can't be replaced or deleted, so it comes
    brew install kodylow/tap/skymux && brew test skymux
    ```
 
-4. Publish the seven crates. Cargo works out the order and waits for each one:
+4. Publish the eight crates. Cargo works out the order and waits for each one:
 
    ```bash
    cargo publish --workspace --locked
    ```
+
+   To rehearse, add `--dry-run` and set `CARGO_TARGET_DIR` to a new empty folder. Cargo otherwise
+   reuses crates it unpacked in an earlier try and fails with misleading errors.
 
 ## If something goes wrong
 

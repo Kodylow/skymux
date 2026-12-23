@@ -15,5 +15,6 @@ categories = ["network-programming"]
 [dependencies]
 anyhow.workspace = true
 bytes.workspace = true
+ring.workspace = true
 serde.workspace = true
 tokio.workspace = true

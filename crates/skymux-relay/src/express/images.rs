@@ -22,15 +22,15 @@ pub(super) struct Image {
 }
 
 impl Image {
-    /// The style that shows this image in the slot numbered `slot`.
-    pub(super) fn into_style(self, slot: usize) -> String {
+    /// The style that shows this image in the slots with the class `slot`.
+    pub(super) fn into_style(self, slot: &str) -> String {
         let data = base64::engine::general_purpose::STANDARD.encode(&self.body);
         // `:where` lets any rule of the page's own set the size instead.
         let size = self.width.map_or(String::new(), |w| {
-            format!(":where(.skymux-i{slot}:not([width])){{width:{w}px}}")
+            format!(":where(.{slot}:not([width])){{width:{w}px}}")
         });
         format!(
-            "<style>{size}.skymux-i{slot}{{content:url(data:{};base64,{data})}}</style>",
+            "<style>{size}.{slot}{{content:url(data:{};base64,{data})}}</style>",
             self.mime
         )
     }

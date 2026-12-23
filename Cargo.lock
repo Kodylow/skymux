@@ -1644,6 +1644,7 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "clap",
+ "httpdate",
  "qrcode",
  "ring",
  "rustls",
@@ -1656,6 +1657,7 @@ dependencies = [
  "skymux-net",
  "skymux-proto",
  "skymux-relay",
+ "skymux-service",
  "tokio",
  "tokio-rustls",
  "tracing",
@@ -1728,6 +1730,7 @@ dependencies = [
  "skymux-net",
  "skymux-proto",
  "skymux-relay",
+ "skymux-service",
  "tokio",
  "tokio-rustls",
  "tracing",
@@ -1738,6 +1741,7 @@ name = "skymux-ffi"
 version = "0.7.0"
 dependencies = [
  "anyhow",
+ "rustls",
  "serde",
  "serde_json",
  "skymux-client",
@@ -1771,6 +1775,7 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "ring",
  "serde",
  "tokio",
 ]
@@ -1793,14 +1798,34 @@ dependencies = [
  "skymux-net",
  "skymux-proto",
  "tokio",
- "tokio-postgres",
- "tokio-postgres-rustls",
  "tokio-rustls",
  "tokio-tungstenite",
  "tracing",
  "url",
  "webpki-roots 0.26.11",
  "zstd",
+]
+
+[[package]]
+name = "skymux-service"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "flate2",
+ "futures-util",
+ "ring",
+ "rustls",
+ "rustls-pki-types",
+ "serde_json",
+ "skymux-net",
+ "skymux-relay",
+ "tokio",
+ "tokio-postgres",
+ "tokio-postgres-rustls",
+ "tokio-rustls",
+ "tracing",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
