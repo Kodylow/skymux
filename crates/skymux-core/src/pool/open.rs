@@ -96,6 +96,16 @@ impl CarrierPool {
         }
     }
 
+    /// Leaves room for a call that goes past the pool, in both directions, until told otherwise.
+    pub fn set_call(&self, on: bool) {
+        self.streams.outbox.set_call(on);
+    }
+
+    /// Whether it leaves room for one now.
+    pub fn in_call(&self) -> bool {
+        self.streams.outbox.in_call()
+    }
+
     /// Ask the relay for an Express page. The answer arrives as `Data` and `Fin`. See
     /// [`skymux_proto::express`].
     pub async fn open_express(&self, request: Bytes) -> Result<MuxStream> {

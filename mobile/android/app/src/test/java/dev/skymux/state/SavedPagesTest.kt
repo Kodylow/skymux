@@ -8,12 +8,13 @@ class SavedPagesTest {
     @Test
     fun readsTheEnginesList() {
         val pages = SavedPage.parse(
-            """[{"url":"https://www.example.com/a?b=1","title":"A story","saved_at":1700000000,"bytes":270000},
-                {"url":"https://example.org/","title":" ","saved_at":1,"bytes":1}]""",
+            """[{"url":"https://www.example.com/a?b=1","title":"A story","kind":"picked","saved_at":1700000000,"bytes":270000},
+                {"url":"https://example.org/","title":" ","kind":"linked","saved_at":1,"bytes":1}]""",
         )!!
         assertEquals(SavedPage("https://www.example.com/a?b=1", "A story", 1_700_000_000_000, 270_000), pages[0])
         assertEquals("example.com", pages[0].site)
         assertEquals("a page without a title is still recognizable", "https://example.org/", pages[1].title)
+        assertEquals(listOf(false, true), pages.map { it.isPacked })
         assertEquals(emptyList<SavedPage>(), SavedPage.parse("[]"))
         assertNull(SavedPage.parse(null))
     }
@@ -24,5 +25,27 @@ class SavedPagesTest {
         for (code in 1..8) assertEquals(code, SaveProblem.of(code)?.code)
         assertEquals(SaveProblem.OTHER, SaveProblem.of(-3))
         assertEquals("a code from a newer engine", SaveProblem.OTHER, SaveProblem.of(99))
+    }
+
+    @Test
+    fun readsWhatSkyMuxPacks() {
+        val list = PackList.parse(
+            """{"is_on":false,"links":true,"sites":false,"mobile_data":false,"packed_at":1700000000,"problem":null,
+                "bytes":5,"packed":2,"later":[{"url":"https://a.b/","problem":"Gone","added_at":1,"tries":0,"next_try_at":0}]}""",
+        )!!
+        assertEquals(PackChoices(links = true), list.choices)
+        assertEquals(listOf(LaterPage("https://a.b/", "Gone")), list.later)
+        assertEquals(1_700_000_000_000, list.packedAtMs)
+        assertNull(list.problem)
+        assertEquals("a page that was given up needs no job", false, list.hasWork)
+        assertEquals(true, list.copy(later = listOf(LaterPage("https://a.b/", null))).hasWork)
+        assertNull(PackList.parse(null))
+    }
+
+    @Test
+    fun choicesUseTheNamesInTheHeader() {
+        val sent = org.json.JSONObject(PackChoices(isOn = true, sites = true).toJson()).getJSONObject("choices")
+        assertEquals(setOf("is_on", "links", "sites", "mobile_data"), sent.keys().asSequence().toSet())
+        assertEquals(true, sent.getBoolean("sites"))
     }
 }

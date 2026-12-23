@@ -47,6 +47,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import dev.skymux.BuildConfig
 import dev.skymux.R
+import dev.skymux.background.PackJobs
 import dev.skymux.engine.VpnState
 import dev.skymux.engine.canReachServer
 import dev.skymux.flight.FlightDetector
@@ -55,6 +56,7 @@ import dev.skymux.state.Engine
 import dev.skymux.state.Express
 import dev.skymux.state.ReadAhead
 import dev.skymux.state.ReadAheadPrefs
+import dev.skymux.state.SavedPages
 import dev.skymux.state.WebAddress
 
 /**
@@ -363,6 +365,7 @@ class BrowserActivity : Page() {
                 upgraded = null
                 aheadUrl = null
                 readAhead.arrived(url)
+                SavedPages.noteVisit(this@BrowserActivity, url)
             } else {
                 readAhead.addressChanged(url)
             }
@@ -449,6 +452,7 @@ class BrowserActivity : Page() {
             if (canExpress) {
                 add(R.string.express_share) { share(url, ExpressActivity::class.java) }
                 add(R.string.save_share) { share(url, SavedPagesActivity::class.java) }
+                add(R.string.load_later) { loadLater(url) }
             }
             add(R.string.open_in_browser) { openWeb(url) }
         }
@@ -469,6 +473,15 @@ class BrowserActivity : Page() {
         // Turning it off drops what is loading. Turning it on starts with the page on show.
         readAhead.stop()
         if (on && url != null) readAhead.arrived(url)
+    }
+
+    private fun loadLater(url: String) {
+        var isRefused = false
+        SavedPages.loadLater(this, url, onRefused = { isRefused = true }) { list ->
+            PackJobs.arrange(this, list, soon = true)
+            val answer = if (isRefused) R.string.save_private else R.string.load_later_done
+            Toast.makeText(this, answer, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun share(url: String, screen: Class<*>) = startActivity(

@@ -12,6 +12,7 @@ mod browser;
 mod build;
 pub(crate) mod cpu;
 pub(crate) mod css;
+mod forms;
 pub(crate) mod html;
 mod images;
 pub(crate) mod loader;
