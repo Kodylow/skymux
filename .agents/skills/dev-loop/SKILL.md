@@ -59,8 +59,8 @@ so treat small gaps as noise. Measure again before you rely on a row.
 | `CARGO_INCREMENTAL=1` on that release build (not for benchmarks) | 25.8 s | 2.0 to 2.6 s |
 | Built test programs started together, not in turn | 10.3 s | 3.1 s |
 
-Starting test programs together exposed tests that race for ports. See the `writing-tests` skill
-before relying on it.
+Starting test programs together first exposed tests that raced for ports: 3 of 12 runs failed. With
+the ports fixed (pull request 16), 20 of 20 passed. If failures return, use the `writing-tests` skill.
 
 Tried and not worth it:
 
