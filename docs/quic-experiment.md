@@ -203,3 +203,8 @@ $L --out udp-blocked.jsonl --mbps 20 --loss 0 --cells tcp:8:bbr,quic:2:satellite
 
 Measured on 2026-12-22 (Pacific) with main as of ab919e1, on a 4-core Linux 6.18 cloud VM. The 7%
 runs came later, on 34fd10f. All 580 runs completed. Each line of output is one run in JSON.
+
+These tables predate per-stream flow control (55273cf). With it, one TCP download with BBR at 20 Mbps
+and 1% loss falls from 8.2 to 3.9 Mbps (medians of 20 runs), because `WindowTuner` shrinks the receive
+window after a lossy round. Holding the window at 8 MB restores 7.9 Mbps. Without loss, and for pages,
+the difference is within 5%.
