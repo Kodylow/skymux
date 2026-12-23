@@ -1,0 +1,43 @@
+name: Express on live websites
+
+# Opens public pages, so its result depends on other people's sites. It reports, and fails only when
+# SkyMux itself does not start.
+on:
+  pull_request:
+    paths:
+      - "crates/skymux-relay/src/express/**"
+      - "eval/express_live.py"
+      - ".github/workflows/express-live.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: express-live-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: Open live pages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: express-live
+      - run: cargo build --locked --profile quick-release --bin skymux
+      - name: Open the pages
+        run: |
+          CHROME="$(readlink -f "$(command -v chromium || command -v chromium-browser)")"
+          "$CHROME" --version
+          ./eval/express_live.py target/quick-release/skymux "$CHROME" "$RUNNER_TEMP/report"
+          cat "$RUNNER_TEMP/report/report.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: express-live
+          path: ${{ runner.temp }}/report
+          retention-days: 1
