@@ -1,5 +1,5 @@
 [package]
-name = "skymux-cli"
+name = "skymux"
 version.workspace = true
 edition.workspace = true
 description = "Make airplane Wi-Fi feel like ground Wi-Fi: the skymux command, with client, relay and diagnostics"
@@ -35,7 +35,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 webpki-roots.workspace = true
 
-# `cargo binstall skymux-cli` downloads the archives that scripts/package-cli.sh builds.
+# `cargo binstall skymux` downloads the archives that scripts/package-cli.sh builds.
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/skymux-v{ version }-{ target }{ archive-suffix }"
 bin-dir = "skymux-v{ version }-{ target }/{ bin }{ binary-ext }"

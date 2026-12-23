@@ -58,5 +58,5 @@ Do these in order. A crates.io version can't be replaced or deleted, so it comes
 
 - **Before crates.io:** fix it, then release the next patch version. Don't move a tag that people may
   have downloaded.
-- **After crates.io:** `cargo yank skymux-cli@0.7.0` stops new installs of a bad version. Then release
+- **After crates.io:** `cargo yank skymux@0.7.0` stops new installs of a bad version. Then release
   a patch.

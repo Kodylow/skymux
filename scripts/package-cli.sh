@@ -20,7 +20,7 @@ if [[ -z "$binary" ]]; then
   # Word splitting is wanted: CARGO may be "cargo zigbuild".
   read -ra cargo <<<"${CARGO:-cargo}"
   if [[ "${#cargo[@]}" -eq 1 ]]; then cargo+=(build); fi
-  "${cargo[@]}" --release --locked -p skymux-cli --target "$target"
+  "${cargo[@]}" --release --locked -p skymux --target "$target"
   binary="${CARGO_TARGET_DIR:-target}/$target/release/skymux"
 fi
 

@@ -24,7 +24,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build pure-Rust skymux CLI (release)
-        run: cargo build --release -p skymux-cli
+        run: cargo build --release -p skymux
 
       - name: Build SwiftUI SkyMuxMenuBar (release)
         run: |

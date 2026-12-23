@@ -3813,7 +3813,7 @@ SOFTWARE.
 
 Used by:
 
-- [skymux-cli 0.7.0](https://github.com/Kodylow/skymux)
+- [skymux 0.7.0](https://github.com/Kodylow/skymux)
 - [skymux-client 0.7.0](https://github.com/Kodylow/skymux)
 - [skymux-core 0.7.0](https://github.com/Kodylow/skymux)
 - [skymux-eval 0.7.0](https://github.com/Kodylow/skymux)
