@@ -10,8 +10,9 @@
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::OriginFetcher;
-use crate::express::{self, Answer, Owner};
+use crate::express::{self, Answer};
 use crate::origin::Io;
+use crate::owner::Owner;
 use anyhow::{ensure, Context, Result};
 use bytes::Bytes;
 use rcgen::{CertificateParams, KeyPair};

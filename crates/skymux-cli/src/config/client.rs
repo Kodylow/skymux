@@ -3,7 +3,7 @@ use crate::args::ConnectArgs;
 use crate::saved;
 use crate::secret::resolve_secret_value;
 use anyhow::{anyhow, Context, Result};
-use skymux_client::{ClientListenConfig, ProxyAuth};
+use skymux_client::{ClientListenConfig, ExpressLoader, ProxyAuth};
 use skymux_net::{build_https_server_tls_config, EnclaveTrust};
 use std::path::Path;
 
@@ -56,7 +56,10 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientLi
         None => (None, false),
     };
 
-    let sealed_express = args.sealed_express.as_deref().map(read_trust).transpose()?;
+    let express_loader = match &args.sealed_express {
+        Some(path) => ExpressLoader::Sealed(read_trust(path)?),
+        None => ExpressLoader::default(),
+    };
 
     Ok((
         ClientListenConfig {
@@ -65,7 +68,7 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientLi
             accel_listen,
             control_listen: Some(shared(&args.control_listen)),
             saved_pages: saved::pages(),
-            sealed_express,
+            express_loader,
             proxy_auth,
             lan_share: sharing.lan_share,
             control_auth_token,

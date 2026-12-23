@@ -151,7 +151,7 @@ with no scripts, forms or network loads, and never passes on headers or a redire
 non-web address from the relay. It answers only requests whose `Host` is that address and
 which a browser marks as opening a document.
 
-With `--sealed-express`, a test version that is off by default, a service inside an AWS Nitro
+With sealed Express, a test version that no released list of images turns on yet, a service inside an AWS Nitro
 Enclave loads the pages instead, and the relay only passes on TLS that ends there. The enclave is
 trusted; the relay, the server around the enclave and its operator are not. The rules, in
 `proxy/express/sealed.rs` and `skymux-net`'s `attestation.rs`:
@@ -164,6 +164,14 @@ trusted; the relay, the server around the enclave and its operator are not. The 
   a day.
 - A trust file can replace Amazon's root, for tests. The command line warns about it, because
   whoever made the file can then fake every proof.
+- Without a trust file, the client believes the images in `skymux-net`'s `sealed_images.json`, which
+  are part of the program, so whoever can sign an update decides. A relay cannot add one. CI builds
+  every listed image again from its commit. While the list is empty, devices ignore sealed services.
+- The relay offers its service in the answer that opens a WebSocket tunnel. A client with a list
+  waits for that answer before the first page, and after one offer uses only the sealed service until
+  it is restarted. A relay can leave the offer out and read pages, as with normal Express. The
+  client's start page, which no relay writes, then says that the server can read them. Pages
+  themselves make no claim, because a relay or a website could write the same words. mTLS relays make no offer.
 - A failed proof never falls back to Express that the relay can read.
 - The service loads only `https`, because the server around it carries its traffic. That server
   still sees site names, times and sizes, and can block or delay anything. It also looks up names,
@@ -182,8 +190,9 @@ trusted; the relay, the server around the enclave and its operator are not. The 
   repeats byte for byte, so anyone can match the hashes to this source. The page browser is a
   ready-made Chromium from Playwright, pinned by its hash.
 - The relay lets any signed-in device reach the service, at the one address its operator set, so
-  `EgressPolicy` does not apply to it. The service cannot tell people apart: one device can use up
-  all 32 pages.
+  `EgressPolicy` does not apply to it. The service cannot tell people apart, so the relay counts for
+  it: six connections for each pass or paired device. The operator's own token has no limit. A page that lost its reader
+  stays for 30 seconds, but makes room for others when all 32 places are taken.
 
 What this protects, and what is untested, is in `docs/sealed-express.md`.
 

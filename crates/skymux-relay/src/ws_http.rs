@@ -8,6 +8,7 @@ use crate::device_token::DeviceTokens;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::http::{HttpRequest, HttpResponse};
 use crate::origin::EdgeUpstream;
+use crate::owner::Owner;
 use crate::pairing::PairingCodeStore;
 use crate::session::Sessions;
 use crate::trusted_proxy::forwarded_for;
@@ -17,7 +18,7 @@ use serde::Serialize;
 use skymux_net::{constant_time_eq, tune_tcp_stream, Head, HostCongestionControl};
 use skymux_proto::api::{
     ClaimCode, ClaimRefused, Health, PairedDevice, CLAIM_CODE_PATH, HEALTH_PATH, ISSUE_CODE_PATH,
-    RELAY_SERVICE, TUNNEL_PATH,
+    RELAY_SERVICE, SEALED_HEADER, TUNNEL_PATH,
 };
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Once};
@@ -25,7 +26,7 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
-use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tracing::{debug, info, warn};
 
@@ -201,7 +202,7 @@ impl WsRelay {
         self.is_operator(authorization)
             || authorization
                 .strip_prefix("Bearer ")
-                .is_some_and(|token| self.device_tokens.is_valid(token))
+                .is_some_and(|token| self.device_tokens.device_id(token).is_some())
     }
 
     async fn serve_tunnel(&self, tcp: TcpStream, peer: SocketAddr, peer_ip: IpAddr, token: String) {
@@ -215,16 +216,22 @@ impl WsRelay {
                 Admission::Throttled => (None, StatusCode::TOO_MANY_REQUESTS),
             }
         };
+        let device = self.device_tokens.device_id(&token);
+        let device = device.map(|id| Owner::Device(id.to_string()));
         drop(token);
         let is_guest = guest.is_some();
         #[allow(clippy::result_large_err)]
-        let authorize = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
+        let authorize = |req: &Request, mut resp: Response| -> Result<Response, ErrorResponse> {
             let authorization = req
                 .headers()
                 .get("authorization")
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
             if is_guest || self.is_ours(authorization) {
+                if self.config.sealed_express.is_some() {
+                    resp.headers_mut()
+                        .insert(SEALED_HEADER, HeaderValue::from_static("1"));
+                }
                 return Ok(resp);
             }
             let mut err = ErrorResponse::new(None);
@@ -261,7 +268,7 @@ impl WsRelay {
             self.config.clone(),
             self.dns_cache.clone(),
             self.sessions.clone(),
-            guest_id,
+            guest_id.map(Owner::Pass).or(device),
         );
         let result = match ended {
             Some(ended) => tokio::select! {
@@ -331,7 +338,8 @@ impl WsRelay {
                     ok: true,
                     service: RELAY_SERVICE.into(),
                     zero_knowledge: self.config.zero_knowledge,
-                    express_pages: self.config.express_pages,
+                    express_pages: self.config.express_pages
+                        || self.config.sealed_express.is_some(),
                 },
                 congestion_control: &self.congestion_control,
             },

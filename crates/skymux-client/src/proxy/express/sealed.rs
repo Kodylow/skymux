@@ -47,8 +47,7 @@ const FIRST_PAUSE: Duration = Duration::from_secs(2);
 /// Limits how long a key that was somehow stolen from an enclave is of use.
 const PROOF_LASTS: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often to look whether the waiting connection is still there. It sends nothing.
-const SPARE_CHECK: Duration = Duration::from_secs(20);
-const OFFLINE_CHECK: Duration = Duration::from_secs(1);
+const SPARE_CHECK: Duration = Duration::from_secs(60);
 
 type Connection = TlsStream<DuplexStream>;
 
@@ -110,12 +109,12 @@ impl SealedExpress {
     /// Keeps a proven connection waiting for the next page. Never returns.
     pub(crate) async fn keep_ready(self: Arc<Self>) {
         let mut pause = RETRY_PAUSES[0];
-        self.online().await;
+        self.pool.connected().await;
         tokio::time::sleep(FIRST_PAUSE).await;
         loop {
             // Opening a stream makes the carriers dial at once, which must not happen again and
             // again while there is no Wi-Fi.
-            self.online().await;
+            self.pool.connected().await;
             match self.connect().await {
                 Ok(connection) => {
                     pause = RETRY_PAUSES[0];
@@ -145,13 +144,6 @@ impl SealedExpress {
             if !self.state().spare.as_mut().is_some_and(is_open) {
                 return;
             }
-        }
-    }
-
-    /// Waits until the relay is connected.
-    async fn online(&self) {
-        while self.pool.metrics().await.healthy_carriers == 0 {
-            tokio::time::sleep(OFFLINE_CHECK).await;
         }
     }
 

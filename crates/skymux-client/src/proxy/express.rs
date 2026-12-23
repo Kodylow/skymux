@@ -87,10 +87,17 @@ struct FormPage<'a> {
     /// HTML that goes under the address box.
     list: String,
     can_save: bool,
+    /// The operator of the server cannot read pages.
+    is_sealed: bool,
 }
 
 impl FormPage<'_> {
     fn render(&self) -> String {
+        let reader = if self.is_sealed {
+            "A sealed SkyMux server loads the page and sends a small copy of it, so whoever runs the server can't read that page. SkyMux checks that first, and loads nothing if the check fails."
+        } else {
+            "The SkyMux server loads the page and sends a small copy of it, so the server can read that page."
+        };
         let save = if self.can_save {
             "<button class=\"second\" formaction=\"/save\" formmethod=\"post\">Save for the flight</button>\
              <p class=\"hint\">Saving can take up to a minute.</p>"
@@ -103,7 +110,8 @@ impl FormPage<'_> {
             .replace("{title}", self.title)
             .replace("{message}", &escape(self.message))
             .replace("{action}", &self.action)
-            .replace("{save}", save);
+            .replace("{save}", save)
+            .replace("{reader}", reader);
         let (start, end) = html.split_once("{list}").unwrap_or((&html, ""));
         let start = start.replace("{url}", &escape(self.typed));
         let body = format!("{start}{}{end}", self.list);
@@ -217,6 +225,10 @@ async fn read_form(local: &mut TcpStream, request: &LocalRequest<'_>) -> Result<
 }
 
 impl LocalPages {
+    fn is_sealed(&self) -> bool {
+        self.route.as_ref().is_some_and(ExpressRoute::is_sealed)
+    }
+
     pub(super) async fn serve(
         &self,
         mut local: TcpStream,
@@ -238,7 +250,9 @@ impl LocalPages {
                     let Some(answer) = opened else { return Ok(()) };
                     Some(answer)
                 }
-                "/save" if !typed.is_empty() && self.saved.is_some() => Some(ask_to_save(&typed)),
+                "/save" if !typed.is_empty() && self.saved.is_some() => {
+                    Some(ask_to_save(&typed, self.is_sealed()))
+                }
                 "/" | "/page" => Some(self.home("SkyMux Express", HOME_MESSAGE).await),
                 _ => None,
             }
@@ -266,6 +280,7 @@ impl LocalPages {
             message,
             list: saved_list(&pages.ok().and_then(Result::ok).unwrap_or_default()),
             can_save: self.saved.is_some() && self.route.is_some(),
+            is_sealed: self.is_sealed(),
             ..FormPage::default()
         }
         .render()
@@ -298,6 +313,7 @@ impl LocalPages {
                         message: "It opens here at once, even without Wi-Fi.",
                         action,
                         can_save: true,
+                        is_sealed: self.is_sealed(),
                         ..FormPage::default()
                     }
                     .render()
@@ -308,6 +324,7 @@ impl LocalPages {
                     message: &e.to_string(),
                     typed: url,
                     can_save: true,
+                    is_sealed: self.is_sealed(),
                     ..FormPage::default()
                 }
                 .render(),
@@ -352,6 +369,7 @@ impl LocalPages {
                     message: "Check the address, or search the web for it instead.",
                     typed,
                     action: search_button(typed),
+                    is_sealed: self.is_sealed(),
                     ..FormPage::default()
                 };
                 return Ok(Some(page.render()));
@@ -376,6 +394,7 @@ impl LocalPages {
             message,
             typed,
             action: full_page_button(&url),
+            is_sealed: self.is_sealed(),
             ..FormPage::default()
         };
         let Some(route) = &self.route else {
@@ -384,7 +403,7 @@ impl LocalPages {
         };
         let bar = live_bar(&url, self.saved.is_some());
         // A sealed server's own operator sees sizes, which would show who has been on a site before.
-        let recent = matches!(route, ExpressRoute::Relay(_)).then_some(&self.recent);
+        let recent = (!route.is_sealed()).then_some(&self.recent);
         let site = url.host_str().unwrap_or("");
         let had = recent.map_or(Vec::new(), |recent| recent.of(site));
         let known = KnownPieces::of(&had);
@@ -439,13 +458,14 @@ impl LocalPages {
 }
 
 /// Before saving from a link, which another site could have made.
-fn ask_to_save(typed: &str) -> String {
+fn ask_to_save(typed: &str, is_sealed: bool) -> String {
     FormPage {
         status: "200 OK",
         title: "Save this page for the flight?",
         message: "It will open at once, even without Wi-Fi. This device keeps the copy.",
         typed,
         can_save: true,
+        is_sealed,
         ..FormPage::default()
     }
     .render()

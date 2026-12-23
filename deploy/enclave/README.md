@@ -38,10 +38,23 @@ nix build github:Kodylow/skymux#sealed-express-image
 
 `result/` then holds the image, and `trust.json` with its hashes, for `skymux connect --sealed-express`. The same commit gives everyone the same hashes, as two separate computers showed for commit 37cc07a, so you can check that a hash you were given stands for the public source. One part is not built from source: the page browser is a ready-made Chromium that [Playwright](https://playwright.dev/) distributes, and the build only checks that it is that exact file.
 
+## Let devices use it
+
+Every version of SkyMux brings [a list of images](../../crates/skymux-net/src/sealed_images.json) that it believes. A relay started with `--sealed-express` says so when a device connects, and a device with a list then loads Express pages only that way. The list comes with the signed app and never from a relay, which could otherwise name a program of its own. It is empty until an image has run on real hardware, and then devices ignore the offer.
+
+To add an image:
+
+1. Merge the change that the image should contain, and note that commit.
+2. Build the image from that commit, and add its `commit`, `PCR0`, `PCR1` and `PCR2` to the list in a second change. The list can't be in the image's own commit, because it is part of the program and would change the hashes.
+3. GitHub builds the image again. It refuses hashes that differ, and commits that are not on `main` yet. `scripts/check-sealed-images.sh` does the same on your computer.
+4. Release that version. Start the new image only when most devices have it, and until then keep running the old one: a device that doesn't know an image loads no Express pages from it.
+5. Remove the old image from the list once no relay runs it. If an image turns out to be unsafe, remove it at once. Devices go on believing it until they update.
+
 | File | What it does |
 | --- | --- |
 | [image.nix](image.nix) | Puts SkyMux, the page browser and Linux together |
 | [kernel.nix](kernel.nix), [kernel.config](kernel.config) | Linux with what the page browser's jail needs, and without what an enclave never uses |
+| [sealed-image.yml](../../.github/workflows/sealed-image.yml) | Repeats the build on GitHub |
 | [trial.yaml](trial.yaml), [trial.sh](trial.sh) | The trial above |
 
 ## Run it yourself
