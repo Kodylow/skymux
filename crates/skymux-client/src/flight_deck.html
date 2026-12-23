@@ -514,6 +514,13 @@ function stateFromStatus(m) {
 
 /* ---------- is it helping ---------- */
 
+/** True when every try brought back a whole page. A try can end early and still count as ok, so sizes are compared too. */
+function loadedFully(mode, others) {
+  const perTry = (m) => (m && m.ok > 0 ? m.bytes / m.ok : 0);
+  return Boolean(mode) && mode.ok > 0 && mode.ok === mode.total && mode.p50_ms > 0 && mode.bytes > 0
+    && others.every((other) => perTry(mode) >= perTry(other) * 0.9);
+}
+
 function renderSpeed() {
   if (checkingSpeed) return;
   setText("speedButton", latestProbe ? "Check again" : "Check speed");
@@ -527,21 +534,25 @@ function renderSpeed() {
   const direct = latestProbe.baseline_direct;
   const ours = latestProbe.skymux_socks_e2e;
   const when = formatAge(latestProbe.ts_unix_ms);
-  $("speedBars").hidden = false;
-  if (ours.ok === 0 || direct.ok === 0) {
-    setText("speedTitle", ours.ok > 0 ? "Only SkyMux got through" : direct.ok > 0 ? "The check didn’t get through SkyMux" : "The check didn’t get through");
-  } else {
-    const ratio = direct.p50_ms / ours.p50_ms;
-    setText("speedTitle", ratio >= 1.1
-      ? "Pages start " + ratio.toFixed(1) + "× sooner with SkyMux"
-      : "SkyMux isn’t helping on this Wi‑Fi right now");
+  const directLoaded = loadedFully(direct, [ours]);
+  const oursLoaded = loadedFully(ours, [direct]);
+  const complete = directLoaded && oursLoaded;
+  $("speedBars").hidden = !complete;
+  if (!complete) {
+    const where = oursLoaded ? "without SkyMux" : directLoaded ? "with SkyMux" : "with or without SkyMux";
+    setText("speedTitle", "The comparison couldn’t be completed");
+    setText("speedText", speedProblem || "The test page didn’t fully load " + where + ", " + when + ".");
+    return;
   }
+  const ratio = direct.p50_ms / ours.p50_ms;
+  setText("speedTitle", ratio >= 1.1
+    ? "Pages start " + ratio.toFixed(1) + "× sooner with SkyMux"
+    : "SkyMux isn’t helping on this Wi‑Fi right now");
   setText("speedText", speedProblem || "Middle result of " + latestProbe.rounds + " tries, " + when + ".");
-  const slowest = Math.max(direct.ok ? direct.p50_ms : 0, ours.ok ? ours.p50_ms : 0, 1);
+  const slowest = Math.max(direct.p50_ms, ours.p50_ms);
   for (const [name, mode] of [["direct", direct], ["skymux", ours]]) {
-    setText(name + "Value", mode.ok ? formatMs(mode.p50_ms) : "Failed");
-    $(name + "Bar").style.width = (mode.ok ? (mode.p50_ms / slowest) * 100 : 0) + "%";
-    $(name + "Bar").hidden = !mode.ok;
+    setText(name + "Value", formatMs(mode.p50_ms));
+    $(name + "Bar").style.width = (mode.p50_ms / slowest) * 100 + "%";
   }
 }
 
@@ -802,7 +813,7 @@ function renderDetails(m) {
     ["Stuck connection check", m.blackhole_watchdog ? "On" : "Off"],
   ];
   if (m.carriers.length) facts.push(["Congestion control", m.carriers[0].congestion_control]);
-  if (latestProbe && latestProbe.skymux_edge_1rtt && latestProbe.skymux_edge_1rtt.ok) {
+  if (latestProbe && loadedFully(latestProbe.skymux_edge_1rtt, [latestProbe.baseline_direct, latestProbe.skymux_socks_e2e])) {
     facts.push(["Last check through Edge listener", formatMs(latestProbe.skymux_edge_1rtt.p50_ms)]);
   }
   if (report) {
