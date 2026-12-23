@@ -24,6 +24,9 @@ pub struct ClientListenConfig {
     pub http_listen: String,
     pub accel_listen: Option<String>,
     pub control_listen: Option<String>,
+    /// Let the HTTP proxy connect directly whenever the relay is down or doesn't carry the port.
+    /// For phones, where the proxy serves every app and a dead relay would cut them all off.
+    pub http_falls_back: bool,
     /// Where pages saved for the flight are kept. `None` turns saving off.
     pub saved_pages: Option<SavedPages>,
     /// Optional username/password credentials protecting SOCKS5 (RFC 1929), HTTP CONNECT,
@@ -76,6 +79,7 @@ impl Default for ClientListenConfig {
             http_listen: "127.0.0.1:8080".to_string(),
             accel_listen: Some("127.0.0.1:8081".to_string()),
             control_listen: Some("127.0.0.1:19840".to_string()),
+            http_falls_back: false,
             saved_pages: None,
             proxy_auth: None,
             lan_share: false,

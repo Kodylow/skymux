@@ -9,10 +9,14 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- Android: a browser inside the app that loads the page you are likely to open next while you read.
+  It forgets history, sign-ins and cookies when you close it.
 - An extension for Chrome and Edge that loads the page you are likely to open next while you read.
   Pages stay encrypted all the way to the site. It shows the data it used and has an off switch.
 - Set up your own relay with one command. It gets its own HTTPS certificate, needs no domain name,
   and ends with a pairing code. Run it again to upgrade without pairing your devices again.
+- Android: when your server refuses a 6-digit code, the app says whether the code is wrong, expired,
+  already used or cancelled.
 - Android: share a link and choose "Save for the flight", then open, update or remove saved pages from
   Express pages on the home screen.
 - Android: share a link to SkyMux and choose "Open in Express", or use Express pages on the home screen
@@ -34,6 +38,7 @@ command-line options, the relay protocol or the C interface; a patch version won
   minute: delay, lost packets, speed, blocked ports and whether UDP works. They need no relay, and
   the results stay on the device until you share them.
 - The dashboard has a box that opens a page in Express, in a new tab.
+- The Mac app says why a pairing code was refused: unknown, expired, used or cancelled.
 - The Mac app opens a page in Express from its menu, and "Open in Express" in the Services menu
   opens a link from any app.
 - `skymux connect --whole-mac` sends all of a Mac's traffic through SkyMux and puts the Mac's own
@@ -50,6 +55,9 @@ command-line options, the relay protocol or the C interface; a patch version won
 - On Android, SkyMux now covers every app. Before, apps that ignore Android's proxy setting got no
   help. With Boost, HTTPS from every app goes through the relay, and address lookups are answered on
   the phone. Calls and other traffic go straight out.
+- On phones with Boost on, browsers stay online when the relay can't be reached, and `http://` pages
+  open. Before, both failed until you turned Boost off. Android then says "On, without Boost", and
+  Boost comes back by itself.
 - The status that apps and scripts read has the same fields in both modes, plus `mode`.
 - Problem reports survive a server restart when it has a database. They are deleted after 30 days,
   and one can be deleted sooner by its reference.

@@ -78,11 +78,11 @@ class SpeedCheckActivity : Page() {
 
     override fun onStart() {
         super.onStart()
-        SpeedCheck.listen(::render)
+        SpeedCheck.listen(this, ::render)
     }
 
     override fun onStop() {
-        SpeedCheck.stopListening()
+        SpeedCheck.stopListening(this)
         super.onStop()
     }
 

@@ -58,18 +58,23 @@ internal class AppPrefs(context: Context) {
  */
 internal abstract class LongTask<S : Any>(initial: S) {
     protected val main = Handler(Looper.getMainLooper())
+    private var screen: Any? = null
     private var listener: ((S) -> Unit)? = null
 
     /** Only touched on the main thread. */
     var state: S = initial
         private set
 
-    fun listen(onChange: (S) -> Unit) {
+    fun listen(on: Any, onChange: (S) -> Unit) {
+        screen = on
         listener = onChange
         onChange(state)
     }
 
-    fun stopListening() {
+    /** Android stops a screen only after the next one has started, which may be listening by now. */
+    fun stopListening(on: Any) {
+        if (on !== screen) return
+        screen = null
         listener = null
     }
 

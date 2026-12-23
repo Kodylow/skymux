@@ -81,10 +81,22 @@ fn express_request(sid: u32, page: u8, url: &str, offset: usize) -> Frame {
         url: url.to_string(),
         user_agent: String::new(),
         accept_language: String::new(),
+        is_for_later: false,
         known: Vec::new(),
     };
     let payload = serde_json::to_vec(&request).unwrap();
     Frame::express(sid, payload.into())
+}
+
+/// The HTML in a compressed document.
+fn unpack(document: &[u8]) -> String {
+    let mut pieces = PieceReader::default();
+    pieces.add(&zstd::decode_all(document).unwrap());
+    let html = pieces.take().unwrap().into_iter().filter_map(|p| match p {
+        Piece::New(content) => Some(content),
+        _ => None,
+    });
+    String::from_utf8(html.flatten().collect()).unwrap()
 }
 
 #[tokio::test]
@@ -144,18 +156,7 @@ async fn express_page_respects_credit_and_resumes_on_another_carrier() {
     }
     assert_eq!(rest.remove(0), DOCUMENT);
     document.append(&mut rest);
-    let mut pieces = PieceReader::default();
-    pieces.add(&zstd::decode_all(&document[..]).unwrap());
-    let html = pieces
-        .take()
-        .unwrap()
-        .into_iter()
-        .filter_map(|piece| match piece {
-            Piece::New(content) => Some(content),
-            _ => None,
-        });
-    let html: Vec<u8> = html.flatten().collect();
-    assert!(String::from_utf8(html).unwrap().contains(&text));
+    assert!(unpack(&document).contains(&text));
     assert_eq!(loads.load(Ordering::Relaxed), 1);
 }
 
@@ -203,4 +204,68 @@ async fn one_person_cannot_take_every_page_but_can_move_on() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     greedy.send(&express_request(9, 99, &url, 0)).await;
     assert!(greedy.next_soon().await.is_none(), "refused");
+}
+
+#[tokio::test]
+async fn images_show_small_first_unless_the_page_is_for_later() {
+    let photo = image::RgbImage::from_fn(800, 600, |x, y| {
+        image::Rgb([(x * y) as u8, (x ^ y) as u8, (x + y) as u8])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    photo.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = png.into_inner();
+    let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", site.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = site.accept().await {
+            let mut head = [0; 1024];
+            let n = sock.read(&mut head).await.unwrap_or(0);
+            let (kind, body) = if head[..n].starts_with(b"GET / ") {
+                let page = b"<body><p>text<img src=/1.png><img src=/2.png></body>";
+                ("text/html", &page[..])
+            } else {
+                ("image/png", &png[..])
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            let _ = sock.write_all(&[head.as_bytes(), body].concat()).await;
+        }
+    });
+    let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
+    for (sid, is_for_later) in [(1, false), (3, true)] {
+        let request = ExpressRequest {
+            page_id: [200 + sid as u8; 16],
+            offset: 0,
+            url: url.clone(),
+            user_agent: String::new(),
+            accept_language: String::new(),
+            is_for_later,
+            known: Vec::new(),
+        };
+        let payload = serde_json::to_vec(&request).unwrap();
+        carrier.send(&Frame::express(sid, payload.into())).await;
+        let mut document = Vec::new();
+        loop {
+            let frame = carrier.next(Duration::from_secs(15)).await.unwrap();
+            if frame.frame_type == FrameType::Fin {
+                break;
+            }
+            document.extend_from_slice(&frame.payload);
+        }
+        assert_eq!(document.remove(0), DOCUMENT);
+        let html = unpack(&document);
+        let sizes: Vec<usize> = html
+            .split("url(data:image/webp;base64,")
+            .skip(1)
+            .map(|rest| rest.find(')').unwrap())
+            .collect();
+        if is_for_later {
+            assert_eq!(sizes.len(), 2);
+        } else {
+            assert_eq!(sizes.len(), 4);
+            assert!(sizes[..2].iter().max() < sizes[2..].iter().min());
+        }
+    }
 }

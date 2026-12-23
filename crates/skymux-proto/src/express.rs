@@ -29,6 +29,8 @@ pub struct ExpressRequest {
     pub url: String,
     pub user_agent: String,
     pub accept_language: String,
+    /// The page is for later, so nobody waits for it and it needs no previews of its images.
+    pub is_for_later: bool,
     /// The [`piece_id`]s of an earlier copy, which [`Piece::Known`] counts into.
     pub known: Vec<u64>,
 }

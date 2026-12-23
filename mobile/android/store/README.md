@@ -52,6 +52,7 @@ The service uses the `systemExempted` type, which Android [lists for VPN apps](h
 - **Encrypted in transit:** Yes. The relay and all app requests use TLS.
 - **Can people ask for deletion:** Yes, through the support address in the privacy policy.
 - **Location:** No. The app reads only the internet provider's name from ipinfo.io, which it contacts after an airline page reports a flight or when the connection is very slow. Change this answer if the app ever uses the city or coordinates in that reply.
+- **The browser in the app:** Nothing to declare. Google [says](https://support.google.com/googleplay/android-developer/answer/10787469?hl=en) data from a web view where people browse the open web doesn't count as collected by the app. It finds links on the phone and sends nothing about the pages anywhere.
 - **Everything else:** No.
 
 Recheck this table if flight detection, problem reports or pass checks change.
@@ -62,7 +63,7 @@ Recheck this table if flight detection, problem reports or pass checks change.
 - **Ads:** No.
 - **App access:** The app works without sign-in. Give reviewers a pass code that stays active, so they can test Boost.
 - **Target audience:** 18 and over.
-- **Content rating:** Utility. No user content is shared between people.
+- **Content rating:** Utility. No user content is shared between people. If the questionnaire asks whether the app gives open access to the web, answer yes: it has a browser.
 - **Government, financial or health app:** No.
 
 ## Store listing

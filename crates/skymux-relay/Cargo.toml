@@ -18,6 +18,7 @@ base64.workspace = true
 bytes.workspace = true
 encoding_rs = "0.8"
 futures-util.workspace = true
+webp = { version = "0.3.1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 lol_html = "2"
 ring.workspace = true

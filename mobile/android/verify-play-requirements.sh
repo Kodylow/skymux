@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # Check an .apk or .aab against the Google Play rules that can be tested offline:
-# 64-bit libraries with 16 KB page alignment and, for an APK, the target API level.
+# 64-bit libraries with 16 KB page alignment and, for an APK, the target API level. Also checks
+# that the libraries look for each other by name, since a path only exists on the build machine.
 
 MIN_TARGET_SDK=36
 FILE="${1:?usage: verify-play-requirements.sh <app.apk|app.aab>}"
@@ -17,6 +18,10 @@ unzip -q "$FILE" '*.so' -d "$TMP"
 COUNT=0
 while IFS= read -r lib; do
   COUNT=$((COUNT + 1))
+  if "$READELF" -dW "$lib" | grep 'NEEDED' | grep '/' >&2; then
+    echo "ERROR: ${lib#"$TMP"/} needs a library at a path that phones don't have" >&2
+    exit 1
+  fi
   aligns="$("$READELF" -lW "$lib" | awk '$1 == "LOAD" { print $NF }')"
   [ -n "$aligns" ] || { echo "ERROR: no LOAD segments in ${lib#"$TMP"/}" >&2; exit 1; }
   for align in $aligns; do

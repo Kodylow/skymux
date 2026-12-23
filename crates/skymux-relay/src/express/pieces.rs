@@ -79,6 +79,7 @@ mod tests {
             url: String::new(),
             user_agent: String::new(),
             accept_language: String::new(),
+            is_for_later: false,
             known,
         };
         let mut wire = Vec::new();

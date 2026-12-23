@@ -162,6 +162,7 @@ impl FfiConfig {
             http_listen: self.http_listen.clone(),
             accel_listen: self.accel_listen.take(),
             control_listen: self.control_listen.take(),
+            http_falls_back: true,
             saved_pages: self.saved_pages(),
             control_auth_token: self
                 .control_auth_token

@@ -49,7 +49,7 @@ private final class FakeTunnel: SkyMuxTunnelControlling {
 }
 
 private final class FakePairing: SkyMuxPairingClaiming {
-    var result: Result<SkyMuxPairingGrant, Error> = .failure(SkyMuxPairingError.codeRejected)
+    var result: Result<SkyMuxPairingGrant, Error> = .failure(SkyMuxPairingError.codeRefused(.used))
     var claims: [String] = []
 
     func claim(host: String, code: String, completion: @escaping (Result<SkyMuxPairingGrant, Error>) -> Void) {
@@ -60,11 +60,16 @@ private final class FakePairing: SkyMuxPairingClaiming {
 
 private final class FakeNetwork: SkyMuxNetworkChecking {
     var condition = SkyMuxNetworkCondition.online
+    var pageLoads = false
     var checks = 0
 
     func check(completion: @escaping (SkyMuxNetworkCondition) -> Void) {
         checks += 1
         completion(condition)
+    }
+
+    func loadPageThroughSkyMux(completion: @escaping (Bool) -> Void) {
+        completion(pageLoads)
     }
 }
 
@@ -300,6 +305,49 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         XCTAssertNotNil(model.savedConfig, "turning Boost off must keep the server")
     }
 
+    func testPagesThatLoadWithoutTheServerAreNotAFailure() throws {
+        try saveServer()
+        network.pageLoads = true
+        tunnel.move(to: .connected)
+        answerStatus(healthy: 0)
+        clock += 7
+        answerStatus(healthy: 0)
+        XCTAssertEqual(model.state, .connecting, "the first connection may still be on its way")
+        clock += 1
+        answerStatus(healthy: 0, failure: "relay_unreachable")
+        XCTAssertEqual(model.state, .boostAway)
+        clock += 60
+        answerStatus(healthy: 0, failure: "tls_failed")
+        XCTAssertEqual(model.state, .boostAway)
+
+        answerStatus(healthy: 8)
+        XCTAssertEqual(model.state, .boost)
+        answerStatus(healthy: 0)
+        XCTAssertEqual(model.state, .boost)
+        clock += 2
+        answerStatus(healthy: 0)
+        XCTAssertEqual(model.state, .boostAway)
+
+        answerStatus(healthy: 0, failure: "pass_rejected")
+        XCTAssertEqual(model.state, .failed(.serverRejected), "only the person can fix this one")
+    }
+
+    func testPagesThatStopLoadingWithoutTheServerAreAFailure() throws {
+        try saveServer()
+        network.pageLoads = true
+        tunnel.move(to: .connected)
+        answerStatus(healthy: 0)
+        clock += 20
+        answerStatus(healthy: 0)
+        XCTAssertEqual(model.state, .boostAway)
+        network.pageLoads = false
+        clock += 31
+        answerStatus(healthy: 0)
+        XCTAssertEqual(model.state, .boostAway, "one lost request is normal")
+        answerStatus(healthy: 0)
+        XCTAssertEqual(model.state, .failed(.serverUnreachable))
+    }
+
     func testServerFailuresAreExplainedWithoutWaiting() throws {
         try saveServer()
         tunnel.move(to: .connected)
@@ -384,7 +432,7 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         model.serverCode = "111111"
         model.connectServer()
         XCTAssertTrue(model.isConnectingServer)
-        XCTAssertEqual(model.serverMessage, SkyMuxPairingError.codeRejected.localizedDescription)
+        XCTAssertEqual(model.serverMessage, SkyMuxPairingError.codeRefused(.used).localizedDescription)
         XCTAssertFalse(model.isPairing)
     }
 

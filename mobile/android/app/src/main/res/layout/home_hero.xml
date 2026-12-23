@@ -76,5 +76,5 @@
         android:layout_width="wrap_content"
         android:layout_marginTop="4dp"
         android:visibility="gone"
-        tools:text="@string/state_boost_failed_action" />
+        tools:text="@string/continue_without_boost" />
 </LinearLayout>
