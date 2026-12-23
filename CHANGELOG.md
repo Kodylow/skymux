@@ -20,6 +20,7 @@ command-line options, the relay protocol or the C interface; a patch version won
   failed the security check.
 - The Mac app opens a page in Express from its menu, and "Open in Express" in the Services menu
   opens a link from any app.
+- The iPhone app opens Express pages from its main screen while Boost is on.
 - Every release archive includes the licences of the open-source libraries SkyMux is built from.
 
 ### Changed
