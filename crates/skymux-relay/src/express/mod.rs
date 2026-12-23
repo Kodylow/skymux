@@ -7,13 +7,18 @@
 //! Each page is built once into memory by a task of its own, and streams read from there. A client
 //! whose stream broke off reads on from where it was.
 
+#[cfg_attr(not(target_os = "linux"), path = "no_browser.rs")]
+mod browser;
 mod build;
 mod css;
 mod html;
 mod images;
 mod pieces;
+mod sources;
 #[cfg(test)]
 mod tests;
+
+pub use browser::prepare as prepare_express;
 
 use crate::edge::OriginFetcher;
 use crate::session::RelayStream;
@@ -38,6 +43,7 @@ const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PAGES: usize = 32;
 /// Pages one person can have in progress, so that nobody can take them all.
 const MAX_PAGES_PER_OWNER: usize = 4;
+
 type PageId = [u8; 16];
 
 /// Whose page it is. Not an address, because everyone on a plane may share one.

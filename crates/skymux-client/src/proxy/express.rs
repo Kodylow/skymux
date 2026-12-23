@@ -8,18 +8,18 @@
 //! connection, and SkyMux loads what changed while it is being read.
 
 mod page;
+mod receive;
 mod save;
 
 use crate::saved::{SavedPage, SavedPages, StoredPiece};
-use anyhow::{bail, Result};
-use bytes::{Buf, Bytes};
+use anyhow::Result;
 use page::{describe_age, escape, live_bar, local_link, notice, saved_bar, send_stored};
 use page::{KnownPieces, Output, PageWriter};
-use ring::rand::{SecureRandom, SystemRandom};
+use receive::receive_page;
 pub use save::{is_page_saved, save_page, SaveError};
 use save::{on_disk, refresh};
-use skymux_core::{CarrierPool, StreamEvent};
-use skymux_proto::express::{ExpressReply, ExpressRequest, REPLY};
+use skymux_core::CarrierPool;
+use skymux_proto::express::ExpressReply;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,10 +29,8 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use url::Url;
 
-/// Longer than the relay takes to give up on a page.
-const SILENCE_TIMEOUT: Duration = Duration::from_secs(25);
-/// Attempts in a row that bring nothing new before the page is given up.
-const MAX_FRUITLESS_ATTEMPTS: u32 = 4;
+/// Time without anything new before a page that the reader waits for is given up.
+const GIVE_UP: Duration = Duration::from_secs(90);
 /// A saved page that was current this recently is not checked again when it opens.
 const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 /// Longest form that the local pages send: one address.
@@ -471,14 +469,7 @@ impl LocalPages<'_> {
         let bar = live_bar(&url, self.saved.is_some());
         let mut page = PageWriter::new(Output::Browser { local, bar }, KnownPieces::default())?;
         let address = relay_address(&url);
-        let received = receive_page(
-            &mut page,
-            pool,
-            &address,
-            &reader,
-            Vec::new(),
-            MAX_FRUITLESS_ATTEMPTS,
-        );
+        let received = receive_page(&mut page, pool, &address, &reader, Vec::new(), GIVE_UP);
         Ok(received.await?.as_ref().map(|reply| match reply {
             ExpressReply::OpenOriginal { url: to } => {
                 // Only ever a web address, whatever the relay says.
@@ -556,63 +547,6 @@ async fn update_all(
     }
     let results = updates.join_all().await;
     Ok((results.iter().filter(|r| r.is_ok()).count(), all))
-}
-
-/// Receive the page into `page`, or return why there is none. If a carrier dies, the rest comes
-/// over another one. `attempts` in a row that bring nothing new end it.
-async fn receive_page(
-    page: &mut PageWriter<'_>,
-    pool: &Arc<CarrierPool>,
-    url: &str,
-    reader: &Reader,
-    known: Vec<u64>,
-    attempts: u32,
-) -> Result<Option<ExpressReply>> {
-    let mut page_id = [0; 16];
-    if SystemRandom::new().fill(&mut page_id).is_err() {
-        bail!("no random numbers available");
-    }
-    let mut request = ExpressRequest {
-        page_id,
-        offset: 0,
-        url: url.to_string(),
-        user_agent: reader.user_agent.clone(),
-        accept_language: reader.accept_language.clone(),
-        known,
-    };
-    let mut fruitless = 0;
-    while fruitless < attempts {
-        fruitless += 1;
-        let payload = Bytes::from(serde_json::to_vec(&request)?);
-        let Ok(mut stream) = pool.open_express(payload).await else {
-            continue;
-        };
-        let mut kind = None;
-        let mut reply = Vec::new();
-        loop {
-            match tokio::time::timeout(SILENCE_TIMEOUT, stream.recv()).await {
-                Ok(Some(StreamEvent::Data(mut chunk))) => {
-                    let kind = *kind.get_or_insert_with(|| chunk.get_u8());
-                    if kind == REPLY {
-                        reply.extend_from_slice(&chunk);
-                    } else if !chunk.is_empty() {
-                        request.offset += chunk.len();
-                        fruitless = 0;
-                        page.add(&chunk).await?;
-                    }
-                }
-                Ok(Some(StreamEvent::Fin)) if kind == Some(REPLY) => {
-                    let reply = serde_json::from_slice(&reply)?;
-                    return Ok((!page.cut_short().await?).then_some(reply));
-                }
-                Ok(Some(StreamEvent::Fin)) if kind.is_some() => return Ok(None),
-                // The rest will not come this way.
-                _ => break,
-            }
-        }
-    }
-    let reason = "The SkyMux server could not be reached.".to_string();
-    Ok((!page.cut_short().await?).then_some(ExpressReply::Failed { reason }))
 }
 
 #[cfg(test)]

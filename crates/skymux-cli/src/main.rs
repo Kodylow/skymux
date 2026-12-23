@@ -18,7 +18,7 @@ use config::{build_relay_config, resolve_relay_ws_listen, DEFAULT_CERT_RELAY_LIS
 use macos_proxy::handle_macos_proxy;
 use pairing::run_pair;
 use skymux_net::{build_server_tls_config, generate_mtls_pki};
-use skymux_relay::{run_relay, run_ws_relay, TrustedProxies};
+use skymux_relay::{prepare_express, run_relay, run_ws_relay, TrustedProxies};
 use skymux_service::Service;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -113,7 +113,7 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
             .unwrap_or_else(|| DEFAULT_CERT_RELAY_LISTEN.to_string());
         let tls = build_server_tls_config(certs.ca_cert, certs.cert, certs.key)?;
         let config = build_relay_config(args, listen.clone());
-        (listen, run_relay(config, tls).await)
+        (listen, run_relay(prepare_express(config).await, tls).await)
     } else {
         let token = args.token.resolve()?.ok_or_else(|| {
             anyhow!(
@@ -126,7 +126,12 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
         config.trusted_proxies = TrustedProxies::from_env()?;
         (
             listen,
-            run_ws_relay(config, token, Service::from_env().await).await,
+            run_ws_relay(
+                prepare_express(config).await,
+                token,
+                Service::from_env().await,
+            )
+            .await,
         )
     };
     match served {

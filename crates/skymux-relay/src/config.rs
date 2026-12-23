@@ -47,6 +47,9 @@ pub struct RelayConfig {
     /// Load Express pages for clients that ask. The relay reads those pages and nothing else, so
     /// this does not depend on `zero_knowledge`.
     pub express_pages: bool,
+    /// The Chromium that runs a page's scripts for Express. Without one, pages that need scripts
+    /// open directly.
+    pub express_browser: Option<PathBuf>,
     /// Consecutive auth/handshake failures from one IP before exponential backoff engages.
     pub auth_failure_threshold: u32,
     /// Initial per-IP backoff duration in milliseconds after reaching `auth_failure_threshold`.
@@ -86,6 +89,7 @@ impl Default for RelayConfig {
             edge_ca_cert: None,
             zero_knowledge: true,
             express_pages: false,
+            express_browser: None,
             auth_failure_threshold: DEFAULT_AUTH_FAILURE_THRESHOLD,
             auth_backoff_base_ms: DEFAULT_AUTH_BACKOFF_BASE_MS,
             auth_backoff_max_ms: DEFAULT_AUTH_BACKOFF_MAX_MS,

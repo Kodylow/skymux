@@ -37,3 +37,10 @@ zstd.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+command-fds = "0.3"
+landlock = "0.4"
+libc = "0.2"
+rustix = { version = "1", features = ["fs", "process", "thread"] }
+seccompiler = "0.5"
