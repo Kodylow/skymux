@@ -82,7 +82,7 @@ On good Wi-Fi before you board, tap **Save for the flight** on an Express page, 
 
 ## Read ahead
 
-An optional [extension for Chrome and Edge](read-ahead.md) loads the page you are likely to open next while you read. The browser loads it through SkyMux with its encryption intact, so the relay learns the same as for any visit: the site's name and the amount of data.
+An optional [extension for Chrome and Edge](read-ahead.md), and the browser inside the Android app, load the page you are likely to open next while you read. The browser loads it through SkyMux with its encryption intact, so the relay learns the same as for any visit: the site's name and the amount of data.
 
 ## What is stored on your device
 

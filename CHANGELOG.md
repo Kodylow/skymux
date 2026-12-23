@@ -9,6 +9,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- Android: a browser inside the app that loads the page you are likely to open next while you read.
+  It forgets history, sign-ins and cookies when you close it.
 - An extension for Chrome and Edge that loads the page you are likely to open next while you read.
   Pages stay encrypted all the way to the site. It shows the data it used and has an off switch.
 - Set up your own relay with one command. It gets its own HTTPS certificate, needs no domain name,

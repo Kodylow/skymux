@@ -67,6 +67,7 @@ class MainActivity : Page() {
         onTap(R.id.speed_row) { open(SpeedCheckActivity::class.java) }
         onTap(R.id.record_row) { open(RecordActivity::class.java) }
         onTap(R.id.express_row) { open(SavedPagesActivity::class.java) }
+        onTap(R.id.browse_row) { open(BrowserActivity::class.java) }
         onTap(R.id.details_row) { open(DetailsActivity::class.java) }
         onTap(R.id.crash_report) { open(ReportActivity::class.java) }
         onTap(R.id.crash_dismiss) {

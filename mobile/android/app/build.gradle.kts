@@ -68,6 +68,7 @@ android {
         targetSdk = 36
         versionCode = versionMajor.toInt() * 10_000 + versionMinor.toInt() * 100 + versionPatch.toInt()
         versionName = "$versionMajor.$versionMinor.$versionPatch"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "PLAY_STORE", playStoreBuild.toString())
 
         externalNativeBuild {
@@ -126,6 +127,8 @@ android {
         }
     }
 
+    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/browser"))
+
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
@@ -139,9 +142,20 @@ android {
     }
 }
 
+// The browser screen picks links with the same script as the desktop extension.
+val copyLinksJs by tasks.registering(Copy::class) {
+    from(rootProject.layout.projectDirectory.file("../../extension/links.js"))
+    into(layout.buildDirectory.dir("generated/browser"))
+}
+tasks.named("preBuild") { dependsOn(copyLinksJs) }
+
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
+    // Only for the browser screen.
+    implementation("androidx.webkit:webkit:1.18.0")
     testImplementation("junit:junit:4.13.2")
     // Android's own org.json is an empty stub in local unit tests.
     testImplementation("org.json:json:20240303")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
