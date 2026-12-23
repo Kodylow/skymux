@@ -146,6 +146,9 @@ mod tests {
         .unwrap();
         let rc = unsafe { skymux_start(cfg.as_ptr()) };
         assert_eq!(rc, 0, "direct mode start failed: {:?}", take_last_error());
+        for event in [0, 1, 2] {
+            skymux_network_event(event);
+        }
 
         let ptr = skymux_status_json();
         assert!(!ptr.is_null(), "expected direct mode status JSON");
