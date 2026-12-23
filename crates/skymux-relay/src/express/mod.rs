@@ -27,6 +27,9 @@ use tokio::sync::{mpsc, watch};
 const BUILD_DEADLINE: Duration = Duration::from_secs(20);
 /// How long a page outlives its last reader, for a client that is changing carriers.
 const RESUME_WINDOW: Duration = Duration::from_secs(30);
+/// Ends a page whose reader has stopped reading. A whole page needs under a third of this at
+/// 0.36 Mbps.
+const MAX_PAGE_LIFETIME: Duration = Duration::from_secs(5 * 60);
 /// Compressed bytes in one page, and pages in memory at once.
 const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PAGES: usize = 32;
@@ -135,6 +138,7 @@ fn open_page(
         tokio::select! {
             () = building => {}
             () = sink.abandoned() => {}
+            () = tokio::time::sleep(MAX_PAGE_LIFETIME) => {}
         }
         self::pages().remove(&id);
     });

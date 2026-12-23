@@ -85,7 +85,7 @@ struct Loader {
 
 impl Loader {
     /// Load `url`, following redirects. Returns the final URL, or a sentence for the reader.
-    async fn load(&self, mut url: Url) -> Result<(Url, Response), String> {
+    async fn load(&self, mut url: Url, max_bytes: usize) -> Result<(Url, Response), String> {
         for _ in 0..=MAX_REDIRECTS {
             url.set_fragment(None);
             prefer_allowed_port(&mut url, &self.origin.config.egress_policy);
@@ -95,7 +95,7 @@ impl Loader {
                 headers: self.headers.clone(),
                 body: Vec::new(),
             };
-            let raw = self.origin.fetch(&req, usize::MAX).await;
+            let raw = self.origin.fetch(&req, max_bytes).await;
             let raw = raw.map_err(|(status, _)| {
                 match status {
                     403 => "The SkyMux server does not connect to that address.",
@@ -117,8 +117,8 @@ impl Loader {
     }
 
     /// Load something the page can do without.
-    async fn load_part(self, url: Url) -> Option<Response> {
-        let loaded = tokio::time::timeout(PART_TIMEOUT, self.load(url)).await;
+    async fn load_part(self, url: Url, max_bytes: usize) -> Option<Response> {
+        let loaded = tokio::time::timeout(PART_TIMEOUT, self.load(url, max_bytes)).await;
         let (_, resp) = loaded.ok()?.ok()?;
         (resp.status == 200).then_some(resp)
     }
@@ -161,7 +161,7 @@ pub(super) async fn build(
             .map(|(k, v)| (k.to_string(), v))
             .collect(),
     };
-    let (url, resp) = loader.load(url).await.map_err(|e| failed(&e))?;
+    let (url, resp) = loader.load(url, usize::MAX).await.map_err(|e| failed(&e))?;
     let original = ExpressReply::OpenOriginal {
         url: url.to_string(),
     };
@@ -194,7 +194,7 @@ pub(super) async fn build(
 
     // They finish in any order, because each one names the slot it fills.
     let images = image_urls.into_iter().enumerate().map(|(slot, url)| {
-        let loaded = loader.clone().load_part(url);
+        let loaded = loader.clone().load_part(url, usize::MAX);
         async move {
             let resp = loaded.await?;
             on_cpu(move || {
@@ -224,7 +224,7 @@ async fn load_stylesheets(loader: &Loader, urls: Vec<Url>) -> Vec<Bytes> {
     let loads = urls
         .into_iter()
         .take(MAX_STYLESHEETS)
-        .map(|url| loader.clone().load_part(url));
+        .map(|url| loader.clone().load_part(url, MAX_CSS_BYTES));
     futures_util::stream::iter(loads)
         .buffered(PARALLEL_FETCHES)
         .filter_map(|sheet| std::future::ready(sheet.map(|s| s.body)))

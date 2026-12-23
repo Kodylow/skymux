@@ -50,7 +50,7 @@ A normal page needs many round trips and hundreds of files, and each one crosses
 Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address. Links inside an Express page open in Express too, and every page has a link to the full one. The relay must run with `--express-pages`, which is off by default.
 
 - The relay can read the pages you open this way, and nothing else. It gets the address, your browser's name and your languages. It never gets cookies, so you see the page as if signed out.
-- An address that may hold a secret, such as a password reset link, opens directly and the relay never sees it. SkyMux recognizes these by the names of their fields, so it can miss one. Don't open private links in Express.
+- An address that may hold a secret, such as a password reset link, opens directly and the relay never sees it. SkyMux recognizes these by field names and by long random text in the address, so it can miss one. Don't open private links in Express.
 - If the local proxy has a password, as it does with `--lan-share`, Express pages do not open.
 - Scripts never run. A page that is blank without them opens directly instead.
 - The relay keeps a page in memory while it is being sent and for 30 seconds after, so that a dropped connection can pick up where it stopped. It writes nothing to disk and does not log the address.

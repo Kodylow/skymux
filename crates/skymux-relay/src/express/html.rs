@@ -3,9 +3,10 @@
 use super::images::MAX_WIDTH;
 use encoding_rs::Encoding;
 use lol_html::html_content::{ContentType, Element};
-use lol_html::{doc_comments, element, text, HtmlRewriter, Settings};
+use lol_html::{doc_comments, element, text, HtmlRewriter, MemorySettings, Settings};
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 use url::Url;
 
 const MAX_IMAGES: usize = 40;
@@ -13,6 +14,13 @@ const MAX_IMAGES: usize = 40;
 const CHARSET_SCAN_BYTES: usize = 1024;
 /// Below this much text, a page that has scripts is probably empty until they run.
 const MIN_TEXT_CHARS: usize = 200;
+
+/// Unclosed elements and huge tags cost the square of their number, so a small page could hold a
+/// core for minutes. The work stops at the first piece that ends after the budget. The memory
+/// limit bounds one tag, and with it one piece.
+const CPU_BUDGET: Duration = Duration::from_secs(2);
+const PIECE_BYTES: usize = 16 * 1024;
+const MAX_REWRITER_MEMORY: usize = 256 * 1024;
 
 pub(super) struct Page {
     pub(super) html: Vec<u8>,
@@ -236,11 +244,21 @@ pub(super) fn simplify(body: &[u8], content_type: &str, base: &Url) -> Option<Pa
                 c.remove();
                 Ok(())
             })],
+            memory_settings: MemorySettings {
+                max_allowed_memory_usage: MAX_REWRITER_MEMORY,
+                ..MemorySettings::default()
+            },
             ..Settings::default()
         },
         |chunk: &[u8]| html.extend_from_slice(chunk),
     );
-    rewriter.write(source.as_bytes()).ok()?;
+    let started = Instant::now();
+    for piece in source.as_bytes().chunks(PIECE_BYTES) {
+        rewriter.write(piece).ok()?;
+        if started.elapsed() > CPU_BUDGET {
+            return None;
+        }
+    }
     rewriter.end().ok()?;
     let parts = parts.into_inner();
     Some(Page { html, parts })
@@ -366,5 +384,18 @@ mod tests {
         let html = String::from_utf8(page.html).unwrap();
         assert_eq!(html.matches("</style").count(), 1);
         assert!(html.find("</style>").unwrap() < html.find("</head>").unwrap());
+    }
+
+    #[test]
+    fn a_page_built_to_be_slow_is_given_up() {
+        let base = Url::parse("https://a.example/").unwrap();
+        let n = 256 * 1024;
+        let nested = "<b>".repeat(n) + &"</i>".repeat(n);
+        let attributes: String = (0..n).map(|i| format!("on{i:x} ")).collect();
+        for html in [nested, format!("<p {attributes}>x</p>")] {
+            let started = Instant::now();
+            assert!(simplify(html.as_bytes(), "text/html", &base).is_none());
+            assert!(started.elapsed() < CPU_BUDGET * 5);
+        }
     }
 }

@@ -121,9 +121,11 @@ clear text. That mode is off by default.
 
 With `--express-pages`, also off by default, the relay loads pages that a person opens one
 at a time in Express, and can read those pages. The client sends the address, `User-Agent`
-and `Accept-Language`, never cookies, and withholds addresses whose user info or query
-fields look like secrets. That check goes by field names, so it can miss one. Pages are
-held in memory under a random 128-bit id for up to 30 seconds after the last read.
+and `Accept-Language`, never cookies or the part after `#`, and withholds addresses that
+look like they hold a secret: user info, telling field names, or a long random run in the
+path. That check goes by names and shapes, so it can miss one. Pages are
+held in memory under a random 128-bit id for up to 30 seconds after the last read, and
+never longer than five minutes.
 
 All Express pages share the local proxy's address, so the client serves them sandboxed,
 with no scripts, forms or network loads, and never passes on headers or a redirect to a
