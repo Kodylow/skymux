@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <LinearLayout style="@style/Card">
+
+        <dev.skymux.RowView
+            android:id="@+id/boost_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:icon="@drawable/ic_bolt"
+            android:title="@string/get_boost"
+            android:summary="@string/boost_for_slow"
+            app:opensScreen="true" />
+    </LinearLayout>
+
+    <TextView
+        style="@style/Text.Title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:layout_marginBottom="12dp"
+        android:accessibilityHeading="true"
+        android:text="@string/on_flights" />
+
+    <RadioGroup
+        android:id="@+id/flights"
+        style="@style/Card">
+
+            <RadioButton
+                android:id="@+id/flights_off"
+                style="@style/Choice" />
+
+            <RadioButton
+                android:id="@+id/flights_ask"
+                style="@style/Choice" />
+
+            <RadioButton
+                android:id="@+id/flights_auto"
+                style="@style/Choice" />
+    </RadioGroup>
+
+    <LinearLayout
+        android:id="@+id/notifications_blocked"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:background="@drawable/message"
+        android:orientation="vertical"
+        android:paddingStart="16dp"
+        android:paddingTop="16dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="4dp"
+        android:visibility="gone">
+
+        <TextView
+            style="@style/Text.Small"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/notifications_blocked"
+            android:textColor="@color/sky_ink" />
+
+        <Button
+            android:id="@+id/notifications_allow"
+            style="@style/Button.Text"
+            android:layout_width="wrap_content"
+            android:layout_marginStart="-20dp"
+            android:text="@string/notifications_allow" />
+    </LinearLayout>
+
+    <TextView
+        style="@style/Text.Title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:layout_marginBottom="12dp"
+        android:accessibilityHeading="true"
+        android:text="@string/help" />
+
+    <LinearLayout style="@style/Card">
+
+        <dev.skymux.RowView
+            android:id="@+id/report_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:icon="@drawable/ic_bug"
+            android:title="@string/report_problem"
+            app:opensScreen="true" />
+
+        <dev.skymux.RowView
+            android:id="@+id/shake_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/shake"
+            android:summary="@string/shake_text">
+
+            <Switch
+                android:id="@+id/shake_switch"
+                style="@style/SwitchSmall"
+                android:contentDescription="@string/shake"
+                android:saveEnabled="false"
+                android:textOff="@string/turn_off"
+                android:textOn="@string/turn_on" />
+        </dev.skymux.RowView>
+    </LinearLayout>
+
+    <TextView
+        style="@style/Text.Title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:layout_marginBottom="12dp"
+        android:accessibilityHeading="true"
+        android:text="@string/advanced" />
+
+    <LinearLayout style="@style/Card">
+
+        <dev.skymux.RowView
+            android:id="@+id/edge_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/edge"
+            android:summary="@string/edge_text">
+
+            <Switch
+                android:id="@+id/edge_switch"
+                style="@style/SwitchSmall"
+                android:contentDescription="@string/edge"
+                android:saveEnabled="false"
+                android:textOff="@string/turn_off"
+                android:textOn="@string/turn_on" />
+        </dev.skymux.RowView>
+    </LinearLayout>
+
+    <Button
+        android:id="@+id/privacy"
+        style="@style/Button.Text"
+        android:layout_marginTop="24dp"
+        android:text="@string/privacy_policy" />
+
+    <TextView
+        android:id="@+id/version"
+        style="@style/Text.Small"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center" />
+</merge>

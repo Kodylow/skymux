@@ -1,0 +1,198 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Wi‑Fi" uses a non-breaking hyphen, so it never splits across two lines. -->
+<resources>
+    <string name="app_name" translatable="false">SkyMux</string>
+
+    <!-- Shared -->
+    <string name="back">Back</string>
+    <string name="cancel">Cancel</string>
+    <string name="copy">Copy</string>
+    <string name="paste">Paste</string>
+    <string name="turn_on">On</string>
+    <string name="turn_off">Off</string>
+    <string name="settings">Settings</string>
+    <string name="details">Details</string>
+    <string name="speed_check">Speed check</string>
+    <string name="privacy_policy">Privacy policy</string>
+    <string name="report_problem">Report a problem</string>
+    <string name="no_browser">No browser found. Open %1$s on any device.</string>
+
+    <!-- Main screen states. The words are shared with every SkyMux app. -->
+    <string name="state_permission">Allow SkyMux to connect</string>
+    <string name="state_permission_text">Your device needs your OK first.</string>
+    <string name="state_permission_action">Allow</string>
+    <string name="state_off">Off</string>
+    <string name="state_off_text">Turn on for steadier Wi‑Fi.</string>
+    <string name="state_sign_in">Sign in to the Wi‑Fi first</string>
+    <string name="state_sign_in_text">Open the airline\'s page, then come back.</string>
+    <string name="state_sign_in_action">Open sign-in page</string>
+    <string name="state_no_internet">No internet</string>
+    <string name="state_no_internet_text">SkyMux will continue when Wi‑Fi is back.</string>
+    <string name="state_failed">Couldn\'t connect</string>
+    <string name="state_failed_text">Check the Wi‑Fi, then try again.</string>
+    <string name="state_failed_action">Try again</string>
+    <string name="state_boost_failed_text">Boost can\'t be reached from this Wi‑Fi.</string>
+    <string name="state_boost_failed_action">Continue without Boost</string>
+    <string name="state_pass_ended">Your Flight Pass has ended</string>
+    <string name="state_pass_ended_text">SkyMux works without Boost too.</string>
+    <string name="state_refused">Boost needs setting up again</string>
+    <string name="state_refused_text">The server didn\'t accept this phone.</string>
+    <string name="state_refused_action">Set up Boost</string>
+    <string name="get_another">Get another pass</string>
+    <string name="state_connecting">Connecting…</string>
+    <string name="state_connecting_text">This can take a few seconds.</string>
+    <string name="state_reconnecting">Reconnecting…</string>
+    <string name="state_reconnecting_text">The connection dropped. No need to do anything.</string>
+    <string name="state_slow">On, but Wi‑Fi is slow</string>
+    <string name="state_slow_text">Boost may help.</string>
+    <string name="state_slow_action">Try Boost</string>
+    <string name="state_on">On</string>
+    <string name="state_on_text">Working on this Wi‑Fi.</string>
+    <string name="state_boost">On with Boost</string>
+    <string name="state_boost_text">Using several connections at once.</string>
+    <string name="satellite_wifi">Satellite Wi‑Fi</string>
+
+    <!-- Boost row -->
+    <string name="boost">Boost</string>
+    <string name="get_boost">Get Boost</string>
+    <string name="boost_for_slow">For slow Wi‑Fi</string>
+    <string name="boost_waiting">Waiting for payment</string>
+    <string name="boost_ended">Flight Pass ended</string>
+    <plurals name="hours_left">
+        <item quantity="one">%d hour left</item>
+        <item quantity="other">%d hours left</item>
+    </plurals>
+    <plurals name="days_left">
+        <item quantity="one">%d day left</item>
+        <item quantity="other">%d days left</item>
+    </plurals>
+    <string name="under_an_hour_left">Less than an hour left</string>
+
+    <!-- After a crash -->
+    <string name="crash_message">SkyMux closed unexpectedly last time.</string>
+    <string name="crash_action">Send a report</string>
+    <string name="dismiss">Dismiss</string>
+
+    <!-- Asked before Android\'s own VPN prompt. Wording: store/vpn-disclosure.md -->
+    <string name="consent_title">Let SkyMux handle your Wi‑Fi traffic?</string>
+    <string name="consent_body">SkyMux uses Android\'s VPN permission to pass your apps\' web traffic through SkyMux on this phone. That is how it retries slow connections.\n\nWith Boost off, SkyMux connects straight to each site and sends nothing about your browsing to us.\n\nWith Boost on, your traffic also goes through a relay server. The relay can see which sites you connect to and how much data moves, but not what is on pages that use HTTPS. We don\'t keep a history of the sites you visit or sell your data.</string>
+    <string name="consent_accept">Accept</string>
+    <string name="consent_decline">Not now</string>
+
+    <!-- Boost setup -->
+    <string name="boost_about">Sends your traffic over several connections at once. It helps most on slow, crowded Wi‑Fi.</string>
+    <string name="buy_pass">Flight Pass · $4.99</string>
+    <string name="use_own_server">Use your own server, free</string>
+    <string name="have_pass_code">I have a pass code</string>
+    <string name="use_pass_code">Use a pass code</string>
+    <string name="pass_terms">A Flight Pass lasts 24 hours. No account. No email.</string>
+    <string name="enter_pass_code">Enter your pass code</string>
+    <string name="pass_code">Pass code</string>
+    <string name="pass_code_hint" translatable="false">SKYMUX-…</string>
+    <string name="turn_on_boost">Turn on Boost</string>
+    <string name="checking">Checking…</string>
+    <string name="connect_server">Connect your server</string>
+    <string name="connect_server_text">On your server, run skymux pair-code. It prints a 6-digit code.</string>
+    <string name="server_address">Server address</string>
+    <string name="server_address_hint" translatable="false">relay.example.com</string>
+    <string name="server_code">6-digit code</string>
+    <string name="server_code_help">A token or setup bundle works here too.</string>
+    <string name="link_warning">This came from a link. Only continue if you know this server, because your traffic will go through it.</string>
+    <string name="link_pass_warning">This came from a link. Continue only if the pass is yours.</string>
+    <string name="replaces_server">This replaces %1$s.</string>
+    <string name="waiting_title">Waiting for payment</string>
+    <string name="waiting_text">Already paid? Tap Check now. Keep this pass code, because it can\'t be recovered.</string>
+    <string name="check_now">Check now</string>
+    <string name="open_payment">Open the payment page</string>
+    <string name="forget_purchase">I didn\'t buy a pass</string>
+    <string name="forget_purchase_title">Forget this pass code?</string>
+    <string name="forget_purchase_text">If you did pay, copy the code first. SkyMux can\'t recover it.</string>
+    <string name="forget">Forget</string>
+    <string name="boost_ready">Boost is set up</string>
+    <string name="skymux_server">SkyMux server</string>
+    <string name="your_pass_code">Your pass code</string>
+    <string name="keep_pass_code">Keep a copy to use the pass on another phone.</string>
+    <string name="use_different">Use a different pass or server</string>
+    <string name="remove_boost">Remove Boost</string>
+    <string name="remove_boost_title">Remove Boost from this phone?</string>
+    <string name="remove_boost_text">SkyMux keeps working without it. To use Boost again you will need your pass code, or a new code from your server.</string>
+    <string name="remove">Remove</string>
+    <string name="saved_server_broken">Your saved Boost settings can\'t be read any more. Set up Boost again.</string>
+
+    <!-- Boost errors -->
+    <string name="error_pass_format">Pass codes start with SKYMUX-. Check that you copied all of it.</string>
+    <string name="error_pass_unpaid">No payment found for this code yet.</string>
+    <string name="error_pass_ended">This pass has ended.</string>
+    <string name="error_no_address">Enter your server\'s address.</string>
+    <string name="error_address">That address doesn\'t look right. Try something like relay.example.com.</string>
+    <string name="error_no_code">Enter the 6-digit code from your server.</string>
+    <string name="error_code_length">The code has 6 digits.</string>
+    <string name="error_code_rejected">%1$s didn\'t accept that code. Codes work once and expire, so run skymux pair-code for a new one.</string>
+    <string name="error_too_many">Too many tries. Wait a few minutes, then try again.</string>
+    <string name="error_unreachable">Couldn\'t reach %1$s. Check the Wi‑Fi, then try again.</string>
+    <string name="error_server">%1$s had a problem. Try again in a minute.</string>
+    <string name="error_token">That token has characters that can\'t be used. Copy it again.</string>
+    <string name="error_bundle">That setup bundle is incomplete. Copy all of it, then paste again.</string>
+    <string name="error_storage">This phone couldn\'t save the settings securely. Restart it, then try again.</string>
+
+    <!-- Speed check -->
+    <string name="speed_intro">Loads a small test page with and without SkyMux, and compares the times on this Wi‑Fi.</string>
+    <string name="speed_needs_boost">Speed check measures Boost, so Boost has to be on.</string>
+    <string name="speed_start">Start speed check</string>
+    <string name="speed_again">Check again</string>
+    <string name="speed_better">Pages start %1$s× sooner with SkyMux</string>
+    <string name="speed_same">SkyMux isn\'t helping on this Wi‑Fi right now</string>
+    <string name="speed_failed_text">The check couldn\'t be completed, because a test page didn\'t load. Check the Wi‑Fi, then try again.</string>
+    <string name="speed_without">Without SkyMux</string>
+    <string name="speed_with">With SkyMux</string>
+    <string name="speed_note">Middle result of %1$d page loads each way.</string>
+    <string name="seconds">%1$s s</string>
+    <string name="milliseconds">%1$d ms</string>
+
+    <!-- Details -->
+    <string name="details_off">Turn SkyMux on to see live numbers.</string>
+    <string name="detail_connections">Connections</string>
+    <string name="detail_of">%1$d of %2$d</string>
+    <string name="detail_delay">Delay</string>
+    <string name="detail_backup">Backup connection answered first</string>
+    <string name="detail_stuck">Stuck connections replaced</string>
+    <string name="detail_lookups">Address lookups saved</string>
+    <string name="detail_opened">Connections opened</string>
+    <string name="detail_sent">Data sent</string>
+    <string name="detail_received">Data received</string>
+    <string name="detail_server">Server</string>
+    <string name="detail_error">Last error</string>
+    <string name="detail_none">Not measured yet</string>
+
+    <!-- Settings -->
+    <string name="on_flights">On flights</string>
+    <string name="flights_off">Do nothing</string>
+    <string name="flights_off_text">SkyMux doesn\'t check new Wi‑Fi networks.</string>
+    <string name="flights_ask">Ask me</string>
+    <string name="flights_ask_text">Offers to turn on when you join cabin Wi‑Fi.</string>
+    <string name="flights_auto">Turn on by itself</string>
+    <string name="flights_auto_text">Turns on when you join cabin Wi‑Fi, and off after landing.</string>
+    <string name="notifications_blocked">Notifications are off, so SkyMux can\'t ask you.</string>
+    <string name="notifications_allow">Allow notifications</string>
+    <string name="help">Help</string>
+    <string name="shake">Shake to report a problem</string>
+    <string name="shake_text">Turbulence can set this off.</string>
+    <string name="advanced">Advanced</string>
+    <string name="edge">Edge listener</string>
+    <string name="edge_text">For developers. Opens 127.0.0.1:8081 with Boost, from the next time you turn SkyMux on.</string>
+    <string name="version">Version %1$s</string>
+
+    <!-- Report a problem -->
+    <string name="report_intro">Tell us what happened, in your own words. This goes to the SkyMux developers.</string>
+    <string name="report_note">What happened? (optional)</string>
+    <string name="report_contents">Your report also includes the app version, phone model, network and flight details, and recent app and system log lines. Access tokens, email addresses and IP addresses are removed when recognised.</string>
+    <string name="report_show">Show exactly what is sent</string>
+    <string name="report_hide">Hide</string>
+    <string name="report_send">Send report</string>
+    <string name="report_sending">Sending…</string>
+    <string name="report_share">Share it another way</string>
+    <string name="report_sent">Report sent. Thank you.</string>
+    <string name="report_sent_text">Your reference is %1$s.</string>
+    <string name="report_failed">Couldn\'t send the report. Try again on better Wi‑Fi, or share it another way.</string>
+    <string name="report_subject">SkyMux problem report</string>
+</resources>
