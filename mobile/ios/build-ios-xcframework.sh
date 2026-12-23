@@ -1,18 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Run on macOS with Xcode + rustup targets:
-#   rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin
-# To run the iOS validation & Keychain storage unit tests first:
-#   ./mobile/ios/test-ios-validation.sh
+
+# Build the Rust engine for iPhone and the Apple silicon simulator as SkyMuxFFI.xcframework
+# (macOS with Xcode).
+
 cd "$(dirname "$0")/../.."
-cargo build --release -p skymux-ffi --target aarch64-apple-ios
-cargo build --release -p skymux-ffi --target aarch64-apple-ios-sim
+targets=(aarch64-apple-ios aarch64-apple-ios-sim)
+rustup target add "${targets[@]}"
+
+# Matches the deployment target in project.yml. Without it, C code is built for the SDK's newest iOS.
+export IPHONEOS_DEPLOYMENT_TARGET=15.0
+
+headers="$(mktemp -d)"
+trap 'rm -rf "$headers"' EXIT
+cp crates/skymux-ffi/include/skymux.h "$headers/"
+# Lets Swift find the library as `import SkyMuxFFI`.
+cat > "$headers/module.modulemap" <<'MAP'
+module SkyMuxFFI {
+    header "skymux.h"
+    export *
+}
+MAP
+
+libraries=()
+for target in "${targets[@]}"; do
+  cargo rustc --locked --release -p skymux-ffi --lib --crate-type staticlib --target "$target"
+  libraries+=(-library "target/$target/release/libskymux_ffi.a" -headers "$headers")
+done
 
 rm -rf mobile/ios/SkyMuxFFI.xcframework
-xcodebuild -create-xcframework \
-  -library target/aarch64-apple-ios/release/libskymux_ffi.a \
-  -headers crates/skymux-ffi/include \
-  -library target/aarch64-apple-ios-sim/release/libskymux_ffi.a \
-  -headers crates/skymux-ffi/include \
-  -output mobile/ios/SkyMuxFFI.xcframework
-echo "Created mobile/ios/SkyMuxFFI.xcframework"
+xcodebuild -create-xcframework "${libraries[@]}" -output mobile/ios/SkyMuxFFI.xcframework

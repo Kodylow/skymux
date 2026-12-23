@@ -1,9 +1,7 @@
 use crate::auth::ProxyAuth;
 use crate::cache::{CacheMode, EdgeCache, Fetch, FetchLead, Lookup, StoredResponse};
-use crate::proxy::{
-    read_bounded_http_head, HTTP_407_PROXY_AUTH_REQUIRED, MAX_PROXY_HEADER_COUNT,
-    MAX_PROXY_HEADER_LINE_BYTES, PROXY_HEADER_LINE_TIMEOUT,
-};
+use crate::proxy::http::PROXY_AUTH_REQUIRED;
+use crate::proxy::{read_proxy_head, PROXY_HEADER_LINE_TIMEOUT};
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use skymux_core::{CarrierPool, StreamEvent};
@@ -199,14 +197,7 @@ pub(crate) async fn handle_accel_edge(
     proxy_auth: Option<Arc<ProxyAuth>>,
 ) -> Result<()> {
     let mut br = BufReader::new(local);
-    let Some((req_line, raw_headers)) = (match read_bounded_http_head(
-        &mut br,
-        MAX_PROXY_HEADER_LINE_BYTES,
-        MAX_PROXY_HEADER_COUNT,
-        PROXY_HEADER_LINE_TIMEOUT,
-    )
-    .await
-    {
+    let Some((req_line, raw_headers)) = (match read_proxy_head(&mut br).await {
         Ok(head) => head,
         Err(e) => {
             let mut local = br.into_inner();
@@ -221,7 +212,7 @@ pub(crate) async fn handle_accel_edge(
     if let Some(ref auth) = proxy_auth {
         if !auth.verify_http_proxy_authorization(&raw_headers) {
             let mut local = br.into_inner();
-            let _ = local.write_all(HTTP_407_PROXY_AUTH_REQUIRED).await;
+            let _ = local.write_all(PROXY_AUTH_REQUIRED).await;
             return Err(anyhow!("1-RTT edge proxy authentication failed"));
         }
     }

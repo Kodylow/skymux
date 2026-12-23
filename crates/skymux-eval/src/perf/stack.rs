@@ -136,7 +136,7 @@ impl Stack {
             }
         });
 
-        // The options `skymux client` uses by default, apart from the pool size.
+        // The options `skymux connect` uses by default, apart from the pool size.
         let mut pool_config = PoolConfig::default();
         pool_config.server_name = "localhost".to_string();
         pool_config.num_carriers = CARRIERS;

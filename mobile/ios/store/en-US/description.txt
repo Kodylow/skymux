@@ -1,0 +1,19 @@
+Plane Wi-Fi often stalls because every request has to travel to a satellite and back. SkyMux helps pages keep loading when that link is slow or drops data.
+
+Turn it on with one switch. SkyMux remembers site addresses it has already looked up and retries connections that get stuck. It works with Safari and with other apps that follow the iPhone's proxy setting.
+
+BOOST
+If you run your own SkyMux server, connect it with a 6-digit code. Boost then sends your web traffic to that server over several connections at once, so one stalled connection holds up less of the page.
+
+SEE IF IT HELPS
+Run a speed check on the Wi-Fi you are using and compare the results with and without SkyMux.
+
+HOW SKYMUX USES THE VPN SETTING
+SkyMux adds a VPN configuration to pass your apps' web traffic through SkyMux on your iPhone.
+• With Boost off, SkyMux connects straight to each site. It does not hide your IP address or add encryption.
+• With Boost on, traffic travels to your server over an encrypted connection. The server can see which sites you connect to and how much data moves, but it cannot read pages that use HTTPS.
+• SkyMux has no ads and needs no account.
+
+SkyMux cannot make a plane's internet connection itself faster, and results depend on the airline and the route. You still need to sign in to the airline's Wi-Fi first.
+
+SkyMux is open source and is not affiliated with any airline or Wi-Fi provider.

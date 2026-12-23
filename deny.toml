@@ -35,6 +35,8 @@ allow = [
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# In a published crate this still allows only test dependencies without a version.
+allow-wildcard-paths = true
 highlight = "all"
 
 [sources]
