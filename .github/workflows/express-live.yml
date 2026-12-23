@@ -38,8 +38,19 @@ jobs:
           SHELL_PATH="$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell"
           "$SHELL_PATH" --version
           echo "SHELL_PATH=$SHELL_PATH" >> "$GITHUB_ENV"
-      - name: Debian's package (temporary)
-        run: docker run --rm debian:trixie-slim sh -c 'apt-get update -qq && apt-get install -qqy --no-install-recommends chromium-headless-shell >/dev/null 2>&1; dpkg -L chromium-headless-shell; file=$(command -v chromium-headless-shell); ls -l "$file"; head -c 300 "$file" | strings | head -8'
+      - name: Diagnose (temporary)
+        env:
+          RUST_LOG: debug
+        run: |
+          export SKYMUX_TEST_BROWSER="$SHELL_PATH"
+          uname -a; ulimit -a; free -m; nproc; df -h /tmp; cat /sys/kernel/mm/transparent_hugepage/enabled /proc/sys/kernel/yama/ptrace_scope /proc/sys/vm/overcommit_memory
+          sudo apt-get install -qqy strace >/dev/null
+          J=crates/skymux-relay/src/express/browser/jail.rs; cp $J /tmp/j
+          sed -i 's/\.stderr(Stdio::null())/.stderr(Stdio::inherit())/; s/tracing::warn!("ended/eprintln!("ENDED ended/' $J
+          T="$(cargo test --locked --profile quick-release -p skymux-relay --lib --no-run 2>&1 | grep -o 'target/[^)]*')"; cp /tmp/j $J
+          for i in 1 2 3; do timeout 60 "$T" a_page_made --nocapture 2>&1 | grep -vE "dbus|udev" | cut -c1-400 | tail -30; done
+          timeout 100 strace -f -o /tmp/st "$T" a_page_made > /dev/null 2>&1 || true
+          grep -E "= -1 E(PERM|ACCES|NOMEM|NOSYS|AGAIN)|--- SIG|killed by" /tmp/st | sed 's/^[0-9]* *//; s/0x[0-9a-f]*/P/g' | grep -v "SIGCHLD\|recvmsg\|read(" | sort | uniq -c | sort -rn | cut -c1-250 | head -50
       - name: Browser tests
         run: SKYMUX_TEST_BROWSER="$SHELL_PATH" cargo test --locked --profile quick-release -p skymux-relay --lib express
       - name: Open the pages
