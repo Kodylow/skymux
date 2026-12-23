@@ -80,6 +80,10 @@ On good Wi-Fi before you board, tap **Save for the flight** on an Express page, 
 - **Signed out:** a saved page is what the site shows someone who is not signed in, as with every Express page.
 - **Limits:** 100 pages, at most 4 MB each to download. The oldest is never removed for you.
 
+## Read ahead
+
+An optional [extension for Chrome and Edge](read-ahead.md) loads the page you are likely to open next while you read. The browser loads it through SkyMux with its encryption intact, so the relay learns the same as for any visit: the site's name and the amount of data.
+
 ## What is stored on your device
 
 - Saved pages, without encryption of their own, in a folder that only your user account can read: `~/.config/skymux/pages` on the command line, and the app's own storage on Android, left out of backups. Removing a page deletes its file.
