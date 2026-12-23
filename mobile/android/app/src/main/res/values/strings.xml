@@ -28,9 +28,10 @@
     <string name="state_sign_in_action">Open sign-in page</string>
     <string name="state_no_internet">No internet</string>
     <string name="state_no_internet_text">SkyMux will continue when Wi‑Fi is back.</string>
-    <string name="state_failed">Couldn\'t connect</string>
-    <string name="state_failed_text">Check the Wi‑Fi, then try again.</string>
+    <string name="state_failed">SkyMux couldn\'t start</string>
+    <string name="state_failed_text">Close other VPN or proxy apps, then try again.</string>
     <string name="state_failed_action">Try again</string>
+    <string name="state_boost_failed">Couldn\'t connect</string>
     <string name="state_boost_failed_text">Boost can\'t be reached from this Wi‑Fi.</string>
     <string name="state_boost_failed_action">Continue without Boost</string>
     <string name="state_pass_ended">Your Flight Pass has ended</string>
@@ -129,7 +130,7 @@
     <string name="error_code_length">The code has 6 digits.</string>
     <string name="error_code_rejected">%1$s didn\'t accept that code. Codes work once and expire, so run skymux pair-code for a new one.</string>
     <string name="error_too_many">Too many tries. Wait a few minutes, then try again.</string>
-    <string name="error_unreachable">Couldn\'t reach %1$s. Check the Wi‑Fi, then try again.</string>
+    <string name="error_unreachable">Couldn\'t reach %1$s. Close other VPN or proxy apps, then try again.</string>
     <string name="error_server">%1$s had a problem. Try again in a minute.</string>
     <string name="error_token">That token has characters that can\'t be used. Copy it again.</string>
     <string name="error_bundle">That setup bundle is incomplete. Copy all of it, then paste again.</string>
@@ -142,7 +143,7 @@
     <string name="speed_again">Check again</string>
     <string name="speed_better">Pages start %1$s× sooner with SkyMux</string>
     <string name="speed_same">SkyMux isn\'t helping on this Wi‑Fi right now</string>
-    <string name="speed_failed_text">The check couldn\'t be completed, because a test page didn\'t load. Check the Wi‑Fi, then try again.</string>
+    <string name="speed_failed_text">The check couldn\'t be completed, because a test page didn\'t load. Close other VPN or proxy apps, then try again.</string>
     <string name="speed_without">Without SkyMux</string>
     <string name="speed_with">With SkyMux</string>
     <string name="speed_note">Middle result of %1$d page loads each way.</string>

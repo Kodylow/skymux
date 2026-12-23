@@ -130,7 +130,7 @@ internal object BoostSetup : LongTask<BoostSetup.State>(State.Idle) {
             val host = ServerAddress.parse(relay)?.host ?: "localhost"
             val serverName = bundle.optString("server_name").ifBlank { host }
             if (relay.startsWith("wss://", ignoreCase = true)) {
-                val pin = bundle.optString("relay_spki_pin_sha256").ifBlank { bundle.optString("spki_pin_sha256") }
+                val pin = bundle.optString("relay_spki_pin_sha256")
                 store.saveWsPairing(relay, serverName, bundle.getString("auth_token"), pin.ifBlank { null })
             } else {
                 store.saveMtlsPairing(

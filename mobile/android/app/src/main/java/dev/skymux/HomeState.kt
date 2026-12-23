@@ -67,7 +67,7 @@ internal enum class HomeState(
         action = R.string.state_failed_action, icon = R.drawable.ic_alert, failed = true,
     ),
     BOOST_FAILED(
-        R.string.state_failed, R.string.state_boost_failed_text,
+        R.string.state_boost_failed, R.string.state_boost_failed_text,
         action = R.string.state_boost_failed_action, icon = R.drawable.ic_alert, failed = true,
     ),
     PASS_ENDED(
