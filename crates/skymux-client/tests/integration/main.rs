@@ -2,6 +2,7 @@
 
 mod common;
 
+mod connect_recovery;
 mod control_security;
 mod e2e_tunnel;
 mod edge_cache;

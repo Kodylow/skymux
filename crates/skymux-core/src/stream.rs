@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Instant;
 
 use anyhow::Result;
@@ -61,6 +62,22 @@ impl MuxStream {
 
     pub fn carrier_id(&self) -> usize {
         self.carrier.id
+    }
+
+    /// False once the carrier under this stream has died, as opposed to the relay
+    /// or the destination having closed the stream.
+    pub fn carrier_alive(&self) -> bool {
+        self.carrier.is_alive()
+    }
+
+    pub fn carrier(&self) -> &Arc<Carrier> {
+        &self.carrier
+    }
+
+    /// Like [`recv`](Self::recv), but grants the relay no credit, so it suits only the first
+    /// events of a stream.
+    pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<StreamEvent>> {
+        self.rx.poll_recv(cx).map(|event| self.note_received(event))
     }
 
     /// Receives the next event. Calling this again tells the relay that the previous data was
