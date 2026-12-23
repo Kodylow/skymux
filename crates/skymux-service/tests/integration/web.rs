@@ -138,3 +138,25 @@ async fn an_unknown_pass_opens_no_tunnel_and_leaves_the_site_open() {
     let (head, _) = send(addr, "GET /pricing", "", "").await;
     assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
 }
+
+#[tokio::test]
+async fn visual_assets_arrive_intact_and_cacheable() {
+    let addr = start().await;
+    for (path, mime, magic, limit) in [
+        ("/alpine.webp", "image/webp", b"RIFF".as_slice(), 125_000),
+        ("/archivo.woff2", "font/woff2", b"wOF2", 36_000),
+        ("/alpine.css", "text/css", b"", 14_000),
+        ("/ticket.css", "text/css", b"", 3_000),
+    ] {
+        let (head, data) = send(addr, &format!("GET {path}"), "", "").await;
+        assert!(head.starts_with("HTTP/1.1 200 "));
+        assert!(head.contains(&format!("Content-Type: {mime}")));
+        assert!(head.contains("Cache-Control: public"));
+        assert!(data.starts_with(magic) && !data.is_empty() && data.len() <= limit);
+        if mime == "text/css" {
+            let css = String::from_utf8(data).unwrap();
+            assert!(!css.contains("@import"));
+            assert!(!css.replace(r#"url("/archivo.woff2")"#, "").contains("url("));
+        }
+    }
+}

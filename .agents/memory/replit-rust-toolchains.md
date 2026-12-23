@@ -17,7 +17,6 @@ testing an upgrade. Do not assume the rolling stable channel works merely
 because rustup downloaded it. Keep project tool installations under the ignored
 workspace cache so they survive sandbox restarts without entering Git history.
 
-The loader error has a known workaround: reserve more static TLS space with
-`GLIBC_TUNABLES=glibc.rtld.optional_static_tls=131072` before starting `rustc`. It let a newer
-toolchain run in another Replit workspace. It has not been tried in this one, so check
-`rustc --version` with it set before you raise the pinned version.
+The loader workaround `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=131072` worked in this workspace for the cached stable Rust compiler and workspace tests. Keep it local to verification rather than changing the startup toolchain.
+
+**Why:** The Replit startup compiler can build the web service but is too old for the mobile tunnel crate. Rolling stable can also introduce new Clippy diagnostics not present with the repository pin.

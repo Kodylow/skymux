@@ -181,9 +181,10 @@ async fn write_preview_response(
     status: &str,
     content_type: &str,
     extra_headers: &[(&str, &str)],
-    body: &str,
+    body: impl AsRef<[u8]>,
     write_timeout: Duration,
 ) -> Result<()> {
+    let body = body.as_ref();
     let csp = if content_type.starts_with("text/html") {
         HTML_CSP
     } else {
@@ -200,8 +201,11 @@ async fn write_preview_response(
         resp.push_str("\r\n");
     }
     resp.push_str("\r\n");
-    resp.push_str(body);
-    tokio::time::timeout(write_timeout, client.write_all(resp.as_bytes())).await??;
+    tokio::time::timeout(write_timeout, async {
+        client.write_all(resp.as_bytes()).await?;
+        client.write_all(body).await
+    })
+    .await??;
     Ok(())
 }
 
@@ -310,6 +314,24 @@ async fn handle_preview_conn(
     };
 
     let req_path = raw_target.split('?').next().unwrap_or_default();
+    if method == "GET" || method == "HEAD" {
+        if let Some(url) = skymux_service::preview_download(req_path) {
+            return write_preview_response(
+                &mut client,
+                "302 Found",
+                "text/plain",
+                &[("Location", &url)],
+                "",
+                write_timeout,
+            )
+            .await;
+        }
+        if let Some((mime, data)) = skymux_service::artwork(req_path) {
+            let body = if method == "HEAD" { &[][..] } else { data };
+            return write_preview_response(&mut client, "200 OK", mime, &[], body, write_timeout)
+                .await;
+        }
+    }
     let accepts_html = headers.iter().any(|(k, v)| {
         k.eq_ignore_ascii_case("accept") && v.to_ascii_lowercase().contains("text/html")
     });
@@ -352,13 +374,12 @@ async fn handle_preview_conn(
             &body,
         )
         .await;
-        let body_str = String::from_utf8_lossy(&resp_body);
         write_preview_response(
             &mut client,
             status,
             content_type,
             &[],
-            &body_str,
+            &resp_body,
             write_timeout,
         )
         .await?;

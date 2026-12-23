@@ -1,0 +1,11 @@
+@font-face{font-family:"Archivo";font-style:normal;font-weight:100 900;font-display:swap;src:url("/archivo.woff2") format("woff2")}
+body{font-family:Archivo,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{border-bottom:2px solid var(--ink);padding-bottom:10px;margin-bottom:30px}header a{font-weight:700;color:var(--ink);text-underline-offset:4px}
+.brand{font-size:26px;letter-spacing:-.05em;font-weight:900}.brand svg{width:30px;fill:currentColor}
+h1{font-size:clamp(34px,5vw,58px);line-height:1.04;font-weight:900;letter-spacing:-.05em;text-wrap:balance}
+h2,.price b{font-weight:800;letter-spacing:-.035em}.price{border-bottom:1px dashed var(--control-line);padding:6px 0 20px}.price b{font-size:44px}
+.card{border-radius:12px}.plan{border-top:6px solid var(--control-line)}.plan.pass,main.card{border:2px solid var(--ink);border-top:6px solid #ef5429}
+.btn{border-radius:7px;border:1.5px solid var(--ink);font-weight:750;transition:background .2s}
+.btn:hover{background:var(--accent-soft);text-decoration:none}.btn.main,.btn.main:hover{background:#ef5429;color:#08192c;border-color:#102742}.btn.main:hover{background:#ff754a}
+summary:hover{color:var(--accent)}.plan li::marker{color:var(--accent)}.plan ul{padding-left:18px}
+@media(prefers-reduced-motion:reduce){.btn{transition:none}}

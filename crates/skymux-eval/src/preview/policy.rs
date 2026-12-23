@@ -22,7 +22,7 @@ const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const DEFAULT_UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(crate) const HTML_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+pub(crate) const HTML_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 pub(crate) const NON_HTML_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
 
 #[derive(Debug, Clone)]

@@ -134,6 +134,15 @@ pub(crate) fn warm(user_agent: &str) {
     tokio::spawn(async move { download.load().await });
 }
 
+/// Use the same release on the preview gateway, which does not serve app binaries.
+pub fn preview_download(path: &str) -> Option<String> {
+    let name = path.strip_prefix("/download/")?;
+    [&ANDROID, &MAC]
+        .into_iter()
+        .find(|download| download.name == name)
+        .map(|download| download.github_url())
+}
+
 /// Answers `/download/...`.
 pub(crate) async fn respond(request: &HttpRequest) -> Option<HttpResponse> {
     let name = request.path.strip_prefix("/download/")?;

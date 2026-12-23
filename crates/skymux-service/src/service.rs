@@ -38,6 +38,13 @@ impl Service {
     }
 
     async fn page(&self, request: &HttpRequest) -> Option<HttpResponse> {
+        if request.is_read() {
+            if let Some((mime, bytes)) = web::artwork(&request.path) {
+                let mut response = HttpResponse::uncached("200 OK", mime, bytes);
+                response.headers = "Cache-Control: public, max-age=604800\r\n".into();
+                return Some(response);
+            }
+        }
         let is_home = request.is_read() && request.path == "/" && web::wants_html(request);
         let path = if is_home {
             downloads::warm(request.header("user-agent"));

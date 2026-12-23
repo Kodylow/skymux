@@ -20,6 +20,17 @@ const PUBLIC_PAGES: &[&str] = &["/landing", "/pricing", "/privacy"];
 const PUBLIC_PAGE_HEADERS: &str =
     "Cache-Control: public, max-age=600\r\nVary: Accept, Accept-Encoding\r\n";
 
+/// Optional, same-origin artwork. The page and downloads work without it.
+pub fn artwork(path: &str) -> Option<(&'static str, &'static [u8])> {
+    match path {
+        "/alpine.css" => Some(("text/css", include_bytes!("alpine.css"))),
+        "/ticket.css" => Some(("text/css", include_bytes!("ticket.css"))),
+        "/alpine.webp" => Some(("image/webp", include_bytes!("alpine.webp"))),
+        "/archivo.woff2" => Some(("font/woff2", include_bytes!("archivo.woff2"))),
+        _ => None,
+    }
+}
+
 pub(crate) fn wants_html(request: &HttpRequest) -> bool {
     request
         .header("accept")
