@@ -23,6 +23,7 @@ pub(crate) fn build_relay_config(args: &RelayArgs, listen_addr: String) -> Relay
         edge_ca_cert: args.edge_ca_cert.clone().filter(|_| !blind),
         zero_knowledge: blind,
         express_pages: args.express_pages,
+        express_browser: args.express_browser.clone(),
         ..RelayConfig::default()
     }
 }
@@ -69,6 +70,8 @@ mod tests {
         let express = config(&["--express-pages"]);
         assert!(!blind.express_pages && express.express_pages);
         assert!(express.zero_knowledge);
+        let browser = config(&["--express-pages", "--express-browser", "/usr/bin/chromium"]);
+        assert_eq!(browser.express_browser, Some("/usr/bin/chromium".into()));
 
         let open = config(&["--edge-ca-cert", "edge.crt", "--allow-edge-tls"]);
         assert!(!open.zero_knowledge);

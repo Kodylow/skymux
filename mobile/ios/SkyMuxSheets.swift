@@ -196,21 +196,36 @@ struct SkyMuxSheet<Content: View>: View {
     let title: String
     var onClose: (() -> Void)?
     @ViewBuilder let content: () -> Content
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var heading: some View {
+        Text(title)
+            .font(.title3.weight(.semibold))
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private var closeButton: some View {
+        if let onClose = onClose {
+            Button("Close", action: onClose)
+                .font(.body)
+                .foregroundColor(SkyColor.accent)
+                .frame(minHeight: 44)
+        }
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .top) {
-                    Text(title)
-                        .font(.title3.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    if let onClose = onClose {
-                        Button("Close", action: onClose)
-                            .font(.body)
-                            .foregroundColor(SkyColor.accent)
-                            .frame(minHeight: 44)
+                if dynamicTypeSize.isAccessibilitySize {
+                    // Side by side, "Close" would squeeze a large title into a narrow column.
+                    closeButton.frame(maxWidth: .infinity, alignment: .trailing)
+                    heading
+                } else {
+                    HStack(alignment: .top) {
+                        heading
+                        Spacer()
+                        closeButton
                     }
                 }
                 content()
@@ -232,7 +247,7 @@ private struct SkyMuxDataNote: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Without Boost, SkyMux connects straight to each site and sends us nothing about your browsing.")
-            Text("With Boost, your server can see which sites you connect to, but not what is on secure pages.")
+            Text("With Boost, your server can see which sites you connect to, but not what is on secure pages, unless you open one in Express.")
             SkyMuxPrivacyLink()
         }
         .font(.subheadline)

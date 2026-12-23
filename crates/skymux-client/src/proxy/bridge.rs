@@ -2,14 +2,13 @@
 
 use super::http::{HttpClient, PlainRequest};
 use super::Route;
+use crate::app_stream::AppStream;
 use anyhow::Result;
 use skymux_core::{CarrierPool, MuxStream, StreamEvent};
 use skymux_proto::MAX_CHUNK_LEN;
 use std::sync::Arc;
 use std::task::Poll;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::net::TcpStream;
 
 const TLS_RECORD_HEADER: usize = 5;
 /// Largest TLS record: header plus 2^14 bytes.
@@ -130,14 +129,6 @@ async fn next_event(legs: &mut [MuxStream]) -> (usize, Option<StreamEvent>) {
     .await
 }
 
-/// Close the app's connection with a reset. An ordinary close would make a download that
-/// was cut off look complete.
-fn reset_local(rd: OwnedReadHalf, wr: OwnedWriteHalf) {
-    if let Ok(local) = rd.reunite(wr) {
-        let _ = local.set_zero_linger();
-    }
-}
-
 impl Route for CarrierPool {
     type Conn = MuxStream;
 
@@ -149,9 +140,9 @@ impl Route for CarrierPool {
         self.open_stream(host, port).await
     }
 
-    async fn tunnel(
+    async fn tunnel<S: AppStream>(
         self: Arc<Self>,
-        local: TcpStream,
+        local: S,
         early: Vec<u8>,
         conn: MuxStream,
         host: &str,
@@ -176,15 +167,15 @@ impl Route for CarrierPool {
     }
 }
 
-async fn bridge_stream(
-    local: TcpStream,
+async fn bridge_stream<S: AppStream>(
+    local: S,
     mut mux: MuxStream,
     pool: Arc<CarrierPool>,
     host: &str,
     port: u16,
     initial_payload: Option<Vec<u8>>,
 ) -> Result<()> {
-    let (mut l_rd, mut l_wr) = local.into_split();
+    let (mut l_rd, mut l_wr) = local.into_halves();
 
     if let Some(init) = initial_payload {
         mux.send_data(&init).await?;
@@ -199,7 +190,7 @@ async fn bridge_stream(
                     return Ok(());
                 }
                 _ => {
-                    reset_local(l_rd, l_wr);
+                    S::reset(l_rd, l_wr);
                     return Ok(());
                 }
             },
@@ -220,7 +211,7 @@ async fn bridge_stream(
                 {
                     let Some((winner, reply)) = race_hello(&pool, mux, host, port, &first).await
                     else {
-                        reset_local(l_rd, l_wr);
+                        S::reset(l_rd, l_wr);
                         return Ok(());
                     };
                     mux = winner;
@@ -232,7 +223,7 @@ async fn bridge_stream(
                         }
                     }
                 } else if mux.send_data(&first).await.is_err() {
-                    reset_local(l_rd, l_wr);
+                    S::reset(l_rd, l_wr);
                     return Ok(());
                 }
             }
@@ -259,7 +250,7 @@ async fn bridge_stream(
                     }
                     Some(StreamEvent::EdgeResp(_)) | Some(StreamEvent::EdgeRespZstd(_)) => {}
                     Some(StreamEvent::Rst) | None => {
-                        reset_local(l_rd, l_wr);
+                        S::reset(l_rd, l_wr);
                         break;
                     }
                 }
@@ -275,7 +266,7 @@ async fn bridge_stream(
                     }
                     Ok(sz) => {
                         if mux.send_data(&rbuf[..sz]).await.is_err() {
-                            reset_local(l_rd, l_wr);
+                            S::reset(l_rd, l_wr);
                             break;
                         }
                     }

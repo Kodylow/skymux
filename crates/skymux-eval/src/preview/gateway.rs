@@ -7,7 +7,7 @@ use super::policy::{
     MAX_UPSTREAM_RESPONSE_BYTES, NON_HTML_CSP,
 };
 use anyhow::{anyhow, Context, Result};
-use skymux_net::PerIpRateLimiter;
+use skymux_net::{Head, PerIpRateLimiter};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ struct PreviewGatewayState {
     auth_token: Option<Arc<String>>,
     config: PreviewGatewayConfig,
     rate_limiter: PerIpRateLimiter,
-    billing: Arc<skymux_relay::billing::BillingService>,
+    billing: Arc<skymux_service::billing::BillingService>,
 }
 
 pub async fn run_preview_gateway(
@@ -66,7 +66,7 @@ pub async fn run_preview_gateway_with_config(
         config.rate_limit_window,
         MAX_RATE_LIMIT_TRACKED_IPS,
     );
-    let billing = skymux_relay::billing::BillingService::new_from_env();
+    let billing = skymux_service::billing::BillingService::new_from_env();
     let _ = billing.ensure_schema().await;
     let state = Arc::new(PreviewGatewayState {
         control_port,
@@ -126,6 +126,7 @@ async fn read_preview_http_request(
     let deadline = Instant::now() + timeout;
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
+    let mut head = None;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -136,36 +137,29 @@ async fn read_preview_http_request(
             break;
         }
         buf.extend_from_slice(&chunk[..n]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= MAX_PREVIEW_HEADER_BYTES {
+        head = Head::parse(&buf);
+        if head.is_some() || buf.len() >= MAX_PREVIEW_HEADER_BYTES {
             break;
         }
     }
     if buf.is_empty() {
         return Ok(None);
     }
-    let header_end_pos = buf.windows(4).position(|w| w == b"\r\n\r\n");
-    let header_end = header_end_pos.unwrap_or(buf.len());
-    let body_start = header_end_pos.map(|p| p + 4).unwrap_or(buf.len());
-    let req_head = String::from_utf8_lossy(&buf[..header_end]);
-    let mut lines = req_head.lines();
-    let Some(req_line) = lines.next() else {
-        return Ok(None);
-    };
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next().unwrap_or("").to_string();
-    let raw_target = parts.next().unwrap_or("").to_string();
-    let mut headers = Vec::new();
-    let mut content_len: usize = 0;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_string();
-            let val = v.trim().to_string();
-            if key.eq_ignore_ascii_case("content-length") {
-                content_len = val.parse::<usize>().unwrap_or(0).min(64 * 1024);
-            }
-            headers.push((key, val));
-        }
-    }
+    let head = head.ok_or_else(|| anyhow!("preview request headers are incomplete or too long"))?;
+    let (method, target) = head
+        .request()
+        .ok_or_else(|| anyhow!("malformed preview request"))?;
+    let (method, raw_target) = (method.to_string(), target.to_string());
+    let headers = head
+        .headers()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let content_len = head
+        .header("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(64 * 1024);
+    let body_start = head.body_start();
     while buf.len() < body_start + content_len {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -315,16 +309,13 @@ async fn handle_preview_conn(
         return Ok(());
     };
 
-    let (req_path, req_query) = match raw_target.split_once('?') {
-        Some((p, q)) => (p, q),
-        None => (raw_target.as_str(), ""),
-    };
+    let req_path = raw_target.split('?').next().unwrap_or_default();
     let accepts_html = headers.iter().any(|(k, v)| {
         k.eq_ignore_ascii_case("accept") && v.to_ascii_lowercase().contains("text/html")
     });
     let is_browser_root_landing =
         req_path == "/" && accepts_html && method.eq_ignore_ascii_case("GET");
-    if is_browser_root_landing || skymux_relay::billing::is_billing_path(req_path) {
+    if is_browser_root_landing || skymux_service::billing::is_billing_path(req_path) {
         let method_upper = method.to_ascii_uppercase();
         let billing_path = if is_browser_root_landing {
             "/landing"
@@ -352,12 +343,11 @@ async fn handle_preview_conn(
             .iter()
             .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
             .collect();
-        let (status, content_type, resp_body) = skymux_relay::billing::handle_billing_request(
+        let (status, content_type, resp_body) = skymux_service::billing::handle_billing_request(
             &state.billing,
             peer_addr.ip(),
             &method_upper,
             billing_path,
-            req_query,
             &lower_headers,
             &body,
         )

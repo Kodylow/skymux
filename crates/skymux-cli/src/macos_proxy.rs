@@ -427,6 +427,24 @@ fn validate_macos_proxy_action(action: &MacosProxyAction) -> Result<()> {
         .map_or(Ok(()), validate_networksetup_service)
 }
 
+/// Points the network in use at SkyMux's proxy.pac, and returns that network's name.
+pub(crate) fn turn_on_pac(pac_url: &str) -> Result<String> {
+    validate_pac_url(pac_url)?;
+    let manager = ProxyManager {
+        net: &SystemNetwork,
+        snapshot_path: default_snapshot_path(),
+    };
+    let service = manager.active_service();
+    validate_networksetup_service(&service)?;
+    manager.turn_on(
+        &service,
+        (DEFAULT_SOCKS_PORT, DEFAULT_HTTP_PORT),
+        None,
+        Some(pac_url.to_string()),
+    )?;
+    Ok(service)
+}
+
 pub(crate) fn handle_macos_proxy(action: MacosProxyAction) -> Result<()> {
     // Always validate arguments against flag/control-character injection regardless of OS.
     validate_macos_proxy_action(&action)?;

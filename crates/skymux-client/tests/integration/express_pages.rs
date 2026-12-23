@@ -1,14 +1,34 @@
 //! Express pages end to end: browser request, client, relay and site.
 
 use crate::common::{
-    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url, serve, start_test_pool,
+    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url, start_engine,
+    start_test_pool, start_test_pool_with_addr, wait_for_carriers,
 };
-use skymux_client::{run_client_listeners, ClientListenConfig};
-use skymux_net::EgressPolicy;
+use skymux_client::ClientListenConfig;
+use skymux_core::{CarrierPool, PoolConfig};
+use skymux_eval::geo_sim::{GeoLinkSimulator, LinkProfile};
+use skymux_net::{build_client_tls_config, EgressPolicy};
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+/// Text that hardly compresses, about 200 KB on the wire.
+fn long_text() -> &'static str {
+    static TEXT: LazyLock<String> = LazyLock::new(|| {
+        let mut n = 1u64;
+        let words = std::iter::repeat_with(|| {
+            n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            format!("{:08x} ", n >> 32)
+        });
+        format!(
+            "<body><p>{}</p></body>",
+            words.take(45_000).collect::<String>()
+        )
+    });
+    &TEXT
+}
 
 /// A site with a page, its parts, and an app that is blank without scripts. Records every request.
 async fn start_site() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
@@ -37,6 +57,7 @@ async fn start_site() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
                     "/s.css" => ("text/css", &b".big{color:red}.gone{color:blue}"[..]),
                     "/i.svg" => ("image/svg+xml", &b"<svg xmlns='http://www.w3.org/2000/svg'/>"[..]),
                     "/app" => ("text/html", &b"<body><div id=root></div><script>x</script></body>"[..]),
+                    "/long" => ("text/html", long_text().as_bytes()),
                     _ => ("text/plain", &b"plain"[..]),
                 };
                 log.lock().unwrap().push(head);
@@ -56,6 +77,10 @@ struct Browser(SocketAddr);
 impl Browser {
     async fn new(tag: &str, egress: EgressPolicy) -> Self {
         let (_tmp, pool) = start_test_pool(tag, egress).await;
+        Self::over(pool).await
+    }
+
+    async fn over(pool: Arc<CarrierPool>) -> Self {
         let http = free_addr().await;
         let config = ClientListenConfig {
             socks_listen: free_addr().await.to_string(),
@@ -64,7 +89,7 @@ impl Browser {
             control_listen: None,
             ..ClientListenConfig::default()
         };
-        serve(run_client_listeners(pool, config)).await;
+        start_engine(pool, config).await;
         Self(http)
     }
 
@@ -94,7 +119,7 @@ async fn a_page_arrives_whole_and_the_site_learns_nothing_extra() {
     assert!(page.contains("; sandbox allow-top-navigation-by-user-activation\r\n"));
     assert!(page.contains(">Café</h1>"), "{page}");
     assert!(page.contains(".big{color:red}") && !page.contains(".gone"));
-    assert!(page.contains(".skymux-i0{content:url(data:image/svg+xml;base64,"));
+    assert!(page.contains("{content:url(data:image/svg+xml;base64,"));
     assert!(!page.contains("<script"));
     let next = percent_encode_url(&format!("http://{site}/two"));
     assert!(page.contains(&format!("/page?url={next}")), "{page}");
@@ -171,4 +196,49 @@ async fn the_start_page_opens_and_other_sites_cannot_load_pages_unseen() {
         assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
     }
     assert!(requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_page_arrives_whole_when_connections_freeze_under_it() {
+    let (site, requests) = start_site().await;
+    let (dir, relay, _pool) =
+        start_test_pool_with_addr("express-freeze", loopback_egress_policy()).await;
+    let link = LinkProfile {
+        bandwidth_mbps: 2.5,
+        jitter_ms: 0.0,
+        ..LinkProfile::default()
+    };
+    let link = GeoLinkSimulator::start("127.0.0.1", 0, "127.0.0.1", relay.port(), link)
+        .await
+        .unwrap();
+    let tls = build_client_tls_config(
+        &dir.join("ca.crt"),
+        &dir.join("client.crt"),
+        &dir.join("client.key"),
+    )
+    .unwrap();
+    let mut config = PoolConfig::default();
+    config.relay_addr = format!("127.0.0.1:{}", link.port());
+    config.server_name = "localhost".to_string();
+    config.num_carriers = 8;
+    let pool = CarrierPool::start(config, tls).unwrap();
+    wait_for_carriers(&pool).await;
+    let browser = Browser::over(pool).await;
+
+    let url = format!("http://{site}/long");
+    let freeze = async {
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(link.blackhole_busiest(0).await && link.blackhole_busiest(0).await);
+    };
+    // The idle timeout that ends a frozen connection takes longer than this.
+    let page = tokio::time::timeout(Duration::from_secs(8), browser.express(&url));
+    let (page, ()) = tokio::join!(page, freeze);
+    let page = page.expect("the page waited for a frozen connection");
+    assert!(page.contains(&long_text()[6..400_000]), "parts are missing");
+    assert!(!page.contains("connection dropped"));
+    assert_eq!(
+        requests.lock().unwrap().len(),
+        1,
+        "the site was loaded again"
+    );
 }

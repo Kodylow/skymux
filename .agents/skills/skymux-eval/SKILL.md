@@ -8,12 +8,12 @@ description: >-
 # Measuring SkyMux
 
 ```sh
-cargo build --release --locked -p skymux
-./target/release/skymux eval-geo --out generated-artifacts/geo_eval.json
+cargo build --release --locked --bin skymux --bin skymux-dev
+./target/release/skymux-dev eval-geo --out generated-artifacts/geo_eval.json
 ```
 
 `eval-geo` runs SkyMux through a simulated satellite link inside one process. The JSON it writes
-includes the link profile it used. `skymux eval-geo --help` lists the current options, and the code is
+includes the link profile it used. `skymux-dev eval-geo --help` lists the current options, and the code is
 in `crates/skymux-eval`.
 
 It also sends the same requests without SkyMux and through Direct Mode. Its link ends every TCP
@@ -52,6 +52,6 @@ Say "simulated satellite link" unless it was measured on a flight.
 
 ## Other checks in the same binary
 
-- `skymux security-check` runs the security checks.
-- `skymux ffi-check --harness PATH` runs the compiled C test. `scripts/gate.sh` shows how to build it.
+- `skymux-dev security-check` runs the security checks.
+- `skymux-dev ffi-check --harness PATH` runs the compiled C test. `scripts/gate.sh` shows how to build it.
 - `skymux bench-origin` and `skymux bench-load` measure throughput without the simulated delay.

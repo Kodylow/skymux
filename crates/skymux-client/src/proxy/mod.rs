@@ -3,10 +3,11 @@
 
 mod bridge;
 pub(crate) mod edge;
-mod express;
+pub(crate) mod express;
 pub(crate) mod http;
 pub(crate) mod socks5;
 
+use crate::app_stream::AppStream;
 use crate::auth::ProxyAuth;
 use anyhow::Result;
 use http::{HttpClient, PlainRequest};
@@ -35,9 +36,9 @@ pub(crate) trait Route: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Self::Conn>> + Send;
 
     /// Copy both ways until the connection ends. `early` arrived from the app before the reply.
-    fn tunnel(
+    fn tunnel<S: AppStream>(
         self: Arc<Self>,
-        local: TcpStream,
+        local: S,
         early: Vec<u8>,
         conn: Self::Conn,
         host: &str,

@@ -1,12 +1,14 @@
 # Which licences may ship inside SkyMux binaries. Used by scripts/third-party-licenses.sh.
 # Keep `accepted` in step with [licenses] allow in deny.toml.
 accepted = [
+    "0BSD",
     "MIT",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
+    "MPL-2.0",
     "Zlib",
     "Unicode-3.0",
     "CDLA-Permissive-2.0",

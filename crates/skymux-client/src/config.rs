@@ -1,4 +1,5 @@
 use crate::auth::ProxyAuth;
+use crate::saved::SavedPages;
 use rustls::ServerConfig;
 use skymux_net::EgressPolicy;
 use std::net::{IpAddr, Ipv4Addr};
@@ -23,6 +24,8 @@ pub struct ClientListenConfig {
     pub http_listen: String,
     pub accel_listen: Option<String>,
     pub control_listen: Option<String>,
+    /// Where pages saved for the flight are kept. `None` turns saving off.
+    pub saved_pages: Option<SavedPages>,
     /// Optional username/password credentials protecting SOCKS5 (RFC 1929), HTTP CONNECT,
     /// and 1-RTT Edge proxy listeners. Required whenever any proxy listener binds to a
     /// non-loopback address.
@@ -73,6 +76,7 @@ impl Default for ClientListenConfig {
             http_listen: "127.0.0.1:8080".to_string(),
             accel_listen: Some("127.0.0.1:8081".to_string()),
             control_listen: Some("127.0.0.1:19840".to_string()),
+            saved_pages: None,
             proxy_auth: None,
             lan_share: false,
             lan_share_ips_override: None,

@@ -7,13 +7,13 @@ use crate::control::{
     StatusResponse,
 };
 use crate::pac::proxy_pac;
-use crate::probe::runners::run_ab_probe_with_policy_deadline_and_auth;
 use crate::probe::url::{
     parse_probe_query, parse_probe_url, resolve_and_validate_probe_target_with_deadline,
 };
 use crate::probe::ProbeError;
 use anyhow::{anyhow, Result};
 use skymux_core::scrub_endpoint_identifiers;
+use skymux_net::Head;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,6 +33,7 @@ where
     let deadline = Instant::now() + header_timeout;
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
+    let mut head = None;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -43,32 +44,24 @@ where
             break;
         }
         buf.extend_from_slice(&chunk[..n]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= MAX_CONTROL_HEADER_BYTES {
+        head = Head::parse(&buf);
+        if head.is_some() || buf.len() >= MAX_CONTROL_HEADER_BYTES {
             break;
         }
     }
     if buf.is_empty() {
         return Ok(None);
     }
-    let header_end = buf
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .unwrap_or(buf.len());
-    let req_head = String::from_utf8_lossy(&buf[..header_end]);
-    let mut lines = req_head.lines();
-    let Some(req_line) = lines.next() else {
-        return Ok(None);
-    };
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next().unwrap_or("GET").to_string();
-    let raw_target = parts.next().unwrap_or("/").to_string();
-    let mut headers = Vec::new();
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            headers.push((k.trim().to_string(), v.trim().to_string()));
-        }
-    }
-    Ok(Some((method, raw_target, headers)))
+    // Acting on part of the headers could miss the one that a check would refuse.
+    let head = head.ok_or_else(|| anyhow!("control request headers are incomplete or too long"))?;
+    let (method, target) = head
+        .request()
+        .ok_or_else(|| anyhow!("malformed control request"))?;
+    let headers = head
+        .headers()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    Ok(Some((method.to_string(), target.to_string(), headers)))
 }
 
 pub(crate) async fn write_control_response<S>(
@@ -211,16 +204,16 @@ where
             .await
         }
         "/status" => {
-            let m = state.pool.metrics().await;
+            let status = state.mode.status().await;
             let lan_ips = resolve_lan_share_ips(&state);
             let resp = StatusResponse {
-                metrics: m,
+                status,
                 lan_share: LanShareStatus {
                     enabled: state.lan_share_enabled,
-                    proxy_auth_enabled: state.proxy_auth.is_some(),
-                    socks_port: state.socks_proxy_port,
-                    http_port: state.http_proxy_port,
-                    accel_port: state.accel_proxy_port,
+                    proxy_auth_enabled: state.proxies.auth.is_some(),
+                    socks_port: state.proxies.socks.port(),
+                    http_port: state.proxies.http.port(),
+                    accel_port: state.proxies.accel.map(|a| a.port()),
                     lan_ips,
                 },
             };
@@ -228,8 +221,7 @@ where
             write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
         }
         "/metrics" => {
-            let m = state.pool.metrics().await;
-            let body = serde_json::to_string_pretty(&m)?;
+            let body = serde_json::to_string_pretty(&state.mode.status().await)?;
             write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
         }
         "/lan-share/credentials" => {
@@ -256,13 +248,13 @@ where
             let lan_ips = resolve_lan_share_ips(&state);
             let resp = LanShareCredentialsResponse {
                 enabled: state.lan_share_enabled,
-                proxy_auth_enabled: state.proxy_auth.is_some(),
-                socks_port: state.socks_proxy_port,
-                http_port: state.http_proxy_port,
-                accel_port: state.accel_proxy_port,
+                proxy_auth_enabled: state.proxies.auth.is_some(),
+                socks_port: state.proxies.socks.port(),
+                http_port: state.proxies.http.port(),
+                accel_port: state.proxies.accel.map(|a| a.port()),
                 lan_ips,
-                username: state.proxy_auth.as_deref().map(|a| a.username.as_str()),
-                password: state.proxy_auth.as_deref().map(|a| a.password.as_str()),
+                username: state.proxies.auth.as_deref().map(|a| a.username.as_str()),
+                password: state.proxies.auth.as_deref().map(|a| a.password.as_str()),
             };
             let mut body = serde_json::to_string_pretty(&resp)?;
             let res =
@@ -271,18 +263,18 @@ where
             res
         }
         "/diagnostics/bundle" => {
-            let mut bundle = state.pool.diagnostic_bundle().await;
+            let mut report = state.mode.diagnostics().await;
             scrub_diagnostic_bundle(
-                &mut bundle,
-                state.proxy_auth.as_deref(),
+                &mut report.bundle,
+                state.proxies.auth.as_deref(),
                 state.auth_token.as_deref().map(String::as_str),
             );
-            let body = serde_json::to_string_pretty(&bundle)?;
+            let body = serde_json::to_string_pretty(&report)?;
             write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
         }
         "/diagnostics/probe" => handle_diagnostics_probe(&mut stream, &method, query, &state).await,
         "/proxy.pac" => {
-            let pac = proxy_pac(&host_header, state.http_proxy_port);
+            let pac = proxy_pac(&host_header, state.proxies.http.port());
             write_control_response(
                 &mut stream,
                 "200 OK",
@@ -398,15 +390,12 @@ where
 
     let probe_result = match tokio::time::timeout(
         deadline.saturating_duration_since(Instant::now()),
-        run_ab_probe_with_policy_deadline_and_auth(
-            &state.pool,
-            &state.socks_addr,
-            state.accel_addr.as_deref(),
+        state.mode.speed_test(
+            &state.proxies,
             &target_url,
             rounds,
             &state.probe_egress_policy,
             deadline,
-            state.proxy_auth.as_deref(),
         ),
     )
     .await

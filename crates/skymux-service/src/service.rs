@@ -1,0 +1,97 @@
+//! Joins the website, passes and problem reports into the relay's [`App`].
+
+use crate::billing::{self, BillingService};
+use crate::passes::{PassGate, PassRefusal};
+use crate::reports::Reports;
+use crate::{db, downloads, web};
+use futures_util::future::BoxFuture;
+use skymux_relay::{Admission, App, Guest, HttpRequest, HttpResponse};
+use std::net::IpAddr;
+use std::sync::Arc;
+use tracing::warn;
+
+pub struct Service {
+    billing: Arc<BillingService>,
+    passes: PassGate,
+    reports: Reports,
+}
+
+impl Service {
+    /// Reads `DATABASE_URL`, the Stripe keys and the support address from the environment. Works
+    /// without any of them: pages load, reports stay in memory and checkout is closed.
+    pub async fn from_env() -> Arc<Self> {
+        let billing = BillingService::new_from_env();
+        if let Err(e) = billing.ensure_schema().await {
+            warn!(error = %e, "billing database is not ready; checkout stays closed until it answers");
+        }
+        Arc::new(Self {
+            billing,
+            passes: PassGate::default(),
+            reports: Reports::new(db::url_from_env()),
+        })
+    }
+
+    async fn page(&self, request: &HttpRequest) -> Option<HttpResponse> {
+        let is_home = request.is_read() && request.path == "/" && web::wants_html(request);
+        let path = if is_home {
+            downloads::warm(request.header("user-agent"));
+            "/landing"
+        } else {
+            request.path.as_str()
+        };
+        if !billing::is_billing_path(path) {
+            return None;
+        }
+        let (status, content_type, body) = billing::handle_billing_request(
+            &self.billing,
+            request.peer,
+            &request.method,
+            path,
+            &request.headers,
+            &request.body,
+        )
+        .await;
+        if status.starts_with("404") && !path.starts_with("/api/") {
+            return None;
+        }
+        Some(
+            web::public_page(path, request, content_type, &body)
+                .unwrap_or_else(|| HttpResponse::uncached(status, content_type, body)),
+        )
+    }
+}
+
+impl App for Service {
+    fn operator_only(&self, request: &HttpRequest) -> bool {
+        Reports::operator_only(request)
+    }
+
+    fn respond<'a>(&'a self, request: &'a HttpRequest) -> BoxFuture<'a, Option<HttpResponse>> {
+        Box::pin(async move {
+            if let Some(answer) = downloads::respond(request).await {
+                return Some(answer);
+            }
+            if let Some(answer) = self.page(request).await {
+                return Some(answer);
+            }
+            if let Some(answer) = self.reports.respond(request).await {
+                return Some(answer);
+            }
+            // People get a page. Programs get the relay's own answer.
+            web::wants_html(request).then(web::not_found)
+        })
+    }
+
+    fn admit<'a>(&'a self, peer: IpAddr, token: &'a str) -> BoxFuture<'a, Admission> {
+        Box::pin(async move {
+            match self.passes.decide(&self.billing, peer, token).await {
+                Ok(lease) => Admission::Admitted(Guest {
+                    id: lease.pass_hash().to_string(),
+                    ended: Box::pin(async move { lease.ended().await }),
+                }),
+                Err(PassRefusal::Rejected) => Admission::Refused,
+                Err(PassRefusal::Throttled) => Admission::Throttled,
+            }
+        })
+    }
+}

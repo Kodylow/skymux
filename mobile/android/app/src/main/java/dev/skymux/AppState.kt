@@ -18,6 +18,11 @@ internal class AppPrefs(context: Context) {
         get() = prefs.getBoolean("vpn_notice_accepted", false)
         set(value) = prefs.edit().putBoolean("vpn_notice_accepted", value).apply()
 
+    /** True once the person has read that the server can read Express pages. */
+    var expressNoticeAccepted: Boolean
+        get() = prefs.getBoolean("express_notice_accepted", false)
+        set(value) = prefs.edit().putBoolean("express_notice_accepted", value).apply()
+
     var shakeToReport: Boolean
         get() = prefs.getBoolean("shake_to_report", false)
         set(value) = prefs.edit().putBoolean("shake_to_report", value).apply()
@@ -52,7 +57,7 @@ internal class AppPrefs(context: Context) {
  * whichever screen comes next picks up the latest [state].
  */
 internal abstract class LongTask<S : Any>(initial: S) {
-    private val main = Handler(Looper.getMainLooper())
+    protected val main = Handler(Looper.getMainLooper())
     private var listener: ((S) -> Unit)? = null
 
     /** Only touched on the main thread. */

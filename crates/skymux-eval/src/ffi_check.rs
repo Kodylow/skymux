@@ -1,6 +1,6 @@
 //! Pure-Rust runner for the compiled `eval/test_ffi.c` harness.
 
-use crate::{current_exe_path, free_port, wait_port, TempDir};
+use crate::{free_port, skymux_path, wait_port, TempDir};
 use anyhow::{ensure, Result};
 use skymux_net::generate_mtls_pki;
 use std::path::Path;
@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 pub async fn run_ffi_check(harness_bin: &Path) -> Result<()> {
-    let exe = current_exe_path()?;
+    let exe = skymux_path()?;
     let td = TempDir::new("skymux-ffi-", None)?;
     let sans = vec!["127.0.0.1".to_string(), "localhost".to_string()];
     generate_mtls_pki(td.path(), &sans)?;

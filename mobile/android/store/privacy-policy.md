@@ -9,6 +9,7 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 ## What stays on your device
 
 - Settings and server credentials. On Android they are kept in the app's private storage and excluded from backup.
+- Pages you save for a flight, until you remove them. On Android they are kept in the app's private storage and excluded from backup.
 - Site addresses SkyMux has looked up, kept for a short time to avoid repeating the lookup.
 - A log of recent app events, and details of the last crash.
 
@@ -16,7 +17,7 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 
 **When SkyMux is on without Boost.** SkyMux connects directly to the sites and services your apps use. We receive nothing about that traffic.
 
-**When Boost is on.** Your traffic passes through a relay server. To deliver it, the relay handles your IP address and the name and port of each site you connect to. It can also tell when you connect and how much data moves. Pages that use HTTPS stay encrypted between you and the site, so the relay cannot read them. Traffic that was not encrypted to begin with can be read by any network that carries it, including the relay. Whoever runs a relay can also turn on an optional feature called Edge TLS, which lets the relay read requests sent through Edge. It is off by default, and so is Edge in the app. Whoever runs a relay can also turn on Express, which is off by default. When you choose to open a page in Express, the relay loads that page and everything on it for you, so it can read the page. It receives the page's address, your browser's name and version, and your languages, but no cookies, and it keeps the page in memory only until shortly after it is sent. The SkyMux server does not save a history of the sites you visit. It keeps IP addresses in memory for a limited time to stop abuse.
+**When Boost is on.** Your traffic passes through a relay server. On Android, that covers secure web connections (HTTPS) and apps that use Android's proxy setting. Calls and other traffic go straight out, as do airline sign-in pages. If the relay can't be reached, other apps connect directly too. To deliver it, the relay handles your IP address and the name and port of each site you connect to. It can also tell when you connect and how much data moves. Pages that use HTTPS stay encrypted between you and the site, so the relay cannot read them. Traffic that was not encrypted to begin with can be read by any network that carries it, including the relay. Whoever runs a relay can also turn on an optional feature called Edge TLS, which lets the relay read requests sent through Edge. It is off by default, and so is Edge in the app. Whoever runs a relay can also turn on Express, which is off by default. When you choose to open a page in Express, the relay loads that page and everything on it for you, so it can read the page. It receives the page's address, your browser's name and version, and your languages, but no cookies, and it keeps the page in memory only until shortly after it is sent. The SkyMux server does not save a history of the sites you visit. It keeps IP addresses in memory for a limited time to stop abuse.
 
 **When you use a pass.** The app sends your pass code to the SkyMux server to check it. We store a one-way hash of the code, the plan, its end date, the dates the record was created and changed, and Stripe's reference numbers for the payment. Stripe handles payments made on our website under its own privacy policy, and receives the details you give at checkout. We do not receive your card number.
 
@@ -26,11 +27,13 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 
 **When you run a speed check.** SkyMux loads a small test page from Cloudflare, which sees your IP address or the relay's.
 
-**When you send a problem report.** Nothing is sent unless you tap Send. The report goes to skymux.replit.app, even if you use your own server. A report contains the app version, device model, Android version, network and flight details, recent app and system log lines, the last crash, and any note you add. SkyMux removes access tokens, email addresses and IP addresses it recognises, and you can see exactly what will be sent before you send it. The SkyMux server holds the 50 most recent reports in memory. They are lost when it restarts.
+**When you record a Wi-Fi network.** SkyMux exchanges small packets with Cloudflare and Google, checks which services answer at Cloudflare, Google and GitHub, and downloads and uploads test data at Cloudflare. Each of them sees your IP address. The recording holds the measurements, the time and, in the Android app, the airline or internet provider if SkyMux knows it. It stays on your device until you share or delete it.
+
+**When you send a problem report.** Nothing is sent unless you tap Send. The report goes to skymux.replit.app, even if you use your own server. A report contains the app version, device model, Android version, network and flight details, recent app and system log lines, the last crash, and any note you add. SkyMux removes access tokens, email addresses and IP addresses it recognises, and you can see exactly what will be sent before you send it. The SkyMux server keeps a report for up to 30 days, and never more than the 500 most recent, then deletes it.
 
 ## Sharing
 
-We do not sell your data or use it for advertising. The companies that receive some of it are our hosting provider (Replit), Stripe for payments, and ipinfo.io, Cloudflare, Google and airline Wi-Fi services as described above. We may also disclose data if the law requires it.
+We do not sell your data or use it for advertising. The companies that receive some of it are our hosting provider (Replit), Stripe for payments, and ipinfo.io, Cloudflare, Google, GitHub and airline Wi-Fi services as described above. We may also disclose data if the law requires it.
 
 ## Security
 
@@ -38,7 +41,7 @@ Connections to the relay are encrypted with TLS. The SkyMux server stores pass c
 
 ## Your choices
 
-Leave Boost off to keep traffic away from the relay. Uninstall the app to erase everything stored on the device. To have a pass record deleted, contact us and include the pass code, because we have no name or email to find it by. Deleting the record ends the pass.
+Leave Boost off to keep traffic away from the relay. Uninstall the app to erase everything stored on the device. To have a pass record deleted, contact us and include the pass code, because we have no name or email to find it by. Deleting the record ends the pass. To have a problem report deleted sooner, contact us with the reference shown after you sent it.
 
 ## Children
 

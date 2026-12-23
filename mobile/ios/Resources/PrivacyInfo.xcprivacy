@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Shipped in both the app and the tunnel extension. build-app.sh check compares it with the APIs
+<!-- Shipped in the app and both extensions. build-app.sh check compares it with the APIs
      each binary really calls. Reasons: https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api -->
 <plist version="1.0">
 <dict>
@@ -27,14 +27,6 @@
             <key>NSPrivacyAccessedAPITypeReasons</key>
             <array>
                 <string>C617.1</string>
-            </array>
-        </dict>
-        <dict>
-            <key>NSPrivacyAccessedAPIType</key>
-            <string>NSPrivacyAccessedAPICategorySystemBootTime</string>
-            <key>NSPrivacyAccessedAPITypeReasons</key>
-            <array>
-                <string>35F9.1</string>
             </array>
         </dict>
     </array>

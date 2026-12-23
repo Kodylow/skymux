@@ -1,19 +1,36 @@
 //! Rewrites a page's HTML so that it needs nothing else, and lists what must be sent with it.
 
-use super::images::MAX_WIDTH;
+use super::pieces::BAR_MARK;
+use super::sources::{attribute, image_source, is_tracker, pick_srcset, web_url};
 use encoding_rs::Encoding;
-use lol_html::html_content::{ContentType, Element};
+use lol_html::html_content::{ContentType, Element, TextType};
 use lol_html::{doc_comments, element, text, HtmlRewriter, MemorySettings, Settings};
+use skymux_proto::express::piece_id;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use url::Url;
 
-const MAX_IMAGES: usize = 40;
+const MAX_IMAGES: usize = 60;
+/// How many of them may be pictures behind something, which matter less.
+const MAX_BACKGROUNDS: usize = 12;
 /// How far into a page browsers look for its encoding.
 const CHARSET_SCAN_BYTES: usize = 1024;
 /// Below this much text, a page that has scripts is probably empty until they run.
-const MIN_TEXT_CHARS: usize = 200;
+const MIN_TEXT_CHARS: usize = 150;
+/// The same for a page whose scripts have run, which may really be that short.
+const MIN_RENDERED_CHARS: usize = 40;
+/// Below this much text outside links and buttons, a page that has scripts may be a frame of menus
+/// around content that they load.
+const MIN_PROSE_CHARS: usize = 600;
+/// Images inside the page's own HTML, such as icons and drawings, are left there up to this.
+const MAX_DATA_URL_BYTES: usize = 48 * 1024;
+/// Stands in for `<noscript>`, whose content a parser would otherwise treat as text.
+const NOSCRIPT: &str = "skymux-noscript";
+/// Undoes what pages do to hide text until a script shows it. Common animation libraries mark such
+/// text with these names.
+const REVEAL_CSS: &str = "[data-aos],.wow,.elementor-invisible,.reveal,.fade-in,.animate-on-scroll\
+    {opacity:1!important;visibility:visible!important;transform:none!important}";
 
 /// Unclosed elements and huge tags cost the square of their number, so a small page could hold a
 /// core for minutes. The work stops at the first piece that ends after the budget. The memory
@@ -30,29 +47,73 @@ pub(super) struct Page {
 #[derive(Default)]
 pub(super) struct Parts {
     pub(super) stylesheets: Vec<Url>,
-    pub(super) images: Vec<Url>,
+    pub(super) images: Vec<Slot>,
     pub(super) inline_css: String,
     /// Class and id names in the page, for dropping CSS that cannot match.
     pub(super) names: HashSet<String>,
     has_scripts: bool,
 }
 
+/// An image to send after the text, and where the page shows it.
+#[derive(Debug, PartialEq)]
+pub(super) struct Slot {
+    pub(super) url: Url,
+    /// In an `<img>`, which has the class `skymux-i` and the slot's id.
+    pub(super) content: bool,
+    /// Behind something, which has the class `skymux-b` and the slot's id.
+    pub(super) background: bool,
+}
+
+impl Slot {
+    /// Comes from the address, not from the image's place in the page, so a new image at the top
+    /// doesn't change the text around all the others.
+    pub(super) fn id(&self) -> String {
+        format!("{:x}", piece_id(self.url.as_str().as_bytes()))
+    }
+}
+
 impl Page {
     /// True when the page shows next to nothing without its scripts.
     pub(super) fn needs_scripts(&self) -> bool {
-        self.parts.has_scripts
-            && self.parts.images.len() < 2
-            && !has_text(&self.html, MIN_TEXT_CHARS)
+        self.parts.has_scripts && self.parts.images.len() < 2 && self.text().all < MIN_TEXT_CHARS
+    }
+
+    /// True when there is next to nothing to see even though the scripts have run.
+    pub(super) fn is_empty(&self) -> bool {
+        self.parts.images.is_empty() && self.text().all < MIN_RENDERED_CHARS
+    }
+
+    /// True when its scripts probably add something worth reading.
+    pub(super) fn wants_scripts(&self) -> bool {
+        self.parts.has_scripts && self.text().prose < MIN_PROSE_CHARS
+    }
+
+    /// How much there is to read.
+    pub(super) fn text(&self) -> TextLength {
+        text_length(&self.html)
     }
 
     /// Put `css` at the end of the head.
     pub(super) fn add_css(&mut self, css: &str) {
         // A stylesheet must not be able to close the element it is put in.
         let css = css.replace("</", "<\\/");
-        let style = format!("<style>{css}\nimg{{max-width:100%;height:auto}}</style>");
+        let style = format!("<style>{css}\nimg{{max-width:100%;height:auto}}{REVEAL_CSS}</style>");
         let at = find(&self.html, b"</head").unwrap_or(0);
         self.html.splice(at..at, style.into_bytes());
     }
+}
+
+fn replace_ignoring_case(text: &str, from: &str, to: &str) -> String {
+    // Lowering only ASCII keeps every position the same.
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (at, _) in lower.match_indices(from) {
+        out.push_str(&text[done..at]);
+        out.push_str(to);
+        done = at + from.len();
+    }
+    out + &text[done..]
 }
 
 fn find(html: &[u8], tag: &[u8]) -> Option<usize> {
@@ -60,27 +121,40 @@ fn find(html: &[u8], tag: &[u8]) -> Option<usize> {
         .position(|w| w.eq_ignore_ascii_case(tag))
 }
 
-/// Whether the body has at least `min` characters of text, not counting `<noscript>`.
-fn has_text(html: &[u8], min: usize) -> bool {
+/// Characters in a page's body, leaving out spaces.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct TextLength {
+    pub(super) all: usize,
+    /// Outside links and buttons.
+    pub(super) prose: usize,
+}
+
+fn text_length(html: &[u8]) -> TextLength {
     let mut rest = &html[find(html, b"<body").unwrap_or(0)..];
-    let mut seen = 0;
-    while seen < min && !rest.is_empty() {
+    let mut length = TextLength::default();
+    let mut in_link = false;
+    while !rest.is_empty() {
         let text = rest.iter().position(|b| *b == b'<').unwrap_or(rest.len());
         // Count characters, not the extra bytes that non-Latin scripts take in UTF-8.
         let visible = |b: &&u8| !b.is_ascii_whitespace() && (**b & 0xc0) != 0x80;
-        seen += rest[..text].iter().filter(visible).count();
+        let seen = rest[..text].iter().filter(visible).count();
+        length.all += seen;
+        length.prose += if in_link { 0 } else { seen };
         rest = &rest[text..];
-        let noscript = rest
-            .get(..9)
-            .is_some_and(|t| t.eq_ignore_ascii_case(b"<noscript"));
-        let end = if noscript {
-            find(rest, b"</noscript>").map(|at| at + b"</noscript>".len())
-        } else {
-            rest.iter().position(|b| *b == b'>').map(|at| at + 1)
-        };
-        rest = end.map_or(&[], |end| &rest[end..]);
+        let end = rest.iter().position(|b| *b == b'>');
+        let tag = &rest[..end.unwrap_or(rest.len())];
+        let name = tag
+            .split(|b| b.is_ascii_whitespace())
+            .next()
+            .unwrap_or_default();
+        match name.to_ascii_lowercase().as_slice() {
+            b"<a" | b"<button" => in_link = true,
+            b"</a" | b"</button" => in_link = false,
+            _ => {}
+        }
+        rest = end.map_or(&[], |end| &rest[end + 1..]);
     }
-    seen >= min
+    length
 }
 
 /// The page as UTF-8, whatever encoding it came in.
@@ -99,63 +173,120 @@ fn decode(body: &[u8], content_type: &str) -> String {
     encoding.decode(body).0.into_owned()
 }
 
-fn web_url(base: &Url, href: &str) -> Option<Url> {
-    let url = base.join(href.trim()).ok()?;
-    matches!(url.scheme(), "http" | "https").then_some(url)
-}
-
-/// Smallest `srcset` candidate that still fills the column, or the largest there is.
-fn pick_srcset(srcset: &str) -> Option<&str> {
-    let mut sized: Vec<(u32, &str)> = srcset
-        .split(", ")
-        .filter_map(|c| {
-            let mut words = c.split_whitespace();
-            let src = words.next()?;
-            let width = words.next()?.strip_suffix('w')?.parse().ok()?;
-            Some((width, src))
-        })
-        .collect();
-    sized.sort_unstable();
-    let fit = sized.iter().find(|(w, _)| *w >= MAX_WIDTH);
-    fit.or(sized.last()).map(|(_, src)| *src)
-}
-
-fn image_source(el: &Element, base: &Url) -> Option<Url> {
-    let sets = ["srcset", "data-srcset"];
-    let from_set = sets.iter().filter_map(|a| el.get_attribute(a));
-    let mut from_set = from_set.filter_map(|s| web_url(base, pick_srcset(&s)?));
-    // Pages that load images late keep the real address in `data-src`.
-    let plain = ["data-src", "src"];
-    let mut plain = plain.iter().filter_map(|a| el.get_attribute(a));
-    from_set
-        .next()
-        .or_else(|| plain.find_map(|s| web_url(base, &s)))
-}
-
-/// Turn an image into an empty slot, which a style sent later fills.
-fn empty_slot(el: &mut Element, base: &Url, images: &mut Vec<Url>) {
-    if let Some(url) = image_source(el, base) {
-        let known = images.iter().position(|u| *u == url);
-        let slot = known.unwrap_or(images.len());
-        if known.is_none() && slot < MAX_IMAGES {
-            images.push(url);
+impl Parts {
+    /// The slot that shows `url`, or `None` when the page is full.
+    fn slot(&mut self, url: Url) -> Option<&mut Slot> {
+        let known = self.images.iter().position(|slot| slot.url == url);
+        let at = known.unwrap_or(self.images.len());
+        if known.is_none() && at < MAX_IMAGES {
+            self.images.push(Slot {
+                url,
+                content: false,
+                background: false,
+            });
         }
-        if slot < images.len() {
-            let class = el.get_attribute("class").unwrap_or_default();
-            // Fails only for an invalid attribute name.
-            let _ = el.set_attribute("class", &format!("{class} skymux-i{slot}"));
-        }
+        self.images.get_mut(at)
     }
-    for attr in ["src", "srcset", "sizes", "loading"] {
+}
+
+fn add_class(el: &mut Element, class: &str) {
+    let classes = el.get_attribute("class").unwrap_or_default();
+    // Fails only for an invalid attribute name.
+    let _ = el.set_attribute("class", format!("{classes} {class}").trim());
+}
+
+/// Turn an image into an empty slot, which a style sent later fills. `from_picture` is the last
+/// `<source>` of the `<picture>` around it.
+fn empty_slot(el: &mut Element, base: &Url, from_picture: Option<Url>, parts: &mut Parts) {
+    let source = image_source(el, base).or(from_picture);
+    let inline = el.get_attribute("src").filter(|src| {
+        source.is_none() && src.starts_with("data:image/") && src.len() <= MAX_DATA_URL_BYTES
+    });
+    for attr in ["srcset", "sizes", "loading"] {
         el.remove_attribute(attr);
     }
+    if inline.is_some() {
+        return;
+    }
+    el.remove_attribute("src");
+    if let Some(slot) = source.and_then(|url| parts.slot(url)) {
+        slot.content = true;
+        add_class(el, &format!("skymux-i{}", slot.id()));
+    }
+}
+
+/// The declarations of a `style` attribute. A semicolon inside brackets or quotes ends nothing.
+fn declarations(style: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0;
+    let mut quote = None;
+    style.split(move |c| {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => depth -= 1,
+            _ => {}
+        }
+        c == ';' && depth <= 0 && quote.is_none()
+    })
+}
+
+/// Show what waits for a script to fade it in, and give a background picture a slot.
+fn rewrite_style(el: &mut Element, base: &Url, parts: &mut Parts) {
+    let Some(style) = attribute(el, "style") else {
+        return;
+    };
+    let mut kept = Vec::new();
+    let mut fades_in = false;
+    let mut background = None;
+    for declaration in declarations(&style) {
+        let (name, value) = declaration.split_once(':').unwrap_or((declaration, ""));
+        let name = name.trim().to_ascii_lowercase();
+        let value = value.trim();
+        let address = value.split_once("url(").and_then(|(before, rest)| {
+            let (address, after) = rest.split_once(')')?;
+            let address = web_url(base, address.trim_matches(['"', '\'', ' ']))?;
+            Some((address, format!("{name}:{before}{after}")))
+        });
+        match address {
+            Some((address, rest)) if name.starts_with("background") => {
+                background = Some(address);
+                if name == "background" {
+                    kept.push(rest);
+                }
+            }
+            _ if name == "opacity" && value.parse() == Ok(0.0) => fades_in = true,
+            _ if !name.is_empty() => kept.push(declaration.trim().to_string()),
+            _ => {}
+        }
+    }
+    if fades_in {
+        // Such text usually also starts a little out of place.
+        kept.retain(|d| !d.starts_with("transform") && !d.starts_with("visibility"));
+    }
+    let backgrounds = parts.images.iter().filter(|slot| slot.background).count();
+    let background = background.filter(|_| backgrounds < MAX_BACKGROUNDS);
+    if let Some(slot) = background.and_then(|url| parts.slot(url)) {
+        slot.background = true;
+        add_class(el, &format!("skymux-b{}", slot.id()));
+    }
+    let _ = el.set_attribute("style", &kept.join(";").replace('"', "&quot;"));
+}
+
+/// Whether an attribute does nothing without scripts. Styles may refer to a short `data-` one, so
+/// those stay.
+fn is_useless(name: &str, value: &str) -> bool {
+    name.starts_with("on")
+        || name == "integrity"
+        || (name.starts_with("data-") && (value.len() > 24 || value.contains(['/', '{'])))
 }
 
 /// Send links back through Express, so the next page is as quick as this one.
 fn rewrite_link(el: &mut Element, base: &Url) {
     // The page may not open windows.
     el.remove_attribute("target");
-    let Some(href) = el.get_attribute("href").filter(|h| !h.starts_with('#')) else {
+    let Some(href) = attribute(el, "href").filter(|h| !h.starts_with('#')) else {
         return;
     };
     match web_url(base, &href) {
@@ -168,21 +299,51 @@ fn rewrite_link(el: &mut Element, base: &Url) {
 }
 
 /// `None` when the page cannot be read.
-pub(super) fn simplify(body: &[u8], content_type: &str, base: &Url) -> Option<Page> {
+pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option<Page> {
     let source = decode(body, content_type);
+    let source = replace_ignoring_case(&source, "<noscript", &format!("<{NOSCRIPT}"));
+    let source = replace_ignoring_case(&source, "</noscript", &format!("</{NOSCRIPT}"));
+    let base = RefCell::new(address.clone());
+    // The last `<source>` seen, for an `<img>` that has no address of its own.
+    let picture = RefCell::new(None);
     let parts = RefCell::new(Parts::default());
     let mut html = Vec::with_capacity(source.len());
-    let original = base.as_str().replace('&', "&amp;").replace('"', "&quot;");
-    let bar = format!(
-        "<p style=\"margin:0;padding:12px 16px;font:15px/1.4 system-ui;background:#ddf3ef;color:#0f1b2d\">\
-         Express page, loaded without your sign-in. \
-         <a style=\"color:#0b7268;text-decoration:underline\" href=\"{original}\">Open the full page</a></p>"
-    );
     let mut rewriter = HtmlRewriter::new(
         Settings {
             element_content_handlers: vec![
                 element!("script", |_| {
                     parts.borrow_mut().has_scripts = true;
+                    Ok(())
+                }),
+                element!("base[href]", |el| {
+                    let href = attribute(el, "href").unwrap_or_default();
+                    if let Some(url) = web_url(address, &href) {
+                        base.replace(url);
+                    }
+                    Ok(())
+                }),
+                element!("picture", |_| {
+                    picture.replace(None);
+                    Ok(())
+                }),
+                element!("picture source", |el| {
+                    let set = attribute(el, "srcset").or_else(|| attribute(el, "data-srcset"));
+                    let src = set.as_deref().and_then(pick_srcset);
+                    if let Some(url) = src.and_then(|src| web_url(&base.borrow(), src)) {
+                        picture.replace(Some(url));
+                    }
+                    Ok(())
+                }),
+                // Images and styles for readers without scripts are just right. The text there
+                // only asks to turn scripts on.
+                element!(NOSCRIPT, |el| {
+                    el.remove_and_keep_content();
+                    Ok(())
+                }),
+                text!(NOSCRIPT, |t| {
+                    if !matches!(t.text_type(), TextType::RawText) {
+                        t.remove();
+                    }
                     Ok(())
                 }),
                 element!(
@@ -199,14 +360,18 @@ pub(super) fn simplify(body: &[u8], content_type: &str, base: &Url) -> Option<Pa
                             parts.names.extend(v.split_whitespace().map(str::to_string));
                         }
                     }
-                    if el.tag_name() == "img" {
-                        empty_slot(el, base, &mut parts.images);
+                    let base = &base.borrow();
+                    rewrite_style(el, base, &mut parts);
+                    if el.tag_name() == "img" && is_tracker(el) {
+                        el.remove();
+                    } else if el.tag_name() == "img" {
+                        empty_slot(el, base, picture.take(), &mut parts);
                     }
                     let useless: Vec<String> = el
                         .attributes()
                         .iter()
+                        .filter(|a| is_useless(&a.name(), &a.value()))
                         .map(|a| a.name())
-                        .filter(|n| n.starts_with("on") || n.starts_with("data-") || n == "integrity")
                         .collect();
                     for name in useless {
                         el.remove_attribute(&name);
@@ -214,14 +379,14 @@ pub(super) fn simplify(body: &[u8], content_type: &str, base: &Url) -> Option<Pa
                     Ok(())
                 }),
                 element!("a[href], area[href]", |el| {
-                    rewrite_link(el, base);
+                    rewrite_link(el, &base.borrow());
                     Ok(())
                 }),
                 element!("link", |el| {
                     let rel = el.get_attribute("rel").unwrap_or_default();
                     let print = el.get_attribute("media").is_some_and(|m| m == "print");
                     if rel.eq_ignore_ascii_case("stylesheet") && !print {
-                        let url = el.get_attribute("href").and_then(|h| web_url(base, &h));
+                        let url = attribute(el, "href").and_then(|h| web_url(&base.borrow(), &h));
                         parts.borrow_mut().stylesheets.extend(url);
                     }
                     el.remove();
@@ -235,8 +400,16 @@ pub(super) fn simplify(body: &[u8], content_type: &str, base: &Url) -> Option<Pa
                     parts.borrow_mut().inline_css.push_str(t.as_str());
                     Ok(())
                 }),
+                element!("html, body", |el| {
+                    // Pages that hide themselves until a script has run, or that a box covered.
+                    let style = el.get_attribute("style").unwrap_or_default();
+                    let shown = "visibility:visible!important;opacity:1!important;\
+                                 overflow-y:auto!important";
+                    let _ = el.set_attribute("style", &format!("{style};{shown}"));
+                    Ok(())
+                }),
                 element!("body", |el| {
-                    el.prepend(&bar, ContentType::Html);
+                    el.prepend(BAR_MARK, ContentType::Html);
                     Ok(())
                 }),
             ],
@@ -277,7 +450,7 @@ mod tests {
     #[test]
     fn nothing_that_runs_or_loads_is_left() {
         let (html, parts) = page(
-            r#"<head><base href="//evil.example"><meta http-equiv=refresh content="0;url=//evil.example">
+            r#"<head><base href="//base.example/dir/"><meta http-equiv=refresh content="0;url=//evil.example">
             <link rel=stylesheet href=/s.css><link rel=preconnect href=//cdn.example><style>p{a:b}</style></head>
             <body onload=x()><script>x()</script><iframe src=/f></iframe><!-- c -->
             <img src=1.png data-src=/2.png onerror=x()><p id=top class="a b" data-x=1 onclick=x()>Hi</p></body>"#,
@@ -289,9 +462,9 @@ mod tests {
             "evil",
             "cdn",
             "preconnect",
-            "data-",
+            "data-src",
             "png",
-            "<!--",
+            "<!-- c",
             "<style",
         ] {
             assert!(!html.contains(gone), "{gone} in {html}");
@@ -300,14 +473,14 @@ mod tests {
             html.contains(r#"<p id=top class="a b""#) || html.contains("Hi</p>"),
             "{html}"
         );
-        assert_eq!(parts.stylesheets[0].as_str(), "https://news.example/s.css");
-        assert_eq!(parts.images[0].as_str(), "https://news.example/2.png");
+        assert_eq!(parts.stylesheets[0].as_str(), "https://base.example/s.css");
+        assert_eq!(parts.images[0].url.as_str(), "https://base.example/2.png");
         assert_eq!(parts.inline_css, "p{a:b}");
         assert!(["top", "a", "b"].iter().all(|n| parts.names.contains(*n)));
     }
 
     #[test]
-    fn links_stay_in_express_and_the_full_page_is_one_tap_away() {
+    fn links_stay_in_express() {
         let (html, _) = page(
             r##"<body><a href="/x?q=a b&amp;r=1" target=_blank>1</a><a href="#s">2</a><a href="javascript:x()">3</a></body>"##,
         );
@@ -317,7 +490,6 @@ mod tests {
         );
         assert!(html.contains(r##"href="#s""##));
         assert!(!html.contains("javascript:") && !html.contains("_blank"));
-        assert!(html.contains(r#"href="https://news.example/a/b?c=1&amp;d=2">Open the full page"#));
     }
 
     #[test]
@@ -327,18 +499,59 @@ mod tests {
             .collect();
         let (html, parts) = page(&format!("<body><img src=0.png>{many}</body>"));
         assert_eq!(parts.images.len(), MAX_IMAGES);
-        assert_eq!(html.matches("skymux-i0\"").count(), 2);
-        assert!(!html.contains(&format!("skymux-i{MAX_IMAGES}")));
+        let first = parts.images[0].id();
+        assert_eq!(html.matches(&first).count(), 2);
+        assert_eq!(html.matches("skymux-i").count(), MAX_IMAGES + 1);
     }
 
     #[test]
-    fn srcset_picks_the_size_for_a_phone() {
+    fn images_are_found_where_pages_keep_them() {
+        for img in [
+            "<img src=/a.jpg>",
+            "<img src='/a.jpg?'>",
+            "<img src=/blank.gif data-lazy-src=/a.jpg>",
+            "<img src=data:image/gif;base64,R0 data-src=/a.jpg>",
+            "<img data-srcset='/s.jpg 90w,/a.jpg 700w' src=/s.jpg>",
+            "<img class=lazy data-source-standard=/a.jpg>",
+            "<picture><source srcset='/a.jpg 1x, /b.jpg 2x'><img></picture>",
+            "<noscript><img src=/a.jpg></noscript>",
+            "<img width=1 height=1 src=/s.jpg srcset='/a.jpg 700w'>",
+            "<div style=\"color:red;background-image:url('/a.jpg')\">x</div>",
+            "<div style='background:red url(/a.jpg) no-repeat'>x</div>",
+        ] {
+            let (html, parts) = page(&format!("<body>{img}</body>"));
+            assert_eq!(parts.images.len(), 1, "{img}");
+            let url = parts.images[0].url.as_str().trim_end_matches('?');
+            assert_eq!(url, "https://news.example/a.jpg", "{img}");
+            assert!(
+                html.contains("skymux-i") || html.contains("skymux-b"),
+                "{html}"
+            );
+            assert!(!html.contains(".jpg"), "{html}");
+        }
+        let entity = page("<body><img src='/i?a=1&amp;b=2'></body>").1;
         assert_eq!(
-            pick_srcset("a.jpg 320w, b.jpg 800w, c.jpg 1600w"),
-            Some("b.jpg")
+            entity.images[0].url.as_str(),
+            "https://news.example/i?a=1&b=2"
         );
-        assert_eq!(pick_srcset("a.jpg 320w"), Some("a.jpg"));
-        assert_eq!(pick_srcset("a.jpg 2x"), None);
+        let small = "<img src=\"data:image/gif;base64,R0lG\">";
+        assert!(page(&format!("<body>{small}</body>")).0.contains(small));
+        let tracker = page("<body><noscript><img height=1 width=1 src=/t.gif></noscript></body>").1;
+        assert!(tracker.images.is_empty());
+    }
+
+    #[test]
+    fn text_that_waits_for_a_script_is_shown() {
+        let (html, _) = page(
+            "<body style='opacity:0'><noscript>Turn on JavaScript<link rel=stylesheet href=/n.css></noscript>\
+             <p style='opacity:0;transform:translateY(20px);color:red'>Hi</p></body>",
+        );
+        assert!(html.contains("<p style=\"color:red\">Hi</p>"), "{html}");
+        assert!(html.contains("opacity:1!important"), "{html}");
+        assert!(
+            !html.contains("JavaScript") && !html.contains("noscript"),
+            "{html}"
+        );
     }
 
     #[test]

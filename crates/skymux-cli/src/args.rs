@@ -12,6 +12,7 @@ macro_rules! everyday_commands {
         "Use SkyMux
   connect         Turn SkyMux on. Start here
   doctor          Find out why it isn't working
+  record          Measure this Wi-Fi: delay, lost packets, speed and open ports
   macos-proxy     Use SkyMux for the whole Mac, and undo it
   forget          Remove the saved relay from this computer
 
@@ -33,14 +34,6 @@ const FULL_HELP: &str = concat!(
     "
 Advanced
   keygen          Create certificates, for a relay that uses them instead of a token
-
-SkyMux development
-  eval-geo        Benchmark against a simulated 600 ms satellite link
-  bench-origin    Serve test files for benchmarks
-  bench-load      Generate load through a SOCKS5 proxy
-  security-check  Run the security tests
-  ffi-check       Run the C library tests
-  replit-run      Run the hosted preview
 
 Options
   -h, --help      Show help. Add it after any command
@@ -234,6 +227,9 @@ pub(crate) struct ConnectArgs {
     /// Go without a relay, even if one is saved
     #[arg(long, conflicts_with_all = ["target", "relay", "save", "ca_cert"])]
     pub(crate) direct: bool,
+    /// Send this whole Mac's traffic through SkyMux, and put its proxy settings back at the end
+    #[arg(long, conflicts_with_all = ["lan_share", "proxy_auth", "proxy_auth_file", "control_tls_cert"])]
+    pub(crate) whole_mac: bool,
     /// Address for the SOCKS5 proxy
     #[arg(long, default_value = "127.0.0.1:1080")]
     pub(crate) socks_listen: String,
@@ -334,6 +330,15 @@ pub(crate) struct RelayArgs {
         value_parser = clap::builder::FalseyValueParser::new()
     )]
     pub(crate) express_pages: bool,
+    /// Chromium that runs the scripts of Express pages which are blank without them (Linux only)
+    #[arg(
+        long,
+        env = "SKYMUX_EXPRESS_BROWSER",
+        help_heading = "Access",
+        value_name = "PROGRAM",
+        requires = "express_pages"
+    )]
+    pub(crate) express_browser: Option<PathBuf>,
     /// Extra certificate authority for edge requests (needs --allow-edge-tls)
     #[arg(long, help_heading = "Access", hide_short_help = true)]
     pub(crate) edge_ca_cert: Option<PathBuf>,
@@ -431,6 +436,22 @@ pub(crate) enum Cmd {
     /// With no arguments, uses the saved relay, or goes without one if none is saved.
     Connect(ConnectArgs),
 
+    /// Measure this Wi-Fi: delay, lost packets, speed and open ports
+    ///
+    /// Takes about a minute and up to 35 MB. Works without a relay, and keeps the result only on this
+    /// computer. It contacts test servers run by Cloudflare, Google and GitHub.
+    Record {
+        /// Something to remember it by, such as the airline and flight
+        #[arg(long)]
+        note: Option<String>,
+        /// Show the records you have instead of making one
+        #[arg(long, conflicts_with = "note")]
+        list: bool,
+        /// Print every measurement as JSON
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Remove the saved relay and its token from this computer
     Forget,
 
@@ -463,56 +484,6 @@ pub(crate) enum Cmd {
     MacosProxy {
         #[command(subcommand)]
         action: MacosProxyAction,
-    },
-
-    /// High-speed native Rust HTTP/1.1 origin for throughput & concurrency benchmarks
-    BenchOrigin {
-        /// Address to listen on
-        #[arg(long, default_value = "127.0.0.1:19999")]
-        listen: String,
-    },
-
-    /// High-speed native Rust SOCKS5 load generator (throughput & concurrent stream fanout)
-    BenchLoad {
-        #[arg(long)]
-        socks: String,
-        #[arg(long)]
-        origin_host: String,
-        #[arg(long)]
-        origin_port: u16,
-        #[arg(long, default_value = "/bulk8m")]
-        path: String,
-        #[arg(long, default_value_t = 8)]
-        concurrency: usize,
-        #[arg(long, default_value_t = 8)]
-        requests: usize,
-    },
-
-    /// Run SkyMux on Replit (geo-demo, demo, or relay-ws) with allowlisted Preview gateway
-    ReplitRun {
-        /// Preview listen port in 1..=65535 (overrides PORT env var; defaults to 5000)
-        #[arg(long, value_parser = parse_nonzero_port)]
-        port: Option<u16>,
-        /// geo-demo, demo or relay-ws
-        #[arg(long, env = "SKYMUX_MODE")]
-        mode: Option<String>,
-    },
-
-    /// Run the 18-part automated adversarial security judge (mTLS, SSRF, OOM, CSRF, LAN auth, static checks)
-    SecurityCheck,
-
-    /// Run the compiled C-FFI harness against an ephemeral mTLS relay
-    FfiCheck {
-        /// Compiled test program
-        #[arg(long, default_value = "/tmp/skymux_test_ffi")]
-        harness: PathBuf,
-    },
-
-    /// Run the pure-Rust 600 ms GEO satellite benchmark suite
-    EvalGeo {
-        /// Where to write the results
-        #[arg(long, default_value = "generated-artifacts/geo_eval.json")]
-        out: PathBuf,
     },
 }
 
@@ -604,6 +575,7 @@ mod tests {
             // The Mac app
             "skymux connect --direct --socks-listen 127.0.0.1:1080 --http-listen 127.0.0.1:8080 --control-listen 127.0.0.1:19840",
             "skymux connect --relay wss://r.example/mux --carriers 8 --control-listen 127.0.0.1:19840",
+            "skymux connect --whole-mac",
             "skymux macos-proxy on",
             // docs/self-hosting.md
             "skymux relay --listen 127.0.0.1:5000 --auth-token-file relay-token",

@@ -11,7 +11,7 @@ Apple may reject the app for this. Better answers to a rejection need engineerin
 ## What only the account owner can do
 
 1. **Enrol as an organization** in the Apple Developer Program. [Guideline 5.4](https://developer.apple.com/app-store/review/guidelines/) accepts VPN apps from organizations only.
-2. **Agree to the bundle IDs before the first upload**, because they can't change afterwards: `dev.skymux.app`, `dev.skymux.app.PacketTunnel` and the app group `group.dev.skymux.shared`. Xcode registers all three, with the Network Extensions, App Groups and Keychain Sharing capabilities, the first time `build-app.sh archive` runs.
+2. **Agree to the bundle IDs before the first upload**, because they can't change afterwards: `dev.skymux.app`, `dev.skymux.app.PacketTunnel`, `dev.skymux.app.ExpressAction` and the app group `group.dev.skymux.shared`. Xcode registers them all, with the Network Extensions, App Groups and Keychain Sharing capabilities, the first time `build-app.sh archive` runs.
 3. **Create the app** in App Store Connect and check that the name SkyMux is free.
 4. **Publish the privacy policy** at `/privacy` on the relay, and choose a support page.
 5. **Promise not to share data.** Guideline 5.4 says a VPN app may not "sell, use, or disclose to third parties any data for any purpose, and must commit to this in their privacy policy". The policy needs that sentence, and it must be true.

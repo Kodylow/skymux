@@ -116,7 +116,7 @@ One download, two QUIC connections, 20 Mbps:
 ### Cost
 
 - Stripped `skymux` binary: 11.8 MB without the feature, 13.1 MB with it.
-- On loopback, `skymux bench-load` (8 at a time, 24 downloads of 8 MB) moved about 540 MB/s over QUIC
+- On loopback, `skymux-dev bench-load` (8 at a time, 24 downloads of 8 MB) moved about 540 MB/s over QUIC
   and 1,000 MB/s over TCP. QUIC encrypts and acknowledges in user space, so expect more battery use.
 - About 850 lines of transport code, plus a UDP port to open on the relay.
 
@@ -182,7 +182,7 @@ reached over `wss://` it would also need:
 
 ## Reproducing the numbers
 
-`skymux eval-geo` cannot drop packets because it proxies TCP. `lossy_link` puts the client and relay
+`skymux-dev eval-geo` cannot drop packets because it proxies TCP. `lossy_link` puts the client and relay
 in separate network namespaces and forwards raw packets between them, with 300 ms each way, random
 loss in both directions, one round trip of queue, and an uplink a quarter as fast (at least 1 Mbps).
 It needs Linux, root, and `tcp_bbr` loaded. The first command lets it emulate a host without BBR, and

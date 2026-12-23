@@ -1,18 +1,15 @@
-//! Direct Mode's local proxies, and copying between an app and a site.
+//! How Direct Mode serves the local proxies: copying between an app and a site.
 
 use super::DirectAccelerator;
-use crate::proxy::http::{dial, handle_http, Body, HttpClient, PlainRequest};
-use crate::proxy::socks5::handle_socks5;
-use crate::proxy::{accept_loop, read_proxy_head, Route};
+use crate::app_stream::AppStream;
+use crate::proxy::http::{dial, Body, HttpClient, PlainRequest};
+use crate::proxy::{read_proxy_head, Route};
 use anyhow::Result;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
-use tracing::info;
+use tokio::net::TcpStream;
 
-const MAX_CONNS: usize = 512;
 const MIN_COPY_BUF: usize = 8 * 1024;
 const MAX_COPY_BUF: usize = 64 * 1024;
 
@@ -23,15 +20,15 @@ impl Route for DirectAccelerator {
         self.dial_hedged(host, port).await
     }
 
-    async fn tunnel(
+    async fn tunnel<S: AppStream>(
         self: Arc<Self>,
-        local: TcpStream,
+        local: S,
         early: Vec<u8>,
         conn: TcpStream,
         _host: &str,
         _port: u16,
     ) -> Result<()> {
-        let (local_rd, local_wr) = local.into_split();
+        let (local_rd, local_wr) = local.into_halves();
         let (site_rd, site_wr) = conn.into_split();
         // Both sides finish on their own: an app may stop sending and still be receiving.
         tokio::try_join!(
@@ -88,35 +85,6 @@ async fn pump(
             buf.resize(n * 2, 0);
         }
     }
-}
-
-pub async fn run_direct_listeners(
-    accel: Arc<DirectAccelerator>,
-    socks_listen: String,
-    http_listen: String,
-) -> Result<()> {
-    let socks_listener = TcpListener::bind(&socks_listen).await?;
-    let http_listener = TcpListener::bind(&http_listen).await?;
-    let slots = Arc::new(Semaphore::new(MAX_CONNS));
-
-    info!(
-        socks = %socks_listen,
-        http = %http_listen,
-        "SkyMux Direct Mode listeners active (local DNS cache + hedged TCP dialing)"
-    );
-
-    // Joined rather than spawned, so stopping this future also closes both listeners.
-    tokio::join!(
-        accept_loop(
-            socks_listener,
-            slots.clone(),
-            accel.clone(),
-            None,
-            handle_socks5
-        ),
-        accept_loop(http_listener, slots, accel, None, handle_http),
-    );
-    Ok(())
 }
 
 /// Send plain-HTTP requests to one server until the client finishes (`None`) or asks for a

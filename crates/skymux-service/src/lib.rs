@@ -1,0 +1,12 @@
+//! What a SkyMux relay offers besides tunnels: the website, paid passes and problem reports.
+
+pub mod billing;
+mod db;
+mod downloads;
+mod passes;
+mod public_tls;
+mod reports;
+mod service;
+mod web;
+
+pub use service::Service;

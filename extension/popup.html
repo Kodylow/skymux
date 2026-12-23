@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>SkyMux Read Ahead</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main>
+      <label class="row main">
+        <span class="title">Read ahead</span>
+        <input id="on" type="checkbox" role="switch" aria-describedby="about" />
+      </label>
+      <p id="about" role="status"></p>
+      <label class="row" id="site-row" hidden>
+        <span id="site"></span>
+        <input id="site-on" type="checkbox" role="switch" />
+      </label>
+      <dl>
+        <div class="row"><dt>Loaded ahead today</dt><dd id="loaded"></dd></div>
+        <div class="row"><dt>Of those, opened</dt><dd id="opened"></dd></div>
+        <div class="row"><dt>Data used</dt><dd id="data"></dd></div>
+      </dl>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

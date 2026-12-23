@@ -1,0 +1,126 @@
+//! Cuts a page into pieces, so that a client with an earlier copy gets only what changed.
+
+use skymux_proto::express::{piece_id, write_bar, write_known_piece, write_new_piece};
+use skymux_proto::express::{ExpressRequest, MAX_KNOWN_PIECES};
+use std::collections::HashMap;
+
+/// Marks where the client's bar goes. Comments in the page itself are removed.
+pub(super) const BAR_MARK: &str = "<!--skymux-bar-->";
+
+const MIN_PIECE: usize = 512;
+const MAX_PIECE: usize = 8 * 1024;
+/// Pieces end where this many bits of the running hash are zero: every 2 KB or so. Naming a piece
+/// costs the client about 16 bytes, and sending one costs the relay a few hundred.
+const CUT_BITS: u32 = 11;
+
+/// The pieces that the client has already.
+pub(super) struct Known(HashMap<u64, usize>);
+
+impl Known {
+    pub(super) fn new(req: &ExpressRequest) -> Self {
+        let ids = req.known.iter().take(MAX_KNOWN_PIECES);
+        Self(ids.enumerate().map(|(place, id)| (*id, place)).collect())
+    }
+
+    /// Append `content` to `out` as one piece.
+    pub(super) fn write(&self, content: &[u8], out: &mut Vec<u8>) {
+        match self.0.get(&piece_id(content)) {
+            Some(place) => write_known_piece(*place, out),
+            _ => write_new_piece(content, out),
+        }
+    }
+
+    /// Append the page's text and layout to `out`.
+    pub(super) fn write_page(&self, html: &[u8], out: &mut Vec<u8>) {
+        let mark = BAR_MARK.as_bytes();
+        let at = html.windows(mark.len()).position(|w| w == mark);
+        // A page without a body element gets its bar at the end.
+        let (before, after) = at.map_or((html, &[][..]), |at| {
+            (&html[..at], &html[at + mark.len()..])
+        });
+        self.write_text(before, out);
+        write_bar(out);
+        self.write_text(after, out);
+    }
+
+    fn write_text(&self, mut text: &[u8], out: &mut Vec<u8>) {
+        while !text.is_empty() {
+            let (piece, rest) = text.split_at(cut(text));
+            self.write(piece, out);
+            text = rest;
+        }
+    }
+}
+
+/// Length of the first piece of `text`. Where it ends depends on the bytes just before that point
+/// and not on their position, so an edit moves only the cuts near it.
+fn cut(text: &[u8]) -> usize {
+    let mut hash = 0u64;
+    for (i, byte) in text.iter().enumerate().take(MAX_PIECE) {
+        // Each step shifts older bytes towards the top, so 64 bytes on they are gone.
+        let mixed = (u64::from(*byte) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        hash = (hash << 1).wrapping_add(mixed);
+        if i + 1 >= MIN_PIECE && hash >> (u64::BITS - CUT_BITS) == 0 {
+            return i + 1;
+        }
+    }
+    text.len().min(MAX_PIECE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skymux_proto::express::{Piece, PieceReader};
+
+    fn send(html: &[u8], known: Vec<u64>) -> Vec<Piece> {
+        let req = ExpressRequest {
+            page_id: [0; 16],
+            have: None,
+            url: String::new(),
+            user_agent: String::new(),
+            accept_language: String::new(),
+            known,
+        };
+        let mut wire = Vec::new();
+        Known::new(&req).write_page(html, &mut wire);
+        let mut reader = PieceReader::default();
+        reader.add(&wire);
+        reader.take().unwrap()
+    }
+
+    #[test]
+    fn an_edit_costs_only_the_pieces_around_it() {
+        let story = |n: usize| format!("<p>Story {n}, number {} of the day.</p>", n * 7919);
+        let body: String = (0..3000).map(story).collect();
+        let old = format!("<html><body>{BAR_MARK}{body}</body>");
+        let first = send(old.as_bytes(), Vec::new());
+        assert!(first.contains(&Piece::Bar));
+        let had: Vec<Vec<u8>> = first
+            .into_iter()
+            .filter_map(|piece| match piece {
+                Piece::New(content) => Some(content),
+                _ => None,
+            })
+            .collect();
+        assert!(had.len() > 20 && had.iter().all(|p| p.len() <= MAX_PIECE));
+
+        let new = old
+            .replace("<body>", "<body><h1>Breaking</h1>")
+            .replace(&story(1500), "");
+        let known = had.iter().map(|p| piece_id(p)).collect();
+        let mut sent = 0;
+        let mut whole = Vec::new();
+        for piece in send(new.as_bytes(), known) {
+            match piece {
+                Piece::New(content) => {
+                    sent += content.len();
+                    whole.extend(content);
+                }
+                Piece::Known(place) => whole.extend_from_slice(&had[place]),
+                Piece::Bar => whole.extend_from_slice(BAR_MARK.as_bytes()),
+            }
+        }
+        assert!(whole == new.as_bytes());
+        assert!(sent < 4 * MAX_PIECE, "sent {sent} of {} bytes", new.len());
+    }
+}

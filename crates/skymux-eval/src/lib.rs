@@ -2,10 +2,12 @@ pub mod bench;
 pub(crate) mod curl;
 pub mod ffi_check;
 pub mod geo_sim;
+pub mod load;
 pub mod origin_fixtures;
 pub mod perf;
 pub mod preview;
 pub mod security_check;
+pub mod wifi_fixture;
 
 use anyhow::{anyhow, Context, Result};
 use std::net::TcpListener;
@@ -80,6 +82,16 @@ impl Drop for TempDir {
     }
 }
 
-pub fn current_exe_path() -> Result<PathBuf> {
-    std::env::current_exe().map_err(|e| anyhow!("failed to resolve current skymux executable: {e}"))
+/// The `skymux` program built next to this one.
+pub(crate) fn skymux_path() -> Result<PathBuf> {
+    let path =
+        std::env::current_exe()?.with_file_name(format!("skymux{}", std::env::consts::EXE_SUFFIX));
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(anyhow!(
+            "{} is missing; run `cargo build --workspace` with the same profile",
+            path.display()
+        ))
+    }
 }

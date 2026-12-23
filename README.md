@@ -12,7 +12,7 @@ On a simulated 600 ms satellite link, new secure connections through a relay sta
 
 On the same link, Direct Mode opens another connection to a site you just used in about 1.2 seconds instead of 1.8. First visits are not faster.
 
-These numbers come from a simulator, not a plane. SkyMux does not raise the speed of your Wi-Fi, and large downloads can be slower through a relay. [How we test, and how to repeat it](docs/benchmarks.md).
+These numbers come from a simulator, not a plane. SkyMux does not raise the speed of your Wi-Fi, and on a link that loses data, large downloads can be slower through a relay. [How we test, and how to repeat it](docs/benchmarks.md).
 
 ## Get started
 
@@ -54,7 +54,7 @@ cargo build --release --bin skymux
 
 This works without a relay. If you have one, connect to it once with a 6-digit code: `skymux connect 482-917 --relay https://relay.example.com`.
 
-Set your system or browser proxy to HTTP `127.0.0.1:8080`, or SOCKS5 `127.0.0.1:1080`. With a relay, open <http://127.0.0.1:19840> to see whether it is helping. If something doesn't work, run `skymux doctor`.
+Set your system or browser proxy to HTTP `127.0.0.1:8080`, or SOCKS5 `127.0.0.1:1080`. On a Mac, `skymux connect --whole-mac` does this for you. Open <http://127.0.0.1:19840> to see whether SkyMux is helping. If something doesn't work, run `skymux doctor`.
 
 ### iOS
 
@@ -62,7 +62,7 @@ There is no App Store version yet. To run it on your own iPhone you need a Mac w
 
 ### Just looking?
 
-`./target/release/skymux replit-run` runs SkyMux over a simulated satellite link. Open <http://127.0.0.1:5000/flight-deck> to watch it.
+Run `cargo build --release --bin skymux --bin skymux-dev`, then `./target/release/skymux-dev replit-run`. This runs SkyMux over a simulated satellite link. Open <http://127.0.0.1:5000/flight-deck> to watch it.
 
 ## Privacy
 
@@ -81,6 +81,7 @@ There is no App Store version yet. To run it on your own iPhone you need a Mac w
 
 - [How it works](docs/how-it-works.md)
 - [Run your own relay](docs/self-hosting.md)
+- [Read ahead in Chrome and Edge](docs/read-ahead.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Benchmarks](docs/benchmarks.md)
 - [Development](docs/development.md)

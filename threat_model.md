@@ -13,6 +13,8 @@ Cargo workspace:
 - `skymux-core` — the client carrier pool / scheduler / metrics.
 - `skymux-relay` — the ground relay (`skymux relay`: a WebSocket relay with a token, or mTLS with certificates) that
   performs the actual egress to the public internet.
+- `skymux-service` — the website, paid passes and problem reports that `skymux relay` adds to it.
+  The relay checks the operator token before it hands over an operator-only request.
 - `skymux-client` — local SOCKS5 (`:1080`), HTTP CONNECT (`:8080`), 1-RTT Zstd
   "Edge" accelerator, and a local **control API** (`:19840`) that backs the
   Flight Deck dashboard.
@@ -21,7 +23,7 @@ Cargo workspace:
 - `skymux-cli` — the `skymux` binary / subcommands.
 - `skymux-ffi` — C FFI surface for the mobile / macOS apps.
 
-On Replit, `scripts/replit-start.sh` runs `skymux replit-run`, which selects a
+On Replit, `scripts/replit-start.sh` runs `skymux-dev replit-run`, which selects a
 mode from `SKYMUX_MODE`/deployment env:
 - `geo-demo` (default) and `demo`: run a local relay+client simulation and expose
   only the allowlisted Flight Deck Preview gateway on `0.0.0.0:5000`. Proxy and
@@ -41,6 +43,9 @@ mode from `SKYMUX_MODE`/deployment env:
   operator token; rotate it and pair them again.
 - **Pass codes** (`SKYMUX-…`) — bearer credentials for the paid relay. The relay
   stores only a SHA-256 hash.
+- **Problem reports** — what people send from the apps, scrubbed of credentials and
+  stored without the sender's address. Kept in PostgreSQL when `DATABASE_URL` is set,
+  otherwise in memory. Deleted after 30 days, and only the 500 newest are kept.
 - **mTLS PKI** — CA + relay/client key pairs generated privately in `.cache/`.
 - **User tunneled traffic** — end-to-end TLS is preserved for `:1080`/`:8080`;
   the relay sees destination host/port (and, for Edge mode, terminates TLS to the
@@ -73,6 +78,10 @@ mode from `SKYMUX_MODE`/deployment env:
   bearer token plus TLS for the control API.
 - **Web page or app → `skymux://` links** — anyone can open one. The app only
   fills in a form from it, and the person decides whether to continue.
+- **Web page → read-ahead extension** — every page can choose its links, so a page can make
+  the browser load another page of the same site, which it could already do itself. The
+  extension takes nothing else from a page, never runs its code, and reads only the byte
+  counter from the control API.
 - **Relay → origin servers** — the SSRF boundary. `EgressPolicy` must block
   loopback, RFC1918, CGNAT, link-local/metadata, IPv6 ULA/link-local, and
   IPv4-mapped-IPv6 on both tunnel opens (`run_target_stream`) and edge requests
@@ -81,8 +90,10 @@ mode from `SKYMUX_MODE`/deployment env:
 ## Scan Anchors
 
 - Internet entry points: `crates/skymux-eval/src/preview/` (Preview gateway) and
-  `crates/skymux-relay/src/ws_http.rs` (`run_ws_relay`).
-- Relay sign-in: `trusted_proxy.rs`, `device_token.rs`, `pass_auth.rs`, `pairing.rs`, `auth.rs`.
+  `crates/skymux-relay/src/ws_http.rs` (`run_ws_relay`), which passes other HTTP requests to
+  `crates/skymux-service/src/service.rs`.
+- Relay sign-in: `trusted_proxy.rs`, `device_token.rs`, `pairing.rs`, `auth.rs`, and `passes.rs` in
+  `skymux-service`.
 - SSRF enforcement: `crates/skymux-net/src/egress.rs`, applied by
   `select_allowed_addr` in the relay's `stream.rs` and `edge.rs`, and by the
   client's `probe/`.
@@ -132,6 +143,14 @@ with no scripts, forms or network loads, and never passes on headers or a redire
 non-web address from the relay. It answers only requests whose `Host` is that address and
 which a browser marks as opening a document.
 
+A reader can save Express pages on the device. The relay stores nothing for this: an update
+names the pieces the device holds by 48-bit hashes, which tell the relay how much of the page the
+reader has seen before. Only a form on the client's own page, checked by its `Origin`, can save,
+update or remove a page. Files are readable by the user's account only. On a computer, any program
+of that user can read them or open the list. On a phone, where any app can open the local address,
+the list is served only to the SkyMux app; another app could still ask for one exact address and
+see from the answer whether it was saved.
+
 ### Elevation of Privilege / SSRF
 
 Every caller-influenced outbound connection from the relay, and every diagnostics
@@ -140,24 +159,64 @@ addresses without resolving again. That ordering is what defeats DNS rebinding. 
 default blind relay allows port 443 only; port 25 always needs an explicit
 opt-in.
 
+With `--express-browser`, off by default, the relay also runs the scripts of Express pages, in a
+headless Chromium started for one page and killed after it. Assume a page can take that browser
+over. Chromium's own sandbox is off, because it needs privileges a relay should not have, so the
+boundary is the jail in `express/browser/jail.rs`, which the kernel enforces on every process of
+the browser:
+
+- seccomp refuses every socket but a connected pair of streams, and so any network or local
+  service. It also refuses signals, tracing, new namespaces, io_uring, changing who may use a
+  file, slowing other processes and memory that outlives the browser.
+- It has no capabilities, even when the relay runs as root.
+- Landlock allows reading programs, libraries and fonts, and writing to a folder deleted after
+  the page. The relay's token, certificates, environment and memory are out of reach.
+- The browser asks the relay for everything over a pipe. The relay loads it like any other part
+  of a page: through `EgressPolicy`, with no cookies, at most 400 requests and 32 MiB per page.
+  What scripts ask for never goes to a private or loopback address, even with `--allow-private`
+  or `--allow-loopback`. Otherwise any website could read the relay's private network.
+- The relay measures the browser ten times a second and ends it above 400 threads, 512 MB of
+  memory in all, or 256 MB of disk. Free disk space and shared memory are measured for the whole
+  machine, so a page that uses them up can also end the browsers of others at that moment. Their
+  pages then open without scripts.
+
+What a page gains by taking the browser over is that page and what its scripts could ask for
+anyway. A flaw in the kernel's own code could still let it out, and only the listed system calls
+are refused. Between two measurements it can go well over its limits (a test reached 700 processes),
+so on a small server also give the relay limits of its own, such as systemd's `TasksMax` and
+`MemoryMax`. With those, set `OOMPolicy=continue` too, or systemd stops the relay when the kernel
+ends a browser. If the kernel cannot enforce the jail, the relay does not use the browser. The browser
+can read all of the folder it is installed in; the relay refuses one that holds its own working or
+home folder, but cannot know of keys kept elsewhere in it. A hostile page can also send requests of
+its choice to public sites from the relay's address. No reader's cookies or sign-in go with them.
+The result is cleaned like any other page, so it cannot run anything on the reader's device.
+
 ### Denial of Service
 
 Express pages cost the relay more than tunnels do. Each is limited to 20 seconds of
 loading, 4 MiB per file and 4 MiB sent, at most 32 are held at once, and page work uses at
-most one thread per core. The 32 are shared by everyone on the relay, so one person with
-a valid pass can use them up and deny Express, though not tunnels, to others.
+most one thread per core. A browser that runs scripts may use 512 MB. One
+runs per 512 MB of memory, behind the relay in priority, and is the first thing the kernel ends
+when memory runs out. The relay holds at most 32 MiB of answers for each. On a small relay one
+slow page can keep the only browser for 12 seconds, and other pages then open without scripts. One pass holds at most four of those pages, on all of its
+connections together. A client signed in with the operator's own token or a certificate
+gets four per connection, so such clients can still use up all 32 and deny Express, though
+not tunnels, to others.
 
 Request sizes, connection counts and the total time to send a request are bounded.
 Unauthenticated callers still share the relay's connection cap with signed-in users.
 
 ## Known Gaps
 
+- The read-ahead extension loads links before a person clicks them. It skips addresses and labels
+  that suggest an action, but a site that changes something on a plain, innocent-looking link would
+  be triggered.
 - The mTLS relay still backs off by address alone, so someone on the same cabin Wi-Fi
   can keep other devices from connecting by sending junk handshakes.
 - mTLS client certificates cannot be revoked individually, and generated certificates
   effectively never expire. Losing one means generating a new CA.
-- Direct Mode resolves names itself and applies no address policy. A website can point
-  its own name at a loopback address, and the browser cannot tell because it only sees
-  the proxy.
+- Direct Mode never connects to this device. It does follow a site name to a private address on
+  ports 80 and 443, because airline sign-in pages live there, so a website can point its own name
+  at a web server on the local network.
 - `--lan-share` credentials cross the cabin Wi-Fi in clear text (HTTP Basic, SOCKS5).
 - Any app on the same device can use the loopback proxy ports.

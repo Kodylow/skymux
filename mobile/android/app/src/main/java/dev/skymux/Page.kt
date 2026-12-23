@@ -1,6 +1,7 @@
 package dev.skymux
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -73,6 +74,26 @@ abstract class Page : Activity() {
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(this, getString(R.string.no_browser, url.substringBefore('#')), Toast.LENGTH_LONG).show()
         }
+    }
+
+    protected fun confirm(title: Int, text: Int, action: Int, onConfirm: () -> Unit) {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(text)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(action) { _, _ -> onConfirm() }
+            .show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(getColor(R.color.sky_danger))
+    }
+
+    protected fun turnOnBoostLabel(): Int =
+        if (CredentialStore(this).hasRelay()) R.string.turn_on_boost else R.string.get_boost
+
+    protected fun turnOnBoost() {
+        val store = CredentialStore(this)
+        if (!store.hasRelay()) return open(BoostActivity::class.java)
+        store.setMode(CredentialStore.MODE_RELAY)
+        startActivity(MainActivity.turnOnIntent(this))
     }
 
     protected fun copy(text: CharSequence) {

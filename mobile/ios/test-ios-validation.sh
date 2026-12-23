@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Test the SkyMux iPhone app.
 #   - Any system with Swift 5.9+: unit tests for pairing, credentials, states and the view model.
-#   - macOS with Xcode: also type-checks the app and the tunnel extension against the iOS SDK.
+#   - macOS with Xcode: also type-checks the app and its two extensions against the iOS SDK.
 # Extra arguments go to `swift test`.
 
 cd "$(dirname "$0")"
@@ -37,3 +37,8 @@ echo "==> Type-check the tunnel extension against the iOS SDK"
 typecheck -parse-as-library -application-extension -I FFIModule \
   PacketTunnelProvider.swift SkyMuxCredentialStore.swift \
   SkyMuxTunnelManager.swift SkyMuxTunnelSettings.swift
+
+echo "==> Type-check Open in Express against the iOS SDK"
+typecheck -parse-as-library -application-extension \
+  ExpressAction/ActionHandler.swift SkyMuxCredentialStore.swift SkyMuxExpress.swift \
+  SkyMuxNetworkCheck.swift SkyMuxTunnelManager.swift SkyMuxTunnelSettings.swift
