@@ -7,7 +7,7 @@ use super::policy::{
     MAX_UPSTREAM_RESPONSE_BYTES, NON_HTML_CSP,
 };
 use anyhow::{anyhow, Context, Result};
-use skymux_net::PerIpRateLimiter;
+use skymux_net::{Head, PerIpRateLimiter};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -126,6 +126,7 @@ async fn read_preview_http_request(
     let deadline = Instant::now() + timeout;
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
+    let mut head = None;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -136,36 +137,29 @@ async fn read_preview_http_request(
             break;
         }
         buf.extend_from_slice(&chunk[..n]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= MAX_PREVIEW_HEADER_BYTES {
+        head = Head::parse(&buf);
+        if head.is_some() || buf.len() >= MAX_PREVIEW_HEADER_BYTES {
             break;
         }
     }
     if buf.is_empty() {
         return Ok(None);
     }
-    let header_end_pos = buf.windows(4).position(|w| w == b"\r\n\r\n");
-    let header_end = header_end_pos.unwrap_or(buf.len());
-    let body_start = header_end_pos.map(|p| p + 4).unwrap_or(buf.len());
-    let req_head = String::from_utf8_lossy(&buf[..header_end]);
-    let mut lines = req_head.lines();
-    let Some(req_line) = lines.next() else {
-        return Ok(None);
-    };
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next().unwrap_or("").to_string();
-    let raw_target = parts.next().unwrap_or("").to_string();
-    let mut headers = Vec::new();
-    let mut content_len: usize = 0;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_string();
-            let val = v.trim().to_string();
-            if key.eq_ignore_ascii_case("content-length") {
-                content_len = val.parse::<usize>().unwrap_or(0).min(64 * 1024);
-            }
-            headers.push((key, val));
-        }
-    }
+    let head = head.ok_or_else(|| anyhow!("preview request headers are incomplete or too long"))?;
+    let (method, target) = head
+        .request()
+        .ok_or_else(|| anyhow!("malformed preview request"))?;
+    let (method, raw_target) = (method.to_string(), target.to_string());
+    let headers = head
+        .headers()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let content_len = head
+        .header("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(64 * 1024);
+    let body_start = head.body_start();
     while buf.len() < body_start + content_len {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {

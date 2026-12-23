@@ -411,6 +411,7 @@ impl Visit<'_> {
         };
         self.bytes += response.body.len();
         let headers: Vec<_> = response
+            .head
             .headers()
             .filter(|(name, value)| !is_about_transfer(name) && value.is_ascii())
             .map(|(name, value)| json!({ "name": name, "value": value }))

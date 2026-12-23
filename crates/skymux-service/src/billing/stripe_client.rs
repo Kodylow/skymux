@@ -3,7 +3,7 @@ use crate::public_tls;
 use anyhow::{anyhow, Context, Result};
 use ring::hmac;
 use rustls_pki_types::ServerName;
-use skymux_net::constant_time_eq;
+use skymux_net::{constant_time_eq, Head};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -227,25 +227,13 @@ async fn https_request(
             raw.extend_from_slice(&chunk[..n]);
         }
 
-        let header_end = raw
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .ok_or_else(|| anyhow!("Malformed HTTPS response from {host}"))?;
-        let head = String::from_utf8_lossy(&raw[..header_end]);
-        let status: u16 = head
-            .lines()
-            .next()
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|s| s.parse().ok())
+        let head =
+            Head::parse(&raw).ok_or_else(|| anyhow!("Malformed HTTPS response from {host}"))?;
+        let status = head
+            .status()
             .ok_or_else(|| anyhow!("Missing HTTP status code from {host}"))?;
-
-        let is_chunked = head.lines().any(|l| {
-            let ll = l.to_ascii_lowercase();
-            ll.starts_with("transfer-encoding:") && ll.contains("chunked")
-        });
-
-        let body_slice = &raw[header_end + 4..];
-        let decoded = if is_chunked {
+        let body_slice = &raw[head.body_start()..];
+        let decoded = if head.is_chunked() {
             decode_chunked_body(body_slice)?
         } else {
             body_slice.to_vec()

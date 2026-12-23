@@ -8,6 +8,7 @@ use crate::public_tls;
 use anyhow::{bail, ensure, Context, Result};
 use bytes::Bytes;
 use rustls_pki_types::ServerName;
+use skymux_net::Head;
 use skymux_relay::{HttpRequest, HttpResponse};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
@@ -275,33 +276,24 @@ where
     stream.write_all(request.as_bytes()).await?;
     stream.flush().await?;
     let mut raw = Vec::with_capacity(MAX_HEAD_BYTES);
-    let head_end = loop {
-        if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            break end;
+    let head = loop {
+        if let Some(head) = Head::parse(&raw) {
+            break head;
         }
         ensure!(raw.len() < MAX_HEAD_BYTES, "HTTP header is too long");
         ensure!(stream.read_buf(&mut raw).await? > 0, "no HTTP header");
     };
-    let head = std::str::from_utf8(&raw[..head_end])?;
-    let mut lines = head.split("\r\n");
-    let status = lines
-        .next()
-        .and_then(|line| line.split(' ').nth(1))
-        .context("no HTTP status")?;
-    let header = |name: &str| {
-        lines.clone().find_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            key.eq_ignore_ascii_case(name).then(|| value.trim())
-        })
-    };
-    match status {
-        "200" => {
-            let length: usize = header("content-length").context("no length")?.parse()?;
+    match head.status().context("no HTTP status")? {
+        200 => {
+            let length: usize = head
+                .header("content-length")
+                .context("no length")?
+                .parse()?;
             ensure!(
                 (1..=MAX_FILE_BYTES).contains(&length),
                 "bad length {length}"
             );
-            let mut file = raw.split_off(head_end + 4);
+            let mut file = raw.split_off(head.body_start());
             ensure!(file.len() <= length, "more data than promised");
             let have = file.len();
             file.resize(length, 0);
@@ -309,8 +301,10 @@ where
             stream.read_exact(&mut file[have..]).await?;
             Ok(Answer::File(file.into()))
         }
-        "301" | "302" | "303" | "307" | "308" => {
-            let location = header("location").context("redirect without an address")?;
+        301 | 302 | 303 | 307 | 308 => {
+            let location = head
+                .header("location")
+                .context("redirect without an address")?;
             Ok(Answer::Redirect(location.to_string()))
         }
         other => bail!("GitHub answered {other}"),

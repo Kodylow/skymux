@@ -2,6 +2,7 @@
 
 use anyhow::{anyhow, Result};
 use serde::de::DeserializeOwned;
+use skymux_net::Head;
 use skymux_proto::api::{Health, RELAY_SERVICE, TUNNEL_PATH};
 use std::fmt;
 use std::net::IpAddr;
@@ -327,57 +328,30 @@ where
     parse_response(&raw).ok_or(HttpError::NotHttp { at })
 }
 
-struct Head<'a> {
-    status: u16,
-    content_length: Option<usize>,
-    chunked: bool,
-    body: &'a [u8],
-}
-
-fn split_head(raw: &[u8]) -> Option<Head<'_>> {
-    let end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let text = std::str::from_utf8(&raw[..end]).ok()?;
-    let mut lines = text.split("\r\n");
-    let status_line = lines.next()?;
-    if !status_line.starts_with("HTTP/1.") {
-        return None;
-    }
-    let mut head = Head {
-        status: status_line.split(' ').nth(1)?.parse().ok()?,
-        content_length: None,
-        chunked: false,
-        body: &raw[end + 4..],
-    };
-    for (name, value) in lines.filter_map(|l| l.split_once(':')) {
-        if name.eq_ignore_ascii_case("content-length") {
-            head.content_length = value.trim().parse().ok();
-        } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            head.chunked = value.to_ascii_lowercase().contains("chunked");
-        }
-    }
-    Some(head)
-}
-
 fn is_complete(raw: &[u8]) -> bool {
-    split_head(raw).is_some_and(|h| {
-        matches!(h.status, 101 | 204 | 304)
-            || if h.chunked {
-                h.body.ends_with(b"0\r\n\r\n")
+    Head::parse(raw).is_some_and(|head| {
+        let body = &raw[head.body_start()..];
+        matches!(head.status(), Some(101 | 204 | 304))
+            || if head.is_chunked() {
+                body.ends_with(b"0\r\n\r\n")
             } else {
-                h.content_length.is_some_and(|len| h.body.len() >= len)
+                head.header("content-length")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .is_some_and(|length| body.len() >= length)
             }
     })
 }
 
 fn parse_response(raw: &[u8]) -> Option<HttpResponse> {
-    let head = split_head(raw)?;
-    let body = if head.chunked {
-        dechunk(head.body)
+    let head = Head::parse(raw)?;
+    let body = &raw[head.body_start()..];
+    let body = if head.is_chunked() {
+        dechunk(body)
     } else {
-        head.body.to_vec()
+        body.to_vec()
     };
     Some(HttpResponse {
-        status: head.status,
+        status: head.status()?,
         body: String::from_utf8_lossy(&body).into_owned(),
     })
 }
