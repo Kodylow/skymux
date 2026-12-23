@@ -22,6 +22,9 @@ pub(crate) enum ExpressRoute {
     /// A sealed service behind the relay, which proves that nobody can look into it. Nothing goes
     /// to the relay instead when the proof fails.
     Sealed(Arc<SealedExpress>),
+    /// The sealed service if the relay has one, and otherwise the relay. Once the relay has offered
+    /// one, nothing goes to the relay instead here either.
+    SealedIfOffered(Arc<CarrierPool>, Arc<SealedExpress>),
 }
 
 enum PageStream {
@@ -31,13 +34,35 @@ enum PageStream {
 
 impl ExpressRoute {
     async fn load(&self, request: &ExpressRequest) -> Result<PageStream, SealedError> {
-        Ok(match self {
-            Self::Relay(pool) => {
-                let payload = serde_json::to_vec(request).map_err(anyhow::Error::from)?;
-                PageStream::Relay(pool.open_express(payload.into()).await?)
+        let pool = match self {
+            Self::Relay(pool) => pool,
+            Self::SealedIfOffered(pool, _) if !pool.offers_sealed_express().await? => pool,
+            Self::Sealed(sealed) | Self::SealedIfOffered(_, sealed) => {
+                let page = sealed.load(request.clone()).await?;
+                return Ok(PageStream::Sealed(page.into()));
             }
-            Self::Sealed(sealed) => PageStream::Sealed(sealed.load(request.clone()).await?.into()),
-        })
+        };
+        let payload = serde_json::to_vec(request).map_err(anyhow::Error::from)?;
+        let stream = pool.open_express(payload.into()).await?;
+        Ok(PageStream::Relay(stream))
+    }
+
+    /// Whether the operator will be unable to read the next page. Waits for the relay if only a
+    /// connection can tell, and is `None` if there is none for some seconds.
+    pub(super) async fn will_be_sealed(&self) -> Option<bool> {
+        match self {
+            Self::SealedIfOffered(pool, _) => pool.offers_sealed_express().await.ok(),
+            Self::Relay(_) | Self::Sealed(_) => Some(self.is_sealed()),
+        }
+    }
+
+    /// Whether it is certain by now that the operator cannot read the next page.
+    pub(super) fn is_sealed(&self) -> bool {
+        match self {
+            Self::Relay(_) => false,
+            Self::Sealed(_) => true,
+            Self::SealedIfOffered(pool, _) => pool.has_offered_sealed_express(),
+        }
     }
 }
 

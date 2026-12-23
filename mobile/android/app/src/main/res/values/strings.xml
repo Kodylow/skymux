@@ -97,7 +97,7 @@
     <string name="express">Express pages</string>
     <string name="express_summary">Text first, for slow Wi‑Fi</string>
     <string name="express_share">Open in Express</string>
-    <string name="express_notice">Your server loads the page and sends one small copy, text first. It can read that page, so don\'t use this for private links. It never gets your sign-ins.</string>
+    <string name="express_notice">Your server loads the page and sends one small copy, text first. It can read that page unless the page says otherwise, so don\'t use this for private links. It never gets your sign-ins.</string>
     <string name="express_needs_boost">Express pages need Boost to be on.</string>
     <string name="express_no_link">There\'s no link in what you shared.</string>
     <string name="express_ready">Opens as one small copy, text first.</string>

@@ -2,14 +2,16 @@ use crate::auth::{Handshakes, WindowCounter};
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::{edge_error_frame, run_edge_request, OriginFetcher};
-use crate::express::{self, Owner};
+use crate::express;
 use crate::origin::EdgeUpstream;
+use crate::owner::Owner;
 use crate::session::{Membership, Opened, Sessions};
 use crate::stream::run_target_stream;
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use rustls::ServerConfig;
 use skymux_net::{tune_tcp_stream, HostCongestionControl};
+use skymux_proto::express::SEALED_HOST;
 use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, PROTO_MAGIC};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -339,6 +341,16 @@ where
                     match (opened, open) {
                         // Frames that follow at once wait in the stream while it connects.
                         (Opened::New(stream), Some(open)) => {
+                            let slot = if open.host == SEALED_HOST {
+                                let Some(slot) = sessions.sealed.enter(&owner) else {
+                                    session.end(sid);
+                                    outbox.send(Frame::rst(sid));
+                                    continue;
+                                };
+                                Some(slot)
+                            } else {
+                                None
+                            };
                             let work = run_target_stream(
                                 stream,
                                 open.host,
@@ -346,7 +358,10 @@ where
                                 config.clone(),
                                 dns_cache.clone(),
                             );
-                            session.run(sid, work);
+                            session.run(sid, async move {
+                                let _slot = slot;
+                                work.await;
+                            });
                         }
                         (Opened::Refused, _) => outbox.send(Frame::rst(sid)),
                         _ => {}

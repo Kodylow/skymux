@@ -21,6 +21,7 @@ ring.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 socket2.workspace = true
 tokio.workspace = true
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["ring", "std"] }
@@ -30,7 +31,6 @@ webpki-roots.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
-serde_json.workspace = true
 # Path only, because skymux-eval depends on this crate: Cargo leaves such a dependency out when it
 # publishes.
 skymux-eval = { path = "../skymux-eval" }

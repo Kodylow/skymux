@@ -97,3 +97,19 @@ fn damaged_documents_are_refused() {
         }
     }
 }
+
+/// An unreadable list, or a test's root certificate in it, would go out to every device.
+#[test]
+fn the_published_list_is_amazons_or_empty() {
+    let list: serde_json::Value =
+        serde_json::from_str(include_str!("../src/sealed_images.json")).unwrap();
+    let images = list["images"].as_array().unwrap();
+    let trust = EnclaveTrust::released();
+    assert_eq!(trust.is_none(), images.is_empty());
+    assert!(trust.is_none_or(|trust| trust.is_aws()));
+    for image in images {
+        // `scripts/check-sealed-images.sh` builds the image from there again.
+        let commit = image["commit"].as_str().unwrap();
+        assert!(commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+}

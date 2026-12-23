@@ -17,7 +17,7 @@ use serde::Serialize;
 use skymux_net::{constant_time_eq, tune_tcp_stream, Head, HostCongestionControl};
 use skymux_proto::api::{
     ClaimCode, ClaimRefused, Health, PairedDevice, CLAIM_CODE_PATH, HEALTH_PATH, ISSUE_CODE_PATH,
-    RELAY_SERVICE, TUNNEL_PATH,
+    RELAY_SERVICE, SEALED_HEADER, TUNNEL_PATH,
 };
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Once};
@@ -25,7 +25,7 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
-use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tracing::{debug, info, warn};
 
@@ -218,13 +218,17 @@ impl WsRelay {
         drop(token);
         let is_guest = guest.is_some();
         #[allow(clippy::result_large_err)]
-        let authorize = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
+        let authorize = |req: &Request, mut resp: Response| -> Result<Response, ErrorResponse> {
             let authorization = req
                 .headers()
                 .get("authorization")
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
             if is_guest || self.is_ours(authorization) {
+                if self.config.sealed_express.is_some() {
+                    resp.headers_mut()
+                        .insert(SEALED_HEADER, HeaderValue::from_static("1"));
+                }
                 return Ok(resp);
             }
             let mut err = ErrorResponse::new(None);
@@ -331,7 +335,8 @@ impl WsRelay {
                     ok: true,
                     service: RELAY_SERVICE.into(),
                     zero_knowledge: self.config.zero_knowledge,
-                    express_pages: self.config.express_pages,
+                    express_pages: self.config.express_pages
+                        || self.config.sealed_express.is_some(),
                 },
                 congestion_control: &self.congestion_control,
             },

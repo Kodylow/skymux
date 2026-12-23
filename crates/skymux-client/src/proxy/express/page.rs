@@ -57,10 +57,14 @@ fn bar(url: &Url, start: &str, end: &str) -> String {
 }
 
 /// The bar on a page that comes from the relay now.
-pub(super) fn live_bar(url: &Url, can_save: bool) -> String {
+pub(super) fn live_bar(url: &Url, can_save: bool, is_sealed: bool) -> String {
     let save = escape(&local_link("/save", url.as_str()));
     let save = format!(" &nbsp; <a {LINK} href=\"{save}\">Save for the flight</a>");
-    let start = "Express page, loaded without your sign-in.";
+    let start = if is_sealed {
+        "Express page, loaded without your sign-in. The SkyMux server's operator can't read it."
+    } else {
+        "Express page, loaded without your sign-in."
+    };
     bar(url, start, if can_save { &save } else { "" })
 }
 

@@ -43,6 +43,38 @@ impl CarrierPool {
         Ok(stream)
     }
 
+    /// Whether the relay has a sealed service for Express pages. The relay says so as it accepts a
+    /// connection, so this waits for one.
+    pub async fn offers_sealed_express(&self) -> Result<bool> {
+        self.wait_for_carrier().await?;
+        Ok(self.has_offered_sealed_express())
+    }
+
+    /// The same as far as it is known now.
+    pub fn has_offered_sealed_express(&self) -> bool {
+        *self.offers_sealed_express.borrow()
+    }
+
+    /// Returns once the relay has said that it has a sealed service, which may be never.
+    pub async fn sealed_express_offered(&self) {
+        let mut offered = self.offers_sealed_express.subscribe();
+        // The sender lives as long as `self`.
+        let _ = offered.wait_for(|offered| *offered).await;
+    }
+
+    /// Returns once there is a healthy carrier, without hurrying anything along.
+    pub async fn connected(&self) {
+        loop {
+            let ready = self.carriers_changed.notified();
+            tokio::pin!(ready);
+            ready.as_mut().enable();
+            if self.pick_carrier(None).await.is_some() {
+                return;
+            }
+            ready.await;
+        }
+    }
+
     /// The best healthy carrier, waiting for one to connect if there is none.
     async fn wait_for_carrier(&self) -> Result<Arc<Carrier>> {
         let deadline = Instant::now() + OPEN_DEADLINE;

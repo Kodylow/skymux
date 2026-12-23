@@ -2,7 +2,7 @@
 
 With normal [Express pages](how-it-works.md#express-pages), whoever runs the relay could read the pages. Sealed Express moves that work into an AWS Nitro Enclave: a locked part of a server that not even its owner can look into. Your device checks what runs inside before it sends an address.
 
-**It has not run on real hardware yet.** The check is tested against a proof that a real enclave signed. The image that an enclave runs has started in a simulated one, and loaded pages there. The speeds below come from a stand-in, which protects nothing. It is off by default, and the phone apps cannot use it yet.
+**It has not run on real hardware yet.** The check is tested against a proof that a real enclave signed. The image that an enclave runs has started in a simulated one, and loaded pages there. The speeds below come from a stand-in, which protects nothing. So no version of SkyMux believes a real image yet, and it is off everywhere.
 
 ## How it works
 
@@ -10,6 +10,8 @@ With normal [Express pages](how-it-works.md#express-pages), whoever runs the rel
 2. Your device connects to it through the relay, which passes on TLS that it cannot read.
 3. Your device sends a random challenge. The enclave's hardware signs an answer that names the program by its hashes and the key by its certificate.
 4. Your device checks that the signature leads to Amazon's root, that the answer is to its own challenge, that the certificate is the one on this connection, and that the program is on its list. If anything is wrong it sends nothing, and it never uses the readable Express instead.
+
+SkyMux [brings that list with each version](../deploy/enclave/README.md#let-devices-use-it), on phones and computers. If the list is not empty and the relay says that it has a sealed service, Express uses nothing else for as long as SkyMux runs, and the bar on each page says that the operator can't read it. A relay without a sealed service loads pages itself, and can read them.
 
 This happens before you open a page, and one checked connection always waits. So a page needs one round trip, as normal Express does.
 
@@ -28,6 +30,7 @@ So the operator learns about as much as from normal browsing through a relay. Hi
 
 It does not protect against:
 
+- **A relay that doesn't offer it.** The operator can turn sealed Express off, and then reads pages as with normal Express. The page's bar doesn't claim otherwise. To never load a page that way, start `skymux connect` with `--sealed-express` and a list of your own.
 - **Amazon, or a flaw in its hardware.** The proof is only as good as the company that signs it. In 2025 researchers broke similar protection in Intel and AMD chips with physical access to the server ([TEE.fail](https://tee.fail/)).
 - **A flaw or a back door in the program itself.** The proof says which program runs, not that it is good. So the code is public, and [anyone can build the image](../deploy/enclave/README.md#build-the-image) and get the same hashes. The page browser inside is the exception: it is a ready-made Chromium that Playwright distributes, checked by its hash but not built from source.
 - **Guessing from sizes.** The amount of data can hint at which page of a known site was opened.
@@ -66,6 +69,5 @@ An enclave has no network, only a socket to the server around it. `skymux sealed
 Still missing:
 
 - A run on real hardware, with its speed measured.
-- A safe way to get new hashes to devices with each release.
-- A fair limit for each person. The service cannot tell people apart, so one of them can take all of its 32 pages at once.
+- An image on the list that devices bring along, which needs that run first.
 - An image for Graviton servers, which would cost about half as much.

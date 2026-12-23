@@ -21,6 +21,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 - Sealed Express has an image for AWS Nitro Enclaves that anyone can rebuild to the same hashes, a
   bridge that connects it to the internet, and a trial on real hardware that removes itself. See
   [deploy/enclave](deploy/enclave/README.md).
+- Phones and computers use sealed Express by themselves when the relay has it and this version of
+  SkyMux knows its image. No image is listed yet, so nothing changes until one has run on real
+  hardware.
+- One person can no longer use up all of a sealed service: a relay gives each at most six connections.
 
 ### Faster
 

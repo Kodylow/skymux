@@ -1,5 +1,6 @@
 //! Where a page is built, and read from while it is.
 
+use crate::owner::Owner;
 use skymux_proto::express::ExpressReply;
 use std::time::Duration;
 use tokio::sync::{watch, Notify};
@@ -8,15 +9,6 @@ use tokio::sync::{watch, Notify};
 const RESUME_WINDOW: Duration = Duration::from_secs(30);
 /// Compressed bytes in one page.
 const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
-
-/// Whose page it is. Not an address, because everyone on a plane may share one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Owner {
-    /// The hash of a pass, which covers all of its carriers.
-    Pass(String),
-    /// A device signed in with the operator's own token or certificate.
-    Session(u64),
-}
 
 #[derive(Default)]
 pub(super) struct PageState {
