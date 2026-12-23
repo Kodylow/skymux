@@ -11,6 +11,11 @@
 #   echo tcp_bbr | sudo tee /etc/modules-load.d/skymux-relay.conf && sudo modprobe tcp_bbr
 #
 # If your server can't load it, remove the two sysctls lines below or the container won't start.
+#
+# To also let the relay load Express pages, which it can read, use the image tag `express`, set
+# mem_limit to 1g and pids_limit to 1024, and add this next to them:
+#
+#    tmpfs: ["/tmp:size=512m"]
 name: skymux-relay
 services:
   relay:

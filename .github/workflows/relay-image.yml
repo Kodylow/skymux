@@ -37,7 +37,9 @@ jobs:
         if: matrix.arch == 'amd64'
         run: shellcheck deploy/*.sh deploy/image/*
       - name: Build the image
-        run: docker build -f deploy/Dockerfile -t skymux-relay .
+        run: |
+          docker build -f deploy/Dockerfile -t skymux-relay .
+          docker build -f deploy/Dockerfile -t skymux-relay:express --target express .
 
       # For localhost, Caddy makes its own certificate, so this needs no domain name. The flags are
       # the ones deploy/install.sh uses.
@@ -53,8 +55,34 @@ jobs:
             exit 1
           fi
 
-      - name: Save the image
-        run: docker save skymux-relay | gzip > "skymux-relay-$ARCH.tar.gz"
+      - name: Check that the Express relay runs scripts
+        run: |
+          set -euo pipefail
+          docker run -d --name express -e SKYMUX_ADDRESS=localhost -p 9443:8443 \
+            --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+            --memory 1g --pids-limit 1024 --tmpfs /tmp:size=512m skymux-relay:express
+          for _ in $(seq 30); do
+            docker logs express 2>&1 | grep -q "Express can" && break
+            sleep 1
+          done
+          docker logs express 2>&1 | tee express.log
+          grep -q "Express can run scripts" express.log
+          curl -kfsS --retry 30 --retry-delay 1 --retry-all-errors https://localhost:9443/health
+
+      - name: Load live pages in the container (temporary)
+        run: |
+          docker image ls; cat /sys/kernel/security/lsm; uname -r
+          docker exec -d express sh -c 'skymux connect --relay http://127.0.0.1:8000 --auth-token-file /data/token --http-listen 127.0.0.1:8090 >/tmp/client.log 2>&1'
+          sleep 4
+          for page in https://docsify.js.org/ https://petstore.swagger.io/ https://todomvc.com/examples/react/dist/ https://www.delta.com/; do
+            docker exec express curl -s -m 60 -G -H "Sec-Fetch-Site: same-origin" -H "Sec-Fetch-Mode: navigate" -H "Sec-Fetch-Dest: document" -A "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36" --data-urlencode "url=$page" -o /tmp/page -w "$page %{http_code} %{time_total}s %{size_download} bytes\n" http://127.0.0.1:8090/page || true
+            docker exec express sh -c 'sed "s/<[^>]*>/ /g" /tmp/page | tr -s " \n" " " | cut -c1-500' || true
+          done
+          docker exec express sh -c 'cat /tmp/client.log; cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events' || true
+          docker logs express 2>&1 | tail -20
+
+      - name: Save the images
+        run: docker save skymux-relay:latest skymux-relay:express | gzip > "skymux-relay-$ARCH.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: skymux-relay-image-${{ matrix.arch }}
