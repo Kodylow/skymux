@@ -41,6 +41,15 @@ pub(super) fn local_link(path: &str, url: &str) -> String {
     format!("{path}?url={url}")
 }
 
+/// A button that asks the proxy to do something, about the page at `url` if there is one.
+pub(super) fn post_button(action: &str, url: &str, label: &str, name: &str) -> String {
+    let (url, name) = (escape(url), escape(name));
+    format!(
+        "<form action=\"{action}\" method=\"post\"><input type=\"hidden\" name=\"url\" value=\"{url}\">\
+         <button class=\"second\" aria-label=\"{name}\">{label}</button></form>"
+    )
+}
+
 pub(super) fn describe_age(age: Duration) -> String {
     let minutes = age.as_secs() / 60;
     let (n, unit) = match minutes {

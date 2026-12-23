@@ -9,6 +9,12 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- **SkyMux can pack for a flight by itself.** Turn on "Pack for me", and it keeps your saved pages
+  current on good Wi-Fi. If you allow it, it also saves the stories they link to and the front pages
+  of sites you open often. It is off by default, waits for Wi-Fi on phones unless you allow mobile
+  data, and shows the space it uses. The server can read the pages it loads. On an iPhone it packs
+  while SkyMux is on.
+- When an Express page can't load, "Load it later" fetches it as soon as there is a connection.
 - Switch back to the Boost server you used before, on Android and Mac, without a new code.
 - After a trip, Android and Mac show how long SkyMux was on and how many stuck connections it
   replaced. This stays on your device.
@@ -36,6 +42,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Faster
 
+- **A call no longer suffers from a download on the same Android phone.** SkyMux notices a call and
+  leaves room for it in both directions. On a simulated satellite link with a download running, the
+  call's added delay fell from about 200 ms to under 10 ms, and downloads slowed by about a fifth
+  while it lasted.
 - **The next Express page of a site costs less.** SkyMux remembers pieces of the site's recent pages
   for up to an hour, in memory only, and the relay skips the ones you already have.
 - **Pages keep their share of busy Wi-Fi.** When someone else on the same home, hotel or cafe Wi-Fi

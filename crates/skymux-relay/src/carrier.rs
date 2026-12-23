@@ -326,6 +326,7 @@ where
                 FrameType::Ack => outbox.acknowledge(frame.stream_id, frame.offset, frame.held()),
                 FrameType::LaneClosed => outbox.lane_closed(frame.stream_id, frame.offset),
                 FrameType::LaneStalled => outbox.lane_stalled(frame.stream_id, frame.offset),
+                FrameType::Call => outbox.call_changed(frame.offset),
                 FrameType::WindowUpdate => {
                     if let Some(stream) = session.get(frame.stream_id) {
                         stream.send.allow(frame.offset);

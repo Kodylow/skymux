@@ -13,11 +13,16 @@ import android.widget.ImageButton
 import android.widget.TextView
 import dev.skymux.R
 import dev.skymux.background.Components
+import dev.skymux.background.PackJobs
 import dev.skymux.engine.VpnState
 import dev.skymux.engine.canReachServer
 import dev.skymux.state.AppPrefs
+import dev.skymux.state.CredentialStore
 import dev.skymux.state.Engine
 import dev.skymux.state.Express
+import dev.skymux.state.LaterPage
+import dev.skymux.state.PackChoices
+import dev.skymux.state.PackList
 import dev.skymux.state.SavedPage
 import dev.skymux.state.SavedPages
 
@@ -35,11 +40,26 @@ class SavedPagesActivity : Page() {
     /** A shared link that still has to be saved. */
     private var link: String? = null
     private var shownPages: List<SavedPage>? = null
+    private var showsPacked = false
+    private var shownList: PackList? = null
+
+    /** The page being saved, whose stories may be wanted once it is here. */
+    private var isPicking = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setPage(R.layout.activity_saved, R.string.express)
         onTap(R.id.update_all) { SavedPages.updateAll(this) }
+        onTap(R.id.load_later) { loadLater() }
+        onTap(R.id.packed_row) {
+            showsPacked = !showsPacked
+            render()
+        }
+        onTap(R.id.remove_packed) {
+            confirm(R.string.remove_packed, R.string.remove_packed_text, R.string.remove) {
+                SavedPages.removePacked(this, ::arrangeJobs)
+            }
+        }
         if (savedInstanceState == null) SavedPages.forgetResult()
         val isShare = intent.action == Intent.ACTION_SEND
         link = when {
@@ -86,13 +106,26 @@ class SavedPagesActivity : Page() {
         val wanted = link ?: return
         if (SavedPages.isBusy) return
         link = null
+        isPicking = true
         SavedPages.save(this, wanted)
     }
+
+    private fun loadLater() {
+        val wanted = link ?: return
+        link = null
+        SavedPages.loadLater(this, wanted, onChanged = ::arrangeJobs)
+    }
+
+    private fun arrangeJobs(list: PackList) = PackJobs.arrange(this, list, soon = true)
 
     private fun render() {
         val state = SavedPages.state
         val pages = SavedPages.pages
         showResult(state)
+        if (isPicking && !SavedPages.isBusy) {
+            isPicking = false
+            if (state == SavedPages.State.Saved) SavedPages.packSoon(this, ::arrangeJobs)
+        }
         findViewById<TextView>(R.id.link).setTextOrHide(link)
         findViewById<TextView>(R.id.about).setTextOrHide(
             when {
@@ -107,11 +140,74 @@ class SavedPagesActivity : Page() {
         )
         showMainButton(!pages.isNullOrEmpty())
 
+        val hasAsked = pages.orEmpty().any { !it.isPacked }
         findViewById<View>(R.id.saved_title).show(pages != null)
-        findViewById<View>(R.id.saved_help).show(pages != null && pages.isEmpty())
+        findViewById<View>(R.id.saved_help).show(pages != null && !hasAsked)
         findViewById<View>(R.id.update_all).show(connected && !pages.isNullOrEmpty() && !SavedPages.isBusy)
-        if (pages != null && pages != shownPages) showPages(pages)
+        if (pages != null && pages != shownPages) {
+            shownPages = pages
+            val (packed, asked) = pages.partition { it.isPacked }
+            showPages(R.id.saved_pages, asked)
+            showPages(R.id.packed_pages, packed)
+        }
+        showPacking(pages.orEmpty().filter { it.isPacked })
+        // Turning on Boost is quicker, but there may be nothing to connect to.
+        findViewById<View>(R.id.load_later).show(!connected && link != null && CredentialStore(this).hasRelay())
     }
+
+    private fun showPacking(packed: List<SavedPage>) {
+        val list = SavedPages.packList
+        val canPack = list != null && (list.choices.isOn || CredentialStore(this).hasRelay())
+        findViewById<View>(R.id.packing).show(canPack)
+        findViewById<View>(R.id.packed).show(packed.isNotEmpty())
+        findViewById<RowView>(R.id.packed_row).summary = resources.getQuantityString(
+            R.plurals.packed_summary, packed.size, packed.size, size(packed.sumOf { it.bytes }),
+        )
+        findViewById<View>(R.id.packed_pages).show(showsPacked)
+        findViewById<View>(R.id.remove_packed).show(showsPacked)
+        if (list == null || list == shownList) return
+        shownList = list
+
+        val choices = list.choices
+        toggle(R.id.pack_row, R.id.pack_switch, choices.isOn) { choose(choices.copy(isOn = it)) }
+        toggle(R.id.links_row, R.id.links_switch, choices.links) { choose(choices.copy(links = it)) }
+        toggle(R.id.sites_row, R.id.sites_switch, choices.sites) { choose(choices.copy(sites = it)) }
+        toggle(R.id.mobile_row, R.id.mobile_switch, choices.mobileData) { choose(choices.copy(mobileData = it)) }
+        findViewById<View>(R.id.pack_choices).show(choices.isOn)
+        findViewById<TextView>(R.id.pack_state).setTextOrHide(
+            when {
+                !choices.isOn -> null
+                list.problem != null -> getString(R.string.pack_stopped, list.problem)
+                list.packedAtMs == 0L -> getString(R.string.pack_waiting)
+                else -> getString(
+                    R.string.pack_done, DateUtils.getRelativeTimeSpanString(list.packedAtMs), size(list.bytes),
+                )
+            },
+        )
+        showLater(list.later)
+    }
+
+    private fun choose(choices: PackChoices) = SavedPages.choose(this, choices, ::arrangeJobs)
+
+    private fun showLater(later: List<LaterPage>) {
+        findViewById<View>(R.id.later_title).show(later.isNotEmpty())
+        val list = findViewById<ViewGroup>(R.id.later_pages)
+        list.show(later.isNotEmpty())
+        list.removeAllViews()
+        later.forEach { page ->
+            val row = layoutInflater.inflate(R.layout.saved_page_row, list, false) as RowView
+            row.setTitle(page.url)
+            row.summary = page.problem ?: getString(R.string.later_waiting)
+            row.isClickable = false
+            row.findViewById<ImageButton>(R.id.remove_page).apply {
+                contentDescription = getString(R.string.remove_page, page.url)
+                setOnClickListener { SavedPages.forgetLater(this@SavedPagesActivity, page, ::arrangeJobs) }
+            }
+            list.addView(row)
+        }
+    }
+
+    private fun size(bytes: Long): String = Formatter.formatShortFileSize(this, bytes).replace(' ', '\u00A0')
 
     private fun showResult(state: SavedPages.State) {
         val problem = (state as? SavedPages.State.NotSaved)?.problem
@@ -158,9 +254,8 @@ class SavedPagesActivity : Page() {
         if (link != null) saveLink() else openWeb(Express.address(null))
     }
 
-    private fun showPages(pages: List<SavedPage>) {
-        shownPages = pages
-        val list = findViewById<ViewGroup>(R.id.saved_pages)
+    private fun showPages(id: Int, pages: List<SavedPage>) {
+        val list = findViewById<ViewGroup>(id)
         list.show(pages.isNotEmpty())
         list.removeAllViews()
         pages.forEach { page ->
@@ -170,7 +265,7 @@ class SavedPagesActivity : Page() {
                 R.string.saved_page_summary,
                 page.site,
                 DateUtils.getRelativeTimeSpanString(page.savedAtMs),
-                Formatter.formatShortFileSize(this, page.bytes).replace(' ', '\u00A0'),
+                size(page.bytes),
             )
             row.setOnClickListener {
                 if (VpnState.isOn) openWeb(Express.address(page.url)) else startActivity(Components.turnOn(this))

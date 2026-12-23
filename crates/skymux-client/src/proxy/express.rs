@@ -5,35 +5,41 @@
 //! gets the address, the browser's name and its languages, and never a cookie.
 //!
 //! A page can also be saved on this device. It then opens from here at once, with or without a
-//! connection, and SkyMux loads what changed while it is being read.
+//! connection, and SkyMux loads what changed while it is being read. A page that cannot load now can
+//! be asked for, and loads once there is a connection.
 
 mod address;
 mod find;
+mod pack_page;
 mod page;
 mod receive;
 mod recent;
 mod save;
 mod sealed;
 
-use crate::saved::{SavedPage, SavedPages, StoredPiece};
+use crate::pack_list::{pack_status, public_site, remove_packed, remove_page, Browser, PackList};
+use crate::saved::{PageKind, SavedPage, SavedPages, StoredPiece};
 use address::{read_address, relay_address, Address};
 use anyhow::Result;
-use page::{describe_age, escape, live_bar, local_link, notice, page_head, saved_bar, send_stored};
+use pack_page::{later_list, megabytes, pack_section, read_choices};
+use page::{
+    describe_age, escape, live_bar, local_link, notice, page_head, post_button, saved_bar,
+    send_stored,
+};
 use page::{KnownPieces, Output, PageWriter};
+use receive::receive_page;
 pub(crate) use receive::ExpressRoute;
-use receive::{receive_page, Reader};
 pub(crate) use recent::RecentPages;
-pub(crate) use save::save_page;
 pub use save::{is_page_saved, SaveError};
 use save::{on_disk, refresh};
-pub(crate) use sealed::SealedExpress;
+pub(crate) use save::{read_page_address, save_page};
 use skymux_proto::express::ExpressReply;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 use url::Url;
 
@@ -57,10 +63,11 @@ const NO_SERVER_SAVE: &str = "Saving and updating pages needs one. Saved pages s
 /// address, so a website cannot reach these pages by pointing its own name at this device.
 pub(super) fn is_for_us(target: &str, headers: &[String], local: SocketAddr) -> bool {
     let path = target.split('?').next().unwrap_or("");
-    if !matches!(
-        path,
-        "/" | "/page" | "/find" | "/save" | "/remove" | "/update"
-    ) {
+    let ours = [
+        "/", "/page", "/find", "/save", "/remove", "/update", "/later", "/forget", "/pack",
+        "/unpack",
+    ];
+    if !ours.contains(&path) {
         return false;
     }
     let host = header(headers, "host");
@@ -131,6 +138,13 @@ impl FormPage<'_> {
     }
 }
 
+fn browser(headers: &[String]) -> Browser {
+    Browser {
+        user_agent: header(headers, "user-agent").to_string(),
+        accept_language: header(headers, "accept-language").to_string(),
+    }
+}
+
 fn open_button(href: &str, label: &str) -> String {
     let href = escape(href);
     format!("<p><a class=\"button\" href=\"{href}\">{label}</a></p>")
@@ -149,19 +163,26 @@ fn search_button(typed: &str) -> String {
     )
 }
 
-/// A button that asks the proxy to do something, about the page at `url` if there is one.
-fn post_button(action: &str, url: &str, label: &str, name: &str) -> String {
-    let (url, name) = (escape(url), escape(name));
-    format!(
-        "<form action=\"{action}\" method=\"post\"><input type=\"hidden\" name=\"url\" value=\"{url}\">\
-         <button class=\"second\" aria-label=\"{name}\">{label}</button></form>"
-    )
+fn saved_list(pages: &[SavedPage]) -> String {
+    let (packed, asked_for): (Vec<_>, Vec<_>) = pages.iter().partition(|p| p.kind.is_packed());
+    let mut list = String::new();
+    if !asked_for.is_empty() {
+        let update = post_button("/update", "", "Update all", "Update all saved pages");
+        let rows = rows(&asked_for);
+        list = format!("<h2>Saved for your flight</h2><ul>{rows}</ul>{update}");
+    }
+    if !packed.is_empty() {
+        let bytes = megabytes(packed.iter().map(|page| page.bytes).sum());
+        list.push_str(&format!(
+            "<details><summary>Packed for you: {}, {bytes}</summary><ul>{}</ul></details>",
+            packed.len(),
+            rows(&packed)
+        ));
+    }
+    list
 }
 
-fn saved_list(pages: &[SavedPage]) -> String {
-    if pages.is_empty() {
-        return String::new();
-    }
+fn rows(pages: &[&SavedPage]) -> String {
     let rows = pages.iter().map(|page| {
         let (href, title) = (local_link("/page", &page.url), escape(&page.title));
         let (age, kb) = (describe_age(page.age()), page.bytes.div_ceil(1024));
@@ -176,11 +197,7 @@ fn saved_list(pages: &[SavedPage]) -> String {
             escape(&href)
         )
     });
-    format!(
-        "<h2>Saved for your flight</h2><ul>{}</ul>{}",
-        rows.collect::<String>(),
-        post_button("/update", "", "Update all", "Update all saved pages")
-    )
+    rows.collect()
 }
 
 fn redirect(to: &Url) -> String {
@@ -194,6 +211,8 @@ pub(crate) struct LocalPages {
     pub(crate) route: Option<ExpressRoute>,
     pub(crate) saved: Option<SavedPages>,
     pub(crate) recent: RecentPages,
+    /// Told when there may be something new to load.
+    pub(crate) list_changed: Arc<Notify>,
 }
 
 /// A request for the local proxy's own address.
@@ -205,15 +224,19 @@ pub(super) struct LocalRequest<'a> {
     pub(super) early: Vec<u8>,
 }
 
-fn find_url(form: &[u8]) -> String {
+fn find_field(form: &[u8], field: &str) -> Option<String> {
     url::form_urlencoded::parse(form)
-        .find(|(name, _)| name == "url")
-        .map_or(String::new(), |(_, value)| value.trim().to_string())
+        .find(|(name, _)| name == field)
+        .map(|(_, value)| value.trim().to_string())
 }
 
-/// Read the address in a form that one of the proxy's own pages sent. `None` when it came from
+fn find_url(form: &[u8]) -> String {
+    find_field(form, "url").unwrap_or_default()
+}
+
+/// Read a form that one of the proxy's own pages sent. `None` when it came from
 /// anywhere else: other sites may link to these pages, but not press their buttons.
-async fn read_form(local: &mut TcpStream, request: &LocalRequest<'_>) -> Result<Option<String>> {
+async fn read_form(local: &mut TcpStream, request: &LocalRequest<'_>) -> Result<Option<Vec<u8>>> {
     let host = header(request.headers, "host");
     let origin = header(request.headers, "origin");
     let len = header(request.headers, "content-length").parse::<usize>();
@@ -225,7 +248,7 @@ async fn read_form(local: &mut TcpStream, request: &LocalRequest<'_>) -> Result<
     let have = form.len().min(len);
     form.resize(len, 0);
     tokio::time::timeout(FORM_TIMEOUT, local.read_exact(&mut form[have..])).await??;
-    Ok(Some(find_url(&form)))
+    Ok(Some(form))
 }
 
 impl LocalPages {
@@ -263,7 +286,9 @@ impl LocalPages {
             }
         } else {
             match (read_form(&mut local, &request).await?, &self.saved) {
-                (Some(url), Some(saved)) => self.change(saved, path, &url, request.headers).await?,
+                (Some(form), Some(saved)) => {
+                    self.change(saved, path, &form, request.headers).await?
+                }
                 _ => None,
             }
         };
@@ -275,15 +300,15 @@ impl LocalPages {
     /// The page at `/`, which also reports what a button did.
     async fn home(&self, title: &str, message: &str) -> String {
         let listed = self.saved.as_ref().filter(|saved| saved.is_listed());
-        let pages = match listed {
-            Some(saved) => on_disk(saved, |s| s.list()).await,
-            None => Ok(Ok(Vec::new())),
+        let list = match listed {
+            Some(saved) => self.lists(saved).await.unwrap_or_default(),
+            None => String::new(),
         };
         FormPage {
             status: "200 OK",
             title,
             message,
-            list: saved_list(&pages.ok().and_then(Result::ok).unwrap_or_default()),
+            list,
             can_save: self.saved.is_some() && self.route.is_some(),
             is_sealed: self.is_sealed(),
             ..FormPage::default()
@@ -291,58 +316,110 @@ impl LocalPages {
         .render()
     }
 
+    /// Everything on this device, for a computer, where nobody else can open the local page.
+    async fn lists(&self, saved: &SavedPages) -> Result<String> {
+        let (pages, status) = on_disk(saved, |s| (s.list(), pack_status(s))).await?;
+        let (pages, status) = (pages?, status?);
+        let can_pack = self.route.is_some() || status.choices.is_on;
+        let pack = if can_pack {
+            pack_section(&status, self.is_sealed())
+        } else {
+            String::new()
+        };
+        Ok(saved_list(&pages) + &later_list(&status.later) + &pack)
+    }
+
+    /// Change what SkyMux packs, and let it start on that.
+    async fn change_list(
+        &self,
+        saved: &SavedPages,
+        browser: Browser,
+        change: impl FnOnce(&mut PackList) + Send + 'static,
+    ) -> Result<()> {
+        let change = move |list: &mut PackList| {
+            list.browser = browser;
+            change(list);
+        };
+        on_disk(saved, |s| PackList::change(s, change)).await??;
+        self.list_changed.notify_one();
+        Ok(())
+    }
+
+    /// Count a visit to the site, if its reader allows that.
+    async fn note_visit(&self, saved: &SavedPages, url: &Url, browser: &Browser) -> Result<()> {
+        let Some(site) = public_site(url) else {
+            return Ok(());
+        };
+        let browser = browser.clone();
+        let noted = on_disk(saved, move |s| {
+            if !PackList::read(s).wants_visit(&site) {
+                return Ok(());
+            }
+            PackList::change(s, |list| {
+                list.browser = browser;
+                list.note_visit(&site);
+            })
+        });
+        Ok(noted.await??)
+    }
+
     /// Do what a button asks. `None` when there is no such button.
     async fn change(
         &self,
         saved: &SavedPages,
         path: &str,
-        url: &str,
+        form: &[u8],
         headers: &[String],
     ) -> Result<Option<String>> {
-        let agent = header(headers, "user-agent");
-        let language = header(headers, "accept-language");
+        let browser = browser(headers);
+        let url = &*find_url(form);
         Ok(Some(match (path, &self.route) {
             ("/save" | "/update", None) => {
                 self.home("Not connected to a SkyMux server", NO_SERVER_SAVE)
                     .await
             }
-            ("/save", Some(route)) => match save_page(route, saved, url, agent, language).await {
-                Ok(()) => {
-                    let Address::Express(url) = read_address(url) else {
-                        return Ok(None);
-                    };
-                    let action = open_button(&local_link("/page", url.as_str()), "Open it");
-                    FormPage {
-                        status: "200 OK",
-                        title: "Saved for the flight",
-                        message: "It opens here at once, even without Wi-Fi.",
-                        action,
+            ("/save", Some(route)) => {
+                match save_page(route, saved, url, PageKind::Picked, &browser).await {
+                    Ok(()) => {
+                        // It may link to stories.
+                        self.change_list(saved, browser, PackList::pack_soon)
+                            .await?;
+                        let Address::Express(url) = read_address(url) else {
+                            return Ok(None);
+                        };
+                        let action = open_button(&local_link("/page", url.as_str()), "Open it");
+                        FormPage {
+                            status: "200 OK",
+                            title: "Saved for the flight",
+                            message: "It opens here at once, even without Wi-Fi.",
+                            action,
+                            can_save: true,
+                            is_sealed: self.is_sealed(),
+                            ..FormPage::default()
+                        }
+                        .render()
+                    }
+                    Err(e) => FormPage {
+                        status: "502 Bad Gateway",
+                        title: "This page was not saved",
+                        message: &e.to_string(),
+                        typed: url,
                         can_save: true,
                         is_sealed: self.is_sealed(),
                         ..FormPage::default()
                     }
-                    .render()
+                    .render(),
                 }
-                Err(e) => FormPage {
-                    status: "502 Bad Gateway",
-                    title: "This page was not saved",
-                    message: &e.to_string(),
-                    typed: url,
-                    can_save: true,
-                    is_sealed: self.is_sealed(),
-                    ..FormPage::default()
-                }
-                .render(),
-            },
+            }
             ("/remove", _) if saved.is_listed() => {
                 let url = url.to_string();
-                match on_disk(saved, move |s| s.remove(&url)).await? {
+                match on_disk(saved, move |s| remove_page(s, &url)).await? {
                     Ok(_) => self.home("Page removed", HOME_MESSAGE).await,
                     Err(e) => self.home("Page not removed", &e.to_string()).await,
                 }
             }
             ("/update", Some(route)) if saved.is_listed() => {
-                let (updated, all) = update_all(route, saved, agent, language).await?;
+                let (updated, all) = update_all(route, saved, &browser).await?;
                 if updated == all {
                     self.home("Ready for your flight", "Every saved page is up to date.")
                         .await
@@ -353,6 +430,40 @@ impl LocalPages {
                     self.home("Some pages did not update", &message).await
                 }
             }
+            ("/later", _) => {
+                let Some(url) = read_page_address(url) else {
+                    return Ok(None);
+                };
+                self.change_list(saved, browser, |list| list.add_later(url))
+                    .await?;
+                let message = if saved.is_listed() {
+                    "It loads as soon as there is a connection, and is then kept on this device."
+                } else {
+                    "It loads as soon as there is a connection. Then you find it in the SkyMux app."
+                };
+                self.home("SkyMux will load that page", message).await
+            }
+            ("/forget", _) if saved.is_listed() => {
+                let url = url.to_string();
+                self.change_list(saved, browser, move |list| list.forget_later(&url))
+                    .await?;
+                self.home("Page removed", HOME_MESSAGE).await
+            }
+            ("/pack", _) if saved.is_listed() => {
+                let choices = read_choices(|name| find_field(form, name).is_some());
+                self.change_list(saved, browser, move |list| list.choose(choices))
+                    .await?;
+                let message = if choices.is_on {
+                    "SkyMux packs whenever the connection is good and it is on."
+                } else {
+                    "SkyMux no longer packs by itself. Pages it packed stay until you remove them."
+                };
+                self.home("Choices saved", message).await
+            }
+            ("/unpack", _) if saved.is_listed() => match on_disk(saved, remove_packed).await? {
+                Ok(()) => self.home("Packed pages removed", HOME_MESSAGE).await,
+                Err(e) => self.home("Pages not removed", &e.to_string()).await,
+            },
             _ => return Ok(None),
         }))
     }
@@ -381,16 +492,16 @@ impl LocalPages {
             }
             Address::Express(url) => url,
         };
-        let reader = Reader {
-            user_agent: header(headers, "user-agent").to_string(),
-            accept_language: header(headers, "accept-language").to_string(),
-        };
+        let browser = browser(headers);
         if let Some(saved) = &self.saved {
+            if let Err(e) = self.note_visit(saved, &url, &browser).await {
+                tracing::debug!(error = %e, "a visit was not counted");
+            }
             let key = relay_address(&url);
             if let Some((info, pieces)) = on_disk(saved, move |s| s.load(&key)).await? {
                 let copy = (info, pieces);
                 let head = page_head(header(headers, "host"));
-                self.open_saved(local, head, saved, &url, copy, &reader)
+                self.open_saved(local, head, saved, &url, copy, &browser)
                     .await?;
                 return Ok(None);
             }
@@ -404,8 +515,13 @@ impl LocalPages {
             is_sealed: self.is_sealed(),
             ..FormPage::default()
         };
+        let later = match &self.saved {
+            Some(_) => post_button("/later", url.as_str(), "Load it later", "Load it later"),
+            None => String::new(),
+        };
         let Some(route) = &self.route else {
-            let page = failure("This page is not saved", NO_SERVER);
+            let mut page = failure("This page is not saved", NO_SERVER);
+            page.action.push_str(&later);
             return Ok(Some(page.render()));
         };
         let bar = live_bar(&url, self.saved.is_some());
@@ -415,15 +531,15 @@ impl LocalPages {
         let had = recent.map_or(Vec::new(), |recent| recent.of(site));
         let known = KnownPieces::of(&had);
         let head = page_head(header(headers, "host"));
-        let browser = Output::Browser {
+        let output = Output::Browser {
             local,
             head,
             bar,
             seen: Vec::new(),
         };
-        let mut page = PageWriter::new(browser, known)?;
+        let mut page = PageWriter::new(output, known)?;
         let address = relay_address(&url);
-        let received = receive_page(&mut page, route, &address, &reader, GIVE_UP).await;
+        let received = receive_page(&mut page, route, &address, &browser, GIVE_UP).await;
         if let Some(recent) = recent {
             recent.add(site, page.into_seen());
         }
@@ -439,7 +555,11 @@ impl LocalPages {
                 "Whoever runs the server can turn it on. The full page still works.",
             )
             .render(),
-            ExpressReply::Failed { reason } => failure("This page did not load", reason).render(),
+            ExpressReply::Failed { reason } => {
+                let mut page = failure("This page did not load", reason);
+                page.action.push_str(&later);
+                page.render()
+            }
         }))
     }
 
@@ -451,14 +571,15 @@ impl LocalPages {
         saved: &SavedPages,
         url: &Url,
         (info, pieces): (SavedPage, Vec<StoredPiece>),
-        reader: &Reader,
+        browser: &Browser,
     ) -> Result<()> {
         let sent = send_stored(local, head, &pieces, &saved_bar(url, &info)).await;
         let Some(route) = self.route.as_ref().filter(|_| info.age() >= FRESH_FOR) else {
             return sent;
         };
         // Goes on if the reader has left, so that the next visit finds the new copy.
-        let text = match refresh(route, saved, relay_address(url), reader, pieces).await {
+        let text = match refresh(route, saved, relay_address(url), info.kind, browser, pieces).await
+        {
             Ok(false) => return sent,
             Ok(true) => {
                 let link = local_link("/page", url.as_str());
@@ -489,8 +610,7 @@ fn ask_to_save(typed: &str, is_sealed: bool) -> String {
 async fn update_all(
     route: &ExpressRoute,
     saved: &SavedPages,
-    user_agent: &str,
-    accept_language: &str,
+    browser: &Browser,
 ) -> Result<(usize, usize)> {
     let pages = on_disk(saved, |s| s.list()).await??;
     let all = pages.len();
@@ -498,10 +618,10 @@ async fn update_all(
     let mut updates = JoinSet::new();
     for page in pages {
         let (route, saved, slots) = (route.clone(), saved.clone(), slots.clone());
-        let (agent, language) = (user_agent.to_string(), accept_language.to_string());
+        let browser = browser.clone();
         updates.spawn(async move {
             let _slot = slots.acquire().await;
-            save_page(&route, &saved, &page.url, &agent, &language).await
+            save_page(&route, &saved, &page.url, page.kind, &browser).await
         });
     }
     let results = updates.join_all().await;

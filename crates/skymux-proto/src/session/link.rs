@@ -33,10 +33,19 @@ const FIRST_GAIN: f64 = 1.25;
 /// The same for the first round of each epoch. It empties the queue, so that the lowest round trip
 /// is that of the link and not of the link plus our own queue.
 const DRAIN_GAIN: f64 = 0.75;
+/// The same during a call, which waits in every queue we make. These steps are smaller, because each
+/// one too many can be heard.
+const CALL_GAIN: (f64, f64) = (0.6, 1.0);
+const CALL_STEP: f64 = 0.05;
+/// How much data may go out at once during a call. The rest is spread over time, because a burst
+/// makes the call wait even while the link is not full.
+const CALL_BURST: Duration = Duration::from_millis(10);
 /// How much more pages may have on the way than large transfers.
 const PAGE_SHARE: f64 = 1.25;
 /// Least that may be on the way, even if the link seems to hold less.
 pub(super) const MIN_WINDOW: usize = 32 * 1024;
+/// The same during a call.
+const CALL_MIN_WINDOW: usize = 2 * MIN_PIECE;
 /// What may be on the way while nothing is known about the link. At 0.36 Mbps it already takes
 /// 1.5 s to arrive.
 pub(super) const FIRST_WINDOW: usize = 64 * 1024;
@@ -93,6 +102,10 @@ pub(super) struct Link {
     /// Between `MIN_GAIN` and `MAX_GAIN`.
     gain: f64,
     share: Share,
+    /// A call is on, so stay out of its way.
+    call: bool,
+    /// When the link has carried everything sent so far, going by its speed.
+    carried_at: Instant,
     /// See [`bulk_limit`](Self::bulk_limit). Only an acknowledgement changes it, and every piece
     /// that goes out asks for it.
     limit: usize,
@@ -132,7 +145,34 @@ impl Link {
             rates: VecDeque::new(),
             gain: FIRST_GAIN,
             share: Share::new(),
+            call: false,
+            carried_at: now,
             limit: FIRST_WINDOW,
+        }
+    }
+
+    pub(super) fn in_call(&self) -> bool {
+        self.call
+    }
+
+    pub(super) fn set_call(&mut self, on: bool) {
+        self.call = on;
+        // Whatever waits in a queue now goes first.
+        self.gain = if on { DRAIN_GAIN } else { FIRST_GAIN };
+        self.limit = self.work_out_limit();
+    }
+
+    /// When the next piece may go out. Without a call, that is always at once.
+    pub(super) fn next_piece_at(&self) -> Option<Instant> {
+        self.call.then(|| self.carried_at - CALL_BURST)
+    }
+
+    /// Notes that a new piece goes out.
+    pub(super) fn sends_piece(&mut self, bytes: usize, now: Instant) {
+        let rate = self.rate() * self.gain;
+        if self.call && rate > 0.0 {
+            let takes = Duration::from_secs_f64(bytes as f64 / rate);
+            self.carried_at = self.carried_at.max(now) + takes;
         }
     }
 
@@ -242,6 +282,17 @@ impl Link {
         self.queued_acks >= QUEUED_ACKS && self.queued_lanes.len() >= acked.lanes.min(QUEUED_LANES)
     }
 
+    /// How much longer than `min` a round trip may take before it counts as time in a queue.
+    fn little_wait(&self, min: Duration) -> Duration {
+        let rate = self.rate();
+        if !self.call || rate == 0.0 {
+            return (min / 8).max(PIECE_TIME);
+        }
+        // A few pieces on different carriers may meet.
+        let pieces = Duration::from_secs_f64((3 * MIN_PIECE) as f64 / rate);
+        (min / 16).max(pieces)
+    }
+
     fn start_round(&mut self, now: Instant) {
         self.round_start = now;
         self.round_bytes = 0;
@@ -252,15 +303,25 @@ impl Link {
     fn end_round(&mut self, now: Instant) {
         let rate = self.round_bytes as f64 / (now - self.round_start).as_secs_f64();
         let min = self.min_rtt();
-        let queued = |rtt| rtt > min + (min / 8).max(PIECE_TIME);
-        if self.round_rtt.is_some_and(queued) {
+        let queued = |rtt| rtt > min + self.little_wait(min);
+        // Held back by a low gain, a round says how little was sent rather than what fits. Only at
+        // the lowest one is the link itself what is slow.
+        let tells = !self.call || self.gain >= 1.0 || self.gain <= CALL_GAIN.0;
+        if self.call {
+            let step = if self.round_rtt.is_some_and(queued) {
+                -2.0 * CALL_STEP
+            } else {
+                CALL_STEP
+            };
+            self.gain = (self.gain + step).clamp(CALL_GAIN.0, CALL_GAIN.1);
+        } else if self.round_rtt.is_some_and(queued) {
             self.gain = (self.gain * 0.85).max(MIN_GAIN);
         } else if self.round_full && !self.starting {
             self.gain = (self.gain + 0.25).min(MAX_GAIN);
         }
         self.draining = false;
         // A round with little to send says nothing, unless it was faster than what is known.
-        if self.round_full || self.rates.len() >= 2 && rate > self.rate() {
+        if self.round_full && tells || self.rates.len() >= 2 && rate > self.rate() {
             self.rates.push_back(rate);
             if self.rates.len() > RATE_ROUNDS {
                 self.rates.pop_front();
@@ -303,14 +364,19 @@ impl Link {
     }
 
     fn work_out_limit(&self) -> usize {
+        let least = if self.call {
+            CALL_MIN_WINDOW
+        } else {
+            MIN_WINDOW
+        };
         let share = self.share.limit().filter(|_| self.min_rtt() < NEARBY);
         if let Some(limit) = share {
-            return limit.max(MIN_WINDOW);
+            return limit.max(least);
         }
         // What has arrived stays on the books until the other end reports it.
         let fits = self.rate() * (self.min_rtt() + ACK_DELAY).as_secs_f64();
         let gain = if self.draining { DRAIN_GAIN } else { self.gain };
-        let limit = ((fits * gain) as usize).max(MIN_WINDOW);
+        let limit = ((fits * gain) as usize).max(least);
         if self.starting || self.rates.len() < 2 {
             limit.max(self.window)
         } else {
@@ -320,6 +386,9 @@ impl Link {
 
     /// The same for pages. A queue that overflows costs them more than waiting here.
     pub(super) fn page_limit(&self) -> usize {
+        if self.call {
+            return self.bulk_limit();
+        }
         if self.starting && self.measured {
             return usize::MAX;
         }

@@ -2,9 +2,14 @@ use crate::marshal::{
     ascii_json, c_str_to_str, ffi_guard, free_c_string, into_raw_c_string, last_error_c_string,
     set_last_error,
 };
+use crate::pack;
 use crate::record;
 use crate::runtime;
-use skymux_client::{is_page_saved, SaveError, SavedPages, DEFAULT_PROBE_URL};
+use serde::Serialize;
+use skymux_client::{
+    change_pack_list, is_page_saved, pack_status, remove_page, SaveError, SavedPages,
+    DEFAULT_PROBE_URL,
+};
 use skymux_core::DeviceEvent;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::raw::c_char;
@@ -199,15 +204,105 @@ pub unsafe extern "C" fn skymux_saved_pages_json(dir: *const c_char) -> *mut c_c
         let Some(dir) = read_arg("dir", dir) else {
             return std::ptr::null_mut();
         };
-        let pages = SavedPages::new(dir).list().map_err(|e| e.to_string());
-        match pages.and_then(|p| serde_json::to_string(&p).map_err(|e| e.to_string())) {
-            Ok(json) => into_raw_c_string(ascii_json(&json)),
+        json_answer("cannot read saved pages", SavedPages::new(dir).list())
+    })
+}
+
+/// `value` as JSON, or NULL with an error that starts with `failure`.
+fn json_answer<T: Serialize, E: Into<anyhow::Error>>(
+    failure: &str,
+    value: Result<T, E>,
+) -> *mut c_char {
+    let json = value
+        .map_err(Into::into)
+        .and_then(|value| Ok(serde_json::to_string(&value)?));
+    match json {
+        Ok(json) => into_raw_c_string(ascii_json(&json)),
+        Err(e) => {
+            set_last_error(format!("{failure}: {e:#}"));
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Return what SkyMux packs in the folder `dir` by itself, and the pages that still have to load,
+/// as a newly allocated JSON object (free with `skymux_free_string`), or NULL on error. Works
+/// without a running engine.
+///
+/// # Safety
+/// `dir` must be NULL or a valid, NUL-terminated C string readable for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_pack_json(dir: *const c_char) -> *mut c_char {
+    ffi_guard("skymux_pack_json", std::ptr::null_mut(), || {
+        let Some(dir) = read_arg("dir", dir) else {
+            return std::ptr::null_mut();
+        };
+        json_answer(
+            "cannot read the packing list",
+            pack_status(&SavedPages::new(dir)),
+        )
+    })
+}
+
+/// Change what SkyMux packs in the folder `dir`. `change_json` is described in `skymux.h`. Returns
+/// 0, or non-zero on error. Works without a running engine; a running one acts on it at once.
+///
+/// # Safety
+/// Both arguments must be NULL or valid, NUL-terminated C strings readable for the duration of
+/// this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_pack_change(dir: *const c_char, change_json: *const c_char) -> i32 {
+    ffi_guard("skymux_pack_change", -99, || {
+        let (Some(dir), Some(change)) =
+            (read_arg("dir", dir), read_arg("change_json", change_json))
+        else {
+            return -1;
+        };
+        let change = serde_json::from_str(change).map_err(anyhow::Error::from);
+        match change.and_then(|change| change_pack_list(&SavedPages::new(dir), change)) {
+            Ok(()) => {
+                runtime::pack_list_changed();
+                0
+            }
             Err(e) => {
-                set_last_error(format!("cannot read saved pages: {e}"));
-                std::ptr::null_mut()
+                set_last_error(format!("cannot change the packing list: {e:#}"));
+                -2
             }
         }
     })
+}
+
+/// Load the pages that are due, over connections of its own. Blocks until they are stored, which
+/// can take minutes. Returns a newly allocated JSON object (free with `skymux_free_string`), or
+/// NULL on error.
+///
+/// # Safety
+/// Every pointer must be NULL or a valid, NUL-terminated C string readable for the duration of
+/// this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_pack(
+    config_json: *const c_char,
+    user_agent: *const c_char,
+    accept_language: *const c_char,
+    is_metered: i32,
+) -> *mut c_char {
+    ffi_guard("skymux_pack", std::ptr::null_mut(), || {
+        let (Some(config), Some(user_agent), Some(accept_language)) = (
+            read_arg("config_json", config_json),
+            read_arg("user_agent", user_agent),
+            read_arg("accept_language", accept_language),
+        ) else {
+            return std::ptr::null_mut();
+        };
+        let report = pack::run(config, user_agent, accept_language, is_metered != 0);
+        json_answer("cannot pack", report)
+    })
+}
+
+/// End the packing in progress. Pages that have arrived stay.
+#[no_mangle]
+pub extern "C" fn skymux_pack_stop() {
+    ffi_guard("skymux_pack_stop", (), pack::stop);
 }
 
 /// Return 1 when the page at `url` is saved in the folder `dir`, 0 when it is not, or a negative
@@ -238,7 +333,7 @@ pub unsafe extern "C" fn skymux_remove_saved_page(dir: *const c_char, url: *cons
         let (Some(dir), Some(url)) = (read_arg("dir", dir), read_arg("url", url)) else {
             return -1;
         };
-        match SavedPages::new(dir).remove(url) {
+        match remove_page(&SavedPages::new(dir), url) {
             Ok(_) => 0,
             Err(e) => {
                 set_last_error(format!("cannot remove the saved page: {e}"));
@@ -266,6 +361,15 @@ pub extern "C" fn skymux_network_event(event: i32) {
             _ => return,
         };
         runtime::device_event(event);
+    });
+}
+
+/// Tell the running engine whether data costs money on the current network. It packs pages by itself
+/// only after it was told so. Returns without blocking, and does nothing when the engine is stopped.
+#[no_mangle]
+pub extern "C" fn skymux_set_metered(is_metered: i32) {
+    ffi_guard("skymux_set_metered", (), || {
+        runtime::set_metered(is_metered != 0);
     });
 }
 
@@ -328,7 +432,7 @@ pub extern "C" fn skymux_stop() {
 }
 
 /// Free a string returned by `skymux_status_json`, `skymux_diagnostics_json`,
-/// `skymux_run_ab_probe`, `skymux_saved_pages_json`, `skymux_record_wifi`, or `skymux_last_error`.
+/// `skymux_run_ab_probe`, `skymux_saved_pages_json`, `skymux_pack_json`, `skymux_pack`, `skymux_record_wifi`, or `skymux_last_error`.
 ///
 /// # Safety
 /// `ptr` must be NULL or a pointer previously returned by this library
