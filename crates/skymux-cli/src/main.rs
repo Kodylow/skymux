@@ -1,6 +1,7 @@
 mod args;
 mod bench_doctor;
 mod config;
+mod direct;
 mod macos_proxy;
 mod pairing;
 mod private_file;
@@ -186,6 +187,11 @@ async fn main() -> Result<()> {
             }
             run_client_listeners(pool, listen_cfg).await?;
         }
+        Cmd::Direct {
+            socks_listen,
+            http_listen,
+            control_listen,
+        } => direct::run_direct(socks_listen, http_listen, control_listen).await?,
         Cmd::Doctor {
             relay,
             server_name,

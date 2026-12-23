@@ -253,6 +253,19 @@ pub(crate) enum Cmd {
         blackhole_watchdog: bool,
     },
 
+    /// Run Direct Mode: steadier Wi-Fi with no relay (local DNS cache + retried connections)
+    Direct {
+        /// Address for the SOCKS5 proxy (this computer only)
+        #[arg(long, default_value = "127.0.0.1:1080")]
+        socks_listen: String,
+        /// Address for the HTTP proxy (this computer only)
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        http_listen: String,
+        /// Address for the JSON status endpoint, such as 127.0.0.1:19840 (off by default)
+        #[arg(long)]
+        control_listen: Option<String>,
+    },
+
     /// Verify relay reachability, mTLS authentication, RTT, and kernel congestion control
     Doctor {
         #[arg(long)]
