@@ -35,14 +35,6 @@ const FULL_HELP: &str = concat!(
 Advanced
   keygen          Create certificates, for a relay that uses them instead of a token
 
-SkyMux development
-  eval-geo        Benchmark against a simulated 600 ms satellite link
-  bench-origin    Serve test files for benchmarks
-  bench-load      Generate load through a SOCKS5 proxy
-  security-check  Run the security tests
-  ffi-check       Run the C library tests
-  replit-run      Run the hosted preview
-
 Options
   -h, --help      Show help. Add it after any command
   -V, --version   Show the version
@@ -492,56 +484,6 @@ pub(crate) enum Cmd {
     MacosProxy {
         #[command(subcommand)]
         action: MacosProxyAction,
-    },
-
-    /// High-speed native Rust HTTP/1.1 origin for throughput & concurrency benchmarks
-    BenchOrigin {
-        /// Address to listen on
-        #[arg(long, default_value = "127.0.0.1:19999")]
-        listen: String,
-    },
-
-    /// High-speed native Rust SOCKS5 load generator (throughput & concurrent stream fanout)
-    BenchLoad {
-        #[arg(long)]
-        socks: String,
-        #[arg(long)]
-        origin_host: String,
-        #[arg(long)]
-        origin_port: u16,
-        #[arg(long, default_value = "/bulk8m")]
-        path: String,
-        #[arg(long, default_value_t = 8)]
-        concurrency: usize,
-        #[arg(long, default_value_t = 8)]
-        requests: usize,
-    },
-
-    /// Run SkyMux on Replit (geo-demo, demo, or relay-ws) with allowlisted Preview gateway
-    ReplitRun {
-        /// Preview listen port in 1..=65535 (overrides PORT env var; defaults to 5000)
-        #[arg(long, value_parser = parse_nonzero_port)]
-        port: Option<u16>,
-        /// geo-demo, demo or relay-ws
-        #[arg(long, env = "SKYMUX_MODE")]
-        mode: Option<String>,
-    },
-
-    /// Run the 18-part automated adversarial security judge (mTLS, SSRF, OOM, CSRF, LAN auth, static checks)
-    SecurityCheck,
-
-    /// Run the compiled C-FFI harness against an ephemeral mTLS relay
-    FfiCheck {
-        /// Compiled test program
-        #[arg(long, default_value = "/tmp/skymux_test_ffi")]
-        harness: PathBuf,
-    },
-
-    /// Run the pure-Rust 600 ms GEO satellite benchmark suite
-    EvalGeo {
-        /// Where to write the results
-        #[arg(long, default_value = "generated-artifacts/geo_eval.json")]
-        out: PathBuf,
     },
 }
 

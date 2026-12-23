@@ -67,10 +67,10 @@ sudo python3 eval/direct_bench.py after=target/release/examples/direct_proxy
 
 ## Quick check
 
-`skymux eval-geo` runs four requests per test on a 600 ms, 2.5 Mbps link. Its link is simpler than the one above, so use it to check that SkyMux works, not to compare download speeds.
+`skymux-dev eval-geo` runs four requests per test on a 600 ms, 2.5 Mbps link. Its link is simpler than the one above, so use it to check that SkyMux works, not to compare download speeds.
 
 ```bash
-./target/release/skymux eval-geo
+./target/release/skymux-dev eval-geo
 ```
 
 | Test | Median of each run |

@@ -18,7 +18,8 @@ For optimized builds while iterating, `cargo build --profile quick-release` rebu
 ## See it running
 
 ```bash
-./target/release/skymux replit-run
+cargo build --release --bin skymux --bin skymux-dev
+./target/release/skymux-dev replit-run
 ```
 
 This starts a relay, a client and a simulated satellite link, then serves the dashboard at <http://127.0.0.1:5000/flight-deck>.

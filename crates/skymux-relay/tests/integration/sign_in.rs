@@ -82,7 +82,7 @@ impl Relay {
         let issued = self
             .http("POST /pair/issue", OPERATOR_TOKEN, client, "")
             .await;
-        let code = json_body(&issued)["raw_code"].as_str().unwrap().to_string();
+        let code = json_body(&issued)["code"].as_str().unwrap().to_string();
         let claim = serde_json::json!({ "code": code }).to_string();
         let claimed = self.http("POST /pair/claim", "", client, &claim).await;
         json_body(&claimed)["auth_token"]

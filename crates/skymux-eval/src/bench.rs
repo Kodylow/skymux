@@ -1,4 +1,4 @@
-//! Pure-Rust GEO satellite benchmark suite (`skymux eval-geo`).
+//! Pure-Rust GEO satellite benchmark suite (`skymux-dev eval-geo`).
 //! Measures no SkyMux vs Direct Mode vs E2E-TLS SOCKS5 vs 1-RTT Zstd Edge over a 600 ms GEO link
 //! with carrier blackhole injection and writes JSON results to `generated-artifacts/geo_eval.json`.
 //!
@@ -8,7 +8,7 @@
 use crate::curl::curl_timed;
 use crate::geo_sim::{GeoLinkSimulator, LinkProfile};
 use crate::origin_fixtures::{generate_test_pki, OriginCluster};
-use crate::{current_exe_path, free_port, wait_port, TempDir};
+use crate::{free_port, skymux_path, wait_port, TempDir};
 use anyhow::{ensure, Result};
 use skymux_client::direct::DirectAccelerator;
 use skymux_client::{ClientListenConfig, Engine};
@@ -71,7 +71,7 @@ impl Burst {
 }
 
 pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
-    let exe = current_exe_path()?;
+    let exe = skymux_path()?;
     let td = TempDir::new("skymux-eval-", None)?;
     let pki_dir = td.path().join("pki");
     let origin_dir = td.path().join("origin");

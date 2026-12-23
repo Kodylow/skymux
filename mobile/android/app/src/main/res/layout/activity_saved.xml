@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <include
+        layout="@layout/message"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="0dp"
+        android:layout_marginBottom="16dp" />
+
+    <TextView
+        android:id="@+id/done"
+        style="@style/Text.Body.Strong"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="12dp"
+        android:accessibilityLiveRegion="polite"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/no_link"
+        style="@style/Text.Body.Strong"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="12dp"
+        android:text="@string/express_no_link"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/link"
+        style="@style/Text.Body.Strong"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="12dp"
+        android:ellipsize="end"
+        android:maxLines="3"
+        android:textDirection="ltr"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/about"
+        style="@style/Text.Body.Muted"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:accessibilityLiveRegion="polite" />
+
+    <Button
+        android:id="@+id/go"
+        style="@style/Button.Main"
+        android:layout_marginTop="24dp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/saved_title"
+        style="@style/Text.Title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:layout_marginBottom="12dp"
+        android:accessibilityHeading="true"
+        android:text="@string/saved_title"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/saved_help"
+        style="@style/Text.Body.Muted"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/saved_help"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/saved_pages"
+        style="@style/Card"
+        android:visibility="gone" />
+
+    <Button
+        android:id="@+id/update_all"
+        style="@style/Button.Quiet"
+        android:layout_marginTop="12dp"
+        android:text="@string/update_all"
+        android:visibility="gone" />
+</merge>

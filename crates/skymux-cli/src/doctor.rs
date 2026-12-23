@@ -10,6 +10,7 @@ use anyhow::{anyhow, Context, Result};
 use rustls_pki_types::ServerName;
 use serde::Serialize;
 use skymux_net::{build_client_tls_config, parse_server_name, tune_tcp_stream};
+use skymux_proto::api::HEALTH_PATH;
 use skymux_proto::{read_frame, write_frame, Frame, FrameType, PROTO_MAGIC};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -263,7 +264,7 @@ async fn check_token_relay(url: RelayUrl, token: Option<String>) -> Vec<Check> {
     const TOKEN: &str = "Relay token";
     let at = url.authority();
     let started = Instant::now();
-    let health = send(&url, "GET", "/health", &[], "").await;
+    let health = send(&url, "GET", HEALTH_PATH, &[], "").await;
     let took = started.elapsed().as_millis();
     let reached = match health {
         Ok(r) if is_relay_health(&r) => Check::ok(RELAY, format!("{at} answered in {took} ms")),

@@ -24,7 +24,7 @@ mod transport;
 mod web_control;
 
 use crate::origin_fixtures::{generate_test_pki, OriginCluster};
-use crate::{current_exe_path, TempDir};
+use crate::{skymux_path, TempDir};
 use anyhow::{anyhow, Result};
 use skymux_net::generate_mtls_pki;
 use std::path::{Path, PathBuf};
@@ -97,7 +97,7 @@ fn find_workspace_root() -> Result<PathBuf> {
 }
 
 pub async fn run_security_check() -> Result<()> {
-    let exe = current_exe_path()?;
+    let exe = skymux_path()?;
     let root = find_workspace_root()?;
     let td = TempDir::new("skymux-sec-", None)?;
     let pki_good = td.path().join("pki_good");

@@ -1,6 +1,6 @@
 //! Packet-level benchmark of the carriers over a lossy 600 ms link.
 //!
-//! `skymux eval-geo` proxies TCP, so it cannot drop packets. This harness puts the client and
+//! `skymux-dev eval-geo` proxies TCP, so it cannot drop packets. This harness puts the client and
 //! the relay in separate network namespaces and forwards raw IP packets between two TUN devices,
 //! so the kernel's TCP stack sees real loss, queueing and delay.
 //!

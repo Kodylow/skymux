@@ -23,7 +23,7 @@ Cargo workspace:
 - `skymux-cli` — the `skymux` binary / subcommands.
 - `skymux-ffi` — C FFI surface for the mobile / macOS apps.
 
-On Replit, `scripts/replit-start.sh` runs `skymux replit-run`, which selects a
+On Replit, `scripts/replit-start.sh` runs `skymux-dev replit-run`, which selects a
 mode from `SKYMUX_MODE`/deployment env:
 - `geo-demo` (default) and `demo`: run a local relay+client simulation and expose
   only the allowlisted Flight Deck Preview gateway on `0.0.0.0:5000`. Proxy and

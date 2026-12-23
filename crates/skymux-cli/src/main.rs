@@ -1,5 +1,4 @@
 mod args;
-mod bench;
 mod config;
 mod connect;
 mod doctor;
@@ -14,11 +13,8 @@ mod whole_mac;
 
 use anyhow::{anyhow, Context, Result};
 use args::{Cli, Cmd, RelayArgs};
-use bench::{run_bench_load, run_bench_origin};
 use clap::Parser;
-use config::{
-    build_relay_config, resolve_relay_ws_listen, resolve_replit_run_port, DEFAULT_CERT_RELAY_LISTEN,
-};
+use config::{build_relay_config, resolve_relay_ws_listen, DEFAULT_CERT_RELAY_LISTEN};
 use macos_proxy::handle_macos_proxy;
 use pairing::run_pair;
 use skymux_net::{build_server_tls_config, generate_mtls_pki};
@@ -58,7 +54,7 @@ fn main() -> ExitCode {
 fn init_logging(cmd: &Cmd) {
     // The servers log to stdout, as they always have: the Mac app doesn't drain stderr while
     // SkyMux runs, so logging there could fill the pipe and stall it.
-    let is_server = matches!(cmd, Cmd::Connect(_) | Cmd::Relay(_) | Cmd::ReplitRun { .. });
+    let is_server = matches!(cmd, Cmd::Connect(_) | Cmd::Relay(_));
     let default_level = if matches!(cmd, Cmd::Connect(_)) {
         "error"
     } else {
@@ -187,38 +183,6 @@ async fn run(cmd: Cmd) -> Result<()> {
             handle_macos_proxy(action)?;
         }
         Cmd::Pair(args) => run_pair(args).await?,
-        Cmd::BenchOrigin { listen } => run_bench_origin(&listen).await?,
-        Cmd::BenchLoad {
-            socks,
-            origin_host,
-            origin_port,
-            path,
-            concurrency,
-            requests,
-        } => {
-            run_bench_load(
-                &socks,
-                &origin_host,
-                origin_port,
-                &path,
-                concurrency,
-                requests,
-            )
-            .await?
-        }
-        Cmd::ReplitRun { port, mode } => {
-            let resolved_port = resolve_replit_run_port(port, std::env::var("PORT"))?;
-            skymux_eval::preview::run_replit_supervisor(resolved_port, mode).await?;
-        }
-        Cmd::SecurityCheck => {
-            skymux_eval::security_check::run_security_check().await?;
-        }
-        Cmd::FfiCheck { harness } => {
-            skymux_eval::ffi_check::run_ffi_check(&harness).await?;
-        }
-        Cmd::EvalGeo { out } => {
-            skymux_eval::bench::run_geo_eval(&out).await?;
-        }
     }
     Ok(())
 }
