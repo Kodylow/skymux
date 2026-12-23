@@ -1,4 +1,4 @@
-# Read ahead in Chrome and Edge
+# Read ahead
 
 While you read a page, this browser extension loads the page you are likely to open next. If the guess is right, the page is already there when you click.
 
@@ -13,7 +13,7 @@ It is not in the Chrome Web Store yet.
 3. Choose **Load unpacked** and pick the `extension` folder.
 4. Start SkyMux with `skymux connect`. The extension waits until SkyMux is running.
 
-It needs Chrome or Edge 121 or newer on a computer. It doesn't work on phones yet, and Firefox can't show pages loaded this way.
+It needs Chrome or Edge 121 or newer on a computer. On Android, use [the browser in the SkyMux app](#on-android). Firefox can't show pages loaded this way.
 
 Chrome will say the extension can read your data on all websites. It needs that to find the links on a page. It sends nothing anywhere: it talks only to SkyMux on your own computer, and only to ask whether SkyMux is running and the connection is busy. It keeps the addresses of pages you opened in memory until you close the browser, so that it doesn't load them again.
 
@@ -42,3 +42,17 @@ Websites see a visit when a page is loaded early, even if you never open it. The
 - In Chrome, check that **Settings > Performance > Preload pages** is on. Some ad blockers turn it off.
 - Chrome stops loading pages early in Energy Saver mode and when memory is short.
 - Sites that change pages without a real page load, as many web apps do, can't use this. The extension notices and stops trying there.
+
+## On Android
+
+Chrome on Android takes no extensions, so the SkyMux app has a small browser of its own. Turn on SkyMux, tap **Browse** on the home screen and open a page. The menu has the switch and today's numbers: pages loaded early, pages you opened, and data used.
+
+It picks links by the same rules as the extension, with these differences:
+
+- It keeps one page ready, not two, to save memory.
+- It works only on Wi‑Fi. Phones with little memory still get the browser, but it doesn't read ahead.
+- It needs a recent Android System WebView. The menu says so if yours is too old.
+- It opens only https pages. A site that insists on http opens in your usual browser.
+- When you close it, it clears history, sign-ins, cookies and stored files. If Android ends the app first, that happens the next time you open the browser.
+
+The menu can also open the page in Express, save it for the flight, or open it in your usual browser.

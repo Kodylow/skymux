@@ -1,0 +1,416 @@
+//! The sending side of a session: every stream of a device, over all its carriers together.
+//!
+//! A stream does not belong to a carrier. Streams put bytes into the [`Outbox`], and each carrier
+//! takes the next piece when its connection has room, so the carrier that drains fastest sends
+//! most. The other end counts what arrives on each carrier. TCP keeps order, so that count says
+//! exactly which pieces are still missing when a carrier stalls or dies, and those go out again on
+//! another one.
+//!
+//! What goes first, whichever stream it belongs to:
+//! 1. control frames, and pieces that a dead carrier lost;
+//! 2. the start of every stream, which is where pages are won, then streams that have sent little,
+//!    then large transfers;
+//! 3. when nothing new is waiting, second copies of pieces on carriers that went silent.
+//!
+//! All of it waits while the link has enough to carry: see [`link::Link`].
+
+mod link;
+mod schedule;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use anyhow::{anyhow, Result};
+use bytes::Bytes;
+use tokio::sync::Notify;
+use tokio::time::Instant;
+
+use self::link::{Acked, Lane, Link};
+use self::schedule::{OutStream, State};
+use crate::flow::ByteQueue;
+use crate::frame::{Frame, FrameType, HEADER_LEN};
+
+/// Bytes a stream may keep waiting for a carrier. More would only sit in memory.
+const MAX_QUEUED: usize = 256 * 1024;
+/// How long an acknowledgement waits for company.
+const ACK_DELAY: Duration = Duration::from_millis(25);
+/// Received bytes that are acknowledged without waiting.
+const ACK_EVERY: usize = 64 * 1024;
+/// A stream that was quiet for this long starts over as a new one, because a connection that
+/// loaded a video a minute ago may be loading a page now.
+const QUIET: Duration = Duration::from_secs(1);
+/// Pieces of padding that are enough to tell a slow link by, 24 KB in all.
+const PROBE_PIECES: usize = 6;
+/// Frames that may wait to be sent or acknowledged. Far more than any link holds, so the other end
+/// takes them without ever acknowledging one.
+const MAX_UNACKNOWLEDGED: usize = 64 * 1024;
+/// How often a stream held up by its session's memory looks again.
+const MEMORY_POLL: Duration = Duration::from_millis(50);
+
+/// Whether the receiver counts a frame. Everything else belongs to one carrier only.
+pub fn is_counted(frame_type: FrameType) -> bool {
+    use FrameType::*;
+    matches!(
+        frame_type,
+        Open | ExpressReq
+            | OpenOk
+            | Data
+            | Fin
+            | Rst
+            | WindowUpdate
+            | LaneClosed
+            | LaneStalled
+            | Padding
+    )
+}
+
+/// See the [module documentation](self).
+pub struct Outbox {
+    state: Mutex<State>,
+    max_memory: usize,
+    fair: bool,
+}
+
+impl Outbox {
+    /// With `pages_first` unset, streams take turns however much they sent.
+    pub fn new(max_memory: usize, pages_first: bool) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(State {
+                lanes: BTreeMap::new(),
+                streams: HashMap::new(),
+                items: HashMap::new(),
+                next_item: 0,
+                control: VecDeque::new(),
+                lost: VecDeque::new(),
+                eager: VecDeque::new(),
+                ready: Default::default(),
+                link: Link::new(Instant::now()),
+                memory: 0,
+                padding: 0,
+                rescued: 0,
+            }),
+            max_memory,
+            fair: !pages_first,
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Adds a carrier. Its writer calls [`next`](Self::next) until that returns false.
+    pub fn open_lane(&self, lane: u32) {
+        let now = Instant::now();
+        self.lock().lanes.insert(lane, Lane::new(now));
+    }
+
+    /// Gives up on a carrier. What the other end did not acknowledge goes out on another one, and
+    /// the other end learns what arrived here, so that it does the same.
+    pub fn close_lane(&self, lane: u32) {
+        let mut st = self.lock();
+        if let Some(count) = st.lanes.get(&lane).map(|l| l.received) {
+            st.control.push_back(Frame::lane_closed(lane, count));
+            st.lose_lane(lane);
+        }
+    }
+
+    /// The other end gave up on a carrier after receiving `count` frames on it.
+    pub fn lane_closed(&self, lane: u32, count: u64) {
+        self.acknowledge(lane, count);
+        self.lock().lose_lane(lane);
+    }
+
+    /// Whether to keep new data off a carrier until it is heard from again. The other end is told,
+    /// because it cannot see that nothing arrives.
+    pub fn set_stalled(&self, lane: u32, stalled: bool) {
+        let mut st = self.lock();
+        if let Some(l) = st.lanes.get_mut(&lane) {
+            if l.stalled != stalled {
+                l.stalled = stalled;
+                if stalled {
+                    let count = l.received;
+                    st.control.push_back(Frame::lane_stalled(lane, count));
+                }
+                st.wake(2);
+            }
+        }
+    }
+
+    /// The other end received `count` frames on a carrier and then heard nothing for too long.
+    pub fn lane_stalled(&self, lane: u32, count: u64) {
+        self.acknowledge(lane, count);
+        let mut st = self.lock();
+        if let Some(l) = st.lanes.get_mut(&lane) {
+            l.stalled = true;
+            st.wake(2);
+        }
+    }
+
+    /// Finds out how fast the link is, before anyone waits for it.
+    pub fn probe(&self) {
+        let mut st = self.lock();
+        st.padding = PROBE_PIECES;
+        st.wake(PROBE_PIECES);
+    }
+
+    /// Bytes on their way over a carrier.
+    pub fn in_flight(&self, lane: u32) -> usize {
+        self.lock().lanes.get(&lane).map_or(0, |l| l.in_flight)
+    }
+
+    /// First messages that arrived sooner on their second carrier.
+    pub fn rescued(&self) -> u64 {
+        self.lock().rescued
+    }
+
+    /// Sends a frame that every carrier may take, ahead of data.
+    pub fn send(&self, frame: Frame) {
+        let mut st = self.lock();
+        st.control.push_back(frame);
+        st.wake(1);
+    }
+
+    /// Sends a frame on one carrier. Returns false if that is gone.
+    pub fn send_on(&self, lane: u32, frame: Frame) -> bool {
+        let mut st = self.lock();
+        let Some(l) = st.lanes.get_mut(&lane) else {
+            return false;
+        };
+        l.direct.push_back(frame);
+        l.wake.notify_one();
+        true
+    }
+
+    /// Notes that a frame arrived on `lane`, and counts it if it is one that [`is_counted`].
+    pub fn count_received(&self, lane: u32, frame: &Frame) {
+        let mut st = self.lock();
+        let Some(l) = st.lanes.get_mut(&lane) else {
+            return;
+        };
+        l.stalled = false;
+        if !is_counted(frame.frame_type) {
+            return;
+        }
+        l.received += 1;
+        l.unreported_bytes += HEADER_LEN + frame.payload.len();
+        let now = Instant::now();
+        let due = if l.unreported_bytes >= ACK_EVERY {
+            now
+        } else {
+            now + ACK_DELAY
+        };
+        if l.report_at.is_none_or(|at| due < at) {
+            l.report_at = Some(due);
+            l.wake.notify_one();
+        }
+    }
+
+    /// The other end received `count` frames on `lane` so far.
+    pub fn acknowledge(&self, lane: u32, count: u64) {
+        let now = Instant::now();
+        let mut st = self.lock();
+        let st = &mut *st;
+        let Some(l) = st.lanes.get_mut(&lane) else {
+            return;
+        };
+        let newly = count.saturating_sub(l.acked).min(l.sent.len() as u64) as usize;
+        if newly == 0 {
+            return;
+        }
+        l.acked += newly as u64;
+        let last = l.sent[newly - 1];
+        l.sample_rtt(now - last.at);
+        let delivered: Vec<u64> = l.sent.drain(..newly).map(|sent| sent.id).collect();
+        let mut bytes = 0;
+        for id in delivered {
+            bytes += st.deliver(id, lane);
+        }
+        let l = st.lanes.get_mut(&lane).expect("looked up above");
+        l.delivered(bytes, now);
+        let acked = Acked {
+            lane,
+            sent: last,
+            bytes,
+            in_flight: st.occupied(now),
+            lanes: st.lanes.len(),
+        };
+        st.link.acknowledged(&acked, now);
+        // Large transfers may have waited for this.
+        st.wake(1);
+    }
+
+    /// Waits for the next frames to write on `lane` and adds them to `out`. Returns false once the
+    /// carrier is closed, or if the other end acknowledges nothing. Cancel safe.
+    pub async fn next(&self, lane: u32, out: &mut Vec<Frame>) -> bool {
+        loop {
+            let now = Instant::now();
+            let (wake, deadline) = {
+                let mut st = self.lock();
+                let waiting = st.items.len() + st.control.len();
+                if !st.lanes.contains_key(&lane) || waiting > MAX_UNACKNOWLEDGED {
+                    return false;
+                }
+                st.fill(lane, now, self.fair, out);
+                if !out.is_empty() {
+                    st.wake(1);
+                    return true;
+                }
+                let deadline = st.deadline(lane, now);
+                let l = st.lanes.get_mut(&lane).expect("checked above");
+                l.idle = true;
+                (l.wake.clone(), deadline)
+            };
+            match deadline {
+                Some(at) => {
+                    let _ = tokio::time::timeout_at(at, wake.notified()).await;
+                }
+                None => wake.notified().await,
+            }
+            if let Some(l) = self.lock().lanes.get_mut(&lane) {
+                l.idle = false;
+            }
+        }
+    }
+
+    /// Adds a stream. `open` is sent ahead of it on every carrier it uses.
+    pub fn stream(self: &Arc<Self>, id: u32, limit: u64, open: Option<Frame>) -> SendHalf {
+        let mut st = self.lock();
+        let changed = Arc::<Notify>::default();
+        let eager = open.is_some();
+        st.streams.insert(
+            id,
+            OutStream {
+                queue: ByteQueue::default(),
+                limit,
+                open: open.map(|frame| (frame, Vec::new())),
+                finished: false,
+                in_flight: 0,
+                closed: false,
+                recent: 0,
+                last_sent: Instant::now(),
+                scheduled: false,
+                changed: changed.clone(),
+            },
+        );
+        if eager {
+            st.schedule(id);
+        }
+        SendHalf {
+            outbox: self.clone(),
+            id,
+            changed,
+        }
+    }
+}
+
+/// The sending direction of one stream. Dropping it forgets the stream.
+pub struct SendHalf {
+    outbox: Arc<Outbox>,
+    id: u32,
+    changed: Arc<Notify>,
+}
+
+impl SendHalf {
+    /// Waits until `done` holds for the stream, or it is closed.
+    async fn wait_until(&self, mut done: impl FnMut(&OutStream) -> bool) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            match self.outbox.lock().streams.get(&self.id) {
+                Some(stream) if !done(stream) => {}
+                _ => return,
+            }
+            changed.await;
+        }
+    }
+
+    /// Waits until a chunk of up to [`MAX_CHUNK_LEN`] may be written, or the stream is over.
+    /// Wait for it before reading data to send, so that a paused stream does not stop its caller.
+    pub async fn ready(&self) {
+        loop {
+            self.wait_until(|s| s.queue.end() < s.limit && s.queue.len() < MAX_QUEUED)
+                .await;
+            let full = {
+                let st = self.outbox.lock();
+                st.memory >= self.outbox.max_memory && st.streams.contains_key(&self.id)
+            };
+            if !full {
+                return;
+            }
+            // Another stream's acknowledgement frees memory, which does not wake this one.
+            tokio::time::sleep(MEMORY_POLL).await;
+        }
+    }
+
+    /// Adds bytes to the stream. Call [`ready`](Self::ready) first.
+    pub fn write(&self, bytes: Bytes) -> Result<()> {
+        let mut st = self.outbox.lock();
+        let st = &mut *st;
+        let stream = st
+            .streams
+            .get_mut(&self.id)
+            .filter(|s| !s.finished && !s.closed)
+            .ok_or_else(|| anyhow!("stream {} is closed", self.id))?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        if stream.queue.len() == 0 && stream.last_sent.elapsed() >= QUIET {
+            stream.recent = 0;
+        }
+        st.memory += bytes.len();
+        stream.queue.push(bytes);
+        st.schedule(self.id);
+        Ok(())
+    }
+
+    /// Ends this direction after the bytes written so far.
+    pub fn finish(&self) {
+        let mut st = self.outbox.lock();
+        if let Some(stream) = st.streams.get_mut(&self.id) {
+            if !stream.closed {
+                stream.finished = true;
+                stream.closed = true;
+                st.schedule(self.id);
+            }
+        }
+    }
+
+    /// Lets the stream send up to `limit`.
+    pub fn allow(&self, limit: u64) {
+        if let Some(stream) = self.outbox.lock().streams.get_mut(&self.id) {
+            stream.limit = stream.limit.max(limit);
+        }
+        self.changed.notify_waiters();
+    }
+
+    /// Waits until the other end has everything written so far.
+    pub async fn drained(&self) {
+        self.wait_until(|s| !s.has_work() && s.in_flight == 0).await;
+    }
+
+    /// Waits until the other end has everything including the end of the stream.
+    pub async fn finished(&self) {
+        self.wait_until(|s| s.closed && !s.has_work() && s.in_flight == 0)
+            .await;
+    }
+
+    /// Ends the stream now, releasing its memory and anyone waiting on it.
+    pub fn close(&self) {
+        let mut st = self.outbox.lock();
+        if let Some(stream) = st.streams.remove(&self.id) {
+            st.memory -= stream.queue.len();
+        }
+        drop(st);
+        self.changed.notify_waiters();
+    }
+}
+
+impl Drop for SendHalf {
+    fn drop(&mut self) {
+        self.close();
+    }
+}

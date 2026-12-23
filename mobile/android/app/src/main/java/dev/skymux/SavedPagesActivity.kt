@@ -50,14 +50,14 @@ class SavedPagesActivity : Page() {
         super.onStart()
         visible = true
         SavedPages.load(this)
-        SavedPages.listen { render() }
+        SavedPages.listen(this) { render() }
         refresh()
     }
 
     override fun onStop() {
         visible = false
         main.removeCallbacks(poll)
-        SavedPages.stopListening()
+        SavedPages.stopListening(this)
         super.onStop()
     }
 

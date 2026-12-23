@@ -33,6 +33,7 @@ const MAX_DIRECT_CONNS: usize = 512;
 /// they end or the runtime stops.
 pub struct Engine {
     mode: Mode,
+    traffic: Arc<AppTraffic>,
     proxies: Proxies,
     probe_policy: Arc<EgressPolicy>,
     probe_timeout: Duration,
@@ -82,38 +83,41 @@ impl Engine {
             "skymux is listening"
         );
 
+        let traffic = Arc::new(match &mode {
+            Mode::Relay(pool) => {
+                AppTraffic::new(Some(pool.clone()), Arc::new(DirectAccelerator::new()))
+            }
+            Mode::Direct(accel) => AppTraffic::new(None, accel.clone()),
+        });
         let probe_policy = Arc::new(cfg.probe_egress_policy);
         let mut servers = JoinSet::new();
         match &mode {
             Mode::Relay(pool) => {
-                let slots = Semaphore::MAX_PERMITS;
-                spawn_proxies(
-                    &mut servers,
-                    pool,
-                    socks,
-                    http,
-                    slots,
-                    &auth,
-                    &cfg.saved_pages,
-                );
+                let slots = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
+                spawn_socks(&mut servers, pool, socks, &slots, &auth);
+                if cfg.http_falls_back {
+                    spawn_http(
+                        &mut servers,
+                        &traffic,
+                        http,
+                        &slots,
+                        &auth,
+                        &cfg.saved_pages,
+                    );
+                } else {
+                    spawn_http(&mut servers, pool, http, &slots, &auth, &cfg.saved_pages);
+                }
                 if let Some((listener, _)) = accel {
                     let cache = Arc::new(EdgeCache::new(4096));
-                    let slots = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
                     let handle =
                         move |app, pool, auth| handle_accel_edge(app, pool, cache.clone(), auth);
                     servers.spawn(accept_loop(listener, slots, pool.clone(), auth, handle));
                 }
             }
             Mode::Direct(accel) => {
-                spawn_proxies(
-                    &mut servers,
-                    accel,
-                    socks,
-                    http,
-                    MAX_DIRECT_CONNS,
-                    &auth,
-                    &cfg.saved_pages,
-                );
+                let slots = Arc::new(Semaphore::new(MAX_DIRECT_CONNS));
+                spawn_socks(&mut servers, accel, socks, &slots, &auth);
+                spawn_http(&mut servers, accel, http, &slots, &auth, &cfg.saved_pages);
             }
         }
         if let Some((listener, bound_addr)) = control {
@@ -145,6 +149,7 @@ impl Engine {
 
         Ok(Self {
             mode,
+            traffic,
             proxies,
             probe_policy,
             probe_timeout: cfg.probe_timeout,
@@ -158,14 +163,9 @@ impl Engine {
         &self.proxies
     }
 
-    /// A way to carry connections that reach SkyMux as packets instead of through its proxies.
-    pub fn app_traffic(&self) -> AppTraffic {
-        match &self.mode {
-            Mode::Relay(pool) => {
-                AppTraffic::new(Some(pool.clone()), Arc::new(DirectAccelerator::new()))
-            }
-            Mode::Direct(accel) => AppTraffic::new(None, accel.clone()),
-        }
+    /// Carries connections that reach SkyMux as packets instead of through its proxies.
+    pub fn app_traffic(&self) -> &Arc<AppTraffic> {
+        &self.traffic
     }
 
     pub async fn status(&self) -> Status {
@@ -201,6 +201,9 @@ impl Engine {
     }
 
     pub async fn device_event(&self, event: DeviceEvent) {
+        if event == DeviceEvent::NetworkChanged {
+            self.traffic.network_changed();
+        }
         self.mode.device_event(event).await;
     }
 
@@ -293,29 +296,27 @@ async fn bind_control(addr: &str, cfg: &ClientListenConfig) -> Result<(TcpListen
     Ok((listener, bound))
 }
 
-fn spawn_proxies<R: Route>(
+fn spawn_socks<R: Route>(
     servers: &mut JoinSet<()>,
     route: &Arc<R>,
-    socks: TcpListener,
-    http: TcpListener,
-    max_conns: usize,
+    listener: TcpListener,
+    slots: &Arc<Semaphore>,
+    auth: &Option<Arc<ProxyAuth>>,
+) {
+    let (slots, route, auth) = (slots.clone(), route.clone(), auth.clone());
+    servers.spawn(accept_loop(listener, slots, route, auth, handle_socks5));
+}
+
+fn spawn_http<R: Route>(
+    servers: &mut JoinSet<()>,
+    route: &Arc<R>,
+    listener: TcpListener,
+    slots: &Arc<Semaphore>,
     auth: &Option<Arc<ProxyAuth>>,
     saved_pages: &Option<SavedPages>,
 ) {
+    let (slots, route, auth) = (slots.clone(), route.clone(), auth.clone());
     let saved_pages = saved_pages.clone();
-    let slots = Arc::new(Semaphore::new(max_conns));
-    servers.spawn(accept_loop(
-        socks,
-        slots.clone(),
-        route.clone(),
-        auth.clone(),
-        handle_socks5,
-    ));
-    servers.spawn(accept_loop(
-        http,
-        slots,
-        route.clone(),
-        auth.clone(),
-        move |app, route, auth| handle_http(app, route, auth, saved_pages.clone()),
-    ));
+    let handle = move |app, route, auth| handle_http(app, route, auth, saved_pages.clone());
+    servers.spawn(accept_loop(listener, slots, route, auth, handle));
 }

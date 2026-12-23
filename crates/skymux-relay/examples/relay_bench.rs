@@ -12,7 +12,7 @@ use skymux_net::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
     EgressPolicy,
 };
-use skymux_proto::flow::SendCredit;
+use skymux_proto::session::is_counted;
 use skymux_proto::{
     read_frame, write_frame, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN, PROTO_MAGIC,
 };
@@ -26,6 +26,7 @@ use std::task::{ready, Poll};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
@@ -251,21 +252,28 @@ async fn open(wr: &mut Writer, sid: u32, origin: SocketAddr, mode: u8) -> Result
         &Frame::open(sid, &origin.ip().to_string(), origin.port()),
     )
     .await?;
-    write_frame(
-        wr,
-        &Frame::new(FrameType::Data, sid, Bytes::copy_from_slice(&[mode])),
-    )
-    .await?;
+    write_frame(wr, &Frame::data(sid, 0, Bytes::copy_from_slice(&[mode]))).await?;
     wr.flush().await?;
     Ok(())
 }
 
+/// Frames between two acknowledgements.
+const ACK_EVERY: u64 = 2;
+
 /// Read `until`, returning (data bytes received in the measured window, pong latencies).
-async fn drain(rd: &mut Reader, from: Instant, until: Instant) -> Result<(u64, Vec<Duration>)> {
+async fn drain(
+    rd: &mut Reader,
+    from: Instant,
+    until: Instant,
+    counted: watch::Sender<u64>,
+) -> Result<(u64, Vec<Duration>)> {
     let mut bytes = 0;
     let mut pongs = Vec::new();
     while let Ok(frame) = tokio::time::timeout_at(until.into(), read_frame(rd)).await {
         let frame = frame?;
+        if is_counted(frame.frame_type) {
+            counted.send_modify(|n| *n += 1);
+        }
         match frame.frame_type {
             FrameType::Data if Instant::now() >= from => bytes += frame.payload.len() as u64,
             FrameType::Pong => {
@@ -305,22 +313,32 @@ async fn download(
         for sid in 1..=streams {
             open(&mut wr, sid, origin, b'D').await?;
             // Enough for the whole run, so the relay is never waiting for this client.
-            write_frame(&mut wr, &Frame::window_update(sid, u32::MAX)).await?;
+            write_frame(&mut wr, &Frame::window_update(sid, u64::MAX)).await?;
         }
         wr.flush().await?;
         tasks.push(tokio::spawn(async move {
+            let (counted, mut to_ack) = watch::channel(0);
             let pinger = tokio::spawn(async move {
-                let mut seq = 0;
+                let (mut seq, mut acked) = (0, 0);
+                let mut ping = tokio::time::interval(Duration::from_millis(60));
                 loop {
-                    tokio::time::sleep(Duration::from_millis(60)).await;
-                    write_frame(&mut wr, &Frame::ping(monotonic_ns(), seq)).await?;
+                    let frame = tokio::select! {
+                        _ = ping.tick() => {
+                            seq += 1;
+                            Frame::ping(monotonic_ns(), seq)
+                        }
+                        changed = to_ack.wait_for(|n| *n >= acked + ACK_EVERY) => {
+                            acked = *changed?;
+                            Frame::ack(0, acked)
+                        }
+                    };
+                    write_frame(&mut wr, &frame).await?;
                     wr.flush().await?;
-                    seq += 1;
                 }
                 #[allow(unreachable_code)]
                 Ok::<(), anyhow::Error>(())
             });
-            let res = drain(&mut rd, from, until).await;
+            let res = drain(&mut rd, from, until, counted).await;
             pinger.abort();
             res
         }));
@@ -357,28 +375,26 @@ fn rate(bytes: u64, cpu: Duration) -> String {
 async fn upload(relay: &Relay, origin: SocketAddr) -> Result<String> {
     let (mut rd, mut wr) = relay.carrier().await?;
     open(&mut wr, 1, origin, b'U').await?;
-    let credit = Arc::new(SendCredit::new(DEFAULT_STREAM_WINDOW));
-    let granted = credit.clone();
+    let (limit_tx, mut limit) = watch::channel(u64::from(DEFAULT_STREAM_WINDOW));
     tokio::spawn(async move {
         while let Ok(frame) = read_frame(&mut rd).await {
             if frame.frame_type == FrameType::WindowUpdate {
-                if let Some(more) = Frame::parse_window_update(&frame.payload) {
-                    granted.grant(more);
-                }
+                let _ = limit_tx.send(frame.offset);
             }
         }
-        // Without a relay there is no more credit; let the next write report the failure.
-        granted.close();
     });
-    let frame = Frame::new(FrameType::Data, 1, vec![0u8; MAX_CHUNK_LEN]);
+    let payload = Bytes::from(vec![0u8; MAX_CHUNK_LEN]);
+    // The byte that chose the mode came first.
+    let mut offset = 1;
     let from = Instant::now() + WARMUP;
     let until = from + MEASURE;
     let mut bytes = 0;
     let mut cpu0 = None;
     while Instant::now() < until {
-        credit.ready().await;
-        credit.consume(frame.payload.len());
-        write_frame(&mut wr, &frame).await?;
+        let end = offset + MAX_CHUNK_LEN as u64;
+        limit.wait_for(|limit| *limit >= end).await?;
+        write_frame(&mut wr, &Frame::data(1, offset, payload.clone())).await?;
+        offset = end;
         wr.flush().await?;
         if Instant::now() >= from {
             if cpu0.is_none() {
@@ -407,10 +423,14 @@ async fn idle_memory(relay: &Relay, origin: SocketAddr) -> Result<String> {
             open(wr, sid, origin, b'I').await?;
         }
         let mut left = IDLE_RESPONSE * STREAMS as usize;
+        let mut counted = 0;
         while left > 0 {
             let f = tokio::time::timeout(Duration::from_secs(10), read_frame(rd)).await??;
+            counted += u64::from(is_counted(f.frame_type));
             if f.frame_type == FrameType::Data {
                 left -= f.payload.len();
+                write_frame(wr, &Frame::ack(0, counted)).await?;
+                wr.flush().await?;
             }
         }
     }

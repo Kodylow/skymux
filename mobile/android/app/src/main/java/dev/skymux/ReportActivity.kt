@@ -104,11 +104,11 @@ class ReportActivity : Page() {
 
     override fun onStart() {
         super.onStart()
-        ProblemReport.listen(::render)
+        ProblemReport.listen(this, ::render)
     }
 
     override fun onStop() {
-        ProblemReport.stopListening()
+        ProblemReport.stopListening(this)
         super.onStop()
     }
 

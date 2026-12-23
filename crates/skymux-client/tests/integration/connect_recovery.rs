@@ -240,16 +240,8 @@ async fn page_opened_during_a_handoff_survives_losing_every_carrier() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[tokio::test]
-async fn download_cut_off_by_a_dead_carrier_fails_instead_of_ending() {
-    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin_addr = origin.local_addr().unwrap();
-    tokio::spawn(async move {
-        let (mut s, _) = origin.accept().await.unwrap();
-        s.write_all(b"half a file").await.unwrap();
-        std::future::pending::<()>().await;
-    });
-    let (dir, pool) = start_test_pool("cut-off", loopback_egress_policy()).await;
+/// Starts the local HTTP proxy for `pool`.
+async fn start_http_proxy(pool: &Arc<CarrierPool>) -> SocketAddr {
     let http = free_addr().await;
     let listen = ClientListenConfig {
         socks_listen: "127.0.0.1:0".to_string(),
@@ -259,13 +251,82 @@ async fn download_cut_off_by_a_dead_carrier_fails_instead_of_ending() {
         ..ClientListenConfig::default()
     };
     start_engine(pool.clone(), listen).await;
+    http
+}
+
+#[tokio::test]
+async fn transfers_in_both_directions_survive_losing_every_carrier() {
+    const PART: usize = 1 << 20;
+    const LOSSES: usize = 5;
+    let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_addr = echo.local_addr().unwrap();
+    let (again, mut dialled_again) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (sock, _) = echo.accept().await.unwrap();
+        let (mut rd, mut wr) = sock.into_split();
+        tokio::io::copy(&mut rd, &mut wr).await.unwrap();
+        wr.shutdown().await.unwrap();
+        let _ = again.send(echo.accept().await.is_ok());
+    });
+    let (dir, pool) = start_test_pool("survive", loopback_egress_policy()).await;
+    let http = start_http_proxy(&pool).await;
+    wait_for_answer(&pool, 1).await;
+    let mut s = TcpStream::connect(http).await.unwrap();
+    s.write_all(format!("CONNECT {echo_addr} HTTP/1.1\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(s.read_u8().await.unwrap());
+    }
+
+    let sent: Vec<u8> = (0..LOSSES * PART).map(|i| (i % 251) as u8).collect();
+    let (mut rd, mut wr) = s.into_split();
+    let to_send = sent.clone();
+    let losing = pool.clone();
+    let sender = tokio::spawn(async move {
+        for part in to_send.chunks(PART) {
+            wr.write_all(part).await.unwrap();
+            // Bytes are in flight in both directions now.
+            losing.network_changed(true).await;
+        }
+        wr.shutdown().await.unwrap();
+    });
+    let mut echoed = Vec::new();
+    tokio::time::timeout(Duration::from_secs(20), rd.read_to_end(&mut echoed))
+        .await
+        .expect("transfer stalled")
+        .expect("transfer failed");
+    assert!(echoed == sent, "{} of {} bytes", echoed.len(), sent.len());
+    sender.await.unwrap();
+    // However often its carriers change, the relay connects to the server once.
+    assert!(
+        dialled_again.try_recv().is_err(),
+        "dialled the server twice"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn download_cut_off_by_the_server_fails_instead_of_ending() {
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let (cut, wait_cut) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let (mut s, _) = origin.accept().await.unwrap();
+        s.write_all(b"half a file").await.unwrap();
+        wait_cut.await.unwrap();
+        s.set_zero_linger().unwrap();
+    });
+    let (dir, pool) = start_test_pool("cut-off", loopback_egress_policy()).await;
+    let http = start_http_proxy(&pool).await;
     wait_for_answer(&pool, 1).await;
     let mut s = TcpStream::connect(http).await.unwrap();
     s.write_all(format!("GET http://{origin_addr}/ HTTP/1.0\r\n\r\n").as_bytes())
         .await
         .unwrap();
     s.read_exact(&mut [0u8; 11]).await.unwrap();
-    pool.network_changed(true).await;
+    cut.send(()).unwrap();
     let err = s.read(&mut [0u8; 1]).await.expect_err("looked complete");
     assert_eq!(err.kind(), std::io::ErrorKind::ConnectionReset);
     let _ = std::fs::remove_dir_all(dir);

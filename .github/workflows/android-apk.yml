@@ -15,6 +15,7 @@ on:
       - "crates/skymux-proto/**"
       - "!crates/*/tests/**"
       - "mobile/android/**"
+      - "extension/links.js"
       - ".github/actions/rust/**"
       - ".github/workflows/android-apk.yml"
   pull_request:
