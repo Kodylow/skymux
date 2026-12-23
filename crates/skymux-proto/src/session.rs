@@ -44,6 +44,8 @@ const ACK_EVERY: usize = 64 * 1024;
 const QUIET: Duration = Duration::from_secs(1);
 /// Pieces of padding that are enough to tell a slow link by, 24 KB in all.
 const PROBE_PIECES: usize = 6;
+/// How often to try, because a lost packet spoils the result.
+const PROBES: usize = 2;
 /// Frames that may wait to be sent or acknowledged. Far more than any link holds, so the other end
 /// takes them without ever acknowledging one.
 const MAX_UNACKNOWLEDGED: usize = 64 * 1024;
@@ -90,6 +92,7 @@ impl Outbox {
                 link: Link::new(Instant::now()),
                 memory: 0,
                 padding: 0,
+                probes: 0,
                 rescued: 0,
             }),
             max_memory,
@@ -152,8 +155,8 @@ impl Outbox {
     /// Finds out how fast the link is, before anyone waits for it.
     pub fn probe(&self) {
         let mut st = self.lock();
-        st.padding = PROBE_PIECES;
-        st.wake(PROBE_PIECES);
+        st.probes = PROBES;
+        st.start_probe();
     }
 
     /// Bytes on their way over a carrier.
@@ -240,6 +243,7 @@ impl Outbox {
             lanes: st.lanes.len(),
         };
         st.link.acknowledged(&acked, now);
+        st.probe_again();
         // Large transfers may have waited for this.
         st.wake(1);
     }
@@ -294,6 +298,7 @@ impl Outbox {
                 in_flight: 0,
                 closed: false,
                 recent: 0,
+                is_page: false,
                 last_sent: Instant::now(),
                 scheduled: false,
                 changed: changed.clone(),
@@ -318,6 +323,13 @@ pub struct SendHalf {
 }
 
 impl SendHalf {
+    /// Says that everything on this stream is one page someone waits for, however long it is.
+    pub fn mark_as_page(&self) {
+        if let Some(stream) = self.outbox.lock().streams.get_mut(&self.id) {
+            stream.is_page = true;
+        }
+    }
+
     /// Waits until `done` holds for the stream, or it is closed.
     async fn wait_until(&self, mut done: impl FnMut(&OutStream) -> bool) {
         loop {
