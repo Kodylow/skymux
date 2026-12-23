@@ -11,7 +11,7 @@ Run a speed check on the Wi-Fi you are using and compare the results with and wi
 HOW SKYMUX USES ANDROID'S VPN PERMISSION
 SkyMux uses Android's VpnService to pass other apps' web traffic through SkyMux on your phone. This is how it speeds up connections, and it is the only reason it asks for the permission.
 • With Boost off, SkyMux connects straight to each site. It does not hide your IP address or add encryption.
-• With Boost on, traffic travels to the relay server over an encrypted connection. The relay can see which sites you connect to, but it cannot read pages that use HTTPS.
+• With Boost on, traffic travels to the relay server over an encrypted connection. The relay can see which sites you connect to and how much data moves, but it cannot read pages that use HTTPS.
 • SkyMux does not show ads, change ads or sell your data.
 
 SkyMux cannot make a plane's internet connection itself faster, and results depend on the airline and the route. You still need to sign in to the airline's Wi-Fi first.

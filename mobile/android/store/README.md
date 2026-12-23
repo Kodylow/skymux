@@ -70,4 +70,5 @@ Recheck this table if flight detection, problem reports or pass checks change.
 - Text: `en-US/`. The title is at most 30 characters and the short description at most 80.
 - Icon: `graphics/icon-512.png`. Feature graphic: `graphics/feature-1024x500.png`. Both come from `graphics/render.cjs`.
 - Category: Tools.
+- Do not write "anonymous", "zero-knowledge" or "hardware-backed". The code does not support those claims.
 - Do not add speed multiples, airline names or logos, or words such as "best" and "free" to the text or images.

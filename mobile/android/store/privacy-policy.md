@@ -16,7 +16,7 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 
 **When SkyMux is on without Boost.** SkyMux connects directly to the sites and services your apps use. We receive nothing about that traffic.
 
-**When Boost is on.** Your traffic passes through a relay server. To deliver it, the relay handles your IP address and the name and port of each site you connect to. Pages that use HTTPS stay encrypted between you and the site, so the relay cannot read them. Traffic that was not encrypted to begin with can be read by any network that carries it, including the relay. The SkyMux server does not save a history of the sites you visit. It keeps IP addresses in memory for a limited time to stop abuse.
+**When Boost is on.** Your traffic passes through a relay server. To deliver it, the relay handles your IP address and the name and port of each site you connect to. It can also tell when you connect and how much data moves. Pages that use HTTPS stay encrypted between you and the site, so the relay cannot read them. Traffic that was not encrypted to begin with can be read by any network that carries it, including the relay. Whoever runs a relay can also turn on an optional feature called Edge TLS, which lets the relay read requests sent through Edge. It is off by default, and so is Edge in the app. The SkyMux server does not save a history of the sites you visit. It keeps IP addresses in memory for a limited time to stop abuse.
 
 **When you use a pass.** The app sends your pass code to the SkyMux server to check it. We store a one-way hash of the code, the plan, its end date, the dates the record was created and changed, and Stripe's reference numbers for the payment. Stripe handles payments made on our website under its own privacy policy, and receives the details you give at checkout. We do not receive your card number.
 
@@ -24,7 +24,7 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 
 **When you run a speed check.** SkyMux loads a small test page from Cloudflare, which sees your IP address or the relay's.
 
-**When you send a problem report.** Nothing is sent unless you tap Send. A report contains the app version, device model, Android version, network and flight details, recent app and system log lines, the last crash, and any note you add. SkyMux removes access tokens, email addresses and IP addresses it recognises, and shows you a preview first. The server holds the 50 most recent reports in memory. They are lost when it restarts.
+**When you send a problem report.** Nothing is sent unless you tap Send. The report goes to the server address entered in the app, or to skymux.replit.app if there is none. A report contains the app version, device model, Android version, network and flight details, recent app and system log lines, the last crash, and any note you add. SkyMux removes access tokens, email addresses and IP addresses it recognises, and shows you a preview first. The server that receives it holds the 50 most recent reports in memory. They are lost when it restarts.
 
 ## Sharing
 
@@ -32,7 +32,7 @@ We do not sell your data or use it for advertising. The companies that receive s
 
 ## Security
 
-Connections to the relay are encrypted with TLS. Pass codes are stored only as hashes.
+Connections to the relay are encrypted with TLS. The SkyMux server stores pass codes only as hashes.
 
 ## Your choices
 
