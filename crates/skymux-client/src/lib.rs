@@ -149,7 +149,7 @@ pub async fn run_client_listeners(pool: Arc<CarrierPool>, cfg: ClientListenConfi
         || !is_loopback_ip(socks_bound.ip())
         || !is_loopback_ip(http_bound.ip())
         || accel_bound_ip.is_some_and(|ip| !is_loopback_ip(ip));
-    let edge_cache = Arc::new(EdgeCache::new(512));
+    let edge_cache = Arc::new(EdgeCache::new(4096));
 
     info!(
         socks = %cfg.socks_listen,

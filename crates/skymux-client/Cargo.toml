@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 bytes.workspace = true
+httpdate = "1"
 ring.workspace = true
 rustls.workspace = true
 serde.workspace = true
@@ -25,3 +26,5 @@ libc = "0.2"
 
 [dev-dependencies]
 skymux-relay = { path = "../skymux-relay" }
+skymux-eval = { path = "../skymux-eval" }
+rustls-pki-types.workspace = true
