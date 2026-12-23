@@ -53,7 +53,8 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           targets: x86_64-linux-android
-          cache-key: android
+          # devices.yml saves this on main, from the VPN test.
+          cache-key: android-emulator
 
       - run: cargo install cargo-ndk --locked --version "$CARGO_NDK_VERSION"
 
