@@ -1,6 +1,6 @@
 use crate::config::{parse_start_plan, Route, StartPlan};
 use skymux_client::direct::DirectAccelerator;
-use skymux_client::{Engine, Mode};
+use skymux_client::{Engine, Mode, SaveError};
 use skymux_core::{CarrierPool, DeviceEvent};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -79,6 +79,15 @@ pub(crate) fn speed_test_json(url: &str, rounds: usize) -> anyhow::Result<String
     let (handle, engine) = running().ok_or_else(|| anyhow::anyhow!("SkyMux is not running"))?;
     let run = handle.block_on(engine.speed_test(url, rounds))?;
     Ok(serde_json::to_string_pretty(&run)?)
+}
+
+pub(crate) fn save_page(
+    url: &str,
+    user_agent: &str,
+    accept_language: &str,
+) -> Result<(), SaveError> {
+    let (handle, engine) = running().ok_or(SaveError::NoRelay)?;
+    handle.block_on(engine.save_page(url, user_agent, accept_language))
 }
 
 pub(crate) fn stop() {

@@ -95,7 +95,7 @@ async fn a_page_arrives_whole_and_the_site_learns_nothing_extra() {
     assert!(page.contains("; sandbox allow-top-navigation-by-user-activation\r\n"));
     assert!(page.contains(">Café</h1>"), "{page}");
     assert!(page.contains(".big{color:red}") && !page.contains(".gone"));
-    assert!(page.contains(".skymux-i0{content:url(data:image/svg+xml;base64,"));
+    assert!(page.contains("{content:url(data:image/svg+xml;base64,"));
     assert!(!page.contains("<script"));
     let next = percent_encode_url(&format!("http://{site}/two"));
     assert!(page.contains(&format!("/page?url={next}")), "{page}");

@@ -23,7 +23,7 @@
     },
     "skymux-client": {
       "layer": "Features",
-      "modules": [["auth"], ["cache"], ["lan_share"], ["pac"], ["config"], ["proxy"], ["direct"], ["probe"], ["recorder"], ["mode"], ["control"], ["engine"]]
+      "modules": [["auth"], ["cache"], ["lan_share"], ["pac"], ["saved"], ["config"], ["proxy"], ["direct"], ["probe"], ["recorder"], ["mode"], ["control"], ["engine"]]
     },
     "skymux-eval": {
       "layer": "Products",

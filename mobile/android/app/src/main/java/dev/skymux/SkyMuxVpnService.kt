@@ -167,6 +167,8 @@ class SkyMuxVpnService : VpnService() {
             }
         }
 
+        cfg.put("saved_pages_dir", SkyMuxBridge.savedPagesDir(this))
+
         try {
             tunInterface?.close()
         } catch (_: Throwable) {

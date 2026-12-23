@@ -55,8 +55,19 @@ Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address
 - Scripts never run. A page that is blank without them opens directly instead.
 - The relay keeps a page in memory while it is being sent and for 30 seconds after, so that a dropped connection can pick up where it stopped. It writes nothing to disk and does not log the address.
 
+### Save pages for the flight
+
+On good Wi-Fi before you board, tap **Save for the flight** on an Express page, or type an address at `http://127.0.0.1:8080/` and press the same button. The page then opens from your device at once, whether or not there is Wi-Fi, a relay or a connection to it. SkyMux itself has to be running.
+
+- **Changes:** when you open a saved page that is more than five minutes old, SkyMux shows your copy first and then loads what changed. If the text or an image is different, a line at the bottom offers the newer version. **Update all** does the same for every saved page before you leave.
+- **What crosses the satellite:** SkyMux tells the relay which pieces of the page it has, as short fingerprints, and the relay sends the rest.
+- **Only pages you pick:** links on a saved page are not saved with it. Links that may hold a secret can't be saved.
+- **Signed out:** a saved page is what the site shows someone who is not signed in, as with every Express page.
+- **Limits:** 100 pages, at most 4 MB each to download. The oldest is never removed for you.
+
 ## What is stored on your device
 
+- Saved pages, without encryption of their own, in a folder that only your user account can read: `~/.config/skymux/pages` on the command line, and the app's own storage on Android, left out of backups. Removing a page deletes its file.
 - Android encrypts the relay token with Android Keystore.
 - iOS and macOS keep it in the Keychain.
 - On the command line, pass it with `SKYMUX_AUTH_TOKEN` or `--auth-token-file`, so it does not show in the process list.

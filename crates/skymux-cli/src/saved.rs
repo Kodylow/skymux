@@ -3,6 +3,7 @@
 use crate::private_file::write_private_file;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use skymux_client::SavedPages;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -23,6 +24,11 @@ pub(crate) fn folder() -> Result<PathBuf> {
 fn saved_path() -> Result<PathBuf> {
     let folder = folder().context("nowhere to keep the relay. Pass --relay and a token")?;
     Ok(folder.join("relay.json"))
+}
+
+/// Where pages saved for the flight are kept, if there is a home folder.
+pub(crate) fn pages() -> Option<SavedPages> {
+    Some(SavedPages::new(folder().ok()?.join("pages")))
 }
 
 pub(crate) fn load() -> Result<Option<SavedRelay>> {
