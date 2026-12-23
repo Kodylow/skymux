@@ -58,10 +58,13 @@ mode from `SKYMUX_MODE`/deployment env:
   upgrade requires the operator token, a device token, or an active pass. Without
   one a caller reaches the public pages, billing routes, `POST /pair/claim` and
   `POST /debug/report`.
-- **Front proxy → `relay-ws`** — TLS normally ends at a hosting proxy. When the
-  socket peer has a loopback or private address, the relay takes the client address
-  from the right-most public `X-Forwarded-For` entry. A proxy that does not append
-  this header lets clients choose the address they are rate limited under.
+- **Front proxy → `relay-ws`** — TLS normally ends at a proxy, so every socket comes
+  from one address. The relay believes `X-Forwarded-For` only from proxies listed in
+  `SKYMUX_TRUSTED_PROXIES` (addresses, CIDR ranges, or `private`). It takes the
+  right-most entry that is not itself a listed proxy. A listed proxy must append to or
+  replace the header. With no list, the header is ignored and all users share one set
+  of attempt limits; valid tokens and public pages still work, but junk pairing
+  attempts can delay other people's pairing.
 - **LAN / aircraft Wi-Fi → client proxy + control ports** — loopback-only by
   default. A non-loopback bind is refused without proxy credentials, and without a
   bearer token plus TLS for the control API.
@@ -76,7 +79,7 @@ mode from `SKYMUX_MODE`/deployment env:
 
 - Internet entry points: `crates/skymux-eval/src/preview/` (Preview gateway) and
   `crates/skymux-relay/src/ws_http.rs` (`run_ws_relay`).
-- Relay sign-in: `device_token.rs`, `pass_auth.rs`, `pairing.rs`, `auth.rs`.
+- Relay sign-in: `trusted_proxy.rs`, `device_token.rs`, `pass_auth.rs`, `pairing.rs`, `auth.rs`.
 - SSRF enforcement: `crates/skymux-proto/src/egress.rs`, applied by
   `select_allowed_addr` in the relay's `stream.rs` and `edge.rs`, and by the
   client's `probe/`.

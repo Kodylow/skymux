@@ -9,6 +9,7 @@ mod edge;
 mod pairing;
 mod pass_auth;
 mod stream;
+mod trusted_proxy;
 mod ws_http;
 
 #[cfg(test)]
@@ -25,4 +26,5 @@ pub use config::{
     MAX_ALLOWED_DNS_CACHE_ENTRIES, MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER,
     MAX_ALLOWED_EDGE_RESPONSE_BYTES, MIN_AUTH_TOKEN_LEN,
 };
+pub use trusted_proxy::TrustedProxies;
 pub use ws_http::run_ws_relay;

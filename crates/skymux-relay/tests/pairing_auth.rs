@@ -1,6 +1,6 @@
 //! End-to-end checks of what a paired device may do, over real sockets.
 
-use skymux_relay::{run_ws_relay, RelayConfig};
+use skymux_relay::{run_ws_relay, RelayConfig, TrustedProxies};
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -21,7 +21,12 @@ impl Drop for Relay {
 }
 
 impl Relay {
+    /// A relay that trusts the proxy these tests stand in for.
     async fn start() -> Self {
+        Self::start_trusting("127.0.0.1").await
+    }
+
+    async fn start_trusting(proxies: &str) -> Self {
         let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = probe.local_addr().unwrap();
         drop(probe);
@@ -29,6 +34,7 @@ impl Relay {
             listen_addr: addr.to_string(),
             auth_failure_threshold: 3,
             auth_backoff_base_ms: 60_000,
+            trusted_proxies: proxies.parse::<TrustedProxies>().unwrap(),
             ..RelayConfig::default()
         };
         let task = tokio::spawn(async move {
@@ -144,8 +150,6 @@ async fn pairing_guesses_are_limited_per_client_and_leave_everything_else_open()
     }
     let limited = relay.http("POST /pair/claim", "", GUESSER, guess).await;
     assert!(limited.starts_with("HTTP/1.1 429"), "got: {limited}");
-    let limited = relay.http("POST /pair/issue", "wrong", GUESSER, "").await;
-    assert!(limited.starts_with("HTTP/1.1 429"), "got: {limited}");
 
     let page = relay.http("GET /pricing", "", GUESSER, "").await;
     assert!(page.starts_with("HTTP/1.1 200"), "got: {page}");
@@ -154,4 +158,47 @@ async fn pairing_guesses_are_limited_per_client_and_leave_everything_else_open()
         .await;
     assert!(operator.starts_with("HTTP/1.1 200"), "got: {operator}");
     relay.pair("203.0.113.5").await;
+}
+
+/// An operator who has not listed their proxy leaves every user on one address. A client
+/// retrying a wrong token must still not lock the others out.
+#[tokio::test]
+async fn one_bad_client_behind_an_unlisted_proxy_locks_nobody_out() {
+    let relay = Relay::start_trusting("").await;
+    for _ in 0..20 {
+        let refused = relay.upgrade("wrong-token", "198.51.100.66").await;
+        assert!(refused.starts_with("HTTP/1.1 401"), "got: {refused}");
+        relay
+            .http("POST /pair/issue", "wrong-token", "198.51.100.66", "")
+            .await;
+    }
+    let health = relay.http("GET /health", "", "203.0.113.5", "").await;
+    assert!(health.starts_with("HTTP/1.1 200"), "got: {health}");
+    let device = relay.pair("203.0.113.5").await;
+    let upgraded = relay.upgrade(&device, "203.0.113.5").await;
+    assert!(upgraded.starts_with("HTTP/1.1 101"), "got: {upgraded}");
+}
+
+#[tokio::test]
+async fn a_client_cannot_dodge_the_limit_by_inventing_forwarded_addresses() {
+    let relay = Relay::start_trusting("").await;
+    let guess = r#"{"code":"000000"}"#;
+    let mut last = String::new();
+    for n in 1..=4 {
+        let invented = format!("198.51.100.{n}");
+        last = relay.http("POST /pair/claim", "", &invented, guess).await;
+    }
+    assert!(last.starts_with("HTTP/1.1 429"), "got: {last}");
+}
+
+#[tokio::test]
+async fn wrong_operator_tokens_are_limited() {
+    const GUESSER: &str = "198.51.100.66";
+    let relay = Relay::start().await;
+    for _ in 0..3 {
+        let refused = relay.http("POST /pair/issue", "wrong", GUESSER, "").await;
+        assert!(refused.starts_with("HTTP/1.1 401"), "got: {refused}");
+    }
+    let limited = relay.http("POST /pair/issue", "wrong", GUESSER, "").await;
+    assert!(limited.starts_with("HTTP/1.1 429"), "got: {limited}");
 }

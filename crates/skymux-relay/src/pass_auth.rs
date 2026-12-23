@@ -6,7 +6,7 @@
 //!
 //! Guessing is limited separately: each address may try a bounded number of *different*
 //! unknown passes, refilled at a steady rate. The budget slows an attacker down but never
-//! closes the address, so a neighbour with a valid pass still gets in on a retry.
+//! closes the address: a pass that worked before is exempt, and a new one gets in on a retry.
 
 use crate::billing::{hash_anon_code, BillingService};
 use skymux_proto::security::rate_limit_key;
@@ -43,6 +43,8 @@ pub(crate) struct PassGate {
 struct GateState {
     failures: HashMap<(IpAddr, String), PassFailures>,
     budgets: HashMap<IpAddr, GuessBudget>,
+    /// Hashes of passes that worked last time. They are still looked up, but not as guesses.
+    known_valid: HashMap<String, Instant>,
 }
 
 struct PassFailures {
@@ -69,7 +71,7 @@ impl PassGate {
             return refusal;
         }
         if billing.is_active_anon_token(pass).await {
-            self.lock().succeeded(&key);
+            self.lock().succeeded(&key, Instant::now());
             PassDecision::Active
         } else {
             self.lock().failed(key, Instant::now());
@@ -91,6 +93,9 @@ impl GateState {
                 _ => Ok(()),
             };
         }
+        if self.known_valid.contains_key(&key.1) {
+            return Ok(());
+        }
         if !self.budgets.contains_key(&key.0) {
             evict_oldest(&mut self.budgets, |b| b.last_seen);
         }
@@ -108,9 +113,15 @@ impl GateState {
         Ok(())
     }
 
-    fn succeeded(&mut self, key: &(IpAddr, String)) {
-        // A valid pass was no guess. A pass seen failing before had not been charged for.
-        if self.failures.remove(key).is_none() {
+    fn succeeded(&mut self, key: &(IpAddr, String), now: Instant) {
+        let already_known = self.known_valid.contains_key(&key.1);
+        if !already_known {
+            evict_oldest(&mut self.known_valid, |seen| *seen);
+        }
+        self.known_valid.insert(key.1.clone(), now);
+        // A valid pass was no guess, so give back what it was charged. Passes already known,
+        // as failing or as valid, were not charged.
+        if self.failures.remove(key).is_none() && !already_known {
             if let Some(budget) = self.budgets.get_mut(&key.0) {
                 budget.tokens = (budget.tokens + 1.0).min(GUESS_BURST);
             }
@@ -118,6 +129,7 @@ impl GateState {
     }
 
     fn failed(&mut self, key: (IpAddr, String), now: Instant) {
+        self.known_valid.remove(&key.1);
         if !self.failures.contains_key(&key) {
             evict_oldest(&mut self.failures, |f| f.last_seen);
         }
@@ -232,6 +244,24 @@ mod tests {
         let key = (rate_limit_key(cabin()), hash_anon_code(&valid));
         let soon = Instant::now() + Duration::from_secs(2);
         assert_eq!(gate.lock().admit(&key, soon), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_pass_that_worked_before_reconnects_while_a_neighbour_floods_guesses() {
+        let (billing, valid) = billing_with_active_pass().await;
+        let gate = PassGate::default();
+        assert_eq!(
+            gate.decide(&billing, cabin(), &valid).await,
+            PassDecision::Active
+        );
+        for n in 0..200 {
+            let guess = format!("SKYMUX-CCCC-{n:04}");
+            gate.decide(&billing, cabin(), &guess).await;
+            assert_eq!(
+                gate.decide(&billing, cabin(), &valid).await,
+                PassDecision::Active
+            );
+        }
     }
 
     #[test]

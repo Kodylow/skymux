@@ -54,6 +54,16 @@ Run the pure-Rust 600 ms GEO satellite benchmark suite:
 ./target/release/skymux eval-geo
 ```
 
+## Relay Behind a Proxy
+
+When `relay-ws` runs behind an HTTPS front end (Replit, Caddy, Cloudflare), every
+connection reaches it from the proxy's address, so all users share one set of
+sign-in and checkout limits. List the proxy in `SKYMUX_TRUSTED_PROXIES` to have
+limits apply per user. It takes comma-separated IP addresses, CIDR ranges, or
+`private` for a proxy on the same host or private network. List only proxies that
+append to or replace `X-Forwarded-For`, and that clients cannot bypass. The relay
+logs a warning when it ignores this header.
+
 ## Real Flight Use
 
 Actual flight acceleration requires a remote ground relay (for example, a Linux

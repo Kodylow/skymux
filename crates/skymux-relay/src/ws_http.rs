@@ -1,4 +1,4 @@
-use crate::auth::{client_ip, forwarded_for, IpAuthRateLimiter, WindowCounter};
+use crate::auth::{IpAuthRateLimiter, WindowCounter};
 use crate::billing;
 use crate::carrier::handle_carrier;
 use crate::config::{validate_auth_token, RelayConfig};
@@ -8,13 +8,14 @@ use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::pairing::PairingCodeStore;
 use crate::pass_auth::{pass_in_head, PassDecision, PassGate};
 use crate::stream::AbortOnDrop;
+use crate::trusted_proxy::forwarded_for;
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use skymux_proto::security::constant_time_eq;
 use skymux_proto::tune_tcp_stream;
 use std::net::IpAddr;
 use std::sync::atomic::AtomicUsize;
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -28,6 +29,17 @@ const MAX_PAIR_HTTP_REQUEST_BYTES: usize = 128 * 1024;
 /// Total time a client gets to send one plain HTTP request. The per-read timeout alone would
 /// let an unauthenticated peer hold a connection slot for hours by sending a byte at a time.
 const HTTP_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Tell the operator once that every user behind their proxy shares one set of limits.
+fn warn_untrusted_proxy() {
+    static WARNED: Once = Once::new();
+    WARNED.call_once(|| {
+        warn!(
+            "ignoring X-Forwarded-For from a proxy that is not trusted; if the relay runs behind \
+             one, list it in SKYMUX_TRUSTED_PROXIES so its users stop sharing one attempt limit"
+        );
+    });
+}
 
 async fn write_http_json(tcp: &mut TcpStream, status: &str, body: &str) {
     let resp = format!(
@@ -190,6 +202,7 @@ async fn handle_ws_relay_http(
     auth_token: &str,
     device_tokens: &DeviceTokens,
     auth_limiter: &IpAuthRateLimiter,
+    claim_limiter: &IpAuthRateLimiter,
     pair_store: &PairingCodeStore,
     debug_store: &DebugReportStore,
     billing: &billing::BillingService,
@@ -344,14 +357,14 @@ async fn handle_ws_relay_http(
     }
 
     if method == "POST" && path == "/pair/claim" {
-        if auth_limiter.check(peer_ip).await.is_err() {
+        if claim_limiter.check(peer_ip).await.is_err() {
             write_too_many_attempts(tcp).await;
             return;
         }
         let parsed: serde_json::Value = match serde_json::from_slice(&body) {
             Ok(v) => v,
             Err(_) => {
-                auth_limiter.record_failure(peer_ip).await;
+                claim_limiter.record_failure(peer_ip).await;
                 write_http_json(
                     tcp,
                     "400 Bad Request",
@@ -363,7 +376,7 @@ async fn handle_ws_relay_http(
         };
         let code = parsed.get("code").and_then(|v| v.as_str()).unwrap_or("");
         if !pair_store.claim(code).await {
-            auth_limiter.record_failure(peer_ip).await;
+            claim_limiter.record_failure(peer_ip).await;
             write_http_json(
                 tcp,
                 "401 Unauthorized",
@@ -372,7 +385,7 @@ async fn handle_ws_relay_http(
             .await;
             return;
         }
-        auth_limiter.record_success(peer_ip).await;
+        claim_limiter.record_success(peer_ip).await;
         let (device_id, device_token) = match device_tokens.issue() {
             Ok(issued) => issued,
             Err(_) => {
@@ -430,6 +443,8 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
     let max_connections = config.effective_max_connections();
     let conn_sem = Arc::new(Semaphore::new(max_connections));
     let auth_limiter = Arc::new(IpAuthRateLimiter::from_config(&config));
+    // Separate, so a client retrying a wrong token does not stop others from pairing.
+    let claim_limiter = Arc::new(IpAuthRateLimiter::from_config(&config));
     let pass_gate = Arc::new(PassGate::default());
     let pair_store = Arc::new(PairingCodeStore::new());
     let debug_store = Arc::new(DebugReportStore::new());
@@ -467,6 +482,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
         let dns_cache = dns_cache.clone();
         let device_tokens = device_tokens.clone();
         let auth_limiter = auth_limiter.clone();
+        let claim_limiter = claim_limiter.clone();
         let pass_gate = pass_gate.clone();
         let pair_store = pair_store.clone();
         let debug_store = debug_store.clone();
@@ -480,7 +496,11 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                 return;
             };
             let head_raw = String::from_utf8_lossy(&peek_buf);
-            let peer_ip = client_ip(socket_ip, &forwarded_for(&head_raw));
+            let forwarded = forwarded_for(&head_raw);
+            if !forwarded.is_empty() && !config.trusted_proxies.contains(socket_ip) {
+                warn_untrusted_proxy();
+            }
+            let peer_ip = config.trusted_proxies.client_ip(socket_ip, &forwarded);
             let head = head_raw.to_ascii_lowercase();
             if !head.contains("upgrade: websocket") {
                 handle_ws_relay_http(
@@ -490,6 +510,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                     &auth_token,
                     &device_tokens,
                     &auth_limiter,
+                    &claim_limiter,
                     &pair_store,
                     &debug_store,
                     &billing,

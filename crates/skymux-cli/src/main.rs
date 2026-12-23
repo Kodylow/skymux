@@ -18,7 +18,7 @@ use pairing::{run_pair, run_pair_code};
 use skymux_client::run_client_listeners;
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_proto::{build_client_tls_config, build_server_tls_config, generate_mtls_pki};
-use skymux_relay::{run_relay, run_ws_relay};
+use skymux_relay::{run_relay, run_ws_relay, TrustedProxies};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -98,7 +98,7 @@ async fn main() -> Result<()> {
                     },
                 )?;
             let listen_addr = resolve_relay_ws_listen(listen, std::env::var("PORT"))?;
-            let relay_cfg = build_relay_config(
+            let mut relay_cfg = build_relay_config(
                 listen_addr,
                 allow_loopback,
                 allow_private,
@@ -110,6 +110,7 @@ async fn main() -> Result<()> {
                 zero_knowledge,
                 limits,
             );
+            relay_cfg.trusted_proxies = TrustedProxies::from_env()?;
             run_ws_relay(relay_cfg, resolved_auth_token).await?;
         }
         Cmd::Client {
