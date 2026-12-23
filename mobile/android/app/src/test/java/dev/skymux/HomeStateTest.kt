@@ -20,9 +20,10 @@ class HomeStateTest {
         service: State = State.CONNECTED,
         internet: Internet = Internet.WORKING,
         passEnded: Boolean = false,
+        pages: Pages = Pages.LOADING,
     ) = tracker.next(
         (seconds * 1000).toLong() + 1,
-        HomeInputs(service, internet, boost, engine, passEnded = passEnded),
+        HomeInputs(service, internet, boost, engine, pages, passEnded = passEnded),
     )
 
     @Test
@@ -31,6 +32,15 @@ class HomeStateTest {
         assertEquals(HomeState.OFF, tracker.next(1, off))
         assertEquals(HomeState.PERMISSION, tracker.next(2, off.copy(permissionRefused = true)))
         assertEquals(HomeState.SIGN_IN, tracker.next(3, off.copy(waitingForSignIn = true)))
+        assertEquals(HomeState.TAKEN_OVER, tracker.next(4, off.copy(takenOver = true)))
+    }
+
+    @Test
+    fun onIsOnlySaidOncePagesLoad() {
+        assertEquals(HomeState.CONNECTING, at(0.0, direct(), boost = false, pages = Pages.UNKNOWN))
+        assertEquals(HomeState.ON, at(1.0, direct(), boost = false))
+        assertEquals(HomeState.NO_INTERNET, at(2.0, direct(), boost = false, pages = Pages.NO_INTERNET))
+        assertEquals(HomeState.STUCK, at(3.0, direct(), boost = false, pages = Pages.STUCK))
     }
 
     @Test

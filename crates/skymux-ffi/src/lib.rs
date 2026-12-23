@@ -168,12 +168,14 @@ mod tests {
             "expected diagnostics JSON object, got: {diag_str}"
         );
 
-        let probe_ptr = unsafe { skymux_run_ab_probe(std::ptr::null(), 1) };
+        // A private address, so the answer comes from the probe itself and needs no network.
+        let private = CString::new("http://127.0.0.1/").unwrap();
+        let probe_ptr = unsafe { skymux_run_ab_probe(private.as_ptr(), 1) };
         assert!(probe_ptr.is_null());
         let err = take_last_error().unwrap_or_default();
         assert!(
-            err.contains("Relay Mode"),
-            "expected Relay Mode error in direct mode, got: {err}"
+            err.contains("blocked"),
+            "expected the probe to run and refuse a private address, got: {err}"
         );
 
         skymux_stop();

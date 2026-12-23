@@ -17,7 +17,7 @@ pub use config::{
 };
 pub use lan_share::detect_lan_ipv4_candidates;
 pub use probe::{
-    build_pinned_edge_url, parse_probe_url, probe_http_via_edge_pinned,
+    build_pinned_edge_url, compare_with_direct, parse_probe_url, probe_http_via_edge_pinned,
     probe_http_via_socks_with_policy, resolve_and_validate_probe_target,
     resolve_and_validate_probe_target_with_deadline, run_ab_probe, run_ab_probe_with_policy,
     run_ab_probe_with_policy_and_deadline, validate_egress_addrs, ParsedProbeUrl, ProbeError,
