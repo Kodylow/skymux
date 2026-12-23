@@ -1,15 +1,20 @@
 //! Pure-Rust GEO satellite benchmark suite (`skymux eval-geo`).
-//! Measures E2E-TLS SOCKS5 vs 1-RTT Zstd Edge over a 600 ms GEO link with
-//! carrier blackhole injection and writes JSON results to `generated-artifacts/geo_eval.json`.
+//! Measures no SkyMux vs Direct Mode vs E2E-TLS SOCKS5 vs 1-RTT Zstd Edge over a 600 ms GEO link
+//! with carrier blackhole injection and writes JSON results to `generated-artifacts/geo_eval.json`.
+//!
+//! The simulated link ends every TCP connection locally, so it shows round trips saved but not
+//! TCP slow start, windows or loss recovery. `skymux-bench satellite` covers those.
 
 use crate::curl::curl_timed;
 use crate::geo_sim::{GeoLinkSimulator, LinkProfile};
 use crate::origin_fixtures::{generate_test_pki, OriginCluster};
 use crate::{current_exe_path, free_port, wait_port, TempDir};
 use anyhow::{ensure, Result};
+use skymux_client::direct::{run_direct_listeners, DirectAccelerator};
 use skymux_proto::generate_mtls_pki;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -21,6 +26,47 @@ fn percentile(vals: &[f64], p: f64) -> f64 {
     sorted.sort_by(|a, b| a.total_cmp(b));
     let idx = ((sorted.len() as f64 - 1.0) * p).round() as usize;
     sorted[idx.min(sorted.len() - 1)]
+}
+
+/// Outcome of a burst of concurrent requests.
+struct Burst {
+    ok: usize,
+    /// Time each request took, including the ones that failed: a request that timed out must
+    /// raise the percentiles, not vanish from them.
+    ms: Vec<f64>,
+}
+
+impl Burst {
+    async fn run(urls: Vec<String>, ca: Option<&str>, proxy: Option<&str>) -> Result<Self> {
+        let tasks: Vec<_> = urls
+            .into_iter()
+            .map(|url| {
+                tokio::spawn(curl_timed(
+                    url,
+                    ca.map(str::to_string),
+                    proxy.map(str::to_string),
+                ))
+            })
+            .collect();
+        let mut burst = Self {
+            ok: 0,
+            ms: Vec::new(),
+        };
+        for t in tasks {
+            let (ok, ms) = t.await?;
+            burst.ok += usize::from(ok);
+            burst.ms.push(ms);
+        }
+        Ok(burst)
+    }
+
+    fn report(&self) -> serde_json::Value {
+        serde_json::json!({
+            "ok": format!("{}/{}", self.ok, self.ms.len()),
+            "p50_ms": (percentile(&self.ms, 0.50) * 10.0).round() / 10.0,
+            "p95_ms": (percentile(&self.ms, 0.95) * 10.0).round() / 10.0,
+        })
+    }
 }
 
 pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
@@ -36,20 +82,26 @@ pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
     let origin_ports = cluster.ports().to_vec();
 
     let relay_port = free_port()?;
-    let sim = GeoLinkSimulator::start(
-        "127.0.0.1",
-        0,
-        "127.0.0.1",
-        relay_port,
-        LinkProfile {
-            one_way_ms: 300.0,
-            jitter_ms: 15.0,
-            bandwidth_mbps: 2.5,
-            ..LinkProfile::default()
-        },
-    )
-    .await?;
+    let profile = LinkProfile {
+        one_way_ms: 300.0,
+        jitter_ms: 15.0,
+        bandwidth_mbps: 2.5,
+        ..LinkProfile::default()
+    };
+    let sim =
+        GeoLinkSimulator::start("127.0.0.1", 0, "127.0.0.1", relay_port, profile.clone()).await?;
     let sim_port = sim.port();
+    // The same link in front of an origin, for traffic that does not use the relay.
+    let origin_sim =
+        GeoLinkSimulator::start("127.0.0.1", 0, "127.0.0.1", origin_ports[0], profile).await?;
+    let direct_url = format!("https://127.0.0.1:{}/api", origin_sim.port());
+    let direct_socks_port = free_port()?;
+    let direct_mode = tokio::spawn(run_direct_listeners(
+        // The simulated link listens on this machine, which Direct Mode refuses to dial by default.
+        Arc::new(DirectAccelerator::new().allow_loopback()),
+        format!("127.0.0.1:{direct_socks_port}"),
+        format!("127.0.0.1:{}", free_port()?),
+    ));
     let socks_port = free_port()?;
     let http_port = free_port()?;
     let accel_port = free_port()?;
@@ -118,91 +170,52 @@ pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
         let ca_str = origin_pki.ca_crt.to_string_lossy().to_string();
         let socks_proxy = format!("socks5h://127.0.0.1:{socks_port}");
 
-        // 1. Cold parallel burst (E2E-TLS SOCKS5)
-        let mut e2e_tasks = Vec::new();
-        for i in 0..4 {
-            let url = format!(
-                "https://127.0.0.1:{}/api",
-                origin_ports[i % origin_ports.len()]
-            );
-            e2e_tasks.push(tokio::spawn(curl_timed(
-                url,
-                Some(ca_str.clone()),
-                Some(socks_proxy.clone()),
-            )));
-        }
-        let mut e2e_ms = Vec::new();
-        let mut e2e_ok = 0usize;
-        for t in e2e_tasks {
-            let (ok, ms) = t.await?;
-            if ok {
-                e2e_ok += 1;
-                e2e_ms.push(ms);
-            }
-        }
+        ensure!(
+            wait_port(direct_socks_port, Duration::from_secs(5)).await,
+            "Direct Mode failed to start"
+        );
+        let direct_proxy = format!("socks5h://127.0.0.1:{direct_socks_port}");
+        let api_urls = || -> Vec<String> {
+            (0..4)
+                .map(|i| format!("https://127.0.0.1:{}/api", origin_ports[i]))
+                .collect()
+        };
 
-        // 2. 1-RTT Zstd Edge burst
-        let mut edge_tasks = Vec::new();
-        for i in 0..4 {
-            let url = format!(
-                "http://127.0.0.1:{accel_port}/fetch?url=https://127.0.0.1:{}/repo",
-                origin_ports[i % origin_ports.len()]
-            );
-            edge_tasks.push(tokio::spawn(curl_timed(url, None, None)));
-        }
-        let mut edge_ms = Vec::new();
-        let mut edge_ok = 0usize;
-        for t in edge_tasks {
-            let (ok, ms) = t.await?;
-            if ok {
-                edge_ok += 1;
-                edge_ms.push(ms);
-            }
-        }
+        // 1. The same 4 KB HTTPS request without SkyMux, through Direct Mode and through the relay
+        let without = Burst::run(vec![direct_url.clone(); 4], Some(&ca_str), None).await?;
+        let direct = Burst::run(
+            vec![direct_url.clone(); 4],
+            Some(&ca_str),
+            Some(&direct_proxy),
+        )
+        .await?;
+        let e2e = Burst::run(api_urls(), Some(&ca_str), Some(&socks_proxy)).await?;
+
+        // 2. 1-RTT Zstd Edge burst (a different, 96 KB compressible payload)
+        let edge_urls = (0..4)
+            .map(|i| {
+                format!(
+                    "http://127.0.0.1:{accel_port}/fetch?url=https://127.0.0.1:{}/repo",
+                    origin_ports[i]
+                )
+            })
+            .collect();
+        let edge = Burst::run(edge_urls, None, None).await?;
 
         // 3. Double carrier blackhole recovery
         let _ = sim.blackhole_busiest(4).await;
         let _ = sim.blackhole_busiest(3).await;
-        let mut bh_tasks = Vec::new();
-        for i in 0..4 {
-            let url = format!(
-                "https://127.0.0.1:{}/api",
-                origin_ports[i % origin_ports.len()]
-            );
-            bh_tasks.push(tokio::spawn(curl_timed(
-                url,
-                Some(ca_str.clone()),
-                Some(socks_proxy.clone()),
-            )));
-        }
-        let mut bh_ms = Vec::new();
-        let mut bh_ok = 0usize;
-        for t in bh_tasks {
-            let (ok, ms) = t.await?;
-            if ok {
-                bh_ok += 1;
-                bh_ms.push(ms);
-            }
-        }
+        let blackhole = Burst::run(api_urls(), Some(&ca_str), Some(&socks_proxy)).await?;
+        let mut blackhole_report = blackhole.report();
+        blackhole_report["blackholed_carriers"] = sim.blackholed_count().into();
 
         let report = serde_json::json!({
             "profile": { "rtt_ms": 600, "jitter_ms": 15, "bandwidth_mbps": 2.5 },
-            "e2e_socks5": {
-                "ok": format!("{e2e_ok}/4"),
-                "p50_ms": (percentile(&e2e_ms, 0.50) * 10.0).round() / 10.0,
-                "p95_ms": (percentile(&e2e_ms, 0.95) * 10.0).round() / 10.0,
-            },
-            "edge_1rtt_zstd": {
-                "ok": format!("{edge_ok}/4"),
-                "p50_ms": (percentile(&edge_ms, 0.50) * 10.0).round() / 10.0,
-                "p95_ms": (percentile(&edge_ms, 0.95) * 10.0).round() / 10.0,
-            },
-            "double_blackhole_recovery": {
-                "ok": format!("{bh_ok}/4"),
-                "p50_ms": (percentile(&bh_ms, 0.50) * 10.0).round() / 10.0,
-                "p95_ms": (percentile(&bh_ms, 0.95) * 10.0).round() / 10.0,
-                "blackholed_carriers": sim.blackholed_count(),
-            }
+            "without_skymux": without.report(),
+            "direct_mode": direct.report(),
+            "e2e_socks5": e2e.report(),
+            "edge_1rtt_zstd": edge.report(),
+            "double_blackhole_recovery": blackhole_report,
         });
 
         if let Some(parent) = out_path.parent() {
@@ -221,7 +234,9 @@ pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
     }
     let _ = relay.start_kill();
     let _ = tokio::time::timeout(Duration::from_secs(3), relay.wait()).await;
+    direct_mode.abort();
     sim.stop();
+    origin_sim.stop();
     cluster.stop();
     res
 }
