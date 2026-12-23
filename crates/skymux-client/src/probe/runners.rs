@@ -15,6 +15,58 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use zeroize::Zeroize;
 
+struct ProbeResponse {
+    bytes: usize,
+    status: Option<u16>,
+    location: Option<String>,
+    relay_policy_blocked: bool,
+    complete: bool,
+}
+
+impl ProbeResponse {
+    /// Bytes received, but only for a whole 200 response. A relay that refuses a destination
+    /// just closes the stream, which would otherwise look like a very fast page.
+    fn require_success(&self) -> std::result::Result<usize, ProbeError> {
+        match self.status {
+            None if self.bytes == 0 => Err(ProbeError::Internal(
+                "connection closed without a response".to_string(),
+            )),
+            None => Err(ProbeError::Internal("malformed response".to_string())),
+            Some(200) if self.complete => Ok(self.bytes),
+            Some(200) => Err(ProbeError::Internal(
+                "response ended before it was complete".to_string(),
+            )),
+            Some(code) => Err(ProbeError::Internal(format!(
+                "unexpected HTTP status {code}"
+            ))),
+        }
+    }
+}
+
+/// Whether a response that ended with the connection holds all it promised. `head` is the start
+/// of the response, `tail` its last bytes and `total` its full size.
+fn is_complete_response(head: &[u8], tail: &[u8], total: usize) -> bool {
+    let Some(header_end) = head.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let body_len = total - (header_end + 4);
+    let text = String::from_utf8_lossy(&head[..header_end]);
+    let header = |name: &str| {
+        text.lines()
+            .skip(1)
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim())
+    };
+    if header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().ends_with("chunked")) {
+        return tail.ends_with(b"0\r\n\r\n");
+    }
+    match header("content-length") {
+        Some(v) => v.parse() == Ok(body_len),
+        None => true,
+    }
+}
+
 fn parse_http_status_and_location(head: &[u8]) -> (Option<u16>, Option<String>, bool) {
     let header_end = head
         .windows(4)
@@ -48,8 +100,9 @@ fn parse_http_status_and_location(head: &[u8]) -> (Option<u16>, Option<String>, 
 async fn read_http_probe_response(
     s: &mut TcpStream,
     deadline: Instant,
-) -> std::result::Result<(usize, Option<u16>, Option<String>, bool), ProbeError> {
+) -> std::result::Result<ProbeResponse, ProbeError> {
     let mut buf = vec![0u8; 32 * 1024];
+    let mut tail = Vec::new();
     let mut head_capture = Vec::with_capacity(4096);
     let mut total = 0usize;
     loop {
@@ -65,6 +118,8 @@ async fn read_http_probe_response(
             let take = (16 * 1024 - head_capture.len()).min(n);
             head_capture.extend_from_slice(&buf[..take]);
         }
+        tail.extend_from_slice(&buf[n.saturating_sub(5)..n]);
+        tail.drain(..tail.len().saturating_sub(5));
         total = total.saturating_add(n);
         if total > MAX_PROBE_RESPONSE_BYTES {
             return Err(ProbeError::Internal(format!(
@@ -73,7 +128,13 @@ async fn read_http_probe_response(
         }
     }
     let (status, location, relay_policy_blocked) = parse_http_status_and_location(&head_capture);
-    Ok((total, status, location, relay_policy_blocked))
+    Ok(ProbeResponse {
+        bytes: total,
+        status,
+        location,
+        relay_policy_blocked,
+        complete: is_complete_response(&head_capture, &tail, total),
+    })
 }
 
 fn is_redirect_status(status: Option<u16>) -> bool {
@@ -106,19 +167,19 @@ pub(crate) async fn probe_http_direct_with_policy(
             .await
             .map_err(|_| ProbeError::Timeout("direct probe write timed out".to_string()))?
             .map_err(|e| ProbeError::Internal(format!("direct probe write failed: {e}")))?;
-        let (total, status, location, _) = read_http_probe_response(&mut s, deadline).await?;
-        if is_redirect_status(status) {
-            if let Some(loc) = location {
+        let resp = read_http_probe_response(&mut s, deadline).await?;
+        if is_redirect_status(resp.status) {
+            if let Some(loc) = &resp.location {
                 if hop == MAX_PROBE_REDIRECTS {
                     return Err(ProbeError::Blocked(format!(
                         "too many redirects (max {MAX_PROBE_REDIRECTS})"
                     )));
                 }
-                current = current.resolve_redirect(&loc)?;
+                current = current.resolve_redirect(loc)?;
                 continue;
             }
         }
-        return Ok(total);
+        return resp.require_success();
     }
     Err(ProbeError::Blocked(format!(
         "too many redirects (max {MAX_PROBE_REDIRECTS})"
@@ -322,19 +383,19 @@ async fn probe_http_via_socks_with_policy_and_auth(
             .await
             .map_err(|_| ProbeError::Timeout("socks5 http write timed out".to_string()))?
             .map_err(|e| ProbeError::Internal(format!("socks5 http write failed: {e}")))?;
-        let (total, status, location, _) = read_http_probe_response(&mut s, deadline).await?;
-        if is_redirect_status(status) {
-            if let Some(loc) = location {
+        let resp = read_http_probe_response(&mut s, deadline).await?;
+        if is_redirect_status(resp.status) {
+            if let Some(loc) = &resp.location {
                 if hop == MAX_PROBE_REDIRECTS {
                     return Err(ProbeError::Blocked(format!(
                         "too many redirects (max {MAX_PROBE_REDIRECTS})"
                     )));
                 }
-                current = current.resolve_redirect(&loc)?;
+                current = current.resolve_redirect(loc)?;
                 continue;
             }
         }
-        return Ok(total);
+        return resp.require_success();
     }
     Err(ProbeError::Blocked(format!(
         "too many redirects (max {MAX_PROBE_REDIRECTS})"
@@ -347,7 +408,9 @@ pub async fn probe_http_via_edge_pinned(
     current: &ParsedProbeUrl,
     deadline: Instant,
 ) -> std::result::Result<(usize, Option<u16>, Option<String>), ProbeError> {
-    probe_http_via_edge_pinned_with_auth(accel_addr, target_addr, current, deadline, None).await
+    probe_http_via_edge_pinned_with_auth(accel_addr, target_addr, current, deadline, None)
+        .await
+        .map(|r| (r.bytes, r.status, r.location))
 }
 
 async fn probe_http_via_edge_pinned_with_auth(
@@ -356,7 +419,7 @@ async fn probe_http_via_edge_pinned_with_auth(
     current: &ParsedProbeUrl,
     deadline: Instant,
     proxy_auth: Option<&ProxyAuth>,
-) -> std::result::Result<(usize, Option<u16>, Option<String>), ProbeError> {
+) -> std::result::Result<ProbeResponse, ProbeError> {
     let connect_addr = normalize_local_probe_addr(accel_addr);
     let pinned_url = build_pinned_edge_url(target_addr, &current.path);
 
@@ -378,19 +441,18 @@ async fn probe_http_via_edge_pinned_with_auth(
         .await
         .map_err(|_| ProbeError::Timeout("edge write timed out".to_string()))?
         .map_err(|e| ProbeError::Internal(format!("edge write failed: {e}")))?;
-    let (total, status, location, relay_policy_blocked) =
-        read_http_probe_response(&mut s, deadline).await?;
-    if relay_policy_blocked {
+    let resp = read_http_probe_response(&mut s, deadline).await?;
+    if resp.relay_policy_blocked {
         return Err(ProbeError::Blocked(
             "blocked by relay SSRF egress policy".to_string(),
         ));
     }
-    if status == Some(407) {
+    if resp.status == Some(407) {
         return Err(ProbeError::Internal(
             "edge proxy authentication rejected (407)".to_string(),
         ));
     }
-    Ok((total, status, location))
+    Ok(resp)
 }
 
 async fn probe_http_via_edge_with_policy(
@@ -405,7 +467,7 @@ async fn probe_http_via_edge_with_policy(
         let addrs =
             resolve_and_validate_probe_target_with_deadline(&current, policy, deadline).await?;
         let target_addr = addrs[0];
-        let (total, status, location) = probe_http_via_edge_pinned_with_auth(
+        let resp = probe_http_via_edge_pinned_with_auth(
             accel_addr,
             target_addr,
             &current,
@@ -413,18 +475,18 @@ async fn probe_http_via_edge_with_policy(
             proxy_auth,
         )
         .await?;
-        if is_redirect_status(status) {
-            if let Some(loc) = location {
+        if is_redirect_status(resp.status) {
+            if let Some(loc) = &resp.location {
                 if hop == MAX_PROBE_REDIRECTS {
                     return Err(ProbeError::Blocked(format!(
                         "too many redirects (max {MAX_PROBE_REDIRECTS})"
                     )));
                 }
-                current = current.resolve_redirect(&loc)?;
+                current = current.resolve_redirect(loc)?;
                 continue;
             }
         }
-        return Ok(total);
+        return resp.require_success();
     }
     Err(ProbeError::Blocked(format!(
         "too many redirects (max {MAX_PROBE_REDIRECTS})"

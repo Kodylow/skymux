@@ -2,20 +2,43 @@ use crate::auth::{IpAuthRateLimiter, WindowCounter};
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::{edge_error_frame, run_edge_request};
-use crate::stream::{run_target_stream, StreamHandle, UpstreamMsg};
+use crate::stream::{run_target_stream, InteractiveRegistry, StreamHandle, UpstreamMsg};
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use rustls::{ClientConfig, ServerConfig};
-use skymux_proto::{read_frame, tune_tcp_stream, write_frame, Frame, FrameType, PROTO_MAGIC};
+use skymux_proto::{
+    read_frame, tune_tcp_stream, write_frame, Frame, FrameType, HEADER_LEN, PROTO_MAGIC,
+};
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Mutex, Semaphore};
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
+
+/// Bytes gathered before the carrier writer hands them to the transport.
+const WRITE_BATCH_LEN: usize = 192 * 1024;
+/// Carrier read buffer. TLS yields at most one 16 KiB record per read.
+const READ_BUFFER_LEN: usize = 32 * 1024;
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// Accept the next connection, riding out transient failures. Running out of file descriptors
+/// must delay new carriers, not end the relay and every carrier already on it.
+pub(crate) async fn accept_carrier(listener: &TcpListener) -> (TcpStream, SocketAddr) {
+    loop {
+        match listener.accept().await {
+            Ok(conn) => return conn,
+            Err(e) => {
+                warn!(error = %e, "accept failed; retrying");
+                tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
+            }
+        }
+    }
+}
 
 async fn send_frame_bounded(
     tx: &mpsc::Sender<Frame>,
@@ -70,7 +93,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
     let max_connections = config.effective_max_connections();
     let conn_sem = Arc::new(Semaphore::new(max_connections));
     let auth_limiter = Arc::new(IpAuthRateLimiter::from_config(&config));
-    let active_interactive = Arc::new(AtomicUsize::new(0));
+    let interactive = InteractiveRegistry::default();
     let config = Arc::new(config);
 
     info!(
@@ -80,7 +103,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
     );
 
     loop {
-        let (tcp, peer) = listener.accept().await?;
+        let (tcp, peer) = accept_carrier(&listener).await;
         let peer_ip = peer.ip();
         if let Err(retry_after) = auth_limiter.check(peer_ip).await {
             if !config.zero_knowledge {
@@ -109,7 +132,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
         let config = config.clone();
         let dns_cache = dns_cache.clone();
         let auth_limiter = auth_limiter.clone();
-        let active_interactive = active_interactive.clone();
+        let active_interactive = interactive.for_client(peer_ip);
 
         tokio::spawn(async move {
             let _conn_permit = conn_permit;
@@ -165,9 +188,8 @@ pub(crate) async fn handle_carrier<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (rd, wr) = tokio::io::split(stream);
-    let mut rd = tokio::io::BufReader::with_capacity(256 * 1024, rd);
-    let mut wr = tokio::io::BufWriter::with_capacity(256 * 1024, wr);
+    let (rd, mut wr) = tokio::io::split(stream);
+    let mut rd = tokio::io::BufReader::with_capacity(READ_BUFFER_LEN, rd);
     let mut magic = [0u8; 4];
     tokio::time::timeout(Duration::from_secs(10), rd.read_exact(&mut magic)).await??;
     if &magic != PROTO_MAGIC {
@@ -198,9 +220,15 @@ where
                 }
             };
             let write_batch = async {
-                write_frame(&mut wr, &frame).await?;
+                // Dropped after the flush, so an idle carrier holds no write buffer.
+                let mut batch = Vec::with_capacity(HEADER_LEN + frame.payload.len());
+                write_frame(&mut batch, &frame).await?;
                 let mut coalesced = 0;
                 while coalesced < 32 {
+                    if batch.len() >= WRITE_BATCH_LEN {
+                        wr.write_all(&batch).await?;
+                        batch.clear();
+                    }
                     let next = if prio {
                         hi_rx.try_recv().ok().or_else(|| lo_rx.try_recv().ok())
                     } else {
@@ -208,12 +236,13 @@ where
                     };
                     match next {
                         Some(nf) => {
-                            write_frame(&mut wr, &nf).await?;
+                            write_frame(&mut batch, &nf).await?;
                             coalesced += 1;
                         }
                         None => break,
                     }
                 }
+                wr.write_all(&batch).await?;
                 wr.flush().await?;
                 Ok::<(), anyhow::Error>(())
             };

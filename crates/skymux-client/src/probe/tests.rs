@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 #[test]
@@ -411,4 +411,50 @@ fn normalize_local_probe_addr_rewrites_ipv4_and_ipv6_wildcards() {
         normalize_local_probe_addr("localhost:1080"),
         "localhost:1080"
     );
+}
+
+#[tokio::test]
+async fn probe_counts_only_whole_200_responses_as_success() {
+    const HEAD: &str = "HTTP/1.1 200 OK\r\n";
+    let policy = EgressPolicy {
+        allow_loopback: true,
+        ..EgressPolicy::default()
+    };
+    for (response, want_ok) in [
+        (format!("{HEAD}Content-Length: 2\r\n\r\nok"), true),
+        (format!("{HEAD}\r\nuntil close"), true),
+        (
+            format!("{HEAD}Transfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n"),
+            true,
+        ),
+        (String::new(), false),
+        (format!("{HEAD}Content-Length: 9\r\n\r\nok"), false),
+        (
+            format!("{HEAD}Transfer-Encoding: chunked\r\n\r\n2\r\nok\r\n"),
+            false,
+        ),
+        (HEAD.to_string(), false),
+        (
+            "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".to_string(),
+            false,
+        ),
+        ("not http\r\n\r\n".to_string(), false),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let reply = response.clone();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let _ = s.read(&mut [0u8; 1024]).await;
+            s.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let parsed = parse_probe_url(&format!("http://{addr}/")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let res = probe_http_direct_with_policy(&parsed, &policy, deadline).await;
+        match res {
+            Ok(n) => assert!(want_ok && n == response.len(), "{response:?} gave {n}"),
+            Err(ProbeError::Internal(_)) => assert!(!want_ok, "{response:?} failed"),
+            Err(e) => panic!("{response:?} gave {e:?}"),
+        }
+    }
 }
