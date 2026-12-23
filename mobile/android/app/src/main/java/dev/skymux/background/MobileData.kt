@@ -64,6 +64,7 @@ internal class MobileData(context: Context) {
     private val defaultNetwork = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
             val works = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             wifiIs(network.takeIf { works })
         }
@@ -176,17 +177,21 @@ internal class MobileData(context: Context) {
         isChecking = true
         nextCheckAt = now + CHECK_AGAIN_MS
         thread(name = "mobile-data-check") {
-            val isOnGround = try {
-                MobileDataRules.isOnGround(FlightDetector.detectInBackground(network))
-            } catch (_: Exception) {
-                false
-            }
+            val check = FlightDetector.detectInBackground(network)
+            val isOnGround = MobileDataRules.isOnGround(check)
             handler.post {
                 synchronized(this) {
                     isChecking = false
                     if (isOnGround) groundWifi = network
                 }
-                say(if (isOnGround) "This Wi-Fi is not a plane's" else "This Wi-Fi may be a plane's, or is too slow to tell")
+                say(
+                    when {
+                        isOnGround -> "This Wi-Fi is not a plane's"
+                        check.conclusive ->
+                            "This Wi-Fi looks like a plane's: ${check.flight.airline ?: check.flight.provider}"
+                        else -> "Could not tell whether this Wi-Fi is a plane's"
+                    },
+                )
                 if (isOnGround) update()
             }
         }
