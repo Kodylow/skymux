@@ -2,7 +2,7 @@
 
 use super::demo::{run_geo_demo, run_local_demo};
 use super::policy::{resolve_mode, PreviewExposure, RunMode};
-use crate::current_exe_path;
+use crate::skymux_path;
 use anyhow::{anyhow, Result};
 use std::time::Duration;
 use tokio::process::{Child, Command};
@@ -98,7 +98,7 @@ pub async fn run_replit_supervisor(port: u16, mode_override: Option<String>) -> 
     };
 
     let mode = resolve_mode(mode_env.as_deref(), is_deployment, auth_token.is_some())?;
-    let exe = current_exe_path()?;
+    let exe = skymux_path()?;
 
     match mode {
         RunMode::RelayWs => {

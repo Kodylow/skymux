@@ -5,7 +5,6 @@ on:
     paths:
       - "macos/**"
       - "crates/skymux-cli/src/macos_proxy.rs"
-      - "crates/skymux-cli/src/direct.rs"
       - ".github/workflows/macos-app-tests.yml"
   workflow_dispatch:
 

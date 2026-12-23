@@ -1591,7 +1591,6 @@ dependencies = [
  "serde_json",
  "skymux-client",
  "skymux-core",
- "skymux-eval",
  "skymux-net",
  "skymux-proto",
  "skymux-relay",
@@ -1658,6 +1657,7 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "clap",
  "libc",
  "rustls",
  "rustls-pki-types",
@@ -1672,6 +1672,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

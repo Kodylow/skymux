@@ -1,8 +1,6 @@
 #![cfg(target_os = "linux")]
 
-mod common;
-
-use common::free_port;
+use skymux_eval::free_port;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Write};
@@ -12,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const SKYMUX_BIN: &str = env!("CARGO_BIN_EXE_skymux");
+const SKYMUX_DEV: &str = env!("CARGO_BIN_EXE_skymux-dev");
 const DEFAULT_CONTROL_PORT: u16 = 19840;
 const POLL: Duration = Duration::from_millis(5);
 static DIR_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -96,7 +94,7 @@ impl ProcessGuard {
                     let _ = child.kill();
                     let out = child.wait_with_output().expect("collect timed-out output");
                     panic!(
-                        "skymux replit-run did not exit within {timeout:?} after SIGTERM\nstdout:\n{}\nstderr:\n{}",
+                        "skymux-dev replit-run did not exit within {timeout:?} after SIGTERM\nstdout:\n{}\nstderr:\n{}",
                         String::from_utf8_lossy(&out.stdout),
                         String::from_utf8_lossy(&out.stderr),
                     );
@@ -304,7 +302,7 @@ fn wait_for_preview_ready(guard: &mut ProcessGuard, preview_port: u16, timeout: 
         if let Some(status) = guard.try_wait().expect("poll supervisor") {
             let (_, stdout, stderr) = guard.wait_for_exit(Duration::from_secs(1));
             panic!(
-                "skymux replit-run exited early with {status}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+                "skymux-dev replit-run exited early with {status}\nstdout:\n{stdout}\nstderr:\n{stderr}"
             );
         }
         if let Ok((200, _)) = raw_http_request(preview_port, "GET", "/health") {
@@ -313,7 +311,7 @@ fn wait_for_preview_ready(guard: &mut ProcessGuard, preview_port: u16, timeout: 
         std::thread::sleep(POLL);
     }
     panic!(
-        "skymux replit-run did not become ready on preview port {preview_port} within {timeout:?}"
+        "skymux-dev replit-run did not become ready on preview port {preview_port} within {timeout:?}"
     );
 }
 
@@ -418,13 +416,13 @@ fn assert_cleaned_up(
 #[test]
 fn geo_demo_binds_ephemeral_loopback_ports_and_cleans_up_on_sigterm() {
     let workdir = TestWorkDir::new("loopback-cleanup");
-    let preview_port = free_port();
+    let preview_port = free_port().unwrap();
 
     // Hold the default control port for the whole test: geo-demo must not depend on it. If
     // something else already holds it, it is occupied either way.
     let _hold_default_control_port = TcpListener::bind(("127.0.0.1", DEFAULT_CONTROL_PORT)).ok();
 
-    let child = Command::new(SKYMUX_BIN)
+    let child = Command::new(SKYMUX_DEV)
         .arg("replit-run")
         .current_dir(workdir.path())
         .env("PORT", preview_port.to_string())
@@ -434,7 +432,7 @@ fn geo_demo_binds_ephemeral_loopback_ports_and_cleans_up_on_sigterm() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn skymux replit-run");
+        .expect("spawn skymux-dev replit-run");
     let mut guard = ProcessGuard::new(child);
     let supervisor_pid = guard.pid();
 

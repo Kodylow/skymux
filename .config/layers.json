@@ -27,7 +27,7 @@
     },
     "skymux-eval": {
       "layer": "Products",
-      "modules": [["lib"], ["curl"], ["geo_sim"], ["origin_fixtures"], ["perf"], ["bench"], ["ffi_check"], ["preview"], ["security_check"], ["wifi_fixture"]]
+      "modules": [["lib"], ["curl"], ["geo_sim"], ["origin_fixtures"], ["load"], ["perf"], ["bench"], ["ffi_check"], ["preview"], ["security_check"], ["wifi_fixture"]]
     },
     "skymux-ffi": {
       "layer": "Products",

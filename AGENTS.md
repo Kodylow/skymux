@@ -17,7 +17,8 @@ on top.
   Flight Deck page (`src/flight_deck.html`).
 - `crates/skymux-ffi`: the C interface the mobile apps call. Its header is `include/skymux.h`.
 - `crates/skymux-cli`: the `skymux` command.
-- `crates/skymux-eval`: the satellite simulator, benchmark and security checks.
+- `crates/skymux-eval`: the satellite simulator, benchmarks and security checks, run with `skymux-dev`.
+  Not published.
 - `mobile/android`, `mobile/ios`, `macos/SkyMuxMenuBar`: the native apps.
 - `deploy/`: relay container and service files. `threat_model.md`: what SkyMux defends against.
 
