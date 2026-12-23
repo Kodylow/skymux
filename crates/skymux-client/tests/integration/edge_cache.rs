@@ -1,7 +1,9 @@
 //! End-to-end checks of what the opt-in edge gateway may and may not reuse.
 
-use crate::common::{free_addr, http_get_raw, loopback_egress_policy, serve, start_test_pool};
-use skymux_client::{run_client_listeners, ClientListenConfig};
+use crate::common::{
+    free_addr, http_get_raw, loopback_egress_policy, start_engine, start_test_pool,
+};
+use skymux_client::ClientListenConfig;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -90,7 +92,7 @@ impl Gateway {
             control_listen: None,
             ..ClientListenConfig::default()
         };
-        serve(run_client_listeners(pool, config)).await;
+        start_engine(pool, config).await;
         Self {
             accel,
             origin,

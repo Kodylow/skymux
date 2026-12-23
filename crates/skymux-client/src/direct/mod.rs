@@ -7,9 +7,8 @@ mod listeners;
 #[cfg(test)]
 mod tests;
 
-pub use listeners::run_direct_listeners;
-
 use serde::Serialize;
+use skymux_core::{DiagnosticBundle, PoolMetrics};
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::IpAddr;
@@ -47,21 +46,12 @@ struct NetworkState {
     prefer_v4_until: Option<Instant>,
 }
 
+/// What only Direct Mode counts.
 #[derive(Debug, Clone, Serialize)]
-pub struct DirectMetrics {
-    pub mode: String,
-    pub live_carriers: usize,
-    pub healthy_carriers: usize,
-    pub target_carriers: usize,
-    pub avg_rtt_ms: f64,
-    pub hedged_failovers: u64,
+pub struct DirectCounters {
     pub dns_cache_hits: u64,
     pub dns_cache_misses: u64,
-    pub total_streams_opened: u64,
     pub failed_dials: u64,
-    pub bytes_tx: u64,
-    pub bytes_rx: u64,
-    pub uptime_secs: u64,
 }
 
 /// Standalone no-relay accelerator:
@@ -155,31 +145,31 @@ impl DirectAccelerator {
         };
     }
 
-    pub fn metrics(&self) -> DirectMetrics {
+    /// The network itself counts as one healthy connection; nothing here applies to carriers.
+    pub fn metrics(&self) -> PoolMetrics {
         let connect = self.network().connect_ewma.unwrap_or_default();
-        DirectMetrics {
-            mode: "direct".to_string(),
+        PoolMetrics {
+            target_carriers: 1,
             live_carriers: 1,
             healthy_carriers: 1,
-            target_carriers: 1,
             avg_rtt_ms: (connect.as_secs_f64() * 10_000.0).round() / 10.0,
             hedged_failovers: self.hedged_wins.load(Ordering::Relaxed),
-            dns_cache_hits: self.dns_hits.load(Ordering::Relaxed),
-            dns_cache_misses: self.dns_misses.load(Ordering::Relaxed),
             total_streams_opened: self.streams_opened.load(Ordering::Relaxed),
-            failed_dials: self.failed_dials.load(Ordering::Relaxed),
             bytes_tx: self.bytes_tx.load(Ordering::Relaxed),
             bytes_rx: self.bytes_rx.load(Ordering::Relaxed),
-            uptime_secs: self.started_at.elapsed().as_secs(),
+            ..PoolMetrics::default()
         }
     }
 
-    pub fn diagnostic_bundle(&self) -> serde_json::Value {
-        serde_json::json!({
-            "schema": "skymux-diagnostics-v1",
-            "mode": "direct",
-            "metrics": self.metrics(),
-            "notes": "Standalone Direct Mode (local DNS cache + hedged direct TCP dialing, no relay)."
-        })
+    pub fn counters(&self) -> DirectCounters {
+        DirectCounters {
+            dns_cache_hits: self.dns_hits.load(Ordering::Relaxed),
+            dns_cache_misses: self.dns_misses.load(Ordering::Relaxed),
+            failed_dials: self.failed_dials.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn diagnostic_bundle(&self) -> DiagnosticBundle {
+        DiagnosticBundle::new(self.started_at, self.metrics())
     }
 }

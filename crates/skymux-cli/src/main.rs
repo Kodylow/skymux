@@ -2,7 +2,6 @@ mod args;
 mod bench;
 mod config;
 mod connect;
-mod direct;
 mod doctor;
 mod listen_error;
 mod macos_proxy;
@@ -10,6 +9,7 @@ mod pairing;
 mod private_file;
 mod relay_http;
 mod saved;
+mod whole_mac;
 
 use anyhow::{anyhow, Context, Result};
 use args::{Cli, Cmd, RelayArgs};
