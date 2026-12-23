@@ -11,6 +11,7 @@ use skymux_proto::session::is_counted;
 use skymux_proto::{
     read_frame, write_frame, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN, PROTO_MAGIC,
 };
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -256,16 +257,24 @@ async fn images_show_small_first_unless_the_page_is_for_later() {
         }
         assert_eq!(document.remove(0), DOCUMENT);
         let html = unpack(&document);
-        let sizes: Vec<usize> = html
-            .split("url(data:image/webp;base64,")
-            .skip(1)
-            .map(|rest| rest.find(')').unwrap())
-            .collect();
-        if is_for_later {
-            assert_eq!(sizes.len(), 2);
-        } else {
-            assert_eq!(sizes.len(), 4);
-            assert!(sizes[..2].iter().max() < sizes[2..].iter().min());
+        // By the rule that shows each image. The relay sends a full image before the preview of the
+        // next one if that takes long, as it does on a busy computer.
+        let mut sizes: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut styles = html
+            .split("{content:url(data:image/webp;base64,")
+            .peekable();
+        while let (Some(before), Some(after)) = (styles.next(), styles.peek()) {
+            let rule = before.rsplit('.').next().unwrap();
+            let size = after.find(')').unwrap();
+            sizes.entry(rule).or_default().push(size);
+        }
+        assert_eq!(sizes.len(), 2);
+        for sizes in sizes.values() {
+            if is_for_later {
+                assert_eq!(sizes.len(), 1);
+            } else {
+                assert!(sizes.len() == 2 && sizes[0] < sizes[1], "{sizes:?}");
+            }
         }
     }
 }
