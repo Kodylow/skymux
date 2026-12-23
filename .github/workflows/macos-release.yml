@@ -110,6 +110,21 @@ jobs:
                 </array>
               </dict>
             </array>
+            <key>NSAppTransportSecurity</key>
+            <dict>
+              <!-- The app asks its own helper on 127.0.0.1 how it is doing. -->
+              <key>NSAllowsLocalNetworking</key>
+              <true/>
+              <!-- Airline Wi-Fi can only answer an unencrypted request with its sign-in page. -->
+              <key>NSExceptionDomains</key>
+              <dict>
+                <key>captive.apple.com</key>
+                <dict>
+                  <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                  <true/>
+                </dict>
+              </dict>
+            </dict>
             <key>NSHighResolutionCapable</key>
             <true/>
           </dict>
