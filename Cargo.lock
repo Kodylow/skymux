@@ -1083,10 +1083,13 @@ name = "skymux-eval"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libc",
  "rustls",
  "rustls-pki-types",
  "serde",
  "serde_json",
+ "skymux-client",
+ "skymux-core",
  "skymux-proto",
  "skymux-relay",
  "tokio",

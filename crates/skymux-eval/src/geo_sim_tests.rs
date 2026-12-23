@@ -51,21 +51,33 @@ async fn token_bucket_burst_refill_cap_and_deficit_math() {
     assert_eq!(bucket.reserve_wait_secs(400, t0).await, 0.0);
     assert!((bucket.inner.lock().await.tokens - 0.0).abs() < 1e-9);
 
-    // Over-budget at same instant: deficit = 250 -> wait 0.25s.
+    // Over-budget at same instant: 250 short -> wait 0.25s, and the debt is remembered.
     let wait_deficit = bucket.reserve_wait_secs(250, t0).await;
     assert!((wait_deficit - 0.25).abs() < 1e-9);
-    assert!((bucket.inner.lock().await.tokens - 0.0).abs() < 1e-9);
+    assert!((bucket.inner.lock().await.tokens + 250.0).abs() < 1e-9);
 
-    // Advance 0.6s -> refills 600 tokens; consuming 500 leaves 100 without waiting.
+    // Advance 0.6s -> refills to 350; consuming 300 leaves 50 without waiting.
     let t1 = t0 + Duration::from_millis(600);
-    assert_eq!(bucket.reserve_wait_secs(500, t1).await, 0.0);
-    assert!((bucket.inner.lock().await.tokens - 100.0).abs() < 1e-9);
+    assert_eq!(bucket.reserve_wait_secs(300, t1).await, 0.0);
+    assert!((bucket.inner.lock().await.tokens - 50.0).abs() < 1e-9);
 
-    // Advance 10s -> tokens cap at capacity (1000), not 10100; consuming 1500 waits 0.5s.
+    // Advance 10s -> tokens cap at capacity (1000), not 10050; consuming 1500 waits 0.5s.
     let t2 = t1 + Duration::from_secs(10);
     let wait_capped = bucket.reserve_wait_secs(1500, t2).await;
     assert!((wait_capped - 0.5).abs() < 1e-9);
-    assert!((bucket.inner.lock().await.tokens - 0.0).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn token_bucket_shares_one_rate_between_concurrent_connections() {
+    let t0 = Instant::now();
+    let bucket = TokenBucket::new_at(1000.0, 1000.0, t0);
+    assert_eq!(bucket.reserve_wait_secs(1000, t0).await, 0.0);
+    // Four connections each send 500 bytes at once: 2000 bytes at 1000 B/s take 2 s in total.
+    let mut last = 0.0;
+    for _ in 0..4 {
+        last = bucket.reserve_wait_secs(500, t0).await;
+    }
+    assert!((last - 2.0).abs() < 1e-9, "last connection waited {last}s");
 }
 
 #[tokio::test]

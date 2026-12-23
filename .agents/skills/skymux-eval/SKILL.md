@@ -1,30 +1,37 @@
 ---
 name: skymux-eval
 description: >-
-  Run and interpret SkyMux's locked GEO outside judge, full head-to-head
-  satmux.py benchmark suite, C-FFI harness, and security gates.
+  Measure SkyMux performance and run its C-FFI and security gates. Use before
+  and after any change that claims to make SkyMux faster.
 ---
 
-# SkyMux Evaluation & Benchmark Discipline
+# SkyMux Evaluation
 
-## Locked Outside Judge (`eval/run_eval.py`)
+Build in release mode first. Quote the exact command and its numbers with every speed claim.
 
-- **Never modify `eval/run_eval.py`.** It is the locked 11-scenario (6 train / 5 held-out test) 600 ms GEO satellite judge used for apples-to-apples hillclimb tracking.
-- Always run against a freshly built release binary (`cargo gc build --release --bin skymux`).
+## `skymux-bench`: before and after a performance change
 
-## Full Head-to-Head Benchmark Suite (`eval/run_head_to_head.py`)
+```bash
+cargo gc build --release -p skymux-eval --bin skymux-bench
+./target/release/skymux-bench loopback 5 loopback.json     # about 1 minute
+sudo ./target/release/skymux-bench satellite 3 satellite.json  # about 4 minutes, Linux only
+```
 
-- Runs **Direct GEO**, **Python `satmux.py`**, **SkyMux E2E-TLS**, and **SkyMux 1-RTT Zstd Edge** across all 9 workloads under the same 600 ms GEO simulator and loopback throughput harness:
-  1. Cold Origin TTFB
-  2. 12-Origin Cold Parallel Page Burst (with `:443` PEP burst resets)
-  3. 96 KB HTML/Code Payload over 2.5 Mbps GEO
-  4. Repeat Cacheable Asset (`Cache-Control: public, max-age=120`)
-  5. Interactive Latency under Dual 1 MB Bulk Downloads
-  6. Double Mid-Flight Carrier Blackhole (8 concurrent requests)
-  7. Quad-Blackhole + Dual 1 MB Bulk Torture (12 concurrent requests)
-  8. Parallel Loopback TLS Throughput (8 × 1.5 MB)
-  9. Runtime Memory RSS (Client / Relay MiB)
+- `loopback`: throughput, CPU and allocations per byte for the relay and the client, and the time to
+  open a connection. The network is free, so this shows what SkyMux itself costs.
+- `satellite`: real TCP across a packet-level 600 ms link with a bottleneck, loss and frozen
+  carriers. Each scenario runs through the relay, through Direct Mode and without SkyMux.
+- Read the `failed` rows first. A fast median over the requests that survived is not an improvement.
+- `net.core.rmem_max` and `wmem_max` change the results. The report records them; compare runs only
+  where they match. Stock Linux has 212992, which is what most relays run with.
+- Run nothing else on the machine during `loopback`.
 
-## Single Verification Gate
+## `skymux eval-geo`: a quick look at round trips
 
-Run `./scripts/gate.sh` to execute fmt, clippy (`-D warnings`), workspace unit + E2E tests, release build, C-FFI `gcc` harness, and `eval/security_check.py`.
+Compares no SkyMux, Direct Mode, the relay and the 1-RTT Edge Gateway in about 10 seconds, without
+root. Its simulated link ends each TCP connection locally, so it cannot show slow start, socket
+buffer limits or loss recovery.
+
+## Gate
+
+Run `./scripts/gate.sh` before claiming completion.

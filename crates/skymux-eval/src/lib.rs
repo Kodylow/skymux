@@ -3,6 +3,7 @@ pub(crate) mod curl;
 pub mod ffi_check;
 pub mod geo_sim;
 pub mod origin_fixtures;
+pub mod perf;
 pub mod preview;
 pub mod security_check;
 

@@ -10,8 +10,13 @@ rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+skymux-client = { path = "../skymux-client" }
+skymux-core = { path = "../skymux-core" }
 skymux-proto = { path = "../skymux-proto" }
 skymux-relay = { path = "../skymux-relay" }
 tokio.workspace = true
 tokio-rustls.workspace = true
 tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
