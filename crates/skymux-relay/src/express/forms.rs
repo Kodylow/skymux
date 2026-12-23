@@ -5,6 +5,7 @@
 //! nothing about the person. This goes by names and types, so it can take a harmless form for a
 //! private one. The client also withholds typed text that looks private.
 
+use super::described;
 use super::sources::{attribute, web_url};
 use lol_html::html_content::{ContentType, Element};
 use skymux_proto::express::piece_id;
@@ -60,7 +61,8 @@ const REDIRECTING: [&str; 6] = [
     "autofocus",
 ];
 
-struct Form {
+/// A form, or a search that something else describes.
+pub(super) struct Form {
     /// Where it sends a search. `None` when it is sent in another way or nowhere.
     action: Option<Url>,
     is_search: bool,
@@ -81,6 +83,17 @@ struct Label {
 }
 
 impl Form {
+    pub(super) fn search(action: Url, field: String, hidden: Vec<(String, String)>) -> Self {
+        Self {
+            action: Some(action),
+            is_search: true,
+            is_personal: false,
+            field: Some(field),
+            field_id: String::new(),
+            hidden,
+        }
+    }
+
     fn works(&self) -> Option<(&Url, &str)> {
         let (action, field) = (self.action.as_ref()?, self.field.as_deref()?);
         (self.is_search && !self.is_personal).then_some((action, field))
@@ -94,8 +107,11 @@ pub(super) type OpenForm = Rc<Cell<Option<usize>>>;
 pub(super) struct Forms {
     found: Vec<Form>,
     labels: Vec<Label>,
-    /// The search that the page describes for search engines, for pages without a usable form.
-    described: Option<Form>,
+    /// Searches that the page describes for search engines or browsers, for pages without a usable
+    /// form.
+    described: Vec<Form>,
+    /// Address of the description for browsers.
+    description: Option<Url>,
     /// Marks places to fill in once a form has been seen whole. No page can hold its own mark.
     mark: String,
     /// Whether the page has a place for a password.
@@ -138,15 +154,43 @@ impl Forms {
         Self {
             found: Vec::new(),
             labels: Vec::new(),
-            described: described_search(source),
+            described: described::in_page(source).into_iter().collect(),
+            description: None,
             mark: format!("skymux-{:x}", piece_id(&[0; 16], source.as_bytes())),
             has_password: false,
         }
     }
 
-    /// Use the search that an earlier copy of the page describes. Running its scripts loses that.
+    /// Use what an earlier copy of the page describes. Running its scripts loses that.
     pub(super) fn take_described(&mut self, earlier: &mut Self) {
-        self.described = self.described.take().or(earlier.described.take());
+        self.described.append(&mut earlier.described);
+        self.description = self.description.take().or(earlier.description.take());
+    }
+
+    pub(super) fn add_description(&mut self, url: Option<Url>) {
+        self.description = self.description.take().or(url);
+    }
+
+    pub(super) fn add_described(&mut self, search: Option<Form>) {
+        self.described.extend(search);
+    }
+
+    /// The first search that works. `address` is the page's own.
+    fn search(&self, address: &Url) -> Option<(&Form, &Url, &str)> {
+        // Anyone who can write on the page can write such a description.
+        let described = self.described.iter().filter(|form| {
+            let action = form.action.as_ref();
+            action.is_some_and(|action| is_same_site(action, address))
+        });
+        let mut forms = self.found.iter().chain(described);
+        forms.find_map(|form| form.works().map(|(action, field)| (form, action, field)))
+    }
+
+    /// The description to load, for a page without any other search.
+    pub(super) fn missing_description(&mut self, address: &Url) -> Option<Url> {
+        self.read_labels();
+        let url = self.description.take()?;
+        (self.search(address).is_none() && is_same_site(&url, address)).then_some(url)
     }
 
     /// Where a search box of the relay's own goes, if the page has a search.
@@ -162,11 +206,22 @@ impl Forms {
         format!("action=\"{}-{place}\"", self.mark)
     }
 
-    pub(super) fn rewrite_form(&mut self, el: &mut Element, base: &Url, open: &OpenForm) {
+    pub(super) fn rewrite_form(
+        &mut self,
+        el: &mut Element,
+        base: &Url,
+        address: &Url,
+        open: &OpenForm,
+    ) {
         let read = |name: &str| attribute(el, name).unwrap_or_default().to_ascii_lowercase();
         let is_get = matches!(read("method").trim(), "" | "get");
         let is_search = read("role") == "search";
-        let action = attribute(el, "action").and_then(|action| web_url(base, &action));
+        let action = attribute(el, "action").filter(|action| !action.trim().is_empty());
+        let action = match action {
+            Some(action) => web_url(base, &action),
+            // Goes to the page's own address, which only a search page surely answers.
+            None => Some(address.clone()).filter(|url| is_search_path(url.path())),
+        };
         for name in ["method", "action", "enctype", "target", "accept-charset"] {
             el.remove_attribute(name);
         }
@@ -301,14 +356,11 @@ impl Forms {
     pub(super) fn finish(&mut self, html: &[u8], address: &Url) -> Vec<u8> {
         self.read_labels();
         let mut html = String::from_utf8_lossy(html).into_owned();
-        // Anyone who can write on the page can write such a description.
-        let described = self.described.iter().filter(|form| {
-            let action = form.action.as_ref();
-            action.is_some_and(|action| is_same_site(action, address))
-        });
-        let mut forms = self.found.iter().chain(described);
-        let search = forms.find_map(|form| Some((form, form.works()?)));
-        let search = search.map(|(form, (action, field))| search_box(form, action, field));
+        if self.search(address).is_none() {
+            self.described.extend(described::of_known_site(address));
+        }
+        let search = self.search(address);
+        let search = search.map(|(form, action, field)| search_box(form, action, field));
         html = html.replacen(&self.search_mark(), &search.unwrap_or_default(), 1);
         let mut notes = 0;
         for (place, form) in self.found.iter().enumerate() {
@@ -330,30 +382,6 @@ impl Forms {
         }
         html.into_bytes()
     }
-}
-
-/// The search in a page's `SearchAction`, such as
-/// `"urlTemplate": "https://a.example/search?q={search_term_string}"`.
-fn described_search(source: &str) -> Option<Form> {
-    let (before, after) = source.split_once("={search_term")?;
-    let (_, after) = after.split_once('}')?;
-    let start = before.rfind(['"', '\''])? + 1;
-    let after = after.split(['"', '\'']).next()?;
-    let template = format!("{}=skymux-words{after}", &before[start..]);
-    let mut action = Url::parse(&template.replace("\\/", "/").replace("&amp;", "&")).ok()?;
-    let fields: Vec<_> = action.query_pairs().into_owned().collect();
-    let (words, hidden): (Vec<_>, Vec<_>) = fields.into_iter().partition(|f| f.1 == "skymux-words");
-    let (field, _) = words.into_iter().next()?;
-    action.set_query(None);
-    let is_web = matches!(action.scheme(), "http" | "https");
-    is_web.then_some(Form {
-        action: Some(action),
-        is_search: true,
-        is_personal: false,
-        field: Some(field),
-        field_id: String::new(),
-        hidden,
-    })
 }
 
 /// Under a form that does not work here.
@@ -387,6 +415,16 @@ fn search_box(form: &Form, action: &Url, field: &str) -> String {
         hidden_field("url", action.as_str()),
         escape(field),
     )
+}
+
+#[cfg(test)]
+impl std::fmt::Display for Form {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let (action, field) = self.works().expect("a search that works");
+        write!(f, "{action} {field}")?;
+        let mut hidden = self.hidden.iter();
+        hidden.try_for_each(|(name, value)| write!(f, " {name}={value}"))
+    }
 }
 
 #[cfg(test)]
@@ -535,5 +573,39 @@ mod tests {
     fn a_visitors_text_adds_no_search_of_another_site() {
         let text = "<p>\"https://evil.example/?q={search_term_string}\"</p>";
         assert!(!body(text).contains("evil.example\""), "{}", body(text));
+    }
+
+    #[test]
+    fn a_search_page_may_leave_out_where_its_form_goes() {
+        let body = |address: &str| {
+            let base = Url::parse(address).unwrap();
+            let form = b"<body><form role=search><input name=q></form>";
+            let mut page = simplify(form, "", &base).unwrap();
+            page.finish_forms();
+            String::from_utf8(page.html).unwrap()
+        };
+        assert!(body("https://a.example/search?x=1").contains("action=\"/find\""));
+        assert!(!body("https://a.example/research").contains("action=\"/find\""));
+    }
+
+    #[test]
+    fn a_description_is_loaded_only_when_needed() {
+        let link = "<link rel=search type=application/opensearchdescription+xml href=";
+        let wanted = |html: &str| {
+            let base = Url::parse("https://a.example/x").unwrap();
+            let mut page = simplify(html.as_bytes(), "", &base).unwrap();
+            page.missing_description().map(String::from)
+        };
+        let description = Some("https://a.example/os.xml".to_string());
+        assert_eq!(wanted(&format!("{link}/os.xml><body>Hi")), description);
+        let post = "<form method=post action=/s><input name=q></form>";
+        assert_eq!(wanted(&format!("{link}/os.xml><body>{post}")), description);
+        let search = "<form action=/s><input name=q></form>";
+        assert_eq!(wanted(&format!("{link}/os.xml><body>{search}")), None);
+        assert_eq!(
+            wanted(&format!("{link}//evil.example/os.xml><body>Hi")),
+            None
+        );
+        assert_eq!(wanted("<link rel=search href=/search.html><body>Hi"), None);
     }
 }

@@ -1,6 +1,6 @@
 //! Rewrites a page's HTML so that it needs nothing else, and lists what must be sent with it.
 
-use super::forms::{Forms, OpenForm};
+use super::forms::{Form, Forms, OpenForm};
 use super::pieces::BAR_MARK;
 use super::sources::{attribute, image_source, is_tracker, pick_srcset, web_url};
 use encoding_rs::Encoding;
@@ -103,6 +103,15 @@ impl Page {
     /// Call this on a page whose scripts have run, with the page as it was before.
     pub(super) fn keep_search_of(&mut self, earlier: &mut Self) {
         self.forms.take_described(&mut earlier.forms);
+    }
+
+    /// Where the site describes its search, if the page has none that works.
+    pub(super) fn missing_description(&mut self) -> Option<Url> {
+        self.forms.missing_description(&self.address)
+    }
+
+    pub(super) fn add_search(&mut self, search: Option<Form>) {
+        self.forms.add_described(search);
     }
 
     /// Turn on the page's searches. What this adds is not part of the page's own text.
@@ -407,7 +416,7 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
                     Ok(())
                 }),
                 element!("form", |el| {
-                    forms.borrow_mut().rewrite_form(el, &base.borrow(), &open_form);
+                    forms.borrow_mut().rewrite_form(el, &base.borrow(), address, &open_form);
                     Ok(())
                 }),
                 element!("input, select, textarea, button", |el| {
@@ -428,6 +437,11 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
                     if rel.eq_ignore_ascii_case("stylesheet") && !print {
                         let url = attribute(el, "href").and_then(|h| web_url(&base.borrow(), &h));
                         parts.borrow_mut().stylesheets.extend(url);
+                    }
+                    let kind = el.get_attribute("type").unwrap_or_default();
+                    if kind.eq_ignore_ascii_case("application/opensearchdescription+xml") {
+                        let url = attribute(el, "href").and_then(|h| web_url(&base.borrow(), &h));
+                        forms.borrow_mut().add_description(url);
                     }
                     el.remove();
                     Ok(())

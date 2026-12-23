@@ -5,7 +5,7 @@ use super::html::{self, Page};
 use super::loader::{Loader, Response};
 use super::pieces::Known;
 use super::sink::PageSink;
-use super::{browser, css, images};
+use super::{browser, css, described, images};
 use crate::edge::OriginFetcher;
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -86,7 +86,10 @@ pub(super) async fn build(
 
     let slots = std::mem::take(&mut page.parts.images);
     let stylesheets = std::mem::take(&mut page.parts.stylesheets);
-    let stylesheets = load_stylesheets(&loader, stylesheets).await;
+    let description = page.missing_description();
+    let search = async { described::load(loader.clone(), description?).await };
+    let (stylesheets, search) = tokio::join!(load_stylesheets(&loader, stylesheets), search);
+    page.add_search(search);
     let text_known = known.clone();
     let compressed = on_cpu(move || {
         add_styles(&mut page, &stylesheets);

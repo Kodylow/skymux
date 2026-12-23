@@ -12,6 +12,7 @@ mod browser;
 mod build;
 mod cpu;
 mod css;
+mod described;
 mod forms;
 mod html;
 mod images;
