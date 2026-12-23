@@ -316,6 +316,11 @@ impl Link {
         let way = micros(clock).saturating_sub(micros(acked.sent.at - self.started));
         self.min_way[0] = Some(self.min_way[0].map_or(way, |min| min.min(way)));
         let min = self.min_way.iter().flatten().min().copied().unwrap_or(way);
+        if self.call {
+            // The call goes both ways. What we send brings acknowledgements that make it wait on
+            // the way back too.
+            return acked.rtt;
+        }
         let waited = Duration::from_micros(way.saturating_sub(min).unsigned_abs());
         (self.min_rtt() + waited).min(acked.rtt)
     }

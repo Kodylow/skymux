@@ -274,7 +274,7 @@ async fn download_through_router(
     tokio::time::sleep(Duration::from_secs(1)).await;
     // The device is the far end, so the sender has to be told.
     pair.far.set_call(call);
-    tokio::time::sleep(NEAR * 2).await;
+    tokio::time::sleep(back.wait() + NEAR * 2).await;
     assert_eq!(pair.near.in_call(), call);
     let send = pair.near.stream(1, 1 << 24, None);
     let sent = body(5_000_000);
@@ -314,6 +314,14 @@ async fn our_own_download_builds_no_queue() {
     let (took, wait) = download_through_router(0, 0, false).await;
     assert!(took < Duration::from_secs(9), "{took:?}");
     assert!(wait < Duration::from_millis(60), "{wait:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_way_back_slows_a_download_during_a_call() {
+    let (fast, _) = download_through_router(0, 40, false).await;
+    let (took, wait) = download_through_router(0, 40, true).await;
+    assert!(took > fast.mul_f64(1.3), "{took:?} {fast:?}");
+    assert!(wait < Duration::from_millis(20), "{wait:?}");
 }
 
 #[tokio::test(start_paused = true)]
