@@ -13,7 +13,8 @@ use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
-use skymux_proto::{Frame, FrameType};
+use skymux_proto::flow::{RecvWindow, SendCredit, RECV_QUEUE_FRAMES};
+use skymux_proto::{Frame, FrameType, DEFAULT_STREAM_WINDOW};
 use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 use tokio::time::Instant;
 
@@ -45,6 +46,26 @@ pub struct CarrierPool {
     pub(super) activity: Arc<Activity>,
     events: Mutex<VecDeque<DiagnosticEvent>>,
     ab_probes: Mutex<VecDeque<AbProbeRun>>,
+}
+
+async fn register_stream(carrier: &Arc<Carrier>, open_ok: oneshot::Sender<bool>) -> MuxStream {
+    let sid = carrier.next_sid.fetch_add(1, Ordering::Relaxed);
+    let (rx_tx, rx) = mpsc::channel(RECV_QUEUE_FRAMES);
+    let recv_window = Arc::new(RecvWindow::new(DEFAULT_STREAM_WINDOW));
+    let mut streams = carrier.streams.lock().await;
+    let send_credit = Arc::new(SendCredit::new(DEFAULT_STREAM_WINDOW));
+    streams.insert(
+        sid,
+        StreamEntry {
+            rx_tx,
+            open_ok: Some(open_ok),
+            got_first_byte: false,
+            send_credit: send_credit.clone(),
+            recv_window: recv_window.clone(),
+        },
+    );
+    drop(streams);
+    MuxStream::new(carrier.clone(), sid, rx, send_credit, recv_window)
 }
 
 impl CarrierPool {
@@ -257,21 +278,9 @@ impl CarrierPool {
             tokio::time::sleep(Duration::from_millis(40)).await;
         };
 
-        let sid = carrier.next_sid.fetch_add(1, Ordering::Relaxed);
-        let (rx_tx, rx) = mpsc::channel(64);
         let (ok_tx, ok_rx) = oneshot::channel();
-
-        {
-            let mut streams = carrier.streams.lock().await;
-            streams.insert(
-                sid,
-                StreamEntry {
-                    rx_tx,
-                    open_ok: Some(ok_tx),
-                    got_first_byte: false,
-                },
-            );
-        }
+        let stream = register_stream(&carrier, ok_tx).await;
+        let sid = stream.stream_id();
         carrier.inflight_opens.fetch_add(1, Ordering::Relaxed);
         self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
 
@@ -292,7 +301,7 @@ impl CarrierPool {
             }
         }
 
-        Ok(MuxStream::new(carrier, sid, rx))
+        Ok(stream)
     }
 
     pub fn record_hedged_failover(&self) {
@@ -329,6 +338,8 @@ impl CarrierPool {
                     rx_tx,
                     open_ok: None,
                     got_first_byte: false,
+                    send_credit: Arc::new(SendCredit::new(0)),
+                    recv_window: Arc::new(RecvWindow::new(0)),
                 },
             );
         }
@@ -357,27 +368,16 @@ impl CarrierPool {
             .await
             .ok_or_else(|| anyhow!("no alternate healthy carrier available"))?;
 
-        let sid = carrier.next_sid.fetch_add(1, Ordering::Relaxed);
-        let (rx_tx, rx) = mpsc::channel(64);
         let (ok_tx, _ok_rx) = oneshot::channel();
-        {
-            let mut streams = carrier.streams.lock().await;
-            streams.insert(
-                sid,
-                StreamEntry {
-                    rx_tx,
-                    open_ok: Some(ok_tx),
-                    got_first_byte: false,
-                },
-            );
-        }
+        let stream = register_stream(&carrier, ok_tx).await;
+        let sid = stream.stream_id();
         carrier.inflight_opens.fetch_add(1, Ordering::Relaxed);
         self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
         if let Err(e) = carrier.send_frame(Frame::open(sid, host, port), true).await {
             carrier.remove_stream(sid).await;
             return Err(e);
         }
-        Ok(MuxStream::new(carrier, sid, rx))
+        Ok(stream)
     }
 
     pub async fn avg_rtt_ms(&self) -> f64 {

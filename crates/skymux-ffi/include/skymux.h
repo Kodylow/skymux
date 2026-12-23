@@ -64,7 +64,10 @@ char *skymux_last_error(void);
 
 /** The device has no usable network. Reconnect attempts pause until another event arrives. */
 #define SKYMUX_NETWORK_LOST 0
-/** The device moved to a different network. Connections from the old one are replaced now. */
+/**
+ * The device moved to a different network. Relay Mode replaces its connections now, and
+ * Direct Mode forgets the addresses it looked up on the old network.
+ */
 #define SKYMUX_NETWORK_CHANGED 1
 /** The device woke, or its network became usable. Connections are checked now. */
 #define SKYMUX_DEVICE_WOKE 2
