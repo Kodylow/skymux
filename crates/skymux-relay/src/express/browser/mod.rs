@@ -1,6 +1,6 @@
 //! Runs a page's scripts, for pages that show nothing without them.
 //!
-//! Every page gets a headless Chromium of its own, which lives a few seconds and is then killed, so
+//! Every page gets a headless Chromium (the `chrome-headless-shell` build) of its own, which lives a few seconds and is then killed, so
 //! nothing passes from one page or person to another. The browser has no network (see [`jail`]).
 //! It asks this module for each thing the page wants, and the module loads it the way it loads
 //! everything else: through the egress policy, and with no cookies of the reader's.
@@ -30,10 +30,24 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 use url::Url;
 
-/// How long a page may keep changing before it is taken as it is.
+/// How long a page may take to open.
 const LOAD_TIME: Duration = Duration::from_secs(8);
+/// How long it may keep changing after that before it is taken as it is.
+const CHANGING_TIME: Duration = Duration::from_secs(4);
 /// A page that has asked for nothing for this long is taken to be finished.
 const QUIET_TIME: Duration = Duration::from_millis(500);
+/// A page with less text than this may still be starting, so it gets longer.
+const ENOUGH_CHARS: u64 = 600;
+/// How long a page with little text must stay the same to be taken as finished.
+const SHORT_PAGE_TIME: Duration = Duration::from_millis(1500);
+/// Counts the text of a page, inside its web components too.
+const COUNT_TEXT: &str = "(function count(node) {
+    if (node.nodeType === 3) return node.data.trim().length;
+    if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(node.nodeName)) return 0;
+    let sum = node.shadowRoot ? count(node.shadowRoot) : 0;
+    for (const child of node.childNodes) sum += count(child);
+    return sum;
+})(document.body || document)";
 /// The same while an answer is still outstanding. Some never come, such as a wait for chat messages.
 const STALLED_TIME: Duration = Duration::from_millis(2500);
 /// For what a page loads only once it is scrolled to.
@@ -136,7 +150,11 @@ pub async fn prepare(mut config: RelayConfig) -> RelayConfig {
     match check(program).await {
         Ok(()) => info!("Express can run scripts"),
         Err(e) => {
-            warn!("Express cannot run scripts, so pages that need them open directly: {e:#}");
+            warn!(
+                "Express cannot run scripts, so pages that need them open directly: {e:#}. \
+                 It needs chrome-headless-shell, because a full Chromium does not start without \
+                 opening a socket"
+            );
             config.express_browser = None;
         }
     }
@@ -172,10 +190,10 @@ pub(super) async fn render(
 }
 
 struct Browser {
+    /// First, so that it is ended before the pipes close. It would crash while closing down.
+    _jailed: Jailed,
     commands: Commands,
     messages: Messages,
-    /// Last, so that the pipes close first.
-    _jailed: Jailed,
 }
 
 impl Browser {
@@ -312,8 +330,12 @@ struct Visit<'a> {
 impl Visit<'_> {
     /// Serve the page until it is quiet, or until `limit` has passed.
     async fn settle(&mut self, limit: Duration, mut loaded: bool) -> Result<()> {
-        let deadline = Instant::now() + limit;
+        let end = Instant::now() + limit;
+        let scrolling = loaded;
+        let mut deadline = end;
         let mut quiet_since = Instant::now();
+        let mut counting = None;
+        let mut text = (0, Instant::now());
         let mut waiting = VecDeque::new();
         let mut loading = FuturesUnordered::new();
         loop {
@@ -325,22 +347,45 @@ impl Visit<'_> {
                 loading.push(async move { (id, loader.load_for_browser(request).await) });
             }
             let until = match (loaded, loading.is_empty()) {
+                _ if counting.is_some() => end,
                 (true, true) => deadline.min(quiet_since + QUIET_TIME),
                 (true, false) => deadline.min(quiet_since + STALLED_TIME),
                 _ => deadline,
             };
             tokio::select! {
-                () = tokio::time::sleep_until(until) => return Ok(()),
+                () = tokio::time::sleep_until(until) => {
+                    if scrolling || Instant::now() >= end {
+                        return Ok(());
+                    }
+                    let count = json!({ "expression": COUNT_TEXT, "returnByValue": true });
+                    let commands = &mut self.browser.commands;
+                    counting = Some(commands.send("Runtime.evaluate", count).await?);
+                }
                 Some((id, response)) = loading.next(), if !loading.is_empty() => {
                     quiet_since = Instant::now();
                     self.answer(id, response).await?;
                 }
                 message = self.browser.messages.next() => {
                     let message = message?;
+                    if counting.is_some_and(|id| message["id"] == id) {
+                        counting = None;
+                        let count = message["result"]["result"]["value"].as_u64().unwrap_or(0);
+                        if count != text.0 {
+                            text = (count, Instant::now());
+                        }
+                        let steady = text.1.elapsed() >= SHORT_PAGE_TIME && loading.is_empty();
+                        if count >= ENOUGH_CHARS || (count > 0 && steady) {
+                            return Ok(());
+                        }
+                        quiet_since = Instant::now();
+                        deadline = end.min(quiet_since + QUIET_TIME);
+                        continue;
+                    }
                     match message["method"].as_str() {
                         Some("Page.domContentEventFired") => {
                             loaded = true;
                             quiet_since = Instant::now();
+                            deadline = deadline.min(quiet_since + CHANGING_TIME);
                         }
                         Some("Fetch.requestPaused") => {
                             quiet_since = Instant::now();

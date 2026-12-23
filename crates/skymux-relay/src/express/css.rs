@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 const MAX_NESTING: usize = 8;
+const MAX_VARIABLE_PASSES: usize = 4;
 const MAX_KEYFRAMES_BYTES: usize = 2 * 1024;
 
 /// The name that starts `text`, with its escapes undone, as in `md\:flex`. `None` when it has a
@@ -112,6 +113,96 @@ pub(super) fn add_keyframes(css: &str, out: &mut String) {
             done = at + open + end;
         }
     }
+}
+
+/// The names of the variables that `text` asks for with `var()`.
+pub(super) fn variables(text: &str) -> HashSet<&str> {
+    let uses = text.match_indices("var(").map(|(at, _)| {
+        let rest = text[at + 4..].trim_start();
+        let end = rest.find([',', '(', ')', ' ', '\n']).unwrap_or(rest.len());
+        &rest[..end]
+    });
+    uses.filter(|name| name.starts_with("--")).collect()
+}
+
+/// `css` without the variables that neither it nor the page's own HTML uses. Many sites carry
+/// thousands of them, for every theme and part they have.
+pub(super) fn drop_unused_variables(mut css: String, html: &str) -> String {
+    let in_html = variables(html);
+    // A variable may be used only by one that goes away itself.
+    for _ in 0..MAX_VARIABLE_PASSES {
+        let mut used = variables(&css);
+        used.extend(&in_html);
+        let kept = keep_variables(&css, &used);
+        if kept.len() == css.len() {
+            break;
+        }
+        css = kept;
+    }
+    css
+}
+
+fn keep_variables(css: &str, used: &HashSet<&str>) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while !rest.is_empty() {
+        let starts = out.ends_with(['{', '}', ';']);
+        let spaces = rest.len() - rest.trim_start().len();
+        if starts && rest[spaces..].starts_with("--") {
+            let declaration = &rest[spaces..];
+            let end = end_of_declaration(declaration);
+            let name = declaration[..end].split(':').next().unwrap_or("").trim();
+            if used.contains(name) {
+                out.push_str(&declaration[..end]);
+            }
+            rest = &declaration[end..];
+            rest = rest.strip_prefix(';').unwrap_or(rest);
+            if used.contains(name) && !rest.is_empty() {
+                out.push(';');
+            }
+            continue;
+        }
+        let end = rest.find(['{', '}', ';']).map_or(rest.len(), |at| at + 1);
+        if rest[..end].trim() == "}" && out.ends_with('{') {
+            // Nothing is left in this rule. A quote may hide where its selector starts.
+            let before = &out[..out.len() - 1];
+            let selector = before.rfind(['{', '}', ';']).map_or(0, |at| at + 1);
+            if !before[selector..].contains(['"', '\'']) {
+                out.truncate(selector);
+                rest = &rest[end..];
+                continue;
+            }
+        }
+        out.push_str(&rest[..end]);
+        rest = &rest[end..];
+    }
+    out
+}
+
+/// Where the declaration that starts `css` ends: at a semicolon or a closing brace that is not
+/// inside brackets or quotes.
+fn end_of_declaration(css: &str) -> usize {
+    let mut open = 0;
+    let mut quote = None;
+    let mut escaped = false;
+    let end = css.bytes().position(|b| {
+        if std::mem::take(&mut escaped) {
+            return false;
+        }
+        match (quote, b) {
+            (_, b'\\') => escaped = true,
+            (Some(q), _) if q == b => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'(' | b'[' | b'{') => open += 1,
+            (None, b'}') if open == 0 => return true,
+            (None, b')' | b']' | b'}') => open -= 1,
+            (None, b';') => return open <= 0,
+            _ => {}
+        }
+        false
+    });
+    end.unwrap_or(css.len())
 }
 
 /// Enough of `css` for a name or a declaration. Looking further each time would let a small
@@ -224,6 +315,22 @@ mod tests {
         );
         add_keyframes("@keyframes", &mut out);
         add_keyframes("@keyframes in{{", &mut out);
+    }
+
+    #[test]
+    fn unused_variables_go() {
+        let kept = |css: &str| drop_unused_variables(css.to_string(), "<p style='x:var(--html)'>");
+        assert_eq!(
+            kept(":root{--a:1px;--b:var(--c);--c:2px;--html:3;d:e}p{f:var(--a)}"),
+            ":root{--a:1px;--html:3;d:e}p{f:var(--a)}"
+        );
+        assert_eq!(kept("@media x{.a{--b:c}}p{a:b}"), "p{a:b}");
+        assert_eq!(
+            kept(r#".a{--b:url(data:x;y,{});--c:"};";d:e}.f[g=";"]{--h:i}"#),
+            r#".a{d:e}.f[g=";"]{}"#
+        );
+        assert_eq!(kept("p{--a:'}"), "p{");
+        assert_eq!(kept("p{--a:1;b:var( --a, 2)}"), "p{--a:1;b:var( --a, 2)}");
     }
 
     #[test]

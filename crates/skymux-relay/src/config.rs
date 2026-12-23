@@ -47,7 +47,7 @@ pub struct RelayConfig {
     /// Load Express pages for clients that ask. The relay reads those pages and nothing else, so
     /// this does not depend on `zero_knowledge`.
     pub express_pages: bool,
-    /// The Chromium that runs a page's scripts for Express. Without one, pages that need scripts
+    /// The `chrome-headless-shell` that runs a page's scripts for Express. Without one, pages that need scripts
     /// open directly.
     pub express_browser: Option<PathBuf>,
     /// Consecutive wrong tokens or codes from one IP before exponential backoff engages.

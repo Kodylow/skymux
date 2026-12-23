@@ -10,15 +10,19 @@ use skymux_net::{EgressPolicy, Head};
 use skymux_proto::express::{ExpressReply, ExpressRequest};
 use skymux_proto::EdgeRequest;
 use std::collections::VecDeque;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::sync::Semaphore;
+use tracing::debug;
 use url::Url;
 
 const PART_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT: &str = "text/html,application/xhtml+xml,image/webp,*/*;q=0.8";
 const MAX_REDIRECTS: usize = 5;
+/// For anything that came compressed. The relay's own limit holds for what is sent, and the home
+/// pages of large news sites are over 4 MiB.
+const MAX_UNPACKED_BYTES: usize = 8 * 1024 * 1024;
 const MAX_STYLESHEETS: usize = 16;
 /// Imports stand at the start of a stylesheet.
 const IMPORT_SCAN_BYTES: usize = 8 * 1024;
@@ -55,18 +59,35 @@ pub(super) struct Response {
 }
 
 impl Response {
-    fn parse(raw: &Bytes) -> Option<Self> {
+    /// `None` when it is not a response, or its body unpacks to more than `max_bytes`.
+    async fn parse(raw: &Bytes, max_bytes: usize) -> Option<Self> {
         let head = Head::parse(raw)?;
+        let packed = raw.slice(head.body_start()..);
+        let packing = head.header("content-encoding").unwrap_or("identity");
+        let body = match &*packing.to_ascii_lowercase() {
+            _ if packed.is_empty() => packed,
+            "identity" | "" => packed,
+            "gzip" | "x-gzip" => on_cpu(move || unpack(&packed, max_bytes)).await??,
+            _ => return None,
+        };
         Some(Self {
             status: head.status()?,
-            body: raw.slice(head.body_start()..),
             head,
+            body,
         })
     }
 
     fn header(&self, name: &str) -> &str {
         self.head.header(name).unwrap_or("")
     }
+}
+
+fn unpack(gzip: &[u8], max_bytes: usize) -> Option<Bytes> {
+    let mut body = Vec::new();
+    let limit = max_bytes as u64 + 1;
+    let mut unpacked = flate2::read::MultiGzDecoder::new(gzip).take(limit);
+    unpacked.read_to_end(&mut body).ok()?;
+    (body.len() <= max_bytes).then(|| body.into())
 }
 
 /// Ask for the `https` version when the relay may not connect to port 80, as most may not. Nearly
@@ -142,8 +163,10 @@ impl Loader {
             headers,
             body,
         };
-        let raw = self.origin.fetch(&req, max_bytes).await;
-        let raw = raw.map_err(|(status, _)| {
+        let raw = self.origin.fetch_gzip(&req, max_bytes).await;
+        // Here and below, reasons go without the address, which is the reader's business.
+        let raw = raw.map_err(|(status, problem)| {
+            debug!("part of a page did not load: {problem}");
             match status {
                 403 => "The SkyMux server does not connect to that address.",
                 504 => "The site took too long to answer.",
@@ -151,7 +174,8 @@ impl Loader {
             }
             .to_string()
         })?;
-        Response::parse(&raw).ok_or("The site sent an unreadable answer.".to_string())
+        let resp = Response::parse(&raw, max_bytes.min(MAX_UNPACKED_BYTES)).await;
+        resp.ok_or("The site sent an unreadable answer.".to_string())
     }
 
     /// The same loader, limited to public addresses whatever the relay's settings allow. A page's
@@ -263,6 +287,7 @@ pub(super) async fn build(
     };
     let content_type = resp.header("content-type").to_ascii_lowercase();
     if resp.status != 200 || !content_type.contains("html") {
+        debug!("a page opens directly: {} {content_type}", resp.status);
         return Err(original);
     }
     let Some(mut page) = readable_page(url, resp, content_type, &loader).await else {
@@ -361,11 +386,13 @@ pub(super) async fn readable_page(
             on_cpu(simplify).await.flatten()
         }
         Err(e) => {
-            // Without the address, which is the reader's business.
-            tracing::debug!("a page's scripts could not be run: {e:#}");
+            debug!("a page's scripts could not be run: {e:#}");
             None
         }
     };
+    let before = plain.text().all;
+    let after = finished.as_ref().map(|page| page.text().all);
+    debug!("scripts took a page from {before} characters to {after:?}");
     match finished {
         Some(page) if page.text().all >= plain.text().all && !page.is_empty() => Some(page),
         _ => (!plain.needs_scripts()).then_some(plain),
@@ -420,12 +447,24 @@ fn add_styles(page: &mut Page, stylesheets: &[Bytes]) {
     for sheet in &sheets {
         css::add_keyframes(sheet, &mut css);
     }
+    let css = css::drop_unused_variables(css, &String::from_utf8_lossy(&page.html));
     page.add_css(&css);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gzip_is_unpacked_up_to_a_limit() {
+        let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        packed.write_all(&[b'a'; 1000]).unwrap();
+        let packed = packed.finish().unwrap();
+        assert_eq!(unpack(&packed, 1000).unwrap(), [b'a'; 1000][..]);
+        assert_eq!(unpack(&packed, 999), None);
+        assert_eq!(unpack(b"not gzip", 1000), None);
+        assert_eq!(unpack(&packed[..packed.len() / 2], 1000), None);
+    }
 
     #[test]
     fn plain_http_is_upgraded_only_where_port_80_is_closed() {

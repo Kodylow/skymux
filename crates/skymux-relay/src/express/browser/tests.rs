@@ -216,6 +216,18 @@ async fn redirects_and_more_requests_than_run_at_once_are_followed() {
 }
 
 #[tokio::test]
+async fn a_page_that_starts_slowly_gets_its_time() {
+    let Some((program, _disk)) = program().await else {
+        return;
+    };
+    let script = "setTimeout(() => document.body.append('Here at last'), 3000);";
+    let page = format!("<body><script>{script}</script></body>");
+    let (url, _) = site(&[("/", "text/html", &page)]).await;
+    let page = rendered(&program, &url).await.unwrap();
+    assert!(page.html.contains("Here at last"), "{}", page.html);
+}
+
+#[tokio::test]
 async fn a_page_that_never_finishes_is_ended() {
     let Some((program, _disk)) = program().await else {
         return;
@@ -372,6 +384,7 @@ tried("move the relay", lambda: os.sched_setaffinity(relay, {0}))
 tried("lasting memory", lambda: libc.shmget(0, 4096, 0o600))
 tried("give the relay a child", lambda: os._exit(0) if (p := libc.syscall(CLONE, 0x8000 | 17, 0, 0, 0, 0)) == 0 else p)
 tried("hide", lambda: libc.prctl(4, 0, 0, 0, 0))
+tried("dump memory", lambda: libc.setrlimit(4, bytes(16)))
 tried("device", lambda: os.mknod("device", 0o60600, os.makedev(254, 0)))
 "#;
     let script = script.replace("CLONE", &libc::SYS_clone.to_string());
@@ -381,7 +394,7 @@ tried("device", lambda: os.mknod("device", 0o60600, os.makedev(254, 0)))
     std::fs::remove_file(&secret).unwrap();
     let (first, rest) = told.split_once('\n').unwrap();
     assert_eq!(first, "own file done");
-    assert_eq!(rest.lines().count(), 20, "{told}");
+    assert_eq!(rest.lines().count(), 21, "{told}");
     assert!(rest.lines().all(|line| line.ends_with("refused")), "{told}");
     drop(jailed);
     wait_until_gone(&folder);

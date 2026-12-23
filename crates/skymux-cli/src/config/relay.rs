@@ -70,8 +70,8 @@ mod tests {
         let express = config(&["--express-pages"]);
         assert!(!blind.express_pages && express.express_pages);
         assert!(express.zero_knowledge);
-        let browser = config(&["--express-pages", "--express-browser", "/usr/bin/chromium"]);
-        assert_eq!(browser.express_browser, Some("/usr/bin/chromium".into()));
+        let browser = config(&["--express-pages", "--express-browser", "/opt/shell"]);
+        assert_eq!(browser.express_browser, Some("/opt/shell".into()));
 
         let open = config(&["--edge-ca-cert", "edge.crt", "--allow-edge-tls"]);
         assert!(!open.zero_knowledge);

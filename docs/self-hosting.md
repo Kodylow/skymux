@@ -172,11 +172,11 @@ Run `skymux relay --help` for every option.
 
 ### Pages that need scripts
 
-Many sites are blank until their scripts run. Give the relay a Chromium and it runs them for Express pages:
+Many sites are blank until their scripts run. Give the relay Chromium's headless shell and it runs them for Express pages:
 
 ```bash
-sudo apt install chromium
-skymux relay --express-pages --express-browser /usr/bin/chromium
+sudo apt install chromium-headless-shell   # Debian
+skymux relay --express-pages --express-browser /usr/lib/chromium/chromium-headless-shell
 ```
 
 - Each such page starts a browser of its own, which ends as soon as the page is ready. Allow 400 MB of free memory for it. The relay runs one at a time for every 512 MB the machine has, and none while no page needs one.
@@ -184,4 +184,4 @@ skymux relay --express-pages --express-browser /usr/bin/chromium
 - The browser can read everything in the folder it is installed in, so keep keys and other private files out of there. The relay refuses a browser whose folder contains the relay's own working or home folder.
 - A page's scripts can make the relay send requests to other public websites, never to private addresses. A hostile page could use that to get the relay's address blocked by some site.
 - `deploy/skymux-relay.service` is too strict for it: systemd may stop a relay that starts a browser there. If you write a service of your own with `MemoryMax`, also set `OOMPolicy=continue`, or systemd stops the relay when a browser runs out of memory.
-- At start the relay checks all this and says `Express can run scripts`, or says why not and goes on without. Ubuntu's `chromium` package is a snap, which does not work here. Use Chromium's `chrome-headless-shell` there.
+- At start the relay checks all this and says `Express can run scripts`, or says why not and goes on without. A full Chromium or Chrome does not work, because it needs a socket to start. Where your system has no package for the headless shell, download `chrome-headless-shell` from [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/).
