@@ -2,11 +2,14 @@ use crate::auth::{IpAuthRateLimiter, WindowCounter};
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::{edge_error_frame, run_edge_request};
-use crate::stream::{run_target_stream, StreamHandle, UpstreamMsg};
+use crate::stream::{run_target_stream, StreamFlow, StreamHandle, UpstreamMsg};
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use rustls::{ClientConfig, ServerConfig};
-use skymux_proto::{read_frame, tune_tcp_stream, write_frame, Frame, FrameType, PROTO_MAGIC};
+use skymux_proto::flow::RECV_QUEUE_FRAMES;
+use skymux_proto::{
+    read_frame, tune_tcp_stream, write_frame, Frame, FrameType, BULK_QUEUE_FRAMES, PROTO_MAGIC,
+};
 use std::collections::HashMap;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
@@ -35,19 +38,29 @@ async fn send_frame_bounded(
     }
 }
 
-async fn send_upstream_bounded(
-    tx: &mpsc::Sender<UpstreamMsg>,
-    msg: UpstreamMsg,
-    timeout: Duration,
-) -> bool {
-    if timeout.is_zero() {
-        tx.send(msg).await.is_ok()
-    } else {
-        matches!(
-            tokio::time::timeout(timeout, tx.send(msg)).await,
-            Ok(Ok(()))
-        )
+/// Tells a client that it speaks another protocol version, so that it can say so.
+async fn reject_version<S>(
+    mut rd: impl AsyncRead + Unpin,
+    mut wr: tokio::io::BufWriter<tokio::io::WriteHalf<S>>,
+    magic: [u8; 4],
+    zero_knowledge: bool,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite,
+{
+    if !zero_knowledge {
+        warn!(client = %magic.escape_ascii(), relay = %PROTO_MAGIC.escape_ascii(), "client speaks another protocol version");
     }
+    let reply = Frame::new(FrameType::WrongVersion, 0, Bytes::from_static(PROTO_MAGIC));
+    // Closing with unread input would reset the connection and could destroy the reply.
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        write_frame(&mut wr, &reply).await?;
+        wr.shutdown().await?;
+        tokio::io::copy(&mut rd, &mut tokio::io::sink()).await?;
+        anyhow::Ok(())
+    })
+    .await;
+    Err(anyhow!("client speaks another protocol version"))
 }
 
 pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Result<()> {
@@ -171,11 +184,11 @@ where
     let mut magic = [0u8; 4];
     tokio::time::timeout(Duration::from_secs(10), rd.read_exact(&mut magic)).await??;
     if &magic != PROTO_MAGIC {
-        return Err(anyhow!("invalid protocol magic"));
+        return reject_version(rd, wr, magic, config.zero_knowledge).await;
     }
 
     let (hi_tx, mut hi_rx) = mpsc::channel::<Frame>(256);
-    let (lo_tx, mut lo_rx) = mpsc::channel::<Frame>(256);
+    let (lo_tx, mut lo_rx) = mpsc::channel::<Frame>(BULK_QUEUE_FRAMES);
     let prio = config.priority_scheduling;
     let io_timeout = config.carrier_idle_timeout;
 
@@ -260,6 +273,13 @@ where
                     }
                     send_frame_bounded(&hi_tx, Frame::pong(frame.payload), io_timeout).await?;
                 }
+                FrameType::WindowUpdate => {
+                    if let Some(credit) = Frame::parse_window_update(&frame.payload) {
+                        if let Some(h) = streams.lock().await.get(&frame.stream_id) {
+                            h.flow.send_credit.grant(credit);
+                        }
+                    }
+                }
                 FrameType::Open => {
                     let sid = frame.stream_id;
                     let (host, port) = match Frame::parse_open(&frame.payload) {
@@ -287,7 +307,8 @@ where
                         continue;
                     }
                     // Pre-register bounded channel synchronously so pipelined 0-RTT ClientHello frames queue safely
-                    let (up_tx, up_rx) = mpsc::channel::<UpstreamMsg>(64);
+                    let (up_tx, up_rx) = mpsc::channel::<UpstreamMsg>(RECV_QUEUE_FRAMES);
+                    let flow = StreamFlow::new();
 
                     let cfg = config.clone();
                     let dns = dns_cache.clone();
@@ -296,27 +317,34 @@ where
                     let map_ref = streams.clone();
                     let inter_ref = active_interactive.clone();
 
+                    let task_flow = flow.clone();
                     let abort = stream_tasks.spawn(async move {
                         run_target_stream(
-                            sid, host, port, up_rx, cfg, dns, hi, lo, map_ref, inter_ref,
+                            sid, host, port, up_rx, cfg, dns, hi, lo, map_ref, inter_ref, task_flow,
                         )
                         .await;
                     });
-                    if let Some(prev) = map.insert(sid, StreamHandle { tx: up_tx, abort }) {
+                    let handle = StreamHandle {
+                        tx: up_tx,
+                        abort,
+                        flow,
+                    };
+                    if let Some(prev) = map.insert(sid, handle) {
                         prev.abort.abort();
                     }
                     drop(map);
                 }
                 FrameType::Data => {
-                    let tx = streams
+                    let target = streams
                         .lock()
                         .await
                         .get(&frame.stream_id)
-                        .map(|h| h.tx.clone());
-                    if let Some(tx) = tx {
-                        if !send_upstream_bounded(&tx, UpstreamMsg::Data(frame.payload), io_timeout)
-                            .await
-                        {
+                        .map(|h| (h.tx.clone(), h.flow.recv_window.clone()));
+                    if let Some((tx, recv_window)) = target {
+                        // Credit bounds the queue, so a full one means the client ignored it.
+                        let within_window = recv_window.receive(frame.payload.len());
+                        let queued = tx.try_send(UpstreamMsg::Data(frame.payload)).is_ok();
+                        if !(within_window && queued) {
                             if let Some(h) = streams.lock().await.remove(&frame.stream_id) {
                                 h.abort.abort();
                             }
@@ -330,13 +358,13 @@ where
                     }
                 }
                 FrameType::Fin => {
-                    let tx = streams
+                    let target = streams
                         .lock()
                         .await
                         .get(&frame.stream_id)
                         .map(|h| h.tx.clone());
-                    if let Some(tx) = tx {
-                        if !send_upstream_bounded(&tx, UpstreamMsg::Fin, io_timeout).await {
+                    if let Some(tx) = target {
+                        if tx.try_send(UpstreamMsg::Fin).is_err() {
                             if let Some(h) = streams.lock().await.remove(&frame.stream_id) {
                                 h.abort.abort();
                             }

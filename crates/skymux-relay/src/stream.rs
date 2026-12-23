@@ -2,7 +2,8 @@ use crate::config::RelayConfig;
 use crate::dns::DnsCache;
 use crate::edge::select_allowed_addr;
 use bytes::Bytes;
-use skymux_proto::{tune_tcp_stream, Frame, FrameType, MAX_CHUNK_LEN};
+use skymux_proto::flow::{RecvWindow, SendCredit};
+use skymux_proto::{tune_tcp_stream, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -28,6 +29,23 @@ impl Drop for AbortOnDrop {
 pub(crate) struct StreamHandle {
     pub(crate) tx: mpsc::Sender<UpstreamMsg>,
     pub(crate) abort: tokio::task::AbortHandle,
+    pub(crate) flow: StreamFlow,
+}
+
+/// Credit for both directions of one stream.
+#[derive(Clone)]
+pub(crate) struct StreamFlow {
+    pub(crate) send_credit: Arc<SendCredit>,
+    pub(crate) recv_window: Arc<RecvWindow>,
+}
+
+impl StreamFlow {
+    pub(crate) fn new() -> Self {
+        Self {
+            send_credit: Arc::new(SendCredit::new(DEFAULT_STREAM_WINDOW)),
+            recv_window: Arc::new(RecvWindow::new(DEFAULT_STREAM_WINDOW)),
+        }
+    }
 }
 
 struct InteractiveGuard {
@@ -70,6 +88,7 @@ pub(crate) async fn run_target_stream(
     lo_tx: mpsc::Sender<Frame>,
     streams: Arc<Mutex<HashMap<u32, StreamHandle>>>,
     active_interactive: Arc<AtomicUsize>,
+    flow: StreamFlow,
 ) {
     let mut inter_guard = InteractiveGuard::new(active_interactive.clone());
     let addrs =
@@ -124,12 +143,22 @@ pub(crate) async fn run_target_stream(
     let (mut t_rd, mut t_wr) = target.into_split();
 
     // RAII guard ensures the nested c2t pump is aborted even if run_target_stream itself is aborted.
+    let grant_tx = hi_tx.clone();
     let _c2t_guard = AbortOnDrop(tokio::spawn(async move {
         while let Some(msg) = up_rx.recv().await {
             match msg {
                 UpstreamMsg::Data(b) => {
                     if t_wr.write_all(&b).await.is_err() {
                         break;
+                    }
+                    let window = &flow.recv_window;
+                    window.consume(b.len());
+                    if let Some(credit) = window.grant_due(DEFAULT_STREAM_WINDOW) {
+                        window.record_grant(credit);
+                        let grant = Frame::window_update(sid, credit);
+                        if grant_tx.send(grant).await.is_err() {
+                            break;
+                        }
                     }
                 }
                 UpstreamMsg::Fin => {
@@ -153,6 +182,8 @@ pub(crate) async fn run_target_stream(
                 tokio::time::sleep(Duration::from_millis(35)).await;
             }
         }
+        // Reading only with credit in hand leaves the excess with the origin, not in our memory.
+        flow.send_credit.ready().await;
         match t_rd.read(&mut buf).await {
             Ok(0) => {
                 let fin_tx = if config.priority_scheduling && !used_lo {
@@ -173,6 +204,7 @@ pub(crate) async fn run_target_stream(
                 }
                 let tx = if use_hi { &hi_tx } else { &lo_tx };
                 sent_bytes += n;
+                flow.send_credit.consume(n);
                 if tx.send(frame).await.is_err() {
                     break;
                 }

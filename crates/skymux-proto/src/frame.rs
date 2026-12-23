@@ -3,11 +3,16 @@ use bytes::{BufMut, Bytes, BytesMut};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_MAGIC: &[u8; 4] = b"SKM1";
+/// Names the protocol version. Change it with any incompatible change to the wire format.
+pub const PROTO_MAGIC: &[u8; 4] = b"SKM2";
 pub const HEADER_LEN: usize = 9; // 1B frame_type + 4B stream_id + 4B payload_len
 pub const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
 pub const MAX_CHUNK_LEN: usize = 64 * 1024;
+/// The credit every stream starts with in each direction. Both ends must agree on it.
 pub const DEFAULT_STREAM_WINDOW: u32 = 1024 * 1024;
+/// Slots in each carrier's bulk queue. Streams take turns for a slot, so a short queue keeps one
+/// large transfer from putting its whole backlog ahead of the others.
+pub const BULK_QUEUE_FRAMES: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -23,6 +28,8 @@ pub enum FrameType {
     EdgeReq = 9,
     EdgeResp = 10,
     EdgeRespZstd = 11,
+    /// The relay speaks another protocol version, which the payload names. It then hangs up.
+    WrongVersion = 12,
 }
 
 impl FrameType {
@@ -39,6 +46,7 @@ impl FrameType {
             9 => Ok(Self::EdgeReq),
             10 => Ok(Self::EdgeResp),
             11 => Ok(Self::EdgeRespZstd),
+            12 => Ok(Self::WrongVersion),
             other => Err(anyhow!("unknown frame type: {other}")),
         }
     }
@@ -110,6 +118,10 @@ impl Frame {
         let mut buf = BytesMut::with_capacity(4);
         buf.put_u32(delta);
         Self::new(FrameType::WindowUpdate, stream_id, buf.freeze())
+    }
+
+    pub fn parse_window_update(payload: &[u8]) -> Option<u32> {
+        payload.try_into().ok().map(u32::from_be_bytes)
     }
 
     pub fn encode(&self) -> Bytes {
