@@ -38,7 +38,33 @@ pub struct ExpressRequest {
     pub is_for_later: bool,
     /// The [`piece_id`]s of an earlier copy, which [`Piece::Known`] counts into.
     pub known: Vec<u64>,
+    /// Leave pictures out of the page and give them [`picture_address`]es under this key, for the
+    /// browser to ask for as they come near the screen.
+    pub picture_key: Option<[u8; 16]>,
+    /// `url` is one picture. The answer is [`DOCUMENT`], its type, a line break, and the picture.
+    pub is_picture: bool,
 }
+
+/// Where a page's browser asks this device for the picture at `url`. The path starts with a name
+/// that only holders of the key can work out, so no website can find out which pictures this
+/// device has by asking for them.
+pub fn picture_address(key: &[u8; 16], url: &str) -> String {
+    let encoded: String = url::form_urlencoded::byte_serialize(url.as_bytes()).collect();
+    format!(
+        "{PICTURE_PATH}?{:012x}{encoded}",
+        piece_id(key, url.as_bytes())
+    )
+}
+
+/// The web address in what follows the `?` of a [`picture_address`], if the name fits the key.
+pub fn read_picture_address(key: &[u8; 16], query: &str) -> Option<String> {
+    let (name, encoded) = query.split_at_checked(12)?;
+    let url = url::form_urlencoded::parse(encoded.as_bytes()).next()?.0;
+    let fits = u64::from_str_radix(name, 16) == Ok(piece_id(key, url.as_bytes()));
+    fits.then(|| url.into_owned())
+}
+
+pub const PICTURE_PATH: &str = "/picture";
 
 /// The destination that means the relay's sealed Express service. No real host can have this name.
 pub const SEALED_HOST: &str = "sealed-express.invalid";

@@ -6,13 +6,16 @@ use anyhow::{bail, Result};
 use bytes::Buf;
 use ring::rand::{SecureRandom, SystemRandom};
 use skymux_core::{CarrierPool, MuxStream, StreamEvent};
-use skymux_proto::express::{ExpressReply, ExpressRequest, REPLY};
+use skymux_proto::express::{ExpressReply, ExpressRequest, DOCUMENT, REPLY};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 
 /// Pause before asking again after a stream broke off at once.
 const RETRY_PAUSE: Duration = Duration::from_millis(250);
+const PICTURE_TRIES: usize = 3;
+const PICTURE_PATIENCE: Duration = Duration::from_secs(30);
+const MAX_PICTURE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Who loads the pages.
 #[derive(Clone)]
@@ -42,6 +45,8 @@ impl ExpressRoute {
                 // carries the sealed page can see its size.
                 let request = ExpressRequest {
                     known: Vec::new(),
+                    // Asking for pictures one by one would show how far someone reads.
+                    picture_key: None,
                     ..request.clone()
                 };
                 let page = sealed.load(request).await?;
@@ -63,6 +68,57 @@ impl ExpressRoute {
     }
 }
 
+/// Load one picture of a page through the relay: its type and content.
+pub(super) async fn receive_picture(
+    route: &ExpressRoute,
+    url: &str,
+    reader: &Reader,
+    is_for_later: bool,
+) -> Option<(String, Vec<u8>)> {
+    if route.is_sealed() {
+        return None;
+    }
+    let request = ExpressRequest {
+        page_id: [0; 16],
+        offset: 0,
+        url: url.to_string(),
+        user_agent: reader.user_agent.clone(),
+        accept_language: reader.accept_language.clone(),
+        is_for_later,
+        known: Vec::new(),
+        picture_key: None,
+        is_picture: true,
+    };
+    for _ in 0..PICTURE_TRIES {
+        let mut answer = Vec::new();
+        if let Ok(mut stream) = route.load(&request).await {
+            while let Ok(Some(event)) = tokio::time::timeout(PICTURE_PATIENCE, stream.recv()).await
+            {
+                match event {
+                    StreamEvent::Data(chunk) => answer.extend_from_slice(&chunk),
+                    StreamEvent::Fin => {
+                        let end = answer.iter().position(|b| *b == b'\n')?;
+                        let body = answer.split_off(end + 1);
+                        let kind = answer.strip_prefix(&[DOCUMENT])?.strip_suffix(b"\n")?;
+                        let kind = String::from_utf8(kind.to_vec()).ok()?;
+                        let is_plain = |c: char| c.is_ascii_alphanumeric() || "/+-.".contains(c);
+                        let fits = kind.starts_with("image/") && kind.chars().all(is_plain);
+                        return fits.then_some((kind, body));
+                    }
+                    StreamEvent::Rst => break,
+                    #[allow(unreachable_patterns)]
+                    _ => {}
+                }
+                if answer.len() > MAX_PICTURE_BYTES {
+                    return None;
+                }
+            }
+        }
+        tokio::time::sleep(RETRY_PAUSE).await;
+    }
+    None
+}
+
 impl PageStream {
     async fn recv(&mut self) -> Option<StreamEvent> {
         match self {
@@ -73,6 +129,7 @@ impl PageStream {
 }
 
 /// Who the page is for, as far as the site may know.
+#[derive(Clone)]
 pub(super) struct Reader {
     pub(super) user_agent: String,
     pub(super) accept_language: String,
@@ -86,6 +143,7 @@ pub(super) async fn receive_page(
     route: &ExpressRoute,
     url: &str,
     reader: &Reader,
+    picture_key: Option<[u8; 16]>,
     give_up: Duration,
 ) -> Result<Option<ExpressReply>> {
     let mut page_id = [0; 16];
@@ -100,6 +158,8 @@ pub(super) async fn receive_page(
         accept_language: reader.accept_language.clone(),
         is_for_later: page.is_kept(),
         known: page.known_ids(&page_id),
+        picture_key,
+        is_picture: false,
     };
     let mut heard = Instant::now();
     let mut has_connected = false;

@@ -14,7 +14,7 @@ use url::Url;
 /// Every page shares this address, so nothing in one may run, submit or load anything.
 const PAGE_HEAD: &str = "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\n\
     Content-Type: text/html; charset=utf-8\r\n\
-    Content-Security-Policy: default-src 'none'; img-src data:; style-src 'unsafe-inline'; \
+    Content-Security-Policy: default-src 'none'; img-src data: 'self'; style-src 'unsafe-inline'; \
     form-action 'none'; base-uri 'none'; frame-ancestors 'none'; \
     sandbox allow-top-navigation-by-user-activation\r\n\
     Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";

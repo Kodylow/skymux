@@ -2014,6 +2014,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "tokio",
+ "url",
 ]
 
 [[package]]

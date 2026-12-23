@@ -56,7 +56,8 @@ async fn start_site() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
                           <a href=/two>next</a><img src=/i.svg></body>"[..],
                     ),
                     "/s.css" => ("text/css", &b".big{color:red}.gone{color:blue}"[..]),
-                    "/i.svg" => ("image/svg+xml", &b"<svg xmlns='http://www.w3.org/2000/svg'/>"[..]),
+                    "/more" => ("text/html", &b"<body><p>More</p><img src=/late.svg></body>"[..]),
+                    "/i.svg" | "/late.svg" => ("image/svg+xml", &b"<svg xmlns='http://www.w3.org/2000/svg'/>"[..]),
                     "/app" => ("text/html", &b"<body><div id=root></div><script>x</script></body>"[..]),
                     "/long" => ("text/html", long_text().as_bytes()),
                     _ => ("text/plain", &b"plain"[..]),
@@ -260,4 +261,67 @@ async fn the_next_page_of_a_site_costs_less() {
     }
     assert!(pages[0].contains("</body>") && pages[0] == pages[1]);
     assert!(costs[1] * 10 < costs[0] * 8, "{costs:?}");
+}
+
+/// The picture addresses in a page.
+fn pictures(page: &str) -> Vec<String> {
+    let found = page.split("src=\"/picture?").skip(1);
+    let found = found.map(|rest| format!("/picture?{}", rest.split('"').next().unwrap()));
+    found.collect()
+}
+
+#[tokio::test]
+async fn the_browser_asks_for_pictures_and_the_rest_follow() {
+    let (site, requests) = start_site().await;
+    let browser = Browser::new("express-pictures", loopback_egress_policy()).await;
+    let asked = || {
+        let requests = requests.lock().unwrap();
+        let pictures = requests.iter().filter(|r| r.starts_with("GET /i.svg"));
+        pictures.count()
+    };
+
+    let page = browser.express(&format!("http://{site}/news")).await;
+    assert!(page.contains("loading=\"lazy\""), "{page}");
+    assert!(!page.contains("data:image"), "{page}");
+    let pictures = pictures(&page);
+    assert_eq!(pictures.len(), 3, "{page}");
+    assert_eq!(asked(), 0);
+
+    let image = "Sec-Fetch-Dest: image\r\n";
+    let picture = browser.get(&pictures[0], image).await;
+    assert!(picture.contains("Content-Type: image/svg+xml") && picture.contains("<svg"));
+    // Again from memory.
+    assert_eq!(browser.get(&pictures[2], image).await, picture);
+    assert_eq!(asked(), 1);
+
+    // A website can guess an address, but not the name in it.
+    let guess = format!(
+        "/picture?000000000000{}",
+        percent_encode_url(&format!("http://{site}/i.svg"))
+    );
+    assert!(browser.get(&guess, image).await.starts_with("HTTP/1.1 403"));
+    let script = browser
+        .get(&pictures[0], "Sec-Fetch-Dest: script\r\n")
+        .await;
+    assert!(script.starts_with("HTTP/1.1 403"));
+
+    // Pictures that nobody asks for are loaded while the reader reads.
+    let page = browser.express(&format!("http://{site}/news?other")).await;
+    assert!(page.contains("/picture?"));
+    let more = browser.express(&format!("http://{site}/more")).await;
+    assert!(more.contains("/picture?"), "{more}");
+    let late = || {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.starts_with("GET /late.svg"))
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !late() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
 }

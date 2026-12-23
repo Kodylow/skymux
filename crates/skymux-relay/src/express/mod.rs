@@ -185,12 +185,20 @@ pub(crate) async fn serve(
     origin: OriginFetcher,
     owner: Owner,
 ) {
-    stream.send.mark_as_page();
     let mut out = &stream.send;
+    let request = serde_json::from_slice::<ExpressRequest>(&request);
+    // Pictures that nobody waits for give way to everything else.
+    if !matches!(&request, Ok(r) if r.is_picture && r.is_for_later) {
+        stream.send.mark_as_page();
+    }
     let sent = if !origin.config.express_pages {
         send_reply(&mut out, &ExpressReply::TurnedOff).await
-    } else if let Ok(request) = serde_json::from_slice(&request) {
-        answer(out, request, origin, owner).await
+    } else if let Ok(request) = request {
+        if request.is_picture {
+            send_picture(&mut out, request, origin).await
+        } else {
+            answer(out, request, origin, owner).await
+        }
     } else {
         let reason = "The SkyMux server could not read the request.".to_string();
         send_reply(&mut out, &ExpressReply::Failed { reason }).await
@@ -202,6 +210,21 @@ pub(crate) async fn serve(
         stream.send.drained().await;
         stream.control(Frame::rst(stream.id));
     }
+}
+
+async fn send_picture(
+    out: &mut impl Answer,
+    request: ExpressRequest,
+    origin: OriginFetcher,
+) -> Result<()> {
+    let picture = build::picture(request, origin).await.unwrap_or_default();
+    let answer = Bytes::from([&[DOCUMENT], &picture[..]].concat());
+    for start in (0..answer.len()).step_by(MAX_CHUNK_LEN) {
+        out.ready().await;
+        out.write(answer.slice(start..answer.len().min(start + MAX_CHUNK_LEN)))
+            .await?;
+    }
+    Ok(())
 }
 
 async fn send_reply(out: &mut impl Answer, reply: &ExpressReply) -> Result<()> {

@@ -9,21 +9,27 @@ use super::{browser, css, images};
 use crate::edge::OriginFetcher;
 use bytes::Bytes;
 use futures_util::StreamExt;
-use skymux_proto::express::{ExpressReply, ExpressRequest};
+use skymux_proto::express::{picture_address, ExpressReply, ExpressRequest};
 use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 use tracing::debug;
 use url::Url;
 
 const ACCEPT: &str = "text/html,application/xhtml+xml,image/webp,*/*;q=0.8";
+/// Pictures being loaded at once, for everyone.
+const MAX_PICTURES: usize = 64;
 const MAX_STYLESHEETS: usize = 16;
 /// Imports stand at the start of a stylesheet.
 const IMPORT_SCAN_BYTES: usize = 8 * 1024;
 const PARALLEL_FETCHES: usize = 8;
 /// Wait for another preview before sending a full image, which on a slow link would delay it.
 const PREVIEW_WAIT: Duration = Duration::from_millis(300);
+/// Room for a picture that has not been asked for yet, so that the ones below it stay off the
+/// screen. A picture's own shape replaces this once it is there.
+const UNLOADED_CSS: &str = "img[loading=lazy]{aspect-ratio:auto 3/2}";
 const MAX_CSS_BYTES: usize = 1024 * 1024;
 const RENDERED_TYPE: &str = "text/html; charset=utf-8";
 /// Text that compresses well costs the relay little and saves satellite time.
@@ -79,11 +85,24 @@ pub(super) async fn build(
         debug!("a page opens directly: {} {content_type}", resp.status);
         return Err(original);
     }
-    let Some(mut page) = readable_page(url, resp, content_type, &loader).await else {
+    let Some(mut page) = readable_page(url, resp, content_type, &loader, req.picture_key).await
+    else {
         return Err(original);
     };
 
-    let slots = std::mem::take(&mut page.parts.images);
+    let mut slots = std::mem::take(&mut page.parts.images);
+    if let Some(key) = req.picture_key {
+        let backgrounds = slots.iter().filter(|slot| slot.background).map(|slot| {
+            let address = picture_address(&key, slot.url.as_str());
+            format!(".skymux-b{}{{background-image:url({address})}}", slot.id())
+        });
+        let named = slots.iter().filter(|slot| slot.background);
+        page.parts
+            .names
+            .extend(named.map(|slot| format!("skymux-b{}", slot.id())));
+        page.parts.inline_css += &(backgrounds.collect::<String>() + UNLOADED_CSS);
+        slots.clear();
+    }
     let stylesheets = std::mem::take(&mut page.parts.stylesheets);
     let stylesheets = load_stylesheets(&loader, stylesheets).await;
     let text_known = known.clone();
@@ -154,15 +173,40 @@ pub(super) async fn build(
     Ok(())
 }
 
+/// One picture that a browser asked for, after its type and a line break.
+pub(super) async fn picture(req: ExpressRequest, origin: OriginFetcher) -> Option<Vec<u8>> {
+    static BUSY: Semaphore = Semaphore::const_new(MAX_PICTURES);
+    let _place = BUSY.acquire().await.ok()?;
+    let url = Url::parse(&req.url).ok()?;
+    let headers = [
+        ("User-Agent", req.user_agent),
+        ("Accept-Language", req.accept_language),
+    ];
+    let headers = headers.into_iter().filter(|(_, v)| !v.is_empty());
+    let loader = Loader {
+        origin,
+        headers: headers.map(|(k, v)| (k.to_string(), v)).collect(),
+    };
+    let resp = loader.load_part(url, usize::MAX).await?;
+    on_cpu(move || {
+        let content_type = resp.header("content-type").to_ascii_lowercase();
+        Some(images::shrink(&content_type, resp.body)?.full.into_answer())
+    })
+    .await?
+}
+
 /// The page in a form that shows without scripts, or `None` when there is no such form.
 pub(super) async fn readable_page(
     url: Url,
     resp: Response,
     content_type: String,
     loader: &Loader,
+    picture_key: Option<[u8; 16]>,
 ) -> Option<Page> {
     let (address, body) = (url.clone(), resp.body.clone());
-    let plain = on_cpu(move || html::simplify(&body, &content_type, &address)).await??;
+    let plain =
+        on_cpu(move || html::simplify(&body, &content_type, &address, picture_key.as_ref()))
+            .await??;
     let program = loader.origin.config.express_browser.clone();
     let Some(program) = program.filter(|_| plain.wants_scripts()) else {
         return (!plain.needs_scripts()).then_some(plain);
@@ -170,8 +214,10 @@ pub(super) async fn readable_page(
     let rendered = browser::render(&program, &url, resp, &loader.for_scripts()).await;
     let finished = match rendered {
         Ok(rendered) => {
-            let simplify =
-                move || html::simplify(rendered.html.as_bytes(), RENDERED_TYPE, &rendered.url);
+            let simplify = move || {
+                let html = rendered.html.as_bytes();
+                html::simplify(html, RENDERED_TYPE, &rendered.url, picture_key.as_ref())
+            };
             on_cpu(simplify).await.flatten()
         }
         Err(e) => {

@@ -116,6 +116,7 @@ impl Engine {
             route: express_route,
             saved: cfg.saved_pages,
             recent: RecentPages::default(),
+            pictures: Arc::default(),
         };
         match &mode {
             Mode::Relay(pool) => {

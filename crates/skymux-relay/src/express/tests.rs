@@ -83,6 +83,8 @@ fn express_request(sid: u32, page: u8, url: &str, offset: usize) -> Frame {
         accept_language: String::new(),
         is_for_later: false,
         known: Vec::new(),
+        picture_key: None,
+        is_picture: false,
     };
     let payload = serde_json::to_vec(&request).unwrap();
     Frame::express(sid, payload.into())
@@ -243,6 +245,8 @@ async fn images_show_small_first_unless_the_page_is_for_later() {
             accept_language: String::new(),
             is_for_later,
             known: Vec::new(),
+            picture_key: None,
+            is_picture: false,
         };
         let payload = serde_json::to_vec(&request).unwrap();
         carrier.send(&Frame::express(sid, payload.into())).await;

@@ -9,6 +9,7 @@
 
 mod address;
 mod page;
+mod pictures;
 mod receive;
 mod recent;
 mod save;
@@ -19,6 +20,7 @@ use address::{read_address, relay_address, Address};
 use anyhow::Result;
 use page::{describe_age, escape, live_bar, local_link, notice, saved_bar, send_stored};
 use page::{KnownPieces, Output, PageWriter};
+pub(crate) use pictures::Pictures;
 pub(crate) use receive::ExpressRoute;
 use receive::{receive_page, Reader};
 pub(crate) use recent::RecentPages;
@@ -56,7 +58,10 @@ const NO_SERVER_SAVE: &str = "Saving and updating pages needs one. Saved pages s
 /// address, so a website cannot reach these pages by pointing its own name at this device.
 pub(super) fn is_for_us(target: &str, headers: &[String], local: SocketAddr) -> bool {
     let path = target.split('?').next().unwrap_or("");
-    if !matches!(path, "/" | "/page" | "/save" | "/remove" | "/update") {
+    if !matches!(
+        path,
+        "/" | "/page" | "/save" | "/remove" | "/update" | "/picture"
+    ) {
         return false;
     }
     let host = header(headers, "host");
@@ -190,6 +195,7 @@ pub(crate) struct LocalPages {
     pub(crate) route: Option<ExpressRoute>,
     pub(crate) saved: Option<SavedPages>,
     pub(crate) recent: RecentPages,
+    pub(crate) pictures: Arc<Pictures>,
 }
 
 /// A request for the local proxy's own address.
@@ -240,6 +246,22 @@ impl LocalPages {
             .target
             .split_once('?')
             .unwrap_or((request.target, ""));
+        let reader = Reader {
+            user_agent: header(request.headers, "user-agent").to_string(),
+            accept_language: header(request.headers, "accept-language").to_string(),
+        };
+        if path == "/picture" {
+            if let (true, Some(route)) = (matches!(dest, "" | "image"), &self.route) {
+                if self
+                    .pictures
+                    .serve(&mut local, route, query, &reader)
+                    .await?
+                {
+                    return Ok(());
+                }
+            }
+            return Ok(local.write_all(FORBIDDEN.as_bytes()).await?);
+        }
         let answer = if !matches!(dest, "" | "document") {
             None
         } else if request.method == "GET" {
@@ -410,9 +432,14 @@ impl LocalPages {
         let seen = Vec::new();
         let mut page = PageWriter::new(Output::Browser { local, bar, seen }, known)?;
         let address = relay_address(&url);
-        let received = receive_page(&mut page, route, &address, &reader, GIVE_UP).await;
+        let number = self.pictures.new_page();
+        let key = self.pictures.key().filter(|_| !route.is_sealed());
+        let received = receive_page(&mut page, route, &address, &reader, key, GIVE_UP).await;
         if let Some(recent) = recent {
-            recent.add(site, page.into_seen());
+            let seen = page.into_seen();
+            let (pictures, route, html) = (self.pictures.clone(), route.clone(), seen.clone());
+            tokio::spawn(async move { pictures.load_rest(number, html, route, reader).await });
+            recent.add(site, seen);
         }
         Ok(received?.as_ref().map(|reply| match reply {
             ExpressReply::OpenOriginal { url: to } => {

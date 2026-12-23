@@ -87,6 +87,8 @@ mod tests {
             accept_language: String::new(),
             is_for_later: false,
             known,
+            picture_key: None,
+            is_picture: false,
         };
         let mut wire = Vec::new();
         Known::new(&req).write_page(html, &mut wire);
