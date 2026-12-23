@@ -20,8 +20,9 @@ SkyMux runs a small proxy on your device and keeps several encrypted connections
 | Problem | What SkyMux does |
 | --- | --- |
 | Connecting to each site costs a round trip | It sends the request to connect and the site's first encrypted message together. The relay looks up the address and connects from the ground. |
-| Downloads hold up small requests | The first 8 KiB each request sends goes ahead of bulk data. |
-| A connection freezes silently | It checks each carrier every 750 ms while something is loading, and every 20 seconds when nothing is. If answers stop, new requests move to other carriers and a replacement is opened. After 3 to 10 seconds of silence, or up to 30 if the link is only slow, it gives up on the carrier. A download on it then fails. |
+| Downloads hold up small requests | The start of every reply goes ahead of large transfers, and large transfers send only as much as the link can take. |
+| A lost packet slows a download | Each download uses all relay connections at once, so a loss on one of them does not slow the others. |
+| A connection freezes silently | It checks each carrier every 750 ms while something is loading, and every 20 seconds when nothing is. If answers stop, what was on that carrier is sent again over the others, and a replacement is opened. Downloads and uploads continue from the last byte that arrived. |
 | A new request gets stuck | It sends the site's first encrypted message on two carriers and uses whichever answers first. |
 
 There are two kinds of relay connection:
@@ -60,16 +61,16 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 
 ## Express pages
 
-A normal page needs many round trips and hundreds of files, and each one crosses the satellite. For an Express page the relay loads everything on the ground and sends one small document: the text first, then the images, resized for a phone.
+A normal page needs many round trips and hundreds of files, and each one crosses the satellite. For an Express page the relay loads everything on the ground and sends one small document: the text first, then a small preview of every image, then the images themselves, resized for a phone.
 
 Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address. Links inside an Express page open in Express too, and every page has a link to the full one. The relay must run with `--express-pages`, which is off by default.
 
 - The relay can read the pages you open this way, and nothing else. It gets the address, your browser's name and your languages. It never gets cookies, so you see the page as if signed out.
 - An address that may hold a secret, such as a password reset link, opens directly and the relay never sees it. SkyMux recognizes these by field names and by long random text in the address, so it can miss one. Don't open private links in Express.
 - If the local proxy has a password, as it does with `--lan-share`, Express pages do not open.
-- Scripts never run. A page that is blank without them opens directly instead.
-- The page comes over up to eight connections at once, because each one starts slowly after a pause. If one gets stuck, SkyMux fetches its part over another.
-- The relay keeps a page in memory while it is being sent and for 30 seconds after, so that a dropped connection can pick up where it stopped. It writes nothing to disk and does not log the address.
+- Scripts never run on your device. If a page shows little without them, the relay can run them first and send you the result. That needs a browser on the relay: see [Self-hosting](self-hosting.md#pages-that-need-scripts). Without one, such a page opens directly.
+- Expect to read, not to use an app. Search boxes, forms, video and anything that needs you to sign in work only on the full page.
+- The relay keeps a page in memory while it is being sent and for 30 seconds after, so that a dropped connection can pick up where it stopped. It does not log the address, and writes no page to disk. A browser on the relay uses a temporary folder of its own, which is deleted with it a few seconds later.
 
 ### Save pages for the flight
 

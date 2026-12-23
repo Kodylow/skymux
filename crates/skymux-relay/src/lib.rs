@@ -11,6 +11,7 @@ mod express;
 mod http;
 mod origin;
 mod pairing;
+mod session;
 mod stream;
 mod trusted_proxy;
 mod ws_http;
@@ -18,6 +19,8 @@ mod ws_io;
 
 #[cfg(test)]
 mod carrier_tests;
+#[cfg(test)]
+mod flow_tests;
 
 pub use app::{Admission, App, Guest, NoApp};
 pub use carrier::run_relay;
@@ -27,10 +30,11 @@ pub use config::{
     DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS, DEFAULT_CARRIER_IDLE_TIMEOUT_SECS,
     DEFAULT_DNS_CACHE_MAX_ENTRIES, DEFAULT_EDGE_REQUEST_TIMEOUT_SECS, DEFAULT_MAX_CONNECTIONS,
     DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER, DEFAULT_MAX_EDGE_RESPONSE_BYTES,
-    DEFAULT_MAX_FRAMES_PER_SEC, DEFAULT_MAX_PINGS_PER_SEC, MAX_ALLOWED_CONNECTIONS,
-    MAX_ALLOWED_DNS_CACHE_ENTRIES, MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER,
+    DEFAULT_MAX_FRAMES_PER_SEC, DEFAULT_MAX_PINGS_PER_SEC, DEFAULT_STREAM_GRACE_SECS,
+    MAX_ALLOWED_CONNECTIONS, MAX_ALLOWED_DNS_CACHE_ENTRIES, MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER,
     MAX_ALLOWED_EDGE_RESPONSE_BYTES, MIN_AUTH_TOKEN_LEN,
 };
+pub use express::prepare_express;
 pub use http::{HttpRequest, HttpResponse};
 pub use trusted_proxy::TrustedProxies;
 pub use ws_http::run_ws_relay;

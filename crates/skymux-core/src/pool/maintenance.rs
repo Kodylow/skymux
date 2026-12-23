@@ -44,6 +44,8 @@ const DEAD_MAX: Duration = Duration::from_secs(10);
 /// Longest wait for a carrier that is silent but whose TCP connection still acknowledges the
 /// pings. On a slow, congested link a lost packet can take this long to arrive again.
 const DEAD_WHILE_ACKED: Duration = Duration::from_secs(30);
+/// How long streams wait when there is no carrier. The relay gives up on them after as long.
+const CUT_OFF_LIMIT: Duration = Duration::from_secs(60);
 /// Hedged requests need two carriers that answer.
 const MIN_ANSWERING: usize = 2;
 /// Acknowledged bytes between two looks that prove an upload is moving. Pings alone stay
@@ -59,7 +61,7 @@ enum Stall {
     Late,
     /// Too late for one lost packet, resent, to explain. Time for a replacement.
     Lost,
-    /// Too late for two losses in a row. The streams on it are given up.
+    /// Too late for two losses in a row. Nothing more will come from it.
     Dead,
 }
 
@@ -112,13 +114,8 @@ fn backoff(failures: u32) -> Duration {
 }
 
 impl CarrierPool {
-    /// The best carrier for a new stream. With `heard_since`, only one that is not stalled
-    /// and has shown a sign of life after that time.
-    pub(super) async fn pick_carrier(
-        &self,
-        exclude_id: Option<usize>,
-        heard_since: Option<Instant>,
-    ) -> Option<Arc<Carrier>> {
+    /// The best carrier for a request that stays on one.
+    pub(super) async fn pick_carrier(&self, exclude_id: Option<usize>) -> Option<Arc<Carrier>> {
         let all: Vec<Arc<Carrier>> = self
             .carriers
             .read()
@@ -130,39 +127,12 @@ impl CarrierPool {
         let rr = self.rr.fetch_add(1, Ordering::Relaxed) as usize;
         let mut best = None;
         for c in all {
-            let (ld, rtt) = c.current_load().await;
             let stalled = self.is_stalled(&c).await;
-            if let Some(since) = heard_since {
-                if stalled || c.load.lock().await.last_rx <= since {
-                    continue;
-                }
-            }
-            // Counted from the stream table: a hedged leg that loses is removed from it
-            // without ever seeing a first byte, which `inflight_opens` does not notice.
-            let unanswered = c
-                .streams
-                .lock()
-                .await
-                .values()
-                .filter(|s| !s.got_first_byte)
-                .count();
-            let q_lo = c.lo_tx.max_capacity().saturating_sub(c.lo_tx.capacity());
-            let q_hi = c.hi_tx.max_capacity().saturating_sub(c.hi_tx.capacity());
-            // Separate idle carriers (bucket 0) from active bulk carriers (bucket 2)
-            let busy_bucket: u8 = if ld < 4096.0 && q_lo == 0 {
-                0
-            } else if ld < 65536.0 {
-                1
-            } else {
-                2
-            };
+            let in_flight = self.streams.outbox.in_flight(c.lane);
+            let rtt = c.load.lock().await.ewma_rtt_ms;
             let key = (
                 stalled,
-                busy_bucket,
-                q_hi,
-                unanswered,
-                (ld / 4096.0) as u64,
-                q_lo,
+                in_flight / 4096,
                 (rtt / 50.0) as u64,
                 (c.id + rr) % 97,
             );
@@ -194,15 +164,6 @@ impl CarrierPool {
     /// Whether `c` is dead or late enough that new requests should avoid it.
     pub(super) async fn is_stalled(&self, c: &Carrier) -> bool {
         !c.is_alive() || self.stall_of(c).await.0 >= Stall::Late
-    }
-
-    pub(super) async fn all_stalled(&self, carriers: &[Arc<Carrier>]) -> bool {
-        for c in carriers {
-            if !self.is_stalled(c).await {
-                return false;
-            }
-        }
-        true
     }
 
     /// Return when the next heartbeat is due.
@@ -270,7 +231,7 @@ impl CarrierPool {
                 }
                 seq += 1;
                 let sent_ms = self.started_at.elapsed().as_millis() as u64;
-                let _ = c.send_frame(Frame::ping(seq, sent_ms), true).await;
+                let _ = c.send_frame(Frame::ping(seq, sent_ms));
                 let mut st = c.load.lock().await;
                 if st.pending_ping_sent.is_none() {
                     let now = Instant::now();
@@ -298,16 +259,20 @@ impl CarrierPool {
                 let at = Instant::now() + after;
                 next = Some(next.map_or(at, |v| v.min(at)));
             }
+            let outbox = &self.streams.outbox;
+            outbox.set_stalled(c.lane, stall >= Stall::Late);
             match stall {
                 Stall::None => answering += 1,
                 Stall::Late | Stall::Lost => stalled.push((c.id, stall)),
                 Stall::Dead => self.evict_stalled(&c).await,
             }
         }
-        // Drained carriers are only kept for the streams still on them.
+        self.give_up_when_cut_off().await;
+        // Drained carriers are only kept until what is on them has arrived.
         let mut finished = Vec::new();
         for c in self.draining.lock().await.iter() {
-            if c.streams.lock().await.is_empty() {
+            let recovered = c.load.lock().await.pending_ping_sent.is_none();
+            if recovered && c.edge_requests.lock().await.is_empty() {
                 finished.push(c.clone());
             }
         }
@@ -315,7 +280,9 @@ impl CarrierPool {
             self.retire(&c).await;
         }
         if !stalled.is_empty() {
-            // Requests sent on stalled carriers may want to try another one.
+            if answering == 0 && self.streams.count().1 > 0 {
+                self.redial_now();
+            }
             self.carriers_changed.notify_waiters();
         }
         for (id, stall) in stalled {
@@ -328,7 +295,18 @@ impl CarrierPool {
         next
     }
 
-    /// Give up on a dead carrier and the streams on it.
+    /// End all streams after too long without any carrier. The relay does the same.
+    async fn give_up_when_cut_off(&self) {
+        let connected = !self.carriers.read().await.is_empty();
+        let mut since = self.cut_off_since.lock().await;
+        if connected {
+            *since = None;
+        } else if since.get_or_insert_with(Instant::now).elapsed() >= CUT_OFF_LIMIT {
+            self.streams.reset_all();
+        }
+    }
+
+    /// Give up on a dead carrier.
     async fn evict_stalled(&self, c: &Arc<Carrier>) {
         let drained = self.draining.lock().await.iter().any(|d| Arc::ptr_eq(d, c));
         if !drained {
@@ -354,7 +332,7 @@ impl CarrierPool {
 
     /// Make a connected carrier available to new streams.
     pub(super) async fn register(&self, carrier: Arc<Carrier>) {
-        let (idx, rtt_ms) = (carrier.id, carrier.current_load().await.1);
+        let (idx, rtt_ms) = (carrier.id, carrier.load.lock().await.ewma_rtt_ms);
         self.carriers.write().await.insert(idx, carrier);
         info!(carrier = idx, rtt_ms = rtt_ms as u64, "carrier ready");
         self.carriers_changed.notify_waiters();
@@ -385,7 +363,7 @@ impl CarrierPool {
         self.carriers_changed.notify_waiters();
     }
 
-    /// Take `carrier` out of use but leave its streams a chance to recover.
+    /// Take `carrier` out of use but leave what is on it a chance to arrive.
     async fn drain(&self, carrier: Arc<Carrier>) {
         self.record_eviction(&carrier).await;
         self.draining.lock().await.push(carrier.clone());
@@ -413,6 +391,7 @@ impl CarrierPool {
         if sockets_lost {
             self.forget_relay_addrs().await;
             self.last_failure.clear();
+            self.streams.forget_rtt();
             self.accepted.store(false, Ordering::Relaxed);
             self.network_epoch.send_modify(|n| *n += 1);
             for c in self.all_carriers().await {
@@ -496,8 +475,7 @@ impl CarrierPool {
 
     /// Serve `link` until its carrier dies. If the carrier stalls, dial a spare while
     /// waiting to see whether it recovers. If it has not when the spare connects, return
-    /// the spare and leave the old carrier draining: new pages move over at once, and a
-    /// download that was only waiting for a lost packet still finishes.
+    /// the spare and leave the old carrier draining, in case what is on it still arrives.
     async fn serve_with_spare(
         self: &Arc<Self>,
         idx: usize,
@@ -639,8 +617,6 @@ mod tests {
     fn verdict(var_ms: f64, ping_age_ms: u64, rx_age_ms: u64) -> Stall {
         let now = Instant::now() + Duration::from_secs(60);
         let st = LoadState {
-            bytes: 0.0,
-            ts: now,
             ewma_rtt_ms: 600.0,
             rtt_var_ms: var_ms,
             rtt_sampled: true,
@@ -669,8 +645,6 @@ mod tests {
         let start = Instant::now();
         let at = |secs| start + Duration::from_secs(secs);
         let st = LoadState {
-            bytes: 0.0,
-            ts: start,
             ewma_rtt_ms: 600.0,
             rtt_var_ms: 15.0,
             rtt_sampled: true,

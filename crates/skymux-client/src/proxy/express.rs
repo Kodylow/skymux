@@ -7,7 +7,6 @@
 //! A page can also be saved on this device. It then opens from here at once, with or without a
 //! connection, and SkyMux loads what changed while it is being read.
 
-mod chunks;
 mod page;
 mod receive;
 mod save;

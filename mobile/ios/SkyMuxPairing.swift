@@ -47,10 +47,16 @@ public enum SkyMuxPairingInput: Equatable {
 public enum SkyMuxPairingError: Error, LocalizedError, Equatable {
     case invalidHost
     case incompleteCode
-    case codeRejected
+    case codeRefused(Refusal)
+    case tooManyAttempts
     case wifiSignInNeeded
     case unreachable(host: String)
     case notASkyMuxServer(host: String)
+
+    /// The server's `reason` for not accepting a code.
+    public enum Refusal: String {
+        case unknown, expired, used, cancelled
+    }
 
     public var errorDescription: String? {
         switch self {
@@ -58,8 +64,16 @@ public enum SkyMuxPairingError: Error, LocalizedError, Equatable {
             return "Enter the server's address, such as relay.example.com."
         case .incompleteCode:
             return "Enter all 6 digits of the code."
-        case .codeRejected:
-            return "That code didn't work. Codes work once and last 5 minutes. Get a new one from your server."
+        case .codeRefused(.unknown):
+            return "Your server doesn't know that code. Check the digits and the address."
+        case .codeRefused(.expired):
+            return "That code has expired. Get a new one from your server."
+        case .codeRefused(.used):
+            return "That code was already used. Get a new one from your server."
+        case .codeRefused(.cancelled):
+            return "That code was cancelled. Get a new one from your server."
+        case .tooManyAttempts:
+            return "Too many tries. Wait a minute, then try again."
         case .wifiSignInNeeded:
             return "This Wi\u{2011}Fi wants you to sign in first. Open the airline's page, then try again."
         case .unreachable(let host):
@@ -148,8 +162,14 @@ public final class SkyMuxPairingClient: SkyMuxPairingClaiming {
         guard let object = object, object["ok"] is Bool else {
             throw SkyMuxPairingError.notASkyMuxServer(host: host)
         }
+        if status == 429 {
+            throw SkyMuxPairingError.tooManyAttempts
+        }
+        if let refusal = (object["reason"] as? String).flatMap(SkyMuxPairingError.Refusal.init) {
+            throw SkyMuxPairingError.codeRefused(refusal)
+        }
         guard status == 200, let token = object["auth_token"] as? String else {
-            throw status == 401 ? SkyMuxPairingError.codeRejected : SkyMuxPairingError.notASkyMuxServer(host: host)
+            throw SkyMuxPairingError.notASkyMuxServer(host: host)
         }
         let path = (object["ws_path"] as? String).flatMap { $0.hasPrefix("/") ? $0 : nil } ?? "/mux"
         let relay = try SkyMuxValidator.validateRelay("wss://\(host)\(path)")

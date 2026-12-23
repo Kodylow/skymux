@@ -6,7 +6,6 @@
 //! `cargo run --release -p skymux-core --example data_path -- [MiB per case] [runs] [case filter]`
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,15 +13,18 @@ use anyhow::{anyhow, bail, Context, Result};
 use bytes::{BufMut, Bytes, BytesMut};
 use futures_util::{SinkExt, StreamExt};
 use skymux_core::{CarrierPool, MuxStream, PoolConfig, StreamEvent};
-use skymux_proto::flow::SendCredit;
+use skymux_proto::session::is_counted;
 use skymux_proto::{
-    read_frame, write_frame, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN,
+    read_frame, write_frame, Frame, FrameType, DEFAULT_STREAM_WINDOW, HEADER_LEN, MAX_CHUNK_LEN,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
+
+/// Frames between two acknowledgements.
+const ACK_EVERY: u64 = 4;
 
 const CLIENT_THREAD: &str = "dp-client";
 const WIRE_CHUNK: usize = 64 * 1024;
@@ -205,7 +207,7 @@ async fn run_case(case: &Case, frames: usize, pool: &Arc<CarrierPool>) -> Result
                     for _ in 0..frames {
                         stream.send_data(&data).await?;
                     }
-                    stream.send_fin().await;
+                    stream.send_fin();
                     drain(stream, 0).await
                 }
             }
@@ -303,55 +305,57 @@ where
         anyhow::Ok(())
     });
 
-    let uploaded = AtomicU64::new(0);
-    let mut ungranted = 0;
-    let mut downloads: HashMap<u32, Arc<SendCredit>> = HashMap::new();
+    let lane = read_frame(&mut rd).await?.parse_join()?.lane;
+    let mut counted = 0;
+    let mut uploaded: HashMap<u32, (u64, u64)> = HashMap::new();
+    let mut downloads: HashMap<u32, watch::Sender<u64>> = HashMap::new();
     loop {
         let frame = read_frame(&mut rd).await?;
         let sid = frame.stream_id;
+        if is_counted(frame.frame_type) {
+            counted += 1;
+            if counted % ACK_EVERY == 0 {
+                out_tx.send(Frame::ack(lane, counted).encode()).await?;
+            }
+        }
         match frame.frame_type {
             FrameType::Open => {
                 let open_ok = Frame::new(FrameType::OpenOk, sid, Bytes::new());
                 out_tx.send(open_ok.encode()).await?;
-                if Frame::parse_open(&frame.payload)?.0 == "down" {
-                    let credit = Arc::new(SendCredit::new(DEFAULT_STREAM_WINDOW));
-                    downloads.insert(sid, credit.clone());
-                    tokio::spawn(send_frames(out_tx.clone(), credit, sid, payload, frames));
+                let open = frame.parse_open()?;
+                if open.host == "down" {
+                    let (limit_tx, limit) = watch::channel(open.limit);
+                    downloads.insert(sid, limit_tx);
+                    tokio::spawn(send_frames(out_tx.clone(), limit, sid, payload, frames));
                 }
             }
             FrameType::Data => {
-                uploaded.fetch_add(frame.payload.len() as u64, Ordering::Relaxed);
-                ungranted += frame.payload.len() as u32;
-                // Upload cases use one stream at a time.
-                if ungranted >= DEFAULT_STREAM_WINDOW / 4 {
+                let (received, acked) = uploaded.entry(sid).or_default();
+                *received += frame.payload.len() as u64;
+                if *received - *acked >= u64::from(DEFAULT_STREAM_WINDOW) / 4 {
+                    *acked = *received;
+                    let limit = *received + u64::from(DEFAULT_STREAM_WINDOW);
                     out_tx
-                        .send(Frame::window_update(sid, ungranted).encode())
+                        .send(Frame::window_update(sid, limit).encode())
                         .await?;
-                    ungranted = 0;
                 }
             }
             FrameType::WindowUpdate => {
-                if let (Some(credit), Some(more)) = (
-                    downloads.get(&sid),
-                    Frame::parse_window_update(&frame.payload),
-                ) {
-                    credit.grant(more);
+                if let Some(limit) = downloads.get(&sid) {
+                    let _ = limit.send(frame.offset);
                 }
             }
             FrameType::Rst => {
                 downloads.remove(&sid);
             }
             FrameType::Fin => {
-                ungranted = 0;
-                let got = uploaded.swap(0, Ordering::Relaxed);
-                let kind = if got == (payload * frames) as u64 {
-                    FrameType::Fin
+                let (received, _) = uploaded.remove(&sid).unwrap_or_default();
+                let reply = if received == (payload * frames) as u64 {
+                    Frame::fin(sid, 0)
                 } else {
-                    FrameType::Rst
+                    Frame::rst(sid)
                 };
-                out_tx
-                    .send(Frame::new(kind, sid, Bytes::new()).encode())
-                    .await?;
+                out_tx.send(reply.encode()).await?;
             }
             FrameType::Ping => {
                 let mut pong = Vec::new();
@@ -365,27 +369,26 @@ where
 
 async fn send_frames(
     out: mpsc::Sender<Bytes>,
-    credit: Arc<SendCredit>,
+    mut limit: watch::Receiver<u64>,
     sid: u32,
     payload: usize,
     frames: usize,
 ) -> Result<()> {
-    let one = Frame::new(FrameType::Data, sid, vec![7u8; payload]).encode();
+    let body = Bytes::from(vec![7u8; payload]);
     let per_batch = (MAX_CHUNK_LEN / payload).clamp(1, frames);
-    let mut batch = BytesMut::with_capacity(per_batch * one.len());
-    for _ in 0..per_batch {
-        batch.put_slice(&one);
+    let mut sent = 0;
+    let total = payload * frames;
+    while sent < total {
+        let end = (sent + per_batch * payload).min(total);
+        limit.wait_for(|limit| *limit >= end as u64).await?;
+        let mut batch = BytesMut::with_capacity(per_batch * (payload + HEADER_LEN));
+        while sent < end {
+            batch.put_slice(&Frame::data(sid, sent as u64, body.clone()).encode());
+            sent += payload;
+        }
+        out.send(batch.freeze()).await?;
     }
-    let batch = batch.freeze();
-    let mut left = frames;
-    while left > 0 {
-        let n = left.min(per_batch);
-        credit.ready().await;
-        (0..n).for_each(|_| credit.consume(payload));
-        out.send(batch.slice(..n * one.len())).await?;
-        left -= n;
-    }
-    out.send(Frame::new(FrameType::Fin, sid, Bytes::new()).encode())
+    out.send(Frame::fin(sid, total as u64).encode())
         .await
         .map_err(|_| anyhow!("client went away"))
 }

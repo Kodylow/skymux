@@ -3,7 +3,7 @@
   "crates": {
     "skymux-proto": {
       "layer": "Contracts",
-      "modules": [["api"], ["express"], ["frame"], ["flow"]]
+      "modules": [["api"], ["express"], ["frame"], ["flow"], ["session"]]
     },
     "skymux-net": {
       "layer": "Foundations",
@@ -15,7 +15,7 @@
     },
     "skymux-relay": {
       "layer": "Tunnels",
-      "modules": [["trusted_proxy"], ["config"], ["auth"], ["http"], ["app"], ["ws_io"], ["origin"], ["dns"], ["edge"], ["express"], ["stream"], ["carrier"], ["pairing"], ["device_token"], ["ws_http"]]
+      "modules": [["trusted_proxy"], ["config"], ["auth"], ["http"], ["app"], ["ws_io"], ["origin"], ["dns"], ["edge"], ["session"], ["express"], ["stream"], ["carrier"], ["pairing"], ["device_token"], ["ws_http"]]
     },
     "skymux-service": {
       "layer": "Features",

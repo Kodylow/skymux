@@ -64,10 +64,8 @@ public final class SkyMuxCompanionViewModel {
     private var withoutServerSince: Date?
     private var statusRequestID = 0
     private var unansweredRequests = 0
-    private var network: SkyMuxNetworkCondition?
-    private var isCheckingNetwork = false
-    private var failedNetworkChecks = 0
-    private var lastNetworkCheck: Date?
+    private var network = RepeatedCheck(good: SkyMuxNetworkCondition.online, bad: .offline)
+    private var pageLoads = RepeatedCheck(good: true, bad: false)
     private var expressCheckedFor: String?
 
     /// Status requests that may go unanswered in a row before the engine counts as stuck.
@@ -273,29 +271,33 @@ public final class SkyMuxCompanionViewModel {
         }
         updateState()
         checkNetworkIfDue()
+        checkPageIfDue()
     }
 
-    /// Boost proves itself through its server. Otherwise try a real request, often while the
-    /// Wi-Fi is not working and rarely once it is.
+    /// Boost proves itself through its server. Otherwise try a real request.
     private func checkNetworkIfDue() {
-        guard !isCheckingNetwork, state != .boost else { return }
-        let interval: TimeInterval = network == .online ? 30 : 5
-        if let last = lastNetworkCheck, now().timeIntervalSince(last) < interval { return }
-        lastNetworkCheck = now()
-        isCheckingNetwork = true
+        guard state != .boost, network.begin(at: now()) else { return }
         networkCheck.check { [weak self] condition in
             guard let self = self else { return }
-            self.isCheckingNetwork = false
-            guard self.isEngineRunning else { return }
-            self.failedNetworkChecks = condition == .offline ? self.failedNetworkChecks + 1 : 0
-            // One lost request is normal on satellite Wi-Fi.
-            if condition != .offline || self.network != .online || self.failedNetworkChecks > 1 {
-                self.network = condition
-            } else {
-                self.lastNetworkCheck = nil
-            }
+            self.network.finish(self.isEngineRunning ? condition : nil)
             self.updateState()
         }
+    }
+
+    /// While Boost's server is away the engine opens pages directly. Only a real page shows that
+    /// it works.
+    private func checkPageIfDue() {
+        guard isServerAway, pageLoads.begin(at: now()) else { return }
+        networkCheck.loadPageThroughSkyMux { [weak self] loads in
+            guard let self = self else { return }
+            // An answer that came after the server returned says nothing about being without it.
+            self.pageLoads.finish(self.isServerAway ? loads : nil)
+            self.updateState()
+        }
+    }
+
+    private var isServerAway: Bool {
+        isEngineRunning && isBoostOn && engine?.healthyCarriers == 0
     }
 
     public func checkSpeed() {
@@ -470,6 +472,7 @@ public final class SkyMuxCompanionViewModel {
         if status.healthyCarriers > 0 {
             wasHealthy = true
             withoutServerSince = nil
+            pageLoads.reset()
         } else if withoutServerSince == nil {
             withoutServerSince = now()
         }
@@ -481,9 +484,8 @@ public final class SkyMuxCompanionViewModel {
         engine = nil
         wasHealthy = false
         withoutServerSince = nil
-        network = nil
-        failedNetworkChecks = 0
-        lastNetworkCheck = nil
+        network.reset()
+        pageLoads.reset()
         expressCheckedFor = nil
         offersExpress = false
         isCheckingSpeed = false
@@ -500,7 +502,8 @@ public final class SkyMuxCompanionViewModel {
             issue: issue,
             engine: engine,
             engineIsSilent: unansweredRequests > Self.silentAfterRequests,
-            network: network,
+            network: network.answer,
+            pageLoads: pageLoads.answer,
             wasHealthy: wasHealthy,
             secondsWithoutServer: withoutServerSince.map { now().timeIntervalSince($0) } ?? 0
         ).state
@@ -518,6 +521,52 @@ public final class SkyMuxCompanionViewModel {
             guard let self = self, self.expressCheckedFor == relay else { return }
             self.offersExpress = offered
         }
+    }
+}
+
+/// A request repeated often while it fails and rarely once it works.
+private struct RepeatedCheck<Answer: Equatable> {
+    let good: Answer
+    let bad: Answer
+    /// `nil` until the first request is done.
+    private(set) var answer: Answer?
+    private var isRunning = false
+    private var failures = 0
+    private var lastStart: Date?
+
+    init(good: Answer, bad: Answer) {
+        self.good = good
+        self.bad = bad
+    }
+
+    /// Whether to send a request now. Follow with `finish`.
+    mutating func begin(at now: Date) -> Bool {
+        let interval: TimeInterval = answer == good ? 30 : 5
+        if isRunning { return false }
+        if let last = lastStart, now.timeIntervalSince(last) < interval { return false }
+        lastStart = now
+        isRunning = true
+        return true
+    }
+
+    /// Pass `nil` for an answer that no longer counts.
+    mutating func finish(_ new: Answer?) {
+        isRunning = false
+        guard let new = new else { return }
+        failures = new == bad ? failures + 1 : 0
+        // One lost request is normal on satellite Wi-Fi.
+        if new != bad || answer != good || failures > 1 {
+            answer = new
+        } else {
+            lastStart = nil
+        }
+    }
+
+    /// Forget the answers. A request on its way still has to finish.
+    mutating func reset() {
+        answer = nil
+        failures = 0
+        lastStart = nil
     }
 }
 

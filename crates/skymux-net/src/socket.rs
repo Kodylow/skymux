@@ -134,7 +134,7 @@ const TCP_CONGESTION: i32 = 13;
 #[cfg(target_os = "linux")]
 const TCP_NOTSENT_LOWAT: i32 = 25;
 #[cfg(target_os = "linux")]
-const MAX_UNSENT_BYTES: LibcCInt = 128 * 1024;
+const MAX_UNSENT_BYTES: LibcCInt = 16 * 1024;
 
 #[cfg(target_os = "linux")]
 extern "C" {

@@ -142,6 +142,11 @@ impl<'a> PageWriter<'a> {
         })
     }
 
+    /// Whether the page goes to this device's storage instead of a browser.
+    pub(super) fn is_kept(&self) -> bool {
+        matches!(self.output, Output::Keep(_))
+    }
+
     pub(super) async fn add(&mut self, compressed: &[u8]) -> Result<()> {
         // Small steps, so the cap also bounds what one frame can unpack to.
         for part in compressed.chunks(1024) {

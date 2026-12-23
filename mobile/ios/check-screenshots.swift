@@ -1,5 +1,5 @@
-// Read the text in each simulator screenshot and fail if a state doesn't show its own words.
-// Run by simulator-screenshots.sh: swift check-screenshots.swift <folder>
+// Read the text in simulator screenshots and fail if a state doesn't show its own words.
+// Built and run by simulator-screenshots.sh, with either a folder to report on or one screenshot.
 import Foundation
 import Vision
 
@@ -13,6 +13,7 @@ let expected: [String: [String]] = [
     "sign-in": ["Sign in to the", "Open sign-in page"],
     "no-internet": ["No internet"],
     "boost": ["On with Boost", "Open a page in Express", "Speed check", "Details"],
+    "boost-away": ["On, without Boost", "It will come back by itself"],
     "reconnecting": ["Reconnecting"],
     "failed": ["Couldn't connect", "Turn off Boost"],
     "server": ["Connect your server", "Server address", "6-digit code", "Connect and turn on"],
@@ -33,20 +34,36 @@ func readText(in image: URL) throws -> String {
     return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
 }
 
-let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+/// The words that a screenshot named `<scene>-<look>.png` should show but doesn't.
+func missingPhrases(scene: String, look: String, text: String) -> [String] {
+    let phrases = expected[scene] ?? []
+    // At the largest size the rest is a scroll away, so only the first words must be visible.
+    return (look == "largest-text" ? Array(phrases.prefix(1)) : phrases)
+        .filter { !plain(text).contains(plain($0)) }
+}
+
+let looks = ["light", "dark", "largest-text"]
+let target = URL(fileURLWithPath: CommandLine.arguments[1])
+
+if target.pathExtension == "png" {
+    let name = target.deletingPathExtension().lastPathComponent
+    let look = looks.first { name.hasSuffix("-\($0)") }!
+    let scene = String(name.dropLast(look.count + 1))
+    let text = try readText(in: target)
+    exit(missingPhrases(scene: scene, look: look, text: text).isEmpty ? 0 : 1)
+}
+
 var problems: [String] = []
 for scene in expected.keys.sorted() {
-    for look in ["light", "dark", "largest-text"] {
-        let image = folder.appendingPathComponent("\(scene)-\(look).png")
+    for look in looks {
+        let image = target.appendingPathComponent("\(scene)-\(look).png")
         guard FileManager.default.fileExists(atPath: image.path) else {
             if look != "largest-text" { problems.append("\(scene)-\(look): no screenshot") }
             continue
         }
         let text = try readText(in: image)
         print("\(scene)-\(look): \(text)")
-        // At the largest size the rest is a scroll away, so only the first words must be visible.
-        let phrases = look == "largest-text" ? Array(expected[scene]!.prefix(1)) : expected[scene]!
-        for phrase in phrases where !plain(text).contains(plain(phrase)) {
+        for phrase in missingPhrases(scene: scene, look: look, text: text) {
             problems.append("\(scene)-\(look): missing \"\(phrase)\"")
         }
     }
