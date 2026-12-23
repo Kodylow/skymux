@@ -1,6 +1,7 @@
 //! Receives one page from the relay.
 
 use super::page::PageWriter;
+use super::pictures::{Arriving, Pictures};
 use super::sealed::{SealedError, SealedExpress, SealedPage};
 use crate::config::ExpressLoader;
 use crate::pack_list::Browser;
@@ -8,7 +9,7 @@ use anyhow::{bail, Result};
 use bytes::Buf;
 use ring::rand::{SecureRandom, SystemRandom};
 use skymux_core::{CarrierPool, MuxStream, StreamEvent};
-use skymux_proto::express::{ExpressReply, ExpressRequest, DOCUMENT, REPLY};
+use skymux_proto::express::{ExpressReply, ExpressRequest, COMING, DOCUMENT, REPLY};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinSet;
@@ -99,23 +100,48 @@ impl ExpressRoute {
     }
 }
 
-/// Load one picture of a page through the relay: its type and content.
-pub(super) async fn receive_picture(
+/// A picture as the browser gets it. Without a body if it could not be loaded.
+#[derive(Default)]
+pub(super) struct Picture {
+    pub(super) kind: String,
+    pub(super) body: Vec<u8>,
+}
+
+impl Picture {
+    /// Reads a type, a line break and a picture.
+    pub(super) fn read(answer: &[u8]) -> Self {
+        let read = || {
+            let end = answer.iter().position(|b| *b == b'\n')?;
+            let kind = std::str::from_utf8(&answer[..end]).ok()?;
+            let is_plain = |c: char| c.is_ascii_alphanumeric() || "/+-.".contains(c);
+            let fits = kind.starts_with("image/") && kind.chars().all(is_plain);
+            fits.then(|| Self {
+                kind: kind.to_string(),
+                body: answer[end + 1..].to_vec(),
+            })
+        };
+        read().unwrap_or_default()
+    }
+}
+
+/// Tell the relay that the browser wants the picture at `url`. `None` if it comes with `page`, or
+/// if the relay cannot be reached.
+pub(super) async fn ask_for_picture(
     route: &ExpressRoute,
+    page: Option<[u8; 16]>,
     url: &str,
-    reader: &Browser,
-    is_for_later: bool,
-) -> Option<(String, Vec<u8>)> {
+    browser: &Browser,
+) -> Option<Picture> {
     if route.is_sealed() {
         return None;
     }
     let request = ExpressRequest {
-        page_id: [0; 16],
+        page_id: page.unwrap_or_default(),
         offset: 0,
         url: url.to_string(),
-        user_agent: reader.user_agent.clone(),
-        accept_language: reader.accept_language.clone(),
-        is_for_later,
+        user_agent: browser.user_agent.clone(),
+        accept_language: browser.accept_language.clone(),
+        is_for_later: false,
         known: Vec::new(),
         picture_key: None,
         is_picture: true,
@@ -128,20 +154,18 @@ pub(super) async fn receive_picture(
                 match event {
                     StreamEvent::Data(chunk) => answer.extend_from_slice(&chunk),
                     StreamEvent::Fin => {
-                        let end = answer.iter().position(|b| *b == b'\n')?;
-                        let body = answer.split_off(end + 1);
-                        let kind = answer.strip_prefix(&[DOCUMENT])?.strip_suffix(b"\n")?;
-                        let kind = String::from_utf8(kind.to_vec()).ok()?;
-                        let is_plain = |c: char| c.is_ascii_alphanumeric() || "/+-.".contains(c);
-                        let fits = kind.starts_with("image/") && kind.chars().all(is_plain);
-                        return fits.then_some((kind, body));
+                        let (kind, picture) = answer.split_first()?;
+                        return (*kind != COMING).then(|| match *kind {
+                            DOCUMENT => Picture::read(picture),
+                            _ => Picture::default(),
+                        });
                     }
                     StreamEvent::Rst => break,
                     #[allow(unreachable_patterns)]
                     _ => {}
                 }
                 if answer.len() > MAX_PICTURE_BYTES {
-                    return None;
+                    return Some(Picture::default());
                 }
             }
         }
@@ -159,6 +183,13 @@ impl PageStream {
     }
 }
 
+async fn is_over(arriving: Option<&Arriving<'_>>) {
+    match arriving {
+        Some(arriving) => arriving.is_over().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Receive the page into `page`, or return why there is none. The carriers share the page between
 /// them, and only a relay that restarted breaks it off. Nothing new for as long as `give_up` ends
 /// it, and at most [`UNREACHABLE`] while there is no connection to the relay.
@@ -167,7 +198,6 @@ pub(super) async fn receive_page(
     route: &ExpressRoute,
     url: &str,
     browser: &Browser,
-    picture_key: Option<[u8; 16]>,
     give_up: Duration,
 ) -> Result<Option<ExpressReply>> {
     let mut page_id = [0; 16];
@@ -182,9 +212,10 @@ pub(super) async fn receive_page(
         accept_language: browser.accept_language.clone(),
         is_for_later: page.is_kept(),
         known: page.known_ids(&page_id),
-        picture_key,
+        picture_key: page.pictures().and_then(Pictures::key),
         is_picture: false,
     };
+    let arriving = page.pictures().map(|pictures| pictures.expect(page_id));
     let mut heard = Instant::now();
     let mut has_connected = false;
     while heard.elapsed() < give_up {
@@ -221,7 +252,11 @@ pub(super) async fn receive_page(
         let mut kind = None;
         let mut reply = Vec::new();
         loop {
-            match tokio::time::timeout_at(heard + give_up, stream.recv()).await {
+            let event = tokio::select! {
+                event = tokio::time::timeout_at(heard + give_up, stream.recv()) => event,
+                () = is_over(arriving.as_ref()), if page.has_all_text() => return Ok(None),
+            };
+            match event {
                 Ok(Some(StreamEvent::Data(mut chunk))) => {
                     heard = Instant::now();
                     let kind = *kind.get_or_insert_with(|| chunk.get_u8());

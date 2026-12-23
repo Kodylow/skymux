@@ -292,13 +292,13 @@ async fn the_next_page_of_a_site_costs_less() {
 
 /// The picture addresses in a page.
 fn pictures(page: &str) -> Vec<String> {
-    let found = page.split("src=\"/picture?").skip(1);
-    let found = found.map(|rest| format!("/picture?{}", rest.split('"').next().unwrap()));
+    let found = page.split("url(/picture?").skip(1);
+    let found = found.map(|rest| format!("/picture?{}", rest.split(')').next().unwrap()));
     found.collect()
 }
 
 #[tokio::test]
-async fn the_browser_asks_for_pictures_and_the_rest_follow() {
+async fn pictures_follow_the_page_and_the_browser_asks_for_them() {
     let (site, requests) = start_site().await;
     let browser = Browser::new("express-pictures", loopback_egress_policy()).await;
     let asked = || {
@@ -308,17 +308,15 @@ async fn the_browser_asks_for_pictures_and_the_rest_follow() {
     };
 
     let page = browser.express(&format!("http://{site}/news")).await;
-    assert!(page.contains("loading=\"lazy\""), "{page}");
     assert!(!page.contains("data:image"), "{page}");
     let pictures = pictures(&page);
-    assert_eq!(pictures.len(), 3, "{page}");
-    assert_eq!(asked(), 0);
+    assert_eq!(pictures.len(), 2, "{page}");
 
     let image = "Sec-Fetch-Dest: image\r\n";
     let picture = browser.get(&pictures[0], image).await;
     assert!(picture.contains("Content-Type: image/svg+xml") && picture.contains("<svg"));
-    // Again from memory.
-    assert_eq!(browser.get(&pictures[2], image).await, picture);
+    // The site is asked once, whether the page or the browser wanted it.
+    assert_eq!(browser.get(&pictures[0], image).await, picture);
     assert_eq!(asked(), 1);
 
     // A website can guess an address, but not the name in it.
@@ -332,7 +330,7 @@ async fn the_browser_asks_for_pictures_and_the_rest_follow() {
         .await;
     assert!(script.starts_with("HTTP/1.1 403"));
 
-    // Pictures that nobody asks for are loaded while the reader reads.
+    // Pictures come whether or not anyone asks for them.
     let page = browser.express(&format!("http://{site}/news?other")).await;
     assert!(page.contains("/picture?"));
     let more = browser.express(&format!("http://{site}/more")).await;

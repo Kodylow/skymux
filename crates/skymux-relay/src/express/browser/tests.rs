@@ -186,7 +186,7 @@ async fn scripts_get_no_private_answers_even_where_the_relay_may() {
     let (url, log) = site(&[("/", "text/html", &page)]).await;
     let loader = loader(&program);
     let (url, page) = loader.load(url, usize::MAX).await.unwrap();
-    let page = readable_page(url, page, "text/html".into(), &loader, None).await;
+    let page = readable_page(url, page, "text/html".into(), &loader).await;
     let html = String::from_utf8(page.unwrap().html).unwrap();
     assert!(html.contains("and it was refused."), "{html}");
     assert_eq!(log.lock().unwrap().len(), 1);

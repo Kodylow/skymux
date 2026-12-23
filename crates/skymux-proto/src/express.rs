@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 pub const DOCUMENT: u8 = 0;
 /// First byte of an answer that is an [`ExpressReply`] in JSON.
 pub const REPLY: u8 = 1;
+/// The only byte of an answer to a request for a picture that comes with its page.
+pub const COMING: u8 = 2;
 
 /// Most pieces a request may name.
 pub const MAX_KNOWN_PIECES: usize = 1000;
@@ -38,11 +40,30 @@ pub struct ExpressRequest {
     pub is_for_later: bool,
     /// The [`piece_id`]s of an earlier copy, which [`Piece::Known`] counts into.
     pub known: Vec<u64>,
-    /// Leave pictures out of the page and give them [`picture_address`]es under this key, for the
-    /// browser to ask for as they come near the screen.
+    /// Give pictures [`picture_address`]es under this key, and send them after the text as
+    /// [`picture_piece`]s.
     pub picture_key: Option<[u8; 16]>,
-    /// `url` is one picture. The answer is [`DOCUMENT`], its type, a line break, and the picture.
+    /// The browser wants the picture at `url`. If the page `page_id` is still sending pictures and
+    /// this is one of them, it moves to the front and the answer is [`COMING`]. Otherwise the answer
+    /// is [`DOCUMENT`], the picture's type, a line break, and the picture.
     pub is_picture: bool,
+}
+
+/// First byte of a piece that is a picture. No UTF-8 text contains it.
+const PICTURE_MARK: u8 = 0xff;
+const PICTURE_NAME: usize = 8;
+
+/// The content of a piece that brings the picture with this name: its type, a line break and the
+/// picture, or nothing if it could not be loaded. Only pieces like this follow the first one.
+pub fn picture_piece(name: u64, picture: &[u8]) -> Vec<u8> {
+    [&[PICTURE_MARK], &name.to_le_bytes()[..], picture].concat()
+}
+
+/// The name and picture in the content of a [`picture_piece`].
+pub fn read_picture_piece(content: &[u8]) -> Option<(u64, &[u8])> {
+    let content = content.strip_prefix(&[PICTURE_MARK])?;
+    let (name, picture) = content.split_first_chunk::<PICTURE_NAME>()?;
+    Some((u64::from_le_bytes(*name), picture))
 }
 
 /// Where a page's browser asks this device for the picture at `url`. The path starts with a name
@@ -56,12 +77,13 @@ pub fn picture_address(key: &[u8; 16], url: &str) -> String {
     )
 }
 
-/// The web address in what follows the `?` of a [`picture_address`], if the name fits the key.
-pub fn read_picture_address(key: &[u8; 16], query: &str) -> Option<String> {
+/// The name and web address in what follows the `?` of a [`picture_address`], if the name fits the
+/// key.
+pub fn read_picture_address(key: &[u8; 16], query: &str) -> Option<(u64, String)> {
     let (name, encoded) = query.split_at_checked(12)?;
     let url = url::form_urlencoded::parse(encoded.as_bytes()).next()?.0;
-    let fits = u64::from_str_radix(name, 16) == Ok(piece_id(key, url.as_bytes()));
-    fits.then(|| url.into_owned())
+    let name = u64::from_str_radix(name, 16).ok()?;
+    (name == piece_id(key, url.as_bytes())).then(|| (name, url.into_owned()))
 }
 
 pub const PICTURE_PATH: &str = "/picture";
@@ -194,6 +216,24 @@ mod tests {
     fn a_piece_has_another_name_in_another_request() {
         assert_eq!(piece_id(&[1; 16], b"text"), piece_id(&[1; 16], b"text"));
         assert_ne!(piece_id(&[1; 16], b"text"), piece_id(&[2; 16], b"text"));
+    }
+
+    #[test]
+    fn only_addresses_made_with_the_key_are_read() {
+        let url = "https://a.example/i.jpg?a=1&b=\"2\"";
+        let address = picture_address(&[1; 16], url);
+        let query = address.split_once('?').unwrap().1;
+        let name = piece_id(&[1; 16], url.as_bytes());
+        let read = read_picture_address(&[1; 16], query);
+        assert_eq!(read, Some((name, url.to_string())));
+        assert_eq!(read_picture_address(&[2; 16], query), None);
+
+        let piece = picture_piece(name, b"image/png\n1");
+        assert_eq!(
+            read_picture_piece(&piece),
+            Some((name, &b"image/png\n1"[..]))
+        );
+        assert_eq!(read_picture_piece(b"<p>"), None);
     }
 
     #[test]

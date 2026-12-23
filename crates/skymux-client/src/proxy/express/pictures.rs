@@ -1,45 +1,40 @@
-//! Pictures of the pages opened lately. The browser asks for each one as it comes near the screen,
-//! so those go first. The rest of a page's pictures follow while nothing else is wanted.
+//! Pictures of the pages opened lately. The relay sends a page's pictures right after its text, and
+//! the browser asks for each one as it comes near the screen. A picture that is not here yet when
+//! the browser asks moves to the front.
 //!
 //! They stay in this device's memory, never on its disk, and are gone when SkyMux stops.
 
-use super::receive::{receive_picture, ExpressRoute};
+use super::receive::{ask_for_picture, ExpressRoute, Picture};
 use crate::pack_list::Browser;
 use ring::rand::{SecureRandom, SystemRandom};
-use skymux_proto::express::{read_picture_address, PICTURE_PATH};
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use skymux_proto::express::read_picture_address;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
-use tokio::sync::OnceCell;
+use tokio::sync::watch;
 
 const MAX_BYTES: usize = 24 * 1024 * 1024;
 const REMEMBER_FOR: Duration = Duration::from_secs(60 * 60);
-/// Quiet before pictures that nobody asked for are loaded.
-const QUIET: Duration = Duration::from_millis(1500);
-const QUIET_CHECK: Duration = Duration::from_millis(100);
 
-type Picture = (String, Vec<u8>);
-/// Filled once, however many ask for it meanwhile.
-type Place = Arc<OnceCell<Option<Picture>>>;
+/// Holds one picture once it has arrived.
+type Place = Arc<watch::Sender<Option<Arc<Picture>>>>;
+type PageId = [u8; 16];
 
 #[derive(Default)]
 struct Shelf {
-    places: HashMap<String, Place>,
+    places: HashMap<u64, Place>,
     /// The oldest first.
-    order: VecDeque<(String, Instant)>,
+    order: VecDeque<(u64, Instant)>,
 }
 
 pub(crate) struct Pictures {
     /// Changes with every start of SkyMux. `None` if the device has no random numbers.
     key: Option<[u8; 16]>,
     shelf: Mutex<Shelf>,
-    wanted: AtomicUsize,
-    last_wanted: Mutex<Instant>,
-    /// Counts pages, so that a new one ends the quiet work for the one before.
-    page: AtomicU64,
+    /// The page whose pictures are on their way.
+    arriving: watch::Sender<Option<PageId>>,
 }
 
 impl Default for Pictures {
@@ -49,25 +44,13 @@ impl Default for Pictures {
         Self {
             key: filled.is_ok().then_some(key),
             shelf: Mutex::default(),
-            wanted: AtomicUsize::new(0),
-            last_wanted: Mutex::new(Instant::now()),
-            page: AtomicU64::new(0),
+            arriving: watch::Sender::default(),
         }
     }
 }
 
-/// Counts a picture as wanted until it has arrived or the browser has given up on it.
-struct Wanted<'a>(&'a Pictures);
-
-impl Drop for Wanted<'_> {
-    fn drop(&mut self) {
-        self.0.wanted.fetch_sub(1, Ordering::Relaxed);
-        self.0.touch();
-    }
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+fn size(place: &Place) -> usize {
+    place.borrow().as_ref().map_or(0, |p| p.body.len())
 }
 
 impl Pictures {
@@ -75,19 +58,9 @@ impl Pictures {
         self.key
     }
 
-    fn touch(&self) {
-        *locked(&self.last_wanted) = Instant::now();
-    }
-
-    fn place(&self, url: &str) -> Place {
-        let mut shelf = locked(&self.shelf);
+    fn place(&self, name: u64) -> Place {
+        let mut shelf = self.shelf.lock().unwrap_or_else(PoisonError::into_inner);
         let shelf = &mut *shelf;
-        let size = |place: &Place| {
-            place
-                .get()
-                .and_then(Option::as_ref)
-                .map_or(0, |p| p.1.len())
-        };
         let mut bytes: usize = shelf.places.values().map(size).sum();
         while let Some((oldest, at)) = shelf.order.front() {
             if bytes <= MAX_BYTES && at.elapsed() < REMEMBER_FOR {
@@ -96,17 +69,22 @@ impl Pictures {
             bytes -= shelf.places.remove(oldest).as_ref().map_or(0, size);
             shelf.order.pop_front();
         }
-        if let Some(place) = shelf.places.get(url) {
-            // One that did not load may load now.
-            if !matches!(place.get(), Some(None)) {
-                return place.clone();
-            }
-        } else {
-            shelf.order.push_back((url.to_string(), Instant::now()));
-        }
-        let place = Place::default();
-        shelf.places.insert(url.to_string(), place.clone());
-        place
+        let place = shelf.places.entry(name).or_insert_with(|| {
+            shelf.order.push_back((name, Instant::now()));
+            Place::default()
+        });
+        place.clone()
+    }
+
+    /// Keep a picture that came with a page.
+    pub(super) fn add(&self, name: u64, picture: Picture) {
+        self.place(name).send_replace(Some(picture.into()));
+    }
+
+    /// The pictures of this page are next. Those of an earlier page stop coming.
+    pub(super) fn expect(&self, page: PageId) -> Arriving<'_> {
+        self.arriving.send_replace(Some(page));
+        Arriving(self, page)
     }
 
     /// Answer the browser's request for the picture that `query` names.
@@ -115,94 +93,86 @@ impl Pictures {
         local: &mut TcpStream,
         route: &ExpressRoute,
         query: &str,
-        reader: &Browser,
+        browser: &Browser,
     ) -> anyhow::Result<bool> {
-        let url = self.key.and_then(|key| read_picture_address(&key, query));
-        let Some(url) = url else { return Ok(false) };
-        self.wanted.fetch_add(1, Ordering::Relaxed);
-        let _wanted = Wanted(self);
-        self.touch();
-        let place = self.place(&url);
-        let picture = place.get_or_init(|| receive_picture(route, &url, reader, false));
-        let Some((kind, body)) = picture.await else {
+        let named = self.key.and_then(|key| read_picture_address(&key, query));
+        let Some((name, url)) = named else {
+            return Ok(false);
+        };
+        let place = self.place(name);
+        let mut news = place.subscribe();
+        // One that did not load may load now.
+        let is_here = |p: &Option<Arc<Picture>>| p.as_ref().is_some_and(|p| !p.body.is_empty());
+        let here = Some(news.borrow_and_update().clone()).filter(is_here);
+        let picture = if let Some(picture) = here {
+            picture
+        } else {
+            tokio::select! {
+                biased;
+                _ = news.changed() => news.borrow().clone(),
+                picture = self.fetch(route, &url, browser) => {
+                    if let Some(picture) = &picture {
+                        place.send_replace(Some(picture.clone()));
+                    }
+                    picture
+                }
+            }
+        };
+        let Some(picture) = picture.filter(|p| !p.body.is_empty()) else {
             return Ok(false);
         };
         let head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nCache-Control: no-store\r\n\
+            "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nCache-Control: no-store\r\n\
              Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox\r\n\
              X-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
+            picture.kind,
+            picture.body.len()
         );
         local.write_all(head.as_bytes()).await?;
-        local.write_all(body).await?;
+        local.write_all(&picture.body).await?;
         Ok(true)
     }
 
-    /// A page starts loading. Returns its number.
-    pub(super) fn new_page(&self) -> u64 {
-        self.touch();
-        self.page.fetch_add(1, Ordering::Relaxed) + 1
-    }
-
-    fn is_quiet(&self) -> bool {
-        self.wanted.load(Ordering::Relaxed) == 0 && locked(&self.last_wanted).elapsed() >= QUIET
-    }
-
-    /// Load the pictures in `html` that nobody has asked for yet, one at a time and only while
-    /// nothing else is wanted. A tunnel or a slow minute then finds them already here.
-    pub(super) async fn load_rest(
+    /// Ask the relay for a picture. If it comes with its page, wait for as long as that lasts.
+    async fn fetch(
         &self,
-        page: u64,
-        html: Vec<Vec<u8>>,
-        route: ExpressRoute,
-        reader: Browser,
-    ) {
-        let Some(key) = self.key else { return };
-        self.touch();
-        for url in addresses(&key, &html.concat()) {
-            while !self.is_quiet() {
-                if self.page.load(Ordering::Relaxed) != page {
-                    return;
-                }
-                tokio::time::sleep(QUIET_CHECK).await;
-            }
-            if self.page.load(Ordering::Relaxed) != page {
-                return;
-            }
-            let place = self.place(&url);
-            place
-                .get_or_init(|| receive_picture(&route, &url, &reader, true))
-                .await;
+        route: &ExpressRoute,
+        url: &str,
+        browser: &Browser,
+    ) -> Option<Arc<Picture>> {
+        let mut arriving = self.arriving.subscribe();
+        loop {
+            let page = *arriving.borrow_and_update();
+            match ask_for_picture(route, page, url, browser).await {
+                Some(picture) => return Some(picture.into()),
+                None if page.is_none() => return None,
+                // The page brings it, unless it ends first.
+                None => arriving.wait_for(|now| *now != page).await.ok()?,
+            };
         }
     }
 }
 
-/// The web addresses of the pictures in a page, in order.
-fn addresses(key: &[u8; 16], html: &[u8]) -> Vec<String> {
-    let html = String::from_utf8_lossy(html);
-    let start = format!("{PICTURE_PATH}?");
-    let mut seen = HashSet::new();
-    let found = html.split(&*start).skip(1).filter_map(|rest| {
-        let end = rest.find(['"', '\'', ')', ' ', '>'])?;
-        read_picture_address(key, &rest[..end])
-    });
-    found.filter(|url| seen.insert(url.clone())).collect()
+/// Lasts while the pictures of a page are on their way.
+pub(super) struct Arriving<'a>(&'a Pictures, PageId);
+
+impl Arriving<'_> {
+    /// Returns once the reader has gone on to another page.
+    pub(super) async fn is_over(&self) {
+        let mut arriving = self.0.arriving.subscribe();
+        // Fails only without a sender, which is here.
+        let _ = arriving.wait_for(|now| *now != Some(self.1)).await;
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use skymux_proto::express::picture_address;
-
-    #[test]
-    fn only_addresses_made_with_the_key_are_read() {
-        let (key, other) = ([1; 16], [2; 16]);
-        let url = "https://a.example/i.jpg?a=1&b=\"2\"";
-        let ours = picture_address(&key, url);
-        let html = format!(
-            "<img src=\"{ours}\"><img src=\"{ours}\"><img src=\"{}\"><p>/picture?x",
-            picture_address(&other, url)
-        );
-        assert_eq!(addresses(&key, html.as_bytes()), [url]);
+impl Drop for Arriving<'_> {
+    fn drop(&mut self) {
+        self.0.arriving.send_if_modified(|now| {
+            let is_ours = *now == Some(self.1);
+            if is_ours {
+                *now = None;
+            }
+            is_ours
+        });
     }
 }

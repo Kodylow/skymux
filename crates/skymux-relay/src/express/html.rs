@@ -6,7 +6,7 @@ use super::sources::{attribute, image_source, is_tracker, pick_srcset, web_url};
 use encoding_rs::Encoding;
 use lol_html::html_content::{ContentType, Element, TextType};
 use lol_html::{doc_comments, element, text, HtmlRewriter, MemorySettings, Settings};
-use skymux_proto::express::{picture_address, piece_id};
+use skymux_proto::express::piece_id;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -59,6 +59,12 @@ pub(super) struct Parts {
     has_scripts: bool,
 }
 
+/// The site marks its main picture.
+const HINT_FIRST: u8 = 0;
+const HINT_NONE: u8 = 1;
+/// The site says that it can wait, or it is behind something.
+const HINT_LATER: u8 = 2;
+
 /// An image to send after the text, and where the page shows it.
 #[derive(Debug, PartialEq)]
 pub(super) struct Slot {
@@ -67,6 +73,8 @@ pub(super) struct Slot {
     pub(super) content: bool,
     /// Behind something, which has the class `skymux-b` and the slot's id.
     pub(super) background: bool,
+    /// How early the site's own hints put it. The smallest comes first.
+    pub(super) hint: u8,
 }
 
 impl Slot {
@@ -205,6 +213,7 @@ impl Parts {
                 url,
                 content: false,
                 background: false,
+                hint: HINT_LATER,
             });
         }
         self.images.get_mut(at)
@@ -219,18 +228,23 @@ fn add_class(el: &mut Element, class: &str) {
 
 /// Turn an image into an empty slot, which a style sent later fills. `from_picture` is the last
 /// `<source>` of the `<picture>` around it.
-fn empty_slot(
-    el: &mut Element,
-    base: &Url,
-    from_picture: Option<Url>,
-    parts: &mut Parts,
-    picture_key: Option<&[u8; 16]>,
-) {
+fn empty_slot(el: &mut Element, base: &Url, from_picture: Option<Url>, parts: &mut Parts) {
     let source = image_source(el, base).or(from_picture);
     let inline = el.get_attribute("src").filter(|src| {
         source.is_none() && src.starts_with("data:image/") && src.len() <= MAX_DATA_URL_BYTES
     });
-    for attr in ["srcset", "sizes", "loading"] {
+    let says = |name, value| {
+        let given = el.get_attribute(name);
+        given.is_some_and(|v| v.eq_ignore_ascii_case(value))
+    };
+    let hint = if says("fetchpriority", "high") {
+        HINT_FIRST
+    } else if says("loading", "lazy") {
+        HINT_LATER
+    } else {
+        HINT_NONE
+    };
+    for attr in ["srcset", "sizes", "loading", "fetchpriority"] {
         el.remove_attribute(attr);
     }
     if inline.is_some() {
@@ -239,13 +253,8 @@ fn empty_slot(
     el.remove_attribute("src");
     if let Some(slot) = source.and_then(|url| parts.slot(url)) {
         slot.content = true;
-        match picture_key {
-            Some(key) => {
-                let _ = el.set_attribute("src", &picture_address(key, slot.url.as_str()));
-                let _ = el.set_attribute("loading", "lazy");
-            }
-            None => add_class(el, &format!("skymux-i{}", slot.id())),
-        }
+        slot.hint = slot.hint.min(hint);
+        add_class(el, &format!("skymux-i{}", slot.id()));
     }
 }
 
@@ -333,12 +342,7 @@ fn rewrite_link(el: &mut Element, base: &Url) {
 }
 
 /// `None` when the page cannot be read.
-pub(super) fn simplify(
-    body: &[u8],
-    content_type: &str,
-    address: &Url,
-    picture_key: Option<&[u8; 16]>,
-) -> Option<Page> {
+pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option<Page> {
     let source = decode(body, content_type);
     let source = replace_ignoring_case(&source, "<noscript", &format!("<{NOSCRIPT}"));
     let source = replace_ignoring_case(&source, "</noscript", &format!("</{NOSCRIPT}"));
@@ -406,7 +410,7 @@ pub(super) fn simplify(
                     if el.tag_name() == "img" && is_tracker(el) {
                         el.remove();
                     } else if el.tag_name() == "img" {
-                        empty_slot(el, base, picture.take(), &mut parts, picture_key);
+                        empty_slot(el, base, picture.take(), &mut parts);
                     }
                     let useless: Vec<String> = el
                         .attributes()
@@ -511,7 +515,7 @@ mod tests {
 
     fn page(html: &str) -> (String, Parts) {
         let base = Url::parse("https://news.example/a/b?c=1&d=2").unwrap();
-        let page = simplify(html.as_bytes(), "text/html", &base, None).unwrap();
+        let page = simplify(html.as_bytes(), "text/html", &base).unwrap();
         (String::from_utf8(page.html).unwrap(), page.parts)
     }
 
@@ -651,7 +655,7 @@ mod tests {
     fn pages_that_are_empty_without_scripts_are_noticed() {
         let base = Url::parse("https://app.example/").unwrap();
         let needs = |html: &str| {
-            let page = simplify(html.as_bytes(), "text/html", &base, None).unwrap();
+            let page = simplify(html.as_bytes(), "text/html", &base).unwrap();
             page.needs_scripts()
         };
         let long = "word ".repeat(100);
@@ -670,7 +674,7 @@ mod tests {
     #[test]
     fn a_stylesheet_cannot_close_its_element() {
         let base = Url::parse("https://a.example/").unwrap();
-        let mut page = simplify(b"<head></head><body>x</body>", "", &base, None).unwrap();
+        let mut page = simplify(b"<head></head><body>x</body>", "", &base).unwrap();
         page.add_css("p{content:\"</style><script>\"}");
         let html = String::from_utf8(page.html).unwrap();
         assert_eq!(html.matches("</style").count(), 1);
@@ -685,7 +689,7 @@ mod tests {
         let attributes: String = (0..n).map(|i| format!("on{i:x} ")).collect();
         for html in [nested, format!("<p {attributes}>x</p>")] {
             let started = Instant::now();
-            assert!(simplify(html.as_bytes(), "text/html", &base, None).is_none());
+            assert!(simplify(html.as_bytes(), "text/html", &base).is_none());
             assert!(started.elapsed() < CPU_BUDGET * 5);
         }
     }

@@ -397,7 +397,7 @@ mod tests {
     /// The page's body once its forms are done.
     fn body(html: &str) -> String {
         let base = Url::parse("https://shop.example/a?b=1&c=2").unwrap();
-        let mut page = simplify(format!("<body>{html}").as_bytes(), "", &base, None).unwrap();
+        let mut page = simplify(format!("<body>{html}").as_bytes(), "", &base).unwrap();
         page.finish_forms();
         let html = String::from_utf8(page.html).unwrap();
         assert_eq!(
@@ -498,11 +498,7 @@ mod tests {
     #[test]
     fn sign_in_pages_are_noticed() {
         let base = Url::parse("https://a.example/").unwrap();
-        let is_sign_in = |html: &str| {
-            simplify(html.as_bytes(), "", &base, None)
-                .unwrap()
-                .is_sign_in()
-        };
+        let is_sign_in = |html: &str| simplify(html.as_bytes(), "", &base).unwrap().is_sign_in();
         let form = "<form><input name=user><input type=password></form>";
         assert!(is_sign_in(&format!("<body>{form}")));
         let story = "word ".repeat(200);

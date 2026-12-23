@@ -551,18 +551,14 @@ impl LocalPages {
             local,
             head,
             bar,
+            pictures: &self.pictures,
             seen: Vec::new(),
         };
         let mut page = PageWriter::new(output, known)?;
         let address = relay_address(&url);
-        let number = self.pictures.new_page();
-        let key = self.pictures.key().filter(|_| !route.is_sealed());
-        let received = receive_page(&mut page, route, &address, &browser, key, GIVE_UP).await;
+        let received = receive_page(&mut page, route, &address, &browser, GIVE_UP).await;
         if let Some(recent) = recent {
-            let seen = page.into_seen();
-            let (pictures, route, html) = (self.pictures.clone(), route.clone(), seen.clone());
-            tokio::spawn(async move { pictures.load_rest(number, html, route, browser).await });
-            recent.add(site, seen);
+            recent.add(site, page.into_seen());
         }
         Ok(received?.as_ref().map(|reply| match reply {
             ExpressReply::OpenOriginal { url: to } => {

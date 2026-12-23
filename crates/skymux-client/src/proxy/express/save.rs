@@ -148,7 +148,7 @@ async fn load_changes(
 ) -> Result<Vec<StoredPiece>, SaveError> {
     let known = KnownPieces::new(old);
     let mut page = PageWriter::new(Output::Keep(Vec::new()), known).map_err(not_loaded)?;
-    let received = receive_page(&mut page, route, url, browser, None, GIVE_UP).await;
+    let received = receive_page(&mut page, route, url, browser, GIVE_UP).await;
     match received.map_err(not_loaded)? {
         None => page.into_kept().ok_or_else(|| not_loaded("incomplete")),
         Some(ExpressReply::OpenOriginal { .. }) => Err(SaveError::NoSimpleVersion),

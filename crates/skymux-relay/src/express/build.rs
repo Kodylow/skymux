@@ -3,6 +3,7 @@
 use super::cpu::on_cpu;
 use super::html::{self, Page};
 use super::loader::{Loader, Response};
+use super::pictures::{self, PictureQueue};
 use super::pieces::Known;
 use super::sink::PageSink;
 use super::{browser, css, images};
@@ -24,35 +25,39 @@ const IMPORT_SCAN_BYTES: usize = 8 * 1024;
 const PARALLEL_FETCHES: usize = 8;
 /// Wait for another preview before sending a full image, which on a slow link would delay it.
 const PREVIEW_WAIT: Duration = Duration::from_millis(300);
-/// Room for a picture that has not been asked for yet, so that the ones below it stay off the
-/// screen. A picture's own shape replaces this once it is there.
-const UNLOADED_CSS: &str = "img[loading=lazy]{aspect-ratio:auto 3/2}";
+/// Room for a picture that is not here yet. Its own shape replaces this once it is.
+const UNLOADED_CSS: &str = "img{aspect-ratio:auto 3/2}";
 const MAX_CSS_BYTES: usize = 1024 * 1024;
 const RENDERED_TYPE: &str = "text/html; charset=utf-8";
 /// Text that compresses well costs the relay little and saves satellite time.
 const ZSTD_LEVEL: i32 = 12;
 
 /// Compresses the document as one stream, handing over whatever is ready at each flush.
-struct Compressor(zstd::stream::write::Encoder<'static, Vec<u8>>);
+pub(super) struct Compressor(zstd::stream::write::Encoder<'static, Vec<u8>>);
 
 impl Compressor {
     fn new() -> std::io::Result<Self> {
         zstd::stream::write::Encoder::new(Vec::new(), ZSTD_LEVEL).map(Self)
     }
 
-    fn add(&mut self, content: &[u8]) -> std::io::Result<Vec<u8>> {
+    pub(super) fn add(&mut self, content: &[u8]) -> std::io::Result<Vec<u8>> {
         self.0.write_all(content)?;
         self.0.flush()?;
         Ok(std::mem::take(self.0.get_mut()))
     }
+
+    pub(super) fn finish(self) -> std::io::Result<Vec<u8>> {
+        self.0.finish()
+    }
 }
 
-/// Build the page into `sink`. An error is the reply to send instead of a document.
+/// Build the page into `sink`. Returns the pictures that are still to be sent, if the client wants
+/// them by themselves. An error is the reply to send instead of a document.
 pub(super) async fn build(
     req: ExpressRequest,
     origin: OriginFetcher,
     sink: &PageSink,
-) -> Result<(), ExpressReply> {
+) -> Result<Option<PictureQueue>, ExpressReply> {
     let failed = |reason: &str| ExpressReply::Failed {
         reason: reason.to_string(),
     };
@@ -82,23 +87,27 @@ pub(super) async fn build(
         debug!("a page opens directly: {} {content_type}", resp.status);
         return Err(original);
     }
-    let page = readable_page(url, resp, content_type, &loader, req.picture_key).await;
+    let page = readable_page(url, resp, content_type, &loader).await;
     let Some(mut page) = page.filter(|page| !page.is_sign_in()) else {
         return Err(original);
     };
 
-    let mut slots = std::mem::take(&mut page.parts.images);
+    let slots = std::mem::take(&mut page.parts.images);
     if let Some(key) = req.picture_key {
-        let backgrounds = slots.iter().filter(|slot| slot.background).map(|slot| {
-            let address = picture_address(&key, slot.url.as_str());
-            format!(".skymux-b{}{{background-image:url({address})}}", slot.id())
-        });
-        let named = slots.iter().filter(|slot| slot.background);
-        page.parts
-            .names
-            .extend(named.map(|slot| format!("skymux-b{}", slot.id())));
-        page.parts.inline_css += &(backgrounds.collect::<String>() + UNLOADED_CSS);
-        slots.clear();
+        for slot in &slots {
+            let (id, address) = (slot.id(), picture_address(&key, slot.url.as_str()));
+            let uses = [
+                (slot.content, "i", "content"),
+                (slot.background, "b", "background-image"),
+            ];
+            for (_, kind, property) in uses.into_iter().filter(|(is_used, ..)| *is_used) {
+                let class = format!("skymux-{kind}{id}");
+                page.parts.inline_css += &format!(".{class}{{{property}:url({address})}}");
+                page.parts.names.insert(class);
+            }
+        }
+        page.parts.inline_css += UNLOADED_CSS;
+        *sink.pictures() = slots.iter().map(|slot| slot.url.to_string()).collect();
     }
     let stylesheets = std::mem::take(&mut page.parts.stylesheets);
     let stylesheets = load_stylesheets(&loader, stylesheets).await;
@@ -120,6 +129,15 @@ pub(super) async fn build(
     }
     sink.push(text);
     sink.text_done();
+    if let Some(key) = req.picture_key {
+        return Ok(Some(PictureQueue {
+            slots,
+            key,
+            loader,
+            known,
+            out,
+        }));
+    }
 
     // They finish in any order, because each one names the slot it fills.
     let images = slots.into_iter().map(|slot| {
@@ -161,13 +179,13 @@ pub(super) async fn build(
         match out.add(&piece) {
             Ok(bytes) if sink.has_room(bytes.len()) => sink.push(bytes),
             // Full. What is there is a complete page with some images missing.
-            _ => return Ok(()),
+            _ => return Ok(None),
         }
     }
-    if let Ok(end) = out.0.finish() {
+    if let Ok(end) = out.finish() {
         sink.push(end);
     }
-    Ok(())
+    Ok(None)
 }
 
 /// One picture that a browser asked for: its type, a line break and the picture.
@@ -182,12 +200,7 @@ pub(super) async fn picture(req: ExpressRequest, origin: OriginFetcher) -> Optio
         origin,
         headers: headers.map(|(k, v)| (k.to_string(), v)).collect(),
     };
-    let resp = loader.load_part(url, usize::MAX).await?;
-    on_cpu(move || {
-        let content_type = resp.header("content-type").to_ascii_lowercase();
-        Some(images::shrink(&content_type, resp.body)?.full.into_answer())
-    })
-    .await?
+    Some(pictures::load(loader, url).await)
 }
 
 /// The page in a form that shows without scripts, or `None` when there is no such form.
@@ -196,12 +209,9 @@ pub(super) async fn readable_page(
     resp: Response,
     content_type: String,
     loader: &Loader,
-    picture_key: Option<[u8; 16]>,
 ) -> Option<Page> {
     let (address, body) = (url.clone(), resp.body.clone());
-    let mut plain =
-        on_cpu(move || html::simplify(&body, &content_type, &address, picture_key.as_ref()))
-            .await??;
+    let mut plain = on_cpu(move || html::simplify(&body, &content_type, &address)).await??;
     let program = loader.origin.config.express_browser.clone();
     let Some(program) = program.filter(|_| plain.wants_scripts()) else {
         return (!plain.needs_scripts()).then_some(plain);
@@ -209,10 +219,8 @@ pub(super) async fn readable_page(
     let rendered = browser::render(&program, &url, resp, &loader.for_scripts()).await;
     let finished = match rendered {
         Ok(rendered) => {
-            let simplify = move || {
-                let html = rendered.html.as_bytes();
-                html::simplify(html, RENDERED_TYPE, &rendered.url, picture_key.as_ref())
-            };
+            let simplify =
+                move || html::simplify(rendered.html.as_bytes(), RENDERED_TYPE, &rendered.url);
             on_cpu(simplify).await.flatten()
         }
         Err(e) => {

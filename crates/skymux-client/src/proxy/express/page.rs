@@ -1,8 +1,10 @@
 //! Unpacks a page from the relay, for the browser or to keep on this device.
 
+use super::pictures::Pictures;
+use super::receive::Picture;
 use crate::saved::{SavedPage, StoredPiece, MAX_PAGE_BYTES};
 use anyhow::{anyhow, bail, Result};
-use skymux_proto::express::{piece_id, Piece, PieceReader, MAX_KNOWN_PIECES};
+use skymux_proto::express::{piece_id, read_picture_piece, Piece, PieceReader, MAX_KNOWN_PIECES};
 use std::cmp::Reverse;
 use std::io::Write;
 use std::sync::Arc;
@@ -142,6 +144,8 @@ pub(super) enum Output<'a> {
         local: &'a mut TcpStream,
         head: String,
         bar: String,
+        /// Where the page's pictures go.
+        pictures: &'a Pictures,
         /// The pieces that went to the browser.
         seen: Vec<Vec<u8>>,
     },
@@ -157,6 +161,8 @@ pub(super) struct PageWriter<'a> {
     size: usize,
     /// Whether the browser has part of the page, so that nothing else can be sent instead.
     is_started: bool,
+    /// Whether only pictures are still to come.
+    has_all_text: bool,
 }
 
 impl<'a> PageWriter<'a> {
@@ -168,7 +174,19 @@ impl<'a> PageWriter<'a> {
             pieces: PieceReader::default(),
             size: 0,
             is_started: false,
+            has_all_text: false,
         })
+    }
+
+    pub(super) fn pictures(&self) -> Option<&'a Pictures> {
+        match self.output {
+            Output::Browser { pictures, .. } => Some(pictures),
+            Output::Keep(_) => None,
+        }
+    }
+
+    pub(super) fn has_all_text(&self) -> bool {
+        self.has_all_text
     }
 
     /// What the request `page_id` calls the pieces that the relay need not send.
@@ -215,8 +233,18 @@ impl<'a> PageWriter<'a> {
                     local,
                     head,
                     bar,
+                    pictures,
                     seen,
                 } => {
+                    let picture = content.as_deref().and_then(read_picture_piece);
+                    if let Some((name, picture)) = picture {
+                        if !std::mem::replace(&mut self.has_all_text, true) {
+                            local.shutdown().await?;
+                        }
+                        pictures.add(name, Picture::read(picture));
+                        seen.extend(content);
+                        continue;
+                    }
                     if !std::mem::replace(&mut self.is_started, true) {
                         local.write_all(head.as_bytes()).await?;
                     }
@@ -243,7 +271,7 @@ impl<'a> PageWriter<'a> {
     /// was such a reader.
     pub(super) async fn cut_short(&mut self) -> Result<bool> {
         if let Output::Browser { local, .. } = &mut self.output {
-            if self.is_started {
+            if self.is_started && !self.has_all_text {
                 local.write_all(CUT_SHORT.as_bytes()).await?;
             }
         }

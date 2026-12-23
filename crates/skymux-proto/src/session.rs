@@ -403,6 +403,12 @@ impl SendHalf {
         }
     }
 
+    /// Waits until at most `left` bytes of the stream have not been sent, or it is over. For a sender
+    /// that decides as late as it can what goes next.
+    pub async fn nearly_sent(&self, left: usize) {
+        self.wait_until(|s| s.queue.len() <= left).await;
+    }
+
     /// Adds bytes to the stream. Call [`ready`](Self::ready) first.
     pub fn write(&self, bytes: Bytes) -> Result<()> {
         let mut st = self.outbox.lock();
