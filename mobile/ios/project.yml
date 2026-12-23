@@ -40,10 +40,13 @@ targets:
     platform: iOS
     # The same list is type-checked by test-ios-validation.sh.
     sources:
-      - PacketTunnelProvider.swift
-      - SkyMuxCredentialStore.swift
-      - SkyMuxTunnelManager.swift
-      - SkyMuxTunnelSettings.swift
+      # Under one path, as in the app target: Xcode calls a file listed in two groups malformed.
+      - path: .
+        includes:
+          - PacketTunnelProvider.swift
+          - SkyMuxCredentialStore.swift
+          - SkyMuxTunnelManager.swift
+          - SkyMuxTunnelSettings.swift
       - Resources/PrivacyInfo.xcprivacy
     dependencies:
       - framework: SkyMuxFFI.xcframework
