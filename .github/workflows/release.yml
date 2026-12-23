@@ -47,8 +47,10 @@ jobs:
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
+  # Waits for the Mac command lines: GitHub drops a job that finds no free Mac within 15 minutes, and
+  # two at once often don't both get one.
   macos:
-    needs: version
+    needs: [version, cli]
     uses: ./.github/workflows/macos-release.yml
     with:
       release: true
