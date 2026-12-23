@@ -44,8 +44,10 @@ for scene in expected.keys.sorted() {
         }
         let text = try readText(in: image)
         print("\(scene)-\(look): \(text)")
-        // At the largest size the rest is a scroll away, so only the first words must be visible.
-        let phrases = look == "largest-text" ? Array(expected[scene]!.prefix(1)) : expected[scene]!
+        // At the largest size the rest is a scroll away, so only the first words must be visible. They
+        // are looked for one by one, because a title wraps around the Close button beside it.
+        let phrases = look == "largest-text"
+            ? expected[scene]![0].components(separatedBy: " ") : expected[scene]!
         for phrase in phrases where !plain(text).contains(plain(phrase)) {
             problems.append("\(scene)-\(look): missing \"\(phrase)\"")
         }
