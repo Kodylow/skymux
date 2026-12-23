@@ -125,6 +125,7 @@ jobs:
           cp in/skymux-macos/skymux-macos-arm64.zip "out/skymux-$V-macos-arm64.zip"
           cp in/skymux-cli-*/* out/
           cp THIRD_PARTY_LICENSES.md out/
+          ./extension/package.sh out/skymux-read-ahead.zip
           cd out
           for sum in *.tar.gz.sha256; do sha256sum --check "$sum"; done
           sha256sum -- *.apk *.md *.txt *.zip *.tar.gz > SHA256SUMS.txt
@@ -154,6 +155,7 @@ jobs:
           cat > notes.md <<'NOTES'
           **Android:** download `skymux-android.apk` on your phone and open it.
           **Mac (Apple silicon):** download `skymux-macos-arm64.zip`, unzip it and move SkyMux to Applications.
+          **Chrome and Edge:** `skymux-read-ahead.zip` loads the next page while you read. Unzip it and follow [these steps](https://github.com/Kodylow/skymux/blob/main/docs/read-ahead.md).
           **Command line:** pick the `.tar.gz` for your system.
 
           Check a download with `sha256sum --check --ignore-missing SHA256SUMS.txt`, or confirm this repository built it with `gh attestation verify <file> --repo Kodylow/skymux`.
