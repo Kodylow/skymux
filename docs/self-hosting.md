@@ -172,7 +172,7 @@ Run `skymux relay --help` for every option.
 
 ### Pages that need scripts
 
-Many sites are blank until their scripts run. Give the relay Chromium's headless shell and it runs them for Express pages:
+Many sites are blank until their scripts run. With `deploy/install.sh --express` the relay already handles them. Otherwise, give the relay Chromium's headless shell and it runs them for Express pages:
 
 ```bash
 sudo apt install chromium-headless-shell   # Debian
