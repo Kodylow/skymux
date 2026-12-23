@@ -23,6 +23,8 @@ command-line options, the relay protocol or the C interface; a patch version won
   sooner while a large download runs.
 - The relay protocol changed. Update the relay and every device together; if they don't match, the
   device reports it.
+- A refused pairing code now says whether it is unknown, expired, already used or cancelled, and
+  one person's wrong guesses no longer cancel everyone's codes.
 - The Flight Deck demo moved from `/` to `/flight-deck`.
 - Building from source needs Rust 1.88 or newer. Earlier versions already failed to build the
   locked dependencies; the requirement is now stated.

@@ -146,7 +146,9 @@ fn a_code_pairs_once_and_is_remembered_until_forgotten() {
 
     let reused = home.output(&["connect", code, "--relay", &relay]);
     assert!(!reused.status.success());
-    assert!(stderr(&reused).contains("work once"), "{}", stderr(&reused));
+    let told = stderr(&reused);
+    assert!(told.contains("already used"), "{told}");
+    assert!(told.contains("pair-code"), "{told}");
 
     assert!(home.output(&["forget"]).status.success());
     let (_direct, seen) = connect(&home, &[]);
