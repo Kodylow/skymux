@@ -15,6 +15,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Changed
 
+- A paused or slow download no longer holds up everything else on its connection, and pages open
+  sooner while a large download runs.
+- The relay protocol changed. Update the relay and every device together; if they don't match, the
+  device reports it.
 - The Flight Deck demo moved from `/` to `/flight-deck`.
 - Building from source needs Rust 1.88 or newer. Earlier versions already failed to build the
   locked dependencies; the requirement is now stated.

@@ -4,15 +4,19 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
-use skymux_proto::{tune_tcp_stream, write_frames, Frame, FrameReader, FrameType, MAX_CHUNK_LEN};
+use bytes::Bytes;
+use skymux_proto::{
+    tune_tcp_stream, write_frames, Frame, FrameReader, FrameType, BULK_QUEUE_FRAMES, MAX_CHUNK_LEN,
+};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, Uri};
-use tracing::info;
+use tracing::{info, warn};
 use zeroize::Zeroize;
 
 use crate::carrier::{Carrier, LoadState};
@@ -108,7 +112,7 @@ impl CarrierPool {
         wr.flush().await?;
 
         let (hi_tx, mut hi_rx) = mpsc::channel::<Frame>(256);
-        let (lo_tx, mut lo_rx) = mpsc::channel::<Frame>(256);
+        let (lo_tx, mut lo_rx) = mpsc::channel::<Frame>(BULK_QUEUE_FRAMES);
         let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
 
         let carrier = Arc::new(Carrier {
@@ -121,6 +125,7 @@ impl CarrierPool {
             lo_tx,
             priority_scheduling: self.config.priority_scheduling,
             streams: Mutex::new(HashMap::new()),
+            min_rtt_ms: AtomicU32::new(initial_rtt as u32),
             load: Mutex::new(LoadState {
                 bytes: 0.0,
                 ts: Instant::now(),
@@ -198,6 +203,23 @@ impl CarrierPool {
                 }
 
                 match frame.frame_type {
+                    FrameType::WindowUpdate => {
+                        if let Some(credit) = Frame::parse_window_update(&frame.payload) {
+                            if let Some(entry) = c_rd.streams.lock().await.get(&frame.stream_id) {
+                                entry.send_credit.grant(credit);
+                            }
+                        }
+                    }
+                    FrameType::WrongVersion => {
+                        let version = &frame.payload[..frame.payload.len().min(8)];
+                        let relay = version.escape_ascii().to_string();
+                        let ours = String::from_utf8_lossy(skymux_proto::PROTO_MAGIC);
+                        warn!(%relay, client = %ours, "relay and app versions do not match");
+                        return Err(anyhow!(
+                            "relay speaks protocol {relay} but this app speaks {ours}: \
+                             update both to the same Skymux version"
+                        ));
+                    }
                     FrameType::Pong => {
                         let mut st = c_rd.load.lock().await;
                         st.pending_ping_sent = None;
@@ -210,6 +232,7 @@ impl CarrierPool {
                                 .as_millis() as u64;
                             if now_ms >= ts_ms {
                                 let sample = (now_ms - ts_ms) as f64;
+                                c_rd.min_rtt_ms.fetch_min(sample as u32, Ordering::Relaxed);
                                 st.ewma_rtt_ms = 0.7 * st.ewma_rtt_ms + 0.3 * sample;
                             }
                         }
@@ -224,33 +247,32 @@ impl CarrierPool {
                     }
                     FrameType::Data => {
                         c_rd.activity.record_traffic();
-                        let rx_tx = {
-                            let mut streams = c_rd.streams.lock().await;
-                            if let Some(entry) = streams.get_mut(&frame.stream_id) {
-                                if !entry.got_first_byte {
-                                    entry.got_first_byte = true;
-                                    let _ = c_rd.inflight_opens.fetch_update(
-                                        Ordering::Relaxed,
-                                        Ordering::Relaxed,
-                                        |v| Some(v.saturating_sub(1)),
-                                    );
-                                }
-                                Some(entry.rx_tx.clone())
-                            } else {
-                                None
-                            }
+                        let mut streams = c_rd.streams.lock().await;
+                        let Some(entry) = streams.get_mut(&frame.stream_id) else {
+                            continue;
                         };
-                        if let Some(tx) = rx_tx {
-                            let _ = tx.send(StreamEvent::Data(frame.payload)).await;
+                        if !entry.got_first_byte {
+                            entry.got_first_byte = true;
+                            let _ = c_rd.inflight_opens.fetch_update(
+                                Ordering::Relaxed,
+                                Ordering::Relaxed,
+                                |v| Some(v.saturating_sub(1)),
+                            );
+                        }
+                        let within_window = entry.recv_window.receive(frame.payload.len());
+                        let queued = entry.rx_tx.try_send(StreamEvent::Data(frame.payload));
+                        if !within_window || matches!(queued, Err(TrySendError::Full(_))) {
+                            // The relay ignored its credit. End this stream, not the carrier.
+                            if let Some(entry) = streams.remove(&frame.stream_id) {
+                                let _ = entry.rx_tx.try_send(StreamEvent::Rst);
+                            }
+                            let rst = Frame::new(FrameType::Rst, frame.stream_id, Bytes::new());
+                            let _ = c_rd.hi_tx.try_send(rst);
                         }
                     }
                     FrameType::Fin => {
-                        let rx_tx = {
-                            let streams = c_rd.streams.lock().await;
-                            streams.get(&frame.stream_id).map(|e| e.rx_tx.clone())
-                        };
-                        if let Some(tx) = rx_tx {
-                            let _ = tx.send(StreamEvent::Fin).await;
+                        if let Some(entry) = c_rd.streams.lock().await.get(&frame.stream_id) {
+                            let _ = entry.rx_tx.try_send(StreamEvent::Fin);
                         }
                     }
                     FrameType::EdgeResp | FrameType::EdgeRespZstd => {

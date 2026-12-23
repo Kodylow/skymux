@@ -5,6 +5,7 @@
 //!
 //! `cargo run --release -p skymux-core --example data_path -- [MiB per case] [runs] [case filter]`
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,7 +14,10 @@ use anyhow::{anyhow, bail, Context, Result};
 use bytes::{BufMut, Bytes, BytesMut};
 use futures_util::{SinkExt, StreamExt};
 use skymux_core::{CarrierPool, MuxStream, PoolConfig, StreamEvent};
-use skymux_proto::{read_frame, write_frame, Frame, FrameType};
+use skymux_proto::flow::SendCredit;
+use skymux_proto::{
+    read_frame, write_frame, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN,
+};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
@@ -300,6 +304,8 @@ where
     });
 
     let uploaded = AtomicU64::new(0);
+    let mut ungranted = 0;
+    let mut downloads: HashMap<u32, Arc<SendCredit>> = HashMap::new();
     loop {
         let frame = read_frame(&mut rd).await?;
         let sid = frame.stream_id;
@@ -308,13 +314,35 @@ where
                 let open_ok = Frame::new(FrameType::OpenOk, sid, Bytes::new());
                 out_tx.send(open_ok.encode()).await?;
                 if Frame::parse_open(&frame.payload)?.0 == "down" {
-                    tokio::spawn(send_frames(out_tx.clone(), sid, payload, frames));
+                    let credit = Arc::new(SendCredit::new(DEFAULT_STREAM_WINDOW));
+                    downloads.insert(sid, credit.clone());
+                    tokio::spawn(send_frames(out_tx.clone(), credit, sid, payload, frames));
                 }
             }
             FrameType::Data => {
                 uploaded.fetch_add(frame.payload.len() as u64, Ordering::Relaxed);
+                ungranted += frame.payload.len() as u32;
+                // Upload cases use one stream at a time.
+                if ungranted >= DEFAULT_STREAM_WINDOW / 4 {
+                    out_tx
+                        .send(Frame::window_update(sid, ungranted).encode())
+                        .await?;
+                    ungranted = 0;
+                }
+            }
+            FrameType::WindowUpdate => {
+                if let (Some(credit), Some(more)) = (
+                    downloads.get(&sid),
+                    Frame::parse_window_update(&frame.payload),
+                ) {
+                    credit.grant(more);
+                }
+            }
+            FrameType::Rst => {
+                downloads.remove(&sid);
             }
             FrameType::Fin => {
+                ungranted = 0;
                 let got = uploaded.swap(0, Ordering::Relaxed);
                 let kind = if got == (payload * frames) as u64 {
                     FrameType::Fin
@@ -337,12 +365,13 @@ where
 
 async fn send_frames(
     out: mpsc::Sender<Bytes>,
+    credit: Arc<SendCredit>,
     sid: u32,
     payload: usize,
     frames: usize,
 ) -> Result<()> {
     let one = Frame::new(FrameType::Data, sid, vec![7u8; payload]).encode();
-    let per_batch = (256 * 1024 / one.len()).clamp(1, frames);
+    let per_batch = (MAX_CHUNK_LEN / payload).clamp(1, frames);
     let mut batch = BytesMut::with_capacity(per_batch * one.len());
     for _ in 0..per_batch {
         batch.put_slice(&one);
@@ -351,6 +380,8 @@ async fn send_frames(
     let mut left = frames;
     while left > 0 {
         let n = left.min(per_batch);
+        credit.ready().await;
+        (0..n).for_each(|_| credit.consume(payload));
         out.send(batch.slice(..n * one.len())).await?;
         left -= n;
     }
