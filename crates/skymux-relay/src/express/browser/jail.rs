@@ -421,7 +421,7 @@ fn system_call_filters() -> Result<[BpfProgram; 2]> {
     let on_first_argument = |op, value| on_argument(0, op, value);
     let of_others = vec![on_first_argument(SeccompCmpOp::Ne, 0)?];
     // Limits may be changed for the caller only, not for the relay, and memory dumps stay off.
-    let dumps = u64::from(libc::RLIMIT_CORE);
+    let dumps = Resource::Core as u64;
     let mut limits = of_others.clone();
     limits.push(on_argument(1, SeccompCmpOp::Eq, dumps)?);
     let mut new_namespace = Vec::new();

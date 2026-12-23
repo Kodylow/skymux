@@ -7,6 +7,9 @@
 #
 #   curl -fsSL .../install.sh | sudo sh -s -- relay.example.com
 #
+# To also let the relay load Express pages, which it can read, add --express. It needs 1 GB of
+# memory. Later runs keep that choice until you add --no-express.
+#
 # Run it again at any time to upgrade or to pair another device. Pairings are kept.
 # From a copy of the repository, `sudo deploy/install.sh --build` builds the image instead of
 # downloading it.
@@ -20,7 +23,6 @@ set -eu
 
 NAME=skymux-relay
 OLD=skymux-relay-previous
-IMAGE=${SKYMUX_IMAGE:-ghcr.io/kodylow/skymux-relay:latest}
 BBR_CONF=/etc/modules-load.d/skymux-relay.conf
 WAIT_SECONDS=${SKYMUX_WAIT_SECONDS:-120}
 
@@ -88,15 +90,19 @@ choose_address() {
 
 # Prints only what went wrong.
 start() {
+    # The browser for Express pages needs a place for its files, and room beside the relay.
+    memory=512m threads=512
+    [ -z "$EXPRESS" ] || memory=1g threads=1024
     # shellcheck disable=SC2069
     docker run -d --name "$NAME" --restart unless-stopped \
         --label "dev.skymux.address=$ADDRESS" --label "dev.skymux.bbr=$BBR" \
+        --label "dev.skymux.express=$EXPRESS" \
         ${BBR:+--sysctl net.ipv4.tcp_congestion_control=bbr} \
         -e "SKYMUX_ADDRESS=$ADDRESS" \
         ${SKYMUX_ACME_CA:+-e "SKYMUX_ACME_CA=$SKYMUX_ACME_CA"} \
         -v "$NAME:/data" -p 80:8080 -p 443:8443 \
         --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-        --memory 512m --pids-limit 512 \
+        --memory "$memory" --pids-limit "$threads" ${EXPRESS:+--tmpfs /tmp:size=512m} \
         "$IMAGE" 2>&1 >/dev/null
 }
 
@@ -136,10 +142,13 @@ EOF
 
 main() {
     ADDRESS=
+    EXPRESS=keep
     build=
     for arg; do
         case $arg in
         --build) build=1 ;;
+        --express) EXPRESS=1 ;;
+        --no-express) EXPRESS= ;;
         -*) fail "Unknown option $arg" ;;
         *) ADDRESS=${arg#https://} ADDRESS=${ADDRESS%/} ;;
         esac
@@ -150,12 +159,17 @@ main() {
     # An earlier run that was cut off can leave only the set-aside container.
     if exists "$OLD" && ! exists "$NAME"; then docker rename "$OLD" "$NAME"; fi
     choose_address
+    [ "$EXPRESS" != keep ] || EXPRESS=$(label dev.skymux.express)
+    tag=latest
+    [ -z "$EXPRESS" ] || tag=express
+    IMAGE=${SKYMUX_IMAGE:-ghcr.io/kodylow/skymux-relay:$tag}
     turn_on_bbr
 
     if [ -n "$build" ]; then
-        IMAGE=skymux-relay
+        IMAGE=skymux-relay:$tag
         say "Building the relay, which takes a few minutes"
-        docker build -q -f "$(dirname "$0")/Dockerfile" -t "$IMAGE" "$(dirname "$0")/.." >/dev/null
+        docker build -q -f "$(dirname "$0")/Dockerfile" ${EXPRESS:+--target express} \
+            -t "$IMAGE" "$(dirname "$0")/.." >/dev/null
     elif [ -z "${SKYMUX_IMAGE:-}" ]; then
         say "Downloading the relay"
         docker pull -q "$IMAGE" >/dev/null || fail "Can't download $IMAGE."
@@ -196,6 +210,9 @@ The relay from before this run has been put back."
     trap - INT TERM
     docker rm -f "$OLD" >/dev/null 2>&1 || true
     [ -z "$problem" ] || fail "$problem"
+    if [ -n "$EXPRESS" ] && docker logs "$NAME" 2>&1 | grep -q "Express cannot run scripts"; then
+        say "Express works, except for pages that need scripts. They need Linux 6.2 or later."
+    fi
     docker exec "$NAME" pair
     say "  To pair another device: sudo docker exec $NAME pair"
 }
