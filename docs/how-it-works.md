@@ -61,7 +61,7 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 
 ## Express pages
 
-A normal page needs many round trips and hundreds of files, and each one crosses the satellite. For an Express page the relay loads everything on the ground and sends one small document: the text first, then the images, resized for a phone.
+A normal page needs many round trips and hundreds of files, and each one crosses the satellite. For an Express page the relay loads everything on the ground and sends one small document: the text first, then a small preview of every image, then the images themselves, resized for a phone.
 
 Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address. Links inside an Express page open in Express too, and every page has a link to the full one. The relay must run with `--express-pages`, which is off by default.
 

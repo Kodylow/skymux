@@ -35,6 +35,7 @@ pub(super) async fn receive_page(
         url: url.to_string(),
         user_agent: reader.user_agent.clone(),
         accept_language: reader.accept_language.clone(),
+        is_for_later: page.is_kept(),
         known,
     };
     let mut heard = Instant::now();
