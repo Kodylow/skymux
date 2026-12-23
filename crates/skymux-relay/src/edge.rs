@@ -3,7 +3,7 @@ use crate::dns::DnsCache;
 use crate::origin::{EdgeUpstream, OriginRequest};
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
-use skymux_net::EgressPolicy;
+use skymux_net::{EgressPolicy, Head};
 use skymux_proto::{EdgeRequest, Frame, FrameType};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -258,17 +258,10 @@ pub(crate) async fn run_edge_request(
 
 /// Media, fonts and archives that zstd cannot shrink further, or a body the origin encoded itself.
 fn is_already_compressed(resp: &[u8]) -> bool {
-    let head_end = resp
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .unwrap_or(resp.len());
-    let head = String::from_utf8_lossy(&resp[..head_end]).to_ascii_lowercase();
-    head.lines()
-        .skip(1)
-        .filter_map(|l| l.split_once(':'))
-        .any(|(name, value)| {
-            let value = value.trim();
-            match name {
+    Head::parse(resp).is_some_and(|head| {
+        head.headers().any(|(name, value)| {
+            let value = value.to_ascii_lowercase();
+            match name.to_ascii_lowercase().as_str() {
                 "content-encoding" => value != "identity",
                 "content-type" => {
                     let raw_image = ["image/svg", "image/bmp", "image/x-icon", "image/vnd"];
@@ -287,6 +280,7 @@ fn is_already_compressed(resp: &[u8]) -> bool {
                 _ => false,
             }
         })
+    })
 }
 
 async fn compress_response(sid: u32, resp: Bytes) -> Frame {
