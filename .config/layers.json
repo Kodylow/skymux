@@ -7,7 +7,7 @@
     },
     "skymux-net": {
       "layer": "Foundations",
-      "modules": ["egress", "http", "security", "socket", "tls", "pin"]
+      "modules": ["egress", "http", "security", "socket", "tls", "pin", "attestation"]
     },
     "skymux-core": {
       "layer": "Tunnels",
@@ -15,7 +15,7 @@
     },
     "skymux-relay": {
       "layer": "Tunnels",
-      "modules": ["trusted_proxy", "config", "auth", "http", "app", "ws_io", "origin", "dns", "edge", "session", "express", "stream", "carrier", "pairing", "device_token", "ws_http"]
+      "modules": ["trusted_proxy", "config", "auth", "http", "app", "ws_io", "origin", "dns", "edge", "session", "express", "sealed", "nitro", "stream", "carrier", "pairing", "device_token", "ws_http"]
     },
     "skymux-service": {
       "layer": "Features",
@@ -31,7 +31,7 @@
     },
     "skymux-eval": {
       "layer": "Products",
-      "modules": ["lib", "children", "curl", "geo_sim", "origin_fixtures", "load", "perf", "bench", "ffi_check", "preview", "security_check", "wifi_fixture", "layers"]
+      "modules": ["lib", "children", "curl", "geo_sim", "origin_fixtures", "load", "perf", "bench", "ffi_check", "fake_enclave", "preview", "security_check", "wifi_fixture", "layers"]
     },
     "skymux-ffi": {
       "layer": "Products",

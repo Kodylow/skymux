@@ -1,0 +1,246 @@
+//! Express through a sealed service: browser, client, relay, service and site. The enclave's
+//! hardware is a stand-in; `skymux-net` tests the check against a document from the real one.
+
+use crate::common::{
+    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url, start_engine,
+    start_test_pool_with_relay,
+};
+use skymux_client::ClientListenConfig;
+use skymux_eval::fake_enclave::FakeEnclave;
+use skymux_net::{build_https_server_tls_config, generate_mtls_pki, EnclaveTrust};
+use skymux_relay::{run_sealed, RelayConfig};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+use tokio_rustls::TlsAcceptor;
+
+const PROGRAM: [[u8; 48]; 3] = [[1; 48], [2; 48], [3; 48]];
+const OTHER_PROGRAM: [[u8; 48]; 3] = [[1; 48], [2; 48], [4; 48]];
+const SECRET: &str = "the-reader-reads-this";
+
+/// A website with a certificate, and how often it was asked for something.
+async fn start_site(tag: &str) -> (PathBuf, SocketAddr, Arc<AtomicUsize>) {
+    let pki = std::env::temp_dir().join(format!("skymux-site-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&pki);
+    generate_mtls_pki(&pki, &["127.0.0.1".to_string()]).unwrap();
+    let tls = build_https_server_tls_config(&pki.join("relay.crt"), &pki.join("relay.key"));
+    let tls = TlsAcceptor::from(tls.unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let count = hits.clone();
+    tokio::spawn(async move {
+        // Long and hard to compress, so that it takes several reads.
+        let numbers = (0..60_000u64).map(|n| n.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let filler: String = numbers.map(|n| format!("{n:x} ")).collect();
+        let body = format!("<body><h1>{SECRET}</h1><p>{filler}</p><p>the-end</p></body>");
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        );
+        while let Ok((tcp, _)) = listener.accept().await {
+            let (tls, count, answer) = (tls.clone(), count.clone(), answer.clone());
+            tokio::spawn(async move {
+                let Ok(mut tls) = tls.accept(tcp).await else {
+                    return;
+                };
+                let _ = tls.read(&mut [0; 4096]).await;
+                count.fetch_add(1, Ordering::Relaxed);
+                let _ = tls.write_all(answer.as_bytes()).await;
+                let _ = tls.shutdown().await;
+            });
+        }
+    });
+    (pki, addr, hits)
+}
+
+/// The cable between the relay and the service: it records everything, and can cut a connection.
+struct Cable {
+    addr: SocketAddr,
+    seen: Arc<Mutex<Vec<u8>>>,
+    /// Bytes from the service after which the next connection that gets so far is cut, once.
+    cut_after: Arc<AtomicUsize>,
+}
+
+async fn start_cable(service: SocketAddr) -> Cable {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cable = Cable {
+        addr: listener.local_addr().unwrap(),
+        seen: Arc::default(),
+        cut_after: Arc::new(AtomicUsize::new(usize::MAX)),
+    };
+    let (seen, cut_after) = (cable.seen.clone(), cable.cut_after.clone());
+    tokio::spawn(async move {
+        while let Ok((mut near, _)) = listener.accept().await {
+            let (seen, cut_after) = (seen.clone(), cut_after.clone());
+            tokio::spawn(async move {
+                let Ok(mut far) = TcpStream::connect(service).await else {
+                    return;
+                };
+                let (mut up, mut down) = ([0; 4096], [0; 4096]);
+                let mut received = 0;
+                loop {
+                    tokio::select! {
+                        Ok(n @ 1..) = near.read(&mut up) => {
+                            seen.lock().unwrap().extend_from_slice(&up[..n]);
+                            let _ = far.write_all(&up[..n]).await;
+                        }
+                        Ok(n @ 1..) = far.read(&mut down) => {
+                            seen.lock().unwrap().extend_from_slice(&down[..n]);
+                            let _ = near.write_all(&down[..n]).await;
+                            received += n;
+                            if received > cut_after.load(Ordering::Relaxed) {
+                                cut_after.store(usize::MAX, Ordering::Relaxed);
+                                return;
+                            }
+                        }
+                        else => return,
+                    }
+                }
+            });
+        }
+    });
+    cable
+}
+
+/// Run the service. Aborting the task takes it off the network.
+fn start_service(listen: SocketAddr, enclave: FakeEnclave, site_ca: &Path) -> JoinHandle<()> {
+    let config = RelayConfig {
+        listen_addr: listen.to_string(),
+        egress_policy: loopback_egress_policy(),
+        edge_ca_cert: Some(site_ca.join("ca.crt")),
+        ..RelayConfig::default()
+    };
+    tokio::spawn(async move { run_sealed(config, Arc::new(enclave)).await.unwrap() })
+}
+
+struct Browser(SocketAddr);
+
+impl Browser {
+    /// A device that believes `trust`, on a blind relay in front of the service at `sealed`.
+    async fn new(tag: &str, sealed: SocketAddr, trust: EnclaveTrust) -> Self {
+        let relay = RelayConfig {
+            sealed_express: Some(sealed.to_string()),
+            ..RelayConfig::default()
+        };
+        let (_dir, _, pool) = start_test_pool_with_relay(tag, relay).await;
+        let http = free_addr().await;
+        let config = ClientListenConfig {
+            socks_listen: free_addr().await.to_string(),
+            http_listen: http.to_string(),
+            accel_listen: None,
+            control_listen: None,
+            sealed_express: Some(trust),
+            ..ClientListenConfig::default()
+        };
+        start_engine(pool, config).await;
+        Self(http)
+    }
+
+    async fn express(&self, url: &str) -> String {
+        let request = format!(
+            "GET /page?url={} HTTP/1.1\r\nHost: {}\r\n\r\n",
+            percent_encode_url(url),
+            self.0
+        );
+        String::from_utf8(http_get_raw(self.0, &request).await).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn pages_arrive_and_the_relay_cannot_read_them() {
+    let (pki, site, _) = start_site("sealed-page").await;
+    let enclave = FakeEnclave::new(PROGRAM).unwrap();
+    let trust = enclave.trust().unwrap();
+    let service = free_addr().await;
+    start_service(service, enclave, &pki);
+    let cable = start_cable(service).await;
+    let browser = Browser::new("sealed-page", cable.addr, trust).await;
+
+    let page = browser.express(&format!("https://{site}/{SECRET}")).await;
+    assert!(page.contains(SECRET) && page.contains("the-end"), "{page}");
+    let seen = cable.seen.lock().unwrap().clone();
+    assert!(seen.len() > 100_000, "the page went another way");
+    for private in [SECRET, "page_id", &site.to_string()] {
+        let found = seen.windows(private.len()).any(|w| w == private.as_bytes());
+        assert!(!found, "the relay could read {private}");
+    }
+
+    // The rest comes over a new connection when one breaks off in the middle.
+    cable.cut_after.store(100_000, Ordering::Relaxed);
+    let page = browser.express(&format!("https://{site}/")).await;
+    assert_eq!(cable.cut_after.load(Ordering::Relaxed), usize::MAX);
+    assert!(page.contains(SECRET) && page.contains("the-end"));
+    assert_eq!(page.matches("</body>").count(), 1);
+
+    // The computer around the service could read this.
+    let page = browser.express(&format!("http://{site}/")).await;
+    assert!(page.contains("not encrypted"), "{page}");
+}
+
+#[tokio::test]
+async fn nothing_is_sent_to_a_service_that_is_not_believed() {
+    let (pki, site, hits) = start_site("sealed-fake").await;
+    let url = format!("https://{site}/");
+    let enclave = FakeEnclave::new(PROGRAM).unwrap();
+    let trust = enclave.trust().unwrap();
+    let service = free_addr().await;
+    let running = start_service(service, enclave, &pki);
+    let browser = Browser::new("sealed-fake", service, trust.clone()).await;
+    assert!(browser.express(&url).await.contains("the-end"));
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
+
+    // The operator swaps the service for one that only claims to be the same program. A device that
+    // believed the first one, and even held a connection to it, must not be fooled.
+    running.abort();
+    let _ = running.await;
+    start_service(service, FakeEnclave::new(PROGRAM).unwrap(), &pki);
+    let page = browser.express(&url).await;
+    assert!(page.contains("Nothing was sent"), "{page}");
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
+
+    // Real hardware, but a program that the device does not know.
+    let mut enclave = FakeEnclave::new(PROGRAM).unwrap();
+    let trust = enclave.trust().unwrap();
+    enclave.pcrs = OTHER_PROGRAM;
+    let changed = free_addr().await;
+    start_service(changed, enclave, &pki);
+    let browser = Browser::new("sealed-other", changed, trust).await;
+    let page = browser.express(&url).await;
+    assert!(page.contains("Nothing was sent"), "{page}");
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn a_restarted_service_is_checked_again() {
+    let (pki, site, hits) = start_site("sealed-restart").await;
+    let url = format!("https://{site}/");
+    let enclave = Arc::new(FakeEnclave::new(PROGRAM).unwrap());
+    let trust = enclave.trust().unwrap();
+    let service = free_addr().await;
+    let run = || {
+        let config = RelayConfig {
+            listen_addr: service.to_string(),
+            egress_policy: loopback_egress_policy(),
+            edge_ca_cert: Some(pki.join("ca.crt")),
+            ..RelayConfig::default()
+        };
+        let enclave = enclave.clone();
+        tokio::spawn(async move { run_sealed(config, enclave).await })
+    };
+    let first = run();
+    let browser = Browser::new("sealed-restart", service, trust).await;
+    assert!(browser.express(&url).await.contains("the-end"));
+    first.abort();
+    let _ = first.await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    run();
+    assert!(browser.express(&url).await.contains("the-end"));
+    assert_eq!(hits.load(Ordering::Relaxed), 2);
+}

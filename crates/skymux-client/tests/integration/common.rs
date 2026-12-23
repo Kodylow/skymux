@@ -275,6 +275,20 @@ pub async fn start_test_pool_with_addr(
     tag: &str,
     relay_egress: EgressPolicy,
 ) -> (std::path::PathBuf, SocketAddr, Arc<CarrierPool>) {
+    let relay = RelayConfig {
+        egress_policy: relay_egress,
+        dns_cache_ttl_secs: 60,
+        zero_knowledge: false,
+        express_pages: true,
+        ..RelayConfig::default()
+    };
+    start_test_pool_with_relay(tag, relay).await
+}
+
+pub async fn start_test_pool_with_relay(
+    tag: &str,
+    relay: RelayConfig,
+) -> (std::path::PathBuf, SocketAddr, Arc<CarrierPool>) {
     let tmp = std::env::temp_dir().join(format!("skymux-int-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     generate_mtls_pki(&tmp, &["127.0.0.1".to_string(), "localhost".to_string()]).unwrap();
@@ -288,15 +302,7 @@ pub async fn start_test_pool_with_addr(
     .unwrap();
     let relay_cfg = RelayConfig {
         listen_addr: relay_addr.to_string(),
-        egress_policy: relay_egress,
-        mss: Some(1280),
-        dns_cache_ttl_secs: 60,
-        priority_scheduling: true,
-        max_streams_per_carrier: 256,
-        edge_ca_cert: None,
-        zero_knowledge: false,
-        express_pages: true,
-        ..RelayConfig::default()
+        ..relay
     };
     serve(run_relay(relay_cfg, srv_tls)).await;
 

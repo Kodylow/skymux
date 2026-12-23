@@ -14,7 +14,10 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
+ciborium.workspace = true
 clap.workspace = true
+rcgen.workspace = true
+ring.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true

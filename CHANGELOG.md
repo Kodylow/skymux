@@ -41,6 +41,8 @@ load. Relays can also send small copies of pages, and pages can be saved before 
   loads only what changed. This works on computers and Android.
 - Pages that are blank without scripts open too, when the relay has a browser to run them
   (`--express-browser`).
+- A test version of sealed Express loads pages in a part of a server that its owner cannot look into.
+  It has not run on real hardware yet. See [docs/sealed-express.md](docs/sealed-express.md).
 - "Open in Express" is in Android's share menu, Safari's share sheet on iPhone, the Mac's menu and
   Services, and the dashboard.
 

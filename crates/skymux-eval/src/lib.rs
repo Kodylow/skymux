@@ -1,6 +1,7 @@
 pub mod bench;
 pub(crate) mod children;
 pub(crate) mod curl;
+pub mod fake_enclave;
 pub mod ffi_check;
 pub mod geo_sim;
 pub mod layers;

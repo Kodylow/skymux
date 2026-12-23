@@ -2,9 +2,10 @@ use super::is_non_loopback_listen_addr;
 use crate::args::ConnectArgs;
 use crate::saved;
 use crate::secret::resolve_secret_value;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use skymux_client::{ClientListenConfig, ProxyAuth};
-use skymux_net::build_https_server_tls_config;
+use skymux_net::{build_https_server_tls_config, EnclaveTrust};
+use std::path::Path;
 
 /// Builds the listener settings. The flag says whether a proxy login was created for this session.
 pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientListenConfig, bool)> {
@@ -55,6 +56,8 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientLi
         None => (None, false),
     };
 
+    let sealed_express = args.sealed_express.as_deref().map(read_trust).transpose()?;
+
     Ok((
         ClientListenConfig {
             socks_listen,
@@ -62,6 +65,7 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientLi
             accel_listen,
             control_listen: Some(shared(&args.control_listen)),
             saved_pages: saved::pages(),
+            sealed_express,
             proxy_auth,
             lan_share: sharing.lan_share,
             control_auth_token,
@@ -71,6 +75,21 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientLi
         },
         is_generated,
     ))
+}
+
+/// Which sealed services to believe. The hashes are the ones that `nitro-cli build-enclave` prints.
+fn read_trust(path: &Path) -> Result<EnclaveTrust> {
+    let file = std::fs::read(path).with_context(|| format!("can't read {}", path.display()))?;
+    let trust: EnclaveTrust =
+        serde_json::from_slice(&file).with_context(|| format!("can't use {}", path.display()))?;
+    if !trust.is_aws() {
+        eprintln!(
+            "Warning: {} replaces Amazon's root certificate. Whoever made that file can read your \
+             Express pages. Use it only for testing.",
+            path.display()
+        );
+    }
+    Ok(trust)
 }
 
 #[cfg(test)]

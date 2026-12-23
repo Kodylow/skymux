@@ -1,6 +1,7 @@
 use super::accelerator::{DirectAccelerator, Resolver, MAX_HEDGE_DELAY};
 use super::dial::{attempt_order, Attempt};
 use super::dns::{DNS_FRESH, DNS_PRIVATE_TTL, DNS_STALE};
+use crate::proxy::express::LocalPages;
 use crate::proxy::http::handle_http;
 use crate::proxy::read_proxy_head;
 use crate::proxy::socks5::handle_socks5;
@@ -87,7 +88,12 @@ async fn proxied_client(accel: &Arc<DirectAccelerator>) -> TcpStream {
         .await
         .unwrap();
     let (server, _) = listener.accept().await.unwrap();
-    tokio::spawn(handle_http(server, accel.clone(), None, None));
+    tokio::spawn(handle_http(
+        server,
+        accel.clone(),
+        None,
+        LocalPages::default(),
+    ));
     client
 }
 

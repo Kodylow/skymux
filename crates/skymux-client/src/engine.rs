@@ -9,11 +9,10 @@ use crate::direct::DirectAccelerator;
 use crate::mode::{Diagnostics, Mode, Proxies, Status};
 use crate::probe::ProbeError;
 use crate::proxy::edge::handle_accel_edge;
-use crate::proxy::express::{save_page, SaveError};
+use crate::proxy::express::{save_page, ExpressRoute, LocalPages, SaveError, SealedExpress};
 use crate::proxy::http::handle_http;
 use crate::proxy::socks5::handle_socks5;
 use crate::proxy::{accept_loop, Route};
-use crate::saved::SavedPages;
 use anyhow::{anyhow, Context, Result};
 use skymux_core::{AbProbeRun, DeviceEvent};
 use skymux_net::{EgressPolicy, PerIpRateLimiter};
@@ -37,7 +36,7 @@ pub struct Engine {
     proxies: Proxies,
     probe_policy: Arc<EgressPolicy>,
     probe_timeout: Duration,
-    saved_pages: Option<SavedPages>,
+    pages: LocalPages,
     servers: JoinSet<()>,
 }
 
@@ -91,21 +90,27 @@ impl Engine {
         });
         let probe_policy = Arc::new(cfg.probe_egress_policy);
         let mut servers = JoinSet::new();
+        let express_route = match (&mode, cfg.sealed_express) {
+            (Mode::Relay(pool), Some(trust)) => {
+                let sealed = Arc::new(SealedExpress::new(pool.clone(), trust)?);
+                servers.spawn(sealed.clone().keep_ready());
+                Some(ExpressRoute::Sealed(sealed))
+            }
+            (Mode::Relay(pool), None) => Some(ExpressRoute::Relay(pool.clone())),
+            (Mode::Direct(_), _) => None,
+        };
+        let pages = LocalPages {
+            route: express_route,
+            saved: cfg.saved_pages,
+        };
         match &mode {
             Mode::Relay(pool) => {
                 let slots = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
                 spawn_socks(&mut servers, pool, socks, &slots, &auth);
                 if cfg.http_falls_back {
-                    spawn_http(
-                        &mut servers,
-                        &traffic,
-                        http,
-                        &slots,
-                        &auth,
-                        &cfg.saved_pages,
-                    );
+                    spawn_http(&mut servers, &traffic, http, &slots, &auth, &pages);
                 } else {
-                    spawn_http(&mut servers, pool, http, &slots, &auth, &cfg.saved_pages);
+                    spawn_http(&mut servers, pool, http, &slots, &auth, &pages);
                 }
                 if let Some((listener, _)) = accel {
                     let cache = Arc::new(EdgeCache::new(4096));
@@ -117,7 +122,7 @@ impl Engine {
             Mode::Direct(accel) => {
                 let slots = Arc::new(Semaphore::new(MAX_DIRECT_CONNS));
                 spawn_socks(&mut servers, accel, socks, &slots, &auth);
-                spawn_http(&mut servers, accel, http, &slots, &auth, &cfg.saved_pages);
+                spawn_http(&mut servers, accel, http, &slots, &auth, &pages);
             }
         }
         if let Some((listener, bound_addr)) = control {
@@ -153,7 +158,7 @@ impl Engine {
             proxies,
             probe_policy,
             probe_timeout: cfg.probe_timeout,
-            saved_pages: cfg.saved_pages,
+            pages,
             servers,
         })
     }
@@ -192,9 +197,9 @@ impl Engine {
         user_agent: &str,
         accept_language: &str,
     ) -> Result<(), SaveError> {
-        match (&self.mode, &self.saved_pages) {
-            (Mode::Relay(pool), Some(saved)) => {
-                save_page(pool, saved, address, user_agent, accept_language).await
+        match (&self.pages.route, &self.pages.saved) {
+            (Some(route), Some(saved)) => {
+                save_page(route, saved, address, user_agent, accept_language).await
             }
             _ => Err(SaveError::NoRelay),
         }
@@ -313,10 +318,10 @@ fn spawn_http<R: Route>(
     listener: TcpListener,
     slots: &Arc<Semaphore>,
     auth: &Option<Arc<ProxyAuth>>,
-    saved_pages: &Option<SavedPages>,
+    pages: &LocalPages,
 ) {
     let (slots, route, auth) = (slots.clone(), route.clone(), auth.clone());
-    let saved_pages = saved_pages.clone();
-    let handle = move |app, route, auth| handle_http(app, route, auth, saved_pages.clone());
+    let pages = pages.clone();
+    let handle = move |app, route, auth| handle_http(app, route, auth, pages.clone());
     servers.spawn(accept_loop(listener, slots, route, auth, handle));
 }

@@ -151,6 +151,29 @@ with no scripts, forms or network loads, and never passes on headers or a redire
 non-web address from the relay. It answers only requests whose `Host` is that address and
 which a browser marks as opening a document.
 
+With `--sealed-express`, a test version that is off by default, a service inside an AWS Nitro
+Enclave loads the pages instead, and the relay only passes on TLS that ends there. The enclave is
+trusted; the relay, the server around the enclave and its operator are not. The rules, in
+`proxy/express/sealed.rs` and `skymux-net`'s `attestation.rs`:
+
+- The client accepts any certificate in the handshake and sends nothing but a challenge until the
+  hardware has vouched for that certificate's hash, under Amazon's root, for that challenge, and
+  for an image on the client's list. Debug enclaves report hashes of zero, which no list may hold.
+- Later connections skip the proof only if they show the same certificate, whose key TLS checks
+  each time and which never leaves the enclave. TLS sessions are not resumed. A proof counts for
+  a day.
+- A trust file can replace Amazon's root, for tests. The command line warns about it, because
+  whoever made the file can then fake every proof.
+- A failed proof never falls back to Express that the relay can read.
+- The service loads only `https`, because the server around it carries its traffic. That server
+  still sees site names, times and sizes, and can block or delay anything. It also provides DNS and
+  the clock, so it could make the service accept a site certificate that has expired.
+- The relay lets any signed-in device reach the service, at the one address its operator set, so
+  `EgressPolicy` does not apply to it. The service cannot tell people apart: one device can use up
+  all 32 pages.
+
+What this protects, and what is untested, is in `docs/sealed-express.md`.
+
 A reader can save Express pages on the device. The relay stores nothing for this: an update
 names the pieces the device holds by 48-bit hashes, which tell the relay how much of the page the
 reader has seen before. Only a form on the client's own page, checked by its `Origin`, can save,

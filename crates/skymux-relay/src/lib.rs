@@ -9,8 +9,11 @@ mod dns;
 mod edge;
 mod express;
 mod http;
+#[cfg(target_os = "linux")]
+mod nitro;
 mod origin;
 mod pairing;
+mod sealed;
 mod session;
 mod stream;
 mod trusted_proxy;
@@ -36,5 +39,8 @@ pub use config::{
 };
 pub use express::prepare_express;
 pub use http::{HttpRequest, HttpResponse};
+#[cfg(target_os = "linux")]
+pub use nitro::NitroEnclave;
+pub use sealed::{run_sealed, Attester};
 pub use trusted_proxy::TrustedProxies;
 pub use ws_http::run_ws_relay;

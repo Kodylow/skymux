@@ -5,7 +5,6 @@ use crate::proxy::express::{self, LocalPages, LocalRequest};
 use crate::proxy::head::read_proxy_head;
 use crate::proxy::request::{parse_host_port, HttpClient, PlainRequest};
 use crate::proxy::route::Route;
-use crate::saved::SavedPages;
 use anyhow::{anyhow, Result};
 use std::sync::Arc;
 use tokio::io::{AsyncWriteExt, BufReader};
@@ -22,7 +21,7 @@ pub(crate) async fn handle_http<R: Route>(
     local: TcpStream,
     route: Arc<R>,
     proxy_auth: Option<Arc<ProxyAuth>>,
-    saved: Option<SavedPages>,
+    pages: LocalPages,
 ) -> Result<()> {
     let (rd, writer) = local.into_split();
     let reader = BufReader::new(rd);
@@ -53,11 +52,7 @@ pub(crate) async fn handle_http<R: Route>(
             let (local, early) = client.into_parts()?;
             return route.tunnel(local, early, conn, &host, port).await;
         }
-        let pages = LocalPages {
-            pool: route.express_pool(),
-            saved: saved.as_ref(),
-        };
-        let can_answer = pages.pool.is_some() || pages.saved.is_some();
+        let can_answer = pages.route.is_some() || pages.saved.is_some();
         let for_us = express::is_for_us(target, &headers, client.writer.local_addr()?);
         if can_answer && for_us && matches!(method, "GET" | "POST") {
             let (local, early) = client.into_parts()?;

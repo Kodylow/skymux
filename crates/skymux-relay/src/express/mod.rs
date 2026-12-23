@@ -33,6 +33,7 @@ use skymux_proto::express::{ExpressReply, ExpressRequest, DOCUMENT, REPLY};
 use skymux_proto::session::SendHalf;
 use skymux_proto::{Frame, MAX_CHUNK_LEN};
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{watch, Notify};
@@ -145,7 +146,39 @@ fn open_page(
     Ok(rx)
 }
 
-/// Answers one request for a page, or for the rest of one.
+/// The way back to a reader.
+pub(crate) trait Answer: Send {
+    /// Waits until there is room for more.
+    fn ready(&mut self) -> impl Future<Output = ()> + Send;
+    fn write(&mut self, bytes: Bytes) -> impl Future<Output = Result<()>> + Send;
+}
+
+impl Answer for &SendHalf {
+    async fn ready(&mut self) {
+        SendHalf::ready(self).await;
+    }
+
+    async fn write(&mut self, bytes: Bytes) -> Result<()> {
+        SendHalf::write(self, bytes)
+    }
+}
+
+/// Answers one request for a page, or for the rest of one. Fails if the document broke off. The
+/// client hears why when it asks for the rest.
+pub(crate) async fn answer(
+    mut out: impl Answer,
+    request: ExpressRequest,
+    origin: OriginFetcher,
+    owner: Owner,
+) -> Result<()> {
+    let offset = request.offset;
+    match open_page(request, origin, owner) {
+        Ok(page) => send_page(&mut out, page, offset).await,
+        Err(reply) => send_reply(&mut out, &reply).await,
+    }
+}
+
+/// Answers a request that arrived in a frame.
 pub(crate) async fn serve(
     stream: Arc<RelayStream>,
     request: Bytes,
@@ -153,67 +186,63 @@ pub(crate) async fn serve(
     owner: Owner,
 ) {
     stream.send.mark_as_page();
-    let page = if !origin.config.express_pages {
-        Err(ExpressReply::TurnedOff)
+    let mut out = &stream.send;
+    let sent = if !origin.config.express_pages {
+        send_reply(&mut out, &ExpressReply::TurnedOff).await
+    } else if let Ok(request) = serde_json::from_slice(&request) {
+        answer(out, request, origin, owner).await
     } else {
-        match serde_json::from_slice::<ExpressRequest>(&request) {
-            Ok(req) => {
-                let offset = req.offset;
-                open_page(req, origin, owner).map(|page| (page, offset))
-            }
-            Err(_) => Err(ExpressReply::Failed {
-                reason: "The SkyMux server could not read the request.".to_string(),
-            }),
-        }
-    };
-    let sent = match page {
-        Ok((page, offset)) => send_page(&stream.send, page, offset).await,
-        Err(reply) => send_reply(&stream.send, &reply),
+        let reason = "The SkyMux server could not read the request.".to_string();
+        send_reply(&mut out, &ExpressReply::Failed { reason }).await
     };
     if sent.is_ok() {
         stream.send.finish();
         stream.send.finished().await;
     } else {
-        // The document broke off. The client hears why when it asks for the rest.
         stream.send.drained().await;
         stream.control(Frame::rst(stream.id));
     }
 }
 
-fn send_reply(send: &SendHalf, reply: &ExpressReply) -> Result<()> {
+async fn send_reply(out: &mut impl Answer, reply: &ExpressReply) -> Result<()> {
     let mut answer = vec![REPLY];
     serde_json::to_writer(&mut answer, reply)?;
-    send.write(answer.into())
+    out.write(answer.into()).await
 }
 
 async fn send_page(
-    send: &SendHalf,
+    out: &mut impl Answer,
     mut page: watch::Receiver<PageState>,
     mut offset: usize,
 ) -> Result<()> {
     let mut started = false;
     loop {
         // Waiting for room first leaves the page in one place instead of in every queue.
-        send.ready().await;
-        let chunk = {
+        out.ready().await;
+        let next = {
             let ready = page.wait_for(|p| p.done || p.document.len() > offset);
             let p = ready.await?;
             if let Some(reply) = &p.reply {
                 ensure!(!started, "the page could not be finished");
-                return send_reply(send, reply);
-            }
-            let rest = p.document.get(offset..).unwrap_or_default();
-            let chunk = &rest[..rest.len().min(MAX_CHUNK_LEN - 1)];
-            offset += chunk.len();
-            if started {
-                Bytes::copy_from_slice(chunk)
+                Err(reply.clone())
             } else {
-                [&[DOCUMENT], chunk].concat().into()
+                let rest = p.document.get(offset..).unwrap_or_default();
+                let chunk = &rest[..rest.len().min(MAX_CHUNK_LEN - 1)];
+                offset += chunk.len();
+                Ok(if started {
+                    Bytes::copy_from_slice(chunk)
+                } else {
+                    [&[DOCUMENT], chunk].concat().into()
+                })
             }
+        };
+        let chunk = match next {
+            Ok(chunk) => chunk,
+            Err(reply) => return send_reply(out, &reply).await,
         };
         let finished = chunk.len() <= usize::from(!started);
         started = true;
-        send.write(chunk)?;
+        out.write(chunk).await?;
         if finished {
             return Ok(());
         }

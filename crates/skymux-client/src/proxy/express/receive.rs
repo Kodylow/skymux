@@ -1,10 +1,11 @@
 //! Receives one page from the relay.
 
 use super::page::PageWriter;
+use super::sealed::{SealedError, SealedExpress, SealedPage};
 use anyhow::{bail, Result};
-use bytes::{Buf, Bytes};
+use bytes::Buf;
 use ring::rand::{SecureRandom, SystemRandom};
-use skymux_core::{CarrierPool, StreamEvent};
+use skymux_core::{CarrierPool, MuxStream, StreamEvent};
 use skymux_proto::express::{ExpressReply, ExpressRequest, REPLY};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +13,42 @@ use tokio::time::Instant;
 
 /// Pause before asking again after a stream broke off at once.
 const RETRY_PAUSE: Duration = Duration::from_millis(250);
+
+/// Who loads the pages.
+#[derive(Clone)]
+pub(crate) enum ExpressRoute {
+    /// The relay, which can read them.
+    Relay(Arc<CarrierPool>),
+    /// A sealed service behind the relay, which proves that nobody can look into it. Nothing goes
+    /// to the relay instead when the proof fails.
+    Sealed(Arc<SealedExpress>),
+}
+
+enum PageStream {
+    Relay(MuxStream),
+    Sealed(Box<SealedPage>),
+}
+
+impl ExpressRoute {
+    async fn load(&self, request: &ExpressRequest) -> Result<PageStream, SealedError> {
+        Ok(match self {
+            Self::Relay(pool) => {
+                let payload = serde_json::to_vec(request).map_err(anyhow::Error::from)?;
+                PageStream::Relay(pool.open_express(payload.into()).await?)
+            }
+            Self::Sealed(sealed) => PageStream::Sealed(sealed.load(request.clone()).await?.into()),
+        })
+    }
+}
+
+impl PageStream {
+    async fn recv(&mut self) -> Option<StreamEvent> {
+        match self {
+            Self::Relay(stream) => stream.recv().await,
+            Self::Sealed(page) => page.recv().await,
+        }
+    }
+}
 
 /// Who the page is for, as far as the site may know.
 pub(super) struct Reader {
@@ -24,7 +61,7 @@ pub(super) struct Reader {
 /// it, or a quarter of that while the relay cannot be reached.
 pub(super) async fn receive_page(
     page: &mut PageWriter<'_>,
-    pool: &Arc<CarrierPool>,
+    route: &ExpressRoute,
     url: &str,
     reader: &Reader,
     known: Vec<u64>,
@@ -44,15 +81,37 @@ pub(super) async fn receive_page(
         known,
     };
     let mut heard = Instant::now();
+    let mut has_connected = false;
     while heard.elapsed() < give_up {
-        let payload = Bytes::from(serde_json::to_vec(&request)?);
-        let Ok(mut stream) = pool.open_express(payload).await else {
-            // There is no connection at all, so waiting longer is less likely to help.
-            if request.offset == 0 && heard.elapsed() > give_up / 4 {
-                break;
+        let mut stream = match route.load(&request).await {
+            Ok(stream) => {
+                // Connecting to a sealed server can take long, and the page starts loading now.
+                // Only once, or a server that hangs up on every try would never be given up.
+                if !std::mem::replace(&mut has_connected, true) {
+                    heard = Instant::now();
+                }
+                stream
             }
-            tokio::time::sleep(RETRY_PAUSE).await;
-            continue;
+            Err(SealedError::NotProven(e)) => {
+                // An earlier try may have reached a server that did prove itself.
+                let sent = if has_connected {
+                    "Loading stopped"
+                } else {
+                    "Nothing was sent"
+                };
+                let reason = format!(
+                    "{sent}, because the sealed SkyMux server did not prove what it is: {e}."
+                );
+                return Ok((!page.cut_short().await?).then_some(ExpressReply::Failed { reason }));
+            }
+            Err(SealedError::Unreachable(_)) => {
+                // There is no connection at all, so waiting longer is less likely to help.
+                if request.offset == 0 && heard.elapsed() > give_up / 4 {
+                    break;
+                }
+                tokio::time::sleep(RETRY_PAUSE).await;
+                continue;
+            }
         };
         let mut kind = None;
         let mut reply = Vec::new();
