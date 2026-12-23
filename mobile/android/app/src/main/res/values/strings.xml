@@ -82,9 +82,21 @@
 
     <!-- Asked before Android\'s own VPN prompt. Wording: store/vpn-disclosure.md -->
     <string name="consent_title">Let SkyMux handle your Wi‑Fi traffic?</string>
-    <string name="consent_body">SkyMux uses Android\'s VPN permission to pass your apps\' web traffic through SkyMux on this phone. That is how it retries slow connections.\n\nWith Boost off, SkyMux connects straight to each site and sends nothing about your browsing to us.\n\nWith Boost on, your traffic also goes through a relay server. The relay can see which sites you connect to and how much data moves, but not what is on pages that use HTTPS. We don\'t keep a history of the sites you visit or sell your data.</string>
+    <string name="consent_body">SkyMux uses Android\'s VPN permission to pass your apps\' web traffic through SkyMux on this phone. That is how it retries slow connections.\n\nWith Boost off, SkyMux connects straight to each site and sends nothing about your browsing to us.\n\nWith Boost on, your traffic also goes through a relay server. The relay can see which sites you connect to and how much data moves, but not what is on pages that use HTTPS, unless you open one in Express. We don\'t keep a history of the sites you visit or sell your data.</string>
     <string name="consent_accept">Accept</string>
     <string name="consent_decline">Not now</string>
+
+    <!-- Express pages -->
+    <string name="express">Express pages</string>
+    <string name="express_summary">Text first, for slow Wi‑Fi</string>
+    <string name="express_share">Open in Express</string>
+    <string name="express_notice">Your server loads the page and sends one small copy, text first. It can read that page, so don\'t use this for private links. It never gets your sign-ins.</string>
+    <string name="express_needs_boost">Express pages need Boost to be on.</string>
+    <string name="express_no_link">There\'s no link in what you shared.</string>
+    <string name="express_ready">Opens as one small copy, text first.</string>
+    <string name="express_open">Open in Express</string>
+    <string name="express_enter_address">Enter an address</string>
+    <string name="express_full_page">Open the full page</string>
 
     <!-- Boost setup -->
     <string name="boost_about">Sends your traffic over several connections at once. It helps most on slow, crowded Wi‑Fi.</string>

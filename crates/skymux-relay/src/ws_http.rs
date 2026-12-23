@@ -1,12 +1,13 @@
 use crate::auth::IpAuthRateLimiter;
 use crate::billing;
-use crate::carrier::{accept_carrier, handle_carrier, report_congestion_control};
+use crate::carrier::{accept_carrier, handle_carrier, report_congestion_control, Client};
 use crate::config::{validate_auth_token, RelayConfig};
 use crate::db;
 use crate::debug_reports::{log_label, scrub_debug_json, DebugReportStore};
 use crate::device_token::DeviceTokens;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::downloads;
+use crate::express::Owner;
 use crate::pairing::PairingCodeStore;
 use crate::pass_auth::{pass_in_head, PassGate, PassRefusal};
 use crate::stream::InteractiveRegistry;
@@ -674,7 +675,12 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                         edge_tls,
                         config.clone(),
                         dns_cache,
-                        interactive.for_client(peer_ip),
+                        Client {
+                            active_interactive: interactive.for_client(peer_ip),
+                            owner: Owner::new(
+                                pass_lease.as_ref().map(|l| l.pass_hash().to_string()),
+                            ),
+                        },
                     );
                     let result = match &pass_lease {
                         // A connection opened on a pass closes when the pass does.

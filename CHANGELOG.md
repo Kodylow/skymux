@@ -11,6 +11,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 - Set up your own relay with one command. It gets its own HTTPS certificate, needs no domain name,
   and ends with a pairing code. Run it again to upgrade without pairing your devices again.
+- Android: share a link to SkyMux and choose "Open in Express", or use Express pages on the home screen
+  when your server allows them.
 - Express pages: open `http://127.0.0.1:8080/` and type an address, and the relay loads that page on
   the ground and sends one small copy, text first. The relay can read pages opened this way, and
   only those, so it must be started with `--express-pages`.
@@ -20,8 +22,10 @@ command-line options, the relay protocol or the C interface; a patch version won
   and `GET /debug/proxy` suggests its value to the operator.
 - The status says why SkyMux can't connect: the relay refused the pass, couldn't be reached, or
   failed the security check.
+- The dashboard has a box that opens a page in Express, in a new tab.
 - The Mac app opens a page in Express from its menu, and "Open in Express" in the Services menu
   opens a link from any app.
+- The iPhone app opens Express pages from its main screen while Boost is on.
 - Every release archive includes the licences of the open-source libraries SkyMux is built from.
 
 ### Changed

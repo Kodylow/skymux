@@ -18,6 +18,11 @@ internal class AppPrefs(context: Context) {
         get() = prefs.getBoolean("vpn_notice_accepted", false)
         set(value) = prefs.edit().putBoolean("vpn_notice_accepted", value).apply()
 
+    /** True once the person has read that the server can read Express pages. */
+    var expressNoticeAccepted: Boolean
+        get() = prefs.getBoolean("express_notice_accepted", false)
+        set(value) = prefs.edit().putBoolean("express_notice_accepted", value).apply()
+
     var shakeToReport: Boolean
         get() = prefs.getBoolean("shake_to_report", false)
         set(value) = prefs.edit().putBoolean("shake_to_report", value).apply()

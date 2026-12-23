@@ -232,7 +232,7 @@ private struct SkyMuxDataNote: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Without Boost, SkyMux connects straight to each site and sends us nothing about your browsing.")
-            Text("With Boost, your server can see which sites you connect to, but not what is on secure pages.")
+            Text("With Boost, your server can see which sites you connect to, but not what is on secure pages, unless you open one in Express.")
             SkyMuxPrivacyLink()
         }
         .font(.subheadline)

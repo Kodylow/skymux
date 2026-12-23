@@ -147,8 +147,10 @@ opt-in.
 
 Express pages cost the relay more than tunnels do. Each is limited to 20 seconds of
 loading, 4 MiB per file and 4 MiB sent, at most 32 are held at once, and page work uses at
-most one thread per core. The 32 are shared by everyone on the relay, so one person with
-a valid pass can use them up and deny Express, though not tunnels, to others.
+most one thread per core. One pass holds at most four of those pages, on all of its
+connections together. A client signed in with the operator's own token or a certificate
+gets four per connection, so such clients can still use up all 32 and deny Express, though
+not tunnels, to others.
 
 Request sizes, connection counts and the total time to send a request are bounded.
 Unauthenticated callers still share the relay's connection cap with signed-in users.
