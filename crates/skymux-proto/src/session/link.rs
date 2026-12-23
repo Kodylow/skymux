@@ -36,8 +36,9 @@ pub(super) const MIN_WINDOW: usize = 32 * 1024;
 /// What may be on the way while nothing is known about the link. At 0.36 Mbps it already takes
 /// 1.5 s to arrive.
 pub(super) const FIRST_WINDOW: usize = 64 * 1024;
-/// A burst of this size that arrives without delay proves that the link is not a slow one. From
-/// then on TCP alone finds its limits, until a queue shows.
+/// A burst of this size tells how fast the link is at least, by the time it took to arrive. Large
+/// transfers may then send what such a link holds. Pages are only limited by TCP until a queue
+/// shows, because one page seldom fills a link for long.
 const PROOF: usize = 16 * 1024;
 /// How long sent bytes count as one burst.
 const BURST_TIME: Duration = Duration::from_millis(100);
@@ -61,6 +62,8 @@ pub(super) struct Link {
     draining: bool,
     /// Bytes that may be on the way while the speed of the link is unknown.
     window: usize,
+    /// A burst has told how fast the link is at least.
+    measured: bool,
     /// No queue has shown yet, so the link may be faster than anything seen so far.
     starting: bool,
     /// Acknowledgements in a row that took longer than the link alone, and their carriers.
@@ -102,6 +105,7 @@ impl Link {
             epoch_start: now,
             draining: false,
             window: FIRST_WINDOW,
+            measured: false,
             starting: true,
             queued_acks: 0,
             queued_lanes: Vec::new(),
@@ -163,11 +167,15 @@ impl Link {
         if rtt <= min + (min / 6).max(PIECE_TIME * 2) {
             self.queued_acks = 0;
             self.queued_lanes.clear();
-            self.window = if acked.sent.ahead >= PROOF {
-                usize::MAX
-            } else {
-                self.window.saturating_add(acked.bytes)
-            };
+            if acked.sent.ahead >= PROOF {
+                let took = acked.sent.burst_age + (rtt - min);
+                let rate = acked.sent.ahead as f64 / took.max(PIECE_TIME).as_secs_f64();
+                let holds = rate * (min + ACK_DELAY).as_secs_f64();
+                self.window = self.window.max(holds as usize);
+                self.measured = true;
+            } else if !self.measured {
+                self.window = self.window.saturating_add(acked.bytes);
+            }
             return false;
         }
         // With so little on the way, any queue belongs to someone else.
@@ -237,6 +245,9 @@ impl Link {
 
     /// The same for pages. A queue that overflows costs them more than waiting here.
     pub(super) fn page_limit(&self) -> usize {
+        if self.starting && self.measured {
+            return usize::MAX;
+        }
         (self.bulk_limit() as f64 * PAGE_SHARE) as usize
     }
 }
@@ -251,6 +262,8 @@ pub(super) struct Sent {
     pub(super) at_once: bool,
     /// Bytes sent just before it, which the link had to carry first.
     pub(super) ahead: usize,
+    /// How long before it that burst began.
+    pub(super) burst_age: Duration,
 }
 
 pub(super) struct Lane {
@@ -326,6 +339,7 @@ impl Lane {
             at: now,
             at_once: self.in_flight <= self.flight,
             ahead: link.sending(bytes, now),
+            burst_age: now - link.burst_start,
         });
     }
 

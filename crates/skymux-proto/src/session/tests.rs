@@ -238,9 +238,9 @@ async fn page_goes_before_a_download_that_fills_the_link() {
     assert!(sent[..3].iter().all(|f| f.stream_id == 2));
 }
 
-/// Sends `pieces` at once over a link of `rate` bytes a second, and returns what the link may
-/// hold afterwards.
-fn limit_after_burst(rate: f64, pieces: usize) -> usize {
+/// Sends `pieces` at once over a link of `rate` bytes a second, and returns what large transfers
+/// and pages may have on the way afterwards.
+fn limits_after_burst(rate: f64, pieces: usize) -> (usize, usize) {
     const PIECE: usize = 4 * 1024;
     let start = Instant::now();
     let mut link = Link::new(start);
@@ -261,16 +261,22 @@ fn limit_after_burst(rate: f64, pieces: usize) -> usize {
         };
         link.acknowledged(&acked, start + 2 * LINK + carried);
     }
-    link.bulk_limit()
+    (link.bulk_limit(), link.page_limit())
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_short_burst_tells_a_fast_link_from_a_slow_one() {
-    // 6 Mbps: from here on TCP finds the limit.
-    assert_eq!(limit_after_burst(750_000.0, PROBE_PIECES), usize::MAX);
+    // 2.5 Mbps holds 190 KB in 600 ms. More would only make new connections wait behind it.
+    let (bulk, page) = limits_after_burst(312_500.0, PROBE_PIECES);
+    assert!((150_000..300_000).contains(&bulk), "{bulk}");
+    assert_eq!(page, usize::MAX);
+    // 20 Mbps holds 1.5 MB.
+    let (bulk, _) = limits_after_burst(2_500_000.0, PROBE_PIECES);
+    assert!(bulk > 1_200_000, "{bulk}");
     // 0.36 Mbps holds 27 KB in 600 ms.
-    assert!(limit_after_burst(45_000.0, PROBE_PIECES) <= FIRST_WINDOW * 3 / 2);
-    assert_eq!(limit_after_burst(45_000.0, 16), MIN_WINDOW);
+    let (bulk, _) = limits_after_burst(45_000.0, PROBE_PIECES);
+    assert!(bulk <= FIRST_WINDOW * 3 / 2, "{bulk}");
+    assert_eq!(limits_after_burst(45_000.0, 16).0, MIN_WINDOW);
 }
 
 #[tokio::test(start_paused = true)]
