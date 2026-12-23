@@ -1063,6 +1063,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "webpki-roots 0.26.11",
  "zeroize",
  "zstd",
 ]
@@ -1093,6 +1094,7 @@ name = "skymux-eval"
 version = "0.7.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "libc",
  "rustls",
  "rustls-pki-types",

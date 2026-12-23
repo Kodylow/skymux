@@ -1,3 +1,4 @@
+mod fetch;
 pub mod runners;
 pub mod url;
 
@@ -13,7 +14,7 @@ pub use url::{
     resolve_and_validate_probe_target_with_deadline, validate_egress_addrs, ParsedProbeUrl,
 };
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,14 +53,12 @@ pub(crate) fn remaining_timeout(
     Ok(rem.min(cap))
 }
 
-pub fn build_pinned_edge_url(target_addr: SocketAddr, path: &str) -> String {
-    let host_fmt = match target_addr.ip() {
-        IpAddr::V4(v4) => v4.to_string(),
-        IpAddr::V6(v6) => format!("[{v6}]"),
-    };
-    if target_addr.port() == 80 {
-        format!("http://{host_fmt}{path}")
-    } else {
-        format!("http://{host_fmt}:{}{path}", target_addr.port())
+/// The probe URL with its host replaced by an address that has already been checked.
+pub fn build_pinned_edge_url(target_addr: SocketAddr, url: &ParsedProbeUrl) -> String {
+    ParsedProbeUrl {
+        host: target_addr.ip().to_string(),
+        port: target_addr.port(),
+        ..url.clone()
     }
+    .canonical_url()
 }

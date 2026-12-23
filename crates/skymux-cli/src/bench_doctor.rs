@@ -209,6 +209,9 @@ pub(crate) async fn run_mtls_doctor(
         .await
         .with_context(|| format!("{relay} took too long to answer a ping"))?
         .with_context(|| format!("{relay} didn't accept the client certificate"))?;
+    if pong.frame_type == skymux_proto::FrameType::WrongVersion {
+        anyhow::bail!("the relay runs another version of Skymux: update both to the same version");
+    }
     let ping_ms = t2.elapsed().as_secs_f64() * 1000.0;
 
     let report = serde_json::json!({

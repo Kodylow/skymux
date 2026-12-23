@@ -358,6 +358,7 @@ async fn authenticated_lan_edge_proxy_enforces_407_and_preserves_ab_probes() {
 
     // 5. Direct unauthenticated pinned Edge probe fails cleanly instead of treating 407 as success.
     let parsed_target = ParsedProbeUrl {
+        https: false,
         host: origin_addr.ip().to_string(),
         port: origin_addr.port(),
         path: "/nostore".to_string(),
