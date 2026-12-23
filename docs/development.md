@@ -36,6 +36,8 @@ The [GitHub workflows](../.github/workflows) build the Android and Mac apps, and
 | iOS project | `./mobile/ios/build-app.sh project` | Xcode, Rust and `brew install xcodegen` |
 | iOS build check | `./mobile/ios/build-app.sh check` | The same |
 
+To test the browser extension, run `node --test extension/test/*.test.mjs`. It needs Node 22 and a Chromium that accepts `--load-extension`; Google Chrome doesn't. Set `CHROME` to its path. `./extension/package.sh` makes the zip for the extension stores.
+
 ## Where things are
 
 | Path | What it holds |
@@ -47,9 +49,11 @@ The [GitHub workflows](../.github/workflows) build the Android and Mac apps, and
 | `crates/skymux-service` | Website, passes, payments and problem reports |
 | `crates/skymux-client` | Local proxy, Direct Mode, dashboard |
 | `crates/skymux-cli` | The `skymux` command |
+| `crates/skymux-tun` | Android VPN packets, DNS and UDP |
 | `crates/skymux-ffi` | Library used by the mobile apps |
 | `crates/skymux-eval` | Simulator, benchmarks, security checks, Replit runner |
 | `mobile/`, `macos/` | The apps |
+| `extension/` | Read ahead, for Chrome and Edge |
 | `deploy/` | One-command relay setup, Docker and systemd files |
 
 ## Changing the docs

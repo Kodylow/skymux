@@ -1,9 +1,11 @@
 //! SkyMux running on this device: the local proxies and the dashboard, in either [`Mode`].
 
+use crate::app_traffic::AppTraffic;
 use crate::auth::ProxyAuth;
 use crate::cache::EdgeCache;
 use crate::config::{is_loopback_ip, ClientListenConfig};
 use crate::control::{run_control_server, ControlServerState};
+use crate::direct::DirectAccelerator;
 use crate::mode::{Diagnostics, Mode, Proxies, Status};
 use crate::probe::ProbeError;
 use crate::proxy::edge::handle_accel_edge;
@@ -154,6 +156,16 @@ impl Engine {
     /// Where the proxies ended up, which matters when a port was given as 0.
     pub fn proxies(&self) -> &Proxies {
         &self.proxies
+    }
+
+    /// A way to carry connections that reach SkyMux as packets instead of through its proxies.
+    pub fn app_traffic(&self) -> AppTraffic {
+        match &self.mode {
+            Mode::Relay(pool) => {
+                AppTraffic::new(Some(pool.clone()), Arc::new(DirectAccelerator::new()))
+            }
+            Mode::Direct(accel) => AppTraffic::new(None, accel.clone()),
+        }
     }
 
     pub async fn status(&self) -> Status {

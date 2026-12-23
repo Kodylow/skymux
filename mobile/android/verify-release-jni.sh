@@ -83,6 +83,7 @@ check_native_method() {
 }
 
 check_native_method "start" "'(Ljava/lang/String;)I'"
+check_native_method "attachTun" "'(ILjava/lang/String;)I'"
 check_native_method "statusJson" "'()Ljava/lang/String;'"
 check_native_method "diagnosticsJson" "'()Ljava/lang/String;'"
 check_native_method "lastError" "'()Ljava/lang/String;'"

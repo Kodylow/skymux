@@ -5,10 +5,10 @@ mod record;
 mod runtime;
 
 pub use abi::{
-    skymux_diagnostics_json, skymux_free_string, skymux_is_page_saved, skymux_last_error,
-    skymux_network_event, skymux_record_step, skymux_record_stop, skymux_record_wifi,
-    skymux_remove_saved_page, skymux_run_ab_probe, skymux_save_page, skymux_saved_pages_json,
-    skymux_start, skymux_status_json, skymux_stop,
+    skymux_attach_tun, skymux_diagnostics_json, skymux_free_string, skymux_is_page_saved,
+    skymux_last_error, skymux_network_event, skymux_record_step, skymux_record_stop,
+    skymux_record_wifi, skymux_remove_saved_page, skymux_run_ab_probe, skymux_save_page,
+    skymux_saved_pages_json, skymux_start, skymux_status_json, skymux_stop,
 };
 
 #[cfg(test)]
@@ -185,6 +185,37 @@ mod tests {
         );
 
         skymux_stop();
+    }
+
+    #[test]
+    fn the_engine_closes_a_vpn_interface_on_stop_and_on_failure() {
+        use std::io::Read;
+        use std::os::fd::IntoRawFd;
+        use std::os::unix::net::UnixStream;
+
+        // Reads end of file only once every copy of the other end is closed.
+        fn assert_closed(mut peer: UnixStream) {
+            peer.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            assert_eq!(peer.read(&mut [0]).expect("still open"), 0);
+        }
+
+        let _guard = lock_ffi_tests();
+        skymux_stop();
+        let options = CString::new(r#"{"mtu": 1500, "dns_servers": ["192.0.2.1"]}"#).unwrap();
+        assert_ne!(unsafe { skymux_attach_tun(-1, options.as_ptr()) }, 0);
+
+        let (tun, peer) = UnixStream::pair().unwrap();
+        let rc = unsafe { skymux_attach_tun(tun.into_raw_fd(), options.as_ptr()) };
+        assert_ne!(rc, 0, "attached to a stopped engine");
+        assert_closed(peer);
+
+        assert_eq!(unsafe { skymux_start(direct_config(0, 0).as_ptr()) }, 0);
+        let (tun, peer) = UnixStream::pair().unwrap();
+        let rc = unsafe { skymux_attach_tun(tun.into_raw_fd(), options.as_ptr()) };
+        assert_eq!(rc, 0, "{:?}", take_last_error());
+        skymux_stop();
+        assert_closed(peer);
     }
 
     fn direct_config(socks: u16, http: u16) -> CString {

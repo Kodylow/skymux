@@ -11,18 +11,20 @@ import android.net.NetworkCapabilities
 import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Zero-root Android VpnService that runs the embedded Rust SkyMux engine in-process
- * and routes all other Android apps through its local HTTP CONNECT proxy (127.0.0.1:8080)
- * using Android 10+ VpnService.Builder.setHttpProxy() — preserving 100% end-to-end website TLS
- * without needing a user-space TCP/IP stack (tun2socks).
+ * Runs the SkyMux engine in this process and sends every other app's traffic through it, without
+ * root. Apps reach the engine in two ways, and neither can see inside a site's encryption:
+ *
+ * - Apps that obey Android's proxy setting use the engine's HTTP proxy on 127.0.0.1:8080, which
+ *   saves turning their traffic into packets and back.
+ * - The packets of all other apps arrive on the VPN interface, which the engine reads.
  */
 class SkyMuxVpnService : VpnService() {
     enum class State {
@@ -34,9 +36,6 @@ class SkyMuxVpnService : VpnService() {
 
     private val worker = Executors.newSingleThreadExecutor()
     private val stopping = AtomicBoolean(false)
-
-    @Volatile
-    private var tunInterface: ParcelFileDescriptor? = null
 
     /**
      * This app is excluded from its own VPN, so its default network is the real cabin Wi-Fi or
@@ -169,12 +168,6 @@ class SkyMuxVpnService : VpnService() {
 
         cfg.put("saved_pages_dir", SkyMuxBridge.savedPagesDir(this))
 
-        try {
-            tunInterface?.close()
-        } catch (_: Throwable) {
-        }
-        tunInterface = null
-
         val rc = try {
             SkyMuxBridge.start(cfg.toString())
         } catch (t: Throwable) {
@@ -204,14 +197,14 @@ class SkyMuxVpnService : VpnService() {
         val established = try {
             val builder = Builder()
                 .setSession("SkyMux")
-                .setMtu(1280)
+                .setMtu(VPN_MTU)
                 .addAddress("10.88.0.2", 32)
-            try {
-                // Exclude our own app so SkyMux's 8 carriers go straight over cabin Wi-Fi
-                builder.addDisallowedApplication(packageName)
-            } catch (t: Throwable) {
-                Log.w(TAG, "addDisallowedApplication failed; continuing", t)
-            }
+                .addDnsServer(VPN_DNS_SERVER)
+                // The engine's own connections must stay outside the VPN, or they would come
+                // straight back to it. If this fails, the VPN must not start.
+                .addDisallowedApplication(packageName)
+            // No IPv6 address or route: Android then blocks IPv6, and apps use IPv4.
+            VpnRoutes.INTERNET.forEach { builder.addRoute(it.address, it.prefixLength) }
 
             val bypass = listOf("localhost", "127.0.0.1") + FlightDetector.PORTAL_BYPASS_HOSTS
             builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", 8080, bypass))
@@ -229,9 +222,37 @@ class SkyMuxVpnService : VpnService() {
             return
         }
 
-        tunInterface = established
+        val attached = try {
+            // From here the engine owns the interface and closes it when it stops or restarts.
+            SkyMuxBridge.attachTun(established.detachFd(), tunOptions())
+        } catch (t: Throwable) {
+            Log.e(TAG, "Could not hand the VPN interface to the engine", t)
+            failAndStop("Native engine error: ${t.message ?: t.javaClass.simpleName}")
+            return
+        }
+        if (attached != 0) {
+            val nativeErr = SkyMuxBridge.lastError()
+            AppLogBuffer.log("VPN", "SkyMuxBridge.attachTun rc=$attached err=$nativeErr")
+            failAndStop(nativeErr?.takeIf { it.isNotBlank() } ?: "Engine failed to start (code $attached)")
+            return
+        }
+        if (stopping.get()) {
+            stopSkyMux(clearError = true)
+            return
+        }
+
         currentState = State.CONNECTED
         lastServiceError = null
+    }
+
+    private fun tunOptions(): String {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val dns = connectivity?.getLinkProperties(connectivity.activeNetwork)?.dnsServers.orEmpty()
+        return JSONObject().apply {
+            put("mtu", VPN_MTU)
+            // Link-local servers need an interface name, which the engine doesn't take.
+            put("dns_servers", JSONArray(dns.filterNot { it.isLinkLocalAddress }.map { it.hostAddress }))
+        }.toString()
     }
 
     private fun failAndStop(reason: String) {
@@ -248,11 +269,6 @@ class SkyMuxVpnService : VpnService() {
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to stop native SkyMux engine cleanly", t)
         }
-        try {
-            tunInterface?.close()
-        } catch (_: Throwable) {
-        }
-        tunInterface = null
         if (clearError) {
             currentState = State.DISCONNECTED
             lastServiceError = null
@@ -297,6 +313,10 @@ class SkyMuxVpnService : VpnService() {
 
     companion object {
         private const val TAG = "SkyMuxVpnService"
+        private const val VPN_MTU = 1500
+
+        /** Where the engine answers DNS queries. It must match `DNS_SERVER` in skymux-tun. */
+        private const val VPN_DNS_SERVER = "198.18.0.1"
         const val ACTION_START = "dev.skymux.START"
         const val ACTION_STOP = "dev.skymux.STOP"
 

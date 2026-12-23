@@ -20,6 +20,9 @@ object SkyMuxBridge {
     const val DEVICE_WOKE = 2
 
     external fun start(configJson: String): Int
+
+    /** Hands the VPN interface to the engine, which owns and closes [fd] from then on, even on failure. */
+    external fun attachTun(fd: Int, optionsJson: String): Int
     external fun statusJson(): String?
     external fun diagnosticsJson(): String?
     external fun runAbProbe(targetUrl: String?, rounds: Int): String?
