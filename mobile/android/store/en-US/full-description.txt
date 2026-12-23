@@ -1,0 +1,19 @@
+Plane Wi-Fi often stalls because every request has to travel to a satellite and back. SkyMux helps pages keep loading when that link is slow or drops data.
+
+Turn it on with one switch. SkyMux remembers site addresses it has already looked up and retries connections that get stuck. It works with the browser and with other apps that follow Android's proxy setting.
+
+BOOST
+On very slow Wi-Fi, Boost sends your traffic over several connections at once through a relay server, so one stalled connection holds up less of the page. You can connect your own server with a 6-digit code, or enter a pass code for the SkyMux server.
+
+SEE IF IT HELPS
+Run a speed check on the Wi-Fi you are using and compare the results with and without SkyMux.
+
+HOW SKYMUX USES ANDROID'S VPN PERMISSION
+SkyMux uses Android's VpnService to pass other apps' web traffic through SkyMux on your phone. This is how it speeds up connections, and it is the only reason it asks for the permission.
+• With Boost off, SkyMux connects straight to each site. It does not hide your IP address or add encryption.
+• With Boost on, traffic travels to the relay server over an encrypted connection. The relay can see which sites you connect to, but it cannot read pages that use HTTPS.
+• SkyMux does not show ads, change ads or sell your data.
+
+SkyMux cannot make a plane's internet connection itself faster, and results depend on the airline and the route. You still need to sign in to the airline's Wi-Fi first.
+
+SkyMux is open source and is not affiliated with any airline or Wi-Fi provider.

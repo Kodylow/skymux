@@ -2,8 +2,28 @@ import org.gradle.api.GradleException
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
+
+// The workspace Cargo.toml is the single source of the product version.
+val workspaceVersion = providers
+    .fileContents(rootProject.layout.projectDirectory.file("../../Cargo.toml"))
+    .asText
+    .get()
+    .substringAfter("[workspace.package]")
+    .substringBefore("\n[")
+    .let { Regex("""(?m)^version\s*=\s*"(\d+)\.(\d+)\.(\d+)"""").find(it) }
+    ?.destructured
+    ?: throw GradleException("No [workspace.package] version = \"x.y.z\" in the root Cargo.toml")
+val (versionMajor, versionMinor, versionPatch) = workspaceVersion
+
+// -Pskymux.play=true builds the Google Play edition, which must not link to outside checkout.
+val playStoreBuild = providers.gradleProperty("skymux.play").map(String::toBoolean).getOrElse(false)
+if (!playStoreBuild && gradle.startParameter.taskNames.any { it.substringAfterLast(':') == "bundleRelease" }) {
+    throw GradleException("bundleRelease is the Google Play upload; run ./build-play-bundle.sh or pass -Pskymux.play=true")
+}
+
+// -Pskymux.abis=arm64-v8a packages one ABI for a faster local loop.
+val abis = providers.gradleProperty("skymux.abis").getOrElse("arm64-v8a,x86_64").split(',').map(String::trim)
 
 val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
 val releaseKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
@@ -27,17 +47,18 @@ val hasReleaseSigning = configuredSigningCount == releaseSigningEnv.size
 
 android {
     namespace = "dev.skymux"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "dev.skymux"
         minSdk = 29
-        targetSdk = 34
-        versionCode = 12
-        versionName = "0.6.7"
+        targetSdk = 36
+        versionCode = versionMajor.toInt() * 10_000 + versionMinor.toInt() * 100 + versionPatch.toInt()
+        versionName = "$versionMajor.$versionMinor.$versionPatch"
+        buildConfigField("boolean", "PLAY_STORE", playStoreBuild.toString())
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += abis
         }
         externalNativeBuild {
             cmake {
@@ -47,6 +68,10 @@ android {
                 )
             }
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     if (hasReleaseSigning) {
@@ -72,6 +97,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // Lets Play Console symbolicate native crashes; not part of the download.
+            ndk.debugSymbolLevel = "SYMBOL_TABLE"
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -88,9 +115,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-    kotlinOptions {
-        jvmTarget = "17"
     }
 }
 
