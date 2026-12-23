@@ -49,7 +49,14 @@ android {
     namespace = "dev.skymux"
     compileSdk = 36
     // Use the NDK that built the Rust engine, instead of downloading AGP's default one.
-    providers.environmentVariable("ANDROID_NDK_HOME").orNull?.takeIf { it.isNotBlank() }?.let { ndkPath = it }
+    providers.environmentVariable("ANDROID_NDK_HOME").orNull?.takeIf { it.isNotBlank() }?.let { ndkHome ->
+        ndkPath = ndkHome
+        // AGP requires ndkVersion to match the NDK at ndkPath.
+        ndkVersion = File(ndkHome, "source.properties").readLines()
+            .first { it.startsWith("Pkg.Revision") }
+            .substringAfter('=')
+            .trim()
+    }
 
     defaultConfig {
         applicationId = "dev.skymux"
