@@ -1,0 +1,191 @@
+//! Runs the real binary the way a person would: start a relay, pair with a code, reconnect.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e";
+
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Home(PathBuf);
+
+impl Home {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("skymux-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn skymux(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_skymux"));
+        cmd.args(args).env_clear().env("HOME", &self.0);
+        cmd
+    }
+
+    fn output(&self, args: &[&str]) -> Output {
+        self.skymux(args).output().unwrap()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn free_addr() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().to_string()
+}
+
+fn wait_for(addr: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while TcpStream::connect(addr).is_err() {
+        assert!(Instant::now() < deadline, "{addr} never opened");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn start_relay(home: &Home) -> (Running, String) {
+    let addr = free_addr();
+    let child = home
+        .skymux(&["relay-ws", "--listen", &addr])
+        .env("SKYMUX_AUTH_TOKEN", TOKEN)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for(&addr);
+    (Running(child), addr)
+}
+
+/// Starts `skymux connect` on free ports and waits until it says it is on.
+fn connect(home: &Home, args: &[&str]) -> (Running, String) {
+    let (socks, http, control) = (free_addr(), free_addr(), free_addr());
+    let mut child = home
+        .skymux(&["connect"])
+        .args(args)
+        .args(["--socks-listen", &socks, "--http-listen", &http])
+        .args(["--control-listen", &control])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let running = Running(child);
+    let mut seen = String::new();
+    loop {
+        let mut line = String::new();
+        let n = out.read_line(&mut line).unwrap();
+        assert!(n > 0, "connect exited early after:\n{seen}");
+        seen.push_str(&line);
+        if line.contains("SkyMux is on") {
+            break;
+        }
+    }
+    // Keep draining, so that the child never writes to a closed pipe.
+    std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
+
+    let mut status = TcpStream::connect(&control).unwrap();
+    write!(status, "GET /status HTTP/1.1\r\nHost: {control}\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    let _ = status.read_to_string(&mut answer);
+    assert!(answer.contains("live_carriers"), "{answer}");
+    (running, seen)
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn a_code_pairs_once_and_is_remembered_until_forgotten() {
+    let home = Home::new("pair");
+    let (_relay, addr) = start_relay(&home);
+    let relay = format!("http://{addr}");
+
+    // On the relay's own machine, `pair-code` needs no address.
+    let issued = home
+        .skymux(&["pair-code"])
+        .env("SKYMUX_AUTH_TOKEN", TOKEN)
+        .env("SKYMUX_WS_LISTEN", &addr)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&issued.stdout).into_owned();
+    let code = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("Code:"))
+        .unwrap_or_else(|| panic!("no code in {text}{}", stderr(&issued)))
+        .trim();
+
+    let (first, seen) = connect(&home, &[code, "--relay", &relay]);
+    assert!(seen.contains(&format!("through {addr}")), "{seen}");
+    drop(first);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let saved = home.0.join(".config/skymux/relay.json");
+        let mode = std::fs::metadata(saved).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let (second, seen) = connect(&home, &[]);
+    assert!(seen.contains(&format!("through {addr}")), "{seen}");
+    drop(second);
+
+    let reused = home.output(&["connect", code, "--relay", &relay]);
+    assert!(!reused.status.success());
+    assert!(stderr(&reused).contains("work once"), "{}", stderr(&reused));
+
+    assert!(home.output(&["forget"]).status.success());
+    let (_direct, seen) = connect(&home, &[]);
+    assert!(seen.contains("without a relay"), "{seen}");
+}
+
+#[test]
+fn a_wrong_token_stops_with_one_line_that_says_what_to_do() {
+    let home = Home::new("wrong");
+    let (_relay, addr) = start_relay(&home);
+    let out = home.output(&[
+        "connect",
+        "--relay",
+        &format!("ws://{addr}/mux"),
+        "--auth-token",
+        "wrong",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert_eq!(err.trim().lines().count(), 1, "{err}");
+    assert!(err.contains("didn't accept this token"), "{err}");
+}
+
+#[test]
+fn doctor_reports_the_relay_and_token_as_json() {
+    let home = Home::new("doctor");
+    let (_relay, addr) = start_relay(&home);
+    let relay = format!("http://{addr}");
+    for (token, expected) in [(TOKEN, "ok"), ("wrong", "problem")] {
+        let out = home.output(&["doctor", "--json", "--relay", &relay, "--auth-token", token]);
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let outcome = |name: &str| {
+            let checks = report["checks"].as_array().unwrap();
+            let check = checks.iter().find(|c| c["name"] == name);
+            check.unwrap_or_else(|| panic!("no {name} in {report}"))["outcome"].clone()
+        };
+        assert_eq!(outcome("Relay"), "ok");
+        assert_eq!(outcome("Relay token"), expected);
+        // The exit code follows the report, whatever this machine's network is like.
+        assert_eq!(out.status.success(), report["ok"] == true);
+    }
+}

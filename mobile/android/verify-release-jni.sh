@@ -90,3 +90,5 @@ check_native_method "networkEvent" "'(I)V'"
 check_native_method "stop" "'()V'"
 
 echo "OK: Verified all dev.skymux.SkyMuxBridge JNI symbols are preserved in $APK_PATH"
+
+"$SCRIPT_DIR/verify-play-requirements.sh" "$APK_PATH"
