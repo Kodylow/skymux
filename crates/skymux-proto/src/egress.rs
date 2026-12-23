@@ -7,18 +7,26 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 pub struct EgressPolicy {
     pub allow_loopback: bool,
     pub allow_private: bool,
+    /// Ports a destination may use. `None` allows every port except [`SMTP_RELAY_PORT`],
+    /// which must be listed explicitly so a relay is never a spam source by default.
     pub allowed_ports: Option<Vec<u16>>,
 }
 
+/// Server-to-server mail port. Web traffic never needs it, and one abused relay that can
+/// reach it gets its host's address blocklisted.
+pub const SMTP_RELAY_PORT: u16 = 25;
+
 impl EgressPolicy {
     pub fn check_addr(&self, addr: SocketAddr) -> Result<()> {
-        if let Some(ref ports) = self.allowed_ports {
-            if !ports.contains(&addr.port()) {
-                return Err(anyhow!(
-                    "destination port {} blocked by egress policy",
-                    addr.port()
-                ));
-            }
+        let port_allowed = match self.allowed_ports {
+            Some(ref ports) => ports.contains(&addr.port()),
+            None => addr.port() != SMTP_RELAY_PORT,
+        };
+        if !port_allowed {
+            return Err(anyhow!(
+                "destination port {} blocked by egress policy",
+                addr.port()
+            ));
         }
         let ip = addr.ip();
         if is_loopback(ip) {
@@ -59,6 +67,7 @@ fn is_private_or_special(ip: IpAddr) -> bool {
                 || is_ipv4_this_network(v4)
                 || is_ipv4_ietf_protocol(v4)
                 || is_ipv4_reserved_future(v4)
+                || is_ipv4_6to4_relay(v4)
         }
         IpAddr::V6(v6) => {
             v6.is_unspecified()
@@ -69,6 +78,10 @@ fn is_private_or_special(ip: IpAddr) -> bool {
                 || is_ipv6_benchmarking(v6)
                 || is_ipv6_documentation(v6)
                 || is_ipv6_discard(v6)
+                || is_ipv6_site_local(v6)
+                || is_ipv6_6to4(v6)
+                || is_ipv6_teredo(v6)
+                || is_ipv4_translated(v6)
                 || v6
                     .to_ipv4_mapped()
                     .map(|v4| is_private_or_special(IpAddr::V4(v4)) || v4.is_loopback())
@@ -106,6 +119,34 @@ fn is_ipv4_ietf_protocol(v4: Ipv4Addr) -> bool {
 /// RFC 1112 reserved for future use: 240.0.0.0/4.
 fn is_ipv4_reserved_future(v4: Ipv4Addr) -> bool {
     v4.octets()[0] >= 240
+}
+
+/// RFC 7526 deprecated 6to4 relay anycast: 192.88.99.0/24.
+fn is_ipv4_6to4_relay(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    o[0] == 192 && o[1] == 88 && o[2] == 99
+}
+
+/// RFC 3879 deprecated site-local range: fec0::/10. Some networks still route it internally.
+fn is_ipv6_site_local(v6: Ipv6Addr) -> bool {
+    (v6.segments()[0] & 0xffc0) == 0xfec0
+}
+
+/// RFC 3056 6to4: 2002::/16. Bits 16..48 embed an IPv4 address, which may be private.
+fn is_ipv6_6to4(v6: Ipv6Addr) -> bool {
+    v6.segments()[0] == 0x2002
+}
+
+/// RFC 4380 Teredo: 2001::/32. The low 32 bits embed an obfuscated IPv4 address.
+fn is_ipv6_teredo(v6: Ipv6Addr) -> bool {
+    let s = v6.segments();
+    s[0] == 0x2001 && s[1] == 0
+}
+
+/// RFC 2765 IPv4-translated: ::ffff:0:a.b.c.d. Not covered by `to_ipv4_mapped`.
+fn is_ipv4_translated(v6: Ipv6Addr) -> bool {
+    let s = v6.segments();
+    s[..4] == [0, 0, 0, 0] && s[4] == 0xffff && s[5] == 0
 }
 
 fn is_ipv6_ula(v6: Ipv6Addr) -> bool {
@@ -175,6 +216,12 @@ mod tests {
             "[::ffff:10.0.0.1]:443",
             "[::ffff:169.254.169.254]:80",
             "[::ffff:198.18.0.1]:443",
+            "192.88.99.1:443",
+            "[fec0::1]:443",
+            "[2002:7f00:1::]:443",
+            "[2002:a9fe:a9fe::]:80",
+            "[2001:0:4136:e378:8000:63bf:3fff:fdd2]:443",
+            "[::ffff:0:10.0.0.1]:443",
         ] {
             assert!(
                 policy.check_addr(blocked.parse().unwrap()).is_err(),
@@ -188,5 +235,20 @@ mod tests {
         assert!(policy
             .check_addr("[2606:4700:4700::1111]:443".parse().unwrap())
             .is_ok());
+        // Google Public DNS shares the 2001::/16 prefix with Teredo and must stay reachable.
+        assert!(policy
+            .check_addr("[2001:4860:4860::8888]:443".parse().unwrap())
+            .is_ok());
+    }
+
+    #[test]
+    fn smtp_port_is_blocked_unless_explicitly_allowed() {
+        let smtp: SocketAddr = "93.184.216.34:25".parse().unwrap();
+        assert!(EgressPolicy::default().check_addr(smtp).is_err());
+        let opted_in = EgressPolicy {
+            allowed_ports: Some(vec![SMTP_RELAY_PORT]),
+            ..EgressPolicy::default()
+        };
+        assert!(opted_in.check_addr(smtp).is_ok());
     }
 }

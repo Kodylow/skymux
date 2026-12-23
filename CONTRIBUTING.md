@@ -29,6 +29,9 @@ Android SDK and NDK, and the Mac and iPhone apps need Xcode.
    ./scripts/gate.sh
    ```
 
+   While editing, `./scripts/gate.sh --fast` takes seconds. It tests only the crates your change
+   can affect.
+
 4. If people using SkyMux will notice the change, add a line under the unreleased version in
    [CHANGELOG.md](CHANGELOG.md).
 5. Open a pull request that says what was wrong and what is different now.

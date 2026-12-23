@@ -1,7 +1,5 @@
-mod common;
-
-use common::{
-    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url,
+use crate::common::{
+    free_addr, http_get_raw, loopback_egress_policy, percent_encode_url, serve,
     start_header_inspecting_origin, start_test_origin, start_test_pool,
     start_unconnected_test_pool, status_line,
 };
@@ -119,10 +117,7 @@ async fn authenticated_socks5_and_http_proxy_enforce_rfc1929_and_407() {
         proxy_auth: Some(auth),
         ..ClientListenConfig::default()
     };
-    tokio::spawn(async move {
-        let _ = run_client_listeners(pool, listen_cfg).await;
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    serve(run_client_listeners(pool, listen_cfg)).await;
 
     // 1. SOCKS5 without auth method 0x02 must be rejected with [5, 0xFF].
     {
@@ -259,23 +254,19 @@ async fn authenticated_lan_edge_proxy_enforces_407_and_preserves_ab_probes() {
     let ctrl_addr = free_addr().await;
     let auth = ProxyAuth::new("cabin", "high-entropy-cabin-secret-99").unwrap();
 
-    let pool_l = pool.clone();
-    tokio::spawn(async move {
-        let _ = run_client_listeners(
-            pool_l,
-            ClientListenConfig {
-                socks_listen: format!("0.0.0.0:{socks_port}"),
-                http_listen: format!("0.0.0.0:{http_port}"),
-                accel_listen: Some(format!("0.0.0.0:{accel_port}")),
-                control_listen: Some(ctrl_addr.to_string()),
-                proxy_auth: Some(auth),
-                probe_egress_policy: loopback_policy,
-                ..ClientListenConfig::default()
-            },
-        )
-        .await;
-    });
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    serve(run_client_listeners(
+        pool.clone(),
+        ClientListenConfig {
+            socks_listen: format!("0.0.0.0:{socks_port}"),
+            http_listen: format!("0.0.0.0:{http_port}"),
+            accel_listen: Some(format!("0.0.0.0:{accel_port}")),
+            control_listen: Some(ctrl_addr.to_string()),
+            proxy_auth: Some(auth),
+            probe_egress_policy: loopback_policy,
+            ..ClientListenConfig::default()
+        },
+    ))
+    .await;
 
     let accel_connect: SocketAddr = format!("127.0.0.1:{accel_port}").parse().unwrap();
     let target_url = format!("http://{origin_addr}/nostore");
@@ -367,6 +358,7 @@ async fn authenticated_lan_edge_proxy_enforces_407_and_preserves_ab_probes() {
 
     // 5. Direct unauthenticated pinned Edge probe fails cleanly instead of treating 407 as success.
     let parsed_target = ParsedProbeUrl {
+        https: false,
         host: origin_addr.ip().to_string(),
         port: origin_addr.port(),
         path: "/nostore".to_string(),
@@ -469,11 +461,7 @@ async fn lan_share_status_and_credentials_require_auth_and_scrub_bundle() {
         ..ClientListenConfig::default()
     };
 
-    let pool_clone = pool.clone();
-    tokio::spawn(async move {
-        let _ = run_client_listeners(pool_clone, listen_cfg).await;
-    });
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    serve(run_client_listeners(pool.clone(), listen_cfg)).await;
 
     // 1. Unauthenticated public routes must not leak proxy credentials or control token.
     for path in ["/", "/health", "/proxy.pac"] {
@@ -619,10 +607,7 @@ async fn lan_share_status_and_credentials_require_auth_and_scrub_bundle() {
         control_listen: Some(ctrl_addr_local.to_string()),
         ..ClientListenConfig::default()
     };
-    tokio::spawn(async move {
-        let _ = run_client_listeners(pool, local_cfg).await;
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    serve(run_client_listeners(pool, local_cfg)).await;
 
     let local_status = String::from_utf8_lossy(
         &http_get_raw(
@@ -680,11 +665,7 @@ async fn lan_share_ip_detection_and_empty_fallback_require_auth() {
         control_auth_token: Some(control_token.to_string()),
         ..ClientListenConfig::default()
     };
-    let pool_clone = pool.clone();
-    tokio::spawn(async move {
-        let _ = run_client_listeners(pool_clone, cfg_with_ips).await;
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    serve(run_client_listeners(pool.clone(), cfg_with_ips)).await;
 
     for path in ["/", "/health", "/proxy.pac"] {
         let resp = String::from_utf8_lossy(
@@ -771,10 +752,7 @@ async fn lan_share_ip_detection_and_empty_fallback_require_auth() {
         control_auth_token: Some(control_token.to_string()),
         ..ClientListenConfig::default()
     };
-    tokio::spawn(async move {
-        let _ = run_client_listeners(pool, cfg_no_lan).await;
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    serve(run_client_listeners(pool, cfg_no_lan)).await;
 
     let fb_status = String::from_utf8_lossy(
         &http_get_raw(
@@ -833,22 +811,19 @@ async fn authenticated_http_and_edge_proxies_never_leak_proxy_credentials_to_ori
     let http_port = free_addr().await.port();
     let accel_port = free_addr().await.port();
 
-    tokio::spawn(async move {
-        let _ = run_client_listeners(
-            pool,
-            ClientListenConfig {
-                socks_listen: format!("0.0.0.0:{socks_port}"),
-                http_listen: format!("0.0.0.0:{http_port}"),
-                accel_listen: Some(format!("0.0.0.0:{accel_port}")),
-                control_listen: None,
-                proxy_auth: Some(auth),
-                probe_egress_policy: loopback_policy,
-                ..ClientListenConfig::default()
-            },
-        )
-        .await;
-    });
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    serve(run_client_listeners(
+        pool,
+        ClientListenConfig {
+            socks_listen: format!("0.0.0.0:{socks_port}"),
+            http_listen: format!("0.0.0.0:{http_port}"),
+            accel_listen: Some(format!("0.0.0.0:{accel_port}")),
+            control_listen: None,
+            proxy_auth: Some(auth),
+            probe_egress_policy: loopback_policy,
+            ..ClientListenConfig::default()
+        },
+    ))
+    .await;
 
     let http_proxy_addr: SocketAddr = format!("127.0.0.1:{http_port}").parse().unwrap();
     let accel_proxy_addr: SocketAddr = format!("127.0.0.1:{accel_port}").parse().unwrap();
