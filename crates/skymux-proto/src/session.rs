@@ -40,6 +40,9 @@ const ACK_EVERY: usize = 64 * 1024;
 /// A stream that was quiet for this long starts over as a new one, because a connection that
 /// loaded a video a minute ago may be loading a page now.
 const QUIET: Duration = Duration::from_secs(1);
+/// Frames that may wait to be sent or acknowledged. Far more than any link holds, so the other end
+/// takes them without ever acknowledging one.
+const MAX_UNACKNOWLEDGED: usize = 64 * 1024;
 /// How often a stream held up by its session's memory looks again.
 const MEMORY_POLL: Duration = Duration::from_millis(50);
 
@@ -214,13 +217,14 @@ impl Outbox {
     }
 
     /// Waits for the next frames to write on `lane` and adds them to `out`. Returns false once the
-    /// carrier is closed. Cancel safe.
+    /// carrier is closed, or if the other end acknowledges nothing. Cancel safe.
     pub async fn next(&self, lane: u32, out: &mut Vec<Frame>) -> bool {
         loop {
             let now = Instant::now();
             let (wake, deadline) = {
                 let mut st = self.lock();
-                if !st.lanes.contains_key(&lane) {
+                let waiting = st.items.len() + st.control.len();
+                if !st.lanes.contains_key(&lane) || waiting > MAX_UNACKNOWLEDGED {
                     return false;
                 }
                 st.fill(lane, now, self.fair, out);

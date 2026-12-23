@@ -19,11 +19,16 @@ const PIECE_TIME: Duration = Duration::from_millis(5);
 const RTT_EPOCH: Duration = Duration::from_secs(10);
 /// Rounds over which the fastest one tells the speed of the link.
 const RATE_ROUNDS: usize = 8;
-/// How much more than the link holds large transfers may have on the way, so that they find out
-/// when it gets faster, and keep it busy while some carriers wait for a lost packet.
-const BULK_GAIN: f64 = 1.75;
+/// How much of what the link holds large transfers may have on the way. More than 1 finds out when
+/// it gets faster, and keeps it busy while some carriers wait for a lost packet. It moves between
+/// these two: down while every piece of a round waited in a queue, up again when one did not.
+const MIN_GAIN: f64 = 1.0;
+const MAX_GAIN: f64 = 1.75;
 /// The same until the speed of the link is known.
 const STARTUP_GAIN: f64 = 3.0;
+/// The same for the first round of each epoch. It empties the queue, so that the lowest round trip
+/// is that of the link and not of the link plus our own queue.
+const DRAIN_GAIN: f64 = 0.75;
 pub(super) const MIN_BULK: usize = 128 * 1024;
 /// Guess at the round trip before anything was acknowledged.
 const FIRST_RTT: Duration = Duration::from_millis(600);
@@ -37,6 +42,12 @@ pub(super) struct Link {
     pub(super) newest_acked: Option<Instant>,
     pub(super) round_start: Instant,
     pub(super) round_bytes: usize,
+    /// Lowest round trip in this round. Above the lowest of all, everything waited in a queue.
+    pub(super) round_rtt: Option<Duration>,
+    /// Between `MIN_GAIN` and `MAX_GAIN`.
+    pub(super) gain: f64,
+    /// This is the first round of an epoch.
+    pub(super) draining: bool,
     /// Large transfers filled their share at some point of this round, so its rate says how fast
     /// the link is rather than how much there was to send.
     pub(super) round_full: bool,
@@ -54,6 +65,9 @@ impl Link {
             newest_acked: None,
             round_start: now,
             round_bytes: 0,
+            round_rtt: None,
+            gain: MAX_GAIN,
+            draining: false,
             round_full: false,
             rates: VecDeque::new(),
             steady_rounds: 0,
@@ -73,8 +87,10 @@ impl Link {
         if now - self.epoch_start >= RTT_EPOCH {
             self.min_rtt = [None, self.min_rtt[0]];
             self.epoch_start = now;
+            self.draining = true;
         }
         let rtt = now - sent;
+        self.round_rtt = Some(self.round_rtt.map_or(rtt, |min| min.min(rtt)));
         self.min_rtt[0] = Some(self.min_rtt[0].map_or(rtt, |min| min.min(rtt)));
         self.newest_acked = self.newest_acked.max(Some(sent));
         self.round_bytes += bytes;
@@ -84,6 +100,17 @@ impl Link {
         }
         let rate = self.round_bytes as f64 / elapsed.as_secs_f64();
         let before = self.rate();
+        let shortest = self.min_rtt();
+        let queued = self
+            .round_rtt
+            .take()
+            .is_some_and(|rtt| rtt > shortest + (shortest / 8).max(PIECE_TIME));
+        if queued {
+            self.gain = (self.gain * 0.85).max(MIN_GAIN);
+        } else if self.round_full {
+            self.gain = (self.gain + 0.1).min(MAX_GAIN);
+        }
+        self.draining = false;
         // A transfer that starts after a pause would otherwise look slow.
         if self.round_full || rate > before {
             self.rates.push_back(rate);
@@ -120,8 +147,10 @@ impl Link {
         let fits = self.rate() * (self.min_rtt() + PIECE_TIME).as_secs_f64();
         let gain = if self.steady_rounds < 3 {
             STARTUP_GAIN
+        } else if self.draining {
+            DRAIN_GAIN
         } else {
-            BULK_GAIN
+            self.gain
         };
         ((fits * gain) as usize).max(MIN_BULK)
     }

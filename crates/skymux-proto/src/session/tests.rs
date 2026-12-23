@@ -280,3 +280,18 @@ async fn carrier_the_other_end_hears_nothing_from_is_avoided_until_it_speaks() {
     third.write(body(5000).into()).unwrap();
     assert!(!all_from(&outbox, 0).await.is_empty());
 }
+
+#[tokio::test]
+async fn an_end_that_acknowledges_nothing_cannot_fill_memory() {
+    let outbox = Outbox::new(1 << 24, true);
+    outbox.open_lane(1);
+    let mut out = Vec::new();
+    for sid in 0..=MAX_UNACKNOWLEDGED as u32 {
+        outbox.send(Frame::rst(sid));
+        if sid % 1000 == 0 {
+            assert!(outbox.next(1, &mut out).await);
+            out.clear();
+        }
+    }
+    assert!(!outbox.next(1, &mut out).await);
+}

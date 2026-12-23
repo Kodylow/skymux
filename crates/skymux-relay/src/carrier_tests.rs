@@ -8,7 +8,7 @@ use skymux_proto::{write_frame, EdgeRequest, Frame, FrameType, MAX_CHUNK_LEN, PR
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{mpsc, Mutex};
 
 /// Reads the next frame that is not an acknowledgement.
@@ -581,10 +581,17 @@ async fn carrier_evicts_stalled_stream_when_origin_stops_reading() {
 /// The client drops a carrier whose pings go unanswered for 1.6 s.
 #[tokio::test]
 async fn saturating_small_frame_upload_still_gets_timely_pongs() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let client = TcpStream::connect(listener.local_addr().unwrap())
-        .await
-        .unwrap();
+    // The kernel would let ever more of the upload wait ahead of a ping, for as long as the test
+    // lasts. With a fixed size, only the relay itself can make a ping wait long.
+    const SOCKET_BUFFER: u32 = 128 * 1024;
+    let listener = TcpSocket::new_v4().unwrap();
+    listener.set_recv_buffer_size(SOCKET_BUFFER).unwrap();
+    listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = listener.listen(1).unwrap();
+    let client = TcpSocket::new_v4().unwrap();
+    client.set_send_buffer_size(SOCKET_BUFFER).unwrap();
+    let client = client.connect(listener.local_addr().unwrap());
+    let client = client.await.unwrap();
     let (server, _) = listener.accept().await.unwrap();
     for sock in [&client, &server] {
         skymux_net::tune_tcp_stream(sock, None);
@@ -654,4 +661,39 @@ async fn client_on_another_version_is_told_the_relays_version() {
     assert_eq!(reply.payload[..], PROTO_MAGIC[..]);
     drop(client_io);
     assert!(relay.await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn data_for_an_unknown_stream_is_refused_once() {
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let relay = tokio::spawn(handle_carrier(
+        server_io,
+        build_edge_tls_config(None).unwrap(),
+        Arc::new(RelayConfig::default()),
+        Arc::new(DnsCache::new(0, 16)),
+        Arc::default(),
+        None,
+    ));
+    let (mut rd, mut wr) = tokio::io::split(client_io);
+    wr.write_all(PROTO_MAGIC).await.unwrap();
+    for i in 0..100 {
+        write_frame(&mut wr, &Frame::data(7, i, Bytes::from_static(b"x")))
+            .await
+            .unwrap();
+    }
+    write_frame(&mut wr, &Frame::ping(0, 0)).await.unwrap();
+    let mut refusals = 0;
+    let mut answered = false;
+    while let Ok(frame) =
+        tokio::time::timeout(Duration::from_millis(300), read_frame(&mut rd)).await
+    {
+        match frame.unwrap().frame_type {
+            FrameType::Rst => refusals += 1,
+            FrameType::Pong => answered = true,
+            _ => {}
+        }
+    }
+    assert!(answered);
+    assert_eq!(refusals, 1);
+    relay.abort();
 }

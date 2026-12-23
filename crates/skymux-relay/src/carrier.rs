@@ -381,7 +381,9 @@ where
                 FrameType::Data | FrameType::Fin => {
                     let sid = frame.stream_id;
                     let Some(stream) = session.get(sid) else {
+                        // One answer for each stream, however much was sent on it.
                         if !session.has_ended(sid) {
+                            session.end(sid);
                             outbox.send(Frame::rst(sid));
                         }
                         continue;
