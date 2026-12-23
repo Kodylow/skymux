@@ -176,7 +176,8 @@ the browser:
   What scripts ask for never goes to a private or loopback address, even with `--allow-private`
   or `--allow-loopback`. Otherwise any website could read the relay's private network.
 - The relay measures the browser ten times a second and ends it above 400 threads, 512 MB of
-  memory in all, or 256 MB of disk.
+  memory in all, or 256 MB of disk. Free disk space is shared, so a page that uses it up can also
+  end the browsers of others at that moment. Their pages then open without scripts.
 
 What a page gains by taking the browser over is that page and what its scripts could ask for
 anyway. A flaw in the kernel's own code could still let it out, and only the listed system calls

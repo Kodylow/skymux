@@ -11,9 +11,14 @@ use std::io::{PipeReader, PipeWriter, Read};
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::{RwLock, RwLockReadGuard};
 
-fn program() -> Option<PathBuf> {
-    std::env::var_os("SKYMUX_TEST_BROWSER").map(PathBuf::from)
+/// Held alone by the test that fills the disk, which would end every other browser as well.
+static DISK: RwLock<()> = RwLock::const_new(());
+
+async fn program() -> Option<(PathBuf, RwLockReadGuard<'static, ()>)> {
+    let program = std::env::var_os("SKYMUX_TEST_BROWSER")?;
+    Some((program.into(), DISK.read().await))
 }
 
 /// Serves `files` by path, and records the requests.
@@ -79,7 +84,9 @@ async fn rendered(program: &Path, url: &Url) -> Result<Rendered> {
 
 #[tokio::test]
 async fn a_page_made_by_scripts_becomes_plain_html() {
-    let Some(program) = program() else { return };
+    let Some((program, _disk)) = program().await else {
+        return;
+    };
     let app = r#"
         import { word } from "/word.js";
         const sheet = new CSSStyleSheet();
@@ -138,7 +145,9 @@ async fn a_page_made_by_scripts_becomes_plain_html() {
 
 #[tokio::test]
 async fn a_page_cannot_reach_what_the_relay_may_not() {
-    let Some(program) = program() else { return };
+    let Some((program, _disk)) = program().await else {
+        return;
+    };
     let script = r#"
         const tried = async (name, attempt) => {
             let result = "reached";
@@ -166,7 +175,9 @@ async fn a_page_cannot_reach_what_the_relay_may_not() {
 
 #[tokio::test]
 async fn scripts_get_no_private_answers_even_where_the_relay_may() {
-    let Some(program) = program() else { return };
+    let Some((program, _disk)) = program().await else {
+        return;
+    };
     let script = r#"
         let result = "read it";
         try { await fetch("/secret"); } catch { result = "was refused"; }
@@ -183,7 +194,9 @@ async fn scripts_get_no_private_answers_even_where_the_relay_may() {
 
 #[tokio::test]
 async fn redirects_and_more_requests_than_run_at_once_are_followed() {
-    let Some(program) = program() else { return };
+    let Some((program, _disk)) = program().await else {
+        return;
+    };
     let script = r#"
         const headers = { Authorization: "Bearer key" };
         const moved = await fetch("/moved", { headers });
@@ -204,7 +217,9 @@ async fn redirects_and_more_requests_than_run_at_once_are_followed() {
 
 #[tokio::test]
 async fn a_page_that_never_finishes_is_ended() {
-    let Some(program) = program() else { return };
+    let Some((program, _disk)) = program().await else {
+        return;
+    };
     let (url, _) = site(&[(
         "/",
         "text/html",
@@ -224,7 +239,9 @@ async fn a_relay_without_a_working_browser_goes_on() {
     };
     let broken = prepare(config("/no/such/browser".into())).await;
     assert_eq!(broken.express_browser, None);
-    let Some(program) = program() else { return };
+    let Some((program, _disk)) = program().await else {
+        return;
+    };
     let working = prepare(config(program.clone())).await;
     assert_eq!(working.express_browser, Some(program));
 }
@@ -261,6 +278,7 @@ fn a_browser_that_takes_too_much_is_ended() {
     if !Path::new(PYTHON).exists() {
         return;
     }
+    let _disk = DISK.blocking_write();
     let many_processes = r#"
 import os, time
 for _ in range(1000):
@@ -295,6 +313,7 @@ fn the_jail_holds() {
     if !Path::new(PYTHON).exists() {
         return;
     }
+    let _disk = DISK.blocking_read();
     let secret = std::env::temp_dir().join(format!("skymux-secret-{}", std::process::id()));
     std::fs::write(&secret, "secret").unwrap();
     let script = r#"
@@ -346,7 +365,9 @@ tried("device", lambda: os.mknod("device", 0o60600, os.makedev(254, 0)))
 
 #[tokio::test]
 async fn a_page_that_takes_all_memory_is_ended() {
-    let Some(program) = program() else { return };
+    let Some((program, _disk)) = program().await else {
+        return;
+    };
     let script = "const all = []; for (;;) all.push(new Uint8Array(16 << 20).fill(1));";
     let page = format!(
         "<body>{}<script>{script}</script></body>",
