@@ -260,7 +260,7 @@ impl RecvHalf {
 }
 
 /// What one round trip delivered.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Round {
     per_rtt: f64,
     /// Whether data stopped for as long as resending a lost packet takes.
@@ -292,11 +292,7 @@ impl Default for WindowTuner {
     fn default() -> Self {
         Self {
             target: DEFAULT_STREAM_WINDOW,
-            // Holds the starting window until real rounds replace it.
-            recent: [Round {
-                per_rtt: f64::from(DEFAULT_STREAM_WINDOW) / 2.0,
-                paused: false,
-            }; TUNER_ROUNDS],
+            recent: [Round::default(); TUNER_ROUNDS],
             next: 0,
             round_start: None,
             round_bytes: 0,
@@ -340,8 +336,11 @@ impl WindowTuner {
         } else {
             0.0
         };
-        self.target =
-            ((best * gain * (1.0 + repair)) as u32).clamp(MIN_RECV_WINDOW, MAX_RECV_WINDOW);
+        // Shrink gradually, because the first rounds of a transfer say little about the link. Start
+        // at once, though: on a slow link the first window holds seconds of data.
+        self.target = ((best * gain * (1.0 + repair)) as u32)
+            .max(self.target / 4 * 3)
+            .clamp(MIN_RECV_WINDOW, MAX_RECV_WINDOW);
         self.round_start = Some(now);
         self.round_bytes = 0;
         self.longest_pause = Duration::ZERO;
@@ -473,11 +472,23 @@ mod tests {
     }
 
     #[test]
+    fn first_window_soon_shrinks_on_a_slow_link() {
+        let mut tuner = WindowTuner::default();
+        let mut now = Instant::now();
+        tuner.consume(0, RTT, now);
+        // 2.5 Mbps over 600 ms.
+        for _ in 0..4 {
+            smooth_round(&mut tuner, &mut now, 187_500);
+        }
+        assert!(tuner.target().abs_diff(375_000) < 1000);
+    }
+
+    #[test]
     fn window_shrinks_once_the_link_stays_slower() {
         let mut tuner = WindowTuner::default();
         let mut now = Instant::now();
         tuner.consume(0, RTT, now);
-        for (rounds, link) in [(10, 1_500_000), (TUNER_ROUNDS, 200_000)] {
+        for (rounds, link) in [(10, 1_500_000), (TUNER_ROUNDS + 8, 200_000)] {
             for _ in 0..rounds {
                 smooth_round(&mut tuner, &mut now, link);
             }
