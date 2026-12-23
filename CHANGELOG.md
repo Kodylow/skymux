@@ -1,0 +1,150 @@
+# Changelog
+
+What changed for people who use SkyMux. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
+command-line options, the relay protocol or the C interface; a patch version won't.
+
+## [0.7.0] - Unreleased
+
+### Added
+
+- The relay serves the SkyMux landing page at `/`, with interactive previews of the Android and
+  Mac apps.
+- Every release archive includes the licences of the open-source libraries SkyMux is built from.
+
+### Changed
+
+- A paused or slow download no longer holds up everything else on its connection, and pages open
+  sooner while a large download runs.
+- The relay protocol changed. Update the relay and every device together; if they don't match, the
+  device reports it.
+- The Flight Deck demo moved from `/` to `/flight-deck`.
+- Building from source needs Rust 1.88 or newer. Earlier versions already failed to build the
+  locked dependencies; the requirement is now stated.
+- `skymux --version` and diagnostic reports show the release version. Every earlier release
+  reported 0.1.0.
+
+## [0.6.8] - 2026-11-29
+
+### Added
+
+- A Mac app download: `SkyMux.app` for Apple Silicon, with the `skymux` command inside.
+- A landing page.
+
+### Known issues
+
+- The Android and Mac apps in this release show their version as 0.6.7.
+
+## [0.6.7] - 2026-11-29
+
+### Changed
+
+- Direct Mode is the main switch on Android and Mac, and needs no relay. Turbo Boost, which uses a
+  relay, is optional.
+
+### Added
+
+- SkyMux notices a lagging connection and suggests turning on Turbo Boost.
+
+## [0.6.6] - 2026-11-29
+
+### Changed
+
+- Setting up a relay on Mac and Android no longer needs copying and pasting.
+
+### Fixed
+
+- Twelve bugs in billing, the relay and the Android app.
+
+## [0.6.5] - 2026-11-29
+
+### Security
+
+- Closed billing flaws, including replayed requests.
+
+### Fixed
+
+- Android build errors, and a clearer first-run setup.
+
+## [0.6.4] - 2026-11-29
+
+Tagged, but never published as a download.
+
+### Added
+
+- An optional paid relay with anonymous accounts, alongside the free option of running your own.
+
+## [0.6.3] - 2026-11-29
+
+### Added
+
+- Shake the phone to send an anonymised bug report. Crashes are captured too.
+
+## [0.6.2] - 2026-11-29
+
+### Fixed
+
+- The Android app loads on Android 15 and later devices that use 16 KB memory pages.
+- Screenshots work inside the Android app.
+
+## [0.6.1] - 2026-11-29
+
+### Added
+
+- New app and notification icons, a dark theme, and signed Android releases.
+
+## [0.6.0] - 2026-11-29
+
+### Added
+
+- Direct Mode, which speeds up connections without a relay.
+- Automatic detection of the airline and satellite provider.
+- A live speed test comparing SkyMux with a plain connection.
+
+## [0.5.0] - 2026-11-29
+
+### Added
+
+- Pair a phone with a relay using a one-time 6-digit code or a `skymux://pair` link.
+
+## [0.4.2] - 2026-11-29
+
+### Changed
+
+- Redesigned the Android app around a single switch.
+
+### Fixed
+
+- Saving a pairing, and crashes when the Android VPN started.
+- Proxy credentials with leading whitespace in the header are stripped before a request reaches a
+  website.
+
+## [0.4.1] - 2026-11-29
+
+### Added
+
+- The Flight Deck shows the credentials and steps for sharing the proxy with other devices.
+
+### Fixed
+
+- 16 KB memory page alignment in the Android library.
+
+## [0.4.0] - 2026-11-29
+
+First release with Android downloads.
+
+[0.7.0]: https://github.com/Kodylow/skymux/compare/v0.6.8...main
+[0.6.8]: https://github.com/Kodylow/skymux/compare/v0.6.7...v0.6.8
+[0.6.7]: https://github.com/Kodylow/skymux/compare/v0.6.6...v0.6.7
+[0.6.6]: https://github.com/Kodylow/skymux/compare/v0.6.5...v0.6.6
+[0.6.5]: https://github.com/Kodylow/skymux/compare/v0.6.4...v0.6.5
+[0.6.4]: https://github.com/Kodylow/skymux/compare/v0.6.3...v0.6.4
+[0.6.3]: https://github.com/Kodylow/skymux/compare/v0.6.2...v0.6.3
+[0.6.2]: https://github.com/Kodylow/skymux/compare/v0.6.1...v0.6.2
+[0.6.1]: https://github.com/Kodylow/skymux/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/Kodylow/skymux/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/Kodylow/skymux/compare/v0.4.2...v0.5.0
+[0.4.2]: https://github.com/Kodylow/skymux/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/Kodylow/skymux/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/Kodylow/skymux/releases/tag/v0.4.0
