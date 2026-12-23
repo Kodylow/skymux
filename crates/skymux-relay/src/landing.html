@@ -61,6 +61,7 @@ section>h2+*{margin-top:24px}
 details{border-bottom:1px solid var(--line)}
 summary{cursor:pointer;font-weight:600;padding:16px 0}
 details p{padding-bottom:16px;max-width:680px}
+ol{margin:8px 0;padding-left:20px}li{margin-bottom:8px}
 .card details{border:0;margin-top:8px}.card summary{padding:12px 0}
 footer{display:flex;flex-wrap:wrap;gap:0 24px;border-top:1px solid var(--line);padding:24px 0 48px}
 footer a{display:flex;align-items:center;min-height:44px}
@@ -83,6 +84,7 @@ footer a{display:flex;align-items:center;min-height:44px}
     <p class="lead muted">SkyMux is a free app for Android and Mac. Join the plane’s Wi‑Fi, turn SkyMux on, and it works around the stalls that leave pages hanging.</p>
     <a id="get" class="btn main" href="#download">Download free</a>
     <p id="why" class="small muted">No account. No email. Install it before you fly.</p>
+    <div id="next" role="status"></div>
   </div>
   <div class="phone" role="group" aria-label="Try the SkyMux switch">
     <p class="small muted">Try it</p>
@@ -109,11 +111,11 @@ footer a{display:flex;align-items:center;min-height:44px}
   <h2 id="h-get">Download SkyMux</h2>
   <div class="two">
     <div class="card"><h3>Android</h3><p class="muted">Android 10 or newer. 11 MB.</p>
-      <a class="btn" id="android" href="https://github.com/Kodylow/skymux/releases/download/v0.6.8/skymux-v0.6.8-android-release.apk">Download for Android</a>
-      <details><summary>Opening it the first time</summary><p class="muted">Open the downloaded file. If Android asks, allow your browser to install apps. Then allow the VPN request, which is how SkyMux handles your phone’s traffic.</p></details></div>
+      <a class="btn" id="android" href="/download/skymux-android.apk">Download for Android</a>
+      <details><summary>Opening it the first time</summary><ol class="muted"><li>Open the file from your notifications or Downloads.</li><li>If Android asks, allow your browser to install apps, then go back and tap Install.</li><li>Open SkyMux, turn it on, and allow the VPN request. That is how it handles your phone’s traffic.</li></ol></details></div>
     <div class="card"><h3>Mac</h3><p class="muted">macOS 13 or newer, with Apple silicon (M1 or later). 5 MB.</p>
-      <a class="btn" id="mac" href="https://github.com/Kodylow/skymux/releases/download/v0.6.8/skymux-v0.6.8-macos-arm64.zip">Download for Mac</a>
-      <details><summary>Opening it the first time</summary><p class="muted">Unzip it and move SkyMux to Applications. Apple has not checked this app yet, so macOS blocks the first launch. Go to System Settings, Privacy &amp; Security, and choose Open Anyway.</p></details></div>
+      <a class="btn" id="mac" href="/download/skymux-macos-arm64.zip">Download for Mac</a>
+      <details><summary>Opening it the first time</summary><ol class="muted"><li>Open the zip file, then move SkyMux to Applications.</li><li>Open SkyMux. Apple has not checked this app yet, so macOS blocks it the first time.</li><li>Go to System Settings, Privacy &amp; Security, and choose Open Anyway.</li></ol></details></div>
   </div>
   <p class="small muted" style="margin-top:16px">There is no iPhone or Windows app yet. On Linux, <a href="https://github.com/Kodylow/skymux#readme">build the command line tool</a>. <a href="https://github.com/Kodylow/skymux/releases">All downloads</a></p>
 </section>
@@ -145,8 +147,12 @@ const pick = /Android/.test(ua) ? 'android' : /Mac/.test(ua) && !ios ? 'mac' : '
 if (pick) {
   $('get').href = $(pick).href;
   $('get').textContent = $(pick).textContent;
-  // Show the first-launch steps while the file downloads.
-  $('get').onclick = () => { const d = $(pick).nextElementSibling; d.open = true; d.scrollIntoView({ block: 'center' }); };
+  // Show the next steps in place while the file downloads.
+  $('get').onclick = () => {
+    if ($('next').childElementCount) return;
+    $('why').textContent = 'Downloading. You can leave this page open. Next:';
+    $('next').append($(pick).nextElementSibling.querySelector('ol').cloneNode(true));
+  };
 }
 if (pick === 'mac') $('why').textContent = 'Free, for Macs with Apple silicon. No account. No email.';
 if (ios) $('why').textContent = 'There is no iPhone or iPad app yet. SkyMux runs on Android and Mac.';
