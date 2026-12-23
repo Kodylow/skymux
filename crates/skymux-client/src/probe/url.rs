@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedProbeUrl {
+    pub https: bool,
     pub host: String,
     pub port: u16,
     pub path: String,
@@ -18,15 +19,23 @@ impl ParsedProbeUrl {
         } else {
             self.host.clone()
         };
-        if self.port == 80 {
+        if self.port == default_port(self.https) {
             host_fmt
         } else {
             format!("{host_fmt}:{}", self.port)
         }
     }
 
+    pub fn scheme(&self) -> &'static str {
+        if self.https {
+            "https"
+        } else {
+            "http"
+        }
+    }
+
     pub fn canonical_url(&self) -> String {
-        format!("http://{}{}", self.host_header(), self.path)
+        format!("{}://{}{}", self.scheme(), self.host_header(), self.path)
     }
 
     pub fn resolve_redirect(&self, location: &str) -> std::result::Result<Self, ProbeError> {
@@ -41,11 +50,17 @@ impl ParsedProbeUrl {
                 "invalid control or whitespace character in redirect Location".to_string(),
             ));
         }
-        if loc.len() >= 7 && loc[..7].eq_ignore_ascii_case("http://") {
-            return parse_probe_url(loc);
+        if split_scheme(loc).is_some() {
+            let next = parse_probe_url(loc)?;
+            if self.https && !next.https {
+                return Err(ProbeError::Blocked(
+                    "redirect from https to http blocked by probe policy".to_string(),
+                ));
+            }
+            return Ok(next);
         }
         if let Some(rest) = loc.strip_prefix("//") {
-            return parse_probe_url(&format!("http://{rest}"));
+            return parse_probe_url(&format!("{}://{rest}", self.scheme()));
         }
         if loc.contains("://") {
             return Err(ProbeError::Blocked(
@@ -64,10 +79,31 @@ impl ParsedProbeUrl {
             format!("{dir}{loc_no_frag}")
         };
         Ok(Self {
+            https: self.https,
             host: self.host.clone(),
             port: self.port,
             path: new_path,
         })
+    }
+}
+
+fn default_port(https: bool) -> u16 {
+    if https {
+        443
+    } else {
+        80
+    }
+}
+
+/// Split an `http://` or `https://` URL into whether it is https and what follows.
+fn split_scheme(url: &str) -> Option<(bool, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    if scheme.eq_ignore_ascii_case("https") {
+        Some((true, rest))
+    } else if scheme.eq_ignore_ascii_case("http") {
+        Some((false, rest))
+    } else {
+        None
     }
 }
 
@@ -132,12 +168,9 @@ pub fn parse_probe_url(url: &str) -> std::result::Result<ParsedProbeUrl, ProbeEr
         ));
     }
     let no_frag = url.split('#').next().unwrap_or(url);
-    if no_frag.len() < 7 || !no_frag[..7].eq_ignore_ascii_case("http://") {
-        return Err(ProbeError::BadRequest(
-            "probe url must start with http://".to_string(),
-        ));
-    }
-    let rest = &no_frag[7..];
+    let (https, rest) = split_scheme(no_frag).ok_or_else(|| {
+        ProbeError::BadRequest("probe url must start with https:// or http://".to_string())
+    })?;
     let split_idx = rest.find(['/', '?']);
     let (authority, path) = match split_idx {
         Some(idx) => {
@@ -172,7 +205,7 @@ pub fn parse_probe_url(url: &str) -> std::result::Result<ParsedProbeUrl, ProbeEr
             .map_err(|_| ProbeError::BadRequest("invalid IPv6 address in probe url".into()))?;
         let rem = &after_bracket[end + 1..];
         let port = if rem.is_empty() {
-            80u16
+            default_port(https)
         } else if let Some(port_str) = rem.strip_prefix(':') {
             let p = port_str
                 .parse::<u16>()
@@ -205,7 +238,7 @@ pub fn parse_probe_url(url: &str) -> std::result::Result<ParsedProbeUrl, ProbeEr
         }
         (h.to_string(), p)
     } else {
-        (authority.to_string(), 80u16)
+        (authority.to_string(), default_port(https))
     };
 
     if host.is_empty()
@@ -218,7 +251,12 @@ pub fn parse_probe_url(url: &str) -> std::result::Result<ParsedProbeUrl, ProbeEr
         ));
     }
 
-    Ok(ParsedProbeUrl { host, port, path })
+    Ok(ParsedProbeUrl {
+        https,
+        host,
+        port,
+        path,
+    })
 }
 
 pub(crate) fn parse_probe_query(
