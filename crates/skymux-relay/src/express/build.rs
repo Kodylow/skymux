@@ -85,7 +85,7 @@ impl Loader {
             let raw = self.origin.fetch(&req, usize::MAX).await;
             let raw = raw.map_err(|(status, _)| {
                 match status {
-                    403 => "The relay does not connect to that address.",
+                    403 => "The SkyMux server does not connect to that address.",
                     504 => "The site took too long to answer.",
                     _ => "The site could not be reached.",
                 }
@@ -174,7 +174,7 @@ pub(super) async fn build(
         std::io::Result::Ok((out, text))
     });
     let Some(Ok((mut out, text))) = compressed.await else {
-        return Err(failed("The relay could not prepare this page."));
+        return Err(failed("The SkyMux server could not prepare this page."));
     };
     sink.push(text);
     sink.text_done();

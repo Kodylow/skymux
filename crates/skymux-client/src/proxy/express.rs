@@ -195,8 +195,8 @@ pub(super) async fn serve(
                     }
                     Some(ExpressReply::TurnedOff) => form_page(
                         "502 Bad Gateway",
-                        "Express is off on your relay",
-                        "Whoever runs the relay can turn it on. The full page still works.",
+                        "Express is off on the SkyMux server",
+                        "Whoever runs the server can turn it on. The full page still works.",
                         &typed,
                         Some(&url),
                     ),
@@ -310,7 +310,7 @@ async fn send_page(
         return Ok(None);
     }
     Ok(Some(ExpressReply::Failed {
-        reason: "SkyMux could not reach the relay.".to_string(),
+        reason: "The SkyMux server could not be reached.".to_string(),
     }))
 }
 

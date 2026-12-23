@@ -145,7 +145,7 @@ async fn private_networks_stay_out_of_reach() {
     let browser = Browser::new("express-egress", EgressPolicy::default()).await;
     let answer = browser.express(&format!("http://{site}/news")).await;
     assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
-    assert!(answer.contains("The relay does not connect to that address."));
+    assert!(answer.contains("The SkyMux server does not connect to that address."));
     assert!(answer.contains("Open the full page</a>"));
     assert!(requests.lock().unwrap().is_empty());
 }

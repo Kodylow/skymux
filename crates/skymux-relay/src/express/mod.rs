@@ -37,7 +37,7 @@ type PageId = [u8; 16];
 
 pub(crate) fn too_busy() -> ExpressReply {
     ExpressReply::Failed {
-        reason: "The relay is busy with other pages. Try again in a minute.".to_string(),
+        reason: "The SkyMux server is busy with other pages. Try again in a minute.".to_string(),
     }
 }
 
@@ -105,7 +105,7 @@ fn open_page(
     }
     if req.offset > 0 {
         return Err(ExpressReply::Failed {
-            reason: "The relay no longer has the rest of this page.".to_string(),
+            reason: "The SkyMux server no longer has the rest of this page.".to_string(),
         });
     }
     if pages.len() >= MAX_PAGES {
@@ -157,7 +157,7 @@ impl PageReader {
                 open_page(req, origin).map(|page| (page, offset))
             }
             Err(_) => Err(ExpressReply::Failed {
-                reason: "The relay could not read the request.".to_string(),
+                reason: "The SkyMux server could not read the request.".to_string(),
             }),
         };
         let ended = match opened {
