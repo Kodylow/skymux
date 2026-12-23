@@ -5,7 +5,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub const DEFAULT_PROBE_URL: &str = "http://1.1.1.1/cdn-cgi/trace";
+/// Uses https because a relay carries only port 443 by default.
+pub const DEFAULT_PROBE_URL: &str = "https://1.1.1.1/cdn-cgi/trace";
 pub const MAX_PROBE_ROUNDS: usize = 5;
 pub const MAX_PROBE_REDIRECTS: usize = 5;
 pub const MAX_PROBE_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
