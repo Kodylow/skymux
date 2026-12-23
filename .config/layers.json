@@ -7,15 +7,15 @@
     },
     "skymux-core": {
       "layer": "Tunnels",
-      "modules": [["config"], ["metrics"], ["redaction"], ["spki"], ["ws_io"], ["carrier", "stream"], ["pool"]]
+      "modules": [["config"], ["metrics"], ["redaction"], ["spki"], ["ws_io"], ["carrier", "stream", "pool"]]
     },
     "skymux-relay": {
       "layer": "Tunnels",
-      "modules": [["config"], ["auth"], ["ws_io"], ["dns"], ["edge"], ["stream"], ["carrier"], ["debug_reports"], ["pairing"], ["billing"], ["ws_http"]]
+      "modules": [["trusted_proxy"], ["config"], ["auth"], ["ws_io"], ["origin"], ["dns"], ["edge"], ["stream"], ["carrier"], ["debug_reports"], ["pairing"], ["billing"], ["pass_auth"], ["device_token"], ["ws_http"]]
     },
     "skymux-client": {
       "layer": "Features",
-      "modules": [["auth"], ["cache"], ["lan_share"], ["pac"], ["direct"], ["config"], ["proxy"], ["probe"], ["control"]]
+      "modules": [["auth"], ["cache"], ["lan_share"], ["pac"], ["config"], ["proxy"], ["direct"], ["probe"], ["control"]]
     },
     "skymux-eval": {
       "layer": "Products",
