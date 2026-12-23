@@ -7,102 +7,161 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ## [0.7.0] - Unreleased
 
+SkyMux is now one switch in every app, works without a relay, and says On only when pages really
+load. Relays can also send small copies of pages, and pages can be saved before a flight.
+
+### Before you update
+
+- **Update your relay and all your devices together.** The way they talk has changed, so a
+  device with an older version can't connect until you update it.
+- **Rotate the relay's token, then pair your devices again.** Every device paired before 0.7.0 holds
+  the token that controls the relay. Now each device gets its own, and you can shut one out with
+  `SKYMUX_REVOKED_DEVICES`.
+- **If you ran `skymux pair-code` without `--relay`, rotate that relay's token.** Earlier versions sent
+  it to skymux.replit.app.
+- **If your relay sits behind Replit, Caddy, Cloudflare or another HTTPS front end,** set
+  `SKYMUX_TRUSTED_PROXIES`, or all its users share one limit on sign-in attempts.
+  `GET /debug/proxy` suggests the value.
+- **Commands were renamed:** `client` is now `connect`, `relay-ws` is `relay`, and `pair-code` is
+  `pair`. The old names are gone.
+- `deploy/flight-day-setup.sh` is gone. Use `deploy/install.sh` for a relay and
+  `deploy/share-from-laptop.sh` to share a laptop's connection.
+- Relays no longer connect to port 25, which is for sending mail between servers.
+- The Android download no longer installs on Chromebooks or emulators with Intel or AMD chips.
+- Building from source needs Rust 1.88 or newer, and 1.91 for the phone library.
+
 ### Added
 
-- Android: a browser inside the app that loads the page you are likely to open next while you read.
-  It forgets history, sign-ins and cookies when you close it.
-- An extension for Chrome and Edge that loads the page you are likely to open next while you read.
-  Pages stay encrypted all the way to the site. It shows the data it used and has an off switch.
-- Set up your own relay with one command. It gets its own HTTPS certificate, needs no domain name,
-  and ends with a pairing code. Run it again to upgrade without pairing your devices again.
-- Android: when your server refuses a 6-digit code, the app says whether the code is wrong, expired,
-  already used or cancelled.
-- Android: share a link and choose "Save for the flight", then open, update or remove saved pages from
-  Express pages on the home screen.
-- Android: share a link to SkyMux and choose "Open in Express", or use Express pages on the home screen
-  when your server allows them.
-- Express pages: open `http://127.0.0.1:8080/` and type an address, and the relay loads that page on
-  the ground and sends one small copy, text first. The relay can read pages opened this way, and
-  only those, so it must be started with `--express-pages`.
-- Save pages for the flight: `http://127.0.0.1:8080/` and every Express page can save a page on this
-  device. It then opens at once, even without Wi-Fi or a relay, and SkyMux loads only what changed.
-- Express opens pages that are blank without scripts, when the relay has a browser to run them
-  (`--express-browser`), and shows more of a page's images and text.
-- The relay serves the SkyMux landing page at `/`, with interactive previews of the Android and
-  Mac apps.
-- `SKYMUX_TRUSTED_PROXIES` lets a relay behind an HTTPS front end limit sign-in attempts per user,
-  and `GET /debug/proxy` suggests its value to the operator.
-- The status says why SkyMux can't connect: the relay refused the pass, couldn't be reached, or
-  failed the security check.
-- `skymux record`, and "Record this Wi-Fi" in the Android app, measure a flight's Wi-Fi in about a
-  minute: delay, lost packets, speed, blocked ports and whether UDP works. They need no relay, and
-  the results stay on the device until you share them.
-- The dashboard has a box that opens a page in Express, in a new tab.
-- The Mac app says why a pairing code was refused: unknown, expired, used or cancelled.
-- The Mac app opens a page in Express from its menu, and "Open in Express" in the Services menu
-  opens a link from any app.
+**Express pages**
+
+- The relay loads a page on the ground and sends one small copy, text first, with images small at
+  first and then sharp. Open `http://127.0.0.1:8080/` and type an address. The relay can read pages
+  opened this way, and only those, so it must be started with `--express-pages`.
+- Save pages for the flight. A saved page opens at once, even without Wi-Fi or a relay, and SkyMux
+  loads only what changed. This works on computers and Android.
+- Pages that are blank without scripts open too, when the relay has a browser to run them
+  (`--express-browser`).
+- "Open in Express" is in Android's share menu, Safari's share sheet on iPhone, the Mac's menu and
+  Services, and the dashboard.
+
+**Read ahead**
+
+- An extension for Chrome and Edge loads the page you are likely to open next while you read. Pages
+  stay encrypted all the way to the site. It shows the data it used and has an off switch.
+- The Android app has a small browser that does the same. It forgets history, sign-ins and cookies
+  when you close it.
+
+**Android**
+
+- SkyMux offers to turn on when you join a plane's Wi-Fi, and can do it by itself on every flight if
+  you choose. It turns off after landing. There is also a Quick Settings tile.
+- "Record this Wi-Fi", and `skymux record` on computers, measure a flight's Wi-Fi in about a minute:
+  delay, lost packets, speed, blocked ports and whether UDP works. They need no relay, and the
+  results stay on the device until you share them.
+
+**Computers**
+
+- `skymux connect` is the one command to turn SkyMux on. It uses your saved relay, a 6-digit code or
+  a pairing link, or runs without a relay. It says when the relay stops answering and when it is
+  back. `skymux forget` removes the saved relay.
 - `skymux connect --whole-mac` sends all of a Mac's traffic through SkyMux and puts the Mac's own
   proxy settings back when SkyMux stops.
-- `skymux connect` says when the relay stops answering and when it is back.
-- The iPhone app opens Express pages from its main screen while Boost is on, and "Open in Express" in
-  Safari's share sheet opens the page you are on.
+- Direct Mode has the same dashboard, speed check, problem report and Wi-Fi sharing as a relay
+  connection.
+
+**Relays**
+
+- Set up your own relay with one command. It gets its own HTTPS certificate, needs no domain name,
+  and ends with a pairing code. Run it again to upgrade without pairing your devices again.
+- The website has a privacy policy page, shown once `SKYMUX_SUPPORT_EMAIL` is set.
+- Monthly passes can be cancelled. The time already paid for is kept.
 - Every release archive includes the licences of the open-source libraries SkyMux is built from.
-- Direct Mode on a computer has the same dashboard, speed check, problem report and Wi-Fi sharing
-  as a relay connection.
 
 ### Changed
+
+**Everywhere**
+
+- The apps, the dashboard and the website are rebuilt around one switch and one sentence about what
+  is happening. On means a real page got through. If the plane's Wi-Fi needs a sign-in, SkyMux says
+  so.
+- The speed check shows both times, and says so when SkyMux isn't helping.
+- Downloads, uploads and pages use all relay connections at once, so a lost packet on one no longer
+  slows the others. Pages go ahead of large files.
+- When SkyMux can't connect, it says why: the relay refused the pass, couldn't be reached, or failed
+  the security check. A refused pairing code is unknown, expired, already used or cancelled.
+- In Direct Mode, another connection to a site you just used starts sooner. First visits are not
+  faster.
+
+**Phones**
 
 - On Android, SkyMux now covers every app. Before, apps that ignore Android's proxy setting got no
   help. With Boost, HTTPS from every app goes through the relay, and address lookups are answered on
   the phone. Calls and other traffic go straight out.
-- On phones with Boost on, browsers stay online when the relay can't be reached, and `http://` pages
-  open. Before, both failed until you turned Boost off. Android then says "On, without Boost", and
-  Boost comes back by itself.
-- The status that apps and scripts read has the same fields in both modes, plus `mode`.
-- Problem reports survive a server restart when it has a database. They are deleted after 30 days,
-  and one can be deleted sooner by its reference.
-- Unknown addresses on the relay show a "page not found" page instead of a success message.
-- The website loads with less data, and browsers can keep its pages for ten minutes.
-- The website sends the apps itself, so a download starts sooner on slow Wi-Fi, and shows the
-  install steps while it runs.
-- The Android download is much smaller. It no longer installs on Chromebooks or emulators with
-  Intel or AMD chips.
-- A paused or slow download no longer holds up everything else on its connection, and pages open
-  sooner while a large download runs.
-- The command line is smaller. `skymux connect` replaces `client` and `direct`, `relay` also covers
-  `relay-ws`, and `pair` replaces `pair-code`. The old names are gone.
-- The relay protocol changed. Update the relay and every device together; if they don't match, the
-  device reports it.
-- A refused pairing code now says whether it is unknown, expired, already used or cancelled, and
-  one person's wrong guesses no longer cancel everyone's codes.
-- The Flight Deck demo moved from `/` to `/flight-deck`.
-- `deploy/flight-day-setup.sh` is gone. Use `deploy/install.sh` for a relay and
-  `deploy/share-from-laptop.sh` to share a laptop's connection.
-- Building from source needs Rust 1.88 or newer. Earlier versions already failed to build the
-  locked dependencies; the requirement is now stated.
-- `skymux --version` and diagnostic reports show the release version. Every earlier release
-  reported 0.1.0.
+- With Boost on, browsers stay online when the relay can't be reached, and `http://` pages open.
+  Android then says "On, without Boost", and Boost comes back by itself.
 - SkyMux checks its relay connections every 20 seconds when nothing is loading, instead of every
-  0.75 seconds, so the phone can rest.
-- On Android, SkyMux reacts as soon as the phone changes network. Turbo Boost reconnects, and
-  Direct Mode forgets addresses it looked up on the old network.
-- The iPhone app's source is rebuilt around one switch that works without a relay. It says On only
-  after a real request gets through. There is still no iPhone download.
+  0.75 seconds, so the phone can rest. It reacts as soon as the phone changes network.
+- The Android download is much smaller.
+- The iPhone app's source is rebuilt and works without a relay. There is still no iPhone download.
+
+**Computers and scripts**
+
+- `skymux doctor` needs no options, and gives a fix for each problem it finds.
+- `skymux keygen` moves old certificates aside instead of overwriting them.
+- The status that apps and scripts read has the same fields in both modes, plus `mode`.
+- The simulator, benchmarks and security checks are no longer in the `skymux` command. Build
+  `skymux-dev` from source to use them.
+
+**Relays and passes**
+
+- `/` shows the website, and the demo dashboard moved to `/flight-deck`. Unknown addresses show a
+  "page not found" page instead of a success message.
+- The website loads with less data and sends the apps itself, so a download starts sooner on slow
+  Wi-Fi.
+- A 24-hour pass starts when the payment is confirmed, not when checkout opens. Buying a second pass
+  early adds its hours. Refunds end the refunded pass. A relay sells passes only when it has a
+  database.
+- Problem reports survive a server restart when the relay has a database. They are deleted after 30
+  days, and one can be deleted sooner by its reference.
+- A relay says at startup, and in `/health`, whether it uses BBR, which matters for speed when
+  packets get lost.
 
 ### Fixed
 
-- Switching between Direct Mode and Turbo Boost while connected no longer cuts off the internet
-  while the app still says it is connected.
-- The app reports an error when another app is using the port SkyMux needs.
 - Pages opened while the plane changes satellites load instead of failing first, and SkyMux
   reconnects without a growing delay over a long flight.
-- SkyMux no longer drops working relay connections because of a single lost packet, or because a
-  slow link is busy. On very slow links that made many of a page's files fail.
-- Downloads and uploads carry on when their relay connection is lost, for example when the plane
-  changes satellites. They continue over another connection from the last byte that arrived.
-- A download that can't be finished now fails in the browser instead of looking complete.
-- Downloads, uploads and pages use all relay connections at once, so a lost packet on one of them no
-  longer slows the others. Pages go ahead of large files, whichever connection they use.
+- Downloads and uploads carry on when their relay connection is lost. They continue over another
+  connection from the last byte that arrived. A download that can't be finished fails in the browser
+  instead of looking complete.
+- SkyMux no longer drops working relay connections because of a single lost packet, or because a slow
+  link is busy. On very slow links that made many of a page's files fail.
+- A paused or slow download no longer holds up everything else on its connection.
+- Relays on Linux no longer cap download speed on long links, or drop the connection of a fast upload.
+- The Mac always gets its own network settings back, even if the app is killed.
+- Switching between Direct Mode and Turbo Boost while connected no longer cuts off the internet
+  while the app still says it is connected.
+- SkyMux reports an error when another app is using the port it needs.
+- Direct Mode opens sites whose first addresses don't answer.
+- `skymux --version` and diagnostic reports show the release version. Every earlier release reported
+  0.1.0.
+
+### Security
+
+- The optional page cache (`--accel-listen`) could give one person's copy of a page to another. It now
+  skips anything that may be personal.
+- One expired pass, or one person sending junk, can no longer lock out everyone on the same Wi-Fi.
+- A website could use Direct Mode to reach services on your own device. It can't any more.
+- Problem reports leave out pass codes, addresses, relay names and your flight.
+- New private keys can't be read by other users of the computer, not even for a moment.
+- Relays refuse more kinds of private addresses, close connections that send too slowly, and accept
+  only full-length pass codes.
+
+### Known issues
+
+- Not yet tried on a real flight. The speed improvements were measured on simulated satellite links.
+- On Android, if SkyMux crashes it stays off until you turn it on again. Your apps stay online.
+- Apple hasn't notarized the Mac app yet, so macOS blocks its first launch. The website shows how to
+  open it.
 
 ## [0.6.8] - 2026-11-29
 
