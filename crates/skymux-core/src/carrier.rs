@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::time::Instant;
+use std::time::Duration;
 
 use anyhow::{anyhow, Result};
-use skymux_proto::{Frame, FrameType};
+use skymux_proto::flow::{RecvWindow, SendCredit};
+use skymux_proto::{Frame, FrameType, SendQueue};
 use tokio::sync::{mpsc, oneshot, Mutex, MutexGuard};
+use tokio::time::Instant;
 
 use crate::metrics::CarrierSnapshot;
 use crate::pool::power::Activity;
@@ -15,15 +17,45 @@ pub(crate) struct StreamEntry {
     pub(crate) rx_tx: mpsc::Sender<StreamEvent>,
     pub(crate) open_ok: Option<oneshot::Sender<bool>>,
     pub(crate) got_first_byte: bool,
+    pub(crate) send_credit: Arc<SendCredit>,
+    pub(crate) recv_window: Arc<RecvWindow>,
+}
+
+impl Drop for StreamEntry {
+    fn drop(&mut self) {
+        // The stream is over, so a sender still waiting for credit must wake and find that out.
+        self.send_credit.close();
+    }
 }
 
 pub(crate) struct LoadState {
     pub(crate) bytes: f64,
     pub(crate) ts: Instant,
     pub(crate) ewma_rtt_ms: f64,
+    /// False until a pong arrives; before that `ewma_rtt_ms` is guessed from the dial.
+    pub(crate) rtt_sampled: bool,
+    /// Smoothed deviation of the RTT samples from `ewma_rtt_ms`.
+    pub(crate) rtt_var_ms: f64,
+    /// When the relay last showed signs of life: a frame, or a bulk upload being acknowledged.
     pub(crate) last_rx: Instant,
+    /// Most bytes ever seen acknowledged by the other end of the TCP connection.
+    pub(crate) acked_bytes: u64,
     pub(crate) pending_ping_sent: Option<Instant>,
     pub(crate) congestion_control: String,
+}
+
+impl LoadState {
+    pub(crate) fn record_rtt_sample(&mut self, sample_ms: f64) {
+        if self.rtt_sampled {
+            let off = (sample_ms - self.ewma_rtt_ms).abs();
+            self.rtt_var_ms = 0.75 * self.rtt_var_ms + 0.25 * off;
+            self.ewma_rtt_ms = 0.7 * self.ewma_rtt_ms + 0.3 * sample_ms;
+        } else {
+            self.rtt_var_ms = sample_ms / 2.0;
+            self.ewma_rtt_ms = sample_ms;
+            self.rtt_sampled = true;
+        }
+    }
 }
 
 pub struct Carrier {
@@ -36,12 +68,17 @@ pub struct Carrier {
     pub(crate) lo_tx: mpsc::Sender<Frame>,
     pub(crate) priority_scheduling: bool,
     pub(crate) streams: Mutex<HashMap<u32, StreamEntry>>,
+    pub(crate) min_rtt_ms: AtomicU32,
     pub(crate) load: Mutex<LoadState>,
     /// Traffic counted since the last [`Carrier::settle_load`].
     pub(crate) unsettled_bytes: AtomicU64,
     pub(crate) bytes_tx: Arc<AtomicU64>,
     pub(crate) bytes_rx: Arc<AtomicU64>,
     pub(crate) activity: Arc<Activity>,
+    /// Bytes of frames handed to the socket.
+    pub(crate) written_bytes: AtomicU64,
+    /// Taken when the carrier dies, because it keeps the socket open.
+    pub(crate) send_queue: std::sync::Mutex<Option<SendQueue>>,
     pub(crate) cancel_tx: Mutex<Option<oneshot::Sender<()>>>,
 }
 
@@ -52,6 +89,11 @@ impl Carrier {
 
     pub fn is_healthy(&self) -> bool {
         self.alive.load(Ordering::Relaxed) && self.healthy.load(Ordering::Relaxed)
+    }
+
+    /// The lowest round trip seen, which leaves out time spent in queues.
+    pub(crate) fn min_rtt(&self) -> Duration {
+        Duration::from_millis(u64::from(self.min_rtt_ms.load(Ordering::Relaxed)))
     }
 
     /// Counts `n` bytes of traffic without touching the clock or the load lock.
@@ -111,9 +153,24 @@ impl Carrier {
             .map_err(|_| anyhow!("carrier {} write queue closed", self.id))
     }
 
+    fn lock_send_queue(&self) -> std::sync::MutexGuard<'_, Option<SendQueue>> {
+        self.send_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Frame bytes the other end of the TCP connection has acknowledged, slightly
+    /// underestimated because TLS overhead is not counted as written.
+    pub(crate) fn acked_bytes(&self) -> Option<u64> {
+        let queued = self.lock_send_queue().as_ref()?.unacked_bytes()?;
+        let written = self.written_bytes.load(Ordering::Relaxed);
+        Some(written.saturating_sub(queued))
+    }
+
     pub async fn mark_dead(&self) {
         self.alive.store(false, Ordering::Relaxed);
         self.healthy.store(false, Ordering::Relaxed);
+        drop(self.lock_send_queue().take());
         if let Some(tx) = self.cancel_tx.lock().await.take() {
             let _ = tx.send(());
         }

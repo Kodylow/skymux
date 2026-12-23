@@ -23,3 +23,11 @@ skymux-relay.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+skymux-client.workspace = true
+skymux-core.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"

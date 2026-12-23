@@ -1,5 +1,7 @@
 name: Build macOS Menu Bar App
 
+# Version tags go through release.yml, which calls this workflow.
+#
 # On pull requests this runs only for files that behave differently on a Mac. GitHub runs just a
 # few Mac jobs at once, so building every Rust change here would hold up the ones that need it.
 # Every change to the Rust code is still built on a Mac once it reaches main.
@@ -70,8 +72,9 @@ jobs:
           cp macos/SkyMuxMenuBar/.build/release/SkyMuxMenuBar "$APP/Contents/MacOS/SkyMuxMenuBar"
           cp target/release/skymux "$APP/Contents/MacOS/skymux"
           chmod +x "$APP/Contents/MacOS/SkyMuxMenuBar" "$APP/Contents/MacOS/skymux"
+          cp THIRD_PARTY_LICENSES.md "$APP/Contents/Resources/"
 
-          VERSION="$(cargo pkgid --locked -p skymux-proto | sed 's/.*[#@]//')"
+          VERSION="$(./scripts/version.sh)"
 
           cat > "$APP/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>

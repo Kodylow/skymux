@@ -32,6 +32,16 @@ pub fn tune_tcp_stream(stream: &TcpStream, mss: Option<u32>) -> SocketTuneReport
                 mss_applied = rc == 0;
             }
         }
+        // Keep unsent data in our own queues, where urgent frames can still overtake bulk ones.
+        unsafe {
+            let _ = setsockopt_raw(
+                fd,
+                IPPROTO_TCP,
+                TCP_NOTSENT_LOWAT,
+                &MAX_UNSENT_BYTES as *const _ as *const _,
+                4,
+            );
+        }
         // Try BBR; then query what the kernel actually selected.
         let bbr = b"bbr\0";
         unsafe {
@@ -77,6 +87,10 @@ const IPPROTO_TCP: i32 = 6;
 const TCP_MAXSEG: i32 = 2;
 #[cfg(target_os = "linux")]
 const TCP_CONGESTION: i32 = 13;
+#[cfg(target_os = "linux")]
+const TCP_NOTSENT_LOWAT: i32 = 25;
+#[cfg(target_os = "linux")]
+const MAX_UNSENT_BYTES: LibcCInt = 128 * 1024;
 
 #[cfg(target_os = "linux")]
 extern "C" {
@@ -96,4 +110,48 @@ extern "C" {
         value: *mut std::ffi::c_void,
         option_len: *mut u32,
     ) -> i32;
+}
+
+/// Reads how much written data a TCP connection still has unacknowledged, which shows
+/// that the other end is alive even while a bulk upload keeps everything else waiting.
+/// Holds a duplicate of the socket, so the connection stays open until this is dropped.
+pub struct SendQueue(socket2::Socket);
+
+impl SendQueue {
+    pub fn of(stream: &TcpStream) -> std::io::Result<Self> {
+        Ok(Self(socket2::SockRef::from(stream).try_clone()?))
+    }
+
+    /// `None` where the platform does not report it.
+    pub fn unacked_bytes(&self) -> Option<u64> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use std::os::fd::AsRawFd;
+            let mut queued: libc::c_int = 0;
+            // SAFETY: the descriptor is open for as long as `self`, and SIOCOUTQ (which
+            // Linux defines as TIOCOUTQ) writes one int through the pointer.
+            let rc = unsafe { libc::ioctl(self.0.as_raw_fd(), libc::TIOCOUTQ as _, &mut queued) };
+            (rc == 0).then(|| queued.max(0) as u64)
+        }
+        #[cfg(target_vendor = "apple")]
+        {
+            use std::os::fd::AsRawFd;
+            let mut queued: libc::c_int = 0;
+            let mut len = std::mem::size_of_val(&queued) as libc::socklen_t;
+            // SAFETY: the descriptor is open for as long as `self`, and SO_NWRITE writes
+            // one int, whose size is passed in `len`.
+            let rc = unsafe {
+                libc::getsockopt(
+                    self.0.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_NWRITE,
+                    (&raw mut queued).cast(),
+                    &mut len,
+                )
+            };
+            (rc == 0).then(|| queued.max(0) as u64)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+        None
+    }
 }

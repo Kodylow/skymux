@@ -155,6 +155,27 @@ internal object FlightNotifications {
         )
     }
 
+    fun showTakenOver(context: Context) {
+        manager(context).notify(
+            ID_RESULT,
+            builder(
+                context,
+                CHANNEL_FLIGHTS,
+                context.getString(R.string.state_taken_over),
+                context.getString(R.string.state_taken_over_text),
+            )
+                .setContentIntent(openApp(context))
+                .setAutoCancel(true)
+                .setTimeoutAfter(RESULT_TIMEOUT_MS)
+                .button(
+                    context,
+                    context.getString(R.string.state_taken_over_action),
+                    QuickConnectActivity.pendingIntent(context, always = false),
+                )
+                .build(),
+        )
+    }
+
     /** Clears anything that asked the user to turn SkyMux on. */
     fun cancelOffer(context: Context) = manager(context).run {
         cancel(ID_OFFER)
