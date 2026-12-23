@@ -104,15 +104,10 @@ impl TokenBucket {
         let elapsed = now.saturating_duration_since(st.last).as_secs_f64();
         st.last = now;
         st.tokens = (st.tokens + elapsed * self.rate_bps).min(self.capacity);
-        let need = nbytes as f64;
-        if st.tokens >= need {
-            st.tokens -= need;
-            0.0
-        } else {
-            let deficit = need - st.tokens;
-            st.tokens = 0.0;
-            deficit / self.rate_bps
-        }
+        // Let the balance go negative: the debt makes later and concurrent callers queue behind
+        // this one instead of each being granted the full rate.
+        st.tokens -= nbytes as f64;
+        (-st.tokens / self.rate_bps).max(0.0)
     }
 
     async fn consume(&self, nbytes: usize) {

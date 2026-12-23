@@ -71,7 +71,7 @@ sudo python3 eval/direct_bench.py after=target/release/examples/direct_proxy
 
 ## Quick check
 
-`skymux eval-geo` tests SkyMux alone on a 600 ms, 2.5 Mbps link, with four requests per test. It has no "without SkyMux" result to compare with.
+`skymux eval-geo` runs four requests per test on a 600 ms, 2.5 Mbps link. It now also reports the same request without SkyMux and through Direct Mode; the results below are from before that was added.
 
 ```bash
 ./target/release/skymux eval-geo
