@@ -1,5 +1,8 @@
 #![cfg(target_os = "linux")]
 
+mod common;
+
+use common::free_port;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Write};
@@ -140,16 +143,6 @@ impl Drop for ProcessGuard {
             }
         }
     }
-}
-
-fn free_wildcard_port() -> u16 {
-    // Below the kernel's ephemeral range, so no outgoing connection can take the port before the
-    // demo binds it.
-    let start = std::process::id().wrapping_mul(101);
-    (0..20_000)
-        .map(|i| 10_000 + (start.wrapping_add(i) % 20_000) as u16)
-        .find(|&port| TcpListener::bind(("0.0.0.0", port)).is_ok())
-        .expect("a free port below the ephemeral range")
 }
 
 fn pid_alive(pid: u32) -> bool {
@@ -425,7 +418,7 @@ fn assert_cleaned_up(
 #[test]
 fn geo_demo_binds_ephemeral_loopback_ports_and_cleans_up_on_sigterm() {
     let workdir = TestWorkDir::new("loopback-cleanup");
-    let preview_port = free_wildcard_port();
+    let preview_port = free_port();
 
     // Hold the default control port for the whole test: geo-demo must not depend on it. If
     // something else already holds it, it is occupied either way.

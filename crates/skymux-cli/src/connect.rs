@@ -198,6 +198,8 @@ async fn run_relay_mode(
             socks_listen: args.socks_listen.clone(),
             http_listen: args.http_listen.clone(),
             control_listen: Some(args.control_listen.clone()),
+            // Its default port is often taken by a development server, and nothing here mentions it.
+            accel_listen: None,
             ..ClientListenConfig::default()
         },
     );
