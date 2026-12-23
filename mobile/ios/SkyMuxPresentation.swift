@@ -10,6 +10,12 @@ public struct SkyMuxEngineStatus: Decodable, Equatable {
     public var blackholeEvictions: Int?
     public var bytesTx = 0
     public var bytesRx = 0
+    /// Why the server can't be used. Present only while no connection to it works.
+    public var lastFailure: Failure?
+
+    public struct Failure: Decodable, Equatable {
+        public let reason: String
+    }
 
     public static func decode(_ data: Data) -> SkyMuxEngineStatus? {
         let decoder = JSONDecoder()
@@ -116,6 +122,18 @@ public struct SkyMuxIssue: Equatable {
         detail: "No healthy connection to the relay."
     )
 
+    static let serverRejected = SkyMuxIssue(
+        sentence: "Your server no longer accepts this iPhone. Connect it again with a new code.",
+        remedy: .connectServer,
+        detail: "The relay rejected the saved token."
+    )
+
+    static let serverNotTrusted = SkyMuxIssue(
+        sentence: "Boost couldn't make a secure connection to your server, so pages won't load.",
+        remedy: .turnOffBoost,
+        detail: "TLS failed, for example because of an unexpected relay certificate."
+    )
+
     static let engineSilent = SkyMuxIssue(
         sentence: "SkyMux stopped responding. Try again to restart it.",
         remedy: .tryAgain,
@@ -219,7 +237,12 @@ struct SkyMuxHomeInputs {
             return (engine?.avgRttMs ?? 0) >= Self.slowDelayMs ? .slow : .on
         }
         // The tunnel reports "connected" as soon as the engine runs, even if the server is down.
-        guard engine != nil else { return .connecting }
+        guard let engine = engine else { return .connecting }
+        switch engine.lastFailure?.reason {
+        case "pass_rejected": return .failed(.serverRejected)
+        case "tls_failed": return .failed(.serverNotTrusted)
+        default: break // The engine keeps retrying by itself, so give it time.
+        }
         if secondsWithoutServer >= Self.unreachableAfter { return .failed(.serverUnreachable) }
         guard wasHealthy else { return .connecting }
         return secondsWithoutServer >= Self.reconnectingAfter ? .reconnecting : .boost

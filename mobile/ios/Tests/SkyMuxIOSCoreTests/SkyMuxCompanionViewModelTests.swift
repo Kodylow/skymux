@@ -119,10 +119,11 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         makeModel()
     }
 
-    private func answerStatus(healthy: Int, delay: Double = 80) {
+    private func answerStatus(healthy: Int, delay: Double = 80, failure: String? = nil) {
+        let failure = failure.map { #"{"reason":"\#($0)","at_unix_ms":1}"# } ?? "null"
         tunnel.answers[.status] = Data("""
         {"live_carriers":\(healthy),"healthy_carriers":\(healthy),"target_carriers":8,"avg_rtt_ms":\(delay),
-         "hedged_failovers":0,"bytes_tx":1,"bytes_rx":2,"mode":"relay"}
+         "hedged_failovers":0,"bytes_tx":1,"bytes_rx":2,"mode":"relay","last_failure":\(failure)}
         """.utf8)
         model.refreshEngineStatus()
     }
@@ -292,6 +293,21 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         model.refreshEngineStatus()
         XCTAssertEqual(model.state, .on)
         XCTAssertNotNil(model.savedConfig, "turning Boost off must keep the server")
+    }
+
+    func testServerFailuresAreExplainedWithoutWaiting() throws {
+        try saveServer()
+        tunnel.move(to: .connected)
+        answerStatus(healthy: 0, failure: "relay_unreachable")
+        XCTAssertEqual(model.state, .connecting, "the engine is still retrying")
+        answerStatus(healthy: 0, failure: "tls_failed")
+        XCTAssertEqual(model.state, .failed(.serverNotTrusted))
+        answerStatus(healthy: 0, failure: "pass_rejected")
+        XCTAssertEqual(model.state, .failed(.serverRejected))
+        model.perform(.connectServer)
+        XCTAssertTrue(model.isConnectingServer)
+        answerStatus(healthy: 8, failure: "pass_rejected")
+        XCTAssertEqual(model.state, .boost)
     }
 
     func testShortDropsDoNotFlashReconnecting() throws {
