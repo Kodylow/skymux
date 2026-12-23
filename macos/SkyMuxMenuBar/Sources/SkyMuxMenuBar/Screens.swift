@@ -90,6 +90,12 @@ struct MainPage: View {
                 }
                 .multilineTextAlignment(.center)
                 .accessibilityElement(children: .combine)
+                if model.state == .off, let summary = model.lastTrip?.summary(now: Date()) {
+                    Text(summary)
+                        .font(.callout).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if offersBoost {
                     Button("Try Boost") { model.setBoost(true) }.buttonStyle(MainButtonStyle())
                 }
@@ -196,7 +202,7 @@ struct MainPage: View {
                 Button("Try again", action: model.restoreNetworkSettings)
             case .noPaymentYet:
                 Button("Get Boost") { model.page = .getBoost }
-            case .boostReady:
+            case .boostReady, .onPlane:
                 Button("Turn on", action: model.turnOn)
             case .expressNeedsBoost:
                 Button("Turn on Boost", action: model.turnOnBoost)
@@ -251,6 +257,10 @@ struct GetBoostPage: View {
                     .buttonStyle(QuietButtonStyle())
                 Button("Use your own server, free") { model.page = .ownServer }
                     .buttonStyle(QuietButtonStyle())
+                if let previous = model.previousServer {
+                    Button("Switch back to \(previous.name)", action: model.usePreviousServer)
+                        .buttonStyle(QuietButtonStyle())
+                }
             }
             SetupProblem(model: model)
             Text("A Flight Pass lasts 24 hours. No account. No email.")
@@ -385,6 +395,8 @@ struct SettingsPage: View {
                         .buttonStyle(TextButtonStyle())
                 }
             }
+            Toggle("Tell me when I'm on plane \(wifi)", isOn: $model.offersOnFlights)
+                .help("Each time your Mac joins \(wifi) while SkyMux is off, it asks five airline pages whether this is a flight.")
             if let server = model.boostServer { boost(server) }
             DisclosureGroup("Advanced") {
                 VStack(alignment: .leading, spacing: 8) {
@@ -434,6 +446,10 @@ struct SettingsPage: View {
                     if server.kind == .pass { model.page = .getBoost } else { model.forgetBoost() }
                 }
                 .buttonStyle(TextButtonStyle(color: server.kind == .pass ? SkyColor.accent : SkyColor.danger))
+            }
+            if let previous = model.previousServer {
+                Button("Switch back to \(previous.name)", action: model.usePreviousServer)
+                    .buttonStyle(TextButtonStyle())
             }
         }
     }

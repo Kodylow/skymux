@@ -101,6 +101,17 @@ internal object BoostSetup : LongTask<BoostSetup.State>(State.Idle) {
         }
     }
 
+    /** Goes back to the server used before this one. */
+    fun usePrevious(context: Context) {
+        if (state == State.Working) return
+        val app = context.applicationContext
+        start {
+            CredentialStore(app).usePrevious()
+            // Looked up again if that server takes a pass.
+            AppPrefs(app).passEndsAt = 0
+        }
+    }
+
     /** Updates when the saved pass ends. Says nothing if it can't. */
     fun refreshPass(context: Context, onDone: () -> Unit) {
         val app = context.applicationContext

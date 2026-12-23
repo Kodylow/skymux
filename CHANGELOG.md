@@ -7,6 +7,14 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ## [0.8.0] - Unreleased
 
+### Added
+
+- Switch back to the Boost server you used before, on Android and Mac, without a new code.
+- After a trip, Android and Mac show how long SkyMux was on and how many stuck connections it
+  replaced. This stays on your device.
+- The Mac app says so when you join plane Wi-Fi, and turns SkyMux on with one click. It asks five
+  airline pages whether you are on a flight. You can turn this off in Settings.
+
 ### Faster
 
 - **The next Express page of a site costs less.** SkyMux remembers pieces of the site's recent pages

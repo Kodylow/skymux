@@ -1,6 +1,7 @@
 import AppKit
 import SkyMuxKit
 import SwiftUI
+import UserNotifications
 
 @main
 struct SkyMuxMenuBarApp: App {
@@ -29,7 +30,7 @@ private struct MenuBarLabel: View {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     let model = AppModel()
     private var window: NSWindow?
     private var signals: [DispatchSourceSignal] = []
@@ -61,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             signals.append(source)
         }
         NSApp.servicesProvider = self
+        FlightFinder.answerClicks(with: self)
         model.launch()
         if model.isFirstLaunch {
             model.page = .welcome
@@ -87,6 +89,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func openInExpress(_ pasteboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) {
         let text = pasteboard.string(forType: .URL) ?? pasteboard.string(forType: .string) ?? ""
         Task { if await !model.openInExpress(text) { showWindow() } }
+    }
+
+    /// The only notification offers to turn SkyMux on.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
+    ) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        await MainActor.run {
+            if !model.session.isActive { model.turnOn() }
+            showWindow()
+        }
     }
 
     /// Covers Quit, Command-Q, logging out, restarting and shutting down.

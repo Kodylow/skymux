@@ -12,14 +12,17 @@ import android.net.NetworkCapabilities
 import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
+import dev.skymux.engine.EngineStatus
 import dev.skymux.engine.SkyMuxBridge
 import dev.skymux.engine.VpnRoutes
 import dev.skymux.engine.VpnState
 import dev.skymux.flight.FlightDetector
 import dev.skymux.state.AppLogBuffer
 import dev.skymux.state.CredentialStore
-import dev.skymux.state.Engine
+import dev.skymux.state.LastTrip
+import dev.skymux.state.TripMeter
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -37,6 +40,7 @@ import org.json.JSONObject
 class SkyMuxVpnService : VpnService() {
     private val worker = Executors.newSingleThreadExecutor()
     private val stopping = AtomicBoolean(false)
+    private val trip = TripMeter()
 
     /**
      * This app is excluded from its own VPN, so its default network is the real cabin Wi-Fi or
@@ -169,6 +173,9 @@ class SkyMuxVpnService : VpnService() {
 
         cfg.put("saved_pages_dir", SkyMuxBridge.savedPagesDir(this))
 
+        // Starting again replaces an engine that is already running, and its numbers with it.
+        countTrip()
+
         val rc = try {
             SkyMuxBridge.start(cfg.toString())
         } catch (t: Throwable) {
@@ -242,8 +249,13 @@ class SkyMuxVpnService : VpnService() {
             return
         }
 
+        trip.start(SystemClock.elapsedRealtime())
         VpnState.current = VpnState.State.CONNECTED
         VpnState.lastError = null
+    }
+
+    private fun countTrip() {
+        if (trip.isRunning) trip.add(EngineStatus.parse(SkyMuxBridge.statusJson()))
     }
 
     private fun tunOptions(): String {
@@ -265,6 +277,8 @@ class SkyMuxVpnService : VpnService() {
 
     private fun stopSkyMux(clearError: Boolean) {
         stopping.set(true)
+        countTrip()
+        trip.finish(SystemClock.elapsedRealtime())?.let { LastTrip(this).save(it) }
         try {
             SkyMuxBridge.stop()
         } catch (t: Throwable) {
