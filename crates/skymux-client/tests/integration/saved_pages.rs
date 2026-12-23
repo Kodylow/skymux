@@ -259,3 +259,27 @@ async fn other_sites_and_apps_cannot_use_the_list() {
     let secret = device.save(&format!("{url}?token=1")).await;
     assert!(secret.contains("This link may hold a secret"), "{secret}");
 }
+
+#[tokio::test]
+async fn update_all_brings_every_page_up_to_date() {
+    let page = |lead: &str| format!("<body><h1>{lead}</h1><p>{}</p></body>", noise(4));
+    let (device, _pool) = Device::boosted("saved-all", true).await;
+    let mut sites = Vec::new();
+    // More than the relay loads for one person at a time.
+    for _ in 0..7 {
+        let (url, site) = start_site(page("Morning")).await;
+        let answer = device.save(&url).await;
+        assert!(answer.contains("<h1>Saved for the flight</h1>"), "{answer}");
+        *site.lock().unwrap() = page("Evening");
+        sites.push(url);
+    }
+    let origin = format!("http://{}", device.http);
+    let home = device.press("/update", "", &origin).await;
+    assert!(
+        home.contains("Every saved page is up to date.") && home.matches("<li>").count() == 7,
+        "{home}"
+    );
+    for url in sites {
+        assert!(device.open(&url).await.contains("Evening"));
+    }
+}
