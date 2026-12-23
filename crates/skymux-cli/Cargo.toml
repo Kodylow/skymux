@@ -19,6 +19,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+httpdate = "1"
 qrcode = { version = "0.15.0", default-features = false }
 ring.workspace = true
 rustls.workspace = true

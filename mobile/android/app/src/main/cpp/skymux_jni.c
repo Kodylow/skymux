@@ -74,3 +74,36 @@ Java_dev_skymux_SkyMuxBridge_stop(JNIEnv *env, jobject thiz) {
     (void)thiz;
     skymux_stop();
 }
+
+JNIEXPORT jstring JNICALL
+Java_dev_skymux_SkyMuxBridge_recordWifi(JNIEnv *env, jobject thiz, jstring dir, jstring context_json) {
+    (void)thiz;
+    const char *dir_cstr = (*env)->GetStringUTFChars(env, dir, NULL);
+    if (!dir_cstr) return NULL;
+    const char *context_cstr = (*env)->GetStringUTFChars(env, context_json, NULL);
+    if (!context_cstr) {
+        (*env)->ReleaseStringUTFChars(env, dir, dir_cstr);
+        return NULL;
+    }
+    char *json = skymux_record_wifi(dir_cstr, context_cstr);
+    (*env)->ReleaseStringUTFChars(env, context_json, context_cstr);
+    (*env)->ReleaseStringUTFChars(env, dir, dir_cstr);
+    if (!json) return NULL;
+    jstring out = (*env)->NewStringUTF(env, json);
+    skymux_free_string(json);
+    return out;
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_skymux_SkyMuxBridge_recordStep(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    return (jint)skymux_record_step();
+}
+
+JNIEXPORT void JNICALL
+Java_dev_skymux_SkyMuxBridge_stopRecording(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    skymux_record_stop();
+}

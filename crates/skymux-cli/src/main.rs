@@ -7,6 +7,7 @@ mod listen_error;
 mod macos_proxy;
 mod pairing;
 mod private_file;
+mod record;
 mod relay_http;
 mod saved;
 mod whole_mac;
@@ -141,6 +142,12 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
 async fn run(cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Connect(args) => connect::run_connect(args).await?,
+        Cmd::Record {
+            note,
+            list: false,
+            json,
+        } => record::run_record(note, json).await?,
+        Cmd::Record { json, .. } => record::list_records(json)?,
         Cmd::Forget => {
             if saved::forget()? {
                 println!("Removed the saved relay. `skymux connect` now goes without one.");

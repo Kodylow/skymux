@@ -14,7 +14,7 @@ With default settings a relay only carries secure sites on port 443. Pages that 
 
 ## The 6-digit code is rejected
 
-Codes work once and last 5 minutes. Restarting the relay cancels them, and so do 5 wrong guesses. Make a new one with `skymux pair`.
+Codes work once and last 5 minutes. Restarting the relay cancels them, and so do 20 wrong guesses. Make a new one with `skymux pair`.
 
 ## "Too many attempts"
 
@@ -26,12 +26,12 @@ If people are blocked by someone else's mistakes, the relay is counting everyone
 
 | Message | What to do |
 | --- | --- |
-| `missing relay auth token` | Set `SKYMUX_AUTH_TOKEN` or pass `--auth-token-file` |
+| `a relay needs a secret token` | Set `SKYMUX_AUTH_TOKEN` or pass `--auth-token-file` |
 | `relay auth token is too short` | Make one with `openssl rand -hex 32` |
-| `refusing to send bearer auth token over plaintext ws://` | Use the relay's `wss://` address |
-| `Address already in use` | Another program, perhaps another SkyMux, is using the port. Stop it, or change `--socks-listen` and `--http-listen` |
+| `refusing to send a token … without encryption` | Use the relay's `https://` address |
+| `another app is using …` | Quit that app, which may be another SkyMux, or choose another port with the option the message names |
 | `Permission denied` when a relay starts | The user running it cannot read `relay.key`, or port 443 needs `sudo` |
-| `refusing to bind control server on non-loopback address` | Sharing needs [extra options](self-hosting.md#share-one-connection-with-other-devices) |
+| `refusing to bind control server on non-loopback address` | To share with other devices, use [the sharing script](self-hosting.md#share-one-connection-with-other-devices) |
 
 In a terminal, `skymux connect` stops and says so if the relay refuses the token. Run `skymux doctor` to check each step.
 
@@ -43,7 +43,7 @@ The Mac app starts Direct Mode with a command that the bundled program does not 
 
 SkyMux helps apps that use the system proxy, which includes browsers. Voice and video calls, games and other UDP traffic go around it. On a fast connection you may see no difference.
 
-To check, open the dashboard at <http://127.0.0.1:19840> on a laptop started with `--control-listen 127.0.0.1:19840`.
+To check, open the dashboard at <http://127.0.0.1:19840> on the computer that runs `skymux connect`.
 
 ## Report a problem
 

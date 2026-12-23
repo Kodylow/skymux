@@ -15,13 +15,13 @@ flowchart LR
     Relay --> Web["Websites"]
 ```
 
-SkyMux runs a small proxy on your device and keeps several encrypted connections, called *carriers*, open to the relay. The phone and Mac apps use 8. The command line uses 12 unless you set `--carriers`.
+SkyMux runs a small proxy on your device and keeps several encrypted connections, called *carriers*, open to the relay. It keeps 8 unless you set `--carriers`.
 
 | Problem | What SkyMux does |
 | --- | --- |
 | Connecting to each site costs a round trip | It sends the request to connect and the site's first encrypted message together. The relay looks up the address and connects from the ground. |
 | Downloads hold up small requests | The first 8 KiB each request sends goes ahead of bulk data. |
-| A connection freezes silently | It checks each carrier every 750 ms, and replaces one that has been silent for at least 1.6 seconds, or 2.3 times its usual delay if that is longer. New requests carry on over the others, but a download in progress on that carrier is cut off. |
+| A connection freezes silently | It checks each carrier every 750 ms while something is loading, and every 20 seconds when nothing is. If answers stop, new requests move to other carriers and a replacement is opened. After 3 to 10 seconds of silence, or up to 30 if the link is only slow, it gives up on the carrier. A download on it then fails. |
 | A new request gets stuck | It sends the site's first encrypted message on two carriers and uses whichever answers first. |
 
 There are two kinds of relay connection:

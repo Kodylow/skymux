@@ -1,11 +1,13 @@
 mod abi;
 mod config;
 mod marshal;
+mod record;
 mod runtime;
 
 pub use abi::{
     skymux_diagnostics_json, skymux_free_string, skymux_last_error, skymux_network_event,
-    skymux_run_ab_probe, skymux_start, skymux_status_json, skymux_stop,
+    skymux_record_step, skymux_record_stop, skymux_record_wifi, skymux_run_ab_probe, skymux_start,
+    skymux_status_json, skymux_stop,
 };
 
 #[cfg(test)]

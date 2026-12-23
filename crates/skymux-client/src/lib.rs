@@ -11,6 +11,7 @@ pub mod mode;
 pub mod pac;
 pub mod probe;
 mod proxy;
+pub mod recorder;
 
 pub use auth::ProxyAuth;
 pub use config::{
