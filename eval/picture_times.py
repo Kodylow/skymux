@@ -64,8 +64,9 @@ def main():
         chrome = pw.chromium.launch(executable_path=CHROME, args=["--no-sandbox", "--no-proxy-server"])
         for n, site in enumerate(sites):
             for step in os.environ.get("STEPS", "open,scroll").split(","):
-                order = ("before", "after") if (n + part) % 2 == (step == "open") else ("after", "before")
-                for build in order:
+                # The first load of a site is slow whichever build makes it, so it does not count.
+                a, b = ("before", "after") if (n + part) % 2 else ("after", "before")
+                for turn, build in enumerate((a, a, b, b, a)):
                     ps = start(build)
                     try:
                         ctx = chrome.new_context(viewport={"width": 412, "height": 780}, device_scale_factor=1, is_mobile=True, has_touch=True, user_agent=P.AGENT)
@@ -75,7 +76,7 @@ def main():
                         try: page.goto("http://127.0.0.1:8080/page?url=" + urllib.parse.quote(site, safe=""), wait_until="commit", timeout=40000)
                         except Exception as e: print(json.dumps(dict(site=site, build=build, step=step, error=str(e)[:90])), flush=True); break
                         ok = page.url.startswith("http://127.0.0.1")
-                        row = dict(link=name, site=site, build=build, step=step, ok=ok)
+                        row = dict(turn=turn, link=name, site=site, build=build, step=step, ok=ok)
                         if step == "open":
                             frames = look(cdp, t0, watch); row["screen"], row["text"] = settle(frames)
                             row["kb"] = (link.carried["down"] - b0) // 1000

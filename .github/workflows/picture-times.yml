@@ -55,4 +55,4 @@ jobs:
           VERSION="$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/LATEST_RELEASE_STABLE)"
           curl -fsSL -o shell.zip "https://storage.googleapis.com/chrome-for-testing-public/$VERSION/linux64/chrome-headless-shell-linux64.zip"
           unzip -q shell.zip -d "$RUNNER_TEMP"
-          cd eval && sudo SHELL_CHROME="$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell" ../env/bin/python picture_times.py ../bin/before ../bin/after ${{ matrix.link }} ${{ matrix.part }} 4
+          cd eval && sudo STEPS=open SHELL_CHROME="$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell" ../env/bin/python picture_times.py ../bin/before ../bin/after ${{ matrix.link }} ${{ matrix.part }} 4
