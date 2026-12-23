@@ -2,16 +2,19 @@ use crate::auth::IpAuthRateLimiter;
 use crate::billing;
 use crate::carrier::{accept_carrier, handle_carrier, report_congestion_control};
 use crate::config::{validate_auth_token, RelayConfig};
-use crate::debug_reports::{scrub_debug_json, DebugReportStore};
+use crate::debug_reports::{log_label, scrub_debug_json, DebugReportStore};
+use crate::device_token::DeviceTokens;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::pairing::PairingCodeStore;
+use crate::pass_auth::{pass_in_head, PassGate, PassRefusal};
 use crate::stream::InteractiveRegistry;
+use crate::trusted_proxy::forwarded_for;
 use crate::ws_io::WsIo;
 use anyhow::Result;
 use skymux_proto::security::constant_time_eq;
 use skymux_proto::tune_tcp_stream;
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -22,6 +25,20 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tracing::{debug, info, warn};
 
 const MAX_PAIR_HTTP_REQUEST_BYTES: usize = 128 * 1024;
+/// Total time a client gets to send one plain HTTP request. The per-read timeout alone would
+/// let an unauthenticated peer hold a connection slot for hours by sending a byte at a time.
+const HTTP_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Tell the operator once that every user behind their proxy shares one set of limits.
+fn warn_untrusted_proxy() {
+    static WARNED: Once = Once::new();
+    WARNED.call_once(|| {
+        warn!(
+            "ignoring X-Forwarded-For from a proxy that is not trusted; if the relay runs behind \
+             one, list it in SKYMUX_TRUSTED_PROXIES so its users stop sharing one attempt limit"
+        );
+    });
+}
 
 async fn write_http_json(tcp: &mut TcpStream, status: &str, body: &str) {
     let resp = format!(
@@ -147,19 +164,51 @@ async fn read_bounded_http_request(
     ))
 }
 
+async fn write_too_many_attempts(tcp: &mut TcpStream) {
+    write_http_json(
+        tcp,
+        "429 Too Many Requests",
+        "{\"ok\":false,\"error\":\"Too many attempts; wait a minute and try again\"}\n",
+    )
+    .await;
+}
+
+/// Answer a request whose operator token did not match. Only wrong tokens ever reach the
+/// limiter, so the operator is never locked out by someone else at the same address.
+async fn refuse_operator_request(
+    tcp: &mut TcpStream,
+    auth_limiter: &IpAuthRateLimiter,
+    peer_ip: IpAddr,
+) {
+    if auth_limiter.check(peer_ip).await.is_err() {
+        write_too_many_attempts(tcp).await;
+        return;
+    }
+    auth_limiter.record_failure(peer_ip).await;
+    write_http_json(
+        tcp,
+        "401 Unauthorized",
+        "{\"ok\":false,\"error\":\"Unauthorized\"}\n",
+    )
+    .await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_ws_relay_http(
     tcp: &mut TcpStream,
     peer_ip: IpAddr,
     config: &RelayConfig,
     auth_token: &str,
+    device_tokens: &DeviceTokens,
     auth_limiter: &IpAuthRateLimiter,
+    claim_limiter: &IpAuthRateLimiter,
     pair_store: &PairingCodeStore,
     debug_store: &DebugReportStore,
     billing: &billing::BillingService,
     congestion_control: &str,
 ) {
-    let Some((method, path, query, headers, body)) = read_bounded_http_request(tcp).await else {
+    let request = tokio::time::timeout(HTTP_REQUEST_DEADLINE, read_bounded_http_request(tcp)).await;
+    let Ok(Some((method, path, query, headers, body))) = request else {
         write_http_json(
             tcp,
             "400 Bad Request",
@@ -224,14 +273,8 @@ async fn handle_ws_relay_http(
             .await;
             return;
         };
-        let app_ver = parsed
-            .get("app_version")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
-        let mode = parsed
-            .get("mode")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
+        let app_ver = log_label(parsed.get("app_version"));
+        let mode = log_label(parsed.get("mode"));
         info!(
             report_id = %report_id,
             app_version = %app_ver,
@@ -256,13 +299,7 @@ async fn handle_ws_relay_http(
             .map(|(_, v)| v.as_str())
             .unwrap_or("");
         if !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
-            auth_limiter.record_failure(peer_ip).await;
-            write_http_json(
-                tcp,
-                "401 Unauthorized",
-                "{\"ok\":false,\"error\":\"Unauthorized\"}\n",
-            )
-            .await;
+            refuse_operator_request(tcp, auth_limiter, peer_ip).await;
             return;
         }
         auth_limiter.record_success(peer_ip).await;
@@ -291,13 +328,7 @@ async fn handle_ws_relay_http(
             .map(|(_, v)| v.as_str())
             .unwrap_or("");
         if !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
-            auth_limiter.record_failure(peer_ip).await;
-            write_http_json(
-                tcp,
-                "401 Unauthorized",
-                "{\"ok\":false,\"error\":\"Unauthorized\"}\n",
-            )
-            .await;
+            refuse_operator_request(tcp, auth_limiter, peer_ip).await;
             return;
         }
         auth_limiter.record_success(peer_ip).await;
@@ -326,10 +357,14 @@ async fn handle_ws_relay_http(
     }
 
     if method == "POST" && path == "/pair/claim" {
+        if claim_limiter.check(peer_ip).await.is_err() {
+            write_too_many_attempts(tcp).await;
+            return;
+        }
         let parsed: serde_json::Value = match serde_json::from_slice(&body) {
             Ok(v) => v,
             Err(_) => {
-                auth_limiter.record_failure(peer_ip).await;
+                claim_limiter.record_failure(peer_ip).await;
                 write_http_json(
                     tcp,
                     "400 Bad Request",
@@ -341,7 +376,7 @@ async fn handle_ws_relay_http(
         };
         let code = parsed.get("code").and_then(|v| v.as_str()).unwrap_or("");
         if !pair_store.claim(code).await {
-            auth_limiter.record_failure(peer_ip).await;
+            claim_limiter.record_failure(peer_ip).await;
             write_http_json(
                 tcp,
                 "401 Unauthorized",
@@ -350,11 +385,26 @@ async fn handle_ws_relay_http(
             .await;
             return;
         }
-        auth_limiter.record_success(peer_ip).await;
+        claim_limiter.record_success(peer_ip).await;
+        let (device_id, device_token) = match device_tokens.issue() {
+            Ok(issued) => issued,
+            Err(_) => {
+                write_http_json(
+                    tcp,
+                    "500 Internal Server Error",
+                    "{\"ok\":false,\"error\":\"Failed to issue device token\"}\n",
+                )
+                .await;
+                return;
+            }
+        };
+        // The id is what an operator needs to revoke this device; it is not a secret.
+        info!(device_id = %device_id, "paired a new device");
         let payload = serde_json::json!({
             "ok": true,
             "ws_path": "/mux",
-            "auth_token": auth_token,
+            "device_id": device_id,
+            "auth_token": device_token,
             "carriers": 8,
         })
         .to_string();
@@ -372,7 +422,7 @@ async fn handle_ws_relay_http(
 /// Run a WebSocket (`ws://` behind TLS edge proxy like Replit Reserved VM or Cloudflare) relay.
 /// Plain HTTP `GET /health` or `GET /` returns 200 OK JSON for deployment health checks;
 /// `POST /pair/issue` (authenticated) and `POST /pair/claim` handle 6-digit one-time device pairing;
-/// WebSocket upgrades require `Authorization: Bearer <auth_token>`.
+/// WebSocket upgrades require the operator token, a paired device token or an active pass.
 pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()> {
     validate_auth_token(&auth_token)?;
     let listener = TcpListener::bind(&config.listen_addr).await?;
@@ -393,6 +443,9 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
     let max_connections = config.effective_max_connections();
     let conn_sem = Arc::new(Semaphore::new(max_connections));
     let auth_limiter = Arc::new(IpAuthRateLimiter::from_config(&config));
+    // Separate, so a client retrying a wrong token does not stop others from pairing.
+    let claim_limiter = Arc::new(IpAuthRateLimiter::from_config(&config));
+    let pass_gate = Arc::new(PassGate::default());
     let pair_store = Arc::new(PairingCodeStore::new());
     let debug_store = Arc::new(DebugReportStore::new());
     let billing = billing::BillingService::new_from_env();
@@ -400,8 +453,9 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
         warn!(error = %e, "billing database is not ready; checkout stays closed until it answers");
     }
     let config = Arc::new(config);
+    let device_tokens = Arc::new(DeviceTokens::from_env(&auth_token));
     let auth_token = Arc::new(auth_token);
-    let interactive = InteractiveRegistry::default();
+    let interactive = Arc::new(InteractiveRegistry::default());
     info!(
         listen = %config.listen_addr,
         zero_knowledge = config.zero_knowledge,
@@ -412,18 +466,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
 
     loop {
         let (mut tcp, peer) = accept_carrier(&listener).await;
-        let peer_ip = peer.ip();
-        if let Err(retry_after) = auth_limiter.check(peer_ip).await {
-            if !config.zero_knowledge {
-                warn!(
-                    %peer,
-                    retry_after_ms = retry_after.as_millis() as u64,
-                    "ws carrier dropped: IP in auth failure backoff"
-                );
-            }
-            drop(tcp);
-            continue;
-        }
+        let socket_ip = peer.ip();
         let Ok(conn_permit) = conn_sem.clone().try_acquire_owned() else {
             if !config.zero_knowledge {
                 warn!(
@@ -439,12 +482,15 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
         let config = config.clone();
         let auth_token = auth_token.clone();
         let dns_cache = dns_cache.clone();
+        let device_tokens = device_tokens.clone();
         let auth_limiter = auth_limiter.clone();
+        let claim_limiter = claim_limiter.clone();
+        let pass_gate = pass_gate.clone();
         let pair_store = pair_store.clone();
         let debug_store = debug_store.clone();
         let billing = billing.clone();
         let congestion_control = congestion_control.clone();
-        let active_interactive = interactive.for_client(peer_ip);
+        let interactive = interactive.clone();
 
         tokio::spawn(async move {
             let _conn_permit = conn_permit;
@@ -453,6 +499,11 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                 return;
             };
             let head_raw = String::from_utf8_lossy(&peek_buf);
+            let forwarded = forwarded_for(&head_raw);
+            if !forwarded.is_empty() && !config.trusted_proxies.contains(socket_ip) {
+                warn_untrusted_proxy();
+            }
+            let peer_ip = config.trusted_proxies.client_ip(socket_ip, &forwarded);
             let head = head_raw.to_ascii_lowercase();
             if !head.contains("upgrade: websocket") {
                 handle_ws_relay_http(
@@ -460,7 +511,9 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                     peer_ip,
                     &config,
                     &auth_token,
+                    &device_tokens,
                     &auth_limiter,
+                    &claim_limiter,
                     &pair_store,
                     &debug_store,
                     &billing,
@@ -470,28 +523,13 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                 return;
             }
 
-            // Pre-validate optional anonymous paid account code (SKYMUX-...) from peeked upgrade headers
-            let mut pass_lease = None;
-            for line in head_raw.split("\r\n").skip(1) {
-                if let Some((k, v)) = line.split_once(':') {
-                    let kl = k.trim().to_ascii_lowercase();
-                    let val = v.trim();
-                    if kl == "x-skymux-account" {
-                        pass_lease = billing.admit(val).await;
-                    }
-                    if kl == "authorization" {
-                        if let Some(tok) = val
-                            .strip_prefix("Bearer ")
-                            .or_else(|| val.strip_prefix("bearer "))
-                        {
-                            pass_lease = billing.admit(tok).await;
-                        }
-                    }
-                    if pass_lease.is_some() {
-                        break;
-                    }
-                }
-            }
+            let (pass_lease, throttled) = match pass_in_head(&head_raw) {
+                Some(code) => match pass_gate.decide(&billing, peer_ip, code).await {
+                    Ok(lease) => (Some(lease), false),
+                    Err(refusal) => (None, refusal == PassRefusal::Throttled),
+                },
+                None => (None, false),
+            };
 
             drop(head);
             drop(head_raw);
@@ -510,9 +548,17 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                     .get("authorization")
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("");
-                if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+                let is_device = provided
+                    .strip_prefix("Bearer ")
+                    .is_some_and(|token| device_tokens.is_valid(token));
+                if is_device || constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
                     Ok(resp)
                 } else {
+                    if throttled {
+                        let mut err = ErrorResponse::new(None);
+                        *err.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+                        return Err(err);
+                    }
                     let mut err = ErrorResponse::new(Some(
                         "Unauthorized — provide operator token or active SKYMUX anonymous plan code (/pricing)".to_string(),
                     ));
@@ -533,13 +579,12 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
 
             match ws_res {
                 Ok(Ok(ws)) => {
-                    auth_limiter.record_success(peer_ip).await;
                     let carrier = handle_carrier(
                         WsIo::new(ws, config.max_pings_per_sec),
                         edge_tls,
                         config.clone(),
                         dns_cache,
-                        active_interactive,
+                        interactive.for_client(peer_ip),
                     );
                     let result = match &pass_lease {
                         // A connection opened on a pass closes when the pass does.
@@ -556,24 +601,13 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                     }
                 }
                 Ok(Err(e)) => {
-                    let backoff = auth_limiter.record_failure(peer_ip).await;
                     if !config.zero_knowledge {
-                        warn!(
-                            %peer,
-                            error = %e,
-                            backoff_ms = backoff.map(|d| d.as_millis() as u64),
-                            "ws carrier rejected"
-                        );
+                        warn!(%peer, error = %e, "ws carrier rejected");
                     }
                 }
                 Err(_) => {
-                    let backoff = auth_limiter.record_failure(peer_ip).await;
                     if !config.zero_knowledge {
-                        warn!(
-                            %peer,
-                            backoff_ms = backoff.map(|d| d.as_millis() as u64),
-                            "ws handshake timed out"
-                        );
+                        warn!(%peer, "ws handshake timed out");
                     }
                 }
             }

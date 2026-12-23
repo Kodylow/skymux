@@ -585,7 +585,7 @@ async fn saturating_small_frame_upload_still_gets_timely_pongs() {
         wr.write_all(PROTO_MAGIC).await.unwrap();
         let data = Frame::new(FrameType::Data, 1, vec![0u8; 1200]);
         let mut next_ping = Duration::ZERO;
-        while started.elapsed() < Duration::from_millis(1_800) {
+        loop {
             if started.elapsed() >= next_ping {
                 let now = started.elapsed().as_millis() as u64;
                 write_frame(&mut wr, &Frame::ping(0, now)).await.unwrap();
@@ -593,18 +593,19 @@ async fn saturating_small_frame_upload_still_gets_timely_pongs() {
             }
             write_frame(&mut wr, &data).await.unwrap();
         }
-        wr
     });
-    let mut worst = Duration::ZERO;
-    let mut pongs = 0;
-    while let Ok(frame) = tokio::time::timeout(Duration::from_secs(1), read_frame(&mut rd)).await {
-        let payload = frame.unwrap().payload;
-        let sent = u64::from_be_bytes(payload[8..16].try_into().unwrap());
-        worst = worst.max(started.elapsed() - Duration::from_millis(sent));
-        pongs += 1;
+    for _ in 0..8 {
+        let pong = tokio::time::timeout(Duration::from_secs(3), read_frame(&mut rd))
+            .await
+            .expect("the carrier must keep answering pings")
+            .unwrap();
+        let sent = u64::from_be_bytes(pong.payload[8..16].try_into().unwrap());
+        let waited = started.elapsed() - Duration::from_millis(sent);
+        assert!(
+            waited < Duration::from_millis(1_600),
+            "pong took {waited:?}"
+        );
     }
-    let _wr = upload.await.unwrap();
-    assert!(pongs >= 5, "only {pongs} pongs");
-    assert!(worst < Duration::from_millis(1_600), "worst pong {worst:?}");
     assert!(!carrier.is_finished());
+    upload.abort();
 }

@@ -173,10 +173,30 @@ impl BillingService {
 }
 
 #[cfg(test)]
+impl BillingService {
+    /// Records a one-hour pass as if it had been paid for, and returns its code.
+    pub(crate) async fn sell_test_pass(&self) -> String {
+        use crate::billing::ledger::{Grant, Term};
+        let (code, hash) = self.generate_anon_code().unwrap();
+        self.ledger
+            .record_grant(Grant {
+                grant_id: format!("cs_{hash}"),
+                anon_id_hash: hash.clone(),
+                plan_tier: "flight_pass".to_string(),
+                payment_intent: Some(format!("pi_{hash}")),
+                granted_at: now_unix_secs() as i64,
+                term: Term::Duration { secs: 3600 },
+            })
+            .await
+            .unwrap();
+        code
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::billing::is_valid_sha256_hex;
-    use crate::billing::ledger::{Grant, Term};
 
     #[test]
     fn anon_code_hashing_normalizes_and_is_deterministic() {
@@ -205,26 +225,10 @@ mod tests {
         }
     }
 
-    async fn sell_pass(svc: &BillingService, secs: i64) -> String {
-        let (code, hash) = svc.generate_anon_code().unwrap();
-        svc.ledger
-            .record_grant(Grant {
-                grant_id: format!("cs_{hash}"),
-                anon_id_hash: hash.clone(),
-                plan_tier: "flight_pass".to_string(),
-                payment_intent: Some(format!("pi_{hash}")),
-                granted_at: now_unix_secs() as i64,
-                term: Term::Duration { secs },
-            })
-            .await
-            .unwrap();
-        code
-    }
-
     #[tokio::test]
     async fn one_code_cannot_hold_unlimited_connections() {
         let svc = Arc::new(BillingService::new_with_db_url(None));
-        let code = sell_pass(&svc, 3600).await;
+        let code = svc.sell_test_pass().await;
         let mut leases = Vec::new();
         for _ in 0..MAX_CONNECTIONS_PER_CODE {
             leases.push(svc.admit(&code).await.expect("within the limit"));
@@ -239,7 +243,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn open_connection_ends_after_a_refund() {
         let svc = Arc::new(BillingService::new_with_db_url(None));
-        let code = sell_pass(&svc, 3600).await;
+        let code = svc.sell_test_pass().await;
         let lease = svc.admit(&code).await.unwrap();
         let still_open = tokio::time::timeout(Duration::from_secs(300), lease.ended()).await;
         assert!(still_open.is_err());
