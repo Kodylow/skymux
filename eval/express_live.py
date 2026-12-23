@@ -25,6 +25,7 @@ from collections import Counter
 PAGES = """
 https://en.wikipedia.org/wiki/Airplane
 https://www.bbc.com/news
+https://www.bbc.co.uk/news
 https://apnews.com/
 https://www.npr.org/
 https://www.theguardian.com/international
@@ -201,8 +202,13 @@ def search(client, body):
         return "search opens directly"
     status, seconds, answer = load(client + to)
     verdict, detail = judge(status, answer)
-    count = detail.lower().count(SEARCH_FOR) and "names it"
-    return f"search {verdict} in {seconds:.1f} s, {detail.split(':')[0]} {count or ''}".strip()
+    if verdict == "readable":
+        text = Text()
+        text.feed(answer.decode("utf-8", "replace"))
+        count = " ".join(text.words).lower().count(SEARCH_FOR)
+        # Fewer can be a heading over nothing, or results that use other words.
+        verdict = f"shows results ({count} mentions)" if count >= 3 else f"names it only {count} times"
+    return f"search {verdict} in {seconds:.1f} s, {detail.split(':')[0]}"
 
 
 def judge(status, body):
@@ -256,7 +262,7 @@ def main():
             verdicts[verdict] += 1
             why, seen = reasons(log, seen)
             searched = search(client, body) if status == 200 else ""
-            if searched.startswith("search opens"):
+            if searched and "shows results" not in searched:
                 searched += f" ({reasons(log, seen)[0]})"
             rows.append([page, verdict, f"{seconds:.1f} s", detail, searched, why])
             seen = len(log.read_text())

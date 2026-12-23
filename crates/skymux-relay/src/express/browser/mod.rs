@@ -11,6 +11,7 @@ mod jail;
 mod tests;
 
 use crate::config::RelayConfig;
+use crate::express::answers::{sought_word, ENOUGH_MENTIONS};
 use crate::express::loader::{BrowserRequest, Loader, Response};
 use anyhow::{bail, Context, Result};
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -42,13 +43,28 @@ const ENOUGH_CHARS: u64 = 600;
 const SHORT_PAGE_TIME: Duration = Duration::from_millis(1500);
 /// Counts the text of a page that is not hidden, inside its web components too.
 const COUNT_TEXT: &str = "(function count(node) {
-    if (node.nodeType === 3) return node.data.trim().length;
+    if (node.nodeType === 3) {
+        if (word) mentions += node.data.toLowerCase().split(word).length - 1;
+        return node.data.trim().length;
+    }
     if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(node.nodeName)) return 0;
     if (node.nodeType === 1 && getComputedStyle(node).display === 'none') return 0;
     let sum = node.shadowRoot ? count(node.shadowRoot) : 0;
     for (const child of node.childNodes) sum += count(child);
     return sum;
 })(document.body || document)";
+
+/// A script that counts the page's text. The answer to a search for `word` counts as short until it
+/// shows results.
+fn count_text(word: Option<&str>) -> String {
+    let word = json!(word);
+    let short = ENOUGH_CHARS - 1;
+    format!(
+        "{{ const word = {word}; let mentions = 0; const length = {COUNT_TEXT};
+        word && mentions < {ENOUGH_MENTIONS} ? Math.min(length, {short}) : length }}"
+    )
+}
+
 /// The same while an answer is still outstanding. Some never come, such as a wait for chat messages.
 const STALLED_TIME: Duration = Duration::from_millis(2500);
 /// For what a page loads only once it is scrolled to.
@@ -283,6 +299,7 @@ impl Browser {
         let mut visit = Visit {
             browser: self,
             loader,
+            count_text: count_text(sought_word(url).as_deref()),
             first: Some((url.clone(), page)),
             main_frame: None,
             requests: 0,
@@ -324,6 +341,8 @@ fn new_folder() -> Result<PathBuf> {
 struct Visit<'a> {
     browser: &'a mut Browser,
     loader: &'a Loader,
+    /// The script that counts its text.
+    count_text: String,
     /// The page itself, which is already here.
     first: Option<(Url, Response)>,
     main_frame: Option<String>,
@@ -363,7 +382,7 @@ impl Visit<'_> {
                     if scrolling || Instant::now() >= end {
                         return Ok(());
                     }
-                    let count = json!({ "expression": COUNT_TEXT, "returnByValue": true });
+                    let count = json!({ "expression": self.count_text, "returnByValue": true });
                     let commands = &mut self.browser.commands;
                     counting = Some(commands.send("Runtime.evaluate", count).await?);
                 }
