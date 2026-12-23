@@ -3,6 +3,7 @@ package dev.skymux
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONException
+import org.json.JSONObject
 import java.net.URI
 import java.net.URISyntaxException
 import java.time.LocalDate
@@ -45,9 +46,9 @@ internal class ReadAhead(private val browser: Browser) {
     private var lastBytes: Long? = null
     private var now = 0L
 
-    /** The person moved to [url]. A page still waiting was a wrong guess. */
+    /** The person moved to [url]. A different page still waiting was a wrong guess. */
     fun arrived(url: String) {
-        ahead?.let { missed ->
+        ahead?.takeIf { it.url != withoutHash(url) }?.let { missed ->
             val site = siteOf(missed.url)
             wrong[site] = (wrong[site] ?: 0) + 1
         }
@@ -157,6 +158,7 @@ internal class ReadAhead(private val browser: Browser) {
         /** Longer than a satellite round trip, or a reply on its way looks like silence. */
         const val TICK_MS = 1_500L
         const val QUIET_BYTES = 8 * 1024L
+        const val OPEN = "skymux-open"
         private const val QUIET_TICKS_WHEN_DONE = 3
         private const val PAGE_LIMIT_BYTES = 8 * 1024 * 1024L
         private const val LOAD_LIMIT_MS = 90_000L
@@ -179,6 +181,16 @@ internal class ReadAhead(private val browser: Browser) {
                 return [];
             }
         })()"""
+
+        /**
+         * Makes a tap on the link to [url] go to [OPEN] instead. A link's own navigation makes the
+         * WebView throw away the page loaded early; only the app asking for the address shows it.
+         */
+        fun tapScript(url: String) = """addEventListener("click", (event) => {
+            if (event.defaultPrevented || event.target.closest?.("a[href]")?.href !== ${JSONObject.quote(url)}) return;
+            event.preventDefault();
+            location.href = "$OPEN:";
+        })"""
 
         /** Reads what [script] returned. The page can change the answer, so [links] checks it. */
         fun parse(json: String?): List<String>? = try {

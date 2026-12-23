@@ -127,6 +127,12 @@ class ReadAheadTest {
     }
 
     @Test
+    fun aRightGuessIsNeverAMiss() {
+        repeat(5) { arrive("$home$it", "$home${it + 1}") }
+        assertEquals(5, browser.loaded.size)
+    }
+
+    @Test
     fun leavesSitesAloneThatSwapPagesThemselves() {
         arrive(home, "${home}a")
         readAhead.addressChanged("$home?tab=2#top")

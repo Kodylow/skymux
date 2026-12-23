@@ -85,6 +85,7 @@ class BrowserActivity : Page() {
     private var expectsPage = false
     private var upgraded: String? = null
     private var loading: CancellationSignal? = null
+    private var aheadUrl: String? = null
 
     private val readAhead = ReadAhead(object : ReadAhead.Browser {
         override fun findLinks() {
@@ -271,10 +272,13 @@ class BrowserActivity : Page() {
     }
 
     private fun loadAhead(url: String) {
+        val view = web ?: return
+        aheadUrl = url
+        view.evaluateJavascript(ReadAhead.tapScript(url), null)
         val signal = CancellationSignal()
         loading = signal
         WebViewCompat.prerenderUrlAsync(
-            web ?: return, url, signal, mainExecutor,
+            view, url, signal, mainExecutor,
             object : PrerenderOperationCallback {
                 override fun onPrerenderActivated() = note("Opened the page loaded early")
 
@@ -296,7 +300,15 @@ class BrowserActivity : Page() {
             if (!request.isForMainFrame) return false
             val url = request.url.toString()
             return when (request.url.scheme?.lowercase()) {
-                "https" -> readAhead.open(url).also { isReady -> if (isReady) go(url) }
+                "https" -> false
+                ReadAhead.OPEN -> {
+                    // Pages can come here without a tap too. It only opens a page of their own site.
+                    aheadUrl?.let { ready ->
+                        readAhead.open(ready)
+                        go(ready)
+                    }
+                    true
+                }
                 "http" -> {
                     openSecurely(url)
                     true
@@ -318,6 +330,7 @@ class BrowserActivity : Page() {
             if (expectsPage) {
                 expectsPage = false
                 upgraded = null
+                aheadUrl = null
                 readAhead.arrived(url)
             } else {
                 readAhead.addressChanged(url)
