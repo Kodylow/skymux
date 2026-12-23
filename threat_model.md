@@ -68,8 +68,8 @@ mode from `SKYMUX_MODE`/deployment env:
 - **LAN / aircraft Wi-Fi → client proxy + control ports** — loopback-only by
   default. A non-loopback bind is refused without proxy credentials, and without a
   bearer token plus TLS for the control API.
-- **Web page or app → `skymux://` links** — anyone can open one. The app shows the
-  relay host and waits for confirmation before acting on it.
+- **Web page or app → `skymux://` links** — anyone can open one. The app only
+  fills in a form from it, and the person decides whether to continue.
 - **Relay → origin servers** — the SSRF boundary. `EgressPolicy` must block
   loopback, RFC1918, CGNAT, link-local/metadata, IPv6 ULA/link-local, and
   IPv4-mapped-IPv6 on both tunnel opens (`run_target_stream`) and edge requests
@@ -84,7 +84,7 @@ mode from `SKYMUX_MODE`/deployment env:
   `select_allowed_addr` in the relay's `stream.rs` and `edge.rs`, and by the
   client's `probe/`.
 - Control API: `crates/skymux-client/src/control/`.
-- Android link handling: `handleDeepLinkIntent` in `MainActivity.kt`.
+- Android link handling: `SetupLink` in `ServerCode.kt`.
 - Dev/sim-only (ignore unless proven reachable): `skymux-eval` GEO simulator,
   benchmarks, origin fixtures, `security_check/`, and the `demo`/`geo-demo`
   supervised child processes.
