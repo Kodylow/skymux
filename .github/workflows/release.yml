@@ -1,13 +1,15 @@
 name: Release
 
 # Pushing a version tag builds every download, writes one checksum file and publishes the release.
-# A manual run, or a pull request that edits this file, does everything except publish.
+# A manual run, or a pull request that edits this file or its scripts, does everything except publish.
 on:
   push:
     tags: ["v*"]
   pull_request:
     paths:
       - ".github/workflows/release.yml"
+      - "scripts/version.sh"
+      - "scripts/package-cli.sh"
   workflow_dispatch:
 
 concurrency:
@@ -45,8 +47,10 @@ jobs:
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
+  # Waits for the Mac command lines: GitHub drops a job that finds no free Mac within 15 minutes, and
+  # two at once often don't both get one.
   macos:
-    needs: version
+    needs: [version, cli]
     uses: ./.github/workflows/macos-release.yml
     with:
       release: true
