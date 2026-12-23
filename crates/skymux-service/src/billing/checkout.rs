@@ -63,7 +63,7 @@ const SEED_PLANS: [SeedPlan; 2] = [
     },
     SeedPlan {
         tier: "pro",
-        name: "SkyMux Pro Relay",
+        name: "SkyMux Monthly",
         description: "Boost on your phone and Mac. Renews every month until you cancel.",
         duration_hours: "744",
         unit_amount: "1499",
@@ -139,7 +139,7 @@ fn subscription_access_end(sub: &Value) -> Result<i64> {
 }
 
 impl BillingService {
-    /// List active SkyMux plans directly from Stripe (idempotently seeding Flight Pass & Pro Relay if absent).
+    /// List active SkyMux plans directly from Stripe (idempotently seeding both plans if absent).
     pub async fn list_or_seed_plans(&self, force_refresh: bool) -> Result<Vec<StripePlanPrice>> {
         let now = now_unix_secs();
         if !force_refresh {
