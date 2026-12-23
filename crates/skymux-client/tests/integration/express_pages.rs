@@ -59,6 +59,11 @@ async fn start_site() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
                     "/more" => ("text/html", &b"<body><p>More</p><img src=/late.svg></body>"[..]),
                     "/i.svg" | "/late.svg" => ("image/svg+xml", &b"<svg xmlns='http://www.w3.org/2000/svg'/>"[..]),
                     "/app" => ("text/html", &b"<body><div id=root></div><script>x</script></body>"[..]),
+                    "/shop" => (
+                        "text/html",
+                        &b"<body><p>Shop</p><form action=/find-it?old=1><input name=q></form></body>"[..],
+                    ),
+                    "/find-it" if path.ends_with("?q=red+shoes") => ("text/html", &b"<body><p>Two red shoes</p></body>"[..]),
                     "/long" => ("text/html", long_text().as_bytes()),
                     _ => ("text/plain", &b"plain"[..]),
                 };
@@ -111,17 +116,39 @@ impl Browser {
 }
 
 #[tokio::test]
+async fn a_search_in_a_page_opens_its_answer() {
+    let (site, _) = start_site().await;
+    let browser = Browser::new("express-search", loopback_egress_policy()).await;
+    let shop = browser.express(&format!("http://{site}/shop")).await;
+    let form = format!("form-action http://{}/find;", browser.0);
+    assert!(shop.contains(&form), "{shop}");
+    let action = format!("http://{site}/find-it?old=1");
+    assert!(
+        shop.contains(&format!("name=\"url\" value=\"{action}\"")),
+        "{shop}"
+    );
+
+    let sent = format!("/find?url={}&q=red+shoes", percent_encode_url(&action));
+    let step = browser.get(&sent, "Sec-Fetch-Dest: document\r\n").await;
+    let (_, next) = step.split_once("content=\"0;url=").unwrap();
+    let (next, _) = next.split_once('"').unwrap();
+    let answer = browser.get(next, "").await;
+    assert!(answer.contains("Two red shoes"), "{answer}");
+}
+
+#[tokio::test]
 async fn a_page_arrives_whole_and_the_site_learns_nothing_extra() {
     let (site, requests) = start_site().await;
     let browser = Browser::new("express-page", loopback_egress_policy()).await;
     let page = browser.express(&format!("http://{site}/news")).await;
 
     assert!(page.starts_with("HTTP/1.1 200 OK\r\n"), "{page}");
-    assert!(page.contains("Content-Security-Policy: default-src 'none'; img-src data:;"));
-    assert!(page.contains("; sandbox allow-top-navigation-by-user-activation\r\n"));
+    assert!(page
+        .contains("Content-Security-Policy: default-src 'none'; img-src data: http://127.0.0.1:"));
+    assert!(page.contains("; sandbox allow-forms allow-top-navigation-by-user-activation\r\n"));
     assert!(page.contains(">Café</h1>"), "{page}");
     assert!(page.contains(".big{color:red}") && !page.contains(".gone"));
-    assert!(page.contains("{content:url(data:image/svg+xml;base64,"));
+    assert!(page.contains("/picture?") && !page.contains("data:image"));
     assert!(!page.contains("<script"));
     let next = percent_encode_url(&format!("http://{site}/two"));
     assert!(page.contains(&format!("/page?url={next}")), "{page}");
@@ -131,7 +158,7 @@ async fn a_page_arrives_whole_and_the_site_learns_nothing_extra() {
     let requests = requests.lock().unwrap();
     let mut paths: Vec<_> = requests.iter().map(|r| r.split(' ').nth(1)).collect();
     paths.sort_unstable();
-    assert_eq!(paths, [Some("/i.svg"), Some("/news"), Some("/s.css")]);
+    assert_eq!(paths, [Some("/news"), Some("/s.css")]);
     for request in requests.iter() {
         let lower = request.to_ascii_lowercase();
         assert!(

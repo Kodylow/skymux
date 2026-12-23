@@ -8,6 +8,7 @@
 //! connection, and SkyMux loads what changed while it is being read.
 
 mod address;
+mod find;
 mod page;
 mod pictures;
 mod receive;
@@ -18,7 +19,7 @@ mod sealed;
 use crate::saved::{SavedPage, SavedPages, StoredPiece};
 use address::{read_address, relay_address, Address};
 use anyhow::Result;
-use page::{describe_age, escape, live_bar, local_link, notice, saved_bar, send_stored};
+use page::{describe_age, escape, live_bar, local_link, notice, page_head, saved_bar, send_stored};
 use page::{KnownPieces, Output, PageWriter};
 pub(crate) use pictures::Pictures;
 pub(crate) use receive::ExpressRoute;
@@ -60,7 +61,7 @@ pub(super) fn is_for_us(target: &str, headers: &[String], local: SocketAddr) -> 
     let path = target.split('?').next().unwrap_or("");
     if !matches!(
         path,
-        "/" | "/page" | "/save" | "/remove" | "/update" | "/picture"
+        "/" | "/page" | "/find" | "/save" | "/remove" | "/update" | "/picture"
     ) {
         return false;
     }
@@ -272,6 +273,7 @@ impl LocalPages {
                     let Some(answer) = opened else { return Ok(()) };
                     Some(answer)
                 }
+                "/find" => find::go_to_answer(query),
                 "/save" if !typed.is_empty() && self.saved.is_some() => {
                     Some(ask_to_save(&typed, self.is_sealed()))
                 }
@@ -406,7 +408,9 @@ impl LocalPages {
             let key = relay_address(&url);
             if let Some((info, pieces)) = on_disk(saved, move |s| s.load(&key)).await? {
                 let copy = (info, pieces);
-                self.open_saved(local, saved, &url, copy, &reader).await?;
+                let head = page_head(header(headers, "host"));
+                self.open_saved(local, head, saved, &url, copy, &reader)
+                    .await?;
                 return Ok(None);
             }
         }
@@ -429,8 +433,14 @@ impl LocalPages {
         let site = url.host_str().unwrap_or("");
         let had = recent.map_or(Vec::new(), |recent| recent.of(site));
         let known = KnownPieces::of(&had);
-        let seen = Vec::new();
-        let mut page = PageWriter::new(Output::Browser { local, bar, seen }, known)?;
+        let head = page_head(header(headers, "host"));
+        let browser = Output::Browser {
+            local,
+            head,
+            bar,
+            seen: Vec::new(),
+        };
+        let mut page = PageWriter::new(browser, known)?;
         let address = relay_address(&url);
         let number = self.pictures.new_page();
         let key = self.pictures.key().filter(|_| !route.is_sealed());
@@ -461,12 +471,13 @@ impl LocalPages {
     async fn open_saved(
         &self,
         local: &mut TcpStream,
+        head: String,
         saved: &SavedPages,
         url: &Url,
         (info, pieces): (SavedPage, Vec<StoredPiece>),
         reader: &Reader,
     ) -> Result<()> {
-        let sent = send_stored(local, &pieces, &saved_bar(url, &info)).await;
+        let sent = send_stored(local, head, &pieces, &saved_bar(url, &info)).await;
         let Some(route) = self.route.as_ref().filter(|_| info.age() >= FRESH_FOR) else {
             return sent;
         };

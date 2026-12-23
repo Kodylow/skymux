@@ -6,8 +6,9 @@ use bytes::Bytes;
 use skymux_net::{EgressPolicy, Head};
 use skymux_proto::EdgeRequest;
 use std::io::Read;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::debug;
 use url::Url;
 
@@ -16,30 +17,48 @@ const MAX_REDIRECTS: usize = 5;
 /// For anything that came compressed. The relay's own limit holds for what is sent, and the home
 /// pages of large news sites are over 4 MiB.
 const MAX_UNPACKED_BYTES: usize = 8 * 1024 * 1024;
+/// The same for a page's scripts, which some sites send as one file of about 10 MB. The relay holds
+/// one file above the usual limit at a time.
+const MAX_LARGE_BYTES: usize = 16 * 1024 * 1024;
+static LARGE_FILE: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 
 #[derive(Clone)]
 pub(super) struct Response {
     pub(super) status: u16,
     pub(super) head: Head,
     pub(super) body: Bytes,
+    /// Held for as long as the relay holds a large file.
+    _large: Option<Arc<OwnedSemaphorePermit>>,
 }
 
 impl Response {
-    /// `None` when it is not a response, or its body unpacks to more than `max_bytes`.
-    async fn parse(raw: &Bytes, max_bytes: usize) -> Option<Self> {
+    /// `None` when it is not a response, or its body unpacks to more than `max_bytes`. A script's
+    /// answer may be larger, when no other large one is held.
+    async fn parse(raw: &Bytes, max_bytes: usize, is_for_script: bool) -> Option<Self> {
+        let mut large = None;
         let head = Head::parse(raw)?;
         let packed = raw.slice(head.body_start()..);
         let packing = head.header("content-encoding").unwrap_or("identity");
         let body = match &*packing.to_ascii_lowercase() {
             _ if packed.is_empty() => packed,
             "identity" | "" => packed,
-            "gzip" | "x-gzip" => on_cpu(move || unpack(&packed, max_bytes)).await??,
+            "gzip" | "x-gzip" => {
+                let again = packed.clone();
+                match on_cpu(move || unpack(&packed, max_bytes)).await? {
+                    None if is_for_script => {
+                        large = Some(LARGE_FILE.clone().acquire_owned().await.ok()?);
+                        on_cpu(move || unpack(&again, MAX_LARGE_BYTES)).await??
+                    }
+                    body => body?,
+                }
+            }
             _ => return None,
         };
         Some(Self {
             status: head.status()?,
             head,
             body,
+            _large: large.map(Arc::new),
         })
     }
 
@@ -99,7 +118,7 @@ impl Loader {
     ) -> Result<(Url, Response), String> {
         for _ in 0..=MAX_REDIRECTS {
             let headers = self.headers.clone();
-            let resp = self.request("GET", &mut url, headers, Vec::new(), max_bytes);
+            let resp = self.request("GET", &mut url, headers, Vec::new(), max_bytes, false);
             let resp = resp.await?;
             let to = resp.header("location");
             if !matches!(resp.status, 301 | 302 | 303 | 307 | 308) || to.is_empty() {
@@ -120,6 +139,7 @@ impl Loader {
         headers: Vec<(String, String)>,
         body: Vec<u8>,
         max_bytes: usize,
+        is_for_script: bool,
     ) -> Result<Response, String> {
         url.set_fragment(None);
         prefer_allowed_port(url, &self.origin.config.egress_policy);
@@ -143,7 +163,7 @@ impl Loader {
             }
             .to_string()
         })?;
-        let resp = Response::parse(&raw, max_bytes.min(MAX_UNPACKED_BYTES)).await;
+        let resp = Response::parse(&raw, max_bytes.min(MAX_UNPACKED_BYTES), is_for_script).await;
         resp.ok_or("The site sent an unreadable answer.".to_string())
     }
 
@@ -177,21 +197,28 @@ impl Loader {
     /// passes on no cookie, even one that the site itself has just set. A redirect goes to the
     /// browser, which asks again and knows what to leave out for another site.
     pub(super) async fn load_for_browser(self, wanted: BrowserRequest) -> Option<Response> {
+        // What a script wants is often not a page, and some sites check.
+        let is_accept = |name: &str| name.eq_ignore_ascii_case("accept");
         let mut headers = self.headers.clone();
+        headers.retain(|(name, _)| !is_accept(name));
+        if !wanted.headers.iter().any(|(name, _)| is_accept(name)) {
+            headers.push(("Accept".to_string(), "*/*".to_string()));
+        }
         headers.extend(wanted.headers.into_iter().filter(|(name, _)| {
             let name = name.to_ascii_lowercase();
-            let ours = [
-                "cookie",
-                "user-agent",
-                "accept-language",
-                "accept-encoding",
-                "accept",
-            ];
+            let ours = ["cookie", "user-agent", "accept-language", "accept-encoding"];
             let prefixes = ["x-skymux-", "sec-"];
             !ours.contains(&&*name) && !prefixes.iter().any(|p| name.starts_with(p))
         }));
         let mut url = wanted.url;
-        let load = self.request(&wanted.method, &mut url, headers, wanted.body, usize::MAX);
+        let load = self.request(
+            &wanted.method,
+            &mut url,
+            headers,
+            wanted.body,
+            usize::MAX,
+            true,
+        );
         tokio::time::timeout(PART_TIMEOUT, load).await.ok()?.ok()
     }
 
