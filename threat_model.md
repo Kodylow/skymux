@@ -170,7 +170,8 @@ itself, without cookies or the path that the person opened. The rules:
   which listens on loopback. A program that can read the client's memory could read the window, as it
   could read the browser's. Nothing is added to the system's trusted certificates.
 - The window's proxy has no password. Another program on the device can use it as it can the ordinary
-  proxy, but gets no cookies or pages of the browser's.
+  proxy, but gets no cookies or pages of the browser's. `--window` and `--proxy-auth` exclude each
+  other.
 - The client checks the certificate of every site against Mozilla's roots. If that fails, the browser
   connects by itself and shows its own warning.
 - The relay may start TLS connections with a client hello that the device made. The device repeats the
@@ -178,8 +179,12 @@ itself, without cookies or the path that the person opened. The rules:
   and its key is used once. The relay learns no key, and can only make the connection fail.
 - Files that the relay names are only asked for with `GET`, over `https`, without cookies. An answer
   reaches the page only when the browser asks for the same address, and, if it sends cookies, only
-  when a shared cache could give it. So a dishonest relay can waste data and make the device visit
-  public addresses, but cannot choose what a page contains.
+  when a shared cache could give it. The request must come from that site's page or a host of its
+  stylesheets, or another site could tell from a quick answer that this one was opened, and must be
+  for the same kind of file, not a script's own request. So a dishonest relay can waste data, make the
+  device visit public addresses, and choose which files come from an anonymous request.
+- Connections are shared by all sites in the window, so the time to connect probably shows a page
+  whether a host was used lately. Chrome's checks for revoked certificates and public logs don't apply.
 - What the relay finds out about a site is kept for 15 seconds, for one session. A shared copy would
   let one person measure which sites others open.
 

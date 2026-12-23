@@ -27,7 +27,7 @@ use skymux_proto::flow::Received;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 use url::Url;
 
 /// A page that takes longer than this has reached the device before the answer would.
@@ -37,6 +37,8 @@ const KEPT: Duration = Duration::from_secs(15);
 const MAX_SITES: usize = 256;
 /// Pages one person can open at once, so that nobody can use up all of [`MAX_SITES`].
 const MAX_SITES_PER_OWNER: usize = 8;
+/// Pages to load at the same time, each of which may take a few megabytes.
+static LOADING: Semaphore = Semaphore::const_new(32);
 const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CSS_BYTES: usize = 1024 * 1024;
 const MAX_STYLESHEETS: usize = 6;
@@ -198,6 +200,7 @@ async fn abandoned(page: &watch::Sender<Page>) {
 }
 
 async fn look_into(url: Url, loader: Loader, page: &watch::Sender<Page>) -> Option<()> {
+    let _place = LOADING.acquire().await.ok()?;
     let site = url.domain()?.to_string();
     let (url, resp) = loader.load(url, MAX_PAGE_BYTES).await.ok()?;
     let content_type = resp.header("content-type").to_string();

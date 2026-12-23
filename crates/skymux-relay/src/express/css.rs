@@ -57,19 +57,29 @@ fn matching(selectors: &str, names: &HashSet<String>) -> Option<String> {
 /// The stylesheets that `css` pulls in with `@import`, which may only stand at its start.
 pub(crate) fn imports(css: &str) -> Vec<String> {
     let css = strip_comments(css);
+    let mut rest = css.trim_start();
     let mut found = Vec::new();
-    for statement in css.split(';').map(str::trim) {
-        if statement.starts_with("@charset") || statement.starts_with("@layer") {
-            continue;
+    loop {
+        if let Some(import) = rest.strip_prefix("@import") {
+            let import = import.trim_start();
+            let url = import.strip_prefix("url(").unwrap_or(import).trim_start();
+            // Addresses of web fonts have semicolons in them.
+            let (address, end) = match url.chars().next() {
+                Some(quote @ ('"' | '\'')) => (&url[1..], quote),
+                _ => (url, ')'),
+            };
+            let Some((address, after)) = address.split_once(end) else {
+                break;
+            };
+            found.push(address.trim().to_string());
+            rest = after;
+        } else if !rest.starts_with("@charset") && !rest.starts_with("@layer") {
+            break;
         }
-        let Some(rest) = statement.strip_prefix("@import") else {
+        let Some((_, after)) = rest.split_once(';') else {
             break;
         };
-        let rest = rest.trim_start().trim_start_matches("url(");
-        let quotes = ['"', '\''];
-        let address = rest.trim_start_matches(quotes);
-        let end = address.find([')', '"', '\'', ' ']).unwrap_or(address.len());
-        found.push(address[..end].to_string());
+        rest = after.trim_start();
     }
     found
 }
@@ -338,6 +348,11 @@ mod tests {
         let css = "@charset 'x';/* a */@import url(a.css);@import \"b.css\" screen;p{}@import 'c';";
         assert_eq!(imports(css), ["a.css", "b.css"]);
         assert!(imports("p{a:b}").is_empty());
+        let fonts =
+            "@import url('https://f.example/css2?f=A:wght@0,400;0,700&g=B');@import url( c.css )";
+        let expected = ["https://f.example/css2?f=A:wght@0,400;0,700&g=B", "c.css"];
+        assert_eq!(imports(fonts), expected);
+        assert!(imports("@import url(a.css").is_empty());
     }
 
     #[test]

@@ -292,10 +292,17 @@ async fn a_file_asked_for_ahead_is_sent_once() {
             .ask_now(file, SITE, &headers, &net.window.sites.origins);
     }
     let mut browser = net.visit(SITE).await;
-    let (_, text) = browser.get("/a.css", &[("cookie", "who=me")]).await;
+    let referer = format!("https://{SITE}/");
+    let style = [
+        ("referer", &*referer),
+        ("sec-fetch-mode", "no-cors"),
+        ("sec-fetch-dest", "style"),
+    ];
+    let with = |more| [&style[..], &[more]].concat();
+    let (_, text) = browser.get("/a.css", &with(("cookie", "who=me"))).await;
     assert_eq!(text, "this is /a.css");
     // Asks for a part, so the whole file is no answer.
-    browser.get("/b.css", &[("range", "bytes=1-2")]).await;
+    browser.get("/b.css", &with(("range", "bytes=1-2"))).await;
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.iter().filter(|s| *s == "/a.css ").count(), 1);
     assert_eq!(seen.iter().filter(|s| s.starts_with("/a.css")).count(), 1);
@@ -342,5 +349,31 @@ async fn only_connections_for_http2_are_opened() {
         let mut rest = &sent[read.len()..];
         assert_eq!(read_hello(&mut rest, &mut read).await, expected);
         assert_eq!([&read[..], rest].concat(), sent);
+    }
+}
+
+#[tokio::test]
+async fn only_the_page_itself_gets_what_was_asked_for_ahead() {
+    let own = format!("https://{SITE}/");
+    for (referer, dest, expected) in [
+        (Some(&*own), "script", 1),
+        // Would show another website that this one was opened.
+        (Some("https://evil.example/"), "script", 2),
+        (None, "script", 2),
+        // A script's own request.
+        (Some(&*own), "empty", 2),
+    ] {
+        let net = Net::new();
+        let seen = net.add_site(SITE, SITE, "h2");
+        let file = file(&format!("https://{SITE}/x"), FileKind::Script);
+        let (ahead, origins) = (&net.window.sites.ahead, &net.window.sites.origins);
+        ahead.ask_now(file, SITE, &hyper::HeaderMap::new(), origins);
+        while seen.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let mut headers = vec![("sec-fetch-mode", "no-cors"), ("sec-fetch-dest", dest)];
+        headers.extend(referer.map(|r| ("referer", r)));
+        net.visit(SITE).await.get("/x", &headers).await;
+        assert_eq!(seen.lock().unwrap().len(), expected, "{referer:?} {dest}");
     }
 }

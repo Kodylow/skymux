@@ -30,7 +30,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, oneshot};
 use tracing::debug;
@@ -91,7 +91,23 @@ struct State {
     /// Sites whose front page was looked into.
     sites: HashSet<String>,
     waiting: HashMap<String, Waiting>,
+    /// Hosts of each site's stylesheets, which ask for files too.
+    style_hosts: HashMap<String, HashSet<String>>,
     seen: HashSet<String>,
+}
+
+impl State {
+    /// Whether a page of `site`, or one of its stylesheets, sends this request. Any other website
+    /// could tell from a quick answer that `site` was opened, so without a referrer it is not.
+    fn is_from(&self, site: &str, headers: &HeaderMap) -> bool {
+        let referer = headers.get(header::REFERER).and_then(|v| v.to_str().ok());
+        let Some(from) = referer.and_then(host_of) else {
+            return false;
+        };
+        let bare = |host: &str| host.strip_prefix("www.").unwrap_or(host).to_string();
+        let styles = self.style_hosts.get(site);
+        bare(&from) == bare(site) || styles.is_some_and(|hosts| hosts.contains(&from))
+    }
 }
 
 #[derive(Default)]
@@ -192,9 +208,16 @@ impl Ahead {
                 state.seen.clear();
             }
             state.seen.insert(url.to_string());
+            if !state.is_from(&state.waiting.get(url)?.site, headers) {
+                return None;
+            }
             state.waiting.remove(url)?.answer
         };
-        debug!("WANT {} {}", matches!(wait, Wait::Asked(_)), &url[8..url.len().min(90)]);
+        debug!(
+            "WANT {} {}",
+            matches!(wait, Wait::Asked(_)),
+            &url[8..url.len().min(90)]
+        );
         let Wait::Asked(answer) = wait else {
             return None;
         };
@@ -261,7 +284,11 @@ impl Ahead {
                     tx
                 };
                 let load = pace.asked(file.kind);
-                debug!("ASK {:?} {}", file.kind, &file.url[8..file.url.len().min(90)]);
+                debug!(
+                    "ASK {:?} {}",
+                    file.kind,
+                    &file.url[8..file.url.len().min(90)]
+                );
                 spawn_fetch(origins.clone(), page.clone(), file, load, answer);
             }
         }
@@ -279,6 +306,10 @@ impl Ahead {
         for file in files {
             let is_new = !state.seen.contains(&file.url) && !state.waiting.contains_key(&file.url);
             if is_new && mine.len() < MAX_AHEAD_FILES {
+                if let Some(host) = host_of(&file.url).filter(|_| file.kind == FileKind::Style) {
+                    let hosts = state.style_hosts.entry(site.to_string()).or_default();
+                    hosts.insert(host);
+                }
                 let waiting = Waiting {
                     site: site.to_string(),
                     kind: file.kind,
@@ -566,7 +597,14 @@ fn may_be_kept(head: &response::Parts) -> bool {
     };
     let lasts = match age("s-maxage").or_else(|| age("max-age")) {
         Some(seconds) => seconds > 0,
-        None => head.headers.contains_key(header::EXPIRES) || control.contains("immutable"),
+        // Many sites write a date long ago, or 0, to forbid it.
+        None => head.headers.get(header::EXPIRES).is_some_and(|date| {
+            let date = date
+                .to_str()
+                .ok()
+                .and_then(|d| httpdate::parse_http_date(d).ok());
+            date.is_some_and(|date| date > SystemTime::now())
+        }),
     };
     !is_forbidden && lasts
 }
@@ -579,17 +617,22 @@ fn answers(answer: &Answer, wanted: &HeaderMap) -> bool {
     };
     let vary = answer.head.headers.get_all(header::VARY).iter();
     let mut varies = vary.flat_map(|v| v.to_str().unwrap_or("*").split(','));
-    // Asks for part of a file, or whether it changed, or shows who the person is.
+    // Asks for part of a file, for a new copy, or whether it changed, or shows who the person is.
     let special = [
         "range",
         "authorization",
         "if-none-match",
         "if-modified-since",
+        "cache-control",
+        "pragma",
     ];
     // Without cookies, the browser asks just what was asked for ahead.
     (!wanted.contains_key(header::COOKIE) || may_be_kept(&answer.head))
         && !special.iter().any(|name| wanted.contains_key(*name))
         && same("origin")
+        // Not what a script fetches, which can add headers of its own and expect fresh data.
+        && same("sec-fetch-dest")
+        && same("sec-fetch-mode")
         && varies.all(|name| {
             let name = name.trim();
             name.is_empty() || name != "*" && same(name)
@@ -675,6 +718,14 @@ pub(super) mod tests {
             assert_eq!(may_be_kept(&head), expected, "{control}");
         }
         assert!(!may_be_kept(&head(&[])));
+        for (expires, expected) in [
+            ("0", false),
+            ("Thu, 01 Jan 1970 00:00:00 GMT", false),
+            ("Fri, 01 Jan 2100 00:00:00 GMT", true),
+        ] {
+            let head = head(&[("expires", expires)]);
+            assert_eq!(may_be_kept(&head), expected, "{expires}");
+        }
     }
 
     #[test]

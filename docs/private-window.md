@@ -31,10 +31,12 @@ The same as with any site: its name, when you visit and how much data moves. It 
 - **SkyMux holds your pages in memory**, including passwords you type into them, as the browser does. It writes none of it to disk or to its log.
 - **The window trusts one extra key.** SkyMux makes it when it starts, keeps it in memory only, and tells this one window its hash. Nothing is installed on your computer, and no other browser trusts it. Chrome may show a bar about an unsupported option.
 - **The padlock shows SkyMux's certificate**, not the website's. SkyMux checks the real one against Mozilla's list of authorities. If something is wrong with it, the browser connects by itself and shows its usual warning.
-- **Files asked for ahead carry no cookies.** An answer is used only if the site would have given your browser the same one.
+- **Files asked for ahead carry no cookies.** An answer goes only to the page it was fetched for, and only if the site would have given your browser the same one.
+- **Certificates get fewer checks than in Chrome.** SkyMux doesn't look up whether one was revoked, or whether it was logged publicly.
+- **Sites can learn a little about each other.** They share SkyMux's connections, so a page can probably tell from how fast a host connects whether you used it lately.
 - **Connections that the relay starts** always use TLS 1.3 with an ordinary X25519 key. Chrome adds a second key against future quantum computers, which this window does not.
 
-Don't use the window on a computer where you don't trust the other programs running under your account.
+The window's own proxy has no password, so other accounts and programs on the computer can use your relay through it. They can't see your pages. SkyMux refuses `--window` together with `--proxy-auth`.
 
 ## What it leaves to the browser
 
