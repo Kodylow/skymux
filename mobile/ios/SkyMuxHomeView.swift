@@ -5,6 +5,7 @@ import SwiftUI
 public struct SkyMuxHomeView: View {
     @ObservedObject private var model: SkyMuxCompanionViewModel
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     @State private var isShowingSettings: Bool
 
     public init(model: SkyMuxCompanionViewModel, isShowingSettings: Bool = false) {
@@ -124,7 +125,8 @@ public struct SkyMuxHomeView: View {
         switch model.state {
         case .needsPermission: return "hand.raised.fill"
         case .failed: return "exclamationmark.triangle.fill"
-        case .slow, .reconnecting: return "wifi.exclamationmark"
+        case .signIn, .slow, .reconnecting: return "wifi.exclamationmark"
+        case .noInternet: return "wifi.slash"
         case .boost: return "bolt.fill"
         case .off, .connecting, .on: return nil
         }
@@ -133,7 +135,7 @@ public struct SkyMuxHomeView: View {
     private var stateColor: Color {
         switch model.state {
         case .failed: return SkyColor.danger
-        case .needsPermission, .slow, .reconnecting: return SkyColor.caution
+        case .needsPermission, .signIn, .noInternet, .slow, .reconnecting: return SkyColor.caution
         case .off, .connecting, .on, .boost: return SkyColor.accent
         }
     }
@@ -150,7 +152,10 @@ public struct SkyMuxHomeView: View {
         case .slow:
             Button("Try Boost") { model.setBoost(true) }
                 .buttonStyle(SkyMuxButtonStyle(isMain: true))
-        case .off, .connecting, .reconnecting, .on, .boost:
+        case .signIn:
+            Button("Open sign-in page") { openURL(SkyMuxNetworkCheck.pageURL) }
+                .buttonStyle(SkyMuxButtonStyle(isMain: true))
+        case .off, .noInternet, .connecting, .reconnecting, .on, .boost:
             EmptyView()
         }
     }
@@ -398,7 +403,7 @@ enum SkyMuxFeedback {
         switch state {
         case .on, .boost, .failed:
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        case .needsPermission, .off, .connecting, .reconnecting, .slow:
+        case .needsPermission, .off, .signIn, .noInternet, .connecting, .reconnecting, .slow:
             break
         }
         #endif

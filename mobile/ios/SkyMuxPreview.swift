@@ -6,6 +6,7 @@ import SwiftUI
 enum SkyMuxPreview {
     enum Scene: String, CaseIterable {
         case off, permission, declined, connecting, on, slow, boost, reconnecting, failed
+        case signIn = "sign-in", noInternet = "no-internet"
         case server, serverError = "server-error", settings
     }
 
@@ -38,7 +39,13 @@ enum SkyMuxPreview {
 
         let tunnel = PreviewTunnel()
         var clock = Date()
-        let model = SkyMuxCompanionViewModel(store: store, tunnelController: tunnel, now: { clock })
+        let network = PreviewNetwork()
+        let model = SkyMuxCompanionViewModel(
+            store: store,
+            tunnelController: tunnel,
+            networkCheck: network,
+            now: { clock }
+        )
 
         switch scene {
         case .off, .settings:
@@ -53,6 +60,9 @@ enum SkyMuxPreview {
             tunnel.move(to: .connecting)
         case .on:
             tunnel.delay = 64
+            tunnel.move(to: .connected)
+        case .signIn, .noInternet:
+            network.condition = scene == .signIn ? .signInNeeded : .offline
             tunnel.move(to: .connected)
         case .slow:
             tunnel.delay = 712
@@ -86,6 +96,14 @@ private final class PreviewTokenStore: SkyMuxTokenStore {
     func saveAuthToken(_ token: String) throws { self.token = token }
     func loadAuthToken() throws -> String? { token }
     func deleteAuthToken() throws { token = nil }
+}
+
+private final class PreviewNetwork: SkyMuxNetworkChecking {
+    var condition = SkyMuxNetworkCondition.online
+
+    func check(completion: @escaping (SkyMuxNetworkCondition) -> Void) {
+        completion(condition)
+    }
 }
 
 private final class PreviewTunnel: SkyMuxTunnelControlling {

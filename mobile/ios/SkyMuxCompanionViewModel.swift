@@ -46,6 +46,7 @@ public final class SkyMuxCompanionViewModel {
     private let store: SkyMuxCredentialStore
     private let tunnelController: SkyMuxTunnelControlling
     private let pairingClient: SkyMuxPairingClaiming
+    private let networkCheck: SkyMuxNetworkChecking
     private let now: () -> Date
 
     // Published because the switch and status polling depend on them even when `state` stays the same.
@@ -60,6 +61,10 @@ public final class SkyMuxCompanionViewModel {
     private var withoutServerSince: Date?
     private var statusRequestID = 0
     private var unansweredRequests = 0
+    private var network: SkyMuxNetworkCondition?
+    private var isCheckingNetwork = false
+    private var failedNetworkChecks = 0
+    private var lastNetworkCheck: Date?
 
     /// Status requests that may go unanswered in a row before the engine counts as stuck.
     static let silentAfterRequests = 5
@@ -68,11 +73,13 @@ public final class SkyMuxCompanionViewModel {
         store: SkyMuxCredentialStore,
         tunnelController: SkyMuxTunnelControlling,
         pairingClient: SkyMuxPairingClaiming = SkyMuxPairingClient(),
+        networkCheck: SkyMuxNetworkChecking = SkyMuxNetworkCheck(),
         now: @escaping () -> Date = Date.init
     ) {
         self.store = store
         self.tunnelController = tunnelController
         self.pairingClient = pairingClient
+        self.networkCheck = networkCheck
         self.now = now
         self.tunnel = tunnelController.status
 
@@ -259,6 +266,30 @@ public final class SkyMuxCompanionViewModel {
             self.updateState()
         }
         updateState()
+        checkNetworkIfDue()
+    }
+
+    /// Boost proves itself through its server. Otherwise try a real request, often while the
+    /// Wi-Fi is not working and rarely once it is.
+    private func checkNetworkIfDue() {
+        guard !isCheckingNetwork, state != .boost else { return }
+        let interval: TimeInterval = network == .online ? 30 : 5
+        if let last = lastNetworkCheck, now().timeIntervalSince(last) < interval { return }
+        lastNetworkCheck = now()
+        isCheckingNetwork = true
+        networkCheck.check { [weak self] condition in
+            guard let self = self else { return }
+            self.isCheckingNetwork = false
+            guard self.isEngineRunning else { return }
+            self.failedNetworkChecks = condition == .offline ? self.failedNetworkChecks + 1 : 0
+            // One lost request is normal on satellite Wi-Fi.
+            if condition != .offline || self.network != .online || self.failedNetworkChecks > 1 {
+                self.network = condition
+            } else {
+                self.lastNetworkCheck = nil
+            }
+            self.updateState()
+        }
     }
 
     public func checkSpeed() {
@@ -444,6 +475,9 @@ public final class SkyMuxCompanionViewModel {
         engine = nil
         wasHealthy = false
         withoutServerSince = nil
+        network = nil
+        failedNetworkChecks = 0
+        lastNetworkCheck = nil
         isCheckingSpeed = false
         speedCheck = nil
         speedCheckFailed = false
@@ -458,6 +492,7 @@ public final class SkyMuxCompanionViewModel {
             issue: issue,
             engine: engine,
             engineIsSilent: unansweredRequests > Self.silentAfterRequests,
+            network: network,
             wasHealthy: wasHealthy,
             secondsWithoutServer: withoutServerSince.map { now().timeIntervalSince($0) } ?? 0
         ).state

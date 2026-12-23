@@ -58,12 +58,23 @@ private final class FakePairing: SkyMuxPairingClaiming {
     }
 }
 
+private final class FakeNetwork: SkyMuxNetworkChecking {
+    var condition = SkyMuxNetworkCondition.online
+    var checks = 0
+
+    func check(completion: @escaping (SkyMuxNetworkCondition) -> Void) {
+        checks += 1
+        completion(condition)
+    }
+}
+
 final class SkyMuxCompanionViewModelTests: XCTestCase {
     private var suiteName = ""
     private var pkiURL: URL!
     private var store: SkyMuxCredentialStore!
     private var tunnel: FakeTunnel!
     private var pairing: FakePairing!
+    private var network: FakeNetwork!
     private var clock = Date(timeIntervalSince1970: 0)
     private var model: SkyMuxCompanionViewModel!
 
@@ -78,6 +89,7 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         )
         tunnel = FakeTunnel()
         pairing = FakePairing()
+        network = FakeNetwork()
         makeModel()
     }
 
@@ -92,6 +104,7 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
             store: store,
             tunnelController: tunnel,
             pairingClient: pairing,
+            networkCheck: network,
             now: { [unowned self] in self.clock }
         )
         model.loadInitialState()
@@ -128,6 +141,8 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         XCTAssertTrue(model.isSwitchOn)
 
         tunnel.move(to: .connected)
+        XCTAssertEqual(model.state, .connecting, "nothing has loaded yet")
+        model.refreshEngineStatus()
         XCTAssertEqual(model.state, .on)
     }
 
@@ -150,6 +165,7 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         model.setOn(true)
         XCTAssertFalse(model.isExplainingPermission)
         tunnel.move(to: .connected)
+        model.refreshEngineStatus()
         XCTAssertEqual(model.state, .on)
     }
 
@@ -201,6 +217,52 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         XCTAssertEqual(model.state, .off)
     }
 
+    // MARK: - The Wi-Fi itself
+
+    func testSignInPageIsShownInsteadOfOnAndClearsAfterSigningIn() {
+        network.condition = .signInNeeded
+        tunnel.move(to: .connected)
+        answerStatus(healthy: 1)
+        XCTAssertEqual(model.state, .signIn)
+
+        network.condition = .online
+        clock += 1
+        answerStatus(healthy: 1)
+        XCTAssertEqual(network.checks, 1, "retries are spaced out")
+        clock += 5
+        answerStatus(healthy: 1)
+        XCTAssertEqual(model.state, .on)
+    }
+
+    func testOneLostRequestDoesNotMeanOfflineButTwoDo() {
+        tunnel.move(to: .connected)
+        answerStatus(healthy: 1)
+        network.condition = .offline
+        clock += 31
+        answerStatus(healthy: 1)
+        XCTAssertEqual(model.state, .on)
+        answerStatus(healthy: 1)
+        XCTAssertEqual(model.state, .noInternet)
+    }
+
+    func testMissingWifiIsNotBlamedOnTheServer() throws {
+        try saveServer()
+        network.condition = .offline
+        tunnel.move(to: .connected)
+        answerStatus(healthy: 0)
+        clock += 20
+        answerStatus(healthy: 0)
+        XCTAssertEqual(model.state, .noInternet)
+    }
+
+    func testReadsAppleSignInCheck() {
+        let success = Data("<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>".utf8)
+        XCTAssertEqual(SkyMuxNetworkCheck.interpret(status: 200, body: success), .online)
+        XCTAssertEqual(SkyMuxNetworkCheck.interpret(status: 200, body: Data("<html>Welcome".utf8)), .signInNeeded)
+        XCTAssertEqual(SkyMuxNetworkCheck.interpret(status: 302, body: nil), .signInNeeded)
+        XCTAssertEqual(SkyMuxNetworkCheck.interpret(status: nil, body: nil), .offline)
+    }
+
     // MARK: - Boost health
 
     func testBoostIsNotReportedUntilTheServerAnswers() throws {
@@ -227,6 +289,7 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         tunnel.move(to: .disconnected)
         XCTAssertEqual(tunnel.targets, [.direct])
         tunnel.move(to: .connected)
+        model.refreshEngineStatus()
         XCTAssertEqual(model.state, .on)
         XCTAssertNotNil(model.savedConfig, "turning Boost off must keep the server")
     }

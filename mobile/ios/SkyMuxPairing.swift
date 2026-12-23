@@ -82,7 +82,9 @@ public protocol SkyMuxPairingClaiming {
 }
 
 /// Exchanges a 6-digit code at `https://<host>/pair/claim`.
-public final class SkyMuxPairingClient: NSObject, SkyMuxPairingClaiming, URLSessionTaskDelegate {
+public final class SkyMuxPairingClient: SkyMuxPairingClaiming {
+    public init() {}
+
     public func claim(
         host: String,
         code: String,
@@ -95,28 +97,10 @@ public final class SkyMuxPairingClient: NSObject, SkyMuxPairingClaiming, URLSess
             completion(.failure(error))
             return
         }
-        let configuration = URLSessionConfiguration.ephemeral
         // Satellite links are slow to answer, but a person is watching this wait.
-        configuration.timeoutIntervalForRequest = 20
-        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
-        session.dataTask(with: request) { data, response, _ in
-            completion(Result {
-                try Self.interpret(host: host, status: (response as? HTTPURLResponse)?.statusCode, body: data)
-            })
-        }.resume()
-        session.finishTasksAndInvalidate()
-    }
-
-    /// Never follow a redirect: it would hand the one-time code to another host. Cabin Wi-Fi also
-    /// redirects until the passenger signs in, which `interpret` reports as such.
-    public func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
+        SkyMuxHTTP.send(request, timeout: 20) { status, body in
+            completion(Result { try Self.interpret(host: host, status: status, body: body) })
+        }
     }
 
     /// Reduce what a person types (`https://host/path`, `wss://host`, `host:8443`) to `host[:port]`.

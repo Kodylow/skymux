@@ -122,6 +122,8 @@ public struct SkyMuxIssue: Equatable {
 public enum SkyMuxHomeState: Equatable {
     case needsPermission
     case off
+    case signIn
+    case noInternet
     case failed(SkyMuxIssue)
     case connecting
     case reconnecting
@@ -133,6 +135,8 @@ public enum SkyMuxHomeState: Equatable {
         switch self {
         case .needsPermission: return "Allow SkyMux to connect"
         case .off: return "Off"
+        case .signIn: return "Sign in to the Wi\u{2011}Fi first"
+        case .noInternet: return "No internet"
         case .failed: return "Couldn't connect"
         case .connecting: return "Connecting…"
         case .reconnecting: return "Reconnecting…"
@@ -146,6 +150,8 @@ public enum SkyMuxHomeState: Equatable {
         switch self {
         case .needsPermission: return "Your iPhone needs your OK first."
         case .off: return "Turn on for steadier Wi\u{2011}Fi."
+        case .signIn: return "Open the airline's page, then come back."
+        case .noInternet: return "SkyMux will continue when Wi\u{2011}Fi is back."
         case .failed(let issue): return issue.sentence
         case .connecting: return "This can take a few seconds."
         case .reconnecting: return "The connection dropped. No need to do anything."
@@ -169,6 +175,8 @@ struct SkyMuxHomeInputs {
     var issue: SkyMuxIssue?
     var engine: SkyMuxEngineStatus?
     var engineIsSilent = false
+    /// `nil` until a real request has been tried.
+    var network: SkyMuxNetworkCondition?
     var wasHealthy = false
     /// Seconds since Boost last had, or first tried for, a working connection.
     var secondsWithoutServer: TimeInterval = 0
@@ -193,13 +201,20 @@ struct SkyMuxHomeInputs {
     }
 
     private var connectedState: SkyMuxHomeState {
+        if mode == .relay, let engine = engine, engine.healthyCarriers > 0 { return .boost }
+        switch network {
+        case .signInNeeded?: return .signIn
+        case .offline?: return .noInternet
+        case .online?, nil: break
+        }
         if engineIsSilent { return .failed(.engineSilent) }
         guard mode == .relay else {
+            // Without a server the engine always calls itself healthy, so wait for a real answer.
+            guard network != nil else { return .connecting }
             return (engine?.avgRttMs ?? 0) >= Self.slowDelayMs ? .slow : .on
         }
         // The tunnel reports "connected" as soon as the engine runs, even if the server is down.
-        guard let engine = engine else { return .connecting }
-        if engine.healthyCarriers > 0 { return .boost }
+        guard engine != nil else { return .connecting }
         if secondsWithoutServer >= Self.unreachableAfter { return .failed(.serverUnreachable) }
         guard wasHealthy else { return .connecting }
         return secondsWithoutServer >= Self.reconnectingAfter ? .reconnecting : .boost

@@ -37,6 +37,7 @@ let package = Package(
                 "SkyMuxCompanionViewModel.swift",
                 "SkyMuxCredentialStore.swift",
                 "SkyMuxHomeView.swift",
+                "SkyMuxNetworkCheck.swift",
                 "SkyMuxPairing.swift",
                 "SkyMuxPresentation.swift",
                 "SkyMuxPreview.swift",
