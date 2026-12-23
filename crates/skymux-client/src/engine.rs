@@ -9,7 +9,9 @@ use crate::direct::DirectAccelerator;
 use crate::mode::{Diagnostics, Mode, Proxies, Status};
 use crate::probe::ProbeError;
 use crate::proxy::edge::handle_accel_edge;
-use crate::proxy::express::{save_page, ExpressRoute, LocalPages, SaveError, SealedExpress};
+use crate::proxy::express::{
+    save_page, ExpressRoute, LocalPages, RecentPages, SaveError, SealedExpress,
+};
 use crate::proxy::http::handle_http;
 use crate::proxy::socks5::handle_socks5;
 use crate::proxy::{accept_loop, Route};
@@ -102,6 +104,7 @@ impl Engine {
         let pages = LocalPages {
             route: express_route,
             saved: cfg.saved_pages,
+            recent: RecentPages::default(),
         };
         match &mode {
             Mode::Relay(pool) => {
