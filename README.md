@@ -10,7 +10,7 @@ SkyMux is open source and runs on Android, macOS and Linux. The iOS app is sourc
 
 On a simulated 600 ms satellite link, new secure connections through a relay start in about 1.2 seconds instead of 1.8.
 
-This comes from a simulator, not a plane. SkyMux does not raise the speed of your Wi-Fi, and large downloads can be slower through a relay. We have measured no speedup from Direct Mode. [How we test, and how to repeat it](docs/benchmarks.md).
+This comes from a simulator, not a plane. SkyMux does not raise the speed of your Wi-Fi, and large downloads can be slower through a relay. Direct Mode showed no speedup on a clean link, and opened the slowest connections sooner when packets were lost. [How we test, and how to repeat it](docs/benchmarks.md).
 
 ## Get started
 
