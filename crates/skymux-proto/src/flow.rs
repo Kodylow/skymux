@@ -21,6 +21,11 @@ const fn frames_in(window: u32) -> usize {
 const MIN_RECV_WINDOW: u32 = 256 * 1024;
 /// The largest window a receiver grows to: 600 ms at about 110 Mbps.
 pub const MAX_RECV_WINDOW: u32 = 8 * 1024 * 1024;
+/// How many of the latest round trips a [`WindowTuner`] looks back over.
+const TUNER_ROUNDS: usize = 5;
+/// Bytes per round trip at which a window fully covers a repair: 12 Mbps at 600 ms. On slower
+/// links a larger window gains little speed and makes other streams wait longer.
+const FULL_REPAIR_PER_RTT: f64 = 900_000.0;
 /// Queue slots that hold any `Data` a peer within [`MAX_RECV_WINDOW`] can send, with spare slots
 /// for the frames that end a stream.
 pub const RECV_QUEUE_FRAMES: usize = frames_in(MAX_RECV_WINDOW) + 8;
@@ -123,24 +128,49 @@ impl RecvWindow {
     }
 }
 
-/// Sizes a receive window to twice what the link delivers in one round trip.
+/// What one round trip delivered.
+#[derive(Clone, Copy, Debug)]
+struct Round {
+    per_rtt: f64,
+    /// Whether data stopped for as long as resending a lost packet takes.
+    paused: bool,
+}
+
+/// Sizes a receive window to twice what the link delivered in its best recent round trip.
 ///
-/// Twice is enough to keep the link full. More than that only queues in the modem, where it delays
-/// every other stream. While most of the window arrives every round trip there is no such queue,
-/// so the window grows faster to find the link's limit.
+/// Twice is enough to keep a smooth link full. More than that only queues in the modem, where it
+/// delays every other stream. While most of the window arrives every round trip there is no such
+/// queue, so the window grows faster to find the link's limit.
+///
+/// A lost packet holds back everything behind it for at least a round trip. The window then grows by
+/// up to double, to keep the link busy during the repair, and the best recent round is what counts,
+/// so the pause does not look like a slower link.
 #[derive(Debug)]
 pub struct WindowTuner {
     target: u32,
+    /// The latest rounds, overwritten in turn.
+    recent: [Round; TUNER_ROUNDS],
+    next: usize,
     round_start: Option<Instant>,
     round_bytes: u64,
+    last_arrival: Option<Instant>,
+    longest_pause: Duration,
 }
 
 impl Default for WindowTuner {
     fn default() -> Self {
         Self {
             target: DEFAULT_STREAM_WINDOW,
+            // Holds the starting window until real rounds replace it.
+            recent: [Round {
+                per_rtt: f64::from(DEFAULT_STREAM_WINDOW) / 2.0,
+                paused: false,
+            }; TUNER_ROUNDS],
+            next: 0,
             round_start: None,
             round_bytes: 0,
+            last_arrival: None,
+            longest_pause: Duration::ZERO,
         }
     }
 }
@@ -152,10 +182,13 @@ impl WindowTuner {
 
     /// Records consumed bytes. `min_rtt` must exclude queueing, or the window chases its own queue.
     pub fn consume(&mut self, payload_len: usize, min_rtt: Duration, now: Instant) {
+        let min_rtt = min_rtt.max(Duration::from_millis(1));
         let start = *self.round_start.get_or_insert(now);
+        let pause = now.duration_since(self.last_arrival.replace(now).unwrap_or(now));
+        self.longest_pause = self.longest_pause.max(pause);
         self.round_bytes += payload_len as u64;
         let elapsed = now.duration_since(start);
-        if elapsed < min_rtt.max(Duration::from_millis(1)) {
+        if elapsed < min_rtt {
             return;
         }
         let per_rtt = self.round_bytes as f64 * min_rtt.as_secs_f64() / elapsed.as_secs_f64();
@@ -164,12 +197,23 @@ impl WindowTuner {
         } else {
             2.0
         };
-        // Shrink gradually, because one slow round is often another stream's burst.
-        self.target = ((per_rtt * gain) as u32)
-            .max(self.target / 4 * 3)
-            .clamp(MIN_RECV_WINDOW, MAX_RECV_WINDOW);
+        self.recent[self.next] = Round {
+            per_rtt,
+            // Shorter pauses are other streams taking their turn.
+            paused: self.longest_pause >= min_rtt,
+        };
+        self.next = (self.next + 1) % TUNER_ROUNDS;
+        let best = self.recent.iter().map(|r| r.per_rtt).fold(0.0, f64::max);
+        let repair = if self.recent.iter().any(|r| r.paused) {
+            (best / FULL_REPAIR_PER_RTT).min(1.0)
+        } else {
+            0.0
+        };
+        self.target =
+            ((best * gain * (1.0 + repair)) as u32).clamp(MIN_RECV_WINDOW, MAX_RECV_WINDOW);
         self.round_start = Some(now);
         self.round_bytes = 0;
+        self.longest_pause = Duration::ZERO;
     }
 }
 
@@ -185,16 +229,41 @@ mod tests {
             .is_ok()
     }
 
+    /// Delivers up to `link_bytes`, limited by the window, evenly over one round trip.
+    fn smooth_round(tuner: &mut WindowTuner, now: &mut Instant, link_bytes: u32) {
+        let bytes = tuner.target().min(link_bytes);
+        for _ in 0..10 {
+            *now += RTT / 10;
+            tuner.consume(bytes as usize / 10, RTT, *now);
+        }
+    }
+
     /// Target after 20 round trips on a link that delivers at most `link_bytes` per round trip.
     fn settled_target(link_bytes: u32) -> u32 {
         let mut tuner = WindowTuner::default();
         let mut now = Instant::now();
         tuner.consume(0, RTT, now);
         for _ in 0..20 {
-            now += RTT;
-            tuner.consume(tuner.target().min(link_bytes) as usize, RTT, now);
+            smooth_round(&mut tuner, &mut now, link_bytes);
         }
         tuner.target()
+    }
+
+    /// The smallest target once settled on a link that spends every other round repairing a loss.
+    fn lossy_target(link_bytes: u32) -> u32 {
+        let mut tuner = WindowTuner::default();
+        let mut now = Instant::now();
+        tuner.consume(0, RTT, now);
+        let mut smallest = u32::MAX;
+        for round in 0..40 {
+            smooth_round(&mut tuner, &mut now, link_bytes);
+            now += RTT;
+            tuner.consume(link_bytes as usize / 10, RTT, now);
+            if round >= 20 {
+                smallest = smallest.min(tuner.target());
+            }
+        }
+        smallest
     }
 
     #[tokio::test]
@@ -252,11 +321,31 @@ mod tests {
 
     #[test]
     fn tuner_settles_at_twice_the_link() {
-        // 4.5, 20 and 50 Mbps over 600 ms.
-        for per_rtt in [337_500, 1_500_000, 3_750_000] {
+        // 2.5, 4.5, 20 and 50 Mbps over 600 ms.
+        for per_rtt in [187_500, 337_500, 1_500_000, 3_750_000] {
             let target = settled_target(per_rtt);
             assert!(target.abs_diff(per_rtt * 2) < 1000, "{per_rtt}: {target}");
         }
+    }
+
+    #[test]
+    fn repairing_lost_packets_widens_the_window() {
+        // 20 Mbps gets the whole allowance, and 2.5 Mbps only a fifth of it.
+        assert!(lossy_target(1_500_000).abs_diff(6_000_000) < 1000);
+        assert!(lossy_target(187_500).abs_diff(453_125) < 1000);
+    }
+
+    #[test]
+    fn window_shrinks_once_the_link_stays_slower() {
+        let mut tuner = WindowTuner::default();
+        let mut now = Instant::now();
+        tuner.consume(0, RTT, now);
+        for (rounds, link) in [(10, 1_500_000), (TUNER_ROUNDS, 200_000)] {
+            for _ in 0..rounds {
+                smooth_round(&mut tuner, &mut now, link);
+            }
+        }
+        assert!(tuner.target().abs_diff(400_000) < 1000);
     }
 
     #[test]
