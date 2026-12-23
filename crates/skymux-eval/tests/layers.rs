@@ -115,7 +115,8 @@ fn check_modules(krate: &str, src: &Path, order: &[Vec<String>]) -> Vec<String> 
         let top = inside.components().next().unwrap().as_os_str();
         let module = top.to_str().unwrap().trim_end_matches(".rs").to_string();
         let stem = file.file_stem().unwrap().to_str().unwrap();
-        if module == "lib" || stem == "tests" || stem.ends_with("_tests") {
+        // Programs in `bin` sit on top of everything, like `lib.rs`.
+        if module == "lib" || module == "bin" || stem == "tests" || stem.ends_with("_tests") {
             continue;
         }
         let first_visit = seen.insert(module.clone());
