@@ -1,20 +1,19 @@
-use crate::auth::{IpAuthRateLimiter, WindowCounter};
+use crate::auth::IpAuthRateLimiter;
 use crate::billing;
-use crate::carrier::handle_carrier;
+use crate::carrier::{accept_carrier, handle_carrier};
 use crate::config::{validate_auth_token, RelayConfig};
 use crate::debug_reports::{log_label, scrub_debug_json, DebugReportStore};
 use crate::device_token::DeviceTokens;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::pairing::PairingCodeStore;
 use crate::pass_auth::{pass_in_head, PassGate, PassRefusal};
-use crate::stream::AbortOnDrop;
+use crate::stream::InteractiveRegistry;
 use crate::trusted_proxy::forwarded_for;
+use crate::ws_io::WsIo;
 use anyhow::Result;
-use futures_util::{SinkExt, StreamExt};
 use skymux_proto::security::constant_time_eq;
 use skymux_proto::tune_tcp_stream;
 use std::net::IpAddr;
-use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Once};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -22,7 +21,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tracing::{debug, info, warn};
 
 const MAX_PAIR_HTTP_REQUEST_BYTES: usize = 128 * 1024;
@@ -455,7 +454,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
     let config = Arc::new(config);
     let device_tokens = Arc::new(DeviceTokens::from_env(&auth_token));
     let auth_token = Arc::new(auth_token);
-    let active_interactive = Arc::new(AtomicUsize::new(0));
+    let interactive = Arc::new(InteractiveRegistry::default());
     info!(
         listen = %config.listen_addr,
         zero_knowledge = config.zero_knowledge,
@@ -463,7 +462,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
     );
 
     loop {
-        let (mut tcp, peer) = listener.accept().await?;
+        let (mut tcp, peer) = accept_carrier(&listener).await;
         let socket_ip = peer.ip();
         let Ok(conn_permit) = conn_sem.clone().try_acquire_owned() else {
             if !config.zero_knowledge {
@@ -487,7 +486,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
         let pair_store = pair_store.clone();
         let debug_store = debug_store.clone();
         let billing = billing.clone();
-        let active_interactive = active_interactive.clone();
+        let interactive = interactive.clone();
 
         tokio::spawn(async move {
             let _conn_permit = conn_permit;
@@ -527,6 +526,9 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                 None => (None, false),
             };
 
+            drop(head);
+            drop(head_raw);
+            drop(peek_buf);
             let anon_paid_ok = pass_lease.is_some();
             let expected = format!("Bearer {}", auth_token);
             #[allow(clippy::result_large_err)]
@@ -559,64 +561,25 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                     Err(err)
                 }
             };
+            // The carrier writer already batches, so tungstenite should not buffer on top of it.
+            let ws_config = WebSocketConfig {
+                write_buffer_size: 0,
+                ..WebSocketConfig::default()
+            };
             let ws_res = tokio::time::timeout(
                 Duration::from_secs(12),
-                tokio_tungstenite::accept_hdr_async(tcp, auth_cb),
+                tokio_tungstenite::accept_hdr_async_with_config(tcp, auth_cb, Some(ws_config)),
             )
             .await;
 
             match ws_res {
                 Ok(Ok(ws)) => {
-                    let (mut ws_tx, mut ws_rx) = ws.split();
-                    let (relay_io, bridge_io) = tokio::io::duplex(512 * 1024);
-                    let (mut b_rd, mut b_wr) = tokio::io::split(bridge_io);
-                    let max_ctrl_per_sec = config.max_pings_per_sec;
-                    let _pump_out = AbortOnDrop(tokio::spawn(async move {
-                        let mut buf = vec![0u8; 64 * 1024];
-                        while let Ok(n) = b_rd.read(&mut buf).await {
-                            if n == 0 {
-                                let _ = ws_tx.send(Message::Close(None)).await;
-                                break;
-                            }
-                            if ws_tx
-                                .send(Message::Binary(buf[..n].to_vec()))
-                                .await
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    }));
-                    let _pump_in = AbortOnDrop(tokio::spawn(async move {
-                        let mut ctrl_limiter = WindowCounter::new(max_ctrl_per_sec);
-                        while let Some(Ok(msg)) = ws_rx.next().await {
-                            match msg {
-                                Message::Binary(data) => {
-                                    if b_wr.write_all(&data).await.is_err() {
-                                        break;
-                                    }
-                                }
-                                Message::Close(_) => break,
-                                Message::Ping(_) | Message::Pong(_) => {
-                                    if !ctrl_limiter.check_and_increment() {
-                                        break;
-                                    }
-                                }
-                                _ => {
-                                    // Reject unexpected Text/Frame messages to prevent WS control floods.
-                                    break;
-                                }
-                            }
-                        }
-                        let _ = b_wr.shutdown().await;
-                    }));
-
                     let carrier = handle_carrier(
-                        relay_io,
+                        WsIo::new(ws, config.max_pings_per_sec),
                         edge_tls,
                         config.clone(),
                         dns_cache,
-                        active_interactive,
+                        interactive.for_client(peer_ip),
                     );
                     let result = match &pass_lease {
                         // A connection opened on a pass closes when the pass does.
