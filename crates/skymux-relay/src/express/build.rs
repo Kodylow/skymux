@@ -5,6 +5,7 @@ use super::{css, images, PageSink};
 use crate::edge::OriginFetcher;
 use bytes::Bytes;
 use futures_util::StreamExt;
+use skymux_net::EgressPolicy;
 use skymux_proto::express::{ExpressReply, ExpressRequest};
 use skymux_proto::EdgeRequest;
 use std::io::Write;
@@ -63,6 +64,17 @@ impl Response {
     }
 }
 
+/// Ask for the `https` version when the relay may not connect to port 80, as most may not. Nearly
+/// every site has one, and the only other choice is no page.
+fn prefer_allowed_port(url: &mut Url, policy: &EgressPolicy) {
+    let ports = policy.allowed_ports.as_ref();
+    let blocked = ports.is_some_and(|ports| !ports.contains(&80));
+    if blocked && url.scheme() == "http" && url.port().is_none() {
+        // Both are web schemes, so this cannot fail.
+        let _ = url.set_scheme("https");
+    }
+}
+
 /// Loads the parts of one page. It sends no cookies and nothing else about the reader except what
 /// the request names.
 #[derive(Clone)]
@@ -76,6 +88,7 @@ impl Loader {
     async fn load(&self, mut url: Url) -> Result<(Url, Response), String> {
         for _ in 0..=MAX_REDIRECTS {
             url.set_fragment(None);
+            prefer_allowed_port(&mut url, &self.origin.config.egress_policy);
             let req = EdgeRequest {
                 method: "GET".to_string(),
                 url: url.to_string(),
@@ -228,4 +241,26 @@ fn add_styles(page: &mut Page, stylesheets: &[Bytes]) {
         }
     }
     page.add_css(&css);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_http_is_upgraded_only_where_port_80_is_closed() {
+        let asked = |url: &str, allowed_ports: Option<Vec<u16>>| {
+            let mut url = Url::parse(url).unwrap();
+            let policy = EgressPolicy {
+                allowed_ports,
+                ..EgressPolicy::default()
+            };
+            prefer_allowed_port(&mut url, &policy);
+            url.to_string()
+        };
+        assert_eq!(asked("http://a.b/c", Some(vec![443])), "https://a.b/c");
+        assert_eq!(asked("http://a.b/c", Some(vec![80, 443])), "http://a.b/c");
+        assert_eq!(asked("http://a.b/c", None), "http://a.b/c");
+        assert_eq!(asked("http://a.b:81/c", Some(vec![443])), "http://a.b:81/c");
+    }
 }
