@@ -188,8 +188,10 @@ class MainActivity : Page() {
                 internet = currentInternet(),
                 boost = boost,
                 engine = engine,
+                pages = checkPages(service, boost),
                 waitingForSignIn = FlightAssist.isWaitingForSignIn(this),
                 permissionRefused = permissionRefused,
+                takenOver = SkyMuxVpnService.takenOver,
                 passEnded = boost && prefs.passEnded(),
             ),
         )
@@ -227,6 +229,7 @@ class MainActivity : Page() {
         when {
             label == R.string.get_another || label == R.string.state_refused_action -> startActivity(BoostActivity.choose(this))
             label == R.string.state_boost_failed_action -> setBoost(false)
+            state == HomeState.STUCK -> turnOff()
             state == HomeState.SIGN_IN -> openWeb(SIGN_IN_URL)
             state == HomeState.SLOW -> if (store.hasRelay()) setBoost(true) else open(BoostActivity::class.java)
             else -> turnOn()
@@ -287,6 +290,16 @@ class MainActivity : Page() {
         }
     }
 
+    private fun checkPages(service: SkyMuxVpnService.State, boost: Boolean): Pages {
+        if (boost || service != SkyMuxVpnService.State.CONNECTED) {
+            pageCheck.forget()
+            return Pages.UNKNOWN
+        }
+        // SkyMux's own traffic skips the VPN, so this changes when the Wi-Fi does.
+        val network = getSystemService(ConnectivityManager::class.java).activeNetwork
+        return pageCheck.update(SystemClock.elapsedRealtime(), network)
+    }
+
     private fun currentInternet(): Internet {
         val cm = getSystemService(ConnectivityManager::class.java)
         // SkyMux's own traffic skips the VPN, so this is the Wi-Fi underneath it.
@@ -329,6 +342,7 @@ class MainActivity : Page() {
 
         // Kept for the life of the process, so a rotation doesn't restart the timings.
         private val tracker = HomeStateTracker()
+        internal var pageCheck = PageCheck.create()
         private var lastState: HomeState? = null
         private var permissionRefused = false
         private var announceResult = false

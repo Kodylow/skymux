@@ -101,9 +101,11 @@ close that address to others: a failing pass backs off by pass and address toget
 and an address has a refilling budget of *different* unknown passes.
 
 Six-digit pairing codes are the weak secret. Each is random, single use, lives five
-minutes and dies after five wrong guesses, a 1 in 200,000 chance per code. Guesses are
-also limited per client. Someone who spends those five guesses can cancel a code that
-is waiting to be claimed; the operator then issues another.
+minutes and dies after twenty wrong guesses, a 1 in 50,000 chance per code. Guesses are
+also limited per client, to fewer than twenty in five minutes, so cancelling a waiting
+code takes more than one address. The relay says whether a code is unknown, expired,
+used or cancelled. That tells a guesser nothing useful, because a finished code never
+works again.
 
 ### Information Disclosure
 

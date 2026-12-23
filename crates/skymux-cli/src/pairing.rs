@@ -204,6 +204,21 @@ pub(crate) fn parse_pair_link(text: &str) -> Result<Option<(RelayUrl, String)>> 
     }
 }
 
+fn claim_refused(relay: &str, reason: Option<&str>) -> anyhow::Error {
+    let problem = match reason {
+        Some("unknown") => {
+            return anyhow!(
+                "{relay} doesn't know that code. Check the digits and the relay address"
+            )
+        }
+        Some("expired") => "that code has expired",
+        Some("used") => "that code was already used",
+        Some("cancelled") => "that code was cancelled",
+        _ => "that code didn't work. Codes last 5 minutes and work once",
+    };
+    anyhow!("{problem}. Get a new one with `skymux pair` on the relay")
+}
+
 /// Trades a 6-digit code for the relay's token.
 pub(crate) async fn claim_code(url: RelayUrl, code: &str) -> Result<(RelayUrl, String)> {
     url.require_private()?;
@@ -214,9 +229,14 @@ pub(crate) async fn claim_code(url: RelayUrl, code: &str) -> Result<(RelayUrl, S
     match resp.status {
         200 => {}
         401 => {
+            let reason = resp
+                .json()
+                .and_then(|r| r["reason"].as_str().map(String::from));
+            return Err(claim_refused(&at, reason.as_deref()));
+        }
+        429 => {
             return Err(anyhow!(
-                "that code didn't work. Codes last 5 minutes and work once. \
-                 Get a new one with `skymux pair` on the relay"
+                "too many tries at {at}. Wait a minute, then try again"
             ))
         }
         status => {

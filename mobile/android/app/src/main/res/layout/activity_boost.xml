@@ -29,6 +29,12 @@
             android:text="@string/buy_pass" />
 
         <Button
+            android:id="@+id/buy_monthly"
+            style="@style/Button.Quiet"
+            android:layout_marginTop="12dp"
+            android:text="@string/buy_monthly" />
+
+        <Button
             android:id="@+id/own_server"
             style="@style/Button.Quiet"
             android:layout_marginTop="12dp"
