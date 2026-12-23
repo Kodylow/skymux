@@ -26,4 +26,4 @@ tracing.workspace = true
 
 [dev-dependencies]
 bytes.workspace = true
-skymux-core = { path = "../skymux-core" }
+skymux-core.workspace = true
