@@ -37,8 +37,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **The next Express page of a site costs less.** SkyMux remembers pieces of the site's recent pages
   for up to an hour, in memory only, and the relay skips the ones you already have.
 - **Pages keep their share of busy Wi-Fi.** When someone else on the same home, hotel or cafe Wi-Fi
-  was downloading, SkyMux held back too much. On three of seven simulated links, pages now finish
-  in a quarter to half of the time; the others changed little. Satellite links work as before.
+  was downloading, SkyMux held back too much. On simulated home and hotel links, pages now finish in
+  a quarter to 60% of the time they took before. Satellite links work as before.
 
 ## [0.7.0] - 2026-12-23
 
