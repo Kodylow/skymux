@@ -37,5 +37,7 @@ libc = "0.2"
 
 [dev-dependencies]
 rustls-pki-types.workspace = true
-skymux-eval.workspace = true
+# Path only, because skymux-eval depends on this crate: Cargo leaves such a dependency out when it
+# publishes.
+skymux-eval = { path = "../skymux-eval" }
 skymux-relay.workspace = true
