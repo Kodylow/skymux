@@ -5,6 +5,8 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
+## [0.8.0] - Unreleased
+
 ## [0.7.0] - 2026-12-23
 
 SkyMux is now one switch in every app, works without a relay, and says On only when pages really
@@ -277,6 +279,7 @@ Tagged, but never published as a download.
 
 First release with Android downloads.
 
+[0.8.0]: https://github.com/Kodylow/skymux/compare/v0.7.0...main
 [0.7.0]: https://github.com/Kodylow/skymux/compare/v0.6.8...v0.7.0
 [0.6.8]: https://github.com/Kodylow/skymux/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/Kodylow/skymux/compare/v0.6.6...v0.6.7

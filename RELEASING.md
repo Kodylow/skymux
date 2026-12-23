@@ -24,6 +24,8 @@ is rejected.
    ```
 
 4. Merge that as a pull request.
+5. Before other work lands on main, move main to the next version with `scripts/version.sh --set` and
+   start an `Unreleased` section for it. Then a tag can't pick up a commit from after the release.
 
 ## Apple signing, once
 
@@ -41,13 +43,13 @@ Set all five. They need a paid Apple Developer account.
 
 Do these in order. A crates.io version can't be replaced or deleted, so it comes last.
 
-1. Tag the merged commit. The release workflow builds the apps, archives and relay image, creates the
-   GitHub release, then publishes the image as `ghcr.io/kodylow/skymux-relay`. After the first
-   release only, make that package public in its settings on GitHub, or `deploy/install.sh` can't
-   download it.
+1. Tag the merged commit, by its hash if main has moved on since. The release workflow builds the
+   apps, archives and relay image, creates the GitHub release, then publishes the image as
+   `ghcr.io/kodylow/skymux-relay`. After the first release only, make that package public in its
+   settings on GitHub, or `deploy/install.sh` can't download it.
 
    ```bash
-   git switch main && git pull
+   git fetch origin && git switch --detach <commit>
    scripts/version.sh --check-tag v0.7.0
    git tag v0.7.0 && git push origin v0.7.0
    ```
