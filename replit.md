@@ -19,7 +19,31 @@ To publish the privacy policy at `/privacy`, set `SKYMUX_SUPPORT_EMAIL` in **Too
 
 ### Tell your users apart
 
-Replit's HTTPS front end sits between your users and the relay, so to the relay they all look like one address and share one set of limits on pairing attempts, unknown passes and checkout. Valid tokens keep working either way. To limit each user separately, add the front end to `SKYMUX_TRUSTED_PROXIES`: comma-separated IP addresses, CIDR ranges, or `private` for a proxy on the same host or private network. The relay logs a warning when it ignores `X-Forwarded-For` from a proxy you have not listed. List only proxies that append to or replace that header and that clients cannot go around.
+Replit's HTTPS front end sits between your users and the relay, so the relay sees them all as one address. They then share one set of limits on pairing attempts, unknown passes and checkout. Valid tokens keep working either way. To limit each user separately, tell the relay which proxies to trust. Replit does not document how many there are, so ask your relay:
+
+1. Publish the relay. In a terminal on your computer, set two variables, using your own address. Paste the token when asked; it does not show.
+
+   ```bash
+   RELAY=https://your-app.replit.app
+   read -rs TOKEN
+   ```
+
+2. Ask how your request arrived:
+
+   ```bash
+   curl -s -H "Authorization: Bearer $TOKEN" $RELAY/debug/proxy
+   ```
+
+3. Repeat step 2 a few times. If `suggested_trusted_proxies` is the same each time, add that value in **Tools > Secrets** as `SKYMUX_TRUSTED_PROXIES`. It is probably `hops:2`. If it changes or is `null`, leave the setting out.
+4. Publish again, then check it with a made-up address:
+
+   ```bash
+   curl -s -H "Authorization: Bearer $TOKEN" -H "X-Forwarded-For: 203.0.113.99" $RELAY/debug/proxy
+   ```
+
+   `limits_apply_to` must be your own public address, the first entry you saw in `x_forwarded_for` in step 2. If it is `203.0.113.99`, remove the setting, because visitors could make up addresses to avoid the limits. Ignore the suggestion in this reply, because the made-up address throws it off.
+
+The page needs the relay's main token and describes only the request you send, never a visitor's.
 
 ## Modes
 

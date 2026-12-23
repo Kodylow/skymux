@@ -100,7 +100,7 @@ async fn paired_device_can_connect_but_holds_no_operator_powers() {
     let upgraded = relay.upgrade(&device, "203.0.113.1").await;
     assert!(upgraded.starts_with("HTTP/1.1 101"), "got: {upgraded}");
 
-    for admin in ["POST /pair/issue", "GET /debug/reports"] {
+    for admin in ["POST /pair/issue", "GET /debug/reports", "GET /debug/proxy"] {
         let refused = relay.http(admin, &device, "203.0.113.1", "").await;
         assert!(refused.starts_with("HTTP/1.1 401"), "{admin}: {refused}");
     }
@@ -189,4 +189,26 @@ async fn wrong_operator_tokens_are_limited() {
     }
     let limited = relay.http("POST /pair/issue", "wrong", GUESSER, "").await;
     assert!(limited.starts_with("HTTP/1.1 429"), "got: {limited}");
+}
+
+#[tokio::test]
+async fn the_operator_can_see_how_their_request_arrived_and_what_to_trust() {
+    let relay = Relay::start_trusting("").await;
+    let chain = "198.51.100.7, 192.0.2.8";
+    let shown = json_body(
+        &relay
+            .http("GET /debug/proxy", OPERATOR_TOKEN, chain, "")
+            .await,
+    );
+    assert_eq!(shown["connected_from"], "127.0.0.1");
+    assert_eq!(shown["limits_apply_to"], "127.0.0.1");
+    let suggested = shown["suggested_trusted_proxies"].as_str().unwrap();
+
+    let relay = Relay::start_trusting(suggested).await;
+    let shown = json_body(
+        &relay
+            .http("GET /debug/proxy", OPERATOR_TOKEN, chain, "")
+            .await,
+    );
+    assert_eq!(shown["limits_apply_to"], "198.51.100.7");
 }
