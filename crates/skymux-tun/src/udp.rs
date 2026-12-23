@@ -136,6 +136,9 @@ impl CallMeter {
 
 /// How long the network has to show that it lets an app's datagrams through by itself.
 const PROOF_TIME: Duration = Duration::from_secs(3);
+/// How long the relay has to bring something after the network did, or the app would wait for a relay
+/// that can't reach the other end.
+const RELAY_TIME: Duration = Duration::from_secs(1);
 /// Answers kept until it has.
 const MAX_HELD: usize = 32;
 /// How often it has to show that again.
@@ -169,6 +172,8 @@ struct Proof {
     since: Option<Instant>,
     next_check: Option<Instant>,
     peers: HashMap<SocketAddrV4, Peer>,
+    /// When the first direct answer came.
+    answered: Option<Instant>,
     /// The relay has brought something.
     relay_works: bool,
     held: Vec<(SocketAddrV4, Vec<u8>)>,
@@ -202,7 +207,10 @@ impl Proof {
 
     /// When to [`check`](Self::check).
     fn due(&self) -> Option<Instant> {
-        self.next_check.or(self.since.map(|at| at + PROOF_TIME))
+        let proof = self.since? + PROOF_TIME;
+        let relay = self.answered.filter(|_| !self.relay_works);
+        let first = relay.map_or(proof, |at| proof.min(at + RELAY_TIME));
+        Some(self.next_check.unwrap_or(first))
     }
 
     /// Returns questions to ask directly, or `None` if it is time to give up on the relay.
@@ -275,10 +283,16 @@ impl Proof {
     }
 
     /// Notes that `peer` answered directly, and returns what the app may have now.
-    fn answered(&mut self, peer: SocketAddrV4, data: &[u8]) -> Vec<(SocketAddrV4, Vec<u8>)> {
+    fn answered(
+        &mut self,
+        peer: SocketAddrV4,
+        data: &[u8],
+        now: Instant,
+    ) -> Vec<(SocketAddrV4, Vec<u8>)> {
         let Some(peer) = self.peers.get_mut(&peer) else {
             return Vec::new();
         };
+        self.answered.get_or_insert(now);
         peer.proven = true;
         peer.unanswered = 0;
         peer.answers_own |= data.get(8..STUN_HEAD) == Some(&peer.own);
@@ -395,7 +409,9 @@ async fn run_flow(
                 // Only from places the app has written to, as a home router would allow.
                 (Some((_, proof)), Some(peer)) if traffic.relay_carries_call_to(peer) => {
                     if seen_by_real.contains_key(&from) {
-                        let allowed = proof.answered(peer, &buf[..len]).into_iter();
+                        let allowed = proof
+                            .answered(peer, &buf[..len], Instant::now())
+                            .into_iter();
                         answers.extend(allowed.map(|(peer, data)| (peer.into(), data)));
                     }
                 }
@@ -502,13 +518,19 @@ mod tests {
         // Some other server is not blocked, which doesn't open this one.
         let other = SocketAddrV4::new(*PERSON.ip(), 19302);
         proof.sending(other, &question(), now);
-        assert!(proof.answered(other, &[]).is_empty());
+        assert!(proof.answered(other, &[], now).is_empty());
         assert_eq!(proof.arrived(SERVER, vec![2]), None);
 
         let mut blocked = Proof::default();
         blocked.sending(SERVER, &question(), now);
         blocked.arrived(SERVER, vec![1]);
         assert!(blocked.check(now + PROOF_TIME).is_none());
+
+        let mut unreachable = Proof::default();
+        unreachable.sending(SERVER, &question(), now);
+        unreachable.answered(SERVER, &[], now);
+        assert_eq!(unreachable.due(), Some(now + RELAY_TIME));
+        assert!(unreachable.check(now + RELAY_TIME).is_none());
     }
 
     #[test]
@@ -517,7 +539,7 @@ mod tests {
         let mut proof = Proof::default();
         proof.sending(SERVER, &question(), now);
         proof.arrived(SERVER, vec![1]);
-        assert_eq!(proof.answered(SERVER, &[]), [(SERVER, vec![1])]);
+        assert_eq!(proof.answered(SERVER, &[], now), [(SERVER, vec![1])]);
         assert!(
             !proof.sending(SERVER, b"sound", now),
             "no longer sent twice"
@@ -536,7 +558,7 @@ mod tests {
         let mut proof = Proof::default();
         proof.sending(SERVER, &question(), start);
         proof.arrived(SERVER, vec![1]);
-        proof.answered(SERVER, &question());
+        proof.answered(SERVER, &question(), start);
         for second in 1..60 {
             let now = start + Duration::from_secs(second);
             let mut answers = Vec::new();
@@ -554,7 +576,7 @@ mod tests {
             }
             if second < blocked {
                 for answer in answers {
-                    proof.answered(SERVER, &answer);
+                    proof.answered(SERVER, &answer, now);
                 }
             }
         }

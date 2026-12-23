@@ -370,6 +370,9 @@ impl CallServer {
         if !is_call_port(datagram.peer.port()) {
             return Err(anyhow!("not a port that calls use"));
         }
+        if !path.up.take(datagram.data.len()) {
+            return Err(anyhow!("more than a call needs"));
+        }
         let ip = *datagram.peer.ip();
         self.policy.check_addr(datagram.peer.into())?;
         let known = path.flows.get(&datagram.flow);
@@ -378,9 +381,6 @@ impl CallServer {
             && (self.own.contains(&ip.into()) || is_this_machine(ip)?)
         {
             return Err(anyhow!("this server's own address"));
-        }
-        if !path.up.take(datagram.data.len()) {
-            return Err(anyhow!("more than a call needs"));
         }
         if !path.flows.contains_key(&datagram.flow) {
             path.flows.retain(|_, flow| !flow.task.is_finished());

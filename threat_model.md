@@ -317,9 +317,10 @@ that begin with STUN, as call apps do, use the relay at all. Their first datagra
 what the relay brings counts only after an answer came directly. Servers on the usual ports of call
 apps must each answer directly. From then on, one question goes out directly every 5 seconds, and the
 call leaves the relay after 5 of them in a row stay unanswered. After a change of network it starts over
-directly. Two gaps remain. The other person's phone often can't answer directly, because its router
-expects only the relay, so the server where the two met has to stand in for it. And a network that
-recognizes calls only by the amount of sound and pictures sees too little of them. This is a promise
+directly. Three gaps remain. The other person's phone often can't answer directly, because its router
+expects only the relay, so the server where the two met has to stand in for it. A server
+that ignores SkyMux's own questions is checked only while the app asks it something. And a network
+that recognizes calls only by the amount of sound and pictures sees too little of them. This is a promise
 about the app; it does not bind a client that someone else writes.
 
 ### Denial of Service
