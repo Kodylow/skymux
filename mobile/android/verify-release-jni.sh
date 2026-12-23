@@ -42,7 +42,7 @@ done
 # Extract only the dev.skymux.engine.SkyMuxBridge class section from dexdump output.
 BRIDGE_SECTION="$TMP_DIR/bridge.txt"
 awk '
-  /Class descriptor[[:space:]]*:[[:space:]]*'\''Ldev\/skymux\/SkyMuxBridge;'\''/ { found = 1 }
+  /Class descriptor[[:space:]]*:[[:space:]]*'\''Ldev\/skymux\/engine\/SkyMuxBridge;'\''/ { found = 1 }
   found && /^Class #[0-9]+/ && NR > 1 { exit }
   found { print }
 ' "$DUMP_FILE" > "$BRIDGE_SECTION"
