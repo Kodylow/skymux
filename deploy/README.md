@@ -14,6 +14,18 @@ You don't need a domain name. If you have one that points to the server, add it 
 curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.sh | sudo sh -s -- relay.example.com
 ```
 
+## Express pages
+
+With Express, the relay loads a page on the ground and sends one small version of it. You choose it one page at a time, and the relay can read those pages and no others. To turn it on, add `--express`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.sh | sudo sh -s -- --express
+```
+
+The server needs 1 GB of memory and Linux 6.2 or later, because the relay runs a locked-in browser for pages that are blank without scripts. On an older Linux, those pages open directly. Upgrades keep Express on until you add `--no-express`.
+
+## Look after it
+
 | To | Run |
 | --- | --- |
 | Pair another device | `sudo docker exec skymux-relay pair` |

@@ -1,12 +1,14 @@
 name: Relay image
 
 # Builds and starts the self-hosted relay's container. release.yml also calls this, then publishes
-# the same images. Changes to crates/ or Cargo.lock don't run it: ci.yml covers that
-# code, and this takes about five minutes.
+# the same images. Other changes to crates/ or Cargo.lock don't run it: ci.yml
+# covers that code, and this takes about five minutes. The page browser's jail is here because
+# system constants have other types in Alpine's C library.
 on:
   pull_request:
     paths:
       - "deploy/**"
+      - "crates/skymux-relay/src/express/browser/**"
       - ".github/workflows/relay-image.yml"
   workflow_call:
 
@@ -37,7 +39,9 @@ jobs:
         if: matrix.arch == 'amd64'
         run: shellcheck deploy/*.sh deploy/image/*
       - name: Build the image
-        run: docker build -f deploy/Dockerfile -t skymux-relay .
+        run: |
+          docker build -f deploy/Dockerfile -t skymux-relay .
+          docker build -f deploy/Dockerfile -t skymux-relay:express --target express .
 
       # For localhost, Caddy makes its own certificate, so this needs no domain name. The flags are
       # the ones deploy/install.sh uses.
@@ -53,8 +57,22 @@ jobs:
             exit 1
           fi
 
-      - name: Save the image
-        run: docker save skymux-relay | gzip > "skymux-relay-$ARCH.tar.gz"
+      - name: Check that the Express relay runs scripts
+        run: |
+          set -euo pipefail
+          docker run -d --name express -e SKYMUX_ADDRESS=localhost -p 9443:8443 \
+            --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+            --memory 1g --pids-limit 1024 --tmpfs /tmp:size=512m skymux-relay:express
+          for _ in $(seq 30); do
+            docker logs express 2>&1 | grep -q "Express can" && break
+            sleep 1
+          done
+          docker logs express 2>&1 | tee express.log
+          grep -q "Express can run scripts" express.log
+          curl -kfsS --retry 30 --retry-delay 1 --retry-all-errors https://localhost:9443/health
+
+      - name: Save the images
+        run: docker save skymux-relay:latest skymux-relay:express | gzip > "skymux-relay-$ARCH.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: skymux-relay-image-${{ matrix.arch }}
