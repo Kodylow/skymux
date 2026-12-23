@@ -73,6 +73,8 @@ Do these in order. A crates.io version can't be replaced or deleted, so it comes
 
 ## If something goes wrong
 
+- **A Mac job was cancelled with "not acquired by Runner":** GitHub had no free Mac. Nothing has been
+  published yet. Open the run and choose **Re-run failed jobs**.
 - **Before crates.io:** fix it, then release the next patch version. Don't move a tag that people may
   have downloaded.
 - **After crates.io:** `cargo yank skymux@0.7.0` stops new installs of a bad version. Then release
