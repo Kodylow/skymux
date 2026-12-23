@@ -44,6 +44,24 @@ curl https://relay.example.com/health
 
 The reply starts with `{"ok":true`.
 
+### Count each visitor separately
+
+The relay limits wrong pairing codes, unknown passes and checkout attempts by address. Behind a proxy, everyone appears to come from the proxy's address and shares one limit. Valid tokens keep working either way. If other people use your relay, set `SKYMUX_TRUSTED_PROXIES` where you start it:
+
+| Your proxy | Value |
+| --- | --- |
+| Caddy or similar, on the same server or private network | `private` |
+| A service that publishes its addresses, such as Cloudflare | Its address ranges, separated by commas |
+| A known number of proxies, when nobody can reach the relay without passing through them | `hops:` and the number, such as `hops:2` |
+
+A wrong value lets visitors make up addresses and avoid the limits. To see what the relay suggests for a request you send yourself:
+
+```bash
+curl -s -H "Authorization: Bearer $(cat relay-token)" https://relay.example.com/debug/proxy
+```
+
+For Replit, follow [these steps](../replit.md#tell-your-users-apart).
+
 ## 4. Connect your devices
 
 **Android and Mac:** make a 6-digit code, then enter it in the app with your relay's address. It works once and lasts 5 minutes.

@@ -2,7 +2,7 @@
 
 use crate::{current_exe_path, free_port, wait_port, TempDir};
 use anyhow::{ensure, Result};
-use skymux_proto::generate_mtls_pki;
+use skymux_net::generate_mtls_pki;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;

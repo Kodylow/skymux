@@ -22,6 +22,8 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 
 **When the app checks whether you are on a flight.** While the app is open, and each time you join a new Wi-Fi network after your first successful connection, SkyMux contacts the Wi-Fi pages of five airline services and a Google address that shows whether the network needs a sign-in. To stop the background checks on Android, set On flights to Do nothing. If an airline page reports a flight, or the connection is very slow, the app may also ask ipinfo.io which internet provider you are using. Each of these services sees your IP address. SkyMux adds nothing else about you to the request.
 
+**When the Android app is open and SkyMux is on without Boost.** About twice a minute, SkyMux loads an empty page from Google to check that pages load. Google sees your IP address.
+
 **When you run a speed check.** SkyMux loads a small test page from Cloudflare, which sees your IP address or the relay's.
 
 **When you send a problem report.** Nothing is sent unless you tap Send. The report goes to skymux.replit.app, even if you use your own server. A report contains the app version, device model, Android version, network and flight details, recent app and system log lines, the last crash, and any note you add. SkyMux removes access tokens, email addresses and IP addresses it recognises, and you can see exactly what will be sent before you send it. The SkyMux server keeps a report for up to 30 days, and never more than the 500 most recent, then deletes it.

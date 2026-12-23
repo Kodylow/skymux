@@ -8,7 +8,7 @@
 use crate::db::{with_timeout, Database};
 use anyhow::{anyhow, Result};
 use ring::rand::SecureRandom;
-use skymux_proto::security::PerIpRateLimiter;
+use skymux_net::PerIpRateLimiter;
 use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::sync::{Arc, Weak};

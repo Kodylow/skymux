@@ -1,6 +1,6 @@
 use crate::auth::ProxyAuth;
 use crate::config::is_loopback_ip;
-use skymux_proto::security::constant_time_eq;
+use skymux_net::constant_time_eq;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use zeroize::Zeroize;
 
@@ -555,6 +555,7 @@ mod tests {
                 optimistic_open: true,
                 priority_scheduling: true,
                 blackhole_watchdog: true,
+                last_failure: None,
                 carriers: vec![],
             },
             ab_probes: vec![skymux_core::AbProbeRun {

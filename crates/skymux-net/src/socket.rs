@@ -1,0 +1,201 @@
+use serde::{Deserialize, Serialize};
+use tokio::net::TcpStream;
+
+/// Socket tuning report: honestly reports what the OS kernel actually accepted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SocketTuneReport {
+    pub nodelay: bool,
+    pub keepalive: bool,
+    pub congestion_control: String,
+    pub mss_applied: bool,
+}
+
+pub fn tune_tcp_stream(stream: &TcpStream, mss: Option<u32>) -> SocketTuneReport {
+    let nodelay = stream.set_nodelay(true).is_ok();
+    let sock_ref = socket2::SockRef::from(stream);
+    let keepalive = sock_ref.set_keepalive(true).is_ok();
+    // Linux grows both buffers with the connection's needs, up to several megabytes. Asking for a
+    // size turns that off and is capped at 208 KiB on a stock kernel, far too little for a 600 ms
+    // link.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = sock_ref.set_recv_buffer_size(2 * 1024 * 1024);
+        let _ = sock_ref.set_send_buffer_size(2 * 1024 * 1024);
+    }
+
+    let mut mss_applied = false;
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let fd = stream.as_raw_fd();
+        if let Some(m) = mss {
+            let val = m as LibcCInt;
+            unsafe {
+                let rc =
+                    setsockopt_raw(fd, IPPROTO_TCP, TCP_MAXSEG, &val as *const _ as *const _, 4);
+                mss_applied = rc == 0;
+            }
+        }
+        // Keep unsent data in our own queues, where urgent frames can still overtake bulk ones.
+        unsafe {
+            let _ = setsockopt_raw(
+                fd,
+                IPPROTO_TCP,
+                TCP_NOTSENT_LOWAT,
+                &MAX_UNSENT_BYTES as *const _ as *const _,
+                4,
+            );
+        }
+    }
+    #[cfg(target_os = "linux")]
+    let congestion_control = select_bbr(std::os::fd::AsRawFd::as_raw_fd(stream));
+    #[cfg(not(target_os = "linux"))]
+    let congestion_control = "os-default".to_string();
+
+    #[cfg(not(target_os = "linux"))]
+    let _ = mss;
+
+    SocketTuneReport {
+        nodelay,
+        keepalive,
+        congestion_control,
+        mss_applied,
+    }
+}
+
+/// Ask for BBR and return the algorithm the kernel is actually using, which stays the host's
+/// default when BBR is not loaded or not allowed.
+#[cfg(target_os = "linux")]
+fn select_bbr(fd: std::os::fd::RawFd) -> String {
+    let bbr = b"bbr\0";
+    let mut buf = [0u8; 32];
+    let mut len = buf.len() as u32;
+    // SAFETY: both pointers are to live buffers of the lengths passed.
+    let rc = unsafe {
+        let _ = setsockopt_raw(
+            fd,
+            IPPROTO_TCP,
+            TCP_CONGESTION,
+            bbr.as_ptr().cast(),
+            bbr.len() as u32,
+        );
+        getsockopt_raw(
+            fd,
+            IPPROTO_TCP,
+            TCP_CONGESTION,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return "os-default".to_string();
+    }
+    let nul = buf.iter().position(|&b| b == 0).unwrap_or(len as usize);
+    String::from_utf8_lossy(&buf[..nul]).to_string()
+}
+
+/// Which congestion control connections on this host use.
+#[derive(Debug, Clone, Serialize)]
+pub struct HostCongestionControl {
+    /// Connections SkyMux accepts itself, which ask for BBR.
+    pub skymux: String,
+    /// Everything else, including a reverse proxy on the same host that faces the client.
+    pub host_default: String,
+}
+
+impl HostCongestionControl {
+    pub fn detect() -> Self {
+        let unknown = || "unknown".to_string();
+        #[cfg(target_os = "linux")]
+        let skymux = tokio::net::TcpSocket::new_v4().map(|socket| {
+            use std::os::fd::AsRawFd;
+            select_bbr(socket.as_raw_fd())
+        });
+        #[cfg(not(target_os = "linux"))]
+        let skymux = std::io::Result::Ok(unknown());
+        Self {
+            skymux: skymux.unwrap_or_else(|_| unknown()),
+            host_default: std::fs::read_to_string("/proc/sys/net/ipv4/tcp_congestion_control")
+                .map(|name| name.trim().to_string())
+                .unwrap_or_else(|_| unknown()),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+type LibcCInt = i32;
+#[cfg(target_os = "linux")]
+const IPPROTO_TCP: i32 = 6;
+#[cfg(target_os = "linux")]
+const TCP_MAXSEG: i32 = 2;
+#[cfg(target_os = "linux")]
+const TCP_CONGESTION: i32 = 13;
+#[cfg(target_os = "linux")]
+const TCP_NOTSENT_LOWAT: i32 = 25;
+#[cfg(target_os = "linux")]
+const MAX_UNSENT_BYTES: LibcCInt = 128 * 1024;
+
+#[cfg(target_os = "linux")]
+extern "C" {
+    #[link_name = "setsockopt"]
+    fn setsockopt_raw(
+        socket: i32,
+        level: i32,
+        name: i32,
+        value: *const std::ffi::c_void,
+        option_len: u32,
+    ) -> i32;
+    #[link_name = "getsockopt"]
+    fn getsockopt_raw(
+        socket: i32,
+        level: i32,
+        name: i32,
+        value: *mut std::ffi::c_void,
+        option_len: *mut u32,
+    ) -> i32;
+}
+
+/// Reads how much written data a TCP connection still has unacknowledged, which shows
+/// that the other end is alive even while a bulk upload keeps everything else waiting.
+/// Holds a duplicate of the socket, so the connection stays open until this is dropped.
+pub struct SendQueue(socket2::Socket);
+
+impl SendQueue {
+    pub fn of(stream: &TcpStream) -> std::io::Result<Self> {
+        Ok(Self(socket2::SockRef::from(stream).try_clone()?))
+    }
+
+    /// `None` where the platform does not report it.
+    pub fn unacked_bytes(&self) -> Option<u64> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use std::os::fd::AsRawFd;
+            let mut queued: libc::c_int = 0;
+            // SAFETY: the descriptor is open for as long as `self`, and SIOCOUTQ (which
+            // Linux defines as TIOCOUTQ) writes one int through the pointer.
+            let rc = unsafe { libc::ioctl(self.0.as_raw_fd(), libc::TIOCOUTQ as _, &mut queued) };
+            (rc == 0).then(|| queued.max(0) as u64)
+        }
+        #[cfg(target_vendor = "apple")]
+        {
+            use std::os::fd::AsRawFd;
+            let mut queued: libc::c_int = 0;
+            let mut len = std::mem::size_of_val(&queued) as libc::socklen_t;
+            // SAFETY: the descriptor is open for as long as `self`, and SO_NWRITE writes
+            // one int, whose size is passed in `len`.
+            let rc = unsafe {
+                libc::getsockopt(
+                    self.0.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_NWRITE,
+                    (&raw mut queued).cast(),
+                    &mut len,
+                )
+            };
+            (rc == 0).then(|| queued.max(0) as u64)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+        None
+    }
+}

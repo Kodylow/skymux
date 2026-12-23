@@ -22,6 +22,7 @@ rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 skymux-core.workspace = true
+skymux-net.workspace = true
 skymux-proto.workspace = true
 socket2.workspace = true
 tokio.workspace = true

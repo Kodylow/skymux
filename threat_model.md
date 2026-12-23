@@ -7,7 +7,9 @@ multiplexes a user's traffic across several "carrier" connections to a ground
 relay to hide satellite blackholes and cut latency. The workspace is a pure-Rust
 Cargo workspace:
 
-- `skymux-proto` — wire framing, mTLS PKI helpers, and the SSRF `EgressPolicy`.
+- `skymux-proto` — wire framing and flow control.
+- `skymux-net` — mTLS PKI helpers, certificate pinning, rate limits, and the SSRF
+  `EgressPolicy`.
 - `skymux-core` — the client carrier pool / scheduler / metrics.
 - `skymux-relay` — the ground relay (`skymux relay`: a WebSocket relay with a token, or mTLS with certificates) that
   performs the actual egress to the public internet.
@@ -84,7 +86,7 @@ mode from `SKYMUX_MODE`/deployment env:
 - Internet entry points: `crates/skymux-eval/src/preview/` (Preview gateway) and
   `crates/skymux-relay/src/ws_http.rs` (`run_ws_relay`).
 - Relay sign-in: `trusted_proxy.rs`, `device_token.rs`, `pass_auth.rs`, `pairing.rs`, `auth.rs`.
-- SSRF enforcement: `crates/skymux-proto/src/egress.rs`, applied by
+- SSRF enforcement: `crates/skymux-net/src/egress.rs`, applied by
   `select_allowed_addr` in the relay's `stream.rs` and `edge.rs`, and by the
   client's `probe/`.
 - Control API: `crates/skymux-client/src/control/`.
@@ -104,9 +106,11 @@ close that address to others: a failing pass backs off by pass and address toget
 and an address has a refilling budget of *different* unknown passes.
 
 Six-digit pairing codes are the weak secret. Each is random, single use, lives five
-minutes and dies after five wrong guesses, a 1 in 200,000 chance per code. Guesses are
-also limited per client. Someone who spends those five guesses can cancel a code that
-is waiting to be claimed; the operator then issues another.
+minutes and dies after twenty wrong guesses, a 1 in 50,000 chance per code. Guesses are
+also limited per client, to fewer than twenty in five minutes, so cancelling a waiting
+code takes more than one address. The relay says whether a code is unknown, expired,
+used or cancelled. That tells a guesser nothing useful, because a finished code never
+works again.
 
 ### Information Disclosure
 

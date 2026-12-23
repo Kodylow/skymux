@@ -1,232 +1,503 @@
 import Foundation
 #if canImport(Combine)
 import Combine
+#else
+/// Stand-in so the view model also builds and runs its tests on Linux.
+@propertyWrapper
+public struct Published<Value> {
+    public var wrappedValue: Value
+
+    public init(wrappedValue: Value) {
+        self.wrappedValue = wrappedValue
+    }
+}
 #endif
 
-/// Observable state and actions for the SkyMux iOS companion app.
+/// State and actions for the SkyMux iPhone app. Use it from the main queue.
 ///
-/// Coordinates `SkyMuxCredentialStore` (Keychain-backed pairing import and opt-in Edge preference)
-/// with `SkyMuxTunnelControlling` (`NETunnelProviderManager` lifecycle) without exposing bearer
-/// tokens in `providerConfiguration` or status messages.
+/// Coordinates `SkyMuxCredentialStore` with `SkyMuxTunnelControlling` without exposing bearer
+/// tokens in `providerConfiguration` or in anything shown on screen.
 public final class SkyMuxCompanionViewModel {
+    @Published public private(set) var state: SkyMuxHomeState = .off
+    @Published public private(set) var mode: SkyMuxConnectionMode = .direct
+    @Published public private(set) var savedConfig: SkyMuxPairingConfig?
+    @Published public private(set) var edgeEnabled = false
+    @Published public private(set) var engine: SkyMuxEngineStatus?
+    @Published public private(set) var lastFailureDetail: String?
+
+    /// Shown before iOS asks for VPN permission, so the system prompt is not a surprise.
+    @Published public var isExplainingPermission = false
+
+    @Published public var isConnectingServer = false
+    @Published public var serverHost = ""
+    @Published public var serverCode = "" {
+        didSet {
+            let digits = SkyMuxPairingInput.normalizeCode(serverCode)
+            if digits != serverCode { serverCode = digits }
+        }
+    }
+    @Published public private(set) var isPairing = false
+    @Published public private(set) var serverMessage: String?
+
+    @Published public private(set) var isCheckingSpeed = false
+    @Published public private(set) var speedCheck: SkyMuxSpeedCheck?
+    @Published public private(set) var speedCheckFailed = false
+
     private let store: SkyMuxCredentialStore
     private let tunnelController: SkyMuxTunnelControlling
+    private let pairingClient: SkyMuxPairingClaiming
+    private let networkCheck: SkyMuxNetworkChecking
+    private let now: () -> Date
 
-    #if canImport(Combine)
-    @Published public var pairingJsonInput: String = ""
-    @Published public private(set) var edgeEnabled: Bool = false
-    @Published public private(set) var savedConfig: SkyMuxPairingConfig?
-    @Published public private(set) var tunnelStatus: SkyMuxTunnelStatus = .disconnected
-    @Published public private(set) var statusMessage: String = "Not connected yet. Save a pairing bundle, then tap Connect."
-    @Published public private(set) var errorMessage: String?
-    @Published public private(set) var isBusy: Bool = false
-    #else
-    public var pairingJsonInput: String = ""
-    public private(set) var edgeEnabled: Bool = false
-    public private(set) var savedConfig: SkyMuxPairingConfig?
-    public private(set) var tunnelStatus: SkyMuxTunnelStatus = .disconnected
-    public private(set) var statusMessage: String = "Not connected yet. Save a pairing bundle, then tap Connect."
-    public private(set) var errorMessage: String?
-    public private(set) var isBusy: Bool = false
-    #endif
+    // Published because the switch and status polling depend on them even when `state` stays the same.
+    @Published private var tunnel: SkyMuxTunnelStatus
+    @Published private var isStarting = false
+    /// iOS began connecting in this attempt, so falling back to disconnected means it failed.
+    private var didBeginConnecting = false
+    private var restartAfterStop = false
+    private var permissionDenied = false
+    private var issue: SkyMuxIssue?
+    private var wasHealthy = false
+    private var withoutServerSince: Date?
+    private var statusRequestID = 0
+    private var unansweredRequests = 0
+    private var network: SkyMuxNetworkCondition?
+    private var isCheckingNetwork = false
+    private var failedNetworkChecks = 0
+    private var lastNetworkCheck: Date?
 
-    public var appGroupIdentifier: String {
-        tunnelController.appGroupIdentifier
-    }
-
-    public var keychainAccessGroup: String? {
-        tunnelController.keychainAccessGroup
-    }
+    /// Status requests that may go unanswered in a row before the engine counts as stuck.
+    static let silentAfterRequests = 5
 
     public init(
         store: SkyMuxCredentialStore,
-        tunnelController: SkyMuxTunnelControlling
+        tunnelController: SkyMuxTunnelControlling,
+        pairingClient: SkyMuxPairingClaiming = SkyMuxPairingClient(),
+        networkCheck: SkyMuxNetworkChecking = SkyMuxNetworkCheck(),
+        now: @escaping () -> Date = Date.init
     ) {
         self.store = store
         self.tunnelController = tunnelController
-        self.edgeEnabled = store.isEdgeEnabled()
-        self.tunnelStatus = tunnelController.status
+        self.pairingClient = pairingClient
+        self.networkCheck = networkCheck
+        self.now = now
+        self.tunnel = tunnelController.status
 
-        self.tunnelController.onStatusChange = { [weak self] newStatus in
-            self?.handleTunnelStatusChange(newStatus)
+        tunnelController.onStatusChange = { [weak self] status in
+            self?.tunnelDidChange(to: status)
         }
-        refreshSavedConfig()
+        reloadSettings()
+        updateState()
     }
 
     #if canImport(Security) && canImport(NetworkExtension)
     public static func makeDefault(bundle: Bundle = .main) -> SkyMuxCompanionViewModel {
         let appGroup = SkyMuxAppConstants.resolvedAppGroupIdentifier(bundle: bundle)
         let keychainGroup = SkyMuxAppConstants.resolvedKeychainAccessGroup(bundle: bundle)
-        let tunnelBundleId = SkyMuxAppConstants.resolvedTunnelBundleIdentifier(bundle: bundle)
-        let store = SkyMuxCredentialStore(
-            appGroupIdentifier: appGroup,
-            keychainAccessGroup: keychainGroup
+        return SkyMuxCompanionViewModel(
+            store: SkyMuxCredentialStore(
+                appGroupIdentifier: appGroup,
+                keychainAccessGroup: keychainGroup
+            ),
+            tunnelController: SkyMuxTunnelManager(
+                appGroupIdentifier: appGroup,
+                keychainAccessGroup: keychainGroup,
+                tunnelBundleIdentifier: SkyMuxAppConstants.resolvedTunnelBundleIdentifier(bundle: bundle)
+            )
         )
-        let manager = SkyMuxTunnelManager(
-            appGroupIdentifier: appGroup,
-            keychainAccessGroup: keychainGroup,
-            tunnelBundleIdentifier: tunnelBundleId
-        )
-        return SkyMuxCompanionViewModel(store: store, tunnelController: manager)
     }
     #endif
 
-    /// Load existing VPN preferences and saved pairing configuration when the view appears.
+    // MARK: - Main switch
+
+    /// Whether the switch sits in its on position, including while it is still connecting.
+    public var isSwitchOn: Bool {
+        isStarting || tunnel.isActiveOrTransitioning
+    }
+
+    public var isBoostOn: Bool {
+        mode == .relay
+    }
+
     public func loadInitialState() {
-        refreshSavedConfig()
+        reloadSettings()
         tunnelController.loadPreferences { [weak self] result in
             guard let self = self else { return }
             switch result {
             case .success(let status):
-                self.handleTunnelStatusChange(status)
+                self.tunnelDidChange(to: status)
             case .failure(let error):
-                self.errorMessage = "Failed to load VPN preferences: \(error.localizedDescription)"
+                self.lastFailureDetail = error.localizedDescription
             }
         }
     }
 
-    /// Reload saved pairing configuration and Edge preference from `SkyMuxCredentialStore`.
-    public func refreshSavedConfig() {
+    public func setOn(_ on: Bool) {
+        guard on else {
+            turnOff()
+            return
+        }
+        guard !isSwitchOn else { return }
+        guard tunnel != .disconnecting else {
+            applySettings(startIfOff: true)
+            return
+        }
+        // `.invalid` means no VPN configuration is saved, so iOS is about to ask.
+        if tunnel == .invalid && !permissionDenied {
+            isExplainingPermission = true
+        } else {
+            start()
+        }
+    }
+
+    public func continueToPermission() {
+        isExplainingPermission = false
+        start()
+    }
+
+    public func perform(_ remedy: SkyMuxIssue.Remedy) {
+        switch remedy {
+        case .tryAgain: applySettings(startIfOff: true)
+        case .turnOffBoost: setBoost(false)
+        case .connectServer: isConnectingServer = true
+        }
+    }
+
+    // MARK: - Boost and server
+
+    public func setBoost(_ on: Bool) {
+        guard savedConfig != nil else {
+            isConnectingServer = on
+            return
+        }
+        store.setConnectionMode(on ? .relay : .direct)
+        reloadSettings()
+        applySettings(startIfOff: false)
+    }
+
+    /// Fill in the server form from a link. Never connects by itself: a link on any web page could
+    /// otherwise route this phone's traffic through a stranger's server.
+    public func open(_ url: URL) {
+        isConnectingServer = true
+        guard case .link(let host, let code)? = SkyMuxPairingInput.parse(url: url) else {
+            serverMessage = "That link can't be used on iPhone. Enter your server's address and a 6-digit code."
+            return
+        }
+        fillServer(host: host, code: code)
+    }
+
+    public func pasteServerDetails(_ text: String) {
+        switch SkyMuxPairingInput.parse(text) {
+        case .link(let host, let code)?:
+            fillServer(host: host, code: code)
+        case .code(let code)?:
+            serverCode = code
+            serverMessage = nil
+        case .bundle(let json)?:
+            finishPairing(Result { try store.importPairingBundle(jsonString: json) })
+        case nil:
+            serverMessage = "That isn't a SkyMux link, code or setup bundle."
+        }
+    }
+
+    public func connectServer() {
+        guard !isPairing else { return }
+        isPairing = true
+        serverMessage = nil
+        pairingClient.claim(host: serverHost, code: serverCode) { [weak self] result in
+            guard let self = self else { return }
+            self.isPairing = false
+            self.finishPairing(result.flatMap { grant in
+                Result {
+                    try self.store.saveWsPairing(
+                        relayRaw: grant.relay,
+                        serverNameRaw: grant.serverName,
+                        authTokenRaw: grant.authToken
+                    )
+                }
+            })
+        }
+    }
+
+    public func removeServer() {
+        let usedServer = isBoostOn
+        do {
+            try store.clearAll()
+        } catch {
+            lastFailureDetail = error.localizedDescription
+        }
+        reloadSettings()
+        if usedServer {
+            applySettings(startIfOff: false)
+        }
+    }
+
+    public func setEdgeEnabled(_ enabled: Bool) {
+        store.setEdgeEnabled(enabled)
+        reloadSettings()
+        if isBoostOn {
+            applySettings(startIfOff: false)
+        }
+    }
+
+    /// Forget a typed code when the app leaves the screen.
+    public func clearSensitiveInput() {
+        serverCode = ""
+    }
+
+    // MARK: - Engine status
+
+    /// Whether the engine should be asked for its status.
+    public var isEngineRunning: Bool {
+        tunnel == .connected
+    }
+
+    public func refreshEngineStatus() {
+        guard isEngineRunning else { return }
+        statusRequestID += 1
+        let id = statusRequestID
+        unansweredRequests += 1
+        tunnelController.send(.status) { [weak self] data in
+            guard let self = self, id == self.statusRequestID, self.isEngineRunning else { return }
+            if let status = data.flatMap(SkyMuxEngineStatus.decode) {
+                self.unansweredRequests = 0
+                self.engineDidReport(status)
+            }
+            self.updateState()
+        }
+        updateState()
+        checkNetworkIfDue()
+    }
+
+    /// Boost proves itself through its server. Otherwise try a real request, often while the
+    /// Wi-Fi is not working and rarely once it is.
+    private func checkNetworkIfDue() {
+        guard !isCheckingNetwork, state != .boost else { return }
+        let interval: TimeInterval = network == .online ? 30 : 5
+        if let last = lastNetworkCheck, now().timeIntervalSince(last) < interval { return }
+        lastNetworkCheck = now()
+        isCheckingNetwork = true
+        networkCheck.check { [weak self] condition in
+            guard let self = self else { return }
+            self.isCheckingNetwork = false
+            guard self.isEngineRunning else { return }
+            self.failedNetworkChecks = condition == .offline ? self.failedNetworkChecks + 1 : 0
+            // One lost request is normal on satellite Wi-Fi.
+            if condition != .offline || self.network != .online || self.failedNetworkChecks > 1 {
+                self.network = condition
+            } else {
+                self.lastNetworkCheck = nil
+            }
+            self.updateState()
+        }
+    }
+
+    public func checkSpeed() {
+        guard !isCheckingSpeed else { return }
+        isCheckingSpeed = true
+        speedCheckFailed = false
+        speedCheck = nil
+        tunnelController.send(.speedCheck) { [weak self] data in
+            guard let self = self, self.isCheckingSpeed else { return }
+            self.isCheckingSpeed = false
+            self.speedCheck = data.flatMap(SkyMuxSpeedCheck.decode)
+            self.speedCheckFailed = self.speedCheck == nil
+        }
+    }
+
+    /// The engine's redacted report, for sharing. `nil` when SkyMux is off.
+    public func loadReport(completion: @escaping (String?) -> Void) {
+        tunnelController.send(.diagnostics) { data in
+            completion(data.flatMap { String(data: $0, encoding: .utf8) })
+        }
+    }
+
+    // MARK: - Private
+
+    private func reloadSettings() {
         edgeEnabled = store.isEdgeEnabled()
+        mode = store.connectionMode()
         do {
             savedConfig = try store.loadConfig()
         } catch {
             savedConfig = nil
-            errorMessage = "Stored credentials could not be read: \(error.localizedDescription)"
+            lastFailureDetail = error.localizedDescription
         }
     }
 
-    /// Parse, validate, and persist a JSON pairing bundle emitted by `skymux pair`.
-    public func importPairingBundle() {
-        let raw = pairingJsonInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else {
-            errorMessage = "Paste the JSON output of `skymux pair` first."
+    private func fillServer(host: String, code: String) {
+        serverHost = host
+        serverCode = code
+        serverMessage = nil
+    }
+
+    private func finishPairing(_ result: Result<SkyMuxPairingConfig, Error>) {
+        switch result {
+        case .success:
+            serverCode = ""
+            serverMessage = nil
+            isConnectingServer = false
+            reloadSettings()
+            applySettings(startIfOff: true)
+        case .failure(let error):
+            serverMessage = error.localizedDescription
+        }
+    }
+
+    /// Put changed settings to work: restart when running, or start when asked to.
+    private func applySettings(startIfOff: Bool) {
+        issue = nil
+        if isSwitchOn || tunnel == .disconnecting {
+            restartAfterStop = true
+            isStarting = true
+            resetEngine()
+            updateState()
+            stopTunnel()
+        } else if startIfOff {
+            start()
+        } else {
+            updateState()
+        }
+    }
+
+    private func start() {
+        issue = nil
+        permissionDenied = false
+        lastFailureDetail = nil
+        restartAfterStop = false
+        didBeginConnecting = false
+        resetEngine()
+
+        let target: SkyMuxTunnelTarget
+        do {
+            target = try startTarget()
+        } catch {
+            startDidFail(error)
             return
         }
 
-        do {
-            let saved = try store.importPairingBundle(jsonString: raw)
-            // Clear sensitive pasted bundle immediately after import.
-            pairingJsonInput = ""
-            errorMessage = nil
-            savedConfig = saved
-            edgeEnabled = saved.edgeEnabled
-
-            if saved.isWss {
-                statusMessage = "Saved WebSocket relay bundle (\(saved.relay)). Auth token stored in Keychain. Tap Connect."
-            } else {
-                statusMessage = "Saved mTLS pairing bundle for \(saved.relay) (SNI: \(saved.serverName)). Tap Connect."
-            }
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    /// Toggle the opt-in local 1-RTT Edge listener (`127.0.0.1:8081`), defaulting to off.
-    public func setEdgeEnabled(_ enabled: Bool) {
-        store.setEdgeEnabled(enabled)
-        edgeEnabled = store.isEdgeEnabled()
-        refreshSavedConfig()
-
-        if tunnelStatus.isActiveOrTransitioning {
-            statusMessage = enabled
-                ? "1-RTT Edge listener enabled. Reconnect SkyMux VPN to apply."
-                : "1-RTT Edge listener disabled. Reconnect SkyMux VPN to apply."
-        }
-    }
-
-    /// Validate saved credentials and configure + start `NETunnelProviderManager`.
-    public func connect() {
-        let config: SkyMuxPairingConfig
-        do {
-            guard let loaded = try store.loadConfig() else {
-                errorMessage = "No relay configured yet. Paste and save a `skymux pair` bundle first."
+        _ = store.takeTunnelFailure()
+        isStarting = true
+        updateState()
+        tunnelController.connect(to: target) { [weak self] result in
+            guard let self = self else { return }
+            guard self.isStarting else {
+                // Turned off while iOS was still preparing the tunnel.
+                self.stopTunnel()
                 return
             }
-            try store.validateForTunnelStart(loaded)
-            config = loaded
-        } catch {
-            errorMessage = error.localizedDescription
-            return
-        }
-
-        errorMessage = nil
-        isBusy = true
-        statusMessage = "Starting SkyMux tunnel to \(config.relay)..."
-
-        tunnelController.connect(config: config) { [weak self] result in
-            guard let self = self else { return }
-            self.isBusy = false
-            switch result {
-            case .success:
-                self.errorMessage = nil
-                self.statusMessage = "SkyMux tunnel starting for \(config.relay)."
-            case .failure(let error):
-                self.errorMessage = "Failed to start SkyMux VPN: \(error.localizedDescription)"
+            if case .failure(let error) = result {
+                self.startDidFail(error)
             }
         }
     }
 
-    /// Stop the active `NETunnelProviderManager` tunnel.
-    public func disconnect() {
-        isBusy = true
+    private func startTarget() throws -> SkyMuxTunnelTarget {
+        guard mode == .relay else { return .direct }
+        guard let config = try store.loadConfig() else { throw SkyMuxConfigError.missingConfiguration }
+        try store.validateForTunnelStart(config)
+        return .relay(config)
+    }
+
+    private func startDidFail(_ error: Error?) {
+        isStarting = false
+        if let error = error, SkyMuxIssue.isPermissionDenied(error) {
+            permissionDenied = true
+        } else {
+            issue = SkyMuxIssue.startFailure(error)
+        }
+        lastFailureDetail = error?.localizedDescription
+        updateState()
+    }
+
+    private func turnOff() {
+        isStarting = false
+        restartAfterStop = false
+        issue = nil
+        resetEngine()
+        if tunnel.isActiveOrTransitioning {
+            tunnel = .disconnecting
+        }
+        updateState()
+        stopTunnel()
+    }
+
+    private func stopTunnel() {
         tunnelController.disconnect { [weak self] result in
             guard let self = self else { return }
-            self.isBusy = false
-            switch result {
-            case .success:
-                self.errorMessage = nil
-                self.statusMessage = "SkyMux disconnected."
-            case .failure(let error):
-                self.errorMessage = "Failed to disconnect SkyMux VPN: \(error.localizedDescription)"
+            if case .failure(let error) = result {
+                self.restartAfterStop = false
+                self.startDidFail(error)
+            } else if !self.tunnelController.status.isActiveOrTransitioning {
+                self.tunnelDidChange(to: self.tunnelController.status)
             }
         }
     }
 
-    /// Remove saved pairing settings, Keychain token, and mTLS PKI files.
-    public func clearPairing() {
-        do {
-            try store.clearAll()
-            pairingJsonInput = ""
-            savedConfig = nil
-            errorMessage = nil
-            statusMessage = "Cleared saved pairing credentials."
-        } catch {
-            errorMessage = "Failed to clear credentials: \(error.localizedDescription)"
-        }
-    }
-
-    /// Clear any unimported sensitive pairing text when leaving the foreground.
-    public func clearSensitiveInput() {
-        pairingJsonInput = ""
-    }
-
-    public func dismissError() {
-        errorMessage = nil
-    }
-
-    private func handleTunnelStatusChange(_ newStatus: SkyMuxTunnelStatus) {
-        tunnelStatus = newStatus
-        switch newStatus {
+    private func tunnelDidChange(to status: SkyMuxTunnelStatus) {
+        tunnel = status
+        switch status {
         case .connected:
-            if let relay = savedConfig?.relay {
-                let edgeNote = edgeEnabled ? " (1-RTT Edge enabled)" : " (1-RTT Edge off)"
-                statusMessage = "Connected to \(relay)\(edgeNote)."
-            } else {
-                statusMessage = "Connected to SkyMux relay."
+            if !restartAfterStop {
+                isStarting = false
+            }
+        case .disconnected, .invalid:
+            resetEngine()
+            if restartAfterStop {
+                start()
+                return
+            }
+            if isStarting && didBeginConnecting {
+                startDidFail(store.takeTunnelFailure())
+                return
             }
         case .connecting:
-            if let relay = savedConfig?.relay {
-                statusMessage = "Connecting to \(relay)..."
-            } else {
-                statusMessage = "Connecting to SkyMux relay..."
-            }
-        case .reasserting:
-            statusMessage = "Reconnecting SkyMux tunnel..."
-        case .disconnecting:
-            statusMessage = "Disconnecting SkyMux tunnel..."
-        case .disconnected, .invalid:
+            didBeginConnecting = true
+        case .reasserting, .disconnecting:
             break
+        }
+        updateState()
+    }
+
+    private func engineDidReport(_ status: SkyMuxEngineStatus) {
+        engine = status
+        if status.healthyCarriers > 0 {
+            wasHealthy = true
+            withoutServerSince = nil
+        } else if withoutServerSince == nil {
+            withoutServerSince = now()
+        }
+    }
+
+    private func resetEngine() {
+        statusRequestID += 1
+        unansweredRequests = 0
+        engine = nil
+        wasHealthy = false
+        withoutServerSince = nil
+        network = nil
+        failedNetworkChecks = 0
+        lastNetworkCheck = nil
+        isCheckingSpeed = false
+        speedCheck = nil
+        speedCheckFailed = false
+    }
+
+    private func updateState() {
+        let next = SkyMuxHomeInputs(
+            tunnel: tunnel,
+            mode: mode,
+            isStarting: isStarting,
+            permissionDenied: permissionDenied,
+            issue: issue,
+            engine: engine,
+            engineIsSilent: unansweredRequests > Self.silentAfterRequests,
+            network: network,
+            wasHealthy: wasHealthy,
+            secondsWithoutServer: withoutServerSince.map { now().timeIntervalSince($0) } ?? 0
+        ).state
+        if next != state {
+            state = next
         }
     }
 }

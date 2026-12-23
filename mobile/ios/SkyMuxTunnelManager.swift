@@ -18,7 +18,7 @@ public enum SkyMuxAppConstants {
     public static let defaultAppGroupIdentifier = "group.dev.skymux.shared"
     public static let defaultKeychainAccessGroupSuffix = "dev.skymux.shared"
     public static let defaultTunnelBundleIdentifier = "dev.skymux.app.PacketTunnel"
-    public static let defaultLocalizedDescription = "SkyMux Satellite Accelerator"
+    public static let defaultLocalizedDescription = "SkyMux"
 
     private static func nonEmptyExpandedInfoValue(_ key: String, bundle: Bundle) -> String? {
         guard let raw = bundle.object(forInfoDictionaryKey: key) as? String else {
@@ -59,23 +59,13 @@ public enum SkyMuxAppConstants {
 
 /// Platform-independent mirror of `NEVPNStatus` for UI presentation and unit testing.
 public enum SkyMuxTunnelStatus: String, Equatable {
+    /// No VPN configuration exists yet, so iOS will ask for permission on the first start.
     case invalid
     case disconnected
     case connecting
     case connected
     case reasserting
     case disconnecting
-
-    public var displayLabel: String {
-        switch self {
-        case .invalid: return "Not Configured"
-        case .disconnected: return "Disconnected"
-        case .connecting: return "Connecting..."
-        case .connected: return "Connected"
-        case .reasserting: return "Reconnecting..."
-        case .disconnecting: return "Disconnecting..."
-        }
-    }
 
     public var isActiveOrTransitioning: Bool {
         switch self {
@@ -104,6 +94,17 @@ public enum SkyMuxTunnelStatus: String, Equatable {
 /// Builds `NETunnelProviderProtocol.providerConfiguration` dictionaries without ever including
 /// plaintext bearer tokens (`auth_token`) or private key material.
 public enum SkyMuxProviderConfigurationBuilder {
+    public static let keyMode = "mode"
+
+    public static func buildDirectProviderConfiguration(appGroupIdentifier: String?) -> [String: Any] {
+        var providerConfig: [String: Any] = [keyMode: SkyMuxConnectionMode.direct.rawValue]
+        if let appGroup = appGroupIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !appGroup.isEmpty {
+            providerConfig["app_group"] = appGroup
+        }
+        return providerConfig
+    }
+
     public static func buildProviderConfiguration(
         config: SkyMuxPairingConfig,
         appGroupIdentifier: String?,
@@ -113,6 +114,7 @@ public enum SkyMuxProviderConfigurationBuilder {
         let serverName = try SkyMuxValidator.validateServerName(config.serverName)
 
         var providerConfig: [String: Any] = [
+            keyMode: SkyMuxConnectionMode.relay.rawValue,
             "relay": relay,
             "server_name": serverName,
             "pki_dir": config.pkiDir,
@@ -129,10 +131,35 @@ public enum SkyMuxProviderConfigurationBuilder {
             providerConfig["keychain_access_group"] = keychainGroup
         }
 
+        if let pin = try SkyMuxValidator.validateSpkiPin(config.relaySpkiPin) {
+            providerConfig[SkyMuxCredentialStore.keySpkiPin] = pin
+        }
+
         // Security invariant: never place auth_token in providerConfiguration;
         // PacketTunnelProvider loads relay bearer tokens exclusively from Keychain.
         return providerConfig
     }
+}
+
+/// What the tunnel should start with.
+public enum SkyMuxTunnelTarget: Equatable {
+    case direct
+    case relay(SkyMuxPairingConfig)
+
+    /// Shown by iOS in Settings > VPN.
+    var serverAddress: String {
+        switch self {
+        case .direct: return "On this iPhone"
+        case .relay(let config): return config.hostLabel
+        }
+    }
+}
+
+/// Questions the app can ask the running tunnel extension.
+public enum SkyMuxProviderMessage: String {
+    case status
+    case diagnostics
+    case speedCheck = "speed-check"
 }
 
 /// Abstraction over `NETunnelProviderManager` lifecycle for the host app UI and tests.
@@ -143,8 +170,10 @@ public protocol SkyMuxTunnelControlling: AnyObject {
     var onStatusChange: ((SkyMuxTunnelStatus) -> Void)? { get set }
 
     func loadPreferences(completion: @escaping (Result<SkyMuxTunnelStatus, Error>) -> Void)
-    func connect(config: SkyMuxPairingConfig, completion: @escaping (Result<Void, Error>) -> Void)
+    func connect(to target: SkyMuxTunnelTarget, completion: @escaping (Result<Void, Error>) -> Void)
     func disconnect(completion: @escaping (Result<Void, Error>) -> Void)
+    /// Ask the running extension a question. Completes with `nil` when it does not answer.
+    func send(_ message: SkyMuxProviderMessage, completion: @escaping (Data?) -> Void)
 }
 
 #if canImport(NetworkExtension)
@@ -203,21 +232,28 @@ public final class SkyMuxTunnelManager: SkyMuxTunnelControlling {
                     self.attach(manager: manager)
                     completion(.success(self.status))
                 } else {
-                    self.status = .disconnected
-                    completion(.success(.disconnected))
+                    self.status = .invalid
+                    completion(.success(.invalid))
                 }
             }
         }
     }
 
-    public func connect(config: SkyMuxPairingConfig, completion: @escaping (Result<Void, Error>) -> Void) {
+    public func connect(to target: SkyMuxTunnelTarget, completion: @escaping (Result<Void, Error>) -> Void) {
         let providerConfig: [String: Any]
         do {
-            providerConfig = try SkyMuxProviderConfigurationBuilder.buildProviderConfiguration(
-                config: config,
-                appGroupIdentifier: appGroupIdentifier,
-                keychainAccessGroup: keychainAccessGroup
-            )
+            switch target {
+            case .direct:
+                providerConfig = SkyMuxProviderConfigurationBuilder.buildDirectProviderConfiguration(
+                    appGroupIdentifier: appGroupIdentifier
+                )
+            case .relay(let config):
+                providerConfig = try SkyMuxProviderConfigurationBuilder.buildProviderConfiguration(
+                    config: config,
+                    appGroupIdentifier: appGroupIdentifier,
+                    keychainAccessGroup: keychainAccessGroup
+                )
+            }
         } catch {
             DispatchQueue.main.async {
                 completion(.failure(error))
@@ -237,7 +273,7 @@ public final class SkyMuxTunnelManager: SkyMuxTunnelControlling {
             let manager = self.selectManager(from: managers ?? []) ?? NETunnelProviderManager()
             let proto = (manager.protocolConfiguration as? NETunnelProviderProtocol) ?? NETunnelProviderProtocol()
             proto.providerBundleIdentifier = self.tunnelBundleIdentifier
-            proto.serverAddress = config.relay
+            proto.serverAddress = target.serverAddress
             proto.providerConfiguration = providerConfig
 
             manager.protocolConfiguration = proto
@@ -306,6 +342,22 @@ public final class SkyMuxTunnelManager: SkyMuxTunnelControlling {
                 }
                 completion(.success(()))
             }
+        }
+    }
+
+    public func send(_ message: SkyMuxProviderMessage, completion: @escaping (Data?) -> Void) {
+        guard let session = activeManager?.connection as? NETunnelProviderSession else {
+            completion(nil)
+            return
+        }
+        do {
+            try session.sendProviderMessage(Data(message.rawValue.utf8)) { response in
+                DispatchQueue.main.async {
+                    completion(response)
+                }
+            }
+        } catch {
+            completion(nil)
         }
     }
 

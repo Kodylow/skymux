@@ -2,7 +2,7 @@ use super::now_unix_secs;
 use anyhow::{anyhow, Context, Result};
 use ring::hmac;
 use rustls_pki_types::ServerName;
-use skymux_proto::security::constant_time_eq;
+use skymux_net::constant_time_eq;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;

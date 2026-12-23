@@ -9,10 +9,8 @@ use crate::saved;
 use anyhow::{anyhow, Context, Result};
 use rustls_pki_types::ServerName;
 use serde::Serialize;
-use skymux_proto::{
-    build_client_tls_config, parse_server_name, read_frame, tune_tcp_stream, write_frame, Frame,
-    FrameType, PROTO_MAGIC,
-};
+use skymux_net::{build_client_tls_config, parse_server_name, tune_tcp_stream};
+use skymux_proto::{read_frame, write_frame, Frame, FrameType, PROTO_MAGIC};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;

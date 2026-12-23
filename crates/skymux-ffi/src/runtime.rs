@@ -1,12 +1,14 @@
 use crate::config::{parse_start_plan, RelayStartPlan, RelayTransport, StartPlan};
 use crate::marshal::set_last_error;
 use skymux_client::direct::{run_direct_listeners, DirectAccelerator};
-use skymux_client::{run_ab_probe, run_client_listeners};
+use skymux_client::{
+    compare_with_direct, run_ab_probe, run_client_listeners, DEFAULT_PROBE_TIMEOUT,
+};
 use skymux_core::{CarrierPool, DeviceEvent};
-use skymux_proto::build_client_tls_config;
+use skymux_net::{build_client_tls_config, EgressPolicy};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
 
@@ -196,19 +198,23 @@ pub(crate) fn run_ab_probe_json(url: &str, rounds: usize) -> anyhow::Result<Stri
         )
     };
 
-    let RunningBackend::Relay(pool) = backend else {
-        return Err(anyhow::anyhow!(
-            "A/B relay probe requires Relay Mode (pair a relay first)"
-        ));
-    };
-
-    let run = handle.block_on(run_ab_probe(
-        &pool,
-        &socks_listen,
-        accel_listen.as_deref(),
-        url,
-        rounds,
-    ))?;
+    let run = handle.block_on(async {
+        match &backend {
+            RunningBackend::Relay(pool) => {
+                run_ab_probe(pool, &socks_listen, accel_listen.as_deref(), url, rounds).await
+            }
+            RunningBackend::Direct(_) => Ok(compare_with_direct(
+                &socks_listen,
+                None,
+                url,
+                rounds,
+                &EgressPolicy::default(),
+                Instant::now() + DEFAULT_PROBE_TIMEOUT,
+                None,
+            )
+            .await?),
+        }
+    })?;
 
     serde_json::to_string_pretty(&run)
         .map_err(|e| anyhow::anyhow!("failed to serialize probe result: {e}"))

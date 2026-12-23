@@ -15,6 +15,8 @@ command-line options, the relay protocol or the C interface; a patch version won
   Mac apps.
 - `SKYMUX_TRUSTED_PROXIES` lets a relay behind an HTTPS front end limit sign-in attempts per user,
   and `GET /debug/proxy` suggests its value to the operator.
+- The status says why SkyMux can't connect: the relay refused the pass, couldn't be reached, or
+  failed the security check.
 - Every release archive includes the licences of the open-source libraries SkyMux is built from.
 
 ### Changed
@@ -27,6 +29,8 @@ command-line options, the relay protocol or the C interface; a patch version won
   sooner while a large download runs.
 - The relay protocol changed. Update the relay and every device together; if they don't match, the
   device reports it.
+- A refused pairing code now says whether it is unknown, expired, already used or cancelled, and
+  one person's wrong guesses no longer cancel everyone's codes.
 - The Flight Deck demo moved from `/` to `/flight-deck`.
 - `deploy/flight-day-setup.sh` is gone. Use `deploy/install.sh` for a relay and
   `deploy/share-from-laptop.sh` to share a laptop's connection.
@@ -38,12 +42,19 @@ command-line options, the relay protocol or the C interface; a patch version won
   0.75 seconds, so the phone can rest.
 - On Android, SkyMux reacts as soon as the phone changes network. Turbo Boost reconnects, and
   Direct Mode forgets addresses it looked up on the old network.
+- The iPhone app's source is rebuilt around one switch that works without a relay. It says On only
+  after a real request gets through. There is still no iPhone download.
 
 ### Fixed
 
 - Switching between Direct Mode and Turbo Boost while connected no longer cuts off the internet
   while the app still says it is connected.
 - The app reports an error when another app is using the port SkyMux needs.
+- Pages opened while the plane changes satellites load instead of failing first, and SkyMux
+  reconnects without a growing delay over a long flight.
+- SkyMux no longer drops working relay connections because of a single lost packet, or because a
+  slow link is busy. On very slow links that made many of a page's files fail.
+- A download cut off by a lost connection now fails in the browser instead of looking complete.
 
 ## [0.6.8] - 2026-11-29
 

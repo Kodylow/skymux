@@ -5,7 +5,7 @@
 //! can send that header. It is therefore ignored unless the operator has listed the proxy.
 
 use anyhow::{anyhow, Result};
-use skymux_proto::security::normalize_peer_ip;
+use skymux_net::normalize_peer_ip;
 use std::net::IpAddr;
 use std::str::FromStr;
 

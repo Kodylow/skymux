@@ -1,0 +1,412 @@
+#if canImport(SwiftUI)
+import SwiftUI
+
+/// The main screen: one switch, one state, one sentence.
+public struct SkyMuxHomeView: View {
+    @ObservedObject private var model: SkyMuxCompanionViewModel
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @State private var isShowingSettings: Bool
+
+    public init(model: SkyMuxCompanionViewModel, isShowingSettings: Bool = false) {
+        self.model = model
+        _isShowingSettings = State(initialValue: isShowingSettings)
+    }
+
+    public var body: some View {
+        ScrollView {
+            VStack(spacing: 24) {
+                header
+                VStack(spacing: 24) {
+                    mainSwitch
+                    stateText
+                    stateAction
+                }
+                .padding(.vertical, 32)
+                VStack(spacing: 12) {
+                    if model.state != .slow {
+                        boostRow
+                    }
+                    if model.state == .boost {
+                        SkyMuxSpeedCheckRow(model: model)
+                    }
+                    SkyMuxDetailsRow(model: model)
+                }
+            }
+            .padding(24)
+            .frame(maxWidth: 480)
+            .frame(maxWidth: .infinity)
+        }
+        .background(SkyColor.bg.ignoresSafeArea())
+        .foregroundColor(SkyColor.ink)
+        .tint(SkyColor.accent)
+        .onAppear { model.loadInitialState() }
+        .onChange(of: model.state) { SkyMuxFeedback.stateChanged(to: $0) }
+        .task(id: isPolling) { await poll() }
+        .sheet(isPresented: $model.isExplainingPermission) {
+            SkyMuxPermissionSheet(model: model)
+        }
+        .sheet(isPresented: $isShowingSettings) {
+            SkyMuxSettingsSheet(model: model)
+        }
+        .background(
+            // A second sheet on the same view is ignored on iOS 15, so this one has its own host.
+            Color.clear.sheet(isPresented: serverSheetFromHome) {
+                SkyMuxServerSheet(model: model)
+            }
+        )
+    }
+
+    /// Settings presents the server form itself, because only the top sheet can present another.
+    private var serverSheetFromHome: Binding<Bool> {
+        Binding(
+            get: { model.isConnectingServer && !isShowingSettings },
+            set: { model.isConnectingServer = $0 }
+        )
+    }
+
+    private var isPolling: Bool {
+        scenePhase == .active && model.isEngineRunning
+    }
+
+    private func poll() async {
+        while isPolling && !Task.isCancelled {
+            model.refreshEngineStatus()
+            // Look often while something is settling, rarely once it works.
+            let isSettled = model.state == .on || model.state == .boost
+            try? await Task.sleep(nanoseconds: isSettled ? 3_000_000_000 : 1_000_000_000)
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            Text("SkyMux")
+                .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button {
+                isShowingSettings = true
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.title3)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .foregroundColor(SkyColor.ink)
+            .accessibilityLabel("Settings")
+        }
+    }
+
+    private var mainSwitch: some View {
+        Toggle("SkyMux", isOn: Binding(get: { model.isSwitchOn }, set: { model.setOn($0) }))
+            .toggleStyle(SkyMuxSwitchStyle(isWaiting: model.state.isWaiting))
+    }
+
+    private var stateText: some View {
+        VStack(spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if let icon = stateIcon {
+                    Image(systemName: icon)
+                        .foregroundColor(stateColor)
+                        .accessibilityHidden(true)
+                }
+                Text(model.state.title)
+            }
+            .font(.title.bold())
+            Text(model.state.sentence)
+                .font(.body)
+                .foregroundColor(SkyColor.inkMuted)
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var stateIcon: String? {
+        switch model.state {
+        case .needsPermission: return "hand.raised.fill"
+        case .failed: return "exclamationmark.triangle.fill"
+        case .signIn, .slow, .reconnecting: return "wifi.exclamationmark"
+        case .noInternet: return "wifi.slash"
+        case .boost: return "bolt.fill"
+        case .off, .connecting, .on: return nil
+        }
+    }
+
+    private var stateColor: Color {
+        switch model.state {
+        case .failed: return SkyColor.danger
+        case .needsPermission, .signIn, .noInternet, .slow, .reconnecting: return SkyColor.caution
+        case .off, .connecting, .on, .boost: return SkyColor.accent
+        }
+    }
+
+    @ViewBuilder
+    private var stateAction: some View {
+        switch model.state {
+        case .needsPermission:
+            Button("Allow") { model.setOn(true) }
+                .buttonStyle(SkyMuxButtonStyle(isMain: true))
+        case .failed(let issue):
+            Button(issue.remedy.label) { model.perform(issue.remedy) }
+                .buttonStyle(SkyMuxButtonStyle(isMain: true))
+        case .slow:
+            Button("Try Boost") { model.setBoost(true) }
+                .buttonStyle(SkyMuxButtonStyle(isMain: true))
+        case .signIn:
+            Button("Open sign-in page") { openURL(SkyMuxNetworkCheck.pageURL) }
+                .buttonStyle(SkyMuxButtonStyle(isMain: true))
+        case .off, .noInternet, .connecting, .reconnecting, .on, .boost:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var boostRow: some View {
+        if model.savedConfig == nil {
+            Button {
+                model.isConnectingServer = true
+            } label: {
+                SkyMuxRow(icon: "bolt.fill", title: "Get Boost", subtitle: "Uses several connections at once") {
+                    Image(systemName: "chevron.right")
+                        .foregroundColor(SkyColor.inkMuted)
+                        .accessibilityHidden(true)
+                }
+            }
+            .buttonStyle(.plain)
+        } else {
+            Toggle(isOn: Binding(get: { model.isBoostOn }, set: { model.setBoost($0) })) {
+                SkyMuxRowLabel(icon: "bolt.fill", title: "Boost", subtitle: model.savedConfig?.hostLabel)
+            }
+            .modifier(SkyMuxCard())
+        }
+    }
+}
+
+// MARK: - Speed check and details
+
+private struct SkyMuxSpeedCheckRow: View {
+    @ObservedObject var model: SkyMuxCompanionViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button {
+                model.checkSpeed()
+            } label: {
+                SkyMuxRowLabel(icon: "speedometer", title: model.isCheckingSpeed ? "Checking…" : "Speed check")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if let check = model.speedCheck {
+                Text(check.headline)
+                    .font(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                SkyMuxValueLine(title: "Without SkyMux", value: SkyMuxSpeedCheck.timeLabel(check.baselineDirect))
+                SkyMuxValueLine(title: "With SkyMux", value: SkyMuxSpeedCheck.timeLabel(check.withSkyMux))
+            } else if model.speedCheckFailed {
+                Text("The check couldn't be completed. Try again in a moment.")
+                    .font(.subheadline)
+                    .foregroundColor(SkyColor.inkMuted)
+            }
+        }
+        .modifier(SkyMuxCard())
+    }
+}
+
+private struct SkyMuxDetailsRow: View {
+    @ObservedObject var model: SkyMuxCompanionViewModel
+    @State private var isOpen = false
+
+    var body: some View {
+        if model.engine != nil || model.lastFailureDetail != nil {
+            DisclosureGroup(isExpanded: $isOpen) {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let engine = model.engine {
+                        engineLines(engine)
+                    }
+                    if let detail = model.lastFailureDetail {
+                        SkyMuxValueLine(title: "Last problem", value: detail)
+                    }
+                }
+                .padding(.top, 12)
+            } label: {
+                SkyMuxRowLabel(icon: "list.bullet", title: "Details")
+                    .foregroundColor(SkyColor.ink)
+            }
+            .modifier(SkyMuxCard())
+        }
+    }
+
+    @ViewBuilder
+    private func engineLines(_ engine: SkyMuxEngineStatus) -> some View {
+        if model.isBoostOn {
+            SkyMuxValueLine(title: "Connections", value: "\(engine.healthyCarriers) of \(engine.targetCarriers)")
+        }
+        SkyMuxValueLine(title: "Delay", value: "\(Int(engine.avgRttMs.rounded())) ms")
+        SkyMuxValueLine(title: "Backup connection answered first", value: "\(engine.hedgedFailovers)")
+        if let replaced = engine.blackholeEvictions {
+            SkyMuxValueLine(title: "Stuck connections replaced", value: "\(replaced)")
+        }
+        SkyMuxValueLine(title: "Received", value: byteCount(engine.bytesRx))
+        SkyMuxValueLine(title: "Sent", value: byteCount(engine.bytesTx))
+    }
+
+    private func byteCount(_ bytes: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+}
+
+// MARK: - Shared pieces
+
+/// The 120 by 64 switch from the design system. VoiceOver sees an ordinary switch.
+struct SkyMuxSwitchStyle: ToggleStyle {
+    let isWaiting: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isFaded = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            Capsule()
+                .fill(configuration.isOn ? SkyColor.accent : SkyColor.controlLine)
+                .opacity(isFaded ? 0.45 : 1)
+                .frame(width: 120, height: 64)
+                .overlay(
+                    Circle()
+                        .fill(configuration.isOn ? SkyColor.onAccent : SkyColor.surface)
+                        .frame(width: 52, height: 52)
+                        .padding(6),
+                    alignment: configuration.isOn ? .trailing : .leading
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.85), value: configuration.isOn)
+        .onAppear { updateFade(isWaiting) }
+        .onChange(of: isWaiting) { updateFade($0) }
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }
+        }
+    }
+
+    private func updateFade(_ waiting: Bool) {
+        if waiting && !reduceMotion {
+            withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { isFaded = true }
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) { isFaded = false }
+        }
+    }
+}
+
+struct SkyMuxButtonStyle: ButtonStyle {
+    let isMain: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .foregroundColor(isMain ? SkyColor.onAccent : SkyColor.ink)
+            .background(isMain ? SkyColor.accent : SkyColor.surface2)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
+struct SkyMuxCard: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+            .background(SkyColor.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 20))
+    }
+}
+
+struct SkyMuxRowLabel: View {
+    let icon: String
+    let title: String
+    var subtitle: String?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .foregroundColor(SkyColor.accent)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.body)
+                if let subtitle = subtitle {
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundColor(SkyColor.inkMuted)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct SkyMuxRow<Trailing: View>: View {
+    let icon: String
+    let title: String
+    var subtitle: String?
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack {
+            SkyMuxRowLabel(icon: icon, title: title, subtitle: subtitle)
+            Spacer()
+            trailing()
+        }
+        .contentShape(Rectangle())
+        .modifier(SkyMuxCard())
+    }
+}
+
+/// A label and its value, side by side until the text is too large for that.
+struct SkyMuxValueLine: View {
+    let title: String
+    let value: String
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) { content }
+            } else {
+                HStack(alignment: .firstTextBaseline) { content }
+            }
+        }
+        .font(.subheadline)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        Text(title).foregroundColor(SkyColor.inkMuted)
+        if !typeSize.isAccessibilitySize {
+            Spacer(minLength: 12)
+        }
+        Text(value).monospacedDigit()
+    }
+}
+
+enum SkyMuxFeedback {
+    /// Tell VoiceOver once, and give one light tap when SkyMux turns on or fails.
+    static func stateChanged(to state: SkyMuxHomeState) {
+        #if canImport(UIKit)
+        UIAccessibility.post(notification: .announcement, argument: "\(state.title). \(state.sentence)")
+        switch state {
+        case .on, .boost, .failed:
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        case .needsPermission, .off, .signIn, .noInternet, .connecting, .reconnecting, .slow:
+            break
+        }
+        #endif
+    }
+}
+#endif

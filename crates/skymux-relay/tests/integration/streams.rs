@@ -2,7 +2,8 @@
 
 use crate::common::MtlsRelay;
 use bytes::Bytes;
-use skymux_proto::{read_frame, write_frame, EgressPolicy, Frame, FrameType, MAX_CHUNK_LEN};
+use skymux_net::EgressPolicy;
+use skymux_proto::{read_frame, write_frame, Frame, FrameType, MAX_CHUNK_LEN};
 use skymux_relay::RelayConfig;
 use std::collections::HashMap;
 use std::net::SocketAddr;

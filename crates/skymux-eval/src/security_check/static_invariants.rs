@@ -5,8 +5,8 @@ use anyhow::{ensure, Result};
 use std::path::{Path, PathBuf};
 
 const MAX_SRC_FILE_LINES: usize = 750;
-const CANONICAL_SECURITY_PATH: &str = "crates/skymux-proto/src/security.rs";
-const CANONICAL_EGRESS_PATH: &str = "crates/skymux-proto/src/egress.rs";
+const CANONICAL_SECURITY_PATH: &str = "crates/skymux-net/src/security.rs";
+const CANONICAL_EGRESS_PATH: &str = "crates/skymux-net/src/egress.rs";
 
 fn collect_files_with_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> Result<()> {
     if !dir.exists() {
@@ -323,17 +323,17 @@ mod tests {
     #[test]
     fn architectural_hygiene_passes_on_valid_layout_and_rejects_violations() {
         let td = TempDir::new("skymux-hygiene-", None).unwrap();
-        let proto_sec = td.path().join(CANONICAL_SECURITY_PATH);
-        let proto_egress = td.path().join(CANONICAL_EGRESS_PATH);
-        std::fs::create_dir_all(proto_sec.parent().unwrap()).unwrap();
+        let net_security = td.path().join(CANONICAL_SECURITY_PATH);
+        let net_egress = td.path().join(CANONICAL_EGRESS_PATH);
+        std::fs::create_dir_all(net_security.parent().unwrap()).unwrap();
         let valid_security = concat!(
             "pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool { a == b }\n",
             "pub struct PerIpRateLimiter;\n",
             "pub fn normalize_peer_ip(ip: std::net::IpAddr) -> std::net::IpAddr { ip }\n",
         );
         let valid_egress = "pub struct EgressPolicy;\n";
-        std::fs::write(&proto_sec, valid_security).unwrap();
-        std::fs::write(&proto_egress, valid_egress).unwrap();
+        std::fs::write(&net_security, valid_security).unwrap();
+        std::fs::write(&net_egress, valid_egress).unwrap();
 
         // Valid minimal workspace passes.
         assert!(check_static_architectural_hygiene(td.path()).is_ok());
@@ -402,9 +402,9 @@ mod tests {
         );
         std::fs::remove_file(&dup_egress).unwrap();
 
-        // Misplaced `PerIpRateLimiter` (defined only outside crates/skymux-proto/src/security.rs) fails.
+        // Misplaced `PerIpRateLimiter` (defined only outside crates/skymux-net/src/security.rs) fails.
         std::fs::write(
-            &proto_sec,
+            &net_security,
             concat!(
                 "pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool { a == b }\n",
                 "pub fn normalize_peer_ip(ip: std::net::IpAddr) -> std::net::IpAddr { ip }\n",
@@ -419,11 +419,11 @@ mod tests {
             "unexpected error: {err}"
         );
         std::fs::remove_file(&dup_rl).unwrap();
-        std::fs::write(&proto_sec, valid_security).unwrap();
+        std::fs::write(&net_security, valid_security).unwrap();
 
-        // Misplaced `normalize_peer_ip` (defined only outside crates/skymux-proto/src/security.rs) fails.
+        // Misplaced `normalize_peer_ip` (defined only outside crates/skymux-net/src/security.rs) fails.
         std::fs::write(
-            &proto_sec,
+            &net_security,
             concat!(
                 "pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool { a == b }\n",
                 "pub struct PerIpRateLimiter;\n",
@@ -441,10 +441,10 @@ mod tests {
             "unexpected error: {err}"
         );
         std::fs::remove_file(&dup_norm).unwrap();
-        std::fs::write(&proto_sec, valid_security).unwrap();
+        std::fs::write(&net_security, valid_security).unwrap();
 
-        // Misplaced `EgressPolicy` (defined only outside crates/skymux-proto/src/egress.rs) fails.
-        std::fs::write(&proto_egress, "// no egress policy here\n").unwrap();
+        // Misplaced `EgressPolicy` (defined only outside crates/skymux-net/src/egress.rs) fails.
+        std::fs::write(&net_egress, "// no egress policy here\n").unwrap();
         std::fs::write(&dup_egress, "pub struct EgressPolicy;\n").unwrap();
         let err = check_static_architectural_hygiene(td.path()).unwrap_err();
         assert!(
@@ -452,7 +452,7 @@ mod tests {
             "unexpected error: {err}"
         );
         std::fs::remove_file(&dup_egress).unwrap();
-        std::fs::write(&proto_egress, valid_egress).unwrap();
+        std::fs::write(&net_egress, valid_egress).unwrap();
 
         // Restoring the valid layout passes again.
         assert!(check_static_architectural_hygiene(td.path()).is_ok());
@@ -505,7 +505,7 @@ mod tests {
         ));
         assert!(!line_defines_per_ip_rate_limiter("impl PerIpRateLimiter {"));
         assert!(!line_defines_per_ip_rate_limiter(
-            "use skymux_proto::security::PerIpRateLimiter;"
+            "use skymux_net::PerIpRateLimiter;"
         ));
         assert!(!line_defines_per_ip_rate_limiter(
             "    rate_limiter: PerIpRateLimiter,"
@@ -557,9 +557,7 @@ mod tests {
             "    // pub struct EgressPolicy {"
         ));
         assert!(!line_defines_egress_policy("impl EgressPolicy {"));
-        assert!(!line_defines_egress_policy(
-            "use skymux_proto::egress::EgressPolicy;"
-        ));
+        assert!(!line_defines_egress_policy("use skymux_net::EgressPolicy;"));
         assert!(!line_defines_egress_policy("    policy: EgressPolicy,"));
         assert!(!line_defines_egress_policy(
             "    let s = \"struct EgressPolicy {\";"

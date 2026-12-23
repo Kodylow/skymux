@@ -1,0 +1,28 @@
+[package]
+name = "skymux-net"
+version.workspace = true
+edition.workspace = true
+description = "Private-network guard, rate limits, TLS, certificate pinning and socket tuning for SkyMux"
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["ssrf", "mtls", "networking", "rate-limit"]
+categories = ["network-programming"]
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+rcgen.workspace = true
+ring.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+socket2.workspace = true
+tokio.workspace = true
+webpki-roots.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

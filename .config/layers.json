@@ -1,0 +1,36 @@
+{
+  "layers": ["Contracts", "Foundations", "Tunnels", "Features", "Products"],
+  "crates": {
+    "skymux-proto": {
+      "layer": "Contracts",
+      "modules": [["frame"], ["flow"]]
+    },
+    "skymux-net": {
+      "layer": "Foundations",
+      "modules": [["egress"], ["security"], ["socket"], ["tls"], ["pin"]]
+    },
+    "skymux-core": {
+      "layer": "Tunnels",
+      "modules": [["config"], ["metrics"], ["redaction"], ["ws_io"], ["activity"], ["carrier", "stream"], ["pool"]]
+    },
+    "skymux-relay": {
+      "layer": "Tunnels",
+      "modules": [["trusted_proxy"], ["config"], ["auth"], ["ws_io"], ["origin"], ["dns"], ["edge"], ["stream"], ["carrier"], ["debug_reports"], ["pairing"], ["billing"], ["pass_auth"], ["device_token"], ["ws_http"]]
+    },
+    "skymux-client": {
+      "layer": "Features",
+      "modules": [["auth"], ["cache"], ["lan_share"], ["pac"], ["config"], ["proxy"], ["direct"], ["probe"], ["control"]]
+    },
+    "skymux-eval": {
+      "layer": "Products",
+      "modules": [["lib"], ["curl"], ["geo_sim"], ["origin_fixtures"], ["perf"], ["bench"], ["ffi_check"], ["preview"], ["security_check"]]
+    },
+    "skymux-ffi": {
+      "layer": "Products",
+      "modules": [["marshal"], ["config"], ["runtime"], ["abi"]]
+    },
+    "skymux-cli": {
+      "layer": "Products"
+    }
+  }
+}

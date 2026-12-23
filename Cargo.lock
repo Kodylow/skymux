@@ -1081,6 +1081,7 @@ dependencies = [
  "skymux-client",
  "skymux-core",
  "skymux-eval",
+ "skymux-net",
  "skymux-proto",
  "skymux-relay",
  "tokio",
@@ -1106,6 +1107,7 @@ dependencies = [
  "serde_json",
  "skymux-core",
  "skymux-eval",
+ "skymux-net",
  "skymux-proto",
  "skymux-relay",
  "socket2 0.5.10",
@@ -1122,13 +1124,12 @@ name = "skymux-core"
 version = "0.7.0"
 dependencies = [
  "anyhow",
- "base64",
  "bytes",
  "futures-util",
- "rcgen",
  "ring",
  "rustls",
  "serde",
+ "skymux-net",
  "skymux-proto",
  "tokio",
  "tokio-rustls",
@@ -1144,11 +1145,14 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "libc",
  "rustls",
  "rustls-pki-types",
  "serde",
  "serde_json",
+ "skymux-client",
  "skymux-core",
+ "skymux-net",
  "skymux-proto",
  "skymux-relay",
  "tokio",
@@ -1165,9 +1169,26 @@ dependencies = [
  "serde_json",
  "skymux-client",
  "skymux-core",
- "skymux-proto",
+ "skymux-net",
  "tokio",
  "zeroize",
+]
+
+[[package]]
+name = "skymux-net"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "libc",
+ "rcgen",
+ "ring",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "socket2 0.5.10",
+ "tokio",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -1176,11 +1197,7 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "bytes",
- "rcgen",
- "rustls",
- "rustls-pki-types",
  "serde",
- "socket2 0.5.10",
  "tokio",
 ]
 
@@ -1196,6 +1213,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "serde_json",
+ "skymux-net",
  "skymux-proto",
  "tokio",
  "tokio-postgres",

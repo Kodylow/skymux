@@ -2,7 +2,7 @@
 
 use super::DirectAccelerator;
 use anyhow::Result;
-use skymux_proto::EgressPolicy;
+use skymux_net::EgressPolicy;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use tokio::net::TcpStream;
 

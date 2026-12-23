@@ -1,5 +1,5 @@
 use crate::args::RelayArgs;
-use skymux_proto::EgressPolicy;
+use skymux_net::EgressPolicy;
 use skymux_relay::RelayConfig;
 
 /// Builds the relay's settings. It stays blind to traffic unless edge TLS is explicitly allowed.

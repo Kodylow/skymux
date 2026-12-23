@@ -16,9 +16,11 @@ With default settings a relay only carries secure sites on port 443. Pages that 
 
 Codes work once and last 5 minutes. Restarting the relay cancels them, and so do 5 wrong guesses. Make a new one with `skymux pair`.
 
-## The relay suddenly refuses everyone
+## "Too many attempts"
 
-After 5 failed sign-ins from one address, the relay ignores that address for a while: 1 second at first, up to 1 minute. Behind Caddy or an app host, all devices look like one address, so a single device with an old token can block the rest. Find that device, turn SkyMux off on it, wait a minute, then pair it again.
+After 5 wrong codes or passes from one address, the relay refuses more from it for a while: 1 second at first, up to 1 minute. Wait, then try again. Devices that are already connected are not affected.
+
+If people are blocked by someone else's mistakes, the relay is counting everyone behind its proxy as one address. [Set `SKYMUX_TRUSTED_PROXIES`](self-hosting.md#count-each-visitor-separately).
 
 ## Terminal messages
 

@@ -2,15 +2,16 @@
 
 use bytes::Bytes;
 use skymux_core::{CarrierPool, CarrierSnapshot, MuxStream, PoolConfig, StreamEvent};
+use skymux_net::{build_client_tls_config, build_server_tls_config, generate_mtls_pki};
 use skymux_proto::{
-    build_client_tls_config, build_server_tls_config, generate_mtls_pki, read_frame, write_frame,
-    Frame, FrameType, BULK_QUEUE_FRAMES, MAX_CHUNK_LEN, PROTO_MAGIC,
+    read_frame, write_frame, Frame, FrameType, BULK_QUEUE_FRAMES, MAX_CHUNK_LEN, PROTO_MAGIC,
 };
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::time::Instant;
 use tokio_rustls::server::TlsStream;
 use tokio_rustls::TlsAcceptor;
 
@@ -96,18 +97,27 @@ impl ScriptedRelay {
         (relay, pool, carriers)
     }
 
+    /// Accept the pool's next carrier, skipping dials it gave up on before the relay got to them.
     async fn accept(&self) -> RelayCarrier {
         let accept = async {
-            let (tcp, _) = self.listener.accept().await.unwrap();
-            let mut tls = self.acceptor.accept(tcp).await.unwrap();
-            let mut magic = [0u8; 4];
-            tls.read_exact(&mut magic).await.unwrap();
-            assert_eq!(&magic, PROTO_MAGIC);
-            RelayCarrier(tls)
+            loop {
+                let (tcp, _) = self.listener.accept().await.unwrap();
+                if let Ok(carrier) = self.handshake(tcp).await {
+                    return carrier;
+                }
+            }
         };
         tokio::time::timeout(WAIT, accept)
             .await
             .expect("pool should connect a carrier")
+    }
+
+    async fn handshake(&self, tcp: TcpStream) -> std::io::Result<RelayCarrier> {
+        let mut tls = self.acceptor.accept(tcp).await?;
+        let mut magic = [0u8; 4];
+        tls.read_exact(&mut magic).await?;
+        assert_eq!(&magic, PROTO_MAGIC);
+        Ok(RelayCarrier(tls))
     }
 }
 
@@ -322,6 +332,49 @@ async fn watchdog_replaces_only_the_carrier_that_went_silent() {
 }
 
 #[tokio::test]
+async fn rescue_waits_for_a_carrier_that_answers() {
+    let (_relay, pool, mut carriers) = ScriptedRelay::with_pool(|cfg| {
+        cfg.num_carriers = 2;
+        cfg.blackhole_watchdog = true;
+    })
+    .await;
+    let (mut slow, mut quick) = (carriers.remove(0), carriers.remove(0));
+
+    // A slower first answer earns this carrier more patience than the other one.
+    let ping = read_frame(&mut slow.0).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    write_frame(&mut slow.0, &Frame::pong(ping.payload))
+        .await
+        .unwrap();
+    slow.0.flush().await.unwrap();
+
+    let first = pool.open_stream("a.example", 443).await.unwrap();
+    let second = pool
+        .open_stream_excluding("b.example", 443, first.carrier_id())
+        .await
+        .unwrap();
+    let (_, target) = quick.expect(FrameType::Open).await;
+    slow.expect(FrameType::Open).await;
+    let on_quick = if Frame::parse_open(&target).unwrap().0 == "a.example" {
+        &first
+    } else {
+        &second
+    };
+
+    // Let the last answers land. Then both go silent, and the quick one is late first.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let stuck = [on_quick.carrier().clone()];
+    let rescue = pool.open_rescue(&stuck, "rescue.example", 443);
+    tokio::pin!(rescue);
+    let early = tokio::time::timeout(Duration::from_millis(1500), &mut rescue).await;
+    assert!(early.is_err(), "took a carrier that may be just as dead");
+
+    let (rescued, (_, target)) = tokio::join!(rescue, slow.expect(FrameType::Open));
+    rescued.unwrap();
+    assert_eq!(Frame::parse_open(&target).unwrap().0, "rescue.example");
+}
+
+#[tokio::test]
 async fn a_stream_nobody_reads_does_not_block_others() {
     let (_relay, pool, mut carriers) = ScriptedRelay::with_pool(|_| {}).await;
     let carrier = &mut carriers[0];
@@ -383,4 +436,36 @@ async fn an_open_the_relay_never_answers_stops_counting_as_opening() {
     let carriers = pool.metrics().await.carriers;
     assert_eq!(carriers[0].active_streams, 0);
     assert_eq!(carriers[0].inflight_opens, 0);
+}
+
+#[tokio::test]
+async fn reconnect_delay_grows_on_repeated_failure_and_resets_after_a_stable_connection() {
+    let (relay, pool, mut carriers) = ScriptedRelay::with_pool(|_| {}).await;
+    let mut carrier = carriers.remove(0);
+
+    let mut delays = Vec::new();
+    for stable in [false, false, false, true, true] {
+        if stable {
+            tokio::time::pause();
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            tokio::time::resume();
+        }
+        drop(carrier);
+        wait_until(&pool, |c| c.is_empty()).await;
+
+        // Skip through the wait before the pool dials again, measuring it on the paused clock.
+        let lost_at = Instant::now();
+        tokio::time::pause();
+        let (tcp, _) = relay.listener.accept().await.unwrap();
+        delays.push(lost_at.elapsed());
+        tokio::time::resume();
+        carrier = relay.handshake(tcp).await.unwrap();
+        wait_until(&pool, |c| c.len() == 1).await;
+    }
+
+    // Two steps apart, because the spread between slots can make neighbouring waits overlap.
+    assert!(delays[2] > delays[0], "{delays:?}");
+    for delay in &delays[3..] {
+        assert!(*delay <= Duration::from_millis(350), "{delays:?}");
+    }
 }

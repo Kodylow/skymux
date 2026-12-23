@@ -9,7 +9,7 @@
 //! closes the address: a pass that worked before is exempt, and a new one gets in on a retry.
 
 use crate::billing::{hash_anon_code, is_valid_anon_code_format, BillingService, PassLease};
-use skymux_proto::security::rate_limit_key;
+use skymux_net::rate_limit_key;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
