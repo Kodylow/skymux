@@ -29,6 +29,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 - One person can no longer use up all of a sealed service: a relay gives each pass and
   each paired device at most six connections.
 
+- `skymux connect --window` opens a browser window in which private pages start sooner. Encryption
+  ends in SkyMux on your computer instead of in the browser, and the relay still can't read the
+  pages. See [the private window](docs/private-window.md).
+
 ### Faster
 
 - **The next Express page of a site costs less.** SkyMux remembers pieces of the site's recent pages

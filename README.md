@@ -82,6 +82,7 @@ Run `cargo build --release --bin skymux --bin skymux-dev`, then `./target/releas
 
 - [How it works](docs/how-it-works.md)
 - [Run your own relay](docs/self-hosting.md)
+- [A browser window where private pages start sooner](docs/private-window.md)
 - [Read ahead in Chrome, Edge and the Android app](docs/read-ahead.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Benchmarks](docs/benchmarks.md)

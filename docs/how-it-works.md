@@ -49,9 +49,13 @@ Apps that obey Android's proxy setting use the proxy above. SkyMux carries the r
 
 IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 
+## The private window
+
+`skymux connect --window` opens a browser window whose encryption ends in SkyMux on your computer, not in the browser. SkyMux can then ask for a page's files at the same time as the page. The relay helps by looking at the site's public front page, and still can't read what you open. [What changes, and what doesn't](private-window.md).
+
 ## What the relay can see
 
-- Website encryption runs from your browser to the site. The relay passes the encrypted data along and does not decrypt it.
+- Website encryption runs from your browser to the site, or from SkyMux on your computer in the [private window](private-window.md). The relay passes the encrypted data along and does not decrypt it.
 - The relay does see each site's name and port, the timing and the amount of data. With default settings it does not log them.
 - By default it connects only to port 443 on public addresses. It refuses private networks, loopback and cloud metadata addresses.
 

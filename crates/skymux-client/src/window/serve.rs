@@ -14,7 +14,9 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use std::collections::HashSet;
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
 use tracing::debug;
@@ -22,6 +24,10 @@ use tracing::debug;
 /// Chrome's own limit for one connection to a site.
 const MAX_REQUESTS: u32 = 256;
 const UPLOAD_WINDOW: u32 = 1024 * 1024;
+/// How long the browser takes to hear that a connection is ending.
+const LEAVING: Duration = Duration::from_millis(30);
+/// Before the browser is told that the site can't be reached.
+const MAX_REDIRECTS: u32 = 3;
 const FAILED: &str = "<!doctype html><meta charset=utf-8><meta name=viewport \
     content=\"width=device-width\"><title>Can't reach this site</title>\
     <body style=\"font:16px system-ui;margin:15vh auto;max-width:30em;padding:0 1em\">\
@@ -68,6 +74,7 @@ struct Visit {
     host: String,
     /// Asks the browser to connect again.
     leave: Notify,
+    redirects: AtomicU32,
 }
 
 pub(super) async fn serve(
@@ -79,6 +86,7 @@ pub(super) async fn serve(
         sites,
         host,
         leave: Notify::new(),
+        redirects: AtomicU32::new(0),
     });
     let answering = visit.clone();
     let answer = service_fn(move |request| {
@@ -148,7 +156,7 @@ impl Visit {
         match answered {
             // The site wants to see for itself which browser this is.
             Ok(answer) if is_page && has(answer.headers(), "cf-mitigated", "challenge") => {
-                self.leave_alone(&url)
+                self.leave_alone(&url).await
             }
             Ok(answer) if is_page && answer.status().is_success() => {
                 let arrived = Arrived(self.sites.ahead.clone(), self.host.clone());
@@ -161,7 +169,7 @@ impl Visit {
                 }))
             }
             Ok(answer) => for_browser(answer),
-            Err(OriginError::LeaveToBrowser) if is_page => self.leave_alone(&url),
+            Err(OriginError::LeaveToBrowser) if is_page => self.leave_alone(&url).await,
             Err(e) => {
                 debug!("a site did not answer: {e:?}");
                 if matches!(e, OriginError::LeaveToBrowser) {
@@ -180,19 +188,22 @@ impl Visit {
             .await
     }
 
-    fn leave(&self) -> bool {
+    fn leave(&self) {
         debug!("leaving a site to the browser");
-        let is_new = self.sites.left_alone().insert(self.host.clone());
+        self.sites.left_alone().insert(self.host.clone());
         self.leave.notify_one();
-        is_new
     }
 
     /// Has the browser open `url` again over a connection of its own.
-    fn leave_alone(&self, url: &hyper::Uri) -> Response<Body> {
+    async fn leave_alone(&self, url: &hyper::Uri) -> Response<Body> {
+        self.leave();
         let to = HeaderValue::try_from(url.to_string());
-        let (true, Ok(to)) = (self.leave(), to) else {
+        let is_again = self.redirects.fetch_add(1, Ordering::Relaxed) >= MAX_REDIRECTS;
+        let (false, Ok(to)) = (is_again, to) else {
             return page(StatusCode::BAD_GATEWAY, FAILED);
         };
+        // It would ask over this same connection if it did not know yet that this one is ending.
+        tokio::time::sleep(LEAVING).await;
         let mut response = page(StatusCode::TEMPORARY_REDIRECT, "");
         response.headers_mut().insert(header::LOCATION, to);
         let forget = HeaderValue::from_static("no-store");

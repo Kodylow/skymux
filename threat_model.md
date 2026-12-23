@@ -151,6 +151,29 @@ with no scripts, forms or network loads, and never passes on headers or a redire
 non-web address from the relay. It answers only requests whose `Host` is that address and
 which a browser marks as opening a document.
 
+In the private window (`skymux connect --window`), TLS to websites ends in the client, in
+`skymux-client`'s `window/`, so page contents are in its memory. The relay sees no more of the
+pages. It is told a site's name, which it also sees from the tunnel, and loads that site's front page
+itself, without cookies or the path that the person opened. The rules:
+
+- The browser trusts one key by its hash (`--ignore-certificate-errors-spki-list`), in a profile of
+  its own. The key is made at start, never written down, and signs only for that window's proxy,
+  which listens on loopback. A program that can read the client's memory could read the window, as it
+  could read the browser's. Nothing is added to the system's trusted certificates.
+- The window's proxy has no password. Another program on the device can use it as it can the ordinary
+  proxy, but gets no cookies or pages of the browser's.
+- The client checks the certificate of every site against Mozilla's roots. If that fails, the browser
+  connects by itself and shows its own warning.
+- The relay may start TLS connections with a client hello that the device made. The device repeats the
+  hello for the name that the relay announces and finishes only if the site proves that name. Each hello
+  and its key is used once. The relay learns no key, and can only make the connection fail.
+- Files that the relay names are only asked for with `GET`, over `https`, without cookies. An answer
+  reaches the page only when the browser asks for the same address, and, if it sends cookies, only
+  when a shared cache could give it. So a dishonest relay can waste data and make the device visit
+  public addresses, but cannot choose what a page contains.
+- What the relay finds out about a site is kept for 15 seconds, for one session. A shared copy would
+  let one person measure which sites others open.
+
 With sealed Express, a test version that no released list of images turns on yet, a service inside an AWS Nitro
 Enclave loads the pages instead, and the relay only passes on TLS that ends there. The enclave is
 trusted; the relay, the server around the enclave and its operator are not. The rules, in

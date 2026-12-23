@@ -460,6 +460,8 @@ async fn fetch(
 ) -> Result<()> {
     let url = Url::parse(&file.url)?;
     let host = url.domain().context("no host")?;
+    let is_usual = url.scheme() == "https" && url.port().is_none();
+    ensure!(is_usual, "only https on its usual port");
     let headers = headers_for(file, host, page)?;
     let mut request = Request::get(&url[url::Position::BeforePath..url::Position::AfterQuery]);
     if let Some(to) = request.headers_mut() {
