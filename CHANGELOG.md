@@ -9,6 +9,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- Android: a browser inside the app that loads the page you are likely to open next while you read.
+  It forgets history, sign-ins and cookies when you close it.
 - An extension for Chrome and Edge that loads the page you are likely to open next while you read.
   Pages stay encrypted all the way to the site. It shows the data it used and has an off switch.
 - Set up your own relay with one command. It gets its own HTTPS certificate, needs no domain name,
@@ -36,6 +38,7 @@ command-line options, the relay protocol or the C interface; a patch version won
   minute: delay, lost packets, speed, blocked ports and whether UDP works. They need no relay, and
   the results stay on the device until you share them.
 - The dashboard has a box that opens a page in Express, in a new tab.
+- The Mac app says why a pairing code was refused: unknown, expired, used or cancelled.
 - The Mac app opens a page in Express from its menu, and "Open in Express" in the Services menu
   opens a link from any app.
 - `skymux connect --whole-mac` sends all of a Mac's traffic through SkyMux and puts the Mac's own

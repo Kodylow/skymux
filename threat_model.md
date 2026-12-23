@@ -81,6 +81,11 @@ mode from `SKYMUX_MODE`/deployment env:
   bearer token plus TLS for the control API.
 - **Web page or app → `skymux://` links** — anyone can open one. The app only
   fills in a form from it, and the person decides whether to continue.
+- **Web page → browser in the Android app** — pages run in Android System WebView. The app adds no
+  JavaScript bridge, and pages can't reach its files. The app asks each page for its links, and a
+  page can answer anything, so the app loads only https addresses on the same site. Cookies, history
+  and stored files are cleared when the browser closes, and page addresses are kept out of the logs
+  that problem reports include.
 - **Web page → read-ahead extension** — every page can choose its links, so a page can make
   the browser load another page of the same site, which it could already do itself. The
   extension takes nothing else from a page, never runs its code, and reads only the byte

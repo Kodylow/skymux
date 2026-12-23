@@ -20,6 +20,11 @@
         android:usesCleartextTraffic="false"
         android:theme="@style/Theme.SkyMux">
 
+        <!-- The browser screen sends Google no usage reports. -->
+        <meta-data
+            android:name="android.webkit.WebView.MetricsOptOut"
+            android:value="true" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -41,6 +46,11 @@
             </intent-filter>
         </activity>
         <activity android:name=".BoostActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".BrowserActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
         <activity android:name=".ConsentActivity" android:exported="false" />
         <activity android:name=".DetailsActivity" android:exported="false" />
         <activity android:name=".RecordActivity" android:exported="false" />

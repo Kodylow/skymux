@@ -283,4 +283,20 @@
     <string name="report_sent_text">Your reference is %1$s.</string>
     <string name="report_failed">Couldn\'t send the report. Try again on better Wi‑Fi, or share it another way.</string>
     <string name="report_subject">SkyMux problem report</string>
+
+    <!-- Browser -->
+    <string name="browse">Browse</string>
+    <string name="browse_summary">Loads the next page early</string>
+    <string name="browser_address">Search or type an address</string>
+    <string name="browser_start">Open a page and start reading. While SkyMux is on, it loads the page you\'re likely to open next, so it\'s ready when you tap.\n\nThis browser is separate from your usual one. When you close it, SkyMux clears your history, sign-ins and cookies.</string>
+    <string name="browser_missing">SkyMux needs Android System WebView to show pages. Turn it on or update it in Google Play, then try again.</string>
+    <string name="browser_not_secure">SkyMux couldn\'t open this page securely. If you\'re on airline Wi‑Fi, check that you\'ve signed in to it.</string>
+    <string name="close_browser">Close browser</string>
+    <string name="more_options">More options</string>
+    <string name="open_in_browser">Open in your browser</string>
+    <string name="read_ahead">Read ahead</string>
+    <string name="read_ahead_needs_on">Turn on SkyMux to read ahead</string>
+    <string name="read_ahead_today">Today: opened %1$d of %2$d, used %3$s</string>
+    <string name="read_ahead_unsupported">Update Android System WebView to read ahead</string>
+    <string name="reload">Reload</string>
 </resources>

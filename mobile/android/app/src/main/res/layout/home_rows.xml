@@ -82,6 +82,15 @@
             app:opensScreen="true" />
 
         <dev.skymux.RowView
+            android:id="@+id/browse_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:icon="@drawable/ic_globe"
+            android:title="@string/browse"
+            android:summary="@string/browse_summary"
+            app:opensScreen="true" />
+
+        <dev.skymux.RowView
             android:id="@+id/speed_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
