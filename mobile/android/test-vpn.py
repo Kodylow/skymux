@@ -329,6 +329,14 @@ def prepare_phone():
     adb("logcat", "-c")
 
 
+def explain_failure():
+    print("::group::What the phone looked like")
+    print([text for node in screen() if (text := node.get("text"))])
+    print(shell("ip -br addr; ip rule; dumpsys connectivity | grep -m 12 NetworkAgentInfo"))
+    print(shell("logcat -d -t 4000 | grep -iE 'skymux|AndroidRuntime|DEBUG  |vpn' | tail -80"))
+    print("::endgroup::", flush=True)
+
+
 def main():
     SHOTS.mkdir(parents=True, exist_ok=True)
     prepare_phone()
@@ -346,9 +354,7 @@ def main():
                 except Exception:  # The later checks still say something, so carry on.
                     traceback.print_exc(file=sys.stdout)
                     failed.append(name)
-                    (SHOTS / f"{number}-network.txt").write_text(
-                        shell("ip addr; ip rule; dumpsys connectivity | head -120; dumpsys activity services " + APP)
-                    )
+                    explain_failure()
                 screenshot(f"{number}-{check.__name__}")
         finally:
             relay.stop()

@@ -82,15 +82,18 @@ jobs:
           set -euo pipefail
           sudo chmod 666 /dev/kvm
           sudo groupadd emulated
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n skymux -k "$SYSTEM_IMAGE" -d pixel_6
           adb start-server
           sudo setpriv --reuid "$(id -u)" --regid emulated --init-groups \
-            env HOME="$HOME" ANDROID_HOME="$ANDROID_HOME" PATH="$PATH" \
+            env HOME="$HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" PATH="$PATH" \
             emulator -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 \
             >emulator.log 2>&1 &
-          timeout 300 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
+          timeout 300 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done' \
+            || { cat emulator.log; exit 1; }
           adb install mobile/android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Use the VPN
