@@ -1,9 +1,11 @@
-use super::link::{FIRST_WINDOW, MIN_WINDOW};
+use super::link::FIRST_WINDOW;
 use super::schedule::EAGER_BYTES;
 use super::schedule::PAGE_LEVELS;
 use super::schedule::PROBE_PIECES;
 use super::*;
 use crate::flow::{Received, RecvHalf};
+
+mod arrivals;
 
 const LINK: Duration = Duration::from_millis(300);
 /// The same on ordinary Wi-Fi.
@@ -274,7 +276,7 @@ async fn download_through_router(
     tokio::time::sleep(Duration::from_secs(1)).await;
     // The device is the far end, so the sender has to be told.
     pair.far.set_call(call);
-    tokio::time::sleep(NEAR * 2).await;
+    tokio::time::sleep(back.wait() + NEAR * 2).await;
     assert_eq!(pair.near.in_call(), call);
     let send = pair.near.stream(1, 1 << 24, None);
     let sent = body(5_000_000);
@@ -314,6 +316,14 @@ async fn our_own_download_builds_no_queue() {
     let (took, wait) = download_through_router(0, 0, false).await;
     assert!(took < Duration::from_secs(9), "{took:?}");
     assert!(wait < Duration::from_millis(60), "{wait:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_way_back_slows_a_download_during_a_call() {
+    let (fast, _) = download_through_router(0, 40, false).await;
+    let (took, wait) = download_through_router(0, 40, true).await;
+    assert!(took > fast.mul_f64(1.3), "{took:?} {fast:?}");
+    assert!(wait < Duration::from_millis(20), "{wait:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -408,125 +418,6 @@ async fn page_goes_before_a_download_that_fills_the_link() {
     outbox.acknowledge(0, sent.len() as u64, None);
     let sent = all_from(&outbox, 0).await;
     assert!(sent[..3].iter().all(|f| f.stream_id == 2));
-}
-
-/// Several carriers seen from the sender, with arrivals written out by hand.
-struct Arrivals {
-    link: Link,
-    lanes: Vec<Lane>,
-    ids: Slots<()>,
-}
-
-impl Arrivals {
-    const PIECE: usize = 4 * 1024;
-
-    fn new(lanes: u32) -> Self {
-        let now = Instant::now();
-        Self {
-            link: Link::new(now),
-            lanes: Vec::from_iter((0..lanes).map(|id| Lane::new(id, now))),
-            ids: Slots::default(),
-        }
-    }
-
-    fn send(&mut self, lane: usize, at: Instant) {
-        let id = self.ids.insert(());
-        self.lanes[lane].sending(id, Self::PIECE, &mut self.link, at);
-    }
-
-    /// The oldest piece of a carrier arrives, and took `rtt` there and back.
-    fn arrive(&mut self, lane: usize, rtt: Duration) {
-        let l = &mut self.lanes[lane];
-        let sent = l.sent.pop_front().unwrap();
-        l.delivered(Self::PIECE, sent.at + rtt);
-        let acked = Acked {
-            lane: lane as u32,
-            sent,
-            rtt,
-            clock: None,
-            bytes: Self::PIECE,
-            in_flight: self.lanes.iter().map(|l| l.in_flight).sum(),
-            lanes: self.lanes.len(),
-        };
-        self.link.acknowledged(&acked, sent.at + rtt);
-    }
-}
-
-/// Twice what 2.5 Mbps holds on the way makes the first page during a download wait for seconds.
-#[tokio::test(start_paused = true)]
-async fn two_pieces_that_arrive_together_do_not_make_a_link_fast() {
-    let mut seen = Arrivals::new(8);
-    let start = Instant::now();
-    (0..PROBE_PIECES).for_each(|lane| seen.send(lane, start));
-    // The first three come 4 ms apart, and the rest at the 13 ms that 2.5 Mbps takes.
-    for (lane, ms) in [0, 4, 8, 21, 34, 47].into_iter().enumerate() {
-        seen.arrive(lane, 2 * LINK + Duration::from_millis(ms));
-    }
-    let limit = seen.link.bulk_limit();
-    assert!((150_000..350_000).contains(&limit), "{limit}");
-}
-
-/// One carrier loses a packet of every piece. The other delivers what was sent later, which shows
-/// that the first one's piece has left the link.
-#[tokio::test(start_paused = true)]
-async fn pieces_behind_a_lost_packet_make_room_on_a_link_that_loses_a_lot() {
-    let mut seen = Arrivals::new(8);
-    let start = Instant::now();
-    // A slow link first, so that a queue shows and ends the start.
-    (0..24).for_each(|i| seen.send(i % 8, start));
-    for i in 0..24 {
-        seen.arrive(i % 8, 2 * LINK + Duration::from_millis(100) * i as u32);
-    }
-    let mut held_up = Vec::new();
-    for round in 0..40 {
-        let at = start + 4 * LINK * (round + 2);
-        seen.send(0, at);
-        seen.send(1, at + LINK);
-        seen.arrive(1, 2 * LINK);
-        held_up.push(seen.link.held_up(&seen.lanes[0]));
-        seen.arrive(0, 4 * LINK);
-    }
-    // One loss says little about a link.
-    assert_eq!(held_up[0], 0);
-    assert_eq!(held_up[39], Arrivals::PIECE);
-    // What nothing has overtaken may still be on its way.
-    seen.send(0, start + 400 * LINK);
-    assert_eq!(seen.link.held_up(&seen.lanes[0]), 0);
-}
-
-/// Sends pieces at once over a link of `rate` bytes a second, and returns what large transfers and
-/// pages may have on the way afterwards. They arrive in the order `arrival` gives.
-fn limits_after_burst(rate: f64, arrival: &[usize]) -> (usize, usize) {
-    let mut seen = Arrivals::new(8);
-    let start = Instant::now();
-    (0..arrival.len()).for_each(|i| seen.send(i % 8, start));
-    for (i, piece) in arrival.iter().enumerate() {
-        let carried = ((i + 1) * Arrivals::PIECE) as f64 / rate;
-        seen.arrive(piece % 8, 2 * LINK + Duration::from_secs_f64(carried));
-    }
-    (seen.link.bulk_limit(), seen.link.page_limit())
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_short_burst_tells_a_fast_link_from_a_slow_one() {
-    let in_order = Vec::from_iter(0..PROBE_PIECES);
-    // 2.5 Mbps holds 190 KB in 600 ms. More would only make new connections wait behind it.
-    let (bulk, page) = limits_after_burst(312_500.0, &in_order);
-    assert!((150_000..300_000).contains(&bulk), "{bulk}");
-    assert_eq!(page, usize::MAX);
-    // 20 Mbps holds 1.5 MB.
-    let (bulk, _) = limits_after_burst(2_500_000.0, &in_order);
-    assert!(bulk > 1_200_000, "{bulk}");
-    // 0.36 Mbps holds 27 KB in 600 ms.
-    let (bulk, _) = limits_after_burst(45_000.0, &in_order);
-    assert!(bulk <= FIRST_WINDOW * 3 / 2, "{bulk}");
-    // Even if the first piece to arrive was not the first one sent.
-    let (_, page) = limits_after_burst(45_000.0, &[3, 5, 1, 0, 2, 4]);
-    assert!(page <= FIRST_WINDOW * 3 / 2, "{page}");
-    assert_eq!(
-        limits_after_burst(45_000.0, &Vec::from_iter(0..16)).0,
-        MIN_WINDOW
-    );
 }
 
 #[tokio::test(start_paused = true)]
