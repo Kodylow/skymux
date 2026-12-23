@@ -3,8 +3,9 @@ use crate::common::{
     status_line,
 };
 use skymux_client::{
-    probe_http_via_edge_pinned, probe_http_via_socks_with_policy, run_client_listeners,
-    validate_egress_addrs, ClientListenConfig, ParsedProbeUrl, ProbeError, ProxyAuth,
+    probe_http_via_edge_pinned, probe_http_via_socks_with_policy, run_ab_probe_with_policy,
+    run_client_listeners, validate_egress_addrs, ClientListenConfig, ParsedProbeUrl, ProbeError,
+    ProxyAuth,
 };
 use skymux_proto::EgressPolicy;
 use std::net::SocketAddr;
@@ -682,5 +683,49 @@ async fn diagnostics_probe_succeeds_when_proxies_bind_ipv6_wildcard() {
         "expected 2 rounds across direct, IPv6-wildcard SOCKS5, and IPv6-wildcard Edge to hit origin at least 6 times"
     );
 
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn comparison_reports_a_relay_that_refuses_the_port_as_failed_not_fast() {
+    let (origin_addr, _) = start_test_origin().await;
+    let policy = EgressPolicy {
+        allow_loopback: true,
+        ..EgressPolicy::default()
+    };
+    // Like the default relay, which allows port 443 only.
+    let relay_policy = EgressPolicy {
+        allowed_ports: Some(vec![443]),
+        ..policy.clone()
+    };
+    let (tmp, pool) = start_test_pool("probe-refused-port", relay_policy).await;
+    let (socks, http) = (free_addr().await, free_addr().await);
+    let listen = ClientListenConfig {
+        socks_listen: socks.to_string(),
+        http_listen: http.to_string(),
+        accel_listen: None,
+        control_listen: None,
+        ..ClientListenConfig::default()
+    };
+    tokio::spawn(run_client_listeners(pool.clone(), listen));
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    let run = run_ab_probe_with_policy(
+        &pool,
+        &socks.to_string(),
+        None,
+        &format!("http://{origin_addr}/nostore"),
+        1,
+        &policy,
+    )
+    .await
+    .unwrap();
+    assert_eq!(run.baseline_direct.ok, 1);
+    assert_eq!(
+        (run.skymux_socks_e2e.ok, run.skymux_socks_e2e.total),
+        (0, 1)
+    );
+    assert!(run.skymux_socks_e2e.last_error.is_some());
+    assert_eq!(run.socks_vs_direct_speedup, None);
     let _ = std::fs::remove_dir_all(&tmp);
 }
