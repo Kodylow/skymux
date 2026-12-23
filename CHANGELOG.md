@@ -20,6 +20,14 @@ command-line options, the relay protocol or the C interface; a patch version won
 - Typing something other than an address in the Express box offers a web search.
 - On iPhone, save Express pages for the flight, open them without internet, switch back to an earlier
   server, and see a line about the last trip.
+- Sealed Express has an image for AWS Nitro Enclaves that anyone can rebuild to the same hashes, a
+  bridge that connects it to the internet, and a trial on real hardware that removes itself. See
+  [deploy/enclave](deploy/enclave/README.md).
+
+### Faster
+
+- **The next Express page of a site costs less.** SkyMux remembers pieces of the site's recent pages
+  for up to an hour, in memory only, and the relay skips the ones you already have.
 
 ## [0.7.0] - 2026-12-23
 

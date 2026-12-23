@@ -90,8 +90,15 @@
           fmt = craneLib.cargoFmt {
             inherit (common) pname version src;
           };
+          # The program alone, for an image that devices know by its hash.
+          sealed-express = craneLib.buildPackage (common // {
+            pname = "skymux-sealed-express";
+            cargoArtifacts = native-deps;
+            cargoExtraArgs = "--locked --package skymux";
+            doCheck = false;
+          });
         in {
-          inherit native-deps skymux clippy fmt;
+          inherit native-deps skymux clippy fmt sealed-express;
         };
     in {
       packages = each (pkgs:
@@ -99,6 +106,11 @@
         in {
           default = r.skymux;
           skymux = r.skymux;
+        } // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+          inherit (r) sealed-express;
+          sealed-express-image = pkgs.callPackage ./deploy/enclave/image.nix {
+            skymux = r.sealed-express;
+          };
         });
 
       checks = each (pkgs:

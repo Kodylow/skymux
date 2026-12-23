@@ -74,6 +74,8 @@ Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address
 
 A [test version](sealed-express.md) loads these pages inside a sealed part of a server, where not even its owner can read them.
 
+The next page of a site usually repeats much of the last one. SkyMux remembers pieces of recent Express pages for up to an hour, in memory only, and tells the relay which of them it has, as short fingerprints. The relay skips those and keeps nothing itself. This is off for [sealed Express](sealed-express.md), where a smaller page would show that someone had been on the site before.
+
 ### Save pages for the flight
 
 On good Wi-Fi before you board, tap **Save for the flight** on an Express page, or type an address at `http://127.0.0.1:8080/` and press the same button. The page then opens from your device at once, whether or not there is Wi-Fi, a relay or a connection to it. SkyMux itself has to be running.

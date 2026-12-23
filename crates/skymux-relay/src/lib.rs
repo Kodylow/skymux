@@ -2,6 +2,8 @@
 
 mod app;
 mod auth;
+#[cfg(target_os = "linux")]
+mod bridge;
 mod carrier;
 mod config;
 mod device_token;
@@ -17,6 +19,8 @@ mod sealed;
 mod session;
 mod stream;
 mod trusted_proxy;
+#[cfg(target_os = "linux")]
+mod vsock;
 mod ws_http;
 mod ws_io;
 
@@ -26,6 +30,8 @@ mod carrier_tests;
 mod flow_tests;
 
 pub use app::{Admission, App, Guest, NoApp};
+#[cfg(target_os = "linux")]
+pub use bridge::{run_bridge, BridgeConfig};
 pub use carrier::run_relay;
 pub use config::{
     validate_auth_token, RelayConfig, DEFAULT_AUTH_BACKOFF_BASE_MS, DEFAULT_AUTH_BACKOFF_MAX_MS,
