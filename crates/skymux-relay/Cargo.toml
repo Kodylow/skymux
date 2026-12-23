@@ -20,6 +20,7 @@ encoding_rs = "0.8"
 flate2 = "1"
 futures-util.workspace = true
 webp = { version = "0.3.1", default-features = false }
+rcgen.workspace = true
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 lol_html = "2"
 ring.workspace = true
@@ -41,6 +42,7 @@ zstd.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ciborium.workspace = true
 command-fds = "0.3"
 landlock = "0.4"
 libc = "0.2"

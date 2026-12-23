@@ -1,6 +1,7 @@
 //! Networking that knows nothing about tunnels: which destinations are allowed, rate limits, TLS,
-//! certificate pinning, socket tuning and reading HTTP headers.
+//! certificate pinning, checking sealed servers, socket tuning and reading HTTP headers.
 
+mod attestation;
 mod egress;
 mod http;
 mod pin;
@@ -8,6 +9,9 @@ mod security;
 mod socket;
 mod tls;
 
+pub use attestation::{
+    AttestationError, EnclaveImage, EnclaveTrust, Measurement, MAX_ATTESTATION_BYTES,
+};
 pub use egress::{EgressPolicy, SMTP_RELAY_PORT};
 pub use http::Head;
 pub use pin::{build_wss_pinned_tls_config, parse_spki_pin_sha256};

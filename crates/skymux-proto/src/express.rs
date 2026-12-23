@@ -8,6 +8,11 @@
 //! that saved the page earlier names the pieces it still has, and the relay refers to those instead
 //! of sending them again, so an update costs what changed. If the stream breaks off, the client
 //! asks again with the same `page_id` and the number of bytes it already has.
+//!
+//! A relay can also pass these requests on to a sealed service that its operator cannot look into.
+//! The client then opens an ordinary stream to [`SEALED_HOST`] and speaks TLS on it, so the relay
+//! carries bytes it cannot read. Inside, the client sends [`SealedRequest`]s, each in JSON after its
+//! length as a little-endian `u32`.
 
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
@@ -33,6 +38,21 @@ pub struct ExpressRequest {
     pub is_for_later: bool,
     /// The [`piece_id`]s of an earlier copy, which [`Piece::Known`] counts into.
     pub known: Vec<u64>,
+}
+
+/// The destination that means the relay's sealed Express service. No real host can have this name.
+pub const SEALED_HOST: &str = "sealed-express.invalid";
+pub const SEALED_PORT: u16 = 443;
+/// Longest [`SealedRequest`], which holds one address and a full list of known pieces.
+pub const MAX_SEALED_REQUEST_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum SealedRequest {
+    /// Prove which program is running, and that the TLS certificate of this connection is its own.
+    /// The answer is an attestation document after its length. More requests may follow.
+    Prove { challenge: [u8; 32] },
+    /// Load a page. The answer is the one that an open relay gives, and ends the connection.
+    Load(ExpressRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

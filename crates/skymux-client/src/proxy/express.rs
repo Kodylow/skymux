@@ -10,15 +10,18 @@
 mod page;
 mod receive;
 mod save;
+mod sealed;
 
 use crate::saved::{SavedPage, SavedPages, StoredPiece};
 use anyhow::Result;
 use page::{describe_age, escape, live_bar, local_link, notice, saved_bar, send_stored};
 use page::{KnownPieces, Output, PageWriter};
 use receive::receive_page;
-pub use save::{is_page_saved, save_page, SaveError};
+pub(crate) use receive::ExpressRoute;
+pub(crate) use save::save_page;
+pub use save::{is_page_saved, SaveError};
 use save::{on_disk, refresh};
-use skymux_core::CarrierPool;
+pub(crate) use sealed::SealedExpress;
 use skymux_proto::express::ExpressReply;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -263,10 +266,11 @@ struct Reader {
 }
 
 /// What answers requests for the local proxy's own address.
-pub(super) struct LocalPages<'a> {
+#[derive(Clone, Default)]
+pub(crate) struct LocalPages {
     /// The way to the relay, if SkyMux is using one.
-    pub(super) pool: Option<&'a Arc<CarrierPool>>,
-    pub(super) saved: Option<&'a SavedPages>,
+    pub(crate) route: Option<ExpressRoute>,
+    pub(crate) saved: Option<SavedPages>,
 }
 
 /// A request for the local proxy's own address.
@@ -301,7 +305,7 @@ async fn read_form(local: &mut TcpStream, request: &LocalRequest<'_>) -> Result<
     Ok(Some(find_url(&form)))
 }
 
-impl LocalPages<'_> {
+impl LocalPages {
     pub(super) async fn serve(
         &self,
         mut local: TcpStream,
@@ -328,7 +332,7 @@ impl LocalPages<'_> {
                 _ => None,
             }
         } else {
-            match (read_form(&mut local, &request).await?, self.saved) {
+            match (read_form(&mut local, &request).await?, &self.saved) {
                 (Some(url), Some(saved)) => self.change(saved, path, &url, request.headers).await?,
                 _ => None,
             }
@@ -340,7 +344,7 @@ impl LocalPages<'_> {
 
     /// The page at `/`, which also reports what a button did.
     async fn home(&self, title: &str, message: &str) -> String {
-        let listed = self.saved.filter(|saved| saved.is_listed());
+        let listed = self.saved.as_ref().filter(|saved| saved.is_listed());
         let pages = match listed {
             Some(saved) => on_disk(saved, |s| s.list()).await,
             None => Ok(Ok(Vec::new())),
@@ -350,7 +354,7 @@ impl LocalPages<'_> {
             title,
             message,
             list: saved_list(&pages.ok().and_then(Result::ok).unwrap_or_default()),
-            can_save: self.saved.is_some() && self.pool.is_some(),
+            can_save: self.saved.is_some() && self.route.is_some(),
             ..FormPage::default()
         }
         .render()
@@ -366,12 +370,12 @@ impl LocalPages<'_> {
     ) -> Result<Option<String>> {
         let agent = header(headers, "user-agent");
         let language = header(headers, "accept-language");
-        Ok(Some(match (path, self.pool) {
+        Ok(Some(match (path, &self.route) {
             ("/save" | "/update", None) => {
                 self.home("Not connected to a SkyMux server", NO_SERVER_SAVE)
                     .await
             }
-            ("/save", Some(pool)) => match save_page(pool, saved, url, agent, language).await {
+            ("/save", Some(route)) => match save_page(route, saved, url, agent, language).await {
                 Ok(()) => {
                     let Address::Express(url) = read_address(url) else {
                         return Ok(None);
@@ -404,8 +408,8 @@ impl LocalPages<'_> {
                     Err(e) => self.home("Page not removed", &e.to_string()).await,
                 }
             }
-            ("/update", Some(pool)) if saved.is_listed() => {
-                let (updated, all) = update_all(pool, saved, agent, language).await?;
+            ("/update", Some(route)) if saved.is_listed() => {
+                let (updated, all) = update_all(route, saved, agent, language).await?;
                 if updated == all {
                     self.home("Ready for your flight", "Every saved page is up to date.")
                         .await
@@ -446,7 +450,7 @@ impl LocalPages<'_> {
             user_agent: header(headers, "user-agent").to_string(),
             accept_language: header(headers, "accept-language").to_string(),
         };
-        if let Some(saved) = self.saved {
+        if let Some(saved) = &self.saved {
             let key = relay_address(&url);
             if let Some((info, pieces)) = on_disk(saved, move |s| s.load(&key)).await? {
                 let copy = (info, pieces);
@@ -462,14 +466,14 @@ impl LocalPages<'_> {
             action: full_page_button(&url),
             ..FormPage::default()
         };
-        let Some(pool) = self.pool else {
+        let Some(route) = &self.route else {
             let page = failure("This page is not saved", NO_SERVER);
             return Ok(Some(page.render()));
         };
         let bar = live_bar(&url, self.saved.is_some());
         let mut page = PageWriter::new(Output::Browser { local, bar }, KnownPieces::default())?;
         let address = relay_address(&url);
-        let received = receive_page(&mut page, pool, &address, &reader, Vec::new(), GIVE_UP);
+        let received = receive_page(&mut page, route, &address, &reader, Vec::new(), GIVE_UP);
         Ok(received.await?.as_ref().map(|reply| match reply {
             ExpressReply::OpenOriginal { url: to } => {
                 // Only ever a web address, whatever the relay says.
@@ -496,11 +500,11 @@ impl LocalPages<'_> {
         reader: &Reader,
     ) -> Result<()> {
         let sent = send_stored(local, &pieces, &saved_bar(url, &info)).await;
-        let Some(pool) = self.pool.filter(|_| info.age() >= FRESH_FOR) else {
+        let Some(route) = self.route.as_ref().filter(|_| info.age() >= FRESH_FOR) else {
             return sent;
         };
         // Goes on if the reader has left, so that the next visit finds the new copy.
-        let text = match refresh(pool, saved, relay_address(url), reader, pieces).await {
+        let text = match refresh(route, saved, relay_address(url), reader, pieces).await {
             Ok(false) => return sent,
             Ok(true) => {
                 let link = local_link("/page", url.as_str());
@@ -528,7 +532,7 @@ fn ask_to_save(typed: &str) -> String {
 
 /// Returns how many saved pages are now up to date, and how many there are.
 async fn update_all(
-    pool: &Arc<CarrierPool>,
+    route: &ExpressRoute,
     saved: &SavedPages,
     user_agent: &str,
     accept_language: &str,
@@ -538,11 +542,11 @@ async fn update_all(
     let slots = Arc::new(Semaphore::new(PARALLEL_UPDATES));
     let mut updates = JoinSet::new();
     for page in pages {
-        let (pool, saved, slots) = (pool.clone(), saved.clone(), slots.clone());
+        let (route, saved, slots) = (route.clone(), saved.clone(), slots.clone());
         let (agent, language) = (user_agent.to_string(), accept_language.to_string());
         updates.spawn(async move {
             let _slot = slots.acquire().await;
-            save_page(&pool, &saved, &page.url, &agent, &language).await
+            save_page(&route, &saved, &page.url, &agent, &language).await
         });
     }
     let results = updates.join_all().await;

@@ -50,6 +50,12 @@ pub struct RelayConfig {
     /// The `chrome-headless-shell` that runs a page's scripts for Express. Without one, pages that need scripts
     /// open directly.
     pub express_browser: Option<PathBuf>,
+    /// Where the sealed Express service listens, as `host:port`. The relay passes connections on to
+    /// it and cannot read them.
+    pub sealed_express: Option<String>,
+    /// Load nothing over plain HTTP for Express. A sealed service needs this, because the computer
+    /// it runs on carries its traffic.
+    pub https_only: bool,
     /// Consecutive wrong tokens or codes from one IP before exponential backoff engages.
     pub auth_failure_threshold: u32,
     /// Initial per-IP backoff duration in milliseconds after reaching `auth_failure_threshold`.
@@ -90,6 +96,8 @@ impl Default for RelayConfig {
             zero_knowledge: true,
             express_pages: false,
             express_browser: None,
+            sealed_express: None,
+            https_only: false,
             auth_failure_threshold: DEFAULT_AUTH_FAILURE_THRESHOLD,
             auth_backoff_base_ms: DEFAULT_AUTH_BACKOFF_BASE_MS,
             auth_backoff_max_ms: DEFAULT_AUTH_BACKOFF_MAX_MS,

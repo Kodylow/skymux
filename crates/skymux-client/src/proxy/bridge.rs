@@ -12,10 +12,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 impl Route for CarrierPool {
     type Conn = MuxStream;
 
-    fn express_pool(self: &Arc<Self>) -> Option<&Arc<CarrierPool>> {
-        Some(self)
-    }
-
     async fn dial(self: &Arc<Self>, host: &str, port: u16) -> Result<MuxStream> {
         self.open_stream(host, port).await
     }
@@ -48,7 +44,7 @@ impl Route for CarrierPool {
 }
 
 /// Moves bytes between an app's connection and a stream until both are done.
-async fn bridge_stream<S: AppStream>(
+pub(super) async fn bridge_stream<S: AppStream>(
     local: S,
     mut mux: MuxStream,
     initial_payload: Option<Vec<u8>>,

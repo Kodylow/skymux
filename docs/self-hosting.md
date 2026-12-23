@@ -168,6 +168,7 @@ Run `skymux relay --help` for every option.
 | `--allow-edge-tls` | off | [Lets the relay read Edge requests](how-it-works.md#what-the-relay-can-see) |
 | `--express-pages` | off | [Loads Express pages](how-it-works.md#express-pages). The relay can read those pages, and only those. Also `SKYMUX_EXPRESS_PAGES=true` |
 | `--express-browser` | none | [Runs the scripts of pages that need them](#pages-that-need-scripts). Also `SKYMUX_EXPRESS_BROWSER` |
+| `--sealed-express` | none | Address of a [sealed Express service](sealed-express.md), whose pages the relay can't read. Test version |
 | `--allow-private` | off | Lets clients reach the server's private network. Leave it off |
 
 ### Pages that need scripts

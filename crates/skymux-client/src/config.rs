@@ -1,7 +1,7 @@
 use crate::auth::ProxyAuth;
 use crate::saved::SavedPages;
 use rustls::ServerConfig;
-use skymux_net::EgressPolicy;
+use skymux_net::{EgressPolicy, EnclaveTrust};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,6 +29,9 @@ pub struct ClientListenConfig {
     pub http_falls_back: bool,
     /// Where pages saved for the flight are kept. `None` turns saving off.
     pub saved_pages: Option<SavedPages>,
+    /// Load Express pages only through a sealed service behind the relay that proves to be one of
+    /// these. `None` lets the relay itself load, and read, them.
+    pub sealed_express: Option<EnclaveTrust>,
     /// Optional username/password credentials protecting SOCKS5 (RFC 1929), HTTP CONNECT,
     /// and 1-RTT Edge proxy listeners. Required whenever any proxy listener binds to a
     /// non-loopback address.
@@ -81,6 +84,7 @@ impl Default for ClientListenConfig {
             control_listen: Some("127.0.0.1:19840".to_string()),
             http_falls_back: false,
             saved_pages: None,
+            sealed_express: None,
             proxy_auth: None,
             lan_share: false,
             lan_share_ips_override: None,

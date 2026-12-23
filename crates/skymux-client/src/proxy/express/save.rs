@@ -1,13 +1,11 @@
 //! Saves pages on this device, and brings saved ones up to date.
 
 use super::page::{looks_different, KnownPieces, Output, PageWriter};
-use super::receive::receive_page;
+use super::receive::{receive_page, ExpressRoute};
 use super::{read_address, relay_address, Address, Reader};
 use crate::saved::{SavedPages, StoredPiece};
-use skymux_core::CarrierPool;
 use skymux_proto::express::ExpressReply;
 use std::fmt;
-use std::sync::Arc;
 use std::time::Duration;
 
 /// Time without anything new before giving up, longer than the relay takes to load a page.
@@ -69,8 +67,8 @@ pub(super) async fn on_disk<T: Send + 'static>(
 
 /// Save the page at `address`, or bring the saved copy up to date by loading only what changed.
 /// The relay can read the page, as with any Express page.
-pub async fn save_page(
-    pool: &Arc<CarrierPool>,
+pub(crate) async fn save_page(
+    route: &ExpressRoute,
     saved: &SavedPages,
     address: &str,
     user_agent: &str,
@@ -91,7 +89,7 @@ pub async fn save_page(
         return Err(SaveError::Full);
     }
     let old = old.map_or(Vec::new(), |(_, pieces)| pieces);
-    let new = load_changes(pool, &url, &reader, &old).await?;
+    let new = load_changes(route, &url, &reader, &old).await?;
     store(saved, url, new).await
 }
 
@@ -111,13 +109,13 @@ async fn store(saved: &SavedPages, url: String, page: Vec<StoredPiece>) -> Resul
 
 /// Bring a saved page up to date. Returns whether a reader would see a difference.
 pub(super) async fn refresh(
-    pool: &Arc<CarrierPool>,
+    route: &ExpressRoute,
     saved: &SavedPages,
     url: String,
     reader: &Reader,
     old: Vec<StoredPiece>,
 ) -> Result<bool, SaveError> {
-    let new = load_changes(pool, &url, reader, &old).await?;
+    let new = load_changes(route, &url, reader, &old).await?;
     let is_different = looks_different(&old, &new);
     let key = url.clone();
     // The reader may have removed it in the meantime.
@@ -129,7 +127,7 @@ pub(super) async fn refresh(
 
 /// The page as it is now, put together from `old` and what the relay sends.
 async fn load_changes(
-    pool: &Arc<CarrierPool>,
+    route: &ExpressRoute,
     url: &str,
     reader: &Reader,
     old: &[StoredPiece],
@@ -137,7 +135,7 @@ async fn load_changes(
     let known = KnownPieces::new(old);
     let ids = known.ids();
     let mut page = PageWriter::new(Output::Keep(Vec::new()), known).map_err(not_loaded)?;
-    let received = receive_page(&mut page, pool, url, reader, ids, GIVE_UP).await;
+    let received = receive_page(&mut page, route, url, reader, ids, GIVE_UP).await;
     match received.map_err(not_loaded)? {
         None => page.into_kept().ok_or_else(|| not_loaded("incomplete")),
         Some(ExpressReply::OpenOriginal { .. }) => Err(SaveError::NoSimpleVersion),
