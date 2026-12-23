@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Mutex, Semaphore};
@@ -61,6 +61,43 @@ pub(crate) async fn accept_carrier(listener: &TcpListener) -> (TcpStream, Socket
                 warn!(error = %e, "accept failed; retrying");
                 tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
             }
+        }
+    }
+}
+
+/// How long a carrier that used up its frame allowance goes unread. Short enough that pings on it
+/// are still answered in time.
+const FRAME_PAUSE: Duration = Duration::from_millis(25);
+
+/// Bounds the frames handled per second by leaving the rest in the socket, so TCP slows the
+/// sender down. Allows bursts of up to one second's worth.
+struct FramePacer {
+    per_sec: f64,
+    allowance: f64,
+    updated: Instant,
+}
+
+impl FramePacer {
+    /// `per_sec` of 0 means unlimited.
+    fn new(per_sec: u32) -> Self {
+        Self {
+            per_sec: f64::from(per_sec),
+            allowance: f64::from(per_sec),
+            updated: Instant::now(),
+        }
+    }
+
+    async fn admit(&mut self) {
+        if self.per_sec == 0.0 {
+            return;
+        }
+        self.allowance -= 1.0;
+        while self.allowance < 0.0 {
+            tokio::time::sleep(FRAME_PAUSE).await;
+            let now = Instant::now();
+            let earned = (now - self.updated).as_secs_f64() * self.per_sec;
+            self.allowance = (self.allowance + earned).min(self.per_sec);
+            self.updated = now;
         }
     }
 }
@@ -293,7 +330,7 @@ where
     let mut edge_tasks = tokio::task::JoinSet::new();
     let mut stream_tasks = tokio::task::JoinSet::new();
     let mut ping_limiter = WindowCounter::new(config.max_pings_per_sec);
-    let mut frame_limiter = WindowCounter::new(config.max_frames_per_sec);
+    let mut frame_pacer = FramePacer::new(config.max_frames_per_sec);
 
     let res = async {
         loop {
@@ -305,9 +342,7 @@ where
                     Err(_) => return Err(anyhow!("carrier evicted: idle read timeout")),
                 }
             };
-            if !frame_limiter.check_and_increment() {
-                return Err(anyhow!("carrier evicted: frame rate limit exceeded"));
-            }
+            frame_pacer.admit().await;
             match frame.frame_type {
                 FrameType::Ping => {
                     if !ping_limiter.check_and_increment() {

@@ -54,7 +54,7 @@ pub struct RelayConfig {
     pub carrier_idle_timeout: Duration,
     /// Maximum Ping frames accepted per second per carrier before eviction (0 = unlimited).
     pub max_pings_per_sec: u32,
-    /// Maximum total frames accepted per second per carrier before eviction (0 = unlimited).
+    /// Total frames read per second per carrier; a faster sender is slowed down (0 = unlimited).
     pub max_frames_per_sec: u32,
 }
 
