@@ -23,7 +23,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Build skymux
-        run: cargo build -p skymux-cli
+        run: cargo build -p skymux
 
       - name: App tests, screenshots and live proxy round trip
         working-directory: macos/SkyMuxMenuBar
