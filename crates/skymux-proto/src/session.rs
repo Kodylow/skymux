@@ -119,7 +119,7 @@ impl Outbox {
 
     /// The other end gave up on a carrier after receiving `count` frames on it.
     pub fn lane_closed(&self, lane: u32, count: u64) {
-        self.acknowledge(lane, count);
+        self.acknowledge(lane, count, Duration::ZERO);
         self.lock().lose_lane(lane);
     }
 
@@ -141,7 +141,7 @@ impl Outbox {
 
     /// The other end received `count` frames on a carrier and then heard nothing for too long.
     pub fn lane_stalled(&self, lane: u32, count: u64) {
-        self.acknowledge(lane, count);
+        self.acknowledge(lane, count, Duration::ZERO);
         let mut st = self.lock();
         if let Some(l) = st.lanes.get_mut(&lane) {
             l.stalled = true;
@@ -195,6 +195,7 @@ impl Outbox {
             return;
         }
         l.received += 1;
+        l.received_at = Instant::now();
         l.unreported_bytes += HEADER_LEN + frame.payload.len();
         let now = Instant::now();
         let due = if l.unreported_bytes >= ACK_EVERY {
@@ -209,7 +210,7 @@ impl Outbox {
     }
 
     /// The other end received `count` frames on `lane` so far.
-    pub fn acknowledge(&self, lane: u32, count: u64) {
+    pub fn acknowledge(&self, lane: u32, count: u64, held: Duration) {
         let now = Instant::now();
         let mut st = self.lock();
         let st = &mut *st;
@@ -233,6 +234,7 @@ impl Outbox {
         let acked = Acked {
             lane,
             sent: last,
+            rtt: (now - last.at).saturating_sub(held),
             bytes,
             in_flight: st.occupied(now),
             lanes: st.lanes.len(),

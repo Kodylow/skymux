@@ -254,7 +254,7 @@ impl State {
         out.extend(this.direct.drain(..));
         let budget = this.piece;
         if this.report_at.is_some_and(|at| at <= now) {
-            out.push(Frame::ack(lane, this.received));
+            out.push(Frame::ack(lane, this.received).held_for(now - this.received_at));
             this.unreported_bytes = 0;
             this.report_at = None;
         }

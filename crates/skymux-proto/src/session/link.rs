@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+use super::ACK_DELAY;
 use crate::frame::{Frame, MAX_CHUNK_LEN};
 
 /// Smallest piece, and the size on a slow link. A late piece holds up everything after it.
@@ -84,6 +85,8 @@ pub(super) struct Link {
 pub(super) struct Acked {
     pub(super) lane: u32,
     pub(super) sent: Sent,
+    /// Its round trip, less what the other end waited before it answered.
+    pub(super) rtt: Duration,
     /// Newly acknowledged.
     pub(super) bytes: usize,
     /// Still on the way.
@@ -134,7 +137,7 @@ impl Link {
             self.epoch_start = now;
             self.draining = true;
         }
-        let rtt = now - acked.sent.at;
+        let rtt = acked.rtt;
         self.min_rtt[0] = Some(self.min_rtt[0].map_or(rtt, |min| min.min(rtt)));
         if acked.sent.at_once {
             self.round_rtt = Some(self.round_rtt.map_or(rtt, |min| min.min(rtt)));
@@ -149,7 +152,7 @@ impl Link {
             }
         }
         self.round_bytes += acked.bytes;
-        if now - self.round_start >= self.min_rtt() {
+        if now - self.round_start >= self.min_rtt().max(ACK_DELAY) {
             self.end_round(now);
         }
     }
@@ -221,7 +224,8 @@ impl Link {
     /// Bytes that may be on the way before large transfers wait. More would only sit in a queue,
     /// and pages behind them.
     pub(super) fn bulk_limit(&self) -> usize {
-        let fits = self.rate() * (self.min_rtt() + PIECE_TIME).as_secs_f64();
+        // What has arrived stays on the books until the other end reports it.
+        let fits = self.rate() * (self.min_rtt() + ACK_DELAY).as_secs_f64();
         let gain = if self.draining { DRAIN_GAIN } else { self.gain };
         let limit = ((fits * gain) as usize).max(MIN_WINDOW);
         if self.starting || self.rates.len() < 2 {
@@ -272,6 +276,7 @@ pub(super) struct Lane {
     pub(super) stalled: bool,
     /// Counted frames that arrived here, and the bytes the other end was not told about yet.
     pub(super) received: u64,
+    pub(super) received_at: Instant,
     pub(super) unreported_bytes: usize,
     /// When to report them. Reports use the carrier they are about: if that has died, the other
     /// end must find out anyway.
@@ -296,6 +301,7 @@ impl Lane {
             piece: MIN_PIECE,
             stalled: false,
             received: 0,
+            received_at: now,
             unreported_bytes: 0,
             report_at: None,
         }
