@@ -22,6 +22,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 /// What a browser needs to read besides its own folder. Missing ones are skipped.
 const READABLE: [&str; 6] = [
@@ -175,7 +176,15 @@ impl Drop for Jailed {
             if let Some(mut child) = child {
                 let _ = child.wait();
             }
-            let _ = std::fs::remove_dir_all(folder);
+            // The browser's other processes end a moment after it, and may write until then.
+            for _ in 0..20 {
+                match std::fs::remove_dir_all(&folder) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    _ => return,
+                }
+            }
         });
     }
 }
