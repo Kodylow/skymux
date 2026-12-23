@@ -92,7 +92,12 @@ pub(super) fn add_keyframes(css: &str, out: &mut String) {
         })
         .collect();
     let css = strip_comments(css);
+    let mut done = 0;
     for (at, _) in css.match_indices("@keyframes") {
+        // One inside another is already copied. Copying each would multiply the stylesheet.
+        if at < done {
+            continue;
+        }
         let rule = &css[at..];
         let Some(open) = start_of(rule).find('{') else {
             continue;
@@ -104,6 +109,7 @@ pub(super) fn add_keyframes(css: &str, out: &mut String) {
         };
         if used.contains(rule["@keyframes".len()..open].trim()) {
             out.push_str(&rule[..=open + end]);
+            done = at + open + end;
         }
     }
 }
@@ -241,5 +247,13 @@ mod tests {
         }
         let deep = "@media x{".repeat(1_000) + &"}".repeat(1_000);
         assert!(pruned(&deep).is_empty());
+    }
+
+    #[test]
+    fn nested_keyframes_are_copied_once() {
+        let css = "@keyframes a{".repeat(100) + &"}".repeat(100);
+        let mut out = "p{animation:a 1s}".to_string();
+        add_keyframes(&css, &mut out);
+        assert!(out.len() < css.len() + 100);
     }
 }

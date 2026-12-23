@@ -11,7 +11,9 @@ use landlock::{
     Access, AccessFs, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset, RulesetAttr,
     RulesetCreated, RulesetCreatedAttr, RulesetStatus, ABI,
 };
+use rustix::fs::StatVfs;
 use rustix::process::{Pid, Resource, Rlimit, Signal};
+use rustix::thread::{set_capabilities, CapabilitySet, CapabilitySets};
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
     SeccompRule,
@@ -22,6 +24,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 /// What a browser needs to read besides its own folder. Missing ones are skipped.
@@ -36,12 +39,14 @@ const READABLE: [&str; 6] = [
 const DEVICES: [&str; 2] = ["/dev/null", "/dev/urandom"];
 /// Private memory for each of the browser's processes. An ordinary page uses under 100 MB.
 const MAX_PROCESS_BYTES: u64 = 512 * 1024 * 1024;
+/// For one file.
+const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 /// Behind the relay's own work, which carries everyone's traffic.
 const NICENESS: i32 = 10;
 
 /// System calls that a browser with no network, no children to trace and nothing to mount does
 /// not need: ways out of the jail, and corners of the kernel where escapes are found.
-const FORBIDDEN: [i64; 35] = [
+const FORBIDDEN: [i64; 63] = [
     libc::SYS_socket,
     libc::SYS_io_uring_setup,
     libc::SYS_io_uring_enter,
@@ -78,12 +83,77 @@ const FORBIDDEN: [i64; 35] = [
     libc::SYS_kexec_load,
     libc::SYS_open_tree,
     libc::SYS_fsopen,
+    // Datagrams from a `socketpair` could otherwise reach other programs' sockets.
+    libc::SYS_connect,
+    libc::SYS_bind,
+    // Landlock does not cover who may use a file, so the relay's key could be opened to everyone.
+    libc::SYS_fchmod,
+    libc::SYS_fchmodat,
+    SYS_FCHMODAT2,
+    libc::SYS_fchown,
+    libc::SYS_fchownat,
+    libc::SYS_setxattr,
+    libc::SYS_lsetxattr,
+    libc::SYS_fsetxattr,
+    SYS_SETXATTRAT,
+    libc::SYS_removexattr,
+    libc::SYS_lremovexattr,
+    libc::SYS_fremovexattr,
+    SYS_REMOVEXATTRAT,
+    libc::SYS_utimensat,
+    // The relay runs as the same user, so these could slow it down.
+    libc::SYS_setpriority,
+    libc::SYS_ioprio_set,
+    // Outlive the process that made them, or belong to another.
+    libc::SYS_shmget,
+    libc::SYS_shmat,
+    libc::SYS_shmctl,
+    libc::SYS_semget,
+    libc::SYS_semctl,
+    libc::SYS_msgget,
+    libc::SYS_msgctl,
+    libc::SYS_mq_open,
+    libc::SYS_mq_unlink,
+    libc::SYS_move_pages,
 ];
+/// Older calls that only x86-64 still has.
+#[cfg(target_arch = "x86_64")]
+const FORBIDDEN_OLD: [i64; 5] = [
+    libc::SYS_chmod,
+    libc::SYS_chown,
+    libc::SYS_lchown,
+    libc::SYS_utime,
+    libc::SYS_utimes,
+];
+#[cfg(not(target_arch = "x86_64"))]
+const FORBIDDEN_OLD: [i64; 0] = [];
+// The same numbers everywhere, and not in `libc` for every system yet.
+const SYS_FCHMODAT2: i64 = 452;
+const SYS_SETXATTRAT: i64 = 463;
+const SYS_REMOVEXATTRAT: i64 = 466;
+
+const F_SETSIG: i32 = 10;
+const F_SETOWN_EX: i32 = 15;
+const FIOSETOWN: i32 = 0x8901;
+const SIOCSPGRP: i32 = 0x8902;
+
+/// How often a running browser is measured against the limits below. The kernel has no limit for a
+/// group of processes that works without privileges.
+const CHECK_INTERVAL: Duration = Duration::from_millis(100);
+/// Threads of all the browser's processes. An ordinary page needs about 50.
+const MAX_THREADS: u64 = 400;
+/// Private and shared memory of all the browser's processes.
+const MAX_GROUP_BYTES: u64 = super::BROWSER_BYTES;
+/// How far free space may fall on the disk that holds the folder. Measured on the disk, because
+/// deleted files that are still open take space without showing in the folder. Something else that
+/// fills the disk this fast also ends the browser, and the page opens without it.
+const MAX_DISK_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_NEW_FILES: u64 = 20_000;
 
 /// A running browser. Dropping it ends every process it started and deletes its folder.
 pub(super) struct Jailed {
-    child: Option<Child>,
-    folder: PathBuf,
+    /// Nothing is sent. Closing it tells the thread that watches the browser to end it.
+    _running: Sender<()>,
 }
 
 impl Jailed {
@@ -98,17 +168,15 @@ impl Jailed {
         // Canonical, because the rules apply to where a link leads.
         let program = program.canonicalize().context("no browser there")?;
         std::fs::create_dir(&folder).context("no folder for the browser")?;
-        let mut jailed = Self {
-            child: None,
-            folder,
-        };
+        let folder = Folder(folder);
+        let disk = rustix::fs::statvfs(&folder.0)?;
         let mut command = Command::new(&program);
         command
             .args(args)
             .env_clear()
-            .env("HOME", &jailed.folder)
-            .env("TMPDIR", &jailed.folder)
-            .current_dir(&jailed.folder)
+            .env("HOME", &folder.0)
+            .env("TMPDIR", &folder.0)
+            .current_dir(&folder.0)
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -123,7 +191,7 @@ impl Jailed {
                     child_fd: 4,
                 },
             ])?;
-        let rules = file_rules(&program, &jailed.folder)?;
+        let rules = file_rules(&program, &folder.0)?;
         let filters = system_call_filters()?;
         let confine = move || {
             let apply = |filter: &BpfProgram| seccompiler::apply_filter(filter);
@@ -138,6 +206,14 @@ impl Jailed {
         // The file rules bind one thread and whatever it starts, so a thread that only starts
         // the browser leaves the relay as it was.
         let started = std::thread::spawn(move || -> Result<Child> {
+            // A relay run as root must not lend the browser its powers.
+            let none = CapabilitySet::empty();
+            let sets = CapabilitySets {
+                effective: none,
+                permitted: none,
+                inheritable: none,
+            };
+            set_capabilities(None, sets)?;
             let status = rules.restrict_self()?;
             if status.ruleset != RulesetStatus::FullyEnforced || !status.no_new_privs {
                 bail!("this kernel cannot confine files (it needs Landlock, Linux 6.2 or later)");
@@ -148,44 +224,121 @@ impl Jailed {
             .join()
             .map_err(|_| anyhow!("the browser's thread failed"))??;
         let pid = Pid::from_child(&child);
-        jailed.child = Some(child);
+        let running = Running {
+            child,
+            disk,
+            folder,
+        };
         let limit = Rlimit {
             current: Some(MAX_PROCESS_BYTES),
             maximum: Some(MAX_PROCESS_BYTES),
         };
         rustix::process::prlimit(Some(pid), Resource::Data, limit)?;
+        let limit = Rlimit {
+            current: Some(MAX_FILE_BYTES),
+            maximum: Some(MAX_FILE_BYTES),
+        };
+        rustix::process::prlimit(Some(pid), Resource::Fsize, limit)?;
         rustix::process::setpriority_process(Some(pid), NICENESS)?;
         // When memory runs out, the kernel ends the browser before the relay.
         std::fs::write(
             format!("/proc/{}/oom_score_adj", pid.as_raw_nonzero()),
             "1000",
         )?;
-        Ok(jailed)
-    }
-}
-
-impl Drop for Jailed {
-    fn drop(&mut self) {
-        let child = self.child.take();
-        let folder = std::mem::take(&mut self.folder);
-        if let Some(child) = &child {
-            let _ = rustix::process::kill_process_group(Pid::from_child(child), Signal::KILL);
-        }
-        // Waiting takes a few milliseconds, which an async worker must not spend.
+        let (sender, ended) = mpsc::channel();
         std::thread::spawn(move || {
-            if let Some(mut child) = child {
-                let _ = child.wait();
-            }
-            // The browser's other processes end a moment after it, and may write until then.
-            for _ in 0..20 {
-                match std::fs::remove_dir_all(&folder) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                    _ => return,
+            while ended.recv_timeout(CHECK_INTERVAL) == Err(RecvTimeoutError::Timeout) {
+                // What cannot be measured is not left running.
+                let excess = running.excess().unwrap_or(Some("measurements"));
+                if let Some(what) = excess {
+                    tracing::warn!("ended a page's browser, because it went over its {what} limit");
+                    return;
                 }
             }
         });
+        Ok(Self { _running: sender })
+    }
+}
+
+/// The browser's processes. Dropping this ends them, which takes a few milliseconds.
+struct Running {
+    child: Child,
+    /// The disk as it was before the browser started.
+    disk: StatVfs,
+    /// Last, so that it is deleted once the processes are gone.
+    folder: Folder,
+}
+
+impl Running {
+    /// The limit that the browser has gone over, if any.
+    fn excess(&self) -> Result<Option<&'static str>> {
+        let disk = rustix::fs::statvfs(&self.folder.0)?;
+        let free = |disk: &StatVfs| disk.f_bfree * disk.f_frsize;
+        if free(&self.disk).saturating_sub(free(&disk)) > MAX_DISK_BYTES
+            || self.disk.f_ffree.saturating_sub(disk.f_ffree) > MAX_NEW_FILES
+        {
+            return Ok(Some("disk"));
+        }
+        let (threads, bytes) = group_use(self.child.id())?;
+        Ok(match () {
+            () if threads > MAX_THREADS => Some("process"),
+            () if bytes > MAX_GROUP_BYTES => Some("memory"),
+            () => None,
+        })
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // Until it is waited for, its number belongs to no other process.
+        let _ = rustix::process::kill_process_group(Pid::from_child(&self.child), Signal::KILL);
+        let _ = self.child.wait();
+    }
+}
+
+/// How many threads a process group has, and how much memory that is not a file's.
+fn group_use(group: u32) -> Result<(u64, u64)> {
+    let group = group.to_string();
+    let (mut threads, mut bytes) = (0, 0);
+    for entry in std::fs::read_dir("/proc")? {
+        let path = entry?.path();
+        // Anything that is not a process, or no longer one, has no such file.
+        let Ok(stat) = std::fs::read(path.join("stat")) else {
+            continue;
+        };
+        // A program chooses its own name, which stands in brackets and need not be text.
+        let stat = String::from_utf8_lossy(&stat);
+        let after_name = stat.rsplit_once(')').map_or("", |(_, rest)| rest);
+        let fields: Vec<_> = after_name.split_whitespace().collect();
+        if fields.get(2) != Some(&&*group) {
+            continue;
+        }
+        threads += fields.get(17).and_then(|n| n.parse().ok()).unwrap_or(1);
+        let status = std::fs::read(path.join("status")).unwrap_or_default();
+        let kilobytes = String::from_utf8_lossy(&status)
+            .lines()
+            .filter(|l| l.starts_with("RssAnon:") || l.starts_with("RssShmem:"))
+            .filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+            .sum::<u64>();
+        bytes += kilobytes * 1024;
+    }
+    Ok((threads, bytes))
+}
+
+/// The browser's folder, deleted when dropped.
+struct Folder(PathBuf);
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        // The browser's other processes end a moment after it, and may write until then.
+        for _ in 0..20 {
+            match std::fs::remove_dir_all(&self.0) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => return,
+            }
+        }
     }
 }
 
@@ -197,6 +350,11 @@ fn file_rules(program: &Path, folder: &Path) -> Result<RulesetCreated> {
         .handle_access(AccessFs::from_all(abi))?
         .create()?;
     let own = program.parent().context("the browser has no folder")?;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let relay_folders = [std::env::current_dir().ok(), home];
+    if relay_folders.iter().flatten().any(|f| f.starts_with(own)) {
+        bail!("the browser needs a folder of its own, because it can read all of that folder");
+    }
     let readable = READABLE.iter().map(Path::new).chain([own]);
     for path in readable {
         let Ok(fd) = PathFd::new(path) else { continue };
@@ -223,10 +381,11 @@ fn numbers(call: i64) -> impl Iterator<Item = i64> {
 }
 
 fn system_call_filters() -> Result<[BpfProgram; 2]> {
-    let on_first_argument = |op, value| -> Result<SeccompRule> {
-        let condition = SeccompCondition::new(0, SeccompCmpArgLen::Dword, op, value)?;
+    let on_argument = |argument, op, value| -> Result<SeccompRule> {
+        let condition = SeccompCondition::new(argument, SeccompCmpArgLen::Dword, op, value)?;
         Ok(SeccompRule::new(vec![condition])?)
     };
+    let on_first_argument = |op, value| on_argument(0, op, value);
     // Limits may be changed for the caller only, not for the relay.
     let of_others = vec![on_first_argument(SeccompCmpOp::Ne, 0)?];
     let mut new_namespace = Vec::new();
@@ -235,18 +394,50 @@ fn system_call_filters() -> Result<[BpfProgram; 2]> {
         libc::CLONE_NEWNS,
         libc::CLONE_NEWNET,
         libc::CLONE_NEWPID,
+        // Would make the relay the parent, which never collects such a child.
+        libc::CLONE_PARENT,
     ] {
         let flag = u64::from(flag.cast_unsigned());
         new_namespace.push(on_first_argument(SeccompCmpOp::MaskedEq(flag), flag)?);
     }
-    let mut refused: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
-    let calls = FORBIDDEN.map(|call| (call, vec![]));
-    let conditional = [
-        (libc::SYS_prlimit64, of_others),
-        (libc::SYS_clone, new_namespace),
+    // Having the kernel send a signal, of any kind and to any process of the same user, when a
+    // pipe or socket is ready.
+    let is_command = |c: i32| on_argument(1, SeccompCmpOp::Eq, u64::from(c.cast_unsigned()));
+    let signal_owner = [libc::F_SETOWN, F_SETSIG, F_SETOWN_EX].map(is_command);
+    let signal_owner = signal_owner.into_iter().collect::<Result<Vec<_>>>()?;
+    let socket_owner = [FIOSETOWN, SIOCSPGRP].map(is_command);
+    let socket_owner = socket_owner.into_iter().collect::<Result<Vec<_>>>()?;
+    // Pairs of connected streams only. Datagrams can be sent to any address, connected or not.
+    let kind = |k: i32| {
+        let k = u64::from(k.cast_unsigned());
+        on_argument(1, SeccompCmpOp::MaskedEq(0xf), k)
+    };
+    let family = u64::from(libc::AF_UNIX.cast_unsigned());
+    let other_pairs = vec![
+        on_first_argument(SeccompCmpOp::Ne, family)?,
+        kind(libc::SOCK_DGRAM)?,
+        kind(libc::SOCK_RAW)?,
     ];
-    for (call, rules) in calls.into_iter().chain(conditional) {
+    let mut refused: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
+    let calls = FORBIDDEN.into_iter().chain(FORBIDDEN_OLD);
+    let calls = calls.map(|call| (call, vec![]));
+    let conditional = [
+        (libc::SYS_prlimit64, of_others.clone()),
+        (libc::SYS_sched_setaffinity, of_others.clone()),
+        (libc::SYS_sched_setscheduler, of_others.clone()),
+        (libc::SYS_sched_setparam, of_others.clone()),
+        (libc::SYS_sched_setattr, of_others),
+        (libc::SYS_clone, new_namespace),
+        (libc::SYS_fcntl, signal_owner),
+        (libc::SYS_ioctl, socket_owner),
+        (libc::SYS_socketpair, other_pairs),
+    ];
+    for (call, rules) in calls.chain(conditional) {
         refused.extend(numbers(call).map(|n| (n, rules.clone())));
+    }
+    // Calls that programs with 32-bit pointers make under numbers of their own, `ptrace` among them.
+    if cfg!(target_arch = "x86_64") {
+        refused.extend((0x4000_0000 + 512..0x4000_0000 + 548).map(|n| (n, vec![])));
     }
     // Its flags are out of a filter's reach. Reported as missing, so that callers use `clone`.
     let missing = numbers(libc::SYS_clone3).map(|n| (n, vec![])).collect();

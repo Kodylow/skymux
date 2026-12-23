@@ -165,25 +165,37 @@ over. Chromium's own sandbox is off, because it needs privileges a relay should 
 boundary is the jail in `express/browser/jail.rs`, which the kernel enforces on every process of
 the browser:
 
-- seccomp refuses to create a socket of any kind, and so any network or local service. It also
-  refuses signals, tracing, new namespaces, io_uring and other rarely needed system calls.
+- seccomp refuses every socket but a connected pair of streams, and so any network or local
+  service. It also refuses signals, tracing, new namespaces, io_uring, changing who may use a
+  file, slowing other processes and memory that outlives the browser.
+- It has no capabilities, even when the relay runs as root.
 - Landlock allows reading programs, libraries and fonts, and writing to a folder deleted after
   the page. The relay's token, certificates, environment and memory are out of reach.
 - The browser asks the relay for everything over a pipe. The relay loads it like any other part
   of a page: through `EgressPolicy`, with no cookies, at most 400 requests and 32 MiB per page.
+  What scripts ask for never goes to a private or loopback address, even with `--allow-private`
+  or `--allow-loopback`. Otherwise any website could read the relay's private network.
+- The relay measures the browser ten times a second and ends it above 400 threads, 512 MB of
+  memory in all, or 256 MB of disk.
 
 What a page gains by taking the browser over is that page and what its scripts could ask for
 anyway. A flaw in the kernel's own code could still let it out, and only the listed system calls
-are refused. If the kernel cannot enforce all of this, the relay does not use the browser.
+are refused. Between two measurements it can go well over its limits (a test reached 700 processes),
+so on a small server also give the relay limits of its own, such as systemd's `TasksMax` and
+`MemoryMax`. If the kernel cannot enforce the jail, the relay does not use the browser. The browser
+can read all of the folder it is installed in; the relay refuses one that holds its own working or
+home folder, but cannot know of keys kept elsewhere in it. A hostile page can also send requests of
+its choice to public sites from the relay's address. No reader's cookies or sign-in go with them.
 The result is cleaned like any other page, so it cannot run anything on the reader's device.
 
 ### Denial of Service
 
 Express pages cost the relay more than tunnels do. Each is limited to 20 seconds of
 loading, 4 MiB per file and 4 MiB sent, at most 32 are held at once, and page work uses at
-most one thread per core. Running scripts may use 512 MB for each browser process. One browser
+most one thread per core. A browser that runs scripts may use 512 MB. One
 runs per 512 MB of memory, behind the relay in priority, and is the first thing the kernel ends
-when memory runs out. One pass holds at most four of those pages, on all of its
+when memory runs out. The relay holds at most 32 MiB of answers for each. On a small relay one
+slow page can keep the only browser for 12 seconds, and other pages then open without scripts. One pass holds at most four of those pages, on all of its
 connections together. A client signed in with the operator's own token or a certificate
 gets four per connection, so such clients can still use up all 32 and deny Express, though
 not tunnels, to others.

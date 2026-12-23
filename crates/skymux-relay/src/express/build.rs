@@ -151,6 +151,21 @@ impl Loader {
         Response::parse(&raw).ok_or("The site sent an unreadable answer.".to_string())
     }
 
+    /// The same loader, limited to public addresses whatever the relay's settings allow. A page's
+    /// scripts choose the address, read the answer and can send it on, so on a relay that may reach
+    /// a private network, any website could otherwise read what is there.
+    pub(super) fn for_scripts(&self) -> Self {
+        let mut config = (*self.origin.config).clone();
+        config.egress_policy = EgressPolicy {
+            allow_loopback: false,
+            allow_private: false,
+            allowed_ports: config.egress_policy.allowed_ports,
+        };
+        let mut public = self.clone();
+        public.origin.config = Arc::new(config);
+        public
+    }
+
     /// Load something the page can do without.
     async fn load_part(self, url: Url, max_bytes: usize) -> Option<Response> {
         let loaded = tokio::time::timeout(PART_TIMEOUT, self.load(url, max_bytes)).await;
@@ -163,7 +178,8 @@ impl Loader {
 #[cfg(target_os = "linux")]
 impl Loader {
     /// Load something for a page's script. The relay adds nothing about the reader to it, and
-    /// passes on no cookie, even one that the site itself has just set.
+    /// passes on no cookie, even one that the site itself has just set. A redirect goes to the
+    /// browser, which asks again and knows what to leave out for another site.
     pub(super) async fn load_for_browser(self, wanted: BrowserRequest) -> Option<Response> {
         let mut headers = self.headers.clone();
         headers.extend(wanted.headers.into_iter().filter(|(name, _)| {
@@ -178,19 +194,9 @@ impl Loader {
             let prefixes = ["x-skymux-", "sec-"];
             !ours.contains(&&*name) && !prefixes.iter().any(|p| name.starts_with(p))
         }));
-        let load = async {
-            if wanted.method == "GET" {
-                return Ok(Self { headers, ..self }
-                    .load(wanted.url, usize::MAX)
-                    .await?
-                    .1);
-            }
-            let mut url = wanted.url;
-            self.request(&wanted.method, &mut url, headers, wanted.body, usize::MAX)
-                .await
-        };
-        let loaded: Result<_, String> = tokio::time::timeout(PART_TIMEOUT, load).await.ok()?;
-        loaded.ok()
+        let mut url = wanted.url;
+        let load = self.request(&wanted.method, &mut url, headers, wanted.body, usize::MAX);
+        tokio::time::timeout(PART_TIMEOUT, load).await.ok()?.ok()
     }
 
     fn header(&self, name: &str) -> &str {
@@ -274,6 +280,10 @@ pub(super) async fn build(
     let Some(Ok((mut out, text))) = compressed.await else {
         return Err(failed("The SkyMux server could not prepare this page."));
     };
+    // Scripts can make a page far larger than anything the relay would load.
+    if !sink.has_room(text.len()) {
+        return Err(original);
+    }
     sink.push(text);
     sink.text_done();
 
@@ -307,7 +317,7 @@ pub(super) async fn build(
 }
 
 /// The page in a form that shows without scripts, or `None` when there is no such form.
-async fn readable_page(
+pub(super) async fn readable_page(
     url: Url,
     resp: Response,
     content_type: String,
@@ -319,7 +329,7 @@ async fn readable_page(
     let Some(program) = program.filter(|_| plain.wants_scripts()) else {
         return (!plain.needs_scripts()).then_some(plain);
     };
-    let rendered = browser::render(&program, &url, resp, loader).await;
+    let rendered = browser::render(&program, &url, resp, &loader.for_scripts()).await;
     let finished = match rendered {
         Ok(rendered) => {
             let simplify =

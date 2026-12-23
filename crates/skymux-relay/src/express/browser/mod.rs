@@ -21,6 +21,7 @@ use futures_util::StreamExt;
 use jail::Jailed;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -45,9 +46,11 @@ const RENDER_TIME: Duration = Duration::from_secs(12);
 const QUEUE_TIME: Duration = Duration::from_secs(4);
 
 const MAX_REQUESTS: usize = 400;
-const MAX_PARALLEL_REQUESTS: usize = 24;
+/// The rest wait. With the size limit per file, this bounds what the relay holds for a page.
+const MAX_PARALLEL_REQUESTS: usize = 8;
+/// What a page may send and receive.
 const MAX_LOADED_BYTES: usize = 32 * 1024 * 1024;
-/// Memory set aside per browser when deciding how many may run at once.
+/// Memory for one browser. It is ended above this, and one may run for each time the machine has it.
 const BROWSER_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Hosts that only measure or advertise. Skipping them saves the relay time and changes nothing
@@ -149,7 +152,8 @@ async fn check(program: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Run the scripts of `page`, which was loaded from `url`.
+/// Run the scripts of `page`, which was loaded from `url`. They choose what `loader` loads, so it
+/// must be one [for scripts](Loader::for_scripts).
 pub(super) async fn render(
     program: &Path,
     url: &Url,
@@ -310,8 +314,16 @@ impl Visit<'_> {
     async fn settle(&mut self, limit: Duration, mut loaded: bool) -> Result<()> {
         let deadline = Instant::now() + limit;
         let mut quiet_since = Instant::now();
+        let mut waiting = VecDeque::new();
         let mut loading = FuturesUnordered::new();
         loop {
+            while loading.len() < MAX_PARALLEL_REQUESTS {
+                let Some((id, request)) = waiting.pop_front() else {
+                    break;
+                };
+                let loader = self.loader.clone();
+                loading.push(async move { (id, loader.load_for_browser(request).await) });
+            }
             let until = match (loaded, loading.is_empty()) {
                 (true, true) => deadline.min(quiet_since + QUIET_TIME),
                 (true, false) => deadline.min(quiet_since + STALLED_TIME),
@@ -334,21 +346,13 @@ impl Visit<'_> {
                             quiet_since = Instant::now();
                             let params = &message["params"];
                             let id = params["requestId"].as_str().unwrap_or("").to_string();
-                            let room = loading.len() < MAX_PARALLEL_REQUESTS;
                             match self.decide(params) {
-                                Decision::Load(request) if room => {
-                                    let loader = self.loader.clone();
-                                    loading.push(async move {
-                                        (id, loader.load_for_browser(request).await)
-                                    });
-                                }
+                                Decision::Load(request) => waiting.push_back((id, request)),
                                 Decision::Give(response) => {
                                     self.answer(id, Some(*response)).await?;
                                 }
                                 Decision::GiveImage => self.give_image(id).await?,
-                                Decision::Load(_) | Decision::Refuse => {
-                                    self.answer(id, None).await?;
-                                }
+                                Decision::Refuse => self.answer(id, None).await?,
                             }
                         }
                         _ => {}
@@ -387,18 +391,21 @@ impl Visit<'_> {
             let rest = host.strip_suffix(unwanted);
             rest.is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
         });
-        if unwanted || self.requests > MAX_REQUESTS || self.bytes > MAX_LOADED_BYTES {
-            return Decision::Refuse;
-        }
         let headers = request["headers"].as_object().into_iter().flatten();
-        Decision::Load(BrowserRequest {
+        let request = BrowserRequest {
             method: request["method"].as_str().unwrap_or("GET").to_string(),
             url,
             headers: headers
                 .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
                 .collect(),
             body: request["postData"].as_str().unwrap_or("").into(),
-        })
+        };
+        let headers = request.headers.iter().map(|(k, v)| k.len() + v.len());
+        self.bytes += request.url.as_str().len() + headers.sum::<usize>() + request.body.len();
+        if unwanted || self.requests > MAX_REQUESTS || self.bytes > MAX_LOADED_BYTES {
+            return Decision::Refuse;
+        }
+        Decision::Load(request)
     }
 
     /// Hand over a response, or say that there is none.

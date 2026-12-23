@@ -4,8 +4,10 @@
 use super::*;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::OriginFetcher;
+use crate::express::build::readable_page;
 use skymux_net::EgressPolicy;
 use std::collections::HashMap;
+use std::io::{PipeReader, PipeWriter, Read};
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -35,8 +37,12 @@ async fn site(files: &[(&str, &str, &str)]) -> (Url, Arc<Mutex<Vec<String>>>) {
                 log.lock().unwrap().push(request);
                 let missing = ("text/plain".to_string(), "missing".to_string());
                 let (kind, body) = files.get(&path).unwrap_or(&missing);
+                let status = match &**kind {
+                    "redirect" => format!("302 Found\r\nLocation: {body}"),
+                    _ => "200 OK".to_string(),
+                };
                 let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nSet-Cookie: seen=1\r\n\
+                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nSet-Cookie: seen=1\r\n\
                      Content-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
@@ -47,20 +53,26 @@ async fn site(files: &[(&str, &str, &str)]) -> (Url, Arc<Mutex<Vec<String>>>) {
     (Url::parse(&address).unwrap(), requests)
 }
 
-async fn rendered(program: &Path, url: &Url) -> Result<Rendered> {
+/// May connect to this machine, where the test sites are.
+fn loader(program: &Path) -> Loader {
     let config = RelayConfig {
         egress_policy: EgressPolicy {
             allow_loopback: true,
             allow_private: false,
             allowed_ports: None,
         },
+        express_browser: Some(program.to_path_buf()),
         ..RelayConfig::default()
     };
-    let loader = Loader::for_tests(OriginFetcher {
+    Loader::for_tests(OriginFetcher {
         config: Arc::new(config),
         dns_cache: Arc::new(DnsCache::new(0, 16)),
         upstream: build_edge_tls_config(None).unwrap(),
-    });
+    })
+}
+
+async fn rendered(program: &Path, url: &Url) -> Result<Rendered> {
+    let loader = loader(program);
     let (url, page) = loader.load(url.clone(), usize::MAX).await.unwrap();
     render(program, &url, page, &loader).await
 }
@@ -153,6 +165,44 @@ async fn a_page_cannot_reach_what_the_relay_may_not() {
 }
 
 #[tokio::test]
+async fn scripts_get_no_private_answers_even_where_the_relay_may() {
+    let Some(program) = program() else { return };
+    let script = r#"
+        let result = "read it";
+        try { await fetch("/secret"); } catch { result = "was refused"; }
+        document.body.append(`This page asked its own private address, and it ${result}.`);"#;
+    let page = format!("<body><script type=module>{script}</script></body>");
+    let (url, log) = site(&[("/", "text/html", &page)]).await;
+    let loader = loader(&program);
+    let (url, page) = loader.load(url, usize::MAX).await.unwrap();
+    let page = readable_page(url, page, "text/html".into(), &loader).await;
+    let html = String::from_utf8(page.unwrap().html).unwrap();
+    assert!(html.contains("and it was refused."), "{html}");
+    assert_eq!(log.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn redirects_and_more_requests_than_run_at_once_are_followed() {
+    let Some(program) = program() else { return };
+    let script = r#"
+        const headers = { Authorization: "Bearer key" };
+        const moved = await fetch("/moved", { headers });
+        const many = await Promise.all([...Array(40).keys()].map((n) => fetch(`/part?${n}`)));
+        const texts = await Promise.all(many.map((part) => part.text()));
+        const all = texts.filter((text) => text === "missing").length;
+        document.body.append(`${await moved.text()} at ${moved.url}, ${all} parts`);"#;
+    let page = format!("<body><script type=module>{script}</script></body>");
+    let (elsewhere, other_log) = site(&[("/new", "text/plain", "found")]).await;
+    let target = format!("{elsewhere}new");
+    let (url, _) = site(&[("/", "text/html", &page), ("/moved", "redirect", &target)]).await;
+    let page = rendered(&program, &url).await.unwrap();
+    let expected = format!("found at {target}, 40 parts");
+    assert!(page.html.contains(&expected), "{}", page.html);
+    let other_log = other_log.lock().unwrap();
+    assert!(!other_log.iter().any(|r| r.contains("Bearer")));
+}
+
+#[tokio::test]
 async fn a_page_that_never_finishes_is_ended() {
     let Some(program) = program() else { return };
     let (url, _) = site(&[(
@@ -179,17 +229,76 @@ async fn a_relay_without_a_working_browser_goes_on() {
     assert_eq!(working.express_browser, Some(program));
 }
 
-/// What a program can do in the jail, told by a shell instead of a browser.
+const PYTHON: &str = "/usr/bin/python3";
+
+/// Run a Python program in the jail in place of a browser. It writes what it finds to 4.
+fn in_jail(script: &str, argument: &str) -> (Jailed, PathBuf, PipeReader, PipeWriter) {
+    let (their_commands, commands) = std::io::pipe().unwrap();
+    let (answers, their_answers) = std::io::pipe().unwrap();
+    let args = ["-I", "-c", script, argument].map(String::from);
+    let folder = new_folder().unwrap();
+    let program = Path::new(PYTHON);
+    let jailed = Jailed::start(
+        program,
+        &args,
+        folder.clone(),
+        their_commands,
+        their_answers,
+    );
+    (jailed.unwrap(), folder, answers, commands)
+}
+
+fn wait_until_gone(folder: &Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while folder.exists() {
+        assert!(std::time::Instant::now() < deadline, "still there");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_browser_that_takes_too_much_is_ended() {
+    if !Path::new(PYTHON).exists() {
+        return;
+    }
+    let many_processes = r#"
+import os, time
+for _ in range(1000):
+    if os.fork() == 0:
+        time.sleep(60)
+time.sleep(60)"#;
+    let much_memory = r#"
+import os, time
+for _ in range(3):
+    if os.fork() == 0:
+        break
+held = b"x" * (200 << 20)
+time.sleep(60)"#;
+    let deleted_files = r#"
+import os, time
+for n in range(4):
+    file = os.open(str(n), os.O_CREAT | os.O_RDWR)
+    os.posix_fallocate(file, 0, 100 << 20)
+    os.unlink(str(n))
+time.sleep(60)"#;
+    for script in [many_processes, much_memory, deleted_files] {
+        let (_jailed, folder, mut answers, _commands) = in_jail(script, "");
+        // Ends only once every process that could write to it has.
+        answers.read_to_end(&mut Vec::new()).unwrap();
+        wait_until_gone(&folder);
+    }
+}
+
+/// What a program can do in the jail.
 #[test]
 fn the_jail_holds() {
-    use std::io::Read;
-    if !Path::new("/usr/bin/python3").exists() {
+    if !Path::new(PYTHON).exists() {
         return;
     }
     let secret = std::env::temp_dir().join(format!("skymux-secret-{}", std::process::id()));
     std::fs::write(&secret, "secret").unwrap();
     let script = r#"
-import os, signal, socket, sys, ctypes
+import os, signal, socket, sys, ctypes, fcntl
 relay = os.getppid()
 libc = ctypes.CDLL(None, use_errno=True)
 def tried(name, attempt):
@@ -209,33 +318,30 @@ tried("signal", lambda: os.kill(relay, 0))
 tried("new session", lambda: os.setsid())
 tried("user namespace", lambda: libc.unshare(0x10000000))
 tried("other number", lambda: libc.syscall(0x40000000 | 41, 2, 1, 0))
+def signal_when_ready():
+    ours, _ = os.pipe()
+    fcntl.fcntl(ours, fcntl.F_SETOWN, relay)
+tried("signal from a pipe", signal_when_ready)
+tried("signal from a socket", lambda: fcntl.ioctl(socket.socketpair()[0], 0x8901, relay.to_bytes(4, "little")))
+tried("datagrams", lambda: socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM))
+tried("open the secret to all", lambda: os.chmod(sys.argv[1], 0o666))
+tried("slow the relay", lambda: os.setpriority(os.PRIO_PROCESS, relay, 19))
+tried("move the relay", lambda: os.sched_setaffinity(relay, {0}))
+tried("lasting memory", lambda: libc.shmget(0, 4096, 0o600))
+tried("give the relay a child", lambda: os._exit(0) if (p := libc.syscall(CLONE, 0x8000 | 17, 0, 0, 0, 0)) == 0 else p)
+tried("device", lambda: os.mknod("device", 0o60600, os.makedev(254, 0)))
 "#;
-    let (their_commands, _commands) = std::io::pipe().unwrap();
-    let (mut answers, their_answers) = std::io::pipe().unwrap();
-    let args = ["-I", "-c", script, secret.to_str().unwrap()].map(String::from);
-    let folder = new_folder().unwrap();
-    let jailed = Jailed::start(
-        Path::new("/usr/bin/python3"),
-        &args,
-        folder.clone(),
-        their_commands,
-        their_answers,
-    )
-    .unwrap();
+    let script = script.replace("CLONE", &libc::SYS_clone.to_string());
+    let (jailed, folder, mut answers, _commands) = in_jail(&script, secret.to_str().unwrap());
     let mut told = String::new();
     answers.read_to_string(&mut told).unwrap();
     std::fs::remove_file(&secret).unwrap();
     let (first, rest) = told.split_once('\n').unwrap();
     assert_eq!(first, "own file done");
-    assert_eq!(rest.lines().count(), 10, "{told}");
+    assert_eq!(rest.lines().count(), 19, "{told}");
     assert!(rest.lines().all(|line| line.ends_with("refused")), "{told}");
     drop(jailed);
-    let gone = || !folder.exists();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !gone() && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(gone());
+    wait_until_gone(&folder);
 }
 
 #[tokio::test]
