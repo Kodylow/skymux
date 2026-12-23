@@ -40,6 +40,17 @@ Don't use the window on a computer where you don't trust the other programs runn
 
 WebSockets, sites that ask for a certificate from you, and sites that check which browser they talk to. The browser connects to those by itself, through SkyMux, encrypted all the way as usual. The first page of a site that checks browsers takes about two round trips longer.
 
+## How much sooner
+
+Timed in Chrome on 2026-12-23 over a simulated satellite link (6 Mbps, 600 ms, 1% loss), not on a real flight. Seconds, median of 24 real websites, each opened twice:
+
+| | Without SkyMux | SkyMux | Private window |
+| --- | --- | --- | --- |
+| First text | 6.7 | 3.9 | 3.2 |
+| Largest text or image | 8.2 | 4.6 | 4.1 |
+
+Compared with SkyMux in your usual browser, the window gains most on sites that ask for many files and little on others; a few pages were slower. Whole pages finished in about the same time.
+
 ## When it doesn't help
 
 - The page has little in common with the site's front page, or the site turns the relay away.
