@@ -1,7 +1,7 @@
 //! The HTTP proxy, for both modes: `CONNECT` tunnels and plain `http://` requests.
 
 use crate::auth::ProxyAuth;
-use crate::proxy::{read_proxy_head, Route};
+use crate::proxy::{express, read_proxy_head, Route};
 use anyhow::{anyhow, Result};
 use std::sync::Arc;
 use tokio::io::{AsyncWriteExt, BufReader};
@@ -62,6 +62,11 @@ pub(crate) async fn handle_http<R: Route>(
             client.writer.write_all(CONNECTED).await?;
             let (local, early) = client.into_parts()?;
             return route.tunnel(local, early, conn, &host, port).await;
+        }
+        let for_us = express::is_for_us(target, &headers, client.writer.local_addr()?);
+        if let Some(pool) = route.express_pool().filter(|_| method == "GET" && for_us) {
+            let (local, _) = client.into_parts()?;
+            return express::serve(local, pool, target, &headers).await;
         }
     }
     let request = match PlainRequest::parse(&req_line, &headers) {

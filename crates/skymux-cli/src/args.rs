@@ -329,6 +329,14 @@ pub(crate) struct RelayArgs {
         hide_short_help = true
     )]
     pub(crate) allow_edge_tls: bool,
+    /// Load Express pages for devices that ask. The relay can read those pages, and only those
+    #[arg(
+        long,
+        env = "SKYMUX_EXPRESS_PAGES",
+        help_heading = "Access",
+        value_parser = clap::builder::FalseyValueParser::new()
+    )]
+    pub(crate) express_pages: bool,
     /// Extra certificate authority for edge requests (needs --allow-edge-tls)
     #[arg(long, help_heading = "Access", hide_short_help = true)]
     pub(crate) edge_ca_cert: Option<PathBuf>,

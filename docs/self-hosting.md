@@ -145,6 +145,7 @@ Run `skymux relay --help` for every option.
 | --- | --- | --- |
 | `--max-connections` | 256 | Each phone or computer uses 8 |
 | `--allow-edge-tls` | off | [Lets the relay read Edge requests](how-it-works.md#what-the-relay-can-see) |
+| `--express-pages` | off | [Loads Express pages](how-it-works.md#express-pages). The relay can read those pages, and only those. Also `SKYMUX_EXPRESS_PAGES=true` |
 | `--allow-private` | off | Lets clients reach the server's private network. Leave it off |
 
 ## Docker and systemd
