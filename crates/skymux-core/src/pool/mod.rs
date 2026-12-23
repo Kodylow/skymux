@@ -288,13 +288,14 @@ impl CarrierPool {
             let carrier = self.wait_for_carrier(deadline, &[]).await?;
             // An error means the OPEN never left this device, so another carrier can
             // take it. Each failure retires a carrier, so this cannot spin.
-            let Ok((stream, ok_rx)) = self.open_on(carrier, host, port).await else {
+            let Ok((mut stream, ok_rx)) = self.open_on(carrier, host, port).await else {
                 continue;
             };
             if !self.config.optimistic_open {
                 match tokio::time::timeout(Duration::from_secs(10), ok_rx).await {
                     Ok(Ok(true)) => {}
                     _ => {
+                        stream.send_rst().await;
                         return Err(anyhow!(
                             "relay rejected or timed out OPEN for {host}:{port}"
                         ));

@@ -1,32 +1,27 @@
-use skymux_proto::{parse_server_name, read_frame, write_frame, Frame, FrameType, PROTO_MAGIC};
-use skymux_relay::{run_relay, run_ws_relay, RelayConfig};
-use std::path::PathBuf;
+use crate::common::{free_addr, serve, MtlsRelay};
+use skymux_proto::{read_frame, write_frame, Frame, FrameType, PROTO_MAGIC};
+use skymux_relay::{run_ws_relay, RelayConfig};
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio_rustls::TlsConnector;
+use tokio::net::TcpStream;
 
 const STRONG_TEST_TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
 
 #[tokio::test]
 async fn ws_relay_enforces_max_connections_cap() {
-    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = probe.local_addr().unwrap();
-    drop(probe);
+    let addr = free_addr();
 
     let cfg = RelayConfig {
         listen_addr: addr.to_string(),
         max_connections: 1,
         ..RelayConfig::default()
     };
-    let srv = tokio::spawn(async move {
-        let _ = run_ws_relay(cfg, "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e".to_string()).await;
-    });
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    serve(run_ws_relay(cfg, STRONG_TEST_TOKEN.to_string())).await;
 
-    // First connection holds the single permit (doesn't send anything yet, stays in peek timeout)
+    // First connection holds the single permit (doesn't send anything yet, stays in peek timeout).
+    // Connections are accepted in the order they were made, so no wait is needed.
     let _conn1 = TcpStream::connect(addr).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(40)).await;
 
     // Second connection should be dropped immediately because max_connections == 1
     let mut conn2 = TcpStream::connect(addr).await.unwrap();
@@ -36,80 +31,20 @@ async fn ws_relay_enforces_max_connections_cap() {
         .expect("excess connection should close promptly")
         .unwrap();
     assert_eq!(n, 0, "excess connection must be closed immediately");
-
-    srv.abort();
 }
 
 #[tokio::test]
 async fn mtls_relay_enforces_max_connections_cap_and_recovers() {
-    struct TempDirGuard(PathBuf);
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    let tmp = std::env::temp_dir().join(format!(
-        "skymux-relay-mtls-cap-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    ));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
-    let _guard = TempDirGuard(tmp.clone());
-
-    let sans = vec!["127.0.0.1".to_string(), "localhost".to_string()];
-    skymux_proto::generate_mtls_pki(&tmp, &sans).unwrap();
-    let srv_tls = skymux_proto::build_server_tls_config(
-        &tmp.join("ca.crt"),
-        &tmp.join("relay.crt"),
-        &tmp.join("relay.key"),
-    )
-    .unwrap();
-    let cli_tls = skymux_proto::build_client_tls_config(
-        &tmp.join("ca.crt"),
-        &tmp.join("client.crt"),
-        &tmp.join("client.key"),
-    )
-    .unwrap();
-    let connector = TlsConnector::from(cli_tls);
-
-    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = probe.local_addr().unwrap();
-    drop(probe);
-
-    let cfg = RelayConfig {
-        listen_addr: addr.to_string(),
+    let relay = MtlsRelay::start(RelayConfig {
         max_connections: 1,
         ..RelayConfig::default()
-    };
-    let srv = tokio::spawn(async move {
-        let _ = run_relay(cfg, srv_tls).await;
-    });
+    })
+    .await;
+    let addr = relay.addr;
 
-    // Wait for the relay listener to bind, then establish a full mTLS carrier.
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let tcp1 = loop {
-        match TcpStream::connect(addr).await {
-            Ok(s) => break s,
-            Err(e) if Instant::now() < deadline => {
-                let _ = e;
-                tokio::time::sleep(Duration::from_millis(15)).await;
-            }
-            Err(e) => panic!("mTLS relay failed to start listening: {e}"),
-        }
-    };
-    let mut conn1 = tokio::time::timeout(
-        Duration::from_secs(2),
-        connector.connect(parse_server_name("127.0.0.1").unwrap(), tcp1),
-    )
-    .await
-    .expect("first mTLS handshake should complete promptly")
-    .unwrap();
-    conn1.write_all(PROTO_MAGIC).await.unwrap();
+    let mut conn1 = tokio::time::timeout(Duration::from_secs(2), relay.carrier())
+        .await
+        .expect("first mTLS handshake should complete promptly");
     write_frame(&mut conn1, &Frame::ping(1, 100)).await.unwrap();
     conn1.flush().await.unwrap();
     let pong1 = tokio::time::timeout(Duration::from_secs(2), read_frame(&mut conn1))
@@ -152,13 +87,7 @@ async fn mtls_relay_enforces_max_connections_cap_and_recovers() {
     // A fresh mTLS carrier must now succeed and answer Ping/Pong.
     let recover_deadline = Instant::now() + Duration::from_secs(3);
     let mut conn3 = loop {
-        let tcp3 = TcpStream::connect(addr).await.unwrap();
-        match tokio::time::timeout(
-            Duration::from_secs(2),
-            connector.connect(parse_server_name("127.0.0.1").unwrap(), tcp3),
-        )
-        .await
-        {
+        match tokio::time::timeout(Duration::from_secs(2), relay.handshake()).await {
             Ok(Ok(tls)) => break tls,
             _ if Instant::now() < recover_deadline => {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -177,7 +106,6 @@ async fn mtls_relay_enforces_max_connections_cap_and_recovers() {
     assert_eq!(pong3.frame_type, FrameType::Pong);
 
     drop(conn3);
-    srv.abort();
 }
 
 #[tokio::test]
@@ -197,23 +125,32 @@ async fn ws_relay_fails_closed_on_weak_auth_token() {
     assert!(err2.to_string().contains("entropy"));
 }
 
+/// Fetch `/health`, returning nothing when the relay drops the connection without answering.
+async fn health_check(addr: SocketAddr) -> Vec<u8> {
+    let mut conn = TcpStream::connect(addr).await.unwrap();
+    let _ = conn
+        .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await;
+    let mut resp = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(2), conn.read_to_end(&mut resp))
+        .await
+        .expect("relay must answer or drop a health check promptly");
+    resp
+}
+
 #[tokio::test]
 async fn ws_relay_rate_limits_repeated_failed_auth_with_backoff() {
-    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = probe.local_addr().unwrap();
-    drop(probe);
+    const BACKOFF: Duration = Duration::from_millis(300);
+    let addr = free_addr();
 
     let cfg = RelayConfig {
         listen_addr: addr.to_string(),
         auth_failure_threshold: 2,
-        auth_backoff_base_ms: 400,
+        auth_backoff_base_ms: BACKOFF.as_millis() as u64,
         auth_backoff_max_ms: 2_000,
         ..RelayConfig::default()
     };
-    let srv = tokio::spawn(async move {
-        let _ = run_ws_relay(cfg, STRONG_TEST_TOKEN.to_string()).await;
-    });
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    serve(run_ws_relay(cfg, STRONG_TEST_TOKEN.to_string())).await;
 
     let bad_upgrade = format!(
         "GET /mux HTTP/1.1\r\n\
@@ -226,7 +163,9 @@ async fn ws_relay_rate_limits_repeated_failed_auth_with_backoff() {
     );
 
     // First two failed handshakes receive HTTP 401 and trip the backoff threshold.
+    let mut last_failure = Instant::now();
     for attempt in 0..2 {
+        last_failure = Instant::now();
         let mut s = TcpStream::connect(addr).await.unwrap();
         s.write_all(bad_upgrade.as_bytes()).await.unwrap();
         let mut resp = Vec::new();
@@ -240,8 +179,14 @@ async fn ws_relay_rate_limits_repeated_failed_auth_with_backoff() {
         );
     }
 
+    // The relay records a failure just after it answers, so wait for the backoff to engage.
+    // Health checks do not count as failures.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !health_check(addr).await.is_empty() {
+        assert!(Instant::now() < deadline, "backoff never engaged");
+    }
+
     // Third connection from the same IP during backoff must be dropped immediately (0 bytes / EOF).
-    tokio::time::sleep(Duration::from_millis(30)).await;
     let mut blocked = TcpStream::connect(addr).await.unwrap();
     let _ = blocked.write_all(bad_upgrade.as_bytes()).await;
     let mut buf = Vec::new();
@@ -255,84 +200,59 @@ async fn ws_relay_rate_limits_repeated_failed_auth_with_backoff() {
     );
 
     // After the backoff window expires, the IP is allowed to attempt handshake again.
-    tokio::time::sleep(Duration::from_millis(450)).await;
-    let mut after_backoff = TcpStream::connect(addr).await.unwrap();
-    after_backoff
-        .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
-        .await
-        .unwrap();
-    let mut health = Vec::new();
-    tokio::time::timeout(
-        Duration::from_secs(2),
-        after_backoff.read_to_end(&mut health),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let health = loop {
+        let health = health_check(addr).await;
+        if !health.is_empty() {
+            break health;
+        }
+        assert!(Instant::now() < deadline, "backoff never expired");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert!(
+        last_failure.elapsed() >= BACKOFF,
+        "backoff ended early, after {:?}",
+        last_failure.elapsed()
+    );
     let health_text = String::from_utf8_lossy(&health);
     assert!(
         health_text.starts_with("HTTP/1.1 200 OK"),
         "expected health response after backoff expiry, got: {health_text}"
     );
     assert!(health_text.contains("\"zero_knowledge\":true"));
-
-    srv.abort();
 }
 
 #[tokio::test]
 async fn mtls_relay_rate_limits_repeated_failed_handshakes_with_backoff() {
-    let tmp = std::env::temp_dir().join(format!(
-        "skymux-relay-mtls-rl-{}",
-        std::process::id() ^ 0x5a5a
-    ));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
-    let sans = vec!["127.0.0.1".to_string(), "localhost".to_string()];
-    skymux_proto::generate_mtls_pki(&tmp, &sans).unwrap();
-    let srv_tls = skymux_proto::build_server_tls_config(
-        &tmp.join("ca.crt"),
-        &tmp.join("relay.crt"),
-        &tmp.join("relay.key"),
-    )
-    .unwrap();
-
-    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = probe.local_addr().unwrap();
-    drop(probe);
-
-    let cfg = RelayConfig {
-        listen_addr: addr.to_string(),
+    let relay = MtlsRelay::start(RelayConfig {
         auth_failure_threshold: 2,
-        auth_backoff_base_ms: 500,
-        auth_backoff_max_ms: 2_000,
+        auth_backoff_base_ms: 5_000,
+        auth_backoff_max_ms: 5_000,
         ..RelayConfig::default()
-    };
-    let srv = tokio::spawn(async move {
-        let _ = run_relay(cfg, srv_tls).await;
-    });
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    })
+    .await;
 
-    // Send two bogus non-TLS payloads to trigger mTLS handshake failures.
-    for _ in 0..2 {
-        let mut s = TcpStream::connect(addr).await.unwrap();
-        let _ = s.write_all(b"NOT_A_TLS_CLIENT_HELLO\r\n").await;
-        let mut sink = Vec::new();
-        let _ = tokio::time::timeout(Duration::from_secs(2), s.read_to_end(&mut sink)).await;
+    // Each malformed handshake below the threshold is answered with a TLS alert.
+    for attempt in 0..2 {
+        let alert = send_bogus_handshake(relay.addr).await;
+        assert!(!alert.is_empty(), "attempt {attempt} should see an alert");
     }
 
-    // Next connection during backoff is dropped immediately at accept (no TLS alert bytes).
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    let mut blocked = TcpStream::connect(addr).await.unwrap();
-    let mut buf = [0u8; 64];
-    let n = tokio::time::timeout(Duration::from_millis(300), blocked.read(&mut buf))
-        .await
-        .expect("backoff-blocked mTLS peer must be closed promptly")
-        .unwrap();
-    assert_eq!(
-        n, 0,
-        "blocked peer must see immediate EOF without TLS alert"
-    );
+    // Once the threshold is reached the peer is closed at accept, with no alert bytes. The relay
+    // records a failure just after sending its alert, so allow it a moment to engage.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !send_bogus_handshake(relay.addr).await.is_empty() {
+        assert!(Instant::now() < deadline, "backoff never engaged");
+    }
+}
 
-    srv.abort();
-    let _ = std::fs::remove_dir_all(&tmp);
+/// Send bytes that are not TLS and return whatever the relay answers before closing.
+async fn send_bogus_handshake(addr: SocketAddr) -> Vec<u8> {
+    let mut conn = TcpStream::connect(addr).await.unwrap();
+    let _ = conn.write_all(b"NOT_A_TLS_CLIENT_HELLO\r\n").await;
+    let mut resp = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(2), conn.read_to_end(&mut resp))
+        .await
+        .expect("relay must close a malformed handshake promptly");
+    resp
 }
