@@ -2,7 +2,7 @@ use crate::marshal::{
     c_str_to_str, ffi_guard, free_c_string, into_raw_c_string, last_error_c_string, set_last_error,
 };
 use crate::record;
-use crate::runtime::{self, BackendSnapshot};
+use crate::runtime;
 use skymux_client::DEFAULT_PROBE_URL;
 use skymux_core::DeviceEvent;
 use std::os::raw::c_char;
@@ -30,18 +30,18 @@ pub unsafe extern "C" fn skymux_start(config_json: *const c_char) -> i32 {
         match runtime::start(c_str) {
             Ok(()) => 0,
             Err(e) => {
-                set_last_error(e.to_string());
+                set_last_error(format!("{e:#}"));
                 -3
             }
         }
     })
 }
 
-/// Return live PoolMetrics as a newly allocated UTF-8 JSON string (free with `skymux_free_string`).
+/// Return the live status, with the same fields in both modes, as a newly allocated UTF-8 JSON string (free with `skymux_free_string`).
 #[no_mangle]
 pub extern "C" fn skymux_status_json() -> *mut c_char {
     ffi_guard("skymux_status_json", std::ptr::null_mut(), || {
-        runtime::serialize_backend_snapshot(BackendSnapshot::Status)
+        runtime::status_json()
             .map(into_raw_c_string)
             .unwrap_or(std::ptr::null_mut())
     })
@@ -53,7 +53,7 @@ pub extern "C" fn skymux_status_json() -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn skymux_diagnostics_json() -> *mut c_char {
     ffi_guard("skymux_diagnostics_json", std::ptr::null_mut(), || {
-        runtime::serialize_backend_snapshot(BackendSnapshot::Diagnostics)
+        runtime::diagnostics_json()
             .map(into_raw_c_string)
             .unwrap_or(std::ptr::null_mut())
     })
@@ -89,7 +89,7 @@ pub unsafe extern "C" fn skymux_run_ab_probe(
         };
         let rounds = if rounds == 0 { 3usize } else { rounds as usize };
 
-        match runtime::run_ab_probe_json(&url, rounds) {
+        match runtime::speed_test_json(&url, rounds) {
             Ok(json) => into_raw_c_string(json),
             Err(e) => {
                 set_last_error(e.to_string());

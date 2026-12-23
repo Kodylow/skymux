@@ -2,20 +2,22 @@
 
 use crate::args::ConnectArgs;
 use crate::config::build_client_listen_config;
-use crate::direct::run_direct;
 use crate::listen_error;
 use crate::pairing::{claim_code, is_pair_code, parse_pair_link, DEFAULT_RELAY};
 use crate::relay_http::{check_token, validate_token, HttpError, RelayUrl, TokenVerdict};
 use crate::saved::{self, SavedRelay};
+use crate::whole_mac::WholeMac;
 use anyhow::{anyhow, Context, Result};
-use skymux_client::{detect_lan_ipv4_candidates, run_client_listeners, ClientListenConfig};
-use skymux_core::{CarrierPool, PoolConfig};
+use skymux_client::direct::DirectAccelerator;
+use skymux_client::{detect_lan_ipv4_candidates, ClientListenConfig, Engine};
+use skymux_core::{CarrierPool, ConnectFailureReason, PoolConfig};
 use skymux_net::build_client_tls_config;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
 const POLL: Duration = Duration::from_millis(100);
+const WATCH: Duration = Duration::from_secs(1);
 
 enum Plan {
     Direct,
@@ -33,19 +35,15 @@ enum Plan {
 }
 
 pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
+    if args.whole_mac && !cfg!(target_os = "macos") {
+        return Err(anyhow!("--whole-mac only works on a Mac"));
+    }
     let plan = choose(&args).await?;
     let (listen, is_login_generated) = build_client_listen_config(&args)?;
-    if matches!(plan, Plan::Direct) {
-        let needs_relay = listen.lan_share
-            || listen.proxy_auth.is_some()
-            || listen.accel_listen.is_some()
-            || listen.control_auth_token.is_some()
-            || listen.control_tls.is_some();
-        if needs_relay {
-            return Err(anyhow!(
-                "sharing, proxy logins and the edge proxy only work with a relay. Add --relay"
-            ));
-        }
+    if matches!(plan, Plan::Direct) && listen.accel_listen.is_some() {
+        return Err(anyhow!(
+            "--accel-listen only works with a relay. Add --relay"
+        ));
     }
     let control = listen.control_listen.clone().unwrap_or_default();
     let (socks, http) = (listen.socks_listen.clone(), listen.http_listen.clone());
@@ -66,9 +64,10 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
     let running = async {
         match plan {
             Plan::Direct => {
+                let accel = Arc::new(DirectAccelerator::new());
+                let mut engine = Engine::start(accel, listen).await?;
                 tokio::select! {
-                    biased;
-                    res = run_direct(socks.clone(), http.clone(), Some(control.clone())) => res,
+                    err = engine.stopped() => Err(err),
                     never = announce_direct(&args) => match never {},
                 }
             }
@@ -77,22 +76,24 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
             }
             Plan::CertRelay { address, tls } => {
                 let pool = CarrierPool::start(pool_config(&args, address.clone(), None), tls)?;
+                let mut engine = Engine::start(pool.clone(), listen).await?;
                 let announce = async {
                     println!("Connecting to {address}…");
-                    connected(&pool).await;
-                    announce_on(&args, &pool, &address).await
+                    if !connected(&pool).await {
+                        return refused_certificates(&address);
+                    }
+                    match announce_on(&args, &pool, &address).await {}
                 };
                 tokio::select! {
-                    biased;
-                    res = run_client_listeners(pool.clone(), listen) => res,
-                    never = announce => match never {},
+                    err = engine.stopped() => Err(err),
+                    err = announce => Err(err),
                 }
             }
         }
     };
     tokio::select! {
         res = running => match res {
-            Ok(()) => Err(anyhow!("SkyMux stopped unexpectedly. Run `skymux connect` again")),
+            Ok(never) => match never {},
             Err(e) => Err(listen_error::explain(e, &listens).await),
         },
         () = asked_to_stop() => {
@@ -222,7 +223,7 @@ async fn run_token_relay(
     url: RelayUrl,
     token: String,
     is_new: bool,
-) -> Result<()> {
+) -> Result<Infallible> {
     url.require_private()?;
     let at = url.authority();
     if is_new {
@@ -246,10 +247,9 @@ async fn run_token_relay(
     }
 
     let pool = CarrierPool::start_ws(pool_config(args, url.ws_url(), Some(token.clone())))?;
-    let listeners = run_client_listeners(pool.clone(), listen);
+    let mut engine = Engine::start(pool.clone(), listen).await?;
     tokio::select! {
-        biased;
-        res = listeners => res,
+        err = engine.stopped() => Err(err),
         err = announce_relay(args, &pool, &url, &token) => Err(err),
     }
 }
@@ -266,7 +266,11 @@ async fn announce_relay(
     // Ask alongside the engine. Once it has failed a few times, a relay stops saying why.
     let verdict = tokio::select! {
         biased;
-        () = connected(pool) => Ok(TokenVerdict::Accepted),
+        accepted = connected(pool) => Ok(if accepted {
+            TokenVerdict::Accepted
+        } else {
+            TokenVerdict::Rejected
+        }),
         verdict = check_token(url, token) => verdict,
     };
     match verdict {
@@ -279,53 +283,112 @@ async fn announce_relay(
         ),
         Err(e) => eprintln!("Still trying: {e}."),
     }
-    connected(pool).await;
+    if !connected(pool).await {
+        return rejected(&at);
+    }
     match announce_on(args, pool, &at).await {}
 }
 
 async fn announce_on(args: &ConnectArgs, pool: &CarrierPool, at: &str) -> Infallible {
     let delay = pool.avg_rtt_ms().await;
     println!("SkyMux is on, through {at} ({delay:.0} ms delay).");
-    println!("Dashboard: http://{}", args.control_listen);
-    print_usage(args);
-    std::future::pending().await
+    let whole_mac = turn_on_whole_mac(args);
+    print_usage(args, whole_mac.is_some());
+    report_outages(pool, at).await
 }
 
-async fn connected(pool: &CarrierPool) {
-    while pool.metrics().await.healthy_carriers == 0 {
+/// Says when the relay stops answering, and when it is back.
+async fn report_outages(pool: &CarrierPool, at: &str) -> Infallible {
+    let mut reported = None;
+    loop {
+        tokio::time::sleep(WATCH).await;
+        let now = pool.metrics().await;
+        let failure = match now.last_failure {
+            Some(failure) if now.healthy_carriers == 0 => Some(failure.reason),
+            // Between losing the last connection and the first failed try, nothing is certain.
+            _ if now.healthy_carriers == 0 => reported,
+            _ => None,
+        };
+        if failure == reported {
+            continue;
+        }
+        reported = failure;
+        match failure {
+            None => println!("Back on, through {at}."),
+            Some(ConnectFailureReason::PassRejected) => println!("{}", rejected(at)),
+            Some(ConnectFailureReason::RelayUnreachable) => {
+                println!("Can't reach {at}. Still trying…");
+            }
+            Some(ConnectFailureReason::TlsFailed) => {
+                println!("Can't connect to {at} securely. Still trying…");
+            }
+        }
+    }
+}
+
+/// Waits for the relay. False means that it refused the token or certificate.
+async fn connected(pool: &CarrierPool) -> bool {
+    loop {
+        let now = pool.metrics().await;
+        if now.healthy_carriers > 0 {
+            return true;
+        }
+        if now
+            .last_failure
+            .is_some_and(|f| f.reason == ConnectFailureReason::PassRejected)
+        {
+            return false;
+        }
         tokio::time::sleep(POLL).await;
     }
 }
 
 async fn announce_direct(args: &ConnectArgs) -> Infallible {
-    while tokio::net::TcpStream::connect(&args.http_listen)
-        .await
-        .is_err()
-    {
-        tokio::time::sleep(POLL).await;
-    }
     println!("SkyMux is on, without a relay.");
-    print_usage(args);
+    let whole_mac = turn_on_whole_mac(args);
+    print_usage(args, whole_mac.is_some());
     println!(
         "To go through a relay instead: skymux connect 123-456 --relay https://relay.example.com"
     );
     std::future::pending().await
 }
 
-fn print_usage(args: &ConnectArgs) {
+/// Keep the result: dropping it puts the Mac's own settings back.
+fn turn_on_whole_mac(args: &ConnectArgs) -> Option<WholeMac> {
+    if !args.whole_mac {
+        return None;
+    }
+    let port = args.control_listen.rsplit(':').next().unwrap_or_default();
+    match WholeMac::turn_on(&format!("http://127.0.0.1:{port}/proxy.pac")) {
+        Ok(on) => {
+            println!("This Mac now uses SkyMux on {}.", on.service);
+            Some(on)
+        }
+        Err(e) => {
+            eprintln!("Couldn't change this Mac's proxy settings: {e:#}");
+            None
+        }
+    }
+}
+
+fn print_usage(args: &ConnectArgs, is_whole_mac: bool) {
     println!();
     println!("  HTTP proxy   {}", args.http_listen);
     println!("  SOCKS5 proxy {}", args.socks_listen);
     println!("  Auto setup   http://{}/proxy.pac", args.control_listen);
+    println!("  Dashboard    http://{}", args.control_listen);
     if args.sharing.lan_share {
         for ip in detect_lan_ipv4_candidates(&[]) {
             println!("  Other devices use {ip} with the same ports");
         }
     }
     println!();
+    if is_whole_mac {
+        println!("Press Ctrl-C to turn SkyMux off and put this Mac's proxy settings back.");
+        return;
+    }
     if cfg!(target_os = "macos") {
-        println!("To use it for the whole Mac: skymux macos-proxy on");
-        println!("Before you quit:             skymux macos-proxy off");
+        println!("To use it for the whole Mac: skymux connect --whole-mac");
     } else {
         println!("Set one of these as the proxy in your browser or system settings.");
     }
@@ -336,6 +399,13 @@ fn rejected(at: &str) -> anyhow::Error {
     anyhow!(
         "{at} didn't accept this token, or your pass has ended. Get a new 6-digit code with \
          `skymux pair` on the relay, or run `skymux connect --direct` to go without one"
+    )
+}
+
+fn refused_certificates(at: &str) -> anyhow::Error {
+    anyhow!(
+        "{at} didn't accept these certificates. Use files from the same `skymux keygen` run as \
+         the relay"
     )
 }
 

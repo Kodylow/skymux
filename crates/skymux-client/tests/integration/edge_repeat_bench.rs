@@ -8,7 +8,7 @@
 //! ```
 
 use crate::common::{free_addr, http_get_raw, status_line};
-use skymux_client::{run_client_listeners, ClientListenConfig};
+use skymux_client::{ClientListenConfig, Engine};
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_eval::geo_sim::{GeoLinkSimulator, LinkProfile};
 use skymux_net::{
@@ -256,10 +256,7 @@ async fn edge_repeat_visit_benchmark() {
         control_listen: None,
         ..ClientListenConfig::default()
     };
-    let pool_l = pool.clone();
-    tokio::spawn(async move {
-        let _ = run_client_listeners(pool_l, listen).await;
-    });
+    let _engine = Engine::start(pool.clone(), listen).await.unwrap();
     tokio::time::sleep(Duration::from_secs(4)).await;
 
     let base = format!("https://localhost:{}", ground.port());
