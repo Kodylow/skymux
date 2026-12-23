@@ -105,9 +105,8 @@ pub(super) struct Link {
     queued_acks: u32,
     queued_lanes: Vec<u32>,
     burst_start: Instant,
-    /// The newest burst with an acknowledgement: when it began, when its first piece arrived, and
-    /// the bytes that arrived since.
-    arrived: Option<(Instant, Duration, usize)>,
+    /// The newest burst with an acknowledgement.
+    arrived: Option<Burst>,
     round_start: Instant,
     round_bytes: usize,
     /// When the newest piece that arrived was sent.
@@ -138,6 +137,16 @@ pub(super) struct Link {
     limit: usize,
 }
 
+/// What is known about the arrival of pieces that went out together.
+struct Burst {
+    began: Instant,
+    /// When its first and last piece arrived, by the other end's clock.
+    first: Duration,
+    last: Duration,
+    first_bytes: usize,
+    bytes: usize,
+}
+
 /// What one acknowledgement took.
 #[derive(Clone, Copy)]
 struct Trip {
@@ -155,6 +164,8 @@ pub(super) struct Acked {
     pub(super) rtt: Duration,
     /// When it arrived, by the other end's clock.
     pub(super) clock: Option<Duration>,
+    /// When the oldest frame went out that is newly acknowledged.
+    pub(super) oldest_at: Instant,
     /// Newly acknowledged.
     pub(super) bytes: usize,
     /// Still on the way.
@@ -202,6 +213,7 @@ impl Link {
 
     pub(super) fn set_call(&mut self, on: bool) {
         self.call = on;
+        self.behind = Duration::ZERO;
         // Whatever waits in a queue now goes first.
         self.gain = if on { DRAIN_GAIN } else { FIRST_GAIN };
         self.limit = self.work_out_limit();
@@ -258,15 +270,28 @@ impl Link {
             .clock
             .unwrap_or_else(|| acked.sent.at + acked.rtt - self.started);
         match &mut self.arrived {
-            Some((known, first, bytes)) if *known == burst => {
-                *bytes += acked.bytes;
-                (*bytes >= 2 * MIN_PIECE).then(|| (*bytes, at.saturating_sub(*first)))
+            Some(known) if known.began == burst => {
+                // Reports overtake each other, because each carrier brings its own.
+                if at < known.first {
+                    known.first = at;
+                    known.first_bytes = acked.bytes;
+                }
+                known.last = known.last.max(at);
+                known.bytes += acked.bytes;
+                let bytes = known.bytes - known.first_bytes;
+                (bytes >= 2 * MIN_PIECE).then(|| (bytes, known.last - known.first))
             }
-            Some((known, ..)) if *known > burst => None,
+            Some(known) if known.began > burst => None,
             // A tiny frame takes less time on a slow connection than a piece does.
             _ if acked.bytes < MIN_PIECE => None,
             newest => {
-                *newest = Some((burst, at, 0));
+                *newest = Some(Burst {
+                    began: burst,
+                    first: at,
+                    last: at,
+                    first_bytes: acked.bytes,
+                    bytes: acked.bytes,
+                });
                 None
             }
         }
@@ -285,10 +310,15 @@ impl Link {
             self.draining = true;
         }
         let rtt = acked.rtt;
-        let spread = self.burst_spread(acked);
+        // What waited behind a lost packet comes all at once, however slow the link is.
+        let spread = if self.is_overtaken(acked.oldest_at) {
+            None
+        } else {
+            self.burst_spread(acked)
+        };
         self.min_rtt[0] = Some(self.min_rtt[0].map_or(rtt, |min| min.min(rtt)));
         let there = self.way_there(acked);
-        let overtaken = self.is_overtaken(&acked.sent);
+        let overtaken = self.is_overtaken(acked.sent.at);
         self.newest = self.newest.max(acked.sent.at);
         if acked.sent.at_once {
             self.count_loss(there, overtaken);
@@ -321,13 +351,18 @@ impl Link {
         let way = micros(clock).saturating_sub(micros(acked.sent.at - self.started));
         self.min_way[0] = Some(self.min_way[0].map_or(way, |min| min.min(way)));
         let min = self.min_way.iter().flatten().min().copied().unwrap_or(way);
+        if self.call {
+            // The call goes both ways. What we send brings acknowledgements that make it wait on
+            // the way back too.
+            return acked.rtt;
+        }
         let waited = Duration::from_micros(way.saturating_sub(min).unsigned_abs());
         (self.min_rtt() + waited).min(acked.rtt)
     }
 
     /// Whether something sent later has arrived already.
-    fn is_overtaken(&self, sent: &Sent) -> bool {
-        sent.at + OVERTAKEN < self.newest
+    fn is_overtaken(&self, sent_at: Instant) -> bool {
+        sent_at + OVERTAKEN < self.newest
     }
 
     /// Repairing a loss takes at least a round trip more. Anything shorter was held back by its
@@ -348,7 +383,10 @@ impl Link {
         if self.starting || self.call || self.loss < LOSES_A_LOT {
             return 0;
         }
-        let overtaken = lane.sent.iter().take_while(|sent| self.is_overtaken(sent));
+        let overtaken = lane
+            .sent
+            .iter()
+            .take_while(|sent| self.is_overtaken(sent.at));
         let held_up = overtaken.filter(|sent| sent.at_once).map(|sent| sent.bytes);
         held_up.sum::<usize>().min(lane.in_flight)
     }
