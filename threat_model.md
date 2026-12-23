@@ -176,14 +176,16 @@ the browser:
   What scripts ask for never goes to a private or loopback address, even with `--allow-private`
   or `--allow-loopback`. Otherwise any website could read the relay's private network.
 - The relay measures the browser ten times a second and ends it above 400 threads, 512 MB of
-  memory in all, or 256 MB of disk. Free disk space is shared, so a page that uses it up can also
-  end the browsers of others at that moment. Their pages then open without scripts.
+  memory in all, or 256 MB of disk. Free disk space and shared memory are measured for the whole
+  machine, so a page that uses them up can also end the browsers of others at that moment. Their
+  pages then open without scripts.
 
 What a page gains by taking the browser over is that page and what its scripts could ask for
 anyway. A flaw in the kernel's own code could still let it out, and only the listed system calls
 are refused. Between two measurements it can go well over its limits (a test reached 700 processes),
 so on a small server also give the relay limits of its own, such as systemd's `TasksMax` and
-`MemoryMax`. If the kernel cannot enforce the jail, the relay does not use the browser. The browser
+`MemoryMax`. With those, set `OOMPolicy=continue` too, or systemd stops the relay when the kernel
+ends a browser. If the kernel cannot enforce the jail, the relay does not use the browser. The browser
 can read all of the folder it is installed in; the relay refuses one that holds its own working or
 home folder, but cannot know of keys kept elsewhere in it. A hostile page can also send requests of
 its choice to public sites from the relay's address. No reader's cookies or sign-in go with them.

@@ -183,4 +183,5 @@ skymux relay --express-pages --express-browser /usr/bin/chromium
 - The browser runs strangers' code, so the relay locks it in. It has no network, sees no files but programs, libraries and fonts, and cannot touch other processes. This needs Linux 6.2 or later with Landlock turned on.
 - The browser can read everything in the folder it is installed in, so keep keys and other private files out of there. The relay refuses a browser whose folder contains the relay's own working or home folder.
 - A page's scripts can make the relay send requests to other public websites, never to private addresses. A hostile page could use that to get the relay's address blocked by some site.
+- `deploy/skymux-relay.service` is too strict for it: systemd may stop a relay that starts a browser there. If you write a service of your own with `MemoryMax`, also set `OOMPolicy=continue`, or systemd stops the relay when a browser runs out of memory.
 - At start the relay checks all this and says `Express can run scripts`, or says why not and goes on without. Ubuntu's `chromium` package is a snap, which does not work here. Use Chromium's `chrome-headless-shell` there.

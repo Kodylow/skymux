@@ -132,6 +132,7 @@ const SYS_FCHMODAT2: i64 = 452;
 const SYS_SETXATTRAT: i64 = 463;
 const SYS_REMOVEXATTRAT: i64 = 466;
 
+const PR_SET_DUMPABLE: u64 = 4;
 const F_SETSIG: i32 = 10;
 const F_SETOWN_EX: i32 = 15;
 const FIOSETOWN: i32 = 0x8901;
@@ -142,7 +143,8 @@ const SIOCSPGRP: i32 = 0x8902;
 const CHECK_INTERVAL: Duration = Duration::from_millis(100);
 /// Threads of all the browser's processes. An ordinary page needs about 50.
 const MAX_THREADS: u64 = 400;
-/// Private and shared memory of all the browser's processes.
+/// Private and shared memory of all the browser's processes. Shared memory is also measured for the
+/// whole machine, like the disk below, because a process can hold it without it showing as its own.
 const MAX_GROUP_BYTES: u64 = super::BROWSER_BYTES;
 /// How far free space may fall on the disk that holds the folder. Measured on the disk, because
 /// deleted files that are still open take space without showing in the folder. Something else that
@@ -170,6 +172,7 @@ impl Jailed {
         std::fs::create_dir(&folder).context("no folder for the browser")?;
         let folder = Folder(folder);
         let disk = rustix::fs::statvfs(&folder.0)?;
+        let shared = shared_memory()?;
         let mut command = Command::new(&program);
         command
             .args(args)
@@ -227,6 +230,7 @@ impl Jailed {
         let running = Running {
             child,
             disk,
+            shared,
             folder,
         };
         let limit = Rlimit {
@@ -265,6 +269,8 @@ struct Running {
     child: Child,
     /// The disk as it was before the browser started.
     disk: StatVfs,
+    /// Shared memory on the machine before the browser started.
+    shared: u64,
     /// Last, so that it is deleted once the processes are gone.
     folder: Folder,
 }
@@ -280,9 +286,14 @@ impl Running {
             return Ok(Some("disk"));
         }
         let (threads, bytes) = group_use(self.child.id())?;
+        if threads == 0 {
+            // Until it is waited for, even an ended browser shows.
+            bail!("the browser cannot be seen");
+        }
+        let shared = shared_memory()?.saturating_sub(self.shared);
         Ok(match () {
             () if threads > MAX_THREADS => Some("process"),
-            () if bytes > MAX_GROUP_BYTES => Some("memory"),
+            () if bytes.max(shared) > MAX_GROUP_BYTES => Some("memory"),
             () => None,
         })
     }
@@ -294,6 +305,14 @@ impl Drop for Running {
         let _ = rustix::process::kill_process_group(Pid::from_child(&self.child), Signal::KILL);
         let _ = self.child.wait();
     }
+}
+
+/// Bytes of shared memory in use on the whole machine.
+fn shared_memory() -> Result<u64> {
+    let memory = std::fs::read_to_string("/proc/meminfo")?;
+    let line = memory.lines().find_map(|l| l.strip_prefix("Shmem:"));
+    let kilobytes = line.and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok());
+    Ok(kilobytes.context("no measure of shared memory")? * 1024)
 }
 
 /// How many threads a process group has, and how much memory that is not a file's.
@@ -407,6 +426,8 @@ fn system_call_filters() -> Result<[BpfProgram; 2]> {
     let signal_owner = signal_owner.into_iter().collect::<Result<Vec<_>>>()?;
     let socket_owner = [FIOSETOWN, SIOCSPGRP].map(is_command);
     let socket_owner = socket_owner.into_iter().collect::<Result<Vec<_>>>()?;
+    // Would hide the process from the relay's measurements where `/proc` shows only one's own.
+    let hiding = vec![on_first_argument(SeccompCmpOp::Eq, PR_SET_DUMPABLE)?];
     // Pairs of connected streams only. Datagrams can be sent to any address, connected or not.
     let kind = |k: i32| {
         let k = u64::from(k.cast_unsigned());
@@ -431,6 +452,7 @@ fn system_call_filters() -> Result<[BpfProgram; 2]> {
         (libc::SYS_fcntl, signal_owner),
         (libc::SYS_ioctl, socket_owner),
         (libc::SYS_socketpair, other_pairs),
+        (libc::SYS_prctl, hiding),
     ];
     for (call, rules) in calls.chain(conditional) {
         refused.extend(numbers(call).map(|n| (n, rules.clone())));

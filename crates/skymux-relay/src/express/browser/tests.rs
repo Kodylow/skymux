@@ -299,7 +299,30 @@ for n in range(4):
     os.posix_fallocate(file, 0, 100 << 20)
     os.unlink(str(n))
 time.sleep(60)"#;
-    for script in [many_processes, much_memory, deleted_files] {
+    // Held by a file descriptor, or by a mapping it no longer looks at: not in the process's own count.
+    let unmapped_memory = r#"
+import os, time
+files = [os.memfd_create("x") for _ in range(8)]
+for file in files:
+    for _ in range(100):
+        os.write(file, b"x" * (1 << 20))
+time.sleep(60)"#;
+    let forgotten_memory = r#"
+import mmap, time
+for _ in range(8):
+    held = mmap.mmap(-1, 100 << 20)
+    held.write(b"x" * (100 << 20))
+    held.madvise(mmap.MADV_DONTNEED)
+    globals().setdefault("all", []).append(held)
+time.sleep(60)"#;
+    let scripts = [
+        many_processes,
+        much_memory,
+        deleted_files,
+        unmapped_memory,
+        forgotten_memory,
+    ];
+    for script in scripts {
         let (_jailed, folder, mut answers, _commands) = in_jail(script, "");
         // Ends only once every process that could write to it has.
         answers.read_to_end(&mut Vec::new()).unwrap();
@@ -348,6 +371,7 @@ tried("slow the relay", lambda: os.setpriority(os.PRIO_PROCESS, relay, 19))
 tried("move the relay", lambda: os.sched_setaffinity(relay, {0}))
 tried("lasting memory", lambda: libc.shmget(0, 4096, 0o600))
 tried("give the relay a child", lambda: os._exit(0) if (p := libc.syscall(CLONE, 0x8000 | 17, 0, 0, 0, 0)) == 0 else p)
+tried("hide", lambda: libc.prctl(4, 0, 0, 0, 0))
 tried("device", lambda: os.mknod("device", 0o60600, os.makedev(254, 0)))
 "#;
     let script = script.replace("CLONE", &libc::SYS_clone.to_string());
@@ -357,7 +381,7 @@ tried("device", lambda: os.mknod("device", 0o60600, os.makedev(254, 0)))
     std::fs::remove_file(&secret).unwrap();
     let (first, rest) = told.split_once('\n').unwrap();
     assert_eq!(first, "own file done");
-    assert_eq!(rest.lines().count(), 19, "{told}");
+    assert_eq!(rest.lines().count(), 20, "{told}");
     assert!(rest.lines().all(|line| line.ends_with("refused")), "{told}");
     drop(jailed);
     wait_until_gone(&folder);
