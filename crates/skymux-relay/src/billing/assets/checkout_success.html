@@ -1,107 +1,141 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>SkyMux — Pass Activated</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Your SkyMux pass</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%230d9488' d='M12 2.5l8.5 17-6.7-3.3L12 21l-1.8-4.8-6.7 3.3z'/%3E%3C/svg%3E">
 <style>
-  body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:radial-gradient(ellipse at top,#0E2438 0%,#090D16 60%);color:#F8FAFC;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px}
-  .card{max-width:540px;width:100%;background:#111827;border:1px solid #1F2A44;border-radius:18px;padding:28px}
-  h1{margin:0 0 8px;font-size:25px;color:#34D399;letter-spacing:-0.02em}
-  p{color:#94A3B8;font-size:14px;line-height:1.6;margin:0 0 16px}
-  .code-box{background:#090D16;border:1px solid #2A3A5C;border-radius:12px;padding:14px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:#E2E8F0;word-break:break-all;margin-bottom:14px}
-  .actions{display:flex;flex-direction:column;gap:10px;margin-top:14px}
-  .row{display:flex;gap:10px;flex-wrap:wrap}
-  a.btn,button.btn{display:block;text-align:center;text-decoration:none;border:0;border-radius:11px;padding:12px 16px;font-weight:700;font-size:14px;cursor:pointer}
-  .primary{background:#059669;color:#fff}
-  .secondary{background:#1E293B;color:#E2E8F0;border:1px solid #334155;flex:1}
-  pre{background:#060A12;border:1px solid #1E293B;border-radius:10px;padding:11px;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:#93C5FD;margin:10px 0 0}
-  .muted{font-size:12px;color:#64748B;margin-top:14px;text-align:center}
+/* Colours from the SkyMux design tokens. Size budget: see tests/web_pages.rs. */
+:root{color-scheme:light dark;--bg:#f4f7fa;--surface:#fff;--surface-2:#e9eef4;--ink:#0f1b2d;--ink-muted:#4b5b70;--line:#d5dde6;--control-line:#6f7f93;--accent:#0b7268;--on-accent:#fff;--accent-soft:#ddf3ef;--caution:#8a5200;--caution-soft:#fff1d9;--danger:#b3261e;--danger-soft:#fce8e6}
+@media(prefers-color-scheme:dark){:root{--bg:#090d16;--surface:#111a2e;--surface-2:#1b2740;--ink:#f8fafc;--ink-muted:#a3b1c6;--line:#24324b;--control-line:#7285a0;--accent:#2dd4bf;--on-accent:#06231f;--accent-soft:#10312f;--caution:#fbbf24;--caution-soft:#33270f;--danger:#fca5a5;--danger-soft:#3a1a1e}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.5rem system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+h1,h2,p,ul,ol{margin:0}
+h2{font-size:1.25rem;line-height:1.625rem;font-weight:600}
+.muted{color:var(--ink-muted)}
+.small{font-size:.875rem;line-height:1.25rem}
+.brand{display:flex;align-items:center;gap:8px;min-height:44px;font-size:1.25rem;font-weight:700;color:var(--ink);text-decoration:none}
+.brand svg{width:24px;fill:var(--accent)}
+.btn{display:flex;align-items:center;justify-content:center;width:100%;min-height:52px;padding:8px 16px;border:0;border-radius:12px;font:inherit;font-weight:600;text-align:center;text-decoration:none;cursor:pointer;background:var(--surface-2);color:var(--ink)}
+.btn.main{background:var(--accent);color:var(--on-accent)}
+.btn:hover{text-decoration:underline}
+.btn[aria-busy=true]{cursor:wait}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:24px}
+.msg{border-radius:12px;padding:12px 16px}
+.msg.good{background:var(--accent-soft)}.msg.warn{background:var(--caution-soft)}.msg.bad{background:var(--danger-soft)}
+.code{font:1rem/1.5rem ui-monospace,SFMono-Regular,Menlo,monospace}
+summary{cursor:pointer;font-weight:600;padding:12px 0}
+.wrap{max-width:528px;margin:0 auto;padding:16px 24px 48px}
+h1{font-size:1.75rem;line-height:2.125rem}
+.card{margin-top:16px}
+.card>*+*{margin-top:16px}
+#code{padding:12px 16px;border-radius:12px;background:var(--surface-2);overflow-wrap:anywhere;user-select:all}
+.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:8px}
+ol{padding-left:20px}li+li{margin-top:8px}
+pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:.875rem/1.25rem ui-monospace,SFMono-Regular,Menlo,monospace}
 </style>
 </head>
 <body>
-<div class="card">
-  <h1 id="title">Verifying Anonymous Pass...</h1>
-  <p id="msg">Confirming your payment with Stripe and activating your SHA-256 anonymous token (zero PII stored).</p>
-  <div id="handoff" style="display:none">
-    <div style="font-size:12px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Your Anonymous Pass Code (Save This!)</div>
-    <div id="codeBox" class="code-box"></div>
-    <div class="actions">
-      <a id="openAndroid" class="btn primary" href="#">⚡ Open in SkyMux Android App (1-Tap Connect) →</a>
-      <div class="row">
-        <button class="btn secondary" onclick="copyCode()">Copy Code</button>
-        <button class="btn secondary" onclick="downloadBackup()">Download Backup (.txt)</button>
-      </div>
-    </div>
-    <div style="margin-top:16px">
-      <div style="font-size:12px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:.06em">Desktop CLI Command</div>
-      <pre id="cliCmd"></pre>
-    </div>
+<div class="wrap">
+<header><a class="brand" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l8.5 17-6.7-3.3L12 21l-1.8-4.8-6.7 3.3z"/></svg>SkyMux</a></header>
+<main class="card">
+  <div role="status"><h1 id="title">Checking your payment…</h1><p id="msg" class="muted" style="margin-top:8px">This can take a few seconds on plane Wi‑Fi.</p></div>
+  <button id="again" class="btn main" hidden>Try again</button>
+  <a id="open" class="btn main" hidden>Open SkyMux</a>
+  <div id="have" hidden>
+    <h2>Your pass code</h2>
+    <p class="muted small" style="margin:4px 0 8px">Save it now. We cannot look it up later.</p>
+    <p id="code" class="code"></p>
+    <div class="pair" style="margin-top:8px"><button id="copy" class="btn">Copy code</button><button id="file" class="btn">Save as file</button></div>
   </div>
-  <div id="fallbackNote" style="display:none;background:#0F1E36;border:1px solid #1E3A5F;border-radius:12px;padding:14px;font-size:13px;color:#CBD5E1;line-height:1.6">
-    <strong>Switched browsers or using private mode?</strong><br/>
-    Your anonymous pass is active! If you opened checkout from <strong>SkyMux Android</strong>, just switch back to the SkyMux app — it automatically detects your active pass and connects.
+  <div id="next" hidden>
+    <h2>Turn on Boost</h2>
+    <ol style="margin-top:8px"><li>Open SkyMux on your phone or Mac. <a href="/#download">Download it</a> if you have not yet.</li><li id="paste">If you started in the app, Boost turns on by itself. If not, choose Boost and paste the code.</li></ol>
+    <details><summary>Using the command line</summary><pre id="cli"></pre></details>
   </div>
-  <div class="muted"><a href="/pricing" style="color:#60A5FA;text-decoration:none">← Back to Plans</a></div>
+  <p id="back" hidden><a href="/pricing">See prices</a></p>
+</main>
 </div>
+<noscript><div class="wrap">Turn on JavaScript to see your pass, or go back to the SkyMux app.</div></noscript>
 <script>
-const STORAGE_KEY = 'skymux_anon_code_v1';
-let activeCode = '';
-try { activeCode = localStorage.getItem(STORAGE_KEY) || ''; } catch (_) {}
+const $ = id => document.getElementById(id), show = (id, v = true) => { $(id).hidden = !v; };
+const sid = new URLSearchParams(location.search).get('session_id');
+let code = '';
+try { code = localStorage.getItem('skymux_anon_code_v1') || ''; } catch {}
+const say = (title, msg) => { $('title').textContent = title; $('msg').textContent = msg; };
+const wait = ms => new Promise(r => setTimeout(r, ms));
 
-function copyCode() {
-  if (!activeCode) return;
-  navigator.clipboard?.writeText(activeCode);
-  document.getElementById('msg').textContent = 'Anonymous code copied! Paste it in SkyMux or tap Open in SkyMux Android.';
+function showCode() {
+  if (!code) return;
+  $('code').replaceChildren(...code.split('-').flatMap((g, i, all) => i < all.length - 1 ? [g + '-', document.createElement('wbr')] : [g]));
+  show('have');
 }
 
-function downloadBackup() {
-  if (!activeCode) return;
-  const blob = new Blob([
-    'SkyMux Zero-PII Anonymous Pass Code\n',
-    'CODE: ' + activeCode + '\n',
-    'RELAY: wss://' + window.location.host + '/mux\n'
-  ], { type: 'text/plain' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'skymux-anonymous-pass.txt';
-  a.click();
-  URL.revokeObjectURL(a.href);
+async function claim() {
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), 15000);
+  try {
+    const r = await fetch('/api/billing/claim-session', { method: 'POST', signal: stop.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: sid }) });
+    return await r.json();
+  } catch { return { pending: true }; } finally { clearTimeout(t); }
 }
 
-(async function(){
-  const params = new URLSearchParams(window.location.search);
-  const sid = params.get('session_id');
-  if (!sid) {
-    document.getElementById('title').textContent = 'Missing session_id';
-    return;
+// The code saved here may belong to an older pass. Same hash as hash_anon_code in accounts.rs.
+async function matches(prefix) {
+  if (!code || !prefix || !crypto.subtle) return !!code;
+  const text = 'skymux-anon-v1:' + code.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  return [...hash].map(b => b.toString(16).padStart(2, '0')).join('').startsWith(prefix);
+}
+
+async function run() {
+  show('again', false);
+  say('Checking your payment…', 'This can take a few seconds on plane Wi‑Fi.');
+  let d = {};
+  // Plane Wi-Fi drops requests, and asking twice is safe: a pass never gets longer or charged again.
+  for (const pause of [0, 1000, 2000, 4000, 8000]) {
+    await wait(pause);
+    d = await claim();
+    if (d.activated || !d.pending) break;
   }
-  const res = await fetch('/api/billing/claim-session', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ session_id: sid })
-  });
-  const data = await res.json();
-  if (data.ok && data.activated) {
-    const exp = data.active_until_unix ? new Date(data.active_until_unix * 1000).toLocaleString() : 'Active';
-    document.getElementById('title').textContent = '✓ Anonymous Pass Activated';
-    document.getElementById('msg').textContent =
-      'Plan: ' + (data.plan_tier || '').toUpperCase() +
-      ' · Active until ' + exp + ' · Zero personal data stored.';
-    if (activeCode) {
-      document.getElementById('handoff').style.display = 'block';
-      document.getElementById('codeBox').textContent = activeCode;
-      document.getElementById('openAndroid').href = 'skymux://activate?code=' + encodeURIComponent(activeCode);
-      document.getElementById('cliCmd').textContent =
-        'skymux connect --relay wss://' + window.location.host + '/mux --auth-token "' + activeCode + '"';
-    } else {
-      document.getElementById('fallbackNote').style.display = 'block';
-    }
+  if (!d.activated) {
+    if (d.pending) say('We could not confirm your payment yet', 'It may still be going through, or the Wi‑Fi dropped. Try again before paying a second time.');
+    else say('No active pass for this payment', 'The pass may have ended or been refunded. If you have just paid, try again in a minute.');
+    showCode();
+    return show('again');
+  }
+  const until = d.active_until_unix && new Date(d.active_until_unix * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  const name = d.plan_tier === 'pro' ? 'Monthly pass' : 'Flight Pass';
+  say(`Your ${name} is on`, until ? (d.plan_tier === 'pro' ? `Paid until ${until}.` : `It lasts until ${until}.`) : '');
+  if (await matches(d.anon_id_prefix)) {
+    showCode();
+    if (/Android/.test(navigator.userAgent)) { $('open').href = 'skymux://activate?code=' + encodeURIComponent(code); show('open'); }
+    $('cli').textContent = `skymux connect --relay wss://${location.host}/mux --auth-token "${code}"`;
   } else {
-    document.getElementById('title').textContent = 'Verification Pending';
-    document.getElementById('msg').textContent = data.error || 'Please refresh in a moment.';
+    show('have', false);
+    $('cli').parentNode.hidden = true;
+    $('paste').textContent = 'Boost turns on by itself in the app you started from. The pass code is kept there, not in this browser.';
   }
-})();
+  show('next');
+}
+
+$('again').onclick = run;
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText(code); $('copy').textContent = 'Copied'; }
+  catch { getSelection().selectAllChildren($('code')); $('copy').textContent = 'Selected. Now copy'; }
+};
+$('file').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([`SkyMux pass code\n\n${code}\n\nKeep this private. In the SkyMux app, choose Boost and paste it.\n`], { type: 'text/plain' }));
+  a.download = 'skymux-pass-code.txt';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+if (sid) run();
+else { say('No payment to check', 'This page opens after you buy a pass.'); show('back'); }
 </script>
 </body>
 </html>

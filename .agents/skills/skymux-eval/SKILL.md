@@ -8,7 +8,7 @@ description: >-
 # Measuring SkyMux
 
 ```sh
-cargo build --release --locked -p skymux-cli
+cargo build --release --locked -p skymux
 ./target/release/skymux eval-geo --out generated-artifacts/geo_eval.json
 ```
 
