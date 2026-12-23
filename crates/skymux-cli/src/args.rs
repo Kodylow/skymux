@@ -12,6 +12,7 @@ macro_rules! everyday_commands {
         "Use SkyMux
   connect         Turn SkyMux on. Start here
   doctor          Find out why it isn't working
+  record          Measure this Wi-Fi: delay, lost packets, speed and open ports
   macos-proxy     Use SkyMux for the whole Mac, and undo it
   forget          Remove the saved relay from this computer
 
@@ -433,6 +434,22 @@ pub(crate) enum Cmd {
     ///
     /// With no arguments, uses the saved relay, or goes without one if none is saved.
     Connect(ConnectArgs),
+
+    /// Measure this Wi-Fi: delay, lost packets, speed and open ports
+    ///
+    /// Takes about a minute and up to 35 MB. Works without a relay, and keeps the result only on this
+    /// computer. It contacts test servers run by Cloudflare, Google and GitHub.
+    Record {
+        /// Something to remember it by, such as the airline and flight
+        #[arg(long)]
+        note: Option<String>,
+        /// Show the records you have instead of making one
+        #[arg(long, conflicts_with = "note")]
+        list: bool,
+        /// Print every measurement as JSON
+        #[arg(long)]
+        json: bool,
+    },
 
     /// Remove the saved relay and its token from this computer
     Forget,

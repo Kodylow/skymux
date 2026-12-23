@@ -44,4 +44,9 @@ object SkyMuxBridge {
     fun savedPagesDir(context: Context): String = File(context.noBackupFilesDir, "pages").path
 
     external fun stop()
+
+    /** Blocks for about a minute. The answer is described at `skymux_record_wifi` in skymux.h. */
+    external fun recordWifi(dir: String, contextJson: String): String?
+    external fun recordStep(): Int
+    external fun stopRecording()
 }

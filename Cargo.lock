@@ -1582,6 +1582,7 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "clap",
+ "httpdate",
  "qrcode",
  "ring",
  "rustls",

@@ -19,15 +19,15 @@
     },
     "skymux-client": {
       "layer": "Features",
-      "modules": [["auth"], ["cache"], ["lan_share"], ["pac"], ["saved"], ["config"], ["proxy"], ["direct"], ["probe"], ["mode"], ["control"], ["engine"]]
+      "modules": [["auth"], ["cache"], ["lan_share"], ["pac"], ["saved"], ["config"], ["proxy"], ["direct"], ["probe"], ["recorder"], ["mode"], ["control"], ["engine"]]
     },
     "skymux-eval": {
       "layer": "Products",
-      "modules": [["lib"], ["curl"], ["geo_sim"], ["origin_fixtures"], ["perf"], ["bench"], ["ffi_check"], ["preview"], ["security_check"]]
+      "modules": [["lib"], ["curl"], ["geo_sim"], ["origin_fixtures"], ["perf"], ["bench"], ["ffi_check"], ["preview"], ["security_check"], ["wifi_fixture"]]
     },
     "skymux-ffi": {
       "layer": "Products",
-      "modules": [["marshal"], ["config"], ["runtime"], ["abi"]]
+      "modules": [["marshal"], ["config"], ["runtime"], ["record"], ["abi"]]
     },
     "skymux-cli": {
       "layer": "Products"

@@ -26,6 +26,9 @@ command-line options, the relay protocol or the C interface; a patch version won
   and `GET /debug/proxy` suggests its value to the operator.
 - The status says why SkyMux can't connect: the relay refused the pass, couldn't be reached, or
   failed the security check.
+- `skymux record`, and "Record this Wi-Fi" in the Android app, measure a flight's Wi-Fi in about a
+  minute: delay, lost packets, speed, blocked ports and whether UDP works. They need no relay, and
+  the results stay on the device until you share them.
 - The dashboard has a box that opens a page in Express, in a new tab.
 - The Mac app opens a page in Express from its menu, and "Open in Express" in the Services menu
   opens a link from any app.
