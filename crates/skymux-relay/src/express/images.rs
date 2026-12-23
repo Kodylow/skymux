@@ -58,6 +58,10 @@ pub(super) struct Shrunk {
 
 /// `None` when the image cannot be used.
 pub(super) fn shrink(content_type: &str, body: Bytes) -> Option<Shrunk> {
+    if let Ok(folder) = std::env::var("SKYMUX_DUMP") {
+        let name = skymux_proto::express::piece_id(&[0; 16], &body);
+        let _ = std::fs::write(format!("{folder}/{name:x}.img"), &body);
+    }
     if content_type.starts_with("image/svg") {
         let full = Image {
             mime: "image/svg+xml",
