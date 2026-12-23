@@ -54,7 +54,7 @@ jobs:
           swift build -c release --package-path macos/SkyMuxMenuBar > "$RUNNER_TEMP/swift.log" 2>&1 &
           swift_pid=$!
           cargo_status=0
-          cargo build --locked --release -p skymux-cli || cargo_status=$?
+          cargo build --locked --release --bin skymux || cargo_status=$?
           swift_status=0
           wait "$swift_pid" || swift_status=$?
           cat "$RUNNER_TEMP/swift.log"
@@ -71,7 +71,7 @@ jobs:
           cp target/release/skymux "$APP/Contents/MacOS/skymux"
           chmod +x "$APP/Contents/MacOS/SkyMuxMenuBar" "$APP/Contents/MacOS/skymux"
 
-          VERSION="$(cargo pkgid --locked -p skymux-cli | sed 's/.*[#@]//')"
+          VERSION="$(cargo pkgid --locked -p skymux-proto | sed 's/.*[#@]//')"
 
           cat > "$APP/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
