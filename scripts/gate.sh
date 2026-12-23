@@ -4,6 +4,7 @@
 #   scripts/gate.sh            everything, on the dev build. Run it before opening a pull request.
 #   scripts/gate.sh --fast     while editing: lints, then tests only for the crates that differ from
 #                              the base branch and the crates that depend on them.
+#   scripts/gate.sh --tests    everything but the lints. ci.yml runs those in a job of their own.
 #   scripts/gate.sh --release  everything, with the C interface and security checks run on the
 #                              release build. Run it before publishing.
 #
@@ -13,7 +14,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 mode="${1:-}"
 case "$mode" in
-  "" | --fast | --release) ;;
+  "" | --fast | --tests | --release) ;;
   -h | --help) awk 'NR > 1 { if (!sub(/^# ?/, "")) exit; print }' "$0"; exit 0 ;;
   *) echo "gate: unknown option $mode (try --help)" >&2; exit 2 ;;
 esac
@@ -135,15 +136,17 @@ if [[ "$mode" == --fast ]]; then
   finish
 fi
 
-step "Format" cargo fmt --all --check
-step "Clippy" "${cargo[@]}" clippy --locked --workspace --all-targets -- -D warnings
-step "Tests" "${cargo[@]}" test --locked --workspace --no-fail-fast
+if [[ "$mode" != --tests ]]; then
+  step "Format" cargo fmt --all --check
+  step "Clippy" "${cargo[@]}" clippy --locked --workspace --all-targets -- -D warnings
+fi
+step "Build" build_all
+step "Tests" test_crates "$(ls -d crates/*)"
+step "Tests in documentation" "${cargo[@]}" test --locked --workspace --doc
 profile=debug
 if [[ "$mode" == --release ]]; then
   profile=release
   step "Release build" "${cargo[@]}" build --locked --release --workspace
-else
-  step "Build" build_all
 fi
 step "C interface" c_interface "$profile"
 step "Security checks" "./target/$profile/skymux-dev" security-check
