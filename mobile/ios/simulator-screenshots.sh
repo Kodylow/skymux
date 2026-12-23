@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run the real iPhone interface in the simulator and photograph every state (macOS with Xcode).
+#   ./mobile/ios/simulator-screenshots.sh [output-folder]
+# The VPN itself cannot run in the simulator, so each state comes from SkyMuxPreview.swift.
+
+cd "$(dirname "$0")"
+OUT="${1:-screenshots}"
+BUNDLE_ID=dev.skymux.app
+WORK="$(mktemp -d)"
+APP="$WORK/SkyMux.app"
+mkdir -p "$OUT" "$APP"
+
+xcrun --sdk iphonesimulator swiftc -swift-version 5 -D DEBUG -parse-as-library \
+  -target "$(uname -m)-apple-ios15.0-simulator" -module-name SkyMux -o "$APP/SkyMux" Sky*.swift
+
+cp HostApp-Info.plist "$APP/Info.plist"
+plutil -replace CFBundleExecutable -string SkyMux "$APP/Info.plist"
+plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP/Info.plist"
+plutil -replace CFBundleName -string SkyMux "$APP/Info.plist"
+plutil -replace CFBundleDevelopmentRegion -string en "$APP/Info.plist"
+
+DEVICE="$(xcrun simctl list devices available -j | plutil -extract devices json -o - - |
+  grep -oE '"name" ?: ?"iPhone [0-9]+"' | head -1 | cut -d'"' -f4)"
+UDID="$(xcrun simctl create skymux-screenshots "${DEVICE:?no iPhone simulator is installed}")"
+cleanup() {
+  xcrun simctl delete "$UDID" || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+xcrun simctl bootstatus "$UDID" -b
+xcrun simctl install "$UDID" "$APP"
+
+shoot() {
+  local scene="$1" name="$2"
+  xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE_ID" -SkyMuxPreview "$scene" >/dev/null
+  sleep 3
+  xcrun simctl io "$UDID" screenshot "$OUT/$name.png" >/dev/null
+}
+
+scenes=(off permission declined connecting on slow sign-in no-internet boost reconnecting failed server server-error settings)
+for appearance in light dark; do
+  xcrun simctl ui "$UDID" appearance "$appearance"
+  for scene in "${scenes[@]}"; do
+    shoot "$scene" "$scene-$appearance"
+  done
+done
+
+xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
+for scene in off failed boost server settings; do
+  shoot "$scene" "$scene-largest-text"
+done
+echo "Saved screenshots to $OUT"
+
+swift check-screenshots.swift "$OUT"
