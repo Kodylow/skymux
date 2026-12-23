@@ -1,3 +1,4 @@
+use crate::trusted_proxy::TrustedProxies;
 use anyhow::{anyhow, Result};
 use skymux_proto::{EgressPolicy, MAX_FRAME_LEN};
 use std::collections::HashSet;
@@ -56,6 +57,8 @@ pub struct RelayConfig {
     pub max_pings_per_sec: u32,
     /// Maximum total frames accepted per second per carrier before eviction (0 = unlimited).
     pub max_frames_per_sec: u32,
+    /// Proxies in front of `relay-ws` whose `X-Forwarded-For` names the real client.
+    pub trusted_proxies: TrustedProxies,
 }
 
 impl Default for RelayConfig {
@@ -82,6 +85,7 @@ impl Default for RelayConfig {
             carrier_idle_timeout: Duration::from_secs(DEFAULT_CARRIER_IDLE_TIMEOUT_SECS),
             max_pings_per_sec: DEFAULT_MAX_PINGS_PER_SEC,
             max_frames_per_sec: DEFAULT_MAX_FRAMES_PER_SEC,
+            trusted_proxies: TrustedProxies::default(),
         }
     }
 }

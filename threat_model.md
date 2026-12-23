@@ -12,8 +12,8 @@ Cargo workspace:
 - `skymux-relay` — the ground relay (mTLS `relay` and WebSocket `relay-ws`) that
   performs the actual egress to the public internet.
 - `skymux-client` — local SOCKS5 (`:1080`), HTTP CONNECT (`:8080`), 1-RTT Zstd
-  "Edge" accelerator, and an unauthenticated local **control API** (`:19840`)
-  that backs the Flight Deck dashboard.
+  "Edge" accelerator, and a local **control API** (`:19840`) that backs the
+  Flight Deck dashboard.
 - `skymux-eval` — the Replit supervisor and the allowlisted **Preview gateway**
   (`0.0.0.0:5000`), GEO simulator, benchmarks, and the `security-check` gate.
 - `skymux-cli` — the `skymux` binary / subcommands.
@@ -30,9 +30,15 @@ mode from `SKYMUX_MODE`/deployment env:
 
 ## Assets
 
-- **Relay auth token** (`SKYMUX_AUTH_TOKEN`) — bearer secret authorizing use of
-  the production `relay-ws` open proxy. Compromise turns the relay into an open
-  proxy for the attacker.
+- **Operator token** (`SKYMUX_AUTH_TOKEN`) — authorizes `relay-ws`, mints pairing
+  codes, reads bug reports, and is the key that device tokens are derived from.
+  Compromise turns the relay into an open proxy for the attacker.
+- **Device tokens** (`skd1.<id>.<mac>`) — what a paired device receives. They open
+  carriers and nothing else. List an id in `SKYMUX_REVOKED_DEVICES` and restart the
+  relay to shut one out. Devices paired before device tokens existed still hold the
+  operator token; rotate it and pair them again.
+- **Pass codes** (`SKYMUX-…`) — bearer credentials for the paid relay. The relay
+  stores only a SHA-256 hash.
 - **mTLS PKI** — CA + relay/client key pairs generated privately in `.cache/`.
 - **User tunneled traffic** — end-to-end TLS is preserved for `:1080`/`:8080`;
   the relay sees destination host/port (and, for Edge mode, terminates TLS to the
@@ -48,12 +54,22 @@ mode from `SKYMUX_MODE`/deployment env:
   reachable surface in demo modes. Enforces a strict method+path allowlist and
   forwards a fixed set of GET read paths plus `POST /diagnostics/probe?rounds=3`
   to the loopback control API.
-- **Public internet → `relay-ws` (`0.0.0.0:$PORT`)** — production relay; WS
-  upgrade requires `Authorization: Bearer <token>` (constant-time compared).
-  Non-WS requests get a health JSON only.
+- **Public internet → `relay-ws` (`0.0.0.0:$PORT`)** — production relay. A WS
+  upgrade requires the operator token, a device token, or an active pass. Without
+  one a caller reaches the public pages, billing routes, `POST /pair/claim` and
+  `POST /debug/report`.
+- **Front proxy → `relay-ws`** — TLS normally ends at a proxy, so every socket comes
+  from one address. The relay believes `X-Forwarded-For` only from proxies listed in
+  `SKYMUX_TRUSTED_PROXIES` (addresses, CIDR ranges, or `private`). It takes the
+  right-most entry that is not itself a listed proxy. A listed proxy must append to or
+  replace the header. With no list, the header is ignored and all users share one set
+  of attempt limits; valid tokens and public pages still work, but junk pairing
+  attempts can delay other people's pairing.
 - **LAN / aircraft Wi-Fi → client proxy + control ports** — loopback-only by
-  default; bound to `0.0.0.0` when the operator passes `--lan-share` (or a
-  `0.0.0.0` `--control-listen`). These ports have **no authentication**.
+  default. A non-loopback bind is refused without proxy credentials, and without a
+  bearer token plus TLS for the control API.
+- **Web page or app → `skymux://` links** — anyone can open one. The app only
+  fills in a form from it, and the person decides whether to continue.
 - **Relay → origin servers** — the SSRF boundary. `EgressPolicy` must block
   loopback, RFC1918, CGNAT, link-local/metadata, IPv6 ULA/link-local, and
   IPv4-mapped-IPv6 on both tunnel opens (`run_target_stream`) and edge requests
@@ -61,56 +77,64 @@ mode from `SKYMUX_MODE`/deployment env:
 
 ## Scan Anchors
 
-- Internet entry points: `crates/skymux-eval/src/preview.rs`
-  (`run_preview_gateway`, `classify_preview_request`) and
-  `crates/skymux-relay/src/lib.rs` (`run_ws_relay`).
-- SSRF enforcement: `crates/skymux-proto/src/lib.rs` (`EgressPolicy`),
-  applied in `skymux-relay` `run_target_stream` / `run_edge_request`.
-- Unauthenticated control API: `crates/skymux-client/src/lib.rs`
-  (`handle_control_http`) and the direct, **egress-unchecked** probe helper
-  `probe_http_direct`.
-- LAN exposure switch: `crates/skymux-cli/src/main.rs` `--lan-share`
-  (`rewrite_lan`, lines ~387-404).
-- Auth: `constant_time_eq` + bearer check in `skymux-relay`.
+- Internet entry points: `crates/skymux-eval/src/preview/` (Preview gateway) and
+  `crates/skymux-relay/src/ws_http.rs` (`run_ws_relay`).
+- Relay sign-in: `trusted_proxy.rs`, `device_token.rs`, `pass_auth.rs`, `pairing.rs`, `auth.rs`.
+- SSRF enforcement: `crates/skymux-proto/src/egress.rs`, applied by
+  `select_allowed_addr` in the relay's `stream.rs` and `edge.rs`, and by the
+  client's `probe/`.
+- Control API: `crates/skymux-client/src/control/`.
+- Android link handling: `SetupLink` in `ServerCode.kt`.
 - Dev/sim-only (ignore unless proven reachable): `skymux-eval` GEO simulator,
-  benchmarks, origin fixtures, `security_check.rs`, and the `demo`/`geo-demo`
+  benchmarks, origin fixtures, `security_check/`, and the `demo`/`geo-demo`
   supervised child processes.
 
 ## Threat Categories
 
 ### Spoofing / Improper Authentication
 
-The production `relay-ws` endpoint is the main authenticated surface; the bearer
-token is compared in constant time, and non-WS probes only receive a health
-document. The **control API has no authentication** and trusts its loopback
-binding; whenever it is exposed beyond loopback (via `--lan-share` or a custom
-bind address) any network peer can call every control endpoint.
+Operator and device tokens are compared in constant time and carry at least 128 bits
+from a random generator or MAC, so online guessing is not practical and a valid one is
+always accepted. Passengers share an address, so a rejected credential must never
+close that address to others: a failing pass backs off by pass and address together,
+and an address has a refilling budget of *different* unknown passes.
+
+Six-digit pairing codes are the weak secret. Each is random, single use, lives five
+minutes and dies after five wrong guesses, a 1 in 200,000 chance per code. Guesses are
+also limited per client. Someone who spends those five guesses can cancel a code that
+is waiting to be claimed; the operator then issues another.
 
 ### Information Disclosure
 
-The Preview gateway and control API expose `/status`, `/metrics`, and
-`/diagnostics/bundle` without authentication. In the default demo modes this is
-simulated/operational telemetry (carrier RTTs, byte counters, event strings,
-`relay_addr`, OS/arch/version) rather than secrets or user data, but in a
-non-demo client deployment the bundle reveals the configured relay endpoint and
-runtime internals. Guarantee: diagnostics must not be reachable by untrusted
-callers outside development, and must never include secrets or tunneled payloads.
+Diagnostics must never include secrets, tunneled payloads or relay hostnames. The app
+redacts bug reports before showing and sending them, and the relay scrubs them again.
+A report still contains device model, airline, satellite provider and a free-text note.
+
+The relay sees each destination host and port, when it was opened and how much was
+sent. With `--allow-edge-tls` and an Edge listener it also sees those requests in
+clear text. That mode is off by default.
 
 ### Elevation of Privilege / SSRF
 
-SSRF is the highest-value class here. The relay must apply `EgressPolicy` to
-every resolved destination before dialing — it does so for tunnel opens and edge
-requests, resolving DNS and connecting only to an allowed resolved IP (no
-re-resolution, mitigating rebinding). The client's **diagnostics A/B probe takes
-a caller-controlled URL and its `direct` mode connects straight to the target
-with no egress policy**, so when the control API is exposed it becomes a blind
-SSRF that bypasses SkyMux's own egress controls. Guarantee: every
-caller-influenced outbound connection, including diagnostics probes, must pass
-`EgressPolicy`.
+Every caller-influenced outbound connection from the relay, and every diagnostics
+probe, must pass `EgressPolicy` on all resolved addresses and then dial one of those
+addresses without resolving again. That ordering is what defeats DNS rebinding. The
+default zero-knowledge relay allows port 443 only; port 25 always needs an explicit
+opt-in.
 
 ### Denial of Service
 
-Unauthenticated endpoints that trigger work (the probe launches multiple
-outbound HTTP rounds across three modes) can be abused for amplification/outbound
-traffic. Request sizes and per-connection timeouts are bounded; proxy ports are
-loopback-only by default.
+Request sizes, connection counts and the total time to send a request are bounded.
+Unauthenticated callers still share the relay's connection cap with signed-in users.
+
+## Known Gaps
+
+- The mTLS relay still backs off by address alone, so someone on the same cabin Wi-Fi
+  can keep other devices from connecting by sending junk handshakes.
+- mTLS client certificates cannot be revoked individually, and generated certificates
+  effectively never expire. Losing one means generating a new CA.
+- Direct Mode resolves names itself and applies no address policy. A website can point
+  its own name at a loopback address, and the browser cannot tell because it only sees
+  the proxy.
+- `--lan-share` credentials cross the cabin Wi-Fi in clear text (HTTP Basic, SOCKS5).
+- Any app on the same device can use the loopback proxy ports.

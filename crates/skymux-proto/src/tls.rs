@@ -8,7 +8,7 @@ use rustls::server::{ServerSessionMemoryCache, WebPkiClientVerifier};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use rustls_pki_types::pem::PemObject;
 use std::fs;
-use std::io::BufReader;
+use std::io::{BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::sync::Arc;
@@ -87,14 +87,28 @@ pub fn generate_mtls_pki(out_dir: &Path, sans: &[String]) -> Result<()> {
 }
 
 fn write_file_mode(path: impl AsRef<Path>, data: &[u8], mode: u32) -> Result<()> {
-    fs::write(&path, data)?;
+    let path = path.as_ref();
+    // Create the file with its final mode, rather than narrowing it afterwards, so a private
+    // key is never briefly readable by other users. Removing any old file first keeps
+    // `create_new` from inheriting its mode or following a symlink left in its place.
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("replace {}", path.display())),
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(mode);
     }
     #[cfg(not(unix))]
     let _ = mode;
+    let mut file = opts
+        .open(path)
+        .with_context(|| format!("create {}", path.display()))?;
+    file.write_all(data)?;
     Ok(())
 }
 
@@ -202,6 +216,27 @@ pub fn parse_server_name(name: &str) -> Result<ServerName<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn private_files_are_created_0600_and_never_written_through_a_symlink() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("skymux-keymode-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim");
+        fs::write(&victim, b"untouched").unwrap();
+        let key = dir.join("ca.key");
+        symlink(&victim, &key).unwrap();
+
+        write_file_mode(&key, b"secret", 0o600).unwrap();
+
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+        let meta = fs::symlink_metadata(&key).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn pem_loading_preserves_chains_key_formats_and_errors() -> Result<()> {

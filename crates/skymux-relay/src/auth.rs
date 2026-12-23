@@ -1,5 +1,5 @@
 use crate::config::RelayConfig;
-use skymux_proto::security::normalize_peer_ip;
+use skymux_proto::security::rate_limit_key;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -35,7 +35,7 @@ impl IpAuthRateLimiter {
     }
 
     pub(crate) async fn check(&self, ip: IpAddr) -> std::result::Result<(), Duration> {
-        let key = normalize_peer_ip(ip);
+        let key = rate_limit_key(ip);
         let now = Instant::now();
         let map = self.entries.lock().await;
         if let Some(rec) = map.get(&key) {
@@ -49,7 +49,7 @@ impl IpAuthRateLimiter {
     }
 
     pub(crate) async fn record_failure(&self, ip: IpAddr) -> Option<Duration> {
-        let key = normalize_peer_ip(ip);
+        let key = rate_limit_key(ip);
         let now = Instant::now();
         let mut map = self.entries.lock().await;
         if !map.contains_key(&key) && map.len() >= self.max_entries {
@@ -95,7 +95,7 @@ impl IpAuthRateLimiter {
     }
 
     pub(crate) async fn record_success(&self, ip: IpAddr) {
-        let key = normalize_peer_ip(ip);
+        let key = rate_limit_key(ip);
         self.entries.lock().await.remove(&key);
     }
 }

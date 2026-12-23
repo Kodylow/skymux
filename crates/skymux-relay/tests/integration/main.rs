@@ -2,4 +2,5 @@
 
 mod admission;
 mod common;
+mod sign_in;
 mod streams;
