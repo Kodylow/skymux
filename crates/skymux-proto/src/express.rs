@@ -14,7 +14,7 @@
 //! carries bytes it cannot read. Inside, the client sends [`SealedRequest`]s, each in JSON after its
 //! length as a little-endian `u32`.
 
-use ring::digest::{digest, SHA256};
+use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
 
 /// First byte of an answer that is a document.
@@ -65,10 +65,14 @@ pub enum ExpressReply {
     Failed { reason: String },
 }
 
-/// Names a piece by its content. 48 bits keep a request small, and are enough to tell the pieces of
-/// two copies of one page apart.
-pub fn piece_id(content: &[u8]) -> u64 {
-    let hash = digest(&SHA256, content);
+/// Names a piece by its content, for one request. 48 bits keep a request small. They would be few
+/// enough to search for a piece with the name of another site's text, so the names also depend on
+/// the request's random `page_id`, which nobody can know when they write such a piece.
+pub fn piece_id(page_id: &[u8; 16], content: &[u8]) -> u64 {
+    let mut hash = Context::new(&SHA256);
+    hash.update(page_id);
+    hash.update(content);
+    let hash = hash.finish();
     let start = hash.as_ref().iter().take(6);
     start.fold(0, |id, byte| id << 8 | u64::from(*byte))
 }
@@ -159,6 +163,12 @@ impl PieceReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_piece_has_another_name_in_another_request() {
+        assert_eq!(piece_id(&[1; 16], b"text"), piece_id(&[1; 16], b"text"));
+        assert_ne!(piece_id(&[1; 16], b"text"), piece_id(&[2; 16], b"text"));
+    }
 
     #[test]
     fn pieces_survive_arriving_a_byte_at_a_time() {

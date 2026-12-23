@@ -19,6 +19,11 @@ command-line options, the relay protocol or the C interface; a patch version won
 - The Android browser can send files to a site, and says what to do when a page doesn't open.
 - Typing something other than an address in the Express box offers a web search.
 
+### Faster
+
+- **The next Express page of a site costs less.** SkyMux remembers pieces of the site's recent pages
+  for up to an hour, in memory only, and the relay skips the ones you already have.
+
 ## [0.7.0] - 2026-12-23
 
 SkyMux is now one switch in every app, works without a relay, and says On only when pages really

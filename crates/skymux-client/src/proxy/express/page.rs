@@ -5,6 +5,7 @@ use anyhow::{anyhow, bail, Result};
 use skymux_proto::express::{piece_id, Piece, PieceReader, MAX_KNOWN_PIECES};
 use std::cmp::Reverse;
 use std::io::Write;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
@@ -106,8 +107,16 @@ impl<'a> KnownPieces<'a> {
         Self(known)
     }
 
-    pub(super) fn ids(&self) -> Vec<u64> {
-        self.0.iter().map(|piece| piece_id(piece)).collect()
+    /// Pieces that are already few and in order.
+    pub(super) fn of(pieces: &'a [Arc<[u8]>]) -> Self {
+        Self(pieces.iter().map(|piece| &piece[..]).collect())
+    }
+
+    fn ids(&self, page_id: &[u8; 16]) -> Vec<u64> {
+        self.0
+            .iter()
+            .map(|piece| piece_id(page_id, piece))
+            .collect()
     }
 }
 
@@ -115,6 +124,8 @@ pub(super) enum Output<'a> {
     Browser {
         local: &'a mut TcpStream,
         bar: String,
+        /// The pieces that went to the browser.
+        seen: Vec<Vec<u8>>,
     },
     Keep(Vec<StoredPiece>),
 }
@@ -140,6 +151,11 @@ impl<'a> PageWriter<'a> {
             size: 0,
             is_started: false,
         })
+    }
+
+    /// What the request `page_id` calls the pieces that the relay need not send.
+    pub(super) fn known_ids(&self, page_id: &[u8; 16]) -> Vec<u64> {
+        self.known.ids(page_id)
     }
 
     /// Whether the page goes to this device's storage instead of a browser.
@@ -177,12 +193,14 @@ impl<'a> PageWriter<'a> {
                 Piece::Bar => None,
             };
             match &mut self.output {
-                Output::Browser { local, bar } => {
+                Output::Browser { local, bar, seen } => {
                     if !std::mem::replace(&mut self.is_started, true) {
                         local.write_all(PAGE_HEAD.as_bytes()).await?;
                     }
-                    let content = content.as_deref().unwrap_or(bar.as_bytes());
-                    local.write_all(content).await?;
+                    local
+                        .write_all(content.as_deref().unwrap_or(bar.as_bytes()))
+                        .await?;
+                    seen.extend(content);
                 }
                 Output::Keep(kept) => kept.push(content),
             }
@@ -207,6 +225,14 @@ impl<'a> PageWriter<'a> {
             }
         }
         Ok(self.is_started)
+    }
+
+    /// What went to the browser, whether or not the page arrived whole.
+    pub(super) fn into_seen(self) -> Vec<Vec<u8>> {
+        match self.output {
+            Output::Browser { seen, .. } => seen,
+            Output::Keep(_) => Vec::new(),
+        }
     }
 
     /// The whole page, when it was to be kept.
