@@ -9,6 +9,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- Android: share a link to SkyMux and choose "Open in Express", or use Express pages on the home screen
+  when your server allows them.
 - Express pages: open `http://127.0.0.1:8080/` and type an address, and the relay loads that page on
   the ground and sends one small copy, text first. The relay can read pages opened this way, and
   only those, so it must be started with `--express-pages`.
