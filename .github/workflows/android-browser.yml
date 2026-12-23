@@ -82,7 +82,7 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n skymux -k "$SYSTEM_IMAGE" -d pixel_6
           trap 'tail -60 emulator.log' ERR
-          emulator -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 >emulator.log 2>&1 &
+          emulator -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -partition-size 8192 -gpu swiftshader_indirect -memory 4096 >emulator.log 2>&1 &
           sleep 5 && kill -0 $! # Stops here when the emulator can't start.
           timeout 420 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
           adb install mobile/android/app/build/outputs/apk/debug/app-debug.apk
