@@ -226,7 +226,7 @@ def judge(status, body):
 def reasons(log, start):
     """What the relay said since `start`, most frequent first, and where its log now ends."""
     said = log.read_text()
-    lines = re.findall(r" (?:DEBUG|WARN) (?!.*DIAG)(.*)", said[start:])
+    lines = re.findall(r" (?:DEBUG|WARN) (.*)", said[start:])
     counted = Counter(lines).most_common(4)
     return "; ".join(f"{line} (x{n})" if n > 1 else line for line, n in counted), len(said)
 
@@ -251,7 +251,6 @@ def main():
     rows, verdicts, seen = [], Counter(), len(log.read_text())
     try:
         for page in pages:
-            mark = len(log.read_text().splitlines()) if "mark" not in dir() else mark
             status, seconds, body = load(page_address(client, page))
             verdict, detail = judge(status, body)
             verdicts[verdict] += 1
@@ -262,10 +261,6 @@ def main():
             rows.append([page, verdict, f"{seconds:.1f} s", detail, searched, why])
             seen = len(log.read_text())
             print(" | ".join(rows[-1]), flush=True)
-            if any(x in page for x in ("bsky", "archive.org", "mastodon", "docsify")):  # DIAG
-                text = log.read_text()
-                print("\n".join("DIAG" + l.split("DIAG", 1)[1] for l in text.splitlines()[mark:] if "DIAG" in l), flush=True)
-            mark = len(log.read_text().splitlines())
             if status == 200:
                 name = re.sub(r"\W+", "-", page.split("//")[1])[:60].strip("-")
                 file = report / f"{name}.html"

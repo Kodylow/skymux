@@ -40,10 +40,11 @@ const QUIET_TIME: Duration = Duration::from_millis(500);
 const ENOUGH_CHARS: u64 = 600;
 /// How long a page with little text must stay the same, and load nothing, to be taken as finished.
 const SHORT_PAGE_TIME: Duration = Duration::from_millis(1500);
-/// Counts the text of a page, inside its web components too.
+/// Counts the text of a page that is not hidden, inside its web components too.
 const COUNT_TEXT: &str = "(function count(node) {
     if (node.nodeType === 3) return node.data.trim().length;
     if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(node.nodeName)) return 0;
+    if (node.nodeType === 1 && getComputedStyle(node).display === 'none') return 0;
     let sum = node.shadowRoot ? count(node.shadowRoot) : 0;
     for (const child of node.childNodes) sum += count(child);
     return sum;
@@ -276,8 +277,6 @@ impl Browser {
         let set_screen = "Emulation.setDeviceMetricsOverride";
         self.call(set_screen, screen(915)).await?;
         self.call("Page.enable", json!({})).await?;
-        self.call("Runtime.enable", json!({})).await?; // DIAG
-        self.call("Log.enable", json!({})).await?; // DIAG
         let everything = json!({ "patterns": [{ "urlPattern": "*" }] });
         self.call("Fetch.enable", everything).await?;
 
@@ -343,7 +342,7 @@ impl Visit<'_> {
         let mut text = (0, Instant::now());
         // When the page last asked for something or got it.
         let mut last_load = Instant::now();
-        let mut waiting: VecDeque<(String, BrowserRequest)> = VecDeque::new();
+        let mut waiting = VecDeque::new();
         let mut loading = FuturesUnordered::new();
         loop {
             while loading.len() < MAX_PARALLEL_REQUESTS {
@@ -351,19 +350,7 @@ impl Visit<'_> {
                     break;
                 };
                 let loader = self.loader.clone();
-                loading.push(async move {
-                    let what = format!("{} {}", request.method, request.url);
-                    let at = Instant::now();
-                    let r = loader.load_for_browser(request).await;
-                    tracing::debug!(
-                        "DIAG {:?} {} {} {:?}",
-                        r.as_ref().map(|r| r.status),
-                        r.as_ref().map_or(0, |r| r.body.len()),
-                        at.elapsed().as_millis(),
-                        what.chars().take(160).collect::<String>()
-                    );
-                    (id, r)
-                });
+                loading.push(async move { (id, loader.load_for_browser(request).await) });
             }
             let until = match (loaded, loading.is_empty()) {
                 _ if counting.is_some() => end,
@@ -422,10 +409,6 @@ impl Visit<'_> {
                                 Decision::GiveImage => self.give_image(id).await?,
                                 Decision::Refuse => self.answer(id, None).await?,
                             }
-                        }
-                        Some(m @ ("Runtime.exceptionThrown" | "Log.entryAdded" | "Runtime.consoleAPICalled")) => {
-                            let text: String = message["params"].to_string().chars().take(500).collect();
-                            tracing::debug!("DIAG {m} {text}");
                         }
                         _ => {}
                     }

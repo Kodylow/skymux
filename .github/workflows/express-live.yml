@@ -43,7 +43,7 @@ jobs:
       - name: Open the pages
         if: ${{ !cancelled() }}
         run: |
-          ./eval/express_live.py target/quick-release/skymux "$SHELL_PATH" "$RUNNER_TEMP/report" https://bsky.app/profile/bsky.app https://archive.org/details/texts https://medium.com/ https://mastodon.social/explore https://news.ycombinator.com/ # DIAG
+          ./eval/express_live.py target/quick-release/skymux "$SHELL_PATH" "$RUNNER_TEMP/report"
           cat "$RUNNER_TEMP/report/report.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

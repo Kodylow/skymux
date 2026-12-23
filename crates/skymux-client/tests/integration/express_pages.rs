@@ -62,7 +62,7 @@ async fn start_site() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
                         "text/html",
                         &b"<body><p>Shop</p><form action=/find-it?old=1><input name=q></form></body>"[..],
                     ),
-                    "/find-it?q=red+shoes" => ("text/html", &b"<body><p>Two red shoes</p></body>"[..]),
+                    "/find-it" if path.ends_with("?q=red+shoes") => ("text/html", &b"<body><p>Two red shoes</p></body>"[..]),
                     "/long" => ("text/html", long_text().as_bytes()),
                     _ => ("text/plain", &b"plain"[..]),
                 };
