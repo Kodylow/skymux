@@ -224,7 +224,6 @@ impl TcpStack {
                 stack: self.clone(),
                 handle,
                 finished: AtomicBool::new(false),
-                replied: Arc::default(),
             })),
             destination,
         })
@@ -296,8 +295,6 @@ struct Connection {
     handle: SocketHandle,
     /// The stream was closed in an orderly way, not abandoned.
     finished: AtomicBool,
-    /// The app has been sent something.
-    replied: Arc<AtomicBool>,
 }
 
 impl Connection {
@@ -323,13 +320,6 @@ impl Drop for Connection {
 pub(crate) struct TunStream(Arc<Connection>);
 pub(crate) struct TunReader(Arc<Connection>);
 pub(crate) struct TunWriter(Arc<Connection>);
-
-impl TunStream {
-    /// Turns true once the app has been sent something. Outlives the stream.
-    pub(crate) fn replied(&self) -> Arc<AtomicBool> {
-        self.0.replied.clone()
-    }
-}
 
 impl AppStream for TunStream {
     type Reader = TunReader;
@@ -393,7 +383,6 @@ impl AsyncWrite for TunWriter {
             Poll::Ready(Ok(socket.send_slice(data).unwrap_or(0)))
         });
         if ready.is_ready() {
-            self.0.replied.store(true, Ordering::Relaxed);
             self.0.stack.work.notify_one();
         }
         ready

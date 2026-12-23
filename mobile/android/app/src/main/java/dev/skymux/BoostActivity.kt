@@ -55,7 +55,7 @@ class BoostActivity : Page() {
 
     override fun onStart() {
         super.onStart()
-        BoostSetup.listen(::render)
+        BoostSetup.listen(this, ::render)
         if (section == Section.WAITING && checkOnReturn) {
             checkOnReturn = false
             BoostSetup.checkPurchase(this, quiet = true)
@@ -63,7 +63,7 @@ class BoostActivity : Page() {
     }
 
     override fun onStop() {
-        BoostSetup.stopListening()
+        BoostSetup.stopListening(this)
         super.onStop()
     }
 

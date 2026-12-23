@@ -12,8 +12,11 @@ public enum SkyMuxNetworkCondition: Equatable {
 }
 
 public protocol SkyMuxNetworkChecking {
-    /// Completes on the main queue.
+    /// What the Wi-Fi does without SkyMux. Completes on the main queue.
     func check(completion: @escaping (SkyMuxNetworkCondition) -> Void)
+    /// Whether a page loads the way other apps load theirs while SkyMux is on. Completes on the
+    /// main queue.
+    func loadPageThroughSkyMux(completion: @escaping (Bool) -> Void)
 }
 
 /// Loads the page iOS itself uses to spot sign-in pages. It skips the tunnel (see
@@ -28,6 +31,17 @@ public final class SkyMuxNetworkCheck: SkyMuxNetworkChecking {
         let request = URLRequest(url: Self.pageURL, cachePolicy: .reloadIgnoringLocalCacheData)
         SkyMuxHTTP.send(request, timeout: 10) { status, body in
             completion(Self.interpret(status: status, body: body))
+        }
+    }
+
+    // Not one of `SkyMuxTunnelSettings.bypassHosts`, so it goes through the tunnel's proxy.
+    static let securePageURL = URL(string: "https://www.apple.com/library/test/success.html")!
+
+    public func loadPageThroughSkyMux(completion: @escaping (Bool) -> Void) {
+        let request = URLRequest(url: Self.securePageURL, cachePolicy: .reloadIgnoringLocalCacheData)
+        SkyMuxHTTP.send(request, timeout: 10) { status, _ in
+            // Only Apple can answer over HTTPS, so any answer proves that pages load.
+            completion(status != nil)
         }
     }
 

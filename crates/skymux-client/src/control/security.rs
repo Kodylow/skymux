@@ -542,6 +542,8 @@ mod tests {
                 target_carriers: 1,
                 live_carriers: 1,
                 healthy_carriers: 1,
+                active_streams: 0,
+                unanswered_streams: 0,
                 total_streams_opened: 0,
                 blackhole_evictions: 0,
                 hedged_failovers: 0,

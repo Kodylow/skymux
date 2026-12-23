@@ -2,8 +2,8 @@
 import PackageDescription
 
 // The app, the tunnel extension and these tests all compile the same files in this folder.
-// PacketTunnelProvider.swift needs the Rust library and SkyMuxApp.swift holds @main, so
-// test-ios-validation.sh type-checks those two against the iOS SDK instead.
+// PacketTunnelProvider.swift needs the Rust library, SkyMuxApp.swift holds @main and ExpressAction
+// exists only on iOS, so test-ios-validation.sh type-checks those against the iOS SDK instead.
 let package = Package(
     name: "SkyMuxIOSCore",
     platforms: [
@@ -21,6 +21,7 @@ let package = Package(
             name: "SkyMuxIOSCore",
             path: ".",
             exclude: [
+                "ExpressAction",
                 "FFIModule",
                 "HostApp-Info.plist",
                 "HostApp.entitlements",

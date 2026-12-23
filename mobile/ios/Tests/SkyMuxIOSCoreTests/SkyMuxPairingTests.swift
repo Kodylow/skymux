@@ -50,7 +50,11 @@ final class SkyMuxPairingTests: XCTestCase {
             )
         )
         let failures: [(Int?, String, SkyMuxPairingError)] = [
-            (401, #"{"ok":false,"error":"Invalid or expired pairing code"}"#, .codeRejected),
+            (401, #"{"ok":false,"error":"No such code","reason":"unknown"}"#, .codeRefused(.unknown)),
+            (401, #"{"ok":false,"error":"Too late","reason":"expired"}"#, .codeRefused(.expired)),
+            (401, #"{"ok":false,"error":"Used","reason":"used"}"#, .codeRefused(.used)),
+            (401, #"{"ok":false,"error":"Cancelled","reason":"cancelled"}"#, .codeRefused(.cancelled)),
+            (429, #"{"ok":false,"error":"Too many attempts"}"#, .tooManyAttempts),
             (302, "", .wifiSignInNeeded),
             (nil, "", .unreachable(host: "relay.example.com")),
             (200, "<html>Welcome aboard</html>", .notASkyMuxServer(host: "relay.example.com")),

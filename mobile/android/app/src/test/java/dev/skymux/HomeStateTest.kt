@@ -46,8 +46,9 @@ class HomeStateTest {
     @Test
     fun boostThatNeverConnectsStopsSayingConnecting() {
         assertEquals(HomeState.CONNECTING, at(0.0, boost(0)))
-        assertEquals(HomeState.CONNECTING, at(19.0, boost(0)))
-        assertEquals(HomeState.BOOST_FAILED, at(20.0, boost(0)))
+        assertEquals(HomeState.CONNECTING, at(7.0, boost(0)))
+        assertEquals(HomeState.CONNECTING, at(9.0, boost(0), pages = Pages.UNKNOWN))
+        assertEquals(HomeState.WITHOUT_BOOST, at(10.0, boost(0)))
         assertEquals(HomeState.BOOST, at(21.0, boost(1)))
     }
 
@@ -56,9 +57,20 @@ class HomeStateTest {
         assertEquals(HomeState.BOOST, at(0.0, boost(8)))
         assertEquals(HomeState.BOOST, at(10.0, boost(0)))
         assertEquals(HomeState.BOOST, at(11.0, boost(0)))
-        assertEquals(HomeState.RECONNECTING, at(12.0, boost(0)))
+        assertEquals(HomeState.RECONNECTING, at(12.0, boost(0), pages = Pages.UNKNOWN))
         assertEquals(HomeState.BOOST, at(13.0, boost(3)))
         assertEquals("a new drop gets its own two seconds", HomeState.BOOST, at(14.0, boost(0)))
+    }
+
+    @Test
+    fun aServerThatGoesAwayIsNotCalledOffline() {
+        assertEquals(HomeState.BOOST, at(0.0, boost(8)))
+        assertEquals(HomeState.BOOST, at(1.0, boost(0), pages = Pages.UNKNOWN))
+        assertEquals(HomeState.WITHOUT_BOOST, at(4.0, boost(0)))
+        assertEquals(HomeState.WITHOUT_BOOST, at(400.0, boost(0)))
+        assertEquals(HomeState.NO_INTERNET, at(401.0, boost(0), pages = Pages.NO_INTERNET))
+        assertEquals(HomeState.STUCK, at(402.0, boost(0), pages = Pages.STUCK))
+        assertEquals(HomeState.BOOST, at(403.0, boost(2)))
     }
 
     @Test
@@ -83,7 +95,7 @@ class HomeStateTest {
         assertEquals(HomeState.NO_INTERNET, at(3.0, boost(0), internet = Internet.NONE))
         assertEquals(HomeState.NO_INTERNET, at(300.0, boost(0), internet = Internet.NONE))
         assertEquals(HomeState.BOOST, at(301.0, boost(0)))
-        assertEquals(HomeState.RECONNECTING, at(304.0, boost(0)))
+        assertEquals(HomeState.RECONNECTING, at(304.0, boost(0), pages = Pages.UNKNOWN))
     }
 
     @Test

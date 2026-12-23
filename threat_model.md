@@ -43,6 +43,9 @@ mode from `SKYMUX_MODE`/deployment env:
   operator token; rotate it and pair them again.
 - **Pass codes** (`SKYMUX-…`) — bearer credentials for the paid relay. The relay
   stores only a SHA-256 hash.
+- **Session ids** — 128 random bits that each running client sends on all its carriers, after
+  signing in and inside TLS. A signed-in caller who knows another device's id could take over or
+  end its streams, so the id is never logged and the relay never tells it to anyone.
 - **Problem reports** — what people send from the apps, scrubbed of credentials and
   stored without the sender's address. Kept in PostgreSQL when `DATABASE_URL` is set,
   otherwise in memory. Deleted after 30 days, and only the 500 newest are kept.
@@ -78,6 +81,11 @@ mode from `SKYMUX_MODE`/deployment env:
   bearer token plus TLS for the control API.
 - **Web page or app → `skymux://` links** — anyone can open one. The app only
   fills in a form from it, and the person decides whether to continue.
+- **Web page → browser in the Android app** — pages run in Android System WebView. The app adds no
+  JavaScript bridge, and pages can't reach its files. The app asks each page for its links, and a
+  page can answer anything, so the app loads only https addresses on the same site. Cookies, history
+  and stored files are cleared when the browser closes, and page addresses are kept out of the logs
+  that problem reports include.
 - **Web page → read-ahead extension** — every page can choose its links, so a page can make
   the browser load another page of the same site, which it could already do itself. The
   extension takes nothing else from a page, never runs its code, and reads only the byte
@@ -205,14 +213,19 @@ not tunnels, to others.
 
 Request sizes, connection counts and the total time to send a request are bounded.
 Unauthenticated callers still share the relay's connection cap with signed-in users.
+When a device disappears, its streams stay open for 60 seconds so that it can continue them.
+Each session keeps at most about 64 MiB of unacknowledged data and the same number of streams per
+carrier as while connected.
 
 ## Known Gaps
 
 - The read-ahead extension loads links before a person clicks them. It skips addresses and labels
   that suggest an action, but a site that changes something on a plain, innocent-looking link would
   be triggered.
-- The mTLS relay still backs off by address alone, so someone on the same cabin Wi-Fi
-  can keep other devices from connecting by sending junk handshakes.
+- The mTLS relay does not slow down failed handshakes, because that would lock out everyone at the
+  same address. Each address can have 32 unfinished ones, and a newer one ends the oldest. A
+  flood of junk handshakes still costs the relay processor time, and a fast enough one can push out
+  a neighbor's handshake.
 - mTLS client certificates cannot be revoked individually, and generated certificates
   effectively never expire. Losing one means generating a new CA.
 - Direct Mode never connects to this device. It does follow a site name to a private address on

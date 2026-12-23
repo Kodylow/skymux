@@ -1,34 +1,27 @@
-use crate::auth::{IpAuthRateLimiter, WindowCounter};
+use crate::auth::{Handshakes, WindowCounter};
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::{edge_error_frame, run_edge_request, OriginFetcher};
 use crate::express::{self, Owner};
 use crate::origin::EdgeUpstream;
-use crate::stream::{
-    run_target_stream, InteractiveRegistry, StreamFlow, StreamHandle, UpstreamMsg,
-};
+use crate::session::{Membership, Opened, Sessions};
+use crate::stream::run_target_stream;
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use rustls::ServerConfig;
 use skymux_net::{tune_tcp_stream, HostCongestionControl};
-use skymux_proto::express::ExpressReply;
-use skymux_proto::flow::RECV_QUEUE_FRAMES;
-use skymux_proto::{
-    read_frame, write_frame, Frame, FrameType, BULK_QUEUE_FRAMES, HEADER_LEN, PROTO_MAGIC,
-};
-use std::collections::HashMap;
+use skymux_proto::{read_frame, write_frame, Frame, FrameType, HEADER_LEN, PROTO_MAGIC};
 use std::net::SocketAddr;
-use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, Mutex, Semaphore};
+use tokio::sync::{mpsc, Semaphore};
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
-/// Bytes gathered before the carrier writer hands them to the transport.
-const WRITE_BATCH_LEN: usize = 192 * 1024;
+/// Edge responses waiting to be written.
+const EDGE_QUEUE_FRAMES: usize = 64;
 /// Carrier read buffer. TLS yields at most one 16 KiB record per read.
 const READ_BUFFER_LEN: usize = 32 * 1024;
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
@@ -107,28 +100,10 @@ impl FramePacer {
     }
 }
 
-async fn send_frame_bounded(
-    tx: &mpsc::Sender<Frame>,
-    frame: Frame,
-    timeout: Duration,
-) -> Result<()> {
-    if timeout.is_zero() {
-        tx.send(frame)
-            .await
-            .map_err(|_| anyhow!("carrier writer closed"))
-    } else {
-        match tokio::time::timeout(timeout, tx.send(frame)).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(_)) => Err(anyhow!("carrier writer closed")),
-            Err(_) => Err(anyhow!("carrier evicted: write backpressure timeout")),
-        }
-    }
-}
-
 /// Tells a client that it speaks another protocol version, so that it can say so.
 async fn reject_version<S>(
     mut rd: impl AsyncRead + Unpin,
-    mut wr: tokio::io::WriteHalf<S>,
+    wr: tokio::io::WriteHalf<S>,
     magic: [u8; 4],
     zero_knowledge: bool,
 ) -> Result<()>
@@ -139,16 +114,29 @@ where
         warn!(client = %magic.escape_ascii(), relay = %PROTO_MAGIC.escape_ascii(), "client speaks another protocol version");
     }
     let reply = Frame::new(FrameType::WrongVersion, 0, Bytes::from_static(PROTO_MAGIC));
-    // Closing with unread input would reset the connection and could destroy the reply.
+    say_goodbye(&mut rd, wr, &reply).await;
+    Err(anyhow!("client speaks another protocol version"))
+}
+
+/// Sends a last frame and hangs up.
+async fn say_goodbye<S>(
+    rd: &mut (impl AsyncRead + Unpin),
+    mut wr: tokio::io::WriteHalf<S>,
+    frame: &Frame,
+) where
+    S: AsyncRead + AsyncWrite,
+{
+    // Closing with unread input would reset the connection and could destroy the frame.
     let _ = tokio::time::timeout(Duration::from_secs(5), async {
-        write_frame(&mut wr, &reply).await?;
+        write_frame(&mut wr, frame).await?;
         wr.shutdown().await?;
-        tokio::io::copy(&mut rd, &mut tokio::io::sink()).await?;
+        tokio::io::copy(rd, &mut tokio::io::sink()).await?;
         anyhow::Ok(())
     })
     .await;
-    Err(anyhow!("client speaks another protocol version"))
 }
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Result<()> {
     let listener = TcpListener::bind(&config.listen_addr).await?;
@@ -169,8 +157,8 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
     ));
     let max_connections = config.effective_max_connections();
     let conn_sem = Arc::new(Semaphore::new(max_connections));
-    let auth_limiter = Arc::new(IpAuthRateLimiter::from_config(&config));
-    let interactive = InteractiveRegistry::default();
+    let handshakes = Arc::new(Handshakes::default());
+    let sessions = Arc::new(Sessions::default());
     let config = Arc::new(config);
 
     info!(
@@ -182,18 +170,6 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
 
     loop {
         let (tcp, peer) = accept_carrier(&listener).await;
-        let peer_ip = peer.ip();
-        if let Err(retry_after) = auth_limiter.check(peer_ip).await {
-            if !config.zero_knowledge {
-                warn!(
-                    %peer,
-                    retry_after_ms = retry_after.as_millis() as u64,
-                    "mTLS carrier dropped: IP in auth failure backoff"
-                );
-            }
-            drop(tcp);
-            continue;
-        }
         let Ok(conn_permit) = conn_sem.clone().try_acquire_owned() else {
             if !config.zero_knowledge {
                 warn!(
@@ -209,11 +185,8 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
         let edge_tls = edge_tls.clone();
         let config = config.clone();
         let dns_cache = dns_cache.clone();
-        let auth_limiter = auth_limiter.clone();
-        let client = Client {
-            active_interactive: interactive.for_client(peer_ip),
-            owner: Owner::new(None),
-        };
+        let handshake = handshakes.begin(peer.ip());
+        let sessions = sessions.clone();
 
         tokio::spawn(async move {
             let _conn_permit = conn_permit;
@@ -221,57 +194,40 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
             if !config.zero_knowledge {
                 debug!(%peer, cc = %tune.congestion_control, mss = tune.mss_applied, "carrier TCP accepted");
             }
-            match tokio::time::timeout(Duration::from_secs(12), acceptor.accept(tcp)).await {
+            let accepted = tokio::select! {
+                accepted = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)) => accepted,
+                () = handshake.evicted() => {
+                    if !config.zero_knowledge {
+                        debug!(%peer, "mTLS handshake ended: too many unfinished ones at this address");
+                    }
+                    return;
+                }
+            };
+            drop(handshake);
+            let ended = match accepted {
                 Ok(Ok(tls)) => {
-                    auth_limiter.record_success(peer_ip).await;
-                    if let Err(e) =
-                        handle_carrier(tls, edge_tls, config.clone(), dns_cache, client).await
-                    {
-                        if !config.zero_knowledge {
-                            debug!(%peer, error = %e, "carrier ended");
-                        }
-                    }
+                    handle_carrier(tls, edge_tls, config.clone(), dns_cache, sessions, None).await
                 }
-                Ok(Err(e)) => {
-                    let backoff = auth_limiter.record_failure(peer_ip).await;
-                    if !config.zero_knowledge {
-                        warn!(
-                            %peer,
-                            error = %e,
-                            backoff_ms = backoff.map(|d| d.as_millis() as u64),
-                            "mTLS handshake rejected"
-                        );
-                    }
-                }
-                Err(_) => {
-                    let backoff = auth_limiter.record_failure(peer_ip).await;
-                    if !config.zero_knowledge {
-                        warn!(
-                            %peer,
-                            backoff_ms = backoff.map(|d| d.as_millis() as u64),
-                            "mTLS handshake timed out"
-                        );
-                    }
+                Ok(Err(e)) => Err(anyhow!("mTLS handshake rejected: {e}")),
+                Err(_) => Err(anyhow!("mTLS handshake timed out")),
+            };
+            if let Err(e) = ended {
+                if !config.zero_knowledge {
+                    debug!(%peer, error = %e, "carrier ended");
                 }
             }
         });
     }
 }
 
-/// Who is at the other end of a carrier.
-#[derive(Clone)]
-pub(crate) struct Client {
-    /// Loading streams of everyone at the client's address.
-    pub(crate) active_interactive: Arc<AtomicUsize>,
-    pub(crate) owner: Owner,
-}
-
+/// `pass_hash` tells who is at the other end, if they came with a pass.
 pub(crate) async fn handle_carrier<S>(
     stream: S,
     edge_tls: Arc<EdgeUpstream>,
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
-    client: Client,
+    sessions: Arc<Sessions>,
+    pass_hash: Option<String>,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -284,71 +240,62 @@ where
         return reject_version(rd, wr, magic, config.zero_knowledge).await;
     }
 
-    let (hi_tx, mut hi_rx) = mpsc::channel::<Frame>(256);
-    let (lo_tx, mut lo_rx) = mpsc::channel::<Frame>(BULK_QUEUE_FRAMES);
-    let prio = config.priority_scheduling;
     let io_timeout = config.carrier_idle_timeout;
+    let first = read_frame_within(&mut rd, io_timeout).await?;
+    let membership = if first.frame_type == FrameType::Join {
+        match sessions.join(first.parse_join()?, &config) {
+            Some(membership) => membership,
+            None => {
+                let lost = Frame::new(FrameType::SessionLost, 0, Bytes::new());
+                say_goodbye(&mut rd, wr, &lost).await;
+                return Err(anyhow!("device resumed a session this relay does not know"));
+            }
+        }
+    } else {
+        Membership::private(&config)
+    };
+    let session = membership.session.clone();
+    let outbox = session.outbox.clone();
+    let lane = membership.lane;
+    let owner = pass_hash.map_or(Owner::Session(session.number), Owner::Pass);
 
-    let writer_task = tokio::spawn(async move {
-        loop {
-            let frame = if prio {
-                // Strict biased priority: hi_rx is bounded to control + first 16 KiB per stream,
-                // guaranteeing one-way hi_tx -> lo_tx transitions preserve strict per-stream FIFO.
-                tokio::select! {
-                    biased;
-                    Some(f) = hi_rx.recv() => f,
-                    Some(f) = lo_rx.recv() => f,
-                    else => break,
-                }
-            } else {
-                tokio::select! {
-                    Some(f) = lo_rx.recv() => f,
-                    Some(f) = hi_rx.recv() => f,
-                    else => break,
-                }
-            };
+    let writing = outbox.clone();
+    let mut writer_task = tokio::spawn(async move {
+        let mut frames = Vec::new();
+        while writing.next(lane, &mut frames).await {
             let write_batch = async {
                 // Dropped after the flush, so an idle carrier holds no write buffer.
-                let mut batch = Vec::with_capacity(HEADER_LEN + frame.payload.len());
-                write_frame(&mut batch, &frame).await?;
-                let mut coalesced = 0;
-                while coalesced < 32 {
-                    if batch.len() >= WRITE_BATCH_LEN {
-                        wr.write_all(&batch).await?;
-                        batch.clear();
-                    }
-                    let next = if prio {
-                        hi_rx.try_recv().ok().or_else(|| lo_rx.try_recv().ok())
-                    } else {
-                        lo_rx.try_recv().ok().or_else(|| hi_rx.try_recv().ok())
-                    };
-                    match next {
-                        Some(nf) => {
-                            write_frame(&mut batch, &nf).await?;
-                            coalesced += 1;
-                        }
-                        None => break,
-                    }
+                let len = frames.iter().map(|f| HEADER_LEN + f.payload.len()).sum();
+                let mut batch = Vec::with_capacity(len);
+                for frame in frames.drain(..) {
+                    write_frame(&mut batch, &frame).await?;
                 }
                 wr.write_all(&batch).await?;
                 wr.flush().await?;
                 Ok::<(), anyhow::Error>(())
             };
-            let write_ok = if io_timeout.is_zero() {
-                write_batch.await.is_ok()
+            let written = if io_timeout.is_zero() {
+                write_batch.await
             } else {
-                matches!(
-                    tokio::time::timeout(io_timeout, write_batch).await,
-                    Ok(Ok(()))
-                )
+                tokio::time::timeout(io_timeout, write_batch)
+                    .await
+                    .unwrap_or_else(|_| Err(anyhow!("write backpressure timeout")))
             };
-            if !write_ok {
+            if written.is_err() {
                 break;
             }
         }
     });
 
-    let streams: Arc<Mutex<HashMap<u32, StreamHandle>>> = Arc::new(Mutex::new(HashMap::new()));
+    // Edge responses belong to this carrier.
+    let (edge_tx, mut edge_rx) = mpsc::channel::<Frame>(EDGE_QUEUE_FRAMES);
+    let edge_out = outbox.clone();
+    let edge_forward = tokio::spawn(async move {
+        while let Some(frame) = edge_rx.recv().await {
+            edge_out.send_on(lane, frame);
+        }
+    });
+
     let edge_sem = Arc::new(Semaphore::new(
         config.effective_max_edge_requests_per_carrier(),
     ));
@@ -358,162 +305,96 @@ where
         upstream: edge_tls,
     };
     let mut edge_tasks = tokio::task::JoinSet::new();
-    let mut stream_tasks = tokio::task::JoinSet::new();
     let mut ping_limiter = WindowCounter::new(config.max_pings_per_sec);
     let mut frame_pacer = FramePacer::new(config.max_frames_per_sec);
 
-    let res = async {
+    let mut first = (first.frame_type != FrameType::Join).then_some(first);
+    let reader = async {
         loop {
-            let frame = if io_timeout.is_zero() {
-                read_frame(&mut rd).await?
-            } else {
-                match tokio::time::timeout(io_timeout, read_frame(&mut rd)).await {
-                    Ok(res) => res?,
-                    Err(_) => return Err(anyhow!("carrier evicted: idle read timeout")),
-                }
+            let frame = match first.take() {
+                Some(frame) => frame,
+                None => read_frame_within(&mut rd, io_timeout).await?,
             };
+            outbox.count_received(lane, &frame);
             frame_pacer.admit().await;
             match frame.frame_type {
                 FrameType::Ping => {
                     if !ping_limiter.check_and_increment() {
                         return Err(anyhow!("carrier evicted: ping flood limit exceeded"));
                     }
-                    send_frame_bounded(&hi_tx, Frame::pong(frame.payload), io_timeout).await?;
+                    outbox.send_on(lane, Frame::pong(frame.payload));
                 }
+                FrameType::Join => return Err(anyhow!("carrier joined a session too late")),
+                FrameType::Ack => outbox.acknowledge(frame.stream_id, frame.offset),
+                FrameType::LaneClosed => outbox.lane_closed(frame.stream_id, frame.offset),
+                FrameType::LaneStalled => outbox.lane_stalled(frame.stream_id, frame.offset),
                 FrameType::WindowUpdate => {
-                    if let Some(credit) = Frame::parse_window_update(&frame.payload) {
-                        if let Some(h) = streams.lock().await.get(&frame.stream_id) {
-                            h.flow.send_credit.grant(credit);
-                        }
+                    if let Some(stream) = session.get(frame.stream_id) {
+                        stream.send.allow(frame.offset);
                     }
                 }
                 FrameType::Open => {
                     let sid = frame.stream_id;
-                    let (host, port) = match Frame::parse_open(&frame.payload) {
-                        Ok(hp) => hp,
-                        Err(_) => {
-                            send_frame_bounded(
-                                &hi_tx,
-                                Frame::new(FrameType::Rst, sid, Bytes::new()),
-                                io_timeout,
-                            )
-                            .await?;
-                            continue;
-                        }
+                    let open = frame.parse_open().ok();
+                    let opened = match &open {
+                        Some(open) => session.open(sid, open.limit, &config),
+                        None => Opened::Refused,
                     };
-                    while stream_tasks.try_join_next().is_some() {}
-                    let mut map = streams.lock().await;
-                    if map.len() >= config.max_streams_per_carrier {
-                        drop(map);
-                        send_frame_bounded(
-                            &hi_tx,
-                            Frame::new(FrameType::Rst, sid, Bytes::new()),
-                            io_timeout,
-                        )
-                        .await?;
+                    match (opened, open) {
+                        // Frames that follow at once wait in the stream while it connects.
+                        (Opened::New(stream), Some(open)) => {
+                            let work = run_target_stream(
+                                stream,
+                                open.host,
+                                open.port,
+                                config.clone(),
+                                dns_cache.clone(),
+                            );
+                            session.run(sid, work);
+                        }
+                        (Opened::Refused, _) => outbox.send(Frame::rst(sid)),
+                        _ => {}
+                    }
+                }
+                FrameType::Data | FrameType::Fin => {
+                    let sid = frame.stream_id;
+                    let Some(stream) = session.get(sid) else {
+                        // One answer for each stream, however much was sent on it.
+                        if !session.has_ended(sid) {
+                            session.end(sid);
+                            outbox.send(Frame::rst(sid));
+                        }
                         continue;
-                    }
-                    // Pre-register bounded channel synchronously so pipelined 0-RTT ClientHello frames queue safely
-                    let (up_tx, up_rx) = mpsc::channel::<UpstreamMsg>(RECV_QUEUE_FRAMES);
-                    let flow = StreamFlow::new();
-
-                    let cfg = config.clone();
-                    let dns = dns_cache.clone();
-                    let hi = hi_tx.clone();
-                    let lo = lo_tx.clone();
-                    let map_ref = streams.clone();
-                    let inter_ref = client.active_interactive.clone();
-
-                    let task_flow = flow.clone();
-                    let abort = stream_tasks.spawn(async move {
-                        run_target_stream(
-                            sid, host, port, up_rx, cfg, dns, hi, lo, map_ref, inter_ref, task_flow,
-                        )
-                        .await;
-                    });
-                    let handle = StreamHandle {
-                        tx: up_tx,
-                        abort,
-                        flow,
                     };
-                    if let Some(prev) = map.insert(sid, handle) {
-                        prev.abort.abort();
-                    }
-                    drop(map);
-                }
-                FrameType::Data => {
-                    let target = streams
-                        .lock()
-                        .await
-                        .get(&frame.stream_id)
-                        .map(|h| (h.tx.clone(), h.flow.recv_window.clone()));
-                    if let Some((tx, recv_window)) = target {
-                        // Credit bounds the queue, so a full one means the client ignored it.
-                        let within_window = recv_window.receive(frame.payload.len());
-                        let queued = tx.try_send(UpstreamMsg::Data(frame.payload)).is_ok();
-                        if !(within_window && queued) {
-                            if let Some(h) = streams.lock().await.remove(&frame.stream_id) {
-                                h.abort.abort();
-                            }
-                            send_frame_bounded(
-                                &hi_tx,
-                                Frame::new(FrameType::Rst, frame.stream_id, Bytes::new()),
-                                io_timeout,
-                            )
-                            .await?;
-                        }
+                    let taken = if frame.frame_type == FrameType::Data {
+                        stream.recv.data(frame.offset, frame.payload)
+                    } else {
+                        stream.recv.fin(frame.offset)
+                    };
+                    if taken.is_err() {
+                        session.end(sid);
+                        outbox.send(Frame::rst(sid));
                     }
                 }
-                FrameType::Fin => {
-                    let target = streams
-                        .lock()
-                        .await
-                        .get(&frame.stream_id)
-                        .map(|h| h.tx.clone());
-                    if let Some(tx) = target {
-                        if tx.try_send(UpstreamMsg::Fin).is_err() {
-                            if let Some(h) = streams.lock().await.remove(&frame.stream_id) {
-                                h.abort.abort();
-                            }
-                            send_frame_bounded(
-                                &hi_tx,
-                                Frame::new(FrameType::Rst, frame.stream_id, Bytes::new()),
-                                io_timeout,
-                            )
-                            .await?;
-                        }
-                    }
-                }
-                FrameType::Rst => {
-                    if let Some(h) = streams.lock().await.remove(&frame.stream_id) {
-                        h.abort.abort();
-                    }
-                }
+                FrameType::Rst => session.end(frame.stream_id),
                 FrameType::EdgeReq => {
                     let sid = frame.stream_id;
                     if config.zero_knowledge {
-                        send_frame_bounded(
-                            &hi_tx,
-                            Frame::new(FrameType::Rst, sid, Bytes::new()),
-                            io_timeout,
-                        )
-                        .await?;
+                        outbox.send_on(lane, Frame::rst(sid));
                         continue;
                     }
                     // Reap completed Edge workers so JoinSet never accumulates finished handles.
                     while edge_tasks.try_join_next().is_some() {}
                     let Ok(edge_permit) = edge_sem.clone().try_acquire_owned() else {
-                        send_frame_bounded(
-                            &hi_tx,
+                        outbox.send_on(
+                            lane,
                             edge_error_frame(sid, 503, "too many concurrent edge requests"),
-                            io_timeout,
-                        )
-                        .await?;
+                        );
                         continue;
                     };
                     let payload = frame.payload;
                     let origin = origin.clone();
-                    let hi = hi_tx.clone();
+                    let hi = edge_tx.clone();
                     edge_tasks.spawn(async move {
                         let _edge_permit = edge_permit;
                         run_edge_request(sid, payload, origin, hi).await;
@@ -521,36 +402,18 @@ where
                 }
                 FrameType::ExpressReq => {
                     let sid = frame.stream_id;
-                    let mut map = streams.lock().await;
-                    let refusal = if !config.express_pages {
-                        Some(ExpressReply::TurnedOff)
-                    } else {
-                        (map.len() >= config.max_streams_per_carrier).then(express::too_busy)
-                    };
-                    if let Some(reply) = refusal {
-                        drop(map);
-                        send_frame_bounded(&hi_tx, express::reply_frame(sid, &reply), io_timeout)
-                            .await?;
-                        continue;
-                    }
-                    while stream_tasks.try_join_next().is_some() {}
-                    // The client sends nothing more on this stream, so its queue has no reader.
-                    let (tx, _) = mpsc::channel(1);
-                    let flow = StreamFlow::new();
-                    let lane = express::Lane {
-                        sid,
-                        hi_tx: hi_tx.clone(),
-                        lo_tx: lo_tx.clone(),
-                        credit: flow.send_credit.clone(),
-                        owner: client.owner.clone(),
-                    };
-                    let (origin, map_ref) = (origin.clone(), streams.clone());
-                    let abort = stream_tasks.spawn(async move {
-                        lane.run(frame.payload, origin).await;
-                        map_ref.lock().await.remove(&sid);
-                    });
-                    if let Some(prev) = map.insert(sid, StreamHandle { tx, abort, flow }) {
-                        prev.abort.abort();
+                    match session.open(sid, frame.offset, &config) {
+                        Opened::New(stream) => {
+                            let work = express::serve(
+                                stream,
+                                frame.payload,
+                                origin.clone(),
+                                owner.clone(),
+                            );
+                            session.run(sid, work);
+                        }
+                        Opened::Refused => outbox.send(Frame::rst(sid)),
+                        Opened::Known => {}
                     }
                 }
                 _ => {}
@@ -558,17 +421,33 @@ where
         }
         #[allow(unreachable_code)]
         Ok::<(), anyhow::Error>(())
-    }
-    .await;
+    };
+    let res = tokio::select! {
+        res = reader => res,
+        // The connection broke, or the device gave up on this carrier.
+        _ = &mut writer_task => Err(anyhow!("carrier writer ended")),
+    };
 
-    streams.lock().await.clear();
-    // Cancel and join all in-flight stream & Edge workers before returning so sockets,
-    // buffers, and permits are reclaimed before the carrier connection permit is released.
-    stream_tasks.abort_all();
-    while stream_tasks.join_next().await.is_some() {}
+    // Streams stay in the session for the device's other carriers.
+    drop(membership);
+    // Cancel and join all in-flight Edge workers before returning so sockets, buffers, and
+    // permits are reclaimed before the carrier connection permit is released.
+    edge_forward.abort();
     edge_tasks.abort_all();
     while edge_tasks.join_next().await.is_some() {}
     writer_task.abort();
-    let _ = writer_task.await;
+    if !writer_task.is_finished() {
+        let _ = writer_task.await;
+    }
     res
+}
+
+/// Reads the next frame. A `timeout` of zero waits forever.
+async fn read_frame_within(rd: &mut (impl AsyncRead + Unpin), timeout: Duration) -> Result<Frame> {
+    if timeout.is_zero() {
+        return read_frame(rd).await;
+    }
+    tokio::time::timeout(timeout, read_frame(rd))
+        .await
+        .map_err(|_| anyhow!("carrier evicted: idle read timeout"))?
 }

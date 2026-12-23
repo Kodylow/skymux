@@ -20,8 +20,9 @@ SkyMux runs a small proxy on your device and keeps several encrypted connections
 | Problem | What SkyMux does |
 | --- | --- |
 | Connecting to each site costs a round trip | It sends the request to connect and the site's first encrypted message together. The relay looks up the address and connects from the ground. |
-| Downloads hold up small requests | The first 8 KiB each request sends goes ahead of bulk data. |
-| A connection freezes silently | It checks each carrier every 750 ms while something is loading, and every 20 seconds when nothing is. If answers stop, new requests move to other carriers and a replacement is opened. After 3 to 10 seconds of silence, or up to 30 if the link is only slow, it gives up on the carrier. A download on it then fails. |
+| Downloads hold up small requests | The start of every reply goes ahead of large transfers, and large transfers send only as much as the link can take. |
+| A lost packet slows a download | Each download uses all relay connections at once, so a loss on one of them does not slow the others. |
+| A connection freezes silently | It checks each carrier every 750 ms while something is loading, and every 20 seconds when nothing is. If answers stop, what was on that carrier is sent again over the others, and a replacement is opened. Downloads and uploads continue from the last byte that arrived. |
 | A new request gets stuck | It sends the site's first encrypted message on two carriers and uses whichever answers first. |
 
 There are two kinds of relay connection:
@@ -35,7 +36,7 @@ Direct Mode uses no relay. It remembers site addresses and refreshes them in the
 
 ## Every app on Android
 
-Apps that obey Android's proxy setting use the proxy above. SkyMux carries the rest by reading their packets from Android's VPN interface.
+Apps that obey Android's proxy setting use the proxy above. SkyMux carries the rest by reading their packets from Android's VPN interface. Both follow the same rules, so a relay that goes away never leaves apps offline:
 
 | Traffic | What SkyMux does |
 | --- | --- |
@@ -60,7 +61,7 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 
 ## Express pages
 
-A normal page needs many round trips and hundreds of files, and each one crosses the satellite. For an Express page the relay loads everything on the ground and sends one small document: the text first, then the images, resized for a phone.
+A normal page needs many round trips and hundreds of files, and each one crosses the satellite. For an Express page the relay loads everything on the ground and sends one small document: the text first, then a small preview of every image, then the images themselves, resized for a phone.
 
 Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address. Links inside an Express page open in Express too, and every page has a link to the full one. The relay must run with `--express-pages`, which is off by default.
 
@@ -69,7 +70,6 @@ Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address
 - If the local proxy has a password, as it does with `--lan-share`, Express pages do not open.
 - Scripts never run on your device. If a page shows little without them, the relay can run them first and send you the result. That needs a browser on the relay: see [Self-hosting](self-hosting.md#pages-that-need-scripts). Without one, such a page opens directly.
 - Expect to read, not to use an app. Search boxes, forms, video and anything that needs you to sign in work only on the full page.
-- The page comes over up to eight connections at once, because each one starts slowly after a pause. If one gets stuck, SkyMux fetches its part over another.
 - The relay keeps a page in memory while it is being sent and for 30 seconds after, so that a dropped connection can pick up where it stopped. It does not log the address, and writes no page to disk. A browser on the relay uses a temporary folder of its own, which is deleted with it a few seconds later.
 
 ### Save pages for the flight
@@ -84,7 +84,7 @@ On good Wi-Fi before you board, tap **Save for the flight** on an Express page, 
 
 ## Read ahead
 
-An optional [extension for Chrome and Edge](read-ahead.md) loads the page you are likely to open next while you read. The browser loads it through SkyMux with its encryption intact, so the relay learns the same as for any visit: the site's name and the amount of data.
+An optional [extension for Chrome and Edge](read-ahead.md), and the browser inside the Android app, load the page you are likely to open next while you read. The browser loads it through SkyMux with its encryption intact, so the relay learns the same as for any visit: the site's name and the amount of data.
 
 ## What is stored on your device
 

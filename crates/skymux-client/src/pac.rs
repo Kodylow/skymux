@@ -1,8 +1,8 @@
 /// Airline sign-in pages and the addresses devices use to detect them. They only work when asked
 /// for over the cabin Wi-Fi itself, so they and their subdomains must never go through SkyMux.
 ///
-/// Every app needs the same list. A test below compares it with Android's copy in
-/// `FlightDetector.kt`.
+/// Every app needs the same list. The tests below compare it with the copies in Android's
+/// `FlightDetector.kt` and the iPhone's `SkyMuxTunnelSettings.swift`.
 pub const SIGN_IN_HOSTS: [&str; 22] = [
     "captive.apple.com",
     "connectivitycheck.gstatic.com",
@@ -57,22 +57,36 @@ pub fn proxy_pac(proxy_host: &str, proxy_port: u16) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn android_skips_the_same_sign_in_pages() {
-        let kotlin =
-            include_str!("../../../mobile/android/app/src/main/java/dev/skymux/FlightDetector.kt");
-        let list = kotlin
-            .split_once("PORTAL_BYPASS_HOSTS: List<String> = listOf(")
-            .and_then(|(_, rest)| rest.split_once(')'))
-            .expect("PORTAL_BYPASS_HOSTS in FlightDetector.kt")
+    /// The quoted names in `source` after `start`, up to the next `end`.
+    fn quoted<'a>(source: &'a str, start: &str, end: char) -> Vec<&'a str> {
+        let list = source
+            .split_once(start)
+            .and_then(|(_, rest)| rest.split_once(end))
+            .unwrap_or_else(|| panic!("no {start}"))
             .0;
         let hosts: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
         assert!(hosts.contains(&"southwestwifi.com"), "parsed {hosts:?}");
-        for host in hosts {
-            assert!(
-                SIGN_IN_HOSTS.contains(&host),
-                "{host} is only in the Android list"
-            );
+        hosts
+    }
+
+    #[test]
+    fn the_phones_skip_the_same_sign_in_pages() {
+        let android = quoted(
+            include_str!("../../../mobile/android/app/src/main/java/dev/skymux/FlightDetector.kt"),
+            "PORTAL_BYPASS_HOSTS: List<String> = listOf(",
+            ')',
+        );
+        let iphone = quoted(
+            include_str!("../../../mobile/ios/SkyMuxTunnelSettings.swift"),
+            "airlinePortalDomains = [",
+            ']',
+        );
+        for host in android.iter().chain(&iphone) {
+            assert!(SIGN_IN_HOSTS.contains(host), "only a phone skips {host}");
+        }
+        // The others are the addresses that devices other than an iPhone use to detect a page.
+        for host in &SIGN_IN_HOSTS[4..] {
+            assert!(iphone.contains(host), "the iPhone doesn't skip {host}");
         }
     }
 }

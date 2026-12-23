@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="4dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="4dp"
+        android:paddingBottom="4dp">
+
+        <ImageButton
+            android:id="@+id/back"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/close_browser"
+            android:src="@drawable/ic_close"
+            android:tint="@color/sky_ink" />
+
+        <EditText
+            android:id="@+id/address"
+            style="@style/Input"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:autofillHints=""
+            android:hint="@string/browser_address"
+            android:imeOptions="actionGo|flagNoPersonalizedLearning"
+            android:inputType="textUri"
+            android:maxLines="1"
+            android:selectAllOnFocus="true" />
+
+        <ImageButton
+            android:id="@+id/menu"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/more_options"
+            android:src="@drawable/ic_more"
+            android:tint="@color/sky_ink" />
+    </LinearLayout>
+
+    <ProgressBar
+        android:id="@+id/progress"
+        style="@android:style/Widget.Material.ProgressBar.Horizontal"
+        android:layout_width="match_parent"
+        android:layout_height="2dp"
+        android:importantForAccessibility="no"
+        android:progressDrawable="@drawable/bar"
+        android:progressTint="@color/sky_accent"
+        android:visibility="invisible" />
+
+    <FrameLayout
+        android:id="@+id/web"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <ScrollView
+            android:id="@+id/browser_message"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/browser_text"
+                style="@style/Text.Body.Muted"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite"
+                android:padding="24dp" />
+        </ScrollView>
+    </FrameLayout>
+</LinearLayout>
