@@ -58,7 +58,8 @@ let
     cp ${lines "command" command} cmd
     cp ${lines "environment" [ "RUST_LOG=info" "HOME=/tmp" ]} env
     cp ${fonts} rootfs/etc/fonts/fonts.conf
-    xargs cp -a -t rootfs/nix/store < ${closure}/store-paths
+    # Some computers store equal files once, as links. The image must not depend on that.
+    xargs cp -a --no-preserve=links -t rootfs/nix/store < ${closure}/store-paths
     ${lib.concatStrings (lib.mapAttrsToList (to: from: "install -D ${from} rootfs${to}\n") extraFiles)}
   '';
 in

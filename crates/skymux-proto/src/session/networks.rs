@@ -127,6 +127,7 @@ impl View<'_> {
             link.page_limit()
         };
         self.lanes.occupied(network, self.now) < limit
+            && !link.holds_back(self.now)
             && self
                 .lanes_of(network)
                 .any(|l| !l.writing && !l.is_late(self.now))

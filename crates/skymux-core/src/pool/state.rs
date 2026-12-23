@@ -116,6 +116,7 @@ impl CarrierPool {
             self.session_known.store(false, Ordering::Relaxed);
         }
         self.streams.reset_all();
+        self.streams.outbox.repeat_call();
         self.record_event("session_lost", None, "the relay restarted")
             .await;
     }

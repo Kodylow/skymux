@@ -221,7 +221,8 @@ async fn a_page_that_starts_slowly_gets_its_time() {
         return;
     };
     let script = "setTimeout(() => document.body.append('Here at last'), 3000);";
-    let page = format!("<body><script>{script}</script></body>");
+    let hidden = "word ".repeat(200);
+    let page = format!("<body><p hidden>{hidden}</p><script>{script}</script></body>");
     let (url, _) = site(&[("/", "text/html", &page)]).await;
     let page = rendered(&program, &url).await.unwrap();
     assert!(page.html.contains("Here at last"), "{}", page.html);

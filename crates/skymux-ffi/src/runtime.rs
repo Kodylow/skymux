@@ -114,6 +114,19 @@ pub(crate) fn save_page(
     handle.block_on(engine.save_page(url, user_agent, accept_language))
 }
 
+/// Let the running engine, if there is one, load what was just asked for.
+pub(crate) fn pack_list_changed() {
+    if let Some((_, engine)) = running() {
+        engine.pack_list_changed();
+    }
+}
+
+pub(crate) fn set_metered(is_metered: bool) {
+    if let Some((_, engine)) = running() {
+        engine.set_metered(is_metered);
+    }
+}
+
 pub(crate) fn stop() {
     let _lifecycle = lifecycle_lock();
     stop_running();

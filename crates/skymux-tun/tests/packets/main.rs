@@ -119,6 +119,33 @@ async fn calls_go_out_directly_but_quic_is_refused_while_the_relay_is_used() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn downloads_make_room_while_an_app_is_in_a_call() {
+    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let std::net::SocketAddr::V4(peer_addr) = peer.local_addr().unwrap() else {
+        unreachable!()
+    };
+    tokio::spawn(async move {
+        let mut buf = [0; 2048];
+        while let Ok((len, from)) = peer.recv_from(&mut buf).await {
+            let _ = peer.send_to(&buf[..len], from).await;
+        }
+    });
+    let pool = relay_pool().await;
+    let phone = RawPhone::start(Some(pool.clone()), Vec::new());
+    phone.ask(peer_addr, b"one packet is no call").await;
+    assert!(!pool.in_call());
+    let calling = async {
+        while !pool.in_call() {
+            phone.ask(peer_addr, &[0; 160]).await;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), calling)
+        .await
+        .expect("steady packets both ways are a call");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unusual_dns_records_fail_cleanly_when_no_server_answers() {
     let phone = RawPhone::start(None, Vec::new());
     let dns = SocketAddrV4::new(skymux_tun::DNS_SERVER, 53);

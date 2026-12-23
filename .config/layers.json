@@ -23,7 +23,7 @@
     },
     "skymux-client": {
       "layer": "Features",
-      "modules": ["auth", "app_stream", "cache", "lan_share", "pac", "saved", "config", "proxy", "direct", "app_traffic", "probe", "recorder", "mode", "control", "engine"]
+      "modules": ["auth", "app_stream", "cache", "lan_share", "pac", "saved", "pack_list", "config", "proxy", "packing", "direct", "app_traffic", "probe", "recorder", "mode", "control", "engine"]
     },
     "skymux-tun": {
       "layer": "Whole device",
@@ -35,7 +35,7 @@
     },
     "skymux-ffi": {
       "layer": "Products",
-      "modules": ["marshal", "config", "runtime", "record", "abi"]
+      "modules": ["marshal", "config", "runtime", "record", "pack", "abi"]
     },
     "skymux-cli": {
       "layer": "Products",

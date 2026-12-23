@@ -13,7 +13,6 @@ import android.text.style.RelativeSizeSpan
 import android.view.View
 import android.widget.RadioButton
 import android.widget.RadioGroup
-import android.widget.Switch
 import android.widget.TextView
 import dev.skymux.BuildConfig
 import dev.skymux.R
@@ -91,18 +90,6 @@ class SettingsActivity : Page() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) =
         showNotificationNotice()
-
-    /** Makes the whole row work the switch, not only the switch itself. */
-    private fun toggle(rowId: Int, switchId: Int, isOn: Boolean, onChange: (Boolean) -> Unit) {
-        val switch = findViewById<Switch>(switchId)
-        switch.isChecked = isOn
-        switch.setOnCheckedChangeListener { _, checked -> onChange(checked) }
-        val row = findViewById<View>(rowId)
-        row.setOnClickListener { switch.toggle() }
-        // One stop for screen readers: the switch, which carries the row's name and state.
-        row.isFocusable = false
-        row.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-    }
 
     private fun label(id: Int, title: Int, text: Int) {
         val label = SpannableStringBuilder(getString(title)).append('\n')

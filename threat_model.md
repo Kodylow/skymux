@@ -142,8 +142,8 @@ A client that was asked to use a second network joins it to the same session, so
 the device's address on both, and that they belong together. The client ties those connections to
 that network and never uses it unasked. It counts what it carries and stops at the limit it was given.
 
-With `--express-pages`, also off by default, the relay loads pages that a person opens one
-at a time in Express, and can read those pages. The client sends the address, `User-Agent`
+With `--express-pages`, also off by default, the relay loads pages that a person opens or saves
+in Express, or that they let the client pack, and can read those pages. The client sends the address, `User-Agent`
 and `Accept-Language`, never cookies or the part after `#`, and withholds addresses that
 look like they hold a secret: user info, telling field names, or a long random run in the
 path. That check goes by names and shapes, so it can miss one. Pages are
@@ -151,9 +151,18 @@ held in memory under a random 128-bit id for up to 30 seconds after the last rea
 never longer than five minutes.
 
 All Express pages share the local proxy's address, so the client serves them sandboxed,
-with no scripts, forms or network loads, and never passes on headers or a redirect to a
+with no scripts or network loads, and never passes on headers or a redirect to a
 non-web address from the relay. It answers only requests whose `Host` is that address and
 which a browser marks as opening a document.
+
+A page's form can reach only the proxy's `/find`, which the browser enforces through the page's
+content policy. The relay points a form there only if it is a search with one field to type in, sent
+as an address. Forms that use POST, or whose names, hints or labels ask for a password, an email
+address, a phone number or the like, send nothing, and their fields lose their names. The relay
+reads what is searched for. Before that the client withholds text that looks like an email address
+or a card number, and addresses that look like they hold a secret, and opens those directly over
+HTTPS. All of this goes by names and shapes, mostly English ones, so it can miss something private,
+such as a field explained only by the text beside it.
 
 With sealed Express, a test version that no released list of images turns on yet, a service inside an AWS Nitro
 Enclave loads the pages instead, and the relay only passes on TLS that ends there. The enclave is
@@ -207,6 +216,20 @@ update or remove a page. Files are readable by the user's account only. On a com
 of that user can read them or open the list. On a phone, where any app can open the local address,
 the list is served only to the SkyMux app; another app could still ask for one exact address and
 see from the answer whether it was saved.
+
+Packing is off until someone turns it on. The client then asks for pages that nobody tapped: stories
+linked from saved pages and, with a second choice, front pages of sites opened often. The relay can
+read them, and learns from the requests which sites someone returns to. The count behind that choice
+holds site origins and days, stays in the folder of saved pages, and is deleted when the choice or
+packing is turned off. IP addresses, names that only work on a private network and names that look
+random are not counted. Links come from pages that the relay wrote, so the client puts each one through the same
+check for secrets as a typed address, and follows only links to the same site, one step deep. It leaves out
+addresses with words such as `unsubscribe`, `delete` or `confirm`, because opening one can do
+something that nobody asked for. That goes by words, so it can miss one. The relay sends no cookies,
+so what such a link can do is limited to what its address alone allows. A
+website can choose which of its own pages are packed, within 12 per page and the limits on number and
+size. On a phone, another app could ask for a page to be loaded later, as it could already ask for one
+to be saved; the choices, the list and the space used are shown only in the SkyMux app.
 
 The client also keeps pieces of recent Express pages, in memory only and for up to an hour, and
 names them to the relay when the next page of the same site is opened. The relay stores nothing for
@@ -265,7 +288,8 @@ Express pages cost the relay more than tunnels do. Each is limited to 20 seconds
 loading, 4 MiB per file and 4 MiB sent, at most 32 are held at once, and page work uses at
 most one thread per core. A browser that runs scripts may use 512 MB. One
 runs per 512 MB of memory, behind the relay in priority, and is the first thing the kernel ends
-when memory runs out. The relay holds at most 64 MiB of answers for each. On a small relay one
+when memory runs out. The relay holds at most 64 MiB of answers for each, and one larger
+file of up to 16 MiB for all of them together. On a small relay one
 slow page can keep the only browser for 12 seconds, and other pages then open without scripts. One pass holds at most four of those pages, on all of its
 connections together. A client signed in with the operator's own token or a certificate
 gets four per connection, so such clients can still use up all 32 and deny Express, though

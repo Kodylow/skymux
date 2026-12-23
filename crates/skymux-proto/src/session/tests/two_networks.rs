@@ -3,17 +3,19 @@
 use super::*;
 
 /// Adds four carriers of `network` that carry `rate` bytes a second together and take `delay` one
-/// way, until `dies_at`.
+/// way, until `dies_at`. Returns the router that data for the device waits in.
 fn add_network(
     pair: &Pair,
     network: Network,
     rate: f64,
     delay: Duration,
     dies_at: Option<Instant>,
-) {
+) -> Arc<Router> {
     let first = network as u32 * 10;
+    let mut routers = Vec::new();
     for (from, to) in [(&pair.near, &pair.far), (&pair.far, &pair.near)] {
         let router = Router::new(rate);
+        routers.push(router.clone());
         for lane in first..first + 4 {
             pair.near.open_lane(lane, network);
             pair.far.open_lane(lane, network);
@@ -48,12 +50,14 @@ fn add_network(
                             recv.data(frame.offset, frame.payload).unwrap();
                         }
                         FrameType::Fin => recv.fin(frame.offset).unwrap(),
+                        FrameType::Call => to.call_changed(frame.offset),
                         _ => {}
                     }
                 }
             });
         }
     }
+    routers.swap_remove(0)
 }
 
 /// Bytes a second and delay of each network, and when the main one dies.
@@ -128,4 +132,37 @@ async fn losing_the_main_network_does_not_stop_a_transfer() {
     let (took, _) = transfer_over((WIFI.0, WIFI.1, Some(MOBILE), dies), 10_000_000).await;
     // 5 MB arrived by then, and the rest takes 3.4 s.
     assert!(took < Duration::from_millis(6_500), "{took:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_keeps_the_main_network_free_while_both_carry_a_download() {
+    let pair = Pair::new();
+    let millis = Duration::from_millis;
+    let router = add_network(&pair, Network::Main, WIFI.0, millis(WIFI.1), None);
+    add_network(&pair, Network::Extra, MOBILE.0, millis(MOBILE.1), None);
+    pair.far.set_call(true);
+    tokio::time::sleep(millis(500)).await;
+    assert!(pair.near.in_call());
+    let send = pair.near.stream(1, 1 << 24, None);
+    let sent = body(10_000_000);
+    let started = Instant::now();
+    let mut waits = Vec::new();
+    let watch = async {
+        loop {
+            tokio::time::sleep(millis(10)).await;
+            waits.push(router.wait());
+        }
+    };
+    let got = tokio::select! {
+        (got, ()) = async { tokio::join!(pair.receive(), write(&send, &sent)) } => got,
+        () = watch => unreachable!(),
+    };
+    assert!(got == sent);
+    let (took, wait) = (
+        started.elapsed(),
+        waits.iter().sum::<Duration>() / waits.len() as u32,
+    );
+    // The second network alone takes 6.7 s.
+    assert!(took < millis(6_500), "{took:?}");
+    assert!(wait < millis(20), "{wait:?}");
 }

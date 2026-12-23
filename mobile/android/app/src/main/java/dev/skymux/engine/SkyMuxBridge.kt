@@ -43,6 +43,19 @@ object SkyMuxBridge {
     external fun isPageSaved(dir: String, url: String): Int
     external fun removeSavedPage(dir: String, url: String): Int
 
+    /** What SkyMux packs by itself in the folder [dir]. This and the next one need no engine. */
+    external fun packJson(dir: String): String?
+
+    /** Changes that. [changeJson] is described at `skymux_pack_change` in skymux.h. Returns 0 on success. */
+    external fun packChange(dir: String, changeJson: String): Int
+
+    /**
+     * Loads what is due over connections of its own, whether or not SkyMux is on. [configJson] is the
+     * one for [start]. Blocks for as long as it takes, which can be minutes.
+     */
+    external fun pack(configJson: String, userAgent: String, acceptLanguage: String, isMetered: Boolean): String?
+    external fun stopPacking()
+
     /** Where the engine keeps saved pages. Android leaves this folder out of backups. */
     fun savedPagesDir(context: Context): String = File(context.noBackupFilesDir, "pages").path
 

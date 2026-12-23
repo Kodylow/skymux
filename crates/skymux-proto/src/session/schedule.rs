@@ -8,7 +8,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::lanes::Lanes;
-use super::link::{Lane, Sent, FIRST_WINDOW, MIN_PIECE};
+use super::link::{Lane, Link, Sent, FIRST_WINDOW, MIN_PIECE};
 use super::networks::{other, Choice, Networks, View};
 use crate::flow::ByteQueue;
 use crate::frame::{Frame, FrameType, Network, HEADER_LEN};
@@ -97,6 +97,8 @@ pub(super) struct State {
     /// Bytes waiting or not acknowledged.
     pub(super) memory: usize,
     pub(super) rescued: u64,
+    /// How often a call began or ended. Odd while one is on.
+    pub(super) call_changes: u64,
 }
 
 impl State {
@@ -130,6 +132,16 @@ impl State {
             here,
             now,
         }
+    }
+
+    /// Where calls go.
+    pub(super) fn main_link(&mut self) -> &mut Link {
+        &mut self.networks.get_mut(Network::Main).link
+    }
+
+    pub(super) fn tell_of_call(&mut self) {
+        self.control.push_back(Frame::call(self.call_changes));
+        self.wake(1);
     }
 
     pub(super) fn start_probe(&mut self, network: Network) {
@@ -221,10 +233,17 @@ impl State {
         let others = self.lanes.iter().filter(|l| l.id != lane);
         let silent = others.filter_map(|l| l.silent_at);
         let silent = silent.filter(|at| *at > now).min();
-        [late, silent, self.lanes.get(lane).and_then(|l| l.report_at)]
-            .into_iter()
-            .flatten()
-            .min()
+        let link = &self.networks.get(here).link;
+        let paced = link.next_piece_at().filter(|at| waiting && *at > now);
+        [
+            paced,
+            late,
+            silent,
+            self.lanes.get(lane).and_then(|l| l.report_at),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Records that a counted frame goes out on `lane`, and adds it to `out`.
@@ -356,7 +375,7 @@ impl State {
                 link.round_full = true;
                 return self.second_copy(lane, now);
             }
-            if self.yields(lane, now) {
+            if link.holds_back(now) || self.yields(lane, now) {
                 return None;
             }
             let choice = self.view(here, now).choose(level >= PAGE_LEVELS, || {
@@ -373,7 +392,7 @@ impl State {
             if choice == Choice::Last {
                 self.ready[level].rotate_right(1);
             }
-            if let Some(id) = self.new_piece(level, now, fair, max) {
+            if let Some(id) = self.new_piece(here, level, now, fair, max) {
                 if level >= PAGE_LEVELS {
                     self.networks.get_mut(here).large_at = Some(now);
                 }
@@ -401,6 +420,7 @@ impl State {
 
     pub(super) fn new_piece(
         &mut self,
+        here: Network,
         level: usize,
         now: Instant,
         fair: bool,
@@ -440,6 +460,8 @@ impl State {
             } else {
                 continue;
             };
+            let link = &mut self.networks.get_mut(here).link;
+            link.sends_piece(HEADER_LEN + frame.payload.len(), now);
             stream.in_flight += 1;
             stream.last_sent = now;
             stream.changed.notify_waiters();
@@ -533,7 +555,9 @@ impl State {
         }
         let beside = |l: &u32| self.lanes.get(*l).is_some_and(|l| l.network == here);
         let view = self.view(here, now);
-        let any = here == Network::Main || view.needs_both();
+        // A call may wait behind whatever goes out here, so then only pages are worth it.
+        let call = self.networks.get(here).link.in_call();
+        let any = !call && (here == Network::Main || view.needs_both());
         view.overtakes()
             .map(|sent| sent.id)
             .filter(|id| {

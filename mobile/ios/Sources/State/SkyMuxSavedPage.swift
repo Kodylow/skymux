@@ -5,8 +5,14 @@ public struct SkyMuxSavedPage: Decodable, Equatable, Identifiable {
     public let url: String
     public let title: String
     public let savedAt: Date
+    public let bytes: Int64
+    /// Why the page is here, as in skymux.h.
+    public let kind: String
 
     public var id: String { url }
+
+    /// Whether SkyMux packed this by itself.
+    public var isPacked: Bool { ["visited", "linked"].contains(kind) }
 
     /// `example.com`, for telling apart pages with the same title.
     public var site: String {

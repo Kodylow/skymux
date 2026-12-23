@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Names the protocol version. Change it with any incompatible change to the wire format.
-pub const PROTO_MAGIC: &[u8; 4] = b"SKM4";
+pub const PROTO_MAGIC: &[u8; 4] = b"SKM5";
 /// Frame type (1 byte), stream id (4), payload length (4) and stream offset (8).
 pub const HEADER_LEN: usize = 17;
 pub const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
@@ -61,6 +61,8 @@ pub enum FrameType {
     ExpressReq = 18,
     /// Bytes without a meaning, sent to find out how fast the link is.
     Padding = 19,
+    /// A call began or ended on the device. See [`Outbox::set_call`](crate::session::Outbox::set_call).
+    Call = 20,
 }
 
 impl FrameType {
@@ -85,6 +87,7 @@ impl FrameType {
             17 => Ok(Self::LaneStalled),
             18 => Ok(Self::ExpressReq),
             19 => Ok(Self::Padding),
+            20 => Ok(Self::Call),
             other => Err(anyhow!("unknown frame type: {other}")),
         }
     }
@@ -230,6 +233,15 @@ impl Frame {
         Self {
             offset: count,
             ..Self::new(FrameType::LaneStalled, lane, Bytes::new())
+        }
+    }
+
+    /// Says that a call began or ended, `changes` times so far. An odd number means that one is on,
+    /// and the highest number counts, because frames on different carriers overtake each other.
+    pub fn call(changes: u64) -> Self {
+        Self {
+            offset: changes,
+            ..Self::new(FrameType::Call, 0, Bytes::new())
         }
     }
 
