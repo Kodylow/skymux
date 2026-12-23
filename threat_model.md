@@ -151,17 +151,18 @@ with no scripts or network loads, and never passes on headers or a redirect to a
 non-web address from the relay. It answers only requests whose `Host` is that address and
 which a browser marks as opening a document. The exception is `/picture`, the only address a page
 may load from, which a browser must mark as an image. Each picture's address holds a name that the
-relay makes from its address and a random key, new each time the client starts, so a website cannot
-ask the client to load an address of its choice, or find out which pictures it holds. The relay
-applies its usual egress rules to these requests. It gets the key with each request, but can load
-any address anyway.
+relay makes from its web address and a random key, new each time the client starts, so a website
+cannot find out which pictures the client holds.
 
-The relay sends a page's pictures without waiting for the browser, so a site sees the same requests
-whatever the reader does. The relay also learns which pictures the browser asks for, which depends
-on the size of the window and what the page hides. The browser asks when the page opens and not as
-someone scrolls, because browsers do not wait for scrolling on pages that may not run scripts. Someone who only
-sees the encrypted link sees sizes and times, as with ordinary browsing. Sealed Express sends all
-pictures in the page and asks for none.
+The relay loads the pictures that a page lists as soon as it sends the page, and nothing else: a
+request from the browser only changes their order. A picture that failed, or that no page is
+bringing, is never loaded again for that page. Otherwise a site could hide a missing picture behind
+a style for `:hover` or a filled-in field, and learn when the reader moves the pointer or types.
+While pictures are loading, their order can still tell a site what the page hides at that window
+size and, in those first seconds, such a style can still move a picture forward. The requests stop
+when the reader leaves. The relay learns the same. Someone who only sees the encrypted link sees
+sizes and times, as with ordinary browsing. Sealed Express sends all pictures in the page and asks
+for none.
 
 A page's form can reach only the proxy's `/find`, which the browser enforces through the page's
 content policy. The relay points a form there only if it is a search with one field to type in, sent
@@ -294,10 +295,10 @@ The result is cleaned like any other page, so it cannot run anything on the read
 
 ### Denial of Service
 
-Express pages cost the relay more than tunnels do. Each is limited to 20 seconds of
-loading, 4 MiB per file and 4 MiB sent, at most 32 are held at once, and page work uses at
-most one thread per core. Pictures that a browser asks for are limited to 16 at once per person
-and 64 in all; more wait. A browser that runs scripts may use 512 MB. One
+Express pages cost the relay more than tunnels do. Each has 20 seconds
+to load its text. Its pictures then go at the pace of the reader's link, for up to five minutes.
+Each is limited to 4 MiB per file and 4 MiB sent, at most 32 are held at once, and page work uses at
+most one thread per core. A browser that runs scripts may use 512 MB. One
 runs per 512 MB of memory, behind the relay in priority, and is the first thing the kernel ends
 when memory runs out. The relay holds at most 64 MiB of answers for each, and one larger
 file of up to 16 MiB for all of them together. On a small relay one

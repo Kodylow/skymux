@@ -270,10 +270,9 @@ impl LocalPages {
             .target
             .split_once('?')
             .unwrap_or((request.target, ""));
-        let reader = browser(request.headers);
         if path == "/picture" {
             if let (true, Some(route)) = (matches!(dest, "" | "image"), &self.route) {
-                if serve_picture(&self.pictures, &mut local, route, query, &reader).await? {
+                if serve_picture(&self.pictures, &mut local, route, query).await? {
                     return Ok(());
                 }
             }

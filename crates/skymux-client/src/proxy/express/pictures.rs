@@ -5,7 +5,7 @@
 //! They stay in this device's memory, never on its disk, and are gone when SkyMux stops.
 
 use ring::rand::{SecureRandom, SystemRandom};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -39,7 +39,7 @@ impl Picture {
 
 /// Holds one picture once it has arrived.
 type Place = Arc<watch::Sender<Option<Arc<Picture>>>>;
-type PageId = [u8; 16];
+pub(super) type PageId = [u8; 16];
 
 #[derive(Default)]
 struct Shelf {
@@ -52,8 +52,8 @@ pub(crate) struct Pictures {
     /// Changes with every start of SkyMux. `None` if the device has no random numbers.
     key: Option<[u8; 16]>,
     shelf: Mutex<Shelf>,
-    /// The page whose pictures are on their way.
-    pub(super) arriving: watch::Sender<Option<PageId>>,
+    /// The pages whose pictures are on their way.
+    pub(super) arriving: watch::Sender<HashSet<PageId>>,
 }
 
 impl Default for Pictures {
@@ -100,9 +100,11 @@ impl Pictures {
         self.place(name).send_replace(Some(picture.into()));
     }
 
-    /// The pictures of this page are next. Those of an earlier page stop coming.
+    /// The pictures of this page will come until the answer is dropped.
     pub(super) fn expect(&self, page: PageId) -> Arriving<'_> {
-        self.arriving.send_replace(Some(page));
+        self.arriving.send_modify(|pages| {
+            pages.insert(page);
+        });
         Arriving(self, page)
     }
 }
@@ -110,23 +112,10 @@ impl Pictures {
 /// Lasts while the pictures of a page are on their way.
 pub(super) struct Arriving<'a>(&'a Pictures, PageId);
 
-impl Arriving<'_> {
-    /// Returns once the reader has gone on to another page.
-    pub(super) async fn is_over(&self) {
-        let mut arriving = self.0.arriving.subscribe();
-        // Fails only without a sender, which is here.
-        let _ = arriving.wait_for(|now| *now != Some(self.1)).await;
-    }
-}
-
 impl Drop for Arriving<'_> {
     fn drop(&mut self) {
-        self.0.arriving.send_if_modified(|now| {
-            let is_ours = *now == Some(self.1);
-            if is_ours {
-                *now = None;
-            }
-            is_ours
+        self.0.arriving.send_modify(|pages| {
+            pages.remove(&self.1);
         });
     }
 }

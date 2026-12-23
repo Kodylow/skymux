@@ -56,7 +56,7 @@ async fn start_site() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
                           <a href=/two>next</a><img src=/i.svg></body>"[..],
                     ),
                     "/s.css" => ("text/css", &b".big{color:red}.gone{color:blue}"[..]),
-                    "/more" => ("text/html", &b"<body><p>More</p><img src=/late.svg></body>"[..]),
+                    "/more" => ("text/html", &b"<body><p>More</p><img src=/late.svg><img src=/gone.png></body>"[..]),
                     "/i.svg" | "/late.svg" => ("image/svg+xml", &b"<svg xmlns='http://www.w3.org/2000/svg'/>"[..]),
                     "/app" => ("text/html", &b"<body><div id=root></div><script>x</script></body>"[..]),
                     "/shop" => (
@@ -158,7 +158,7 @@ async fn a_page_arrives_whole_and_the_site_learns_nothing_extra() {
     let requests = requests.lock().unwrap();
     let mut paths: Vec<_> = requests.iter().map(|r| r.split(' ').nth(1)).collect();
     paths.sort_unstable();
-    assert_eq!(paths, [Some("/news"), Some("/s.css")]);
+    assert_eq!(paths, [Some("/i.svg"), Some("/news"), Some("/s.css")]);
     for request in requests.iter() {
         let lower = request.to_ascii_lowercase();
         assert!(
@@ -349,4 +349,17 @@ async fn pictures_follow_the_page_and_the_browser_asks_for_them() {
     })
     .await
     .unwrap();
+
+    // One that did not load is not asked for again, or a style could tell the site what the reader
+    // does.
+    let gone = more
+        .split("url(/picture?")
+        .find(|rest| rest.contains("gone.png"));
+    let gone = format!("/picture?{}", gone.unwrap().split(')').next().unwrap());
+    let before = requests.lock().unwrap().len();
+    for _ in 0..2 {
+        let answer = browser.get(&gone, image).await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    }
+    assert_eq!(requests.lock().unwrap().len(), before);
 }

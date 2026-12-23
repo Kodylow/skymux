@@ -5,7 +5,7 @@ use crate::saved::{SavedPage, StoredPiece, MAX_PAGE_BYTES};
 use anyhow::{anyhow, bail, Result};
 use skymux_proto::express::{piece_id, read_picture_piece, Piece, PieceReader, MAX_KNOWN_PIECES};
 use std::cmp::Reverse;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -184,8 +184,22 @@ impl<'a> PageWriter<'a> {
         }
     }
 
-    pub(super) fn has_all_text(&self) -> bool {
-        self.has_all_text
+    /// Returns once a reader who has all the text goes elsewhere. Until then, nothing is written
+    /// that would show it.
+    pub(super) async fn reader_left(&self) {
+        let Output::Browser { local, .. } = &self.output else {
+            return std::future::pending().await;
+        };
+        if !self.has_all_text {
+            return std::future::pending().await;
+        }
+        while local.readable().await.is_ok() {
+            match local.try_read(&mut [0; 512]) {
+                Ok(1..) => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                _ => return,
+            }
+        }
     }
 
     /// What the request `page_id` calls the pieces that the relay need not send.
@@ -237,9 +251,7 @@ impl<'a> PageWriter<'a> {
                 } => {
                     let picture = content.as_deref().and_then(read_picture_piece);
                     if let Some((name, picture)) = picture {
-                        if !std::mem::replace(&mut self.has_all_text, true) {
-                            local.shutdown().await?;
-                        }
+                        self.has_all_text = true;
                         pictures.add(name, Picture::read(picture));
                         seen.extend(content);
                         continue;

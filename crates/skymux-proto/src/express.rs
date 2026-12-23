@@ -21,8 +21,6 @@ use serde::{Deserialize, Serialize};
 pub const DOCUMENT: u8 = 0;
 /// First byte of an answer that is an [`ExpressReply`] in JSON.
 pub const REPLY: u8 = 1;
-/// The only byte of an answer to a request for a picture that comes with its page.
-pub const COMING: u8 = 2;
 
 /// Most pieces a request may name.
 pub const MAX_KNOWN_PIECES: usize = 1000;
@@ -43,9 +41,8 @@ pub struct ExpressRequest {
     /// Give pictures [`picture_address`]es under this key, and send them after the text as
     /// [`picture_piece`]s.
     pub picture_key: Option<[u8; 16]>,
-    /// The browser wants the picture at `url`. If the page `page_id` is still sending pictures and
-    /// this is one of them, it moves to the front and the answer is [`COMING`]. Otherwise the answer
-    /// is [`DOCUMENT`], the picture's type, a line break, and the picture.
+    /// The browser wants the picture at `url`, which moves to the front if the page `page_id` still
+    /// has to send it. There is no answer, and nothing is loaded that the page does not list.
     pub is_picture: bool,
 }
 

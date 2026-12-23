@@ -1,7 +1,7 @@
 //! Receives one page from the relay.
 
 use super::page::PageWriter;
-use super::pictures::{Arriving, Picture, Pictures};
+use super::pictures::{PageId, Picture, Pictures};
 use super::sealed::{SealedError, SealedExpress, SealedPage};
 use crate::config::ExpressLoader;
 use crate::pack_list::Browser;
@@ -9,9 +9,7 @@ use anyhow::{bail, Result};
 use bytes::Buf;
 use ring::rand::{SecureRandom, SystemRandom};
 use skymux_core::{CarrierPool, MuxStream, StreamEvent};
-use skymux_proto::express::{
-    read_picture_address, ExpressReply, ExpressRequest, COMING, DOCUMENT, REPLY,
-};
+use skymux_proto::express::{read_picture_address, ExpressReply, ExpressRequest, REPLY};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -21,9 +19,6 @@ use tokio::time::Instant;
 
 /// Pause before asking again after a stream broke off at once.
 const RETRY_PAUSE: Duration = Duration::from_millis(250);
-const PICTURE_TRIES: usize = 3;
-const PICTURE_PATIENCE: Duration = Duration::from_secs(30);
-const MAX_PICTURE_BYTES: usize = 4 * 1024 * 1024;
 
 /// How long to look for a relay that cannot be reached, however long the page itself may take.
 const UNREACHABLE: Duration = Duration::from_secs(8);
@@ -104,54 +99,26 @@ impl ExpressRoute {
     }
 }
 
-/// Tell the relay that the browser wants the picture at `url`. `None` if it comes with `page`, or
-/// if the relay cannot be reached.
-pub(super) async fn ask_for_picture(
-    route: &ExpressRoute,
-    page: Option<[u8; 16]>,
-    url: &str,
-    browser: &Browser,
-) -> Option<Picture> {
+/// Tell the relay that the browser wants the picture at `url` now, if `page` has it.
+async fn ask_for_picture(route: &ExpressRoute, page: PageId, url: &str) {
     if route.is_sealed() {
-        return None;
+        return;
     }
     let request = ExpressRequest {
-        page_id: page.unwrap_or_default(),
+        page_id: page,
         offset: 0,
         url: url.to_string(),
-        user_agent: browser.user_agent.clone(),
-        accept_language: browser.accept_language.clone(),
+        user_agent: String::new(),
+        accept_language: String::new(),
         is_for_later: false,
         known: Vec::new(),
         picture_key: None,
         is_picture: true,
     };
-    for _ in 0..PICTURE_TRIES {
-        let mut answer = Vec::new();
-        if let Ok(mut stream) = route.load(&request).await {
-            while let Ok(Some(event)) = tokio::time::timeout(PICTURE_PATIENCE, stream.recv()).await
-            {
-                match event {
-                    StreamEvent::Data(chunk) => answer.extend_from_slice(&chunk),
-                    StreamEvent::Fin => {
-                        let (kind, picture) = answer.split_first()?;
-                        return (*kind != COMING).then(|| match *kind {
-                            DOCUMENT => Picture::read(picture),
-                            _ => Picture::default(),
-                        });
-                    }
-                    StreamEvent::Rst => break,
-                    #[allow(unreachable_patterns)]
-                    _ => {}
-                }
-                if answer.len() > MAX_PICTURE_BYTES {
-                    return Some(Picture::default());
-                }
-            }
-        }
-        tokio::time::sleep(RETRY_PAUSE).await;
+    if let Ok(mut stream) = route.load(&request).await {
+        // Nothing follows but the end. If it gets lost, the picture still comes in its turn.
+        stream.recv().await;
     }
-    None
 }
 
 impl PageStream {
@@ -163,46 +130,40 @@ impl PageStream {
     }
 }
 
-async fn is_over(arriving: Option<&Arriving<'_>>) {
-    match arriving {
-        Some(arriving) => arriving.is_over().await,
-        None => std::future::pending().await,
-    }
-}
-
-/// Answer the browser's request for the picture that `query` names.
+/// Answer the browser's request for the picture that `query` names. It waits for the pages that are
+/// still arriving, and never makes anyone load a picture: a website could then find out when a style
+/// of its own asks for one, such as when the pointer moves over something.
 pub(super) async fn serve_picture(
     pictures: &Pictures,
     local: &mut TcpStream,
     route: &ExpressRoute,
     query: &str,
-    browser: &Browser,
 ) -> anyhow::Result<bool> {
-    let named = pictures
-        .key()
-        .and_then(|key| read_picture_address(&key, query));
+    let key = pictures.key();
+    let named = key.and_then(|key| read_picture_address(&key, query));
     let Some((name, url)) = named else {
         return Ok(false);
     };
     let place = pictures.place(name);
     let mut news = place.subscribe();
-    // One that did not load may load now.
     let is_here = |p: &Option<Arc<Picture>>| p.as_ref().is_some_and(|p| !p.body.is_empty());
-    let here = Some(news.borrow_and_update().clone()).filter(is_here);
-    let picture = if let Some(picture) = here {
-        picture
-    } else {
+    let mut arriving = pictures.arriving.subscribe();
+    let pages = arriving.borrow_and_update().clone();
+    if !is_here(&news.borrow_and_update()) {
         tokio::select! {
-            biased;
-            _ = news.changed() => news.borrow().clone(),
-            picture = fetch_picture(pictures, route, &url, browser) => {
-                if let Some(picture) = &picture {
-                    place.send_replace(Some(picture.clone()));
+            _ = news.changed() => {}
+            () = async {
+                let mut asks = JoinSet::new();
+                for page in pages.iter().copied() {
+                    let (route, url) = (route.clone(), url.clone());
+                    asks.spawn(async move { ask_for_picture(&route, page, &url).await });
                 }
-                picture
-            }
+                // Fails only without a sender, which is here.
+                let _ = arriving.wait_for(|now| now.is_disjoint(&pages)).await;
+            } => {}
         }
-    };
+    }
+    let picture = place.borrow().clone();
     let Some(picture) = picture.filter(|p| !p.body.is_empty()) else {
         return Ok(false);
     };
@@ -216,25 +177,6 @@ pub(super) async fn serve_picture(
     local.write_all(head.as_bytes()).await?;
     local.write_all(&picture.body).await?;
     Ok(true)
-}
-
-/// Ask the relay for a picture. If it comes with its page, wait for as long as that lasts.
-async fn fetch_picture(
-    pictures: &Pictures,
-    route: &ExpressRoute,
-    url: &str,
-    browser: &Browser,
-) -> Option<Arc<Picture>> {
-    let mut arriving = pictures.arriving.subscribe();
-    loop {
-        let page = *arriving.borrow_and_update();
-        match ask_for_picture(route, page, url, browser).await {
-            Some(picture) => return Some(picture.into()),
-            None if page.is_none() => return None,
-            // The page brings it, unless it ends first.
-            None => arriving.wait_for(|now| *now != page).await.ok()?,
-        };
-    }
 }
 
 /// Receive the page into `page`, or return why there is none. The carriers share the page between
@@ -262,7 +204,7 @@ pub(super) async fn receive_page(
         picture_key: page.pictures().and_then(Pictures::key),
         is_picture: false,
     };
-    let arriving = page.pictures().map(|pictures| pictures.expect(page_id));
+    let _arriving = page.pictures().map(|pictures| pictures.expect(page_id));
     let mut heard = Instant::now();
     let mut has_connected = false;
     while heard.elapsed() < give_up {
@@ -301,7 +243,7 @@ pub(super) async fn receive_page(
         loop {
             let event = tokio::select! {
                 event = tokio::time::timeout_at(heard + give_up, stream.recv()) => event,
-                () = is_over(arriving.as_ref()), if page.has_all_text() => return Ok(None),
+                () = page.reader_left() => return Ok(None),
             };
             match event {
                 Ok(Some(StreamEvent::Data(mut chunk))) => {

@@ -68,12 +68,13 @@ impl PictureQueue {
         let mut loading = FuturesUnordered::new();
         let mut ready: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
         let mut news = sink.asked.subscribe();
-        let mut sent = HashSet::new();
         loop {
             let asked: HashSet<String> = news.borrow_and_update().clone();
             let last_asked = urls.iter().rposition(|url| asked.contains(url));
             let turn = |i: usize| turn(i, asked.contains(&urls[i]), last_asked, hints[i]);
-            while loading.len() < PARALLEL_FETCHES {
+            // What is ready counts too, or pictures that nobody reads would fill the memory.
+            let held = ready.values().map(Vec::len).sum();
+            while loading.len() < PARALLEL_FETCHES && sink.has_room(held) {
                 let next = (0..waiting.len()).min_by_key(|at| turn(waiting[*at].0));
                 let is_wanted = |at: &usize| {
                     ready.len() < MAX_READY || matches!(turn(waiting[*at].0), Turn::Asked(_))
@@ -101,15 +102,9 @@ impl PictureQueue {
                     let mut piece = Vec::new();
                     self.known.write(&picture_piece(name, &picture), &mut piece);
                     match self.out.add(&piece) {
-                        Ok(bytes) if sink.has_room(bytes.len()) => {
-                            sink.push(bytes);
-                            sent.insert(urls[i].clone());
-                        }
-                        // Full. The browser can still ask for the others one by one.
-                        _ => {
-                            *sink.pictures() = sent;
-                            return;
-                        }
+                        Ok(bytes) if sink.has_room(bytes.len()) => sink.push(bytes),
+                        // Full. What is there is a complete page with some pictures missing.
+                        _ => return,
                     }
                 }
                 _ = news.changed() => {}

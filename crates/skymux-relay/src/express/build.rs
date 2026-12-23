@@ -4,7 +4,7 @@ use super::answers::{sought_word, Answer};
 use super::cpu::on_cpu;
 use super::html::{self, Page};
 use super::loader::{Loader, Response};
-use super::pictures::{self, PictureQueue};
+use super::pictures::PictureQueue;
 use super::pieces::{Compressor, Known};
 use super::sink::PageSink;
 use super::{browser, css, described, images};
@@ -171,21 +171,6 @@ pub(super) async fn build(
         sink.push(end);
     }
     Ok(None)
-}
-
-/// One picture that a browser asked for: its type, a line break and the picture.
-pub(super) async fn picture(req: ExpressRequest, origin: OriginFetcher) -> Option<Vec<u8>> {
-    let url = Url::parse(&req.url).ok()?;
-    let headers = [
-        ("User-Agent", req.user_agent),
-        ("Accept-Language", req.accept_language),
-    ];
-    let headers = headers.into_iter().filter(|(_, v)| !v.is_empty());
-    let loader = Loader {
-        origin,
-        headers: headers.map(|(k, v)| (k.to_string(), v)).collect(),
-    };
-    Some(pictures::load(loader, url).await)
 }
 
 /// The page in a form that shows without scripts, or `None` when there is no such form.

@@ -32,7 +32,7 @@ pub(super) struct PageSink {
     pub(super) evicted: Notify,
     /// How much of the document is on its way to the client.
     pub(super) read: watch::Sender<usize>,
-    /// The pictures that come after the text, or have, if the browser can ask for them.
+    /// The pictures that come after the text, if the browser can ask for them.
     pictures: Mutex<HashSet<String>>,
     /// Those that the browser has asked for.
     pub(super) asked: watch::Sender<HashSet<String>>,
@@ -57,15 +57,12 @@ impl PageSink {
         self.pictures.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The browser wants this picture now. Returns whether it comes with the page. One that has been
-    /// sent counts, because it may still be on its way.
-    pub(super) fn ask(&self, url: &str) -> bool {
-        let is_listed = self.pictures().contains(url);
-        if is_listed {
+    /// The browser wants this picture now. Asking for one that the page does not list does nothing.
+    pub(super) fn ask(&self, url: &str) {
+        if self.pictures().contains(url) {
             self.asked
                 .send_if_modified(|asked| asked.insert(url.to_string()));
         }
-        is_listed
     }
 
     /// Whether what follows `offset` is pictures, whose order can still change.
