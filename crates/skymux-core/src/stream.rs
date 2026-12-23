@@ -8,7 +8,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use skymux_proto::flow::{Received, RecvHalf, WindowTuner};
 use skymux_proto::session::{Outbox, SendHalf};
-use skymux_proto::{Frame, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN};
+use skymux_proto::{Frame, Network, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN};
 use tokio::sync::oneshot;
 
 #[derive(Debug)]
@@ -45,8 +45,8 @@ pub(crate) struct StreamTable {
     streams: Mutex<HashMap<u32, Arc<Stream>>>,
     next_id: AtomicU32,
     pub(crate) outbox: Arc<Outbox>,
-    /// The lowest round trip of any carrier, which leaves out time spent in queues.
-    min_rtt_ms: AtomicU32,
+    /// The lowest round trip of any carrier of each network, which leaves out time spent in queues.
+    min_rtt_ms: [AtomicU32; 2],
 }
 
 impl StreamTable {
@@ -55,7 +55,7 @@ impl StreamTable {
             streams: Mutex::default(),
             next_id: AtomicU32::new(1),
             outbox,
-            min_rtt_ms: AtomicU32::new(u32::MAX),
+            min_rtt_ms: [AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX)],
         }
     }
 
@@ -63,19 +63,20 @@ impl StreamTable {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub(crate) fn note_rtt(&self, sample_ms: u64) {
-        self.min_rtt_ms
-            .fetch_min(sample_ms.max(1) as u32, Ordering::Relaxed);
+    pub(crate) fn note_rtt(&self, network: Network, sample_ms: u64) {
+        self.min_rtt_ms[network as usize].fetch_min(sample_ms.max(1) as u32, Ordering::Relaxed);
     }
 
     /// A new network may be slower.
-    pub(crate) fn forget_rtt(&self) {
-        self.min_rtt_ms.store(u32::MAX, Ordering::Relaxed);
+    pub(crate) fn forget_rtt(&self, network: Network) {
+        self.min_rtt_ms[network as usize].store(u32::MAX, Ordering::Relaxed);
     }
 
+    /// Of the slower network, because a stream waits for what is on it.
     fn min_rtt(&self) -> Duration {
-        let ms = self.min_rtt_ms.load(Ordering::Relaxed);
-        Duration::from_millis(if ms == u32::MAX { 600 } else { ms.into() })
+        let known = self.min_rtt_ms.iter().map(|ms| ms.load(Ordering::Relaxed));
+        let slowest = known.filter(|ms| *ms != u32::MAX).max();
+        Duration::from_millis(slowest.unwrap_or(600).into())
     }
 
     /// Opens a stream with the frame that `request` makes for its id. The receiver learns whether

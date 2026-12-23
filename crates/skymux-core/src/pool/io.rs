@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
 use skymux_net::SendQueue;
-use skymux_proto::{write_frames, Frame, FrameReader, FrameType, Join, HEADER_LEN, MAX_CHUNK_LEN};
+use skymux_proto::{
+    write_frames, Frame, FrameReader, FrameType, Join, Network, HEADER_LEN, MAX_CHUNK_LEN,
+};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{oneshot, Mutex};
 use tokio::time::Instant;
@@ -16,7 +18,7 @@ use super::state::CarrierPool;
 
 impl CarrierPool {
     pub(super) async fn run_carrier_io<S>(
-        &self,
+        self: &Arc<Self>,
         idx: usize,
         stream: S,
         initial_rtt: f64,
@@ -28,16 +30,22 @@ impl CarrierPool {
     {
         let (rd, mut wr) = tokio::io::split(stream);
         let mut rd = FrameReader::new(rd);
+        let network = self.network_of(idx);
+        let mut extra = self.extra.subscribe();
+        if network == Network::Extra && extra.borrow_and_update().is_none() {
+            return Err(anyhow!("the second network was turned off"));
+        }
         let join = Join {
             session: self.session(),
             lane: self.next_lane.fetch_add(1, Ordering::Relaxed),
             known: self.session_known.load(Ordering::Relaxed),
+            network,
         };
         wr.write_all(skymux_proto::PROTO_MAGIC).await?;
         write_frames(&mut wr, &[Frame::join(join)]).await?;
         wr.flush().await?;
         let (lane, outbox) = (join.lane, self.streams.outbox.clone());
-        outbox.open_lane(lane);
+        outbox.open_lane(lane, network);
         let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
 
         let carrier = Arc::new(Carrier {
@@ -45,6 +53,7 @@ impl CarrierPool {
             alive: AtomicBool::new(true),
             healthy: AtomicBool::new(true),
             lane,
+            network,
             outbox: outbox.clone(),
             edge_requests: Mutex::default(),
             load: Mutex::new(LoadState {
@@ -55,6 +64,7 @@ impl CarrierPool {
                 last_acked: Instant::now(),
                 last_rx: Instant::now(),
                 pending_ping_sent: None,
+                last_ping: Instant::now(),
                 congestion_control,
             }),
             written_bytes: AtomicU64::new(0),
@@ -66,7 +76,7 @@ impl CarrierPool {
 
         let c_wr = carrier.clone();
         let out = outbox.clone();
-        let (bytes_tx, activity) = (self.bytes_tx.clone(), self.activity.clone());
+        let (pool, activity) = (self.clone(), self.activity.clone());
         let mut writer_task = tokio::spawn(async move {
             let mut batch = Vec::new();
             while out.next(lane, &mut batch).await {
@@ -77,7 +87,8 @@ impl CarrierPool {
                     break;
                 }
                 let written: usize = batch.iter().map(|f| f.payload.len() + HEADER_LEN).sum();
-                bytes_tx.fetch_add(written as u64, Ordering::Relaxed);
+                pool.bytes_tx.fetch_add(written as u64, Ordering::Relaxed);
+                pool.count_use(network, written);
                 c_wr.written_bytes
                     .fetch_add(written as u64, Ordering::Relaxed);
                 batch.clear();
@@ -92,6 +103,7 @@ impl CarrierPool {
                 let frame = rd.read_frame().await?;
                 let n = frame.payload.len() + HEADER_LEN;
                 self.bytes_rx.fetch_add(n as u64, Ordering::Relaxed);
+                self.count_use(network, n);
                 unsettled += n;
                 if unsettled >= MAX_CHUNK_LEN || !rd.has_buffered_frame() {
                     unsettled = 0;
@@ -134,7 +146,7 @@ impl CarrierPool {
                             let now_ms = clock.elapsed().as_millis() as u64;
                             if now_ms >= ts_ms {
                                 let sample = now_ms - ts_ms;
-                                self.streams.note_rtt(sample);
+                                self.streams.note_rtt(network, sample);
                                 st.record_rtt_sample(sample as f64);
                                 drop(st);
                                 self.relay_answered();
@@ -194,6 +206,9 @@ impl CarrierPool {
             r = reader_fut => r,
             _ = &mut writer_task => Err(anyhow!("carrier connection broke")),
             _ = &mut cancel_rx => Err(anyhow!("carrier evicted by watchdog")),
+            _ = extra.changed(), if network == Network::Extra => {
+                Err(anyhow!("the second network was turned off"))
+            }
         };
 
         writer_task.abort();

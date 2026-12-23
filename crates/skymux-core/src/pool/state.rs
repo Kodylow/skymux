@@ -10,13 +10,14 @@ use anyhow::{anyhow, Result};
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
+use skymux_proto::Network;
 use tokio::sync::{watch, Mutex, Notify, RwLock};
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-use crate::activity::Activity;
+use crate::activity::{Activity, Demand};
 use crate::carrier::Carrier;
-use crate::config::{is_ws_url, PoolConfig};
+use crate::config::{is_ws_url, ExtraNetwork, PoolConfig};
 use crate::metrics::{AbProbeRun, DiagnosticEvent};
 use crate::redaction::scrub_endpoint_identifiers;
 use crate::stream::StreamTable;
@@ -65,7 +66,16 @@ pub struct CarrierPool {
     pub(super) heartbeat_wake: Notify,
     /// Signalled per carrier slot when its carrier goes quiet for too long.
     pub(super) stalled: Vec<Notify>,
-    pub(super) known_addrs: Mutex<KnownAddrs>,
+    /// One for each network.
+    pub(super) known_addrs: [Mutex<KnownAddrs>; 2],
+    pub(super) demand: Demand,
+    pub(super) extra: watch::Sender<Option<ExtraNetwork>>,
+    /// Bytes the extra network has carried.
+    pub(super) extra_used: AtomicU64,
+    /// Never changes. See [`network_epoch`](Self::network_epoch).
+    pub(super) extra_epoch: watch::Sender<u64>,
+    /// Where `extra_used` turns the extra network off.
+    pub(super) extra_limit: AtomicU64,
     pub(super) last_failure: LastFailure,
     /// The relay has answered a ping since the pool started or the network changed.
     pub(super) accepted: AtomicBool,
@@ -108,6 +118,16 @@ impl CarrierPool {
         self.streams.reset_all();
         self.record_event("session_lost", None, "the relay restarted")
             .await;
+    }
+
+    /// Which network the carrier in slot `idx` uses. The slots after the usual ones are for the
+    /// extra network.
+    pub(super) fn network_of(&self, idx: usize) -> Network {
+        if idx <= self.config.num_carriers {
+            Network::Main
+        } else {
+            Network::Extra
+        }
     }
 
     pub fn config(&self) -> &PoolConfig {
@@ -210,7 +230,7 @@ impl CarrierPool {
         self.redial.send_modify(|n| *n += 1);
     }
 
-    pub(super) async fn forget_relay_addrs(&self) {
-        *self.known_addrs.lock().await = KnownAddrs::default();
+    pub(super) async fn forget_relay_addrs(&self, network: Network) {
+        *self.known_addrs[network as usize].lock().await = KnownAddrs::default();
     }
 }

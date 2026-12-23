@@ -12,10 +12,12 @@
 //!    then large transfers;
 //! 3. when nothing new is waiting, second copies of pieces on carriers that went silent.
 //!
-//! All of it waits while the link has enough to carry: see [`link::Link`].
+//! All of it waits while the link has enough to carry: see [`link::Link`]. A device can use two
+//! networks at once, each with carriers and a link of its own: see [`networks`].
 
 mod lanes;
 mod link;
+mod networks;
 mod schedule;
 mod share;
 #[cfg(test)]
@@ -31,10 +33,11 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use self::lanes::Lanes;
-use self::link::{Acked, Lane, Link, ACK_DELAY};
+use self::link::{Acked, Lane, ACK_DELAY};
+use self::networks::Networks;
 use self::schedule::{Opening, OutStream, State};
 use crate::flow::ByteQueue;
-use crate::frame::{Frame, FrameType, HEADER_LEN};
+use crate::frame::{Frame, FrameType, Network, HEADER_LEN};
 use crate::slots::{Key, Slots};
 
 /// Bytes a stream may keep waiting for a carrier. More would only sit in memory.
@@ -88,10 +91,8 @@ impl Outbox {
                 lost: VecDeque::new(),
                 eager: VecDeque::new(),
                 ready: Default::default(),
-                link: Link::new(Instant::now()),
+                networks: Networks::new(Instant::now()),
                 memory: 0,
-                padding: 0,
-                probes: 0,
                 rescued: 0,
             }),
             max_memory,
@@ -104,9 +105,9 @@ impl Outbox {
     }
 
     /// Adds a carrier. Its writer calls [`next`](Self::next) until that returns false.
-    pub fn open_lane(&self, lane: u32) {
+    pub fn open_lane(&self, lane: u32, network: Network) {
         let now = Instant::now();
-        self.lock().lanes.insert(Lane::new(lane, now));
+        self.lock().lanes.insert(Lane::new(lane, network, now));
     }
 
     /// Gives up on a carrier. What the other end did not acknowledge goes out on another one, and
@@ -151,11 +152,11 @@ impl Outbox {
         }
     }
 
-    /// Finds out how fast the link is, before anyone waits for it.
-    pub fn probe(&self) {
+    /// Finds out how fast a network is, before anyone waits for it.
+    pub fn probe(&self, network: Network) {
         let mut st = self.lock();
-        st.probes = PROBES;
-        st.start_probe();
+        st.networks.get_mut(network).probes = PROBES;
+        st.start_probe(network);
     }
 
     /// Bytes on their way over a carrier.
@@ -230,6 +231,7 @@ impl Outbox {
         let mut sent = std::mem::take(&mut l.sent);
         let bytes = sent.drain(..newly).map(|s| st.deliver(s.id, lane)).sum();
         let l = st.lanes.get_mut(lane).expect("looked up above");
+        let network = l.network;
         l.sent = sent;
         l.time_oldest();
         l.delivered(bytes, now);
@@ -238,11 +240,11 @@ impl Outbox {
             sent: last,
             rtt: (now - last.at).saturating_sub(held),
             bytes,
-            in_flight: st.occupied(now),
-            lanes: st.lanes.len(),
+            in_flight: st.lanes.occupied(network, now),
+            lanes: st.lanes.count(network),
         };
-        st.link.acknowledged(&acked, now);
-        st.probe_again();
+        st.networks.get_mut(network).link.acknowledged(&acked, now);
+        st.probe_again(network);
         // Large transfers may have waited for this.
         st.wake(1);
     }

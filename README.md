@@ -83,6 +83,7 @@ Run `cargo build --release --bin skymux --bin skymux-dev`, then `./target/releas
 - [How it works](docs/how-it-works.md)
 - [Run your own relay](docs/self-hosting.md)
 - [Read ahead in Chrome, Edge and the Android app](docs/read-ahead.md)
+- [Use two networks at once](docs/two-networks.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Benchmarks](docs/benchmarks.md)
 - [Development](docs/development.md)

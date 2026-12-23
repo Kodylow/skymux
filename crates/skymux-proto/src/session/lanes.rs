@@ -1,6 +1,9 @@
 //! The open carriers of a session.
 
+use tokio::time::Instant;
+
 use super::link::Lane;
+use crate::frame::Network;
 
 /// In one block of memory, by id. There are few, and whatever goes out looks at all of them.
 #[derive(Default)]
@@ -31,8 +34,15 @@ impl Lanes {
         self.position(id).ok().map(|at| self.0.remove(at))
     }
 
-    pub(super) fn len(&self) -> usize {
-        self.0.len()
+    /// How many run over a network.
+    pub(super) fn count(&self, network: Network) -> usize {
+        self.iter().filter(|l| l.network == network).count()
+    }
+
+    /// Bytes on the way over a network, except on late carriers, where they no longer occupy it.
+    pub(super) fn occupied(&self, network: Network, now: Instant) -> usize {
+        let lanes = self.iter().filter(|l| l.network == network);
+        lanes.filter(|l| !l.is_late(now)).map(|l| l.in_flight).sum()
     }
 
     pub(super) fn iter(&self) -> std::slice::Iter<'_, Lane> {

@@ -160,6 +160,29 @@ int32_t skymux_remove_saved_page(const char *dir, const char *url);
 void skymux_network_event(int32_t event);
 
 /**
+ * Use a second network of this device beside the main one, such as mobile data beside Wi-Fi. The
+ * relay puts the two together, so this needs Relay Mode. It connects only while the device moves
+ * enough data to need it, and stops by itself at the allowance.
+ *
+ * Mobile data costs money: call this only when the person asked for it, and never while the device
+ * is in flight mode or on a plane.
+ *
+ * options_json: UTF-8 JSON object, or NULL to stop:
+ * {
+ *   "android_network": 432902426637,   Network.getNetworkHandle(), on Android
+ *   "interface": "en7",                or the name of an interface, on other systems
+ *   "allowance_bytes": 500000000       most it may carry from now on, in both directions
+ * }
+ *
+ * skymux_status_json() has "extra_network": {"on", "carriers", "used_bytes"}, where used_bytes
+ * counts from skymux_start(). Calling this again starts a new allowance. skymux_start() turns the
+ * second network off.
+ *
+ * Returns 0 on success, non-zero on error.
+ */
+int32_t skymux_use_extra_network(const char *options_json);
+
+/**
  * Measure the Wi-Fi this device is on (delay, lost packets, speed, open ports, UDP) and save
  * the record in the folder `dir`. Blocks for about a minute, so call it on a background thread.
  * Works while the engine is stopped, and uses up to 35 MB of data.

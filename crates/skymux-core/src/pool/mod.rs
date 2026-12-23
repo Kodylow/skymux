@@ -2,6 +2,7 @@
 
 mod addrs;
 mod connect;
+mod extra;
 mod failure;
 mod io;
 mod open;

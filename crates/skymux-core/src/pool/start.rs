@@ -12,10 +12,11 @@ use skymux_proto::session::Outbox;
 use tokio::sync::{watch, Mutex, Notify, RwLock};
 use tokio::time::Instant;
 
-use crate::activity::Activity;
+use crate::activity::{Activity, Demand};
 use crate::config::{validate_ws_transport_security, PoolConfig};
 use crate::stream::StreamTable;
 
+use super::extra::EXTRA_CARRIERS;
 use super::failure::LastFailure;
 use super::state::{random_session, CarrierPool};
 
@@ -64,7 +65,9 @@ impl CarrierPool {
             .as_millis() as u64;
         let session = random_session()?;
         let outbox = Outbox::new(MAX_UNSENT_MEMORY, config.priority_scheduling);
-        let stalled = (0..config.num_carriers).map(|_| Notify::new()).collect();
+        let stalled = (0..config.num_carriers + EXTRA_CARRIERS)
+            .map(|_| Notify::new())
+            .collect();
         let pool = Arc::new(Self {
             config,
             tls_config,
@@ -94,7 +97,12 @@ impl CarrierPool {
             network_epoch: watch::Sender::new(0),
             heartbeat_wake: Notify::new(),
             stalled,
-            known_addrs: Mutex::default(),
+            known_addrs: Default::default(),
+            demand: Demand::new(),
+            extra: watch::Sender::new(None),
+            extra_used: AtomicU64::new(0),
+            extra_epoch: watch::Sender::new(0),
+            extra_limit: AtomicU64::new(0),
             last_failure: LastFailure::default(),
             accepted: AtomicBool::new(false),
             activity: Arc::new(Activity::new()),
@@ -106,6 +114,13 @@ impl CarrierPool {
             let p = pool.clone();
             tokio::spawn(async move {
                 p.maintain_carrier(idx).await;
+            });
+        }
+
+        for idx in 1..=EXTRA_CARRIERS {
+            let (p, idx) = (pool.clone(), pool.config.num_carriers + idx);
+            tokio::spawn(async move {
+                p.maintain_extra_carrier(idx).await;
             });
         }
 

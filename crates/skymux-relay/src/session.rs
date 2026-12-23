@@ -7,7 +7,7 @@ use crate::config::RelayConfig;
 use crate::owner::SealedStreams;
 use skymux_proto::flow::RecvHalf;
 use skymux_proto::session::{Outbox, SendHalf};
-use skymux_proto::{Frame, Join, DEFAULT_STREAM_WINDOW};
+use skymux_proto::{Frame, Join, Network, DEFAULT_STREAM_WINDOW};
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -55,7 +55,8 @@ struct Streams {
     ended: BTreeSet<u32>,
     /// Every stream up to here counts as ended.
     ended_below: u32,
-    carriers: usize,
+    /// For each network.
+    carriers: [usize; 2],
 }
 
 impl Streams {
@@ -79,7 +80,8 @@ pub(crate) struct Session {
     pub(crate) number: u64,
     pub(crate) outbox: Arc<Outbox>,
     streams: Mutex<Streams>,
-    probed: AtomicBool,
+    /// For each network.
+    probed: [AtomicBool; 2],
 }
 
 impl Session {
@@ -89,7 +91,7 @@ impl Session {
             number: NEXT_NUMBER.fetch_add(1, Ordering::Relaxed),
             outbox: Outbox::new(MAX_MEMORY, config.priority_scheduling),
             streams: Mutex::default(),
-            probed: AtomicBool::new(false),
+            probed: Default::default(),
         })
     }
 
@@ -110,7 +112,8 @@ impl Session {
         if streams.live.contains_key(&sid) || streams.has_ended(sid) {
             return Opened::Known;
         }
-        let max_streams = config.max_streams_per_carrier * streams.carriers.max(1);
+        let max_streams =
+            config.max_streams_per_carrier * streams.carriers.iter().sum::<usize>().max(1);
         if streams.live.len() >= max_streams {
             return Opened::Refused;
         }
@@ -197,31 +200,40 @@ impl Sessions {
             .clone();
         let carriers = {
             let mut streams = session.lock();
-            streams.carriers += 1;
-            streams.carriers
+            let carriers = &mut streams.carriers[join.network as usize];
+            *carriers += 1;
+            *carriers
         };
-        session.outbox.open_lane(join.lane);
-        if carriers == PROBE_AT && !session.probed.swap(true, Ordering::Relaxed) {
-            session.outbox.probe();
+        session.outbox.open_lane(join.lane, join.network);
+        let probed = &session.probed[join.network as usize];
+        if carriers == PROBE_AT && !probed.swap(true, Ordering::Relaxed) {
+            session.outbox.probe(join.network);
         }
         Some(Membership {
             session,
             lane: join.lane,
+            network: join.network,
             joined: Some((self.clone(), join.session, config.stream_grace)),
         })
     }
 
-    fn leave(self: Arc<Self>, id: [u8; 16], session: Arc<Session>, grace: Duration) {
+    fn leave(
+        self: Arc<Self>,
+        id: [u8; 16],
+        session: Arc<Session>,
+        network: Network,
+        grace: Duration,
+    ) {
         // Without a runtime the relay is shutting down.
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
         let left = {
             let mut streams = session.lock();
-            streams.carriers -= 1;
+            streams.carriers[network as usize] -= 1;
             streams.carriers
         };
-        if left > 0 {
+        if left != [0; 2] {
             return;
         }
         runtime.spawn(async move {
@@ -229,7 +241,7 @@ impl Sessions {
             // Joining takes this lock too, so no carrier can slip in between.
             let mut sessions = self.lock();
             let current = sessions.get(&id).is_some_and(|s| Arc::ptr_eq(s, &session));
-            if current && session.lock().carriers == 0 {
+            if current && session.lock().carriers == [0; 2] {
                 sessions.remove(&id);
                 drop(sessions);
                 session.end_all();
@@ -242,6 +254,7 @@ impl Sessions {
 pub(crate) struct Membership {
     pub(crate) session: Arc<Session>,
     pub(crate) lane: u32,
+    network: Network,
     joined: Option<(Arc<Sessions>, [u8; 16], Duration)>,
 }
 
@@ -249,10 +262,11 @@ impl Membership {
     /// A session for a carrier that joined none. It ends with the carrier.
     pub(crate) fn private(config: &RelayConfig) -> Self {
         let session = Session::new(config);
-        session.outbox.open_lane(0);
+        session.outbox.open_lane(0, Network::Main);
         Self {
             session,
             lane: 0,
+            network: Network::Main,
             joined: None,
         }
     }
@@ -262,7 +276,9 @@ impl Drop for Membership {
     fn drop(&mut self) {
         self.session.outbox.close_lane(self.lane);
         match self.joined.take() {
-            Some((sessions, id, grace)) => sessions.leave(id, self.session.clone(), grace),
+            Some((sessions, id, grace)) => {
+                sessions.leave(id, self.session.clone(), self.network, grace)
+            }
             None => self.session.end_all(),
         }
     }

@@ -9,6 +9,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- **Use two networks at once.** `skymux connect --also-use en7` adds a second network, such as a phone
+  on a cable, to your Wi-Fi. Their speeds add up, and a download survives losing one of them. It is off
+  until you turn it on, and stops at a data limit. It needs a relay. See
+  [Using two networks at once](docs/two-networks.md).
 - Switch back to the Boost server you used before, on Android and Mac, without a new code.
 - After a trip, Android and Mac show how long SkyMux was on and how many stuck connections it
   replaced. This stays on your device.

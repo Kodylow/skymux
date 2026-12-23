@@ -4,7 +4,7 @@ use crate::common::MtlsRelay;
 use bytes::Bytes;
 use skymux_net::EgressPolicy;
 use skymux_proto::flow::{Received, RecvHalf};
-use skymux_proto::{read_frame, write_frame, Frame, FrameType, Join, MAX_CHUNK_LEN};
+use skymux_proto::{read_frame, write_frame, Frame, FrameType, Join, Network, MAX_CHUNK_LEN};
 use skymux_relay::RelayConfig;
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -220,6 +220,7 @@ async fn joined(relay: &MtlsRelay, session: [u8; 16], lane: u32) -> TlsStream<Tc
         session,
         lane,
         known: lane > 1,
+        network: Network::Main,
     };
     send(&mut carrier, Frame::join(join)).await;
     carrier

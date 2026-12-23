@@ -138,6 +138,10 @@ The relay sees each destination host and port, when it was opened and how much w
 sent. With `--allow-edge-tls` and an Edge listener it also sees those requests in
 clear text. That mode is off by default.
 
+A client that was asked to use a second network joins it to the same session, so the relay learns
+the device's address on both, and that they belong together. The client ties those connections to
+that network and never uses it unasked. It counts what it carries and stops at the limit it was given.
+
 With `--express-pages`, also off by default, the relay loads pages that a person opens one
 at a time in Express, and can read those pages. The client sends the address, `User-Agent`
 and `Accept-Language`, never cookies or the part after `#`, and withholds addresses that

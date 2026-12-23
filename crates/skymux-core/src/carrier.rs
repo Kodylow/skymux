@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use skymux_net::SendQueue;
 use skymux_proto::session::Outbox;
-use skymux_proto::Frame;
+use skymux_proto::{Frame, Network};
 use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio::time::Instant;
 
@@ -25,6 +25,7 @@ pub(crate) struct LoadState {
     /// When `acked_bytes` last grew.
     pub(crate) last_acked: Instant,
     pub(crate) pending_ping_sent: Option<Instant>,
+    pub(crate) last_ping: Instant,
     pub(crate) congestion_control: String,
 }
 
@@ -48,6 +49,7 @@ pub struct Carrier {
     pub(crate) healthy: AtomicBool,
     /// Its name within the session.
     pub(crate) lane: u32,
+    pub(crate) network: Network,
     pub(crate) outbox: Arc<Outbox>,
     /// Edge requests waiting for their response. Unlike streams, they end with the carrier.
     pub(crate) edge_requests: Mutex<HashMap<u32, mpsc::Sender<StreamEvent>>>,

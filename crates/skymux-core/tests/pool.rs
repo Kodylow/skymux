@@ -1,12 +1,14 @@
 //! Carrier pool behaviour, driven by a scripted relay that controls every frame on the wire.
 
 use bytes::Bytes;
-use skymux_core::{CarrierPool, CarrierSnapshot, MuxStream, PoolConfig, StreamEvent};
-use skymux_net::{build_client_tls_config, build_server_tls_config, generate_mtls_pki};
+use skymux_core::{CarrierPool, CarrierSnapshot, ExtraNetwork, MuxStream, PoolConfig, StreamEvent};
+use skymux_net::{
+    build_client_tls_config, build_server_tls_config, generate_mtls_pki, DeviceNetwork,
+};
 use skymux_proto::flow::{Received, RecvHalf};
 use skymux_proto::session::is_counted;
 use skymux_proto::{
-    read_frame, write_frame, Frame, FrameType, Join, Open, MAX_CHUNK_LEN, PROTO_MAGIC,
+    read_frame, write_frame, Frame, FrameType, Join, Network, Open, MAX_CHUNK_LEN, PROTO_MAGIC,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -525,4 +527,37 @@ async fn reconnect_delay_grows_on_repeated_failure_and_resets_after_a_stable_con
     for delay in &delays[3..] {
         assert!(*delay <= Duration::from_millis(350), "{delays:?}");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn second_network_connects_for_real_traffic_and_stops_at_its_limit() {
+    let (relay, pool, mut carriers) = ScriptedRelay::with_pool(|_| {}).await;
+    pool.set_extra_network(Some(ExtraNetwork {
+        network: DeviceNetwork::Interface("lo".to_string()),
+        allowance: 300_000,
+    }))
+    .await;
+    let before = pool.metrics().await.extra_network;
+    assert_eq!((before.on, before.used_bytes), (true, 0), "used while idle");
+
+    let page = Frame::new(FrameType::Padding, 0, vec![0; MAX_CHUNK_LEN]);
+    for _ in 0..80_000_usize.div_ceil(MAX_CHUNK_LEN) {
+        carriers[0].send_frame(page.clone()).await;
+    }
+    let mut extra = relay.accept().await;
+    assert_eq!(extra.join.network, Network::Extra);
+    assert_eq!(extra.join.session, carriers[0].join.session);
+
+    // More than it may carry. The connection ends before all of it is through.
+    let flood = async { while write_frame(&mut extra.tls, &page).await.is_ok() {} };
+    tokio::time::timeout(WAIT, flood)
+        .await
+        .expect("the second network should be turned off at its limit");
+    let after = pool.metrics().await.extra_network;
+    assert!(!after.on, "{after:?}");
+    wait_until(&pool, |c| c.len() == 1).await;
+    // The main network carries on.
+    let _stream = pool.open_stream("a.example", 443).await.unwrap();
+    carriers[0].expect_open().await;
 }
