@@ -244,7 +244,7 @@ private struct SkyMuxDetailsRow: View {
             SkyMuxValueLine(title: "Connections", value: "\(engine.healthyCarriers) of \(engine.targetCarriers)")
         }
         SkyMuxValueLine(title: "Delay", value: "\(Int(engine.avgRttMs.rounded())) ms")
-        SkyMuxValueLine(title: "Slow requests retried", value: "\(engine.hedgedFailovers)")
+        SkyMuxValueLine(title: "Backup connection answered first", value: "\(engine.hedgedFailovers)")
         if let replaced = engine.blackholeEvictions {
             SkyMuxValueLine(title: "Stuck connections replaced", value: "\(replaced)")
         }
