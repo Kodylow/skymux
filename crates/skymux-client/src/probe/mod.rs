@@ -6,8 +6,8 @@ pub mod url;
 mod tests;
 
 pub use runners::{
-    probe_http_via_edge_pinned, probe_http_via_socks_with_policy, run_ab_probe,
-    run_ab_probe_with_policy, run_ab_probe_with_policy_and_deadline,
+    compare_with_direct, probe_http_via_edge_pinned, probe_http_via_socks_with_policy,
+    run_ab_probe, run_ab_probe_with_policy, run_ab_probe_with_policy_and_deadline,
 };
 pub use url::{
     parse_probe_url, resolve_and_validate_probe_target,
