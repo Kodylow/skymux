@@ -14,7 +14,7 @@ use crate::trusted_proxy::forwarded_for;
 use crate::ws_io::WsIo;
 use anyhow::Result;
 use serde::Serialize;
-use skymux_net::{constant_time_eq, tune_tcp_stream, HostCongestionControl};
+use skymux_net::{constant_time_eq, tune_tcp_stream, Head, HostCongestionControl};
 use skymux_proto::api::{
     ClaimCode, ClaimRefused, Health, PairedDevice, CLAIM_CODE_PATH, HEALTH_PATH, ISSUE_CODE_PATH,
     RELAY_SERVICE, TUNNEL_PATH,
@@ -28,6 +28,8 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tracing::{debug, info, warn};
+
+const MAX_HEAD_BYTES: usize = 32 * 1024;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 
@@ -43,41 +45,37 @@ fn warn_untrusted_proxy() {
     });
 }
 
-/// Loop-peek until `\r\n\r\n` arrives (or buffer full / timeout) so fragmented TCP upgrade headers
-/// over small-MSS airplane Wi-Fi links are never misclassified or truncated before `Authorization`.
-async fn peek_http_head(tcp: &TcpStream, timeout: Duration) -> Option<Vec<u8>> {
+/// Waits for the whole request head without consuming it, because the tunnel handshake reads it
+/// again. On small packets it can arrive in many pieces. `None` when it is too slow or too long.
+async fn peek_http_head(tcp: &TcpStream, timeout: Duration) -> Option<Head> {
     let deadline = tokio::time::Instant::now() + timeout;
     let mut buf = vec![0u8; 4096];
     loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return None;
-        }
-        let n = tokio::time::timeout(remaining, tcp.peek(&mut buf))
+        let n = tokio::time::timeout_at(deadline, tcp.peek(&mut buf))
             .await
             .ok()?
             .ok()?;
         if n == 0 {
             return None;
         }
-        if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") || n >= buf.len() {
-            buf.truncate(n);
-            return Some(buf);
+        if let Some(head) = Head::parse(&buf[..n]) {
+            return Some(head);
+        }
+        if n == buf.len() {
+            if n >= MAX_HEAD_BYTES {
+                return None;
+            }
+            buf.resize(n * 2, 0);
+            continue;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
-/// The bearer token in a raw request head, if it carries one.
-fn bearer_in_head(head: &str) -> Option<&str> {
-    head.split("\r\n")
-        .skip(1)
-        .take_while(|line| !line.is_empty())
-        .filter_map(|line| line.split_once(':'))
-        .find(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
-        .and_then(|(_, value)| value.trim().split_once(' '))
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-        .map(|(_, token)| token.trim())
+/// The bearer token in a request, if it carries one.
+fn bearer_token(head: &Head) -> Option<&str> {
+    let (scheme, token) = head.header("authorization")?.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
 }
 
 struct WsRelay {
@@ -164,17 +162,15 @@ impl WsRelay {
         let Some(head) = peek_http_head(&tcp, Duration::from_secs(5)).await else {
             return;
         };
-        let text = String::from_utf8_lossy(&head);
-        let forwarded = forwarded_for(&text);
+        let forwarded = forwarded_for(&head);
         if !forwarded.is_empty() && !self.config.trusted_proxies.trusts(peer.ip()) {
             warn_untrusted_proxy();
         }
         let peer_ip = self.config.trusted_proxies.client_ip(peer.ip(), &forwarded);
-        let tunnel_token = text
-            .to_ascii_lowercase()
-            .contains("upgrade: websocket")
-            .then(|| bearer_in_head(&text).unwrap_or_default().to_string());
-        drop(text);
+        let tunnel_token = head
+            .header("upgrade")
+            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+            .then(|| bearer_token(&head).unwrap_or_default().to_string());
         // Tunnels stay open for hours, so don't keep the request around.
         drop(head);
         if let Some(token) = tunnel_token {
@@ -418,12 +414,17 @@ mod tests {
 
     #[test]
     fn finds_the_bearer_token_and_ignores_the_body() {
-        let head = |h: &str| format!("GET /mux HTTP/1.1\r\n{h}\r\n\r\nAuthorization: Bearer no");
+        let head = |h: &str| {
+            Head::parse(
+                format!("GET /mux HTTP/1.1\r\n{h}\r\n\r\nAuthorization: Bearer no").as_bytes(),
+            )
+            .unwrap()
+        };
         assert_eq!(
-            bearer_in_head(&head("authorization: bearer a-pass")),
+            bearer_token(&head("authorization: bearer a-pass")),
             Some("a-pass")
         );
-        assert_eq!(bearer_in_head(&head("Authorization: Basic abc")), None);
-        assert_eq!(bearer_in_head(&head("Host: relay")), None);
+        assert_eq!(bearer_token(&head("Authorization: Basic abc")), None);
+        assert_eq!(bearer_token(&head("Host: relay")), None);
     }
 }

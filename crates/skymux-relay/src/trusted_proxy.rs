@@ -6,6 +6,7 @@
 
 use anyhow::{anyhow, Result};
 use skymux_net::normalize_peer_ip;
+use skymux_net::Head;
 use std::net::IpAddr;
 use std::str::FromStr;
 
@@ -192,15 +193,12 @@ impl FromStr for Network {
     }
 }
 
-/// Value of `X-Forwarded-For` in a raw HTTP request head. Repeated headers are joined in
-/// order, which is what RFC 9110 defines them to mean.
-pub(crate) fn forwarded_for(head: &str) -> String {
-    head.split("\r\n")
-        .skip(1)
-        .take_while(|line| !line.is_empty())
-        .filter_map(|line| line.split_once(':'))
-        .filter(|(name, _)| name.trim().eq_ignore_ascii_case("x-forwarded-for"))
-        .map(|(_, value)| value.trim())
+/// Value of `X-Forwarded-For`. Repeated headers are joined in order, which is what RFC 9110
+/// defines them to mean.
+pub(crate) fn forwarded_for(head: &Head) -> String {
+    head.headers()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("x-forwarded-for"))
+        .map(|(_, value)| value)
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -310,8 +308,9 @@ mod tests {
 
     #[test]
     fn forwarded_for_joins_repeats_and_ignores_the_body() {
-        let head = "POST /pair/claim HTTP/1.1\r\nX-Forwarded-For: 1.1.1.1\r\n\
+        let head = b"POST /pair/claim HTTP/1.1\r\nX-Forwarded-For: 1.1.1.1\r\n\
                     x-forwarded-for: 2.2.2.2\r\n\r\nX-Forwarded-For: 3.3.3.3\r\n";
-        assert_eq!(forwarded_for(head), "1.1.1.1,2.2.2.2");
+        let head = Head::parse(head).unwrap();
+        assert_eq!(forwarded_for(&head), "1.1.1.1,2.2.2.2");
     }
 }
