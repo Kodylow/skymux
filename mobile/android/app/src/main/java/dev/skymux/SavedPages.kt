@@ -77,7 +77,11 @@ internal object SavedPages : LongTask<SavedPages.State>(State.Idle) {
     val isBusy: Boolean get() = state == State.Saving || state is State.Updating
 
     /** Looks at the folder only, so the home screen needn't load the engine to know. */
-    fun hasAny(context: Context): Boolean = !File(SkyMuxBridge.savedPagesDir(context)).list().isNullOrEmpty()
+    fun hasAny(context: Context): Boolean {
+        // A page that was still being stored when the app was killed leaves a file with another ending.
+        val files = File(SkyMuxBridge.savedPagesDir(context)).list().orEmpty()
+        return files.any { it.endsWith(".page") }
+    }
 
     fun load(context: Context) {
         val dir = SkyMuxBridge.savedPagesDir(context)
