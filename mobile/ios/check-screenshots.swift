@@ -5,7 +5,7 @@ import Vision
 
 let expected: [String: [String]] = [
     "off": ["Off", "Turn on for steadier", "Get Boost"],
-    "permission": ["Allow SkyMux to connect", "Continue", "Not now"],
+    "permission": ["Allow SkyMux to connect", "sends us nothing about your browsing", "Privacy policy", "Continue", "Not now"],
     "declined": ["Allow SkyMux to connect", "needs your OK"],
     "connecting": ["Connecting", "This can take a few seconds"],
     "on": ["Working on this", "Details"],

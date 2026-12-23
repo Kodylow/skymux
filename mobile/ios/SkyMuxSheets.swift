@@ -8,8 +8,7 @@ struct SkyMuxPermissionSheet: View {
     var body: some View {
         SkyMuxSheet(title: "Allow SkyMux to connect") {
             Text("iOS will ask to add a VPN. SkyMux uses it to carry your apps' web traffic while the switch is on.")
-            Text("Secure websites stay encrypted. You can turn it off at any time.")
-                .foregroundColor(SkyColor.inkMuted)
+            SkyMuxDataNote()
             Button("Continue") { model.continueToPermission() }
                 .buttonStyle(SkyMuxButtonStyle(isMain: true))
             Button("Not now") { model.isExplainingPermission = false }
@@ -31,7 +30,6 @@ struct SkyMuxServerSheet: View {
     var body: some View {
         SkyMuxSheet(title: "Connect your server", onClose: { model.isConnectingServer = false }) {
             Text("Boost sends this iPhone's web traffic through the server you enter. Only use one you trust.")
-                .foregroundColor(SkyColor.inkMuted)
 
             field("Server address") {
                 TextField("relay.example.com", text: $model.serverHost)
@@ -60,6 +58,7 @@ struct SkyMuxServerSheet: View {
             }
             .buttonStyle(SkyMuxButtonStyle(isMain: true))
             SkyMuxPasteButton { model.pasteServerDetails($0) }
+            SkyMuxDataNote()
         }
         .onChange(of: model.serverMessage) { message in
             #if canImport(UIKit)
@@ -101,6 +100,7 @@ struct SkyMuxSettingsSheet: View {
             if model.savedConfig != nil {
                 advanced
             }
+            SkyMuxPrivacyLink()
             Text("SkyMux \(Self.version)")
                 .font(.subheadline)
                 .foregroundColor(SkyColor.inkMuted)
@@ -223,6 +223,29 @@ struct SkyMuxSheet<Content: View>: View {
         .background(SkyColor.bg.ignoresSafeArea())
         .foregroundColor(SkyColor.ink)
         .tint(SkyColor.accent)
+    }
+}
+
+/// What happens to browsing data. App Review guideline 5.4 wants this on screen before the VPN is
+/// first used, so it is on both sheets that can start it.
+private struct SkyMuxDataNote: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Without Boost, SkyMux connects straight to each site and sends us nothing about your browsing.")
+            Text("With Boost, your server can see which sites you connect to, but not what is on secure pages.")
+            SkyMuxPrivacyLink()
+        }
+        .font(.subheadline)
+        .foregroundColor(SkyColor.inkMuted)
+    }
+}
+
+private struct SkyMuxPrivacyLink: View {
+    var body: some View {
+        Link("Privacy policy", destination: URL(string: "https://skymux.replit.app/privacy")!)
+            .font(.subheadline)
+            .foregroundColor(SkyColor.accent)
+            .frame(minHeight: 44)
     }
 }
 
