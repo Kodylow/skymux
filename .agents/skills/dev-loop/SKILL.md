@@ -1,0 +1,68 @@
+---
+name: dev-loop
+description: >-
+  Make SkyMux builds, tests or checks faster. Use when one is slow or runs out of
+  disk, and before changing a Cargo profile, cache, linker or check script.
+---
+
+# Faster builds and checks
+
+Measure, remove work, then measure again. Add a cache only for work that has to happen.
+
+## 1. Measure the loop people actually run
+
+Time these on one machine, with nothing else running:
+
+- **Cold:** empty `target/`, `cargo test --workspace --locked --no-run`.
+- **Edit:** a real content change, then the same command. Do it at the bottom of the graph
+  (`skymux-proto`), in the middle (`skymux-core`) and at the top (`skymux-cli`). `touch` is not an
+  edit.
+- **No change:** the same command again.
+- **Run:** the tests with nothing to rebuild.
+
+Record seconds, the size of `target/`, the Rust version and the core count. Repeat each edit at least
+twice and ignore a difference smaller than the spread. `cargo build --timings` shows what the time
+went on.
+
+Done when you can name the largest cost in seconds.
+
+## 2. Remove work
+
+Try in this order, one change at a time:
+
+1. Stop running it. An everyday check needs no release build when the dev binary answers the same
+   question.
+2. Run less of it: one crate, one test program, only what the diff can affect.
+3. Run it beside something else. Cargo locks `target/`, so its commands queue behind each other;
+   test programs that are already built do not.
+4. Make it smaller: less debug information, fewer dependency features.
+5. Cache what is left.
+
+Keep every check that catches a real fault. Moving one to a slower, less frequent run is fine when
+the guide says where it went.
+
+## 3. Prove it
+
+Repeat step 1 on the same machine. Report before and after for every row, including the rows that got
+worse. Undo a change that shows no gain.
+
+## Already measured
+
+SkyMux at commit `51c67d9`, 4 cores, Rust 1.97.0, Linux, December 2026. Mostly one or two runs each,
+so treat small gaps as noise. Measure again before you rely on a row.
+
+| Change | Before | After |
+|---|---|---|
+| `debug = "line-tables-only"`, dependencies `debug = false`: cold test build | 40 s, 3.3 GB | 28 s, 1.3 GB |
+| The same: edit `skymux-proto`, rebuild tests | 4.7 s | 2.6 s |
+| Dev build in place of release after a `skymux-proto` edit | 25.8 s | 2.4 s |
+| `CARGO_INCREMENTAL=1` on that release build (not for benchmarks) | 25.8 s | 2.0 to 2.6 s |
+| Built test programs started together, not in turn | 10.3 s | 3.1 s |
+
+Starting test programs together first exposed tests that raced for ports: 3 of 12 runs failed. With
+the ports fixed (pull request 16), 20 of 20 passed. If failures return, use the `writing-tests` skill.
+
+Tried and not worth it:
+
+- `opt-level = 1` for dependencies: the cold build went from 28 s to 62 s and tests ran no faster.
+- One combined test program for `skymux-client`: edit time stayed within the spread.
