@@ -5,6 +5,7 @@ mod config;
 mod debug_reports;
 mod dns;
 mod edge;
+mod origin;
 mod pairing;
 mod stream;
 mod ws_http;

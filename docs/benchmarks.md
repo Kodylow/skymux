@@ -4,26 +4,23 @@ Every speed claim in this repository should point to a command and its result. T
 
 ## With and without SkyMux
 
-A simulator adds satellite delay (600–640 ms, plus jitter), limits bandwidth, resets some connections when many open at once, and freezes some without closing them. `curl` fetches pages from local test sites over real TLS, first directly and then through SkyMux with a relay. Each number is the median of three runs.
+On a simulated 600 ms satellite link, new secure connections through a relay start in about 1.2 seconds instead of 1.8.
 
-| Test | Measure | Without | With |
-| --- | --- | ---: | ---: |
-| `tr_cold_single_ttfb`, pages one at a time | typical page | 1,835 ms | 1,215 ms |
-| `te_burst_8_origins`, eight at once | typical page | 1,912 ms | 1,310 ms |
-| | finished | 4 of 8 | 8 of 8 |
-| `te_interactive_under_dual_bulk`, small pages during two downloads | slowest page | 1,908 ms | 1,347 ms |
-| | finished | 5 of 8 | 8 of 8 |
-| `te_double_blackhole`, two connections freeze | slowest page | 7,512 ms (gave up) | 1,272 ms |
-| | finished | 4 of 8 | 8 of 8 |
-| All 11 tests | finished, per run | 55, 54, 55 of 73 | 73, 73, 73 of 73 |
+A simulator adds satellite delay (600–640 ms, plus jitter) and limits bandwidth. `curl` fetches small pages from local test sites over real TLS, first directly and then through SkyMux with a relay. Each number is the median of three runs of the typical request.
 
-In plain terms, pages arrived about 1.5 times sooner, saving one satellite round trip, and no request failed.
+| Test | Without | With a relay |
+| --- | ---: | ---: |
+| Pages one at a time (`tr_cold_single_ttfb`) | 1,835 ms | 1,215 ms |
+| Several pages in a row (`te_sequential_navigation`) | 1,880 ms | 1,269 ms |
+
+The saving is about one satellite round trip per new connection.
 
 What this does not show:
 
-- It is a simulator. The reset and freeze rates are assumptions, and they drive the difference in failures.
-- Results vary. In one run, a small page during a download took 2,307 ms with SkyMux instead of the usual 1,250 ms.
-- Direct Mode is not covered.
+- It is a simulator. Nothing here was measured on a plane.
+- The test also resets and freezes some connections on purpose. The rates are invented, so do not quote how many requests finish with and without SkyMux.
+- Large downloads can be slower through a relay than without one.
+- Direct Mode showed no speedup in our tests: 1.80 seconds with and without it. Those tests did not cover its address cache.
 
 ### Repeat it
 
@@ -64,4 +61,4 @@ In the second run, one of the four requests after the freeze failed. The other 1
 
 ## Updating these numbers
 
-Run each side at least three times on the same machine, report every failure, and update the table, date and commit together. The README quotes the first table.
+Run each side at least three times on the same machine, report every failure, and update the table, date and commit together. The README quotes the first sentence of the results.

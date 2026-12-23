@@ -2,10 +2,11 @@ use crate::auth::{IpAuthRateLimiter, WindowCounter};
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::{edge_error_frame, run_edge_request};
+use crate::origin::EdgeUpstream;
 use crate::stream::{run_target_stream, InteractiveRegistry, StreamHandle, UpstreamMsg};
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
-use rustls::{ClientConfig, ServerConfig};
+use rustls::ServerConfig;
 use skymux_proto::{
     read_frame, tune_tcp_stream, write_frame, Frame, FrameType, HEADER_LEN, PROTO_MAGIC,
 };
@@ -180,7 +181,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
 
 pub(crate) async fn handle_carrier<S>(
     stream: S,
-    edge_tls: Arc<ClientConfig>,
+    edge_tls: Arc<EdgeUpstream>,
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
     active_interactive: Arc<AtomicUsize>,
