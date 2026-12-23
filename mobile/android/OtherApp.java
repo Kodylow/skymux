@@ -1,0 +1,38 @@
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.URL;
+import java.net.HttpURLConnection;
+import java.io.InputStream;
+
+/**
+ * An app that ignores Android's proxy setting, for test-vpn.py. Loads one page and prints its status,
+ * the address the app saw, the size and the seconds. With "proxy", it uses SkyMux's proxy instead,
+ * as an app that obeys the setting does.
+ */
+public final class OtherApp {
+    public static void main(String[] args) throws Exception {
+        URL url = new URL(args[0]);
+        int timeout = Integer.parseInt(args[1]) * 1000;
+        boolean usesProxy = args.length > 2;
+        long started = System.nanoTime();
+        String address = usesProxy ? "proxy" : InetAddress.getByName(url.getHost()).getHostAddress();
+        Proxy proxy = usesProxy
+                ? new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", 8080))
+                : Proxy.NO_PROXY;
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection(proxy);
+        connection.setConnectTimeout(timeout);
+        connection.setReadTimeout(timeout);
+        int status = connection.getResponseCode();
+        long size = 0;
+        try (InputStream body = connection.getInputStream()) {
+            byte[] buffer = new byte[65536];
+            for (int read; (read = body.read(buffer)) > 0; ) {
+                size += read;
+            }
+        }
+        double seconds = (System.nanoTime() - started) / 1e9;
+        System.out.printf("%d %s %d %.2f%n", status, address, size, seconds);
+        System.exit(0);
+    }
+}

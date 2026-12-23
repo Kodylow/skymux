@@ -9,10 +9,11 @@ the group `emulated`, so that websites can be cut off for the phone and nothing 
     sudo groupadd emulated
     sudo setpriv --reuid "$(id -u)" --regid emulated --init-groups env HOME="$HOME" emulator ...
 
-`curl` in Android's shell is the app that ignores the proxy setting. Chrome is the app that obeys it.
+OtherApp.java is the app that ignores the proxy setting. Chrome is the app that obeys it.
 """
 
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -101,17 +102,31 @@ def open_app():
 
 class Reply:
     def __init__(self, text):
-        self.status, self.address, self.size, self.seconds = (text.split() + ["", "", "", ""])[:4]
+        self.text = text.strip()
+        words = self.text.split()
+        done = len(words) == 4 and words[0].isdigit()
+        self.status, self.address, self.size, self.seconds = words if done else ("", "", "", "")
         self.through_vpn = self.address.startswith(("198.18.", "198.19."))
 
     def __repr__(self):
-        return f"{self.status or 'nothing'} from {self.address or 'nowhere'} in {self.seconds} s"
+        return self.text[:200] or "no answer"
+
+
+def install_other_app(folder):
+    """Runs from the shell, which Android counts as an app of its own."""
+    sdk = Path(os.environ["ANDROID_HOME"])
+    android = sorted(sdk.glob("platforms/android-*/android.jar"))[-1]
+    d8 = sorted(sdk.glob("build-tools/*/d8"))[-1]
+    source = Path(__file__).with_name("OtherApp.java")
+    subprocess.run(["javac", "--release", "17", "-cp", android, "-d", folder, source], check=True)
+    subprocess.run([d8, "--lib", android, "--output", f"{folder}/other.jar", f"{folder}/OtherApp.class"], check=True)
+    adb("push", f"{folder}/other.jar", "/data/local/tmp/other.jar")
 
 
 def load(url=PAGE, proxy=False, seconds=15):
-    options = "-x http://127.0.0.1:8080" if proxy else ""
-    form = "%{http_code} %{remote_ip} %{size_download} %{time_total}"
-    return Reply(shell(f"curl -sk {options} -m {seconds} -o /dev/null -w '{form}' '{url}'"))
+    how = "proxy" if proxy else ""
+    run = "CLASSPATH=/data/local/tmp/other.jar app_process / OtherApp"
+    return Reply(shell(f"{run} '{url}' {seconds} {how} 2>&1 | grep -v '^\\s*at ' | tail -1", timeout=seconds * 4 + 30))
 
 
 def loads(**options):
@@ -132,7 +147,7 @@ def every_app_is_online(seconds=30):
 
 
 def no_vpn_is_left():
-    assert "tun" not in shell("ip -o link show up | cut -d: -f2"), "the VPN interface is still there"
+    assert "tun" not in shell("ip -br addr"), "the VPN interface is still there"
     reply = load()
     assert reply.status == "204" and not reply.through_vpn, f"the phone is not back to normal: {reply}"
 
@@ -331,13 +346,14 @@ def prepare_phone():
     shell("echo '_ --disable-fre --no-default-browser-check --no-first-run' > /data/local/tmp/chrome-command-line")
     shell("am set-debug-app --persistent com.android.chrome")
     adb("logcat", "-c")
-    print(shell("which curl nc; getprop ro.build.fingerprint"))
     wait_for("the home screen", 120, lambda: len(screen()) > 5 or None)
 
 
 def explain_failure():
     print("::group::What the phone looked like")
-    print([text for node in screen() if (text := node.get("text"))])
+    print([text[:60] for node in screen() if (text := node.get("text"))])
+    print("\n".join(shell("logcat -d -b crash").splitlines()[-25:]))
+    print(shell("dumpsys activity activities | grep -m 3 ResumedActivity"))
     print(shell("ip -br addr; ip rule; dumpsys connectivity | grep -m 12 NetworkAgentInfo"))
     print(shell("logcat -d -t 4000 | grep -iE 'skymux|DEBUG  |vpn|FATAL|ActivityTaskManager' | grep -vE 'AppsFilter|Ims|Satellite' | cut -c1-260 | tail -80"))
     print("::endgroup::", flush=True)
@@ -348,6 +364,7 @@ def main():
     prepare_phone()
     failed = []
     with tempfile.TemporaryDirectory() as folder:
+        install_other_app(folder)
         relay = Relay(folder)
         try:
             for number, check in enumerate(CHECKS, 1):

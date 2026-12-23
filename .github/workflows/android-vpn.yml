@@ -1,20 +1,19 @@
 name: Android VPN
 
-# Turns the VPN on in an emulator and checks that apps are online through it. It needs real
-# internet and takes several minutes, so only changes to what carries the traffic start it.
+# Opens the app on an emulator, turns the VPN on and checks that apps are online through it. Only
+# changes to the app or to what carries its traffic start it, because it takes about ten minutes.
 on:
   pull_request:
     paths:
       - "crates/skymux-client/src/app_traffic.rs"
       - "crates/skymux-client/src/direct/**"
       - "crates/skymux-client/src/engine.rs"
+      - "crates/skymux-ffi/build.rs"
       - "crates/skymux-ffi/src/**"
       - "crates/skymux-tun/src/**"
-      - "mobile/android/app/src/main/cpp/**"
-      - "mobile/android/app/src/main/java/dev/skymux/HomeState.kt"
-      - "mobile/android/app/src/main/java/dev/skymux/PageCheck.kt"
-      - "mobile/android/app/src/main/java/dev/skymux/SkyMuxVpnService.kt"
-      - "mobile/android/app/src/main/java/dev/skymux/VpnRoutes.kt"
+      - "mobile/android/app/**"
+      - "mobile/android/OtherApp.java"
+      - "mobile/android/build-android-lib.sh"
       - "mobile/android/test-vpn.py"
       - ".github/workflows/android-vpn.yml"
   workflow_dispatch:
