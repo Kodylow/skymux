@@ -19,6 +19,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Changed
 
+- On Android, SkyMux now covers every app. Before, apps that ignore Android's proxy setting got no
+  help. With Boost, HTTPS from every app goes through the relay, and address lookups are answered on
+  the phone. Calls and other traffic go straight out.
+
 - A paused or slow download no longer holds up everything else on its connection, and pages open
   sooner while a large download runs.
 - The relay protocol changed. Update the relay and every device together; if they don't match, the

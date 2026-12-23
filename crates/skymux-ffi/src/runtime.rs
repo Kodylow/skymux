@@ -1,12 +1,16 @@
-use crate::config::{parse_start_plan, RelayStartPlan, RelayTransport, StartPlan};
+use crate::config::{
+    parse_start_plan, parse_tun_options, RelayStartPlan, RelayTransport, StartPlan,
+};
 use crate::marshal::set_last_error;
 use skymux_client::direct::{run_direct_listeners, DirectAccelerator};
 use skymux_client::{
-    compare_with_direct, run_ab_probe, run_client_listeners, DEFAULT_PROBE_TIMEOUT,
+    compare_with_direct, run_ab_probe, run_client_listeners, AppTraffic, DEFAULT_PROBE_TIMEOUT,
 };
 use skymux_core::{CarrierPool, DeviceEvent};
 use skymux_net::{build_client_tls_config, EgressPolicy};
+use skymux_tun::{Tun, TunConfig};
 use std::net::TcpListener;
+use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::runtime::{Handle, Runtime};
@@ -53,6 +57,13 @@ struct RunningInstance {
     listener_handle: JoinHandle<()>,
     socks_listen: String,
     accel_listen: Option<String>,
+    tun: Option<AttachedTun>,
+}
+
+struct AttachedTun {
+    /// Held to keep the interface open.
+    _tun: Tun,
+    traffic: Arc<AppTraffic>,
 }
 
 static STATE: Mutex<Option<RunningInstance>> = Mutex::new(None);
@@ -122,6 +133,7 @@ pub(crate) fn start(cfg_str: &str) -> anyhow::Result<()> {
                 listener_handle,
                 socks_listen,
                 accel_listen: None,
+                tun: None,
             }
         }
         StartPlan::Relay(relay_plan) => {
@@ -171,11 +183,38 @@ pub(crate) fn start(cfg_str: &str) -> anyhow::Result<()> {
                 listener_handle,
                 socks_listen,
                 accel_listen,
+                tun: None,
             }
         }
     };
 
     *state_lock() = Some(instance);
+    Ok(())
+}
+
+/// Carry the packets of a VPN interface through the running engine. The engine owns `fd` from
+/// here on and closes it when it stops or restarts, or if this fails.
+pub(crate) fn attach_tun(fd: OwnedFd, options: &str) -> anyhow::Result<()> {
+    let options = parse_tun_options(options)?;
+    let _lifecycle = lifecycle_lock();
+    let mut state = state_lock();
+    let inst = state
+        .as_mut()
+        .ok_or_else(|| anyhow::anyhow!("SkyMux daemon is not running"))?;
+    let (relay, direct) = match &inst.backend {
+        RunningBackend::Relay(pool) => (Some(pool.clone()), Arc::new(DirectAccelerator::new())),
+        RunningBackend::Direct(accel) => (None, accel.clone()),
+    };
+    let traffic = Arc::new(AppTraffic::new(relay, direct, options.direct_hosts));
+    let config = TunConfig {
+        mtu: options.mtu,
+        dns_servers: options.dns_servers,
+    };
+    let _runtime = inst.rt.enter();
+    inst.tun = Some(AttachedTun {
+        _tun: Tun::start(fd, config, traffic.clone())?,
+        traffic,
+    });
     Ok(())
 }
 
@@ -235,6 +274,11 @@ fn stop_running_instance() {
 
 /// Hand a device change to the running engine without waiting for it to be processed.
 pub(crate) fn device_event(event: DeviceEvent) {
+    if event == DeviceEvent::NetworkChanged {
+        if let Some(tun) = state_lock().as_ref().and_then(|inst| inst.tun.as_ref()) {
+            tun.traffic.network_changed();
+        }
+    }
     match running_backend() {
         Some((handle, RunningBackend::Relay(pool))) => {
             handle.spawn(async move { pool.handle_device_event(event).await });

@@ -19,7 +19,11 @@
     },
     "skymux-client": {
       "layer": "Features",
-      "modules": [["auth"], ["cache"], ["lan_share"], ["pac"], ["config"], ["proxy"], ["direct"], ["probe"], ["control"]]
+      "modules": [["auth"], ["app_stream"], ["cache"], ["lan_share"], ["pac"], ["config"], ["proxy"], ["direct"], ["app_traffic"], ["probe"], ["control"]]
+    },
+    "skymux-tun": {
+      "layer": "Features",
+      "modules": [["packet"], ["names"], ["dns"], ["tcp"], ["udp"], ["engine"]]
     },
     "skymux-eval": {
       "layer": "Products",

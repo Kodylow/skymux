@@ -23,6 +23,11 @@ class SkyMuxBridgeTest {
 
         val expectedMethods = listOf(
             Triple("start", arrayOf<Class<*>>(String::class.java), Int::class.javaPrimitiveType),
+            Triple(
+                "attachTun",
+                arrayOf<Class<*>>(Int::class.javaPrimitiveType!!, String::class.java),
+                Int::class.javaPrimitiveType
+            ),
             Triple("statusJson", emptyArray<Class<*>>(), String::class.java),
             Triple("diagnosticsJson", emptyArray<Class<*>>(), String::class.java),
             Triple("lastError", emptyArray<Class<*>>(), String::class.java),

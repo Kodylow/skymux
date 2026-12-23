@@ -25,7 +25,7 @@ const MAX_COPY_BUF: usize = 64 * 1024;
 
 impl DirectAccelerator {
     /// Copy both ways until both sides finish, passing on each side's end of stream separately.
-    async fn bridge(
+    pub(crate) async fn bridge(
         &self,
         client: (impl AsyncRead + Unpin, impl AsyncWrite + Unpin),
         upstream: TcpStream,

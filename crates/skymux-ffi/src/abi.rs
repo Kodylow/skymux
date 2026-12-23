@@ -4,6 +4,7 @@ use crate::marshal::{
 use crate::runtime::{self, BackendSnapshot};
 use skymux_client::DEFAULT_PROBE_URL;
 use skymux_core::DeviceEvent;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::raw::c_char;
 
 /// Start the embedded SkyMux client daemon from a JSON config string.
@@ -27,6 +28,42 @@ pub unsafe extern "C" fn skymux_start(config_json: *const c_char) -> i32 {
             }
         };
         match runtime::start(c_str) {
+            Ok(()) => 0,
+            Err(e) => {
+                set_last_error(e.to_string());
+                -3
+            }
+        }
+    })
+}
+
+/// Carry the packets of a VPN interface through the running engine.
+/// Returns 0 on success, non-zero on failure (call `skymux_last_error` for details).
+///
+/// # Safety
+/// `fd` must be negative or an open file descriptor that nothing else will use or close: this
+/// function takes ownership of it in every case. `options_json` must be either NULL or a valid,
+/// NUL-terminated UTF-8 C string readable for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_attach_tun(fd: i32, options_json: *const c_char) -> i32 {
+    ffi_guard("skymux_attach_tun", -99, || {
+        if fd < 0 {
+            set_last_error("invalid VPN file descriptor");
+            return -1;
+        }
+        let fd = OwnedFd::from_raw_fd(fd);
+        if options_json.is_null() {
+            set_last_error("options_json pointer was NULL");
+            return -1;
+        }
+        let options = match c_str_to_str(options_json) {
+            Ok(s) => s,
+            Err(e) => {
+                set_last_error(format!("invalid UTF-8 options_json: {e}"));
+                return -2;
+            }
+        };
+        match runtime::attach_tun(fd, options) {
             Ok(()) => 0,
             Err(e) => {
                 set_last_error(e.to_string());

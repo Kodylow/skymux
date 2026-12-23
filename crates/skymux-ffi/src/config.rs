@@ -2,7 +2,7 @@ use serde::Deserialize;
 use skymux_client::ClientListenConfig;
 use skymux_core::PoolConfig;
 use skymux_net::parse_spki_pin_sha256;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use zeroize::Zeroize;
 
@@ -52,6 +52,23 @@ impl Drop for FfiConfig {
             token.zeroize();
         }
     }
+}
+
+/// How the VPN interface is set up, from the JSON given to `skymux_attach_tun`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TunOptions {
+    pub(crate) mtu: usize,
+    pub(crate) dns_servers: Vec<IpAddr>,
+    pub(crate) direct_hosts: Vec<String>,
+}
+
+pub(crate) fn parse_tun_options(json: &str) -> anyhow::Result<TunOptions> {
+    let options: TunOptions = serde_json::from_str(json)?;
+    if !(576..=65_535).contains(&options.mtu) {
+        return Err(anyhow::anyhow!("invalid mtu {}", options.mtu));
+    }
+    Ok(options)
 }
 
 pub(crate) enum RelayTransport {

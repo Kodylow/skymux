@@ -12,6 +12,16 @@ Java_dev_skymux_SkyMuxBridge_start(JNIEnv *env, jobject thiz, jstring config_jso
     return (jint)rc;
 }
 
+JNIEXPORT jint JNICALL
+Java_dev_skymux_SkyMuxBridge_attachTun(JNIEnv *env, jobject thiz, jint fd, jstring options_json) {
+    (void)thiz;
+    const char *options = (*env)->GetStringUTFChars(env, options_json, NULL);
+    // Without options the call fails, but it still closes fd.
+    int32_t rc = skymux_attach_tun((int32_t)fd, options);
+    if (options) (*env)->ReleaseStringUTFChars(env, options_json, options);
+    return (jint)rc;
+}
+
 JNIEXPORT jstring JNICALL
 Java_dev_skymux_SkyMuxBridge_statusJson(JNIEnv *env, jobject thiz) {
     (void)thiz;

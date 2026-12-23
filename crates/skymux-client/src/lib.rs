@@ -1,3 +1,5 @@
+pub mod app_stream;
+pub mod app_traffic;
 pub mod auth;
 pub mod cache;
 pub mod config;
@@ -8,6 +10,8 @@ pub mod pac;
 pub mod probe;
 pub mod proxy;
 
+pub use app_stream::AppStream;
+pub use app_traffic::AppTraffic;
 pub use auth::ProxyAuth;
 pub use config::{
     ClientListenConfig, DEFAULT_CONTROL_HEADER_TIMEOUT, DEFAULT_CONTROL_MAX_CONCURRENT_CONNS,

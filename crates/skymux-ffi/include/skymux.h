@@ -33,6 +33,28 @@ extern "C" {
 int32_t skymux_start(const char *config_json);
 
 /**
+ * Carry the packets of a VPN interface through the running engine, so that every app is
+ * covered and not only those that obey the VPN's proxy setting. Call it after skymux_start().
+ *
+ * fd: the interface's file descriptor. This function takes ownership in every case: the engine
+ * closes it on failure, on skymux_stop() and when skymux_start() replaces the engine. On Android
+ * pass the result of ParcelFileDescriptor.detachFd().
+ *
+ * options_json: UTF-8 JSON object with all of these keys:
+ * {
+ *   "mtu": 1500,
+ *   "dns_servers": ["192.0.2.53"],       the network's own, for unusual record types only
+ *   "direct_hosts": ["wifi.example.com"] never sent to the relay, with their subdomains
+ * }
+ *
+ * The VPN must send DNS queries to 198.18.0.1 and route 198.18.0.0/15 to the interface.
+ * The engine's own connections must stay outside the VPN.
+ *
+ * Returns 0 on success, non-zero on error.
+ */
+int32_t skymux_attach_tun(int32_t fd, const char *options_json);
+
+/**
  * Returns a newly allocated UTF-8 JSON string containing live PoolMetrics,
  * or NULL if the daemon is not running. Free with skymux_free_string().
  */
