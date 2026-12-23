@@ -1,6 +1,6 @@
 use crate::config::RelayConfig;
 use crate::dns::DnsCache;
-use crate::origin::{EdgeUpstream, OriginRequest};
+use crate::origin::{EdgeUpstream, OriginRequest, Way};
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use skymux_net::{EgressPolicy, Head};
@@ -233,6 +233,16 @@ impl OriginFetcher {
         origin_req: OriginRequest,
         max_bytes: usize,
     ) -> Result<Bytes, (u16, String)> {
+        let max_bytes = max_bytes.min(self.config.effective_max_edge_response_bytes());
+        #[cfg(target_os = "linux")]
+        if self.config.in_enclave {
+            let way = Way::Bridge(&origin_req.host, origin_req.port);
+            let answer = self.upstream.fetch(&origin_req, way, max_bytes);
+            return answer
+                .await
+                .map(Bytes::from)
+                .map_err(|e| (502, e.to_string()));
+        }
         let resolve = self.dns_cache.resolve(&origin_req.host, origin_req.port);
         let addrs = tokio::time::timeout(Duration::from_secs(6), resolve)
             .await
@@ -242,9 +252,8 @@ impl OriginFetcher {
         // is used.
         select_allowed_addr(&addrs, &self.config.egress_policy)
             .map_err(|_| (403, "blocked by relay SSRF egress policy".to_string()))?;
-        let max_bytes = max_bytes.min(self.config.effective_max_edge_response_bytes());
         self.upstream
-            .fetch(&origin_req, &addrs, max_bytes)
+            .fetch(&origin_req, Way::Direct(&addrs), max_bytes)
             .await
             .map(Bytes::from)
             .map_err(|e| (502, e.to_string()))

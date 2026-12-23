@@ -166,8 +166,17 @@ trusted; the relay, the server around the enclave and its operator are not. The 
   whoever made the file can then fake every proof.
 - A failed proof never falls back to Express that the relay can read.
 - The service loads only `https`, because the server around it carries its traffic. That server
-  still sees site names, times and sizes, and can block or delay anything. It also provides DNS and
-  the clock, so it could make the service accept a site certificate that has expired.
+  still sees site names, times and sizes, and can block or delay anything. It also looks up names,
+  so it chooses which address answers, but TLS inside the enclave decides whether that is the site.
+- Before the service makes its key, it mixes random numbers from the hardware into the kernel's.
+  It takes the time from the hardware too, now and every hour, so the server cannot make an expired
+  site certificate count. Without either, it does not start.
+- `skymux sealed-bridge`, on the server around the enclave, treats the enclave as a stranger, since
+  it loads any page that people ask for: it connects only to port 443 on public addresses, only for
+  the one enclave it was given, and checks every address that a name leads to. Whoever reaches the
+  bridge can load pages, so it listens on `127.0.0.1` unless told otherwise.
+- The image's Linux has no network devices, no loadable modules and no user namespaces. Its build
+  repeats byte for byte, so anyone can match the hashes to this source.
 - The relay lets any signed-in device reach the service, at the one address its operator set, so
   `EgressPolicy` does not apply to it. The service cannot tell people apart: one device can use up
   all 32 pages.

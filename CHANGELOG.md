@@ -43,6 +43,9 @@ load. Relays can also send small copies of pages, and pages can be saved before 
   (`--express-browser`).
 - A test version of sealed Express loads pages in a part of a server that its owner cannot look into.
   It has not run on real hardware yet. See [docs/sealed-express.md](docs/sealed-express.md).
+- Sealed Express has an image for AWS Nitro Enclaves that anyone can rebuild to the same hashes, a
+  bridge that connects it to the internet, and a trial on real hardware that removes itself. See
+  [deploy/enclave](deploy/enclave/README.md).
 - "Open in Express" is in Android's share menu, Safari's share sheet on iPhone, the Mac's menu and
   Services, and the dashboard.
 

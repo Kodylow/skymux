@@ -56,6 +56,9 @@ pub struct RelayConfig {
     /// Load nothing over plain HTTP for Express. A sealed service needs this, because the computer
     /// it runs on carries its traffic.
     pub https_only: bool,
+    /// This program runs inside an enclave, so it listens for and connects to everything through
+    /// the bridge on the server around it, and `listen_addr` does not count.
+    pub in_enclave: bool,
     /// Consecutive wrong tokens or codes from one IP before exponential backoff engages.
     pub auth_failure_threshold: u32,
     /// Initial per-IP backoff duration in milliseconds after reaching `auth_failure_threshold`.
@@ -98,6 +101,7 @@ impl Default for RelayConfig {
             express_browser: None,
             sealed_express: None,
             https_only: false,
+            in_enclave: false,
             auth_failure_threshold: DEFAULT_AUTH_FAILURE_THRESHOLD,
             auth_backoff_base_ms: DEFAULT_AUTH_BACKOFF_BASE_MS,
             auth_backoff_max_ms: DEFAULT_AUTH_BACKOFF_MAX_MS,
