@@ -9,4 +9,7 @@ generated-artifacts/
 __pycache__/
 .build/
 .swiftpm/
+/mobile/ios/SkyMux.xcodeproj/
+/mobile/ios/SkyMuxFFI.xcframework/
+/mobile/ios/build/
 /dist/
