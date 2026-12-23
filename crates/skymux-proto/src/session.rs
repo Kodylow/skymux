@@ -265,6 +265,7 @@ impl Outbox {
         }
         l.acked += newly as u64;
         let last = l.sent[newly - 1];
+        let oldest_at = l.sent[0].at;
         l.sample_rtt(now - last.at);
         // Taken out meanwhile, because delivering a frame changes other carriers.
         let mut sent = std::mem::take(&mut l.sent);
@@ -278,6 +279,7 @@ impl Outbox {
             sent: last,
             rtt: (now - last.at).saturating_sub(arrival.map_or(Duration::ZERO, |a| a.held)),
             clock: arrival.map(|a| a.clock),
+            oldest_at,
             bytes,
             in_flight: st.occupied(now),
             lanes: st.lanes.len(),
