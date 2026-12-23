@@ -1,7 +1,7 @@
 use crate::auth::ProxyAuth;
 use crate::proxy::bridge::bridge_stream;
 use crate::proxy::{
-    read_bounded_http_head, HTTP_407_PROXY_AUTH_REQUIRED, MAX_PROXY_HEADER_COUNT,
+    express, read_bounded_http_head, HTTP_407_PROXY_AUTH_REQUIRED, MAX_PROXY_HEADER_COUNT,
     MAX_PROXY_HEADER_LINE_BYTES, PROXY_HEADER_LINE_TIMEOUT,
 };
 use anyhow::{anyhow, Result};
@@ -49,6 +49,9 @@ pub(crate) async fn handle_http(
             let _ = local.write_all(HTTP_407_PROXY_AUTH_REQUIRED).await;
             return Err(anyhow!("http proxy authentication failed"));
         }
+    }
+    if method == "GET" && express::is_for_us(target, &headers, local.local_addr()?) {
+        return express::serve(local, &pool, target, &headers).await;
     }
     if method.eq_ignore_ascii_case("CONNECT") {
         let (host, port) = split_host_port(target, 443)?;

@@ -178,10 +178,11 @@ async fn run(cmd: Cmd) -> Result<()> {
             edge_ca_cert,
             allow_edge_tls,
             zero_knowledge,
+            express_pages,
             limits,
         } => {
             let tls_cfg = build_server_tls_config(&ca_cert, &cert, &key)?;
-            let relay_cfg = build_relay_config(
+            let mut relay_cfg = build_relay_config(
                 listen,
                 allow_loopback,
                 allow_private,
@@ -193,6 +194,7 @@ async fn run(cmd: Cmd) -> Result<()> {
                 zero_knowledge,
                 limits,
             );
+            relay_cfg.express_pages = express_pages;
             let listen = relay_cfg.listen_addr.clone();
             if let Err(e) = run_relay(relay_cfg, tls_cfg).await {
                 return Err(listen_error::explain(e, &[("--listen", &listen)]).await);
@@ -210,6 +212,7 @@ async fn run(cmd: Cmd) -> Result<()> {
             edge_ca_cert,
             allow_edge_tls,
             zero_knowledge,
+            express_pages,
             limits,
         } => {
             let resolved_auth_token =
@@ -233,6 +236,7 @@ async fn run(cmd: Cmd) -> Result<()> {
                 zero_knowledge,
                 limits,
             );
+            relay_cfg.express_pages = express_pages;
             relay_cfg.trusted_proxies = TrustedProxies::from_env()?;
             let listen = relay_cfg.listen_addr.clone();
             if let Err(e) = run_ws_relay(relay_cfg, resolved_auth_token).await {

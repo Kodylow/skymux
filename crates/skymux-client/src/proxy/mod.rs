@@ -1,5 +1,6 @@
 pub mod bridge;
 pub mod edge;
+mod express;
 pub mod http_connect;
 pub mod socks5;
 

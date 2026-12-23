@@ -261,6 +261,9 @@ pub(crate) enum Cmd {
         /// Force blind zero-knowledge mode (enabled by default unless --allow-edge-tls is set)
         #[arg(long, env = "SKYMUX_ZERO_KNOWLEDGE", default_value_t = false)]
         zero_knowledge: bool,
+        /// Load Express pages for devices that ask. The relay can read those pages, and only those
+        #[arg(long, env = "SKYMUX_EXPRESS_PAGES", value_parser = clap::builder::FalseyValueParser::new())]
+        express_pages: bool,
         #[command(flatten)]
         limits: RelayLimitsArgs,
     },
@@ -300,6 +303,9 @@ pub(crate) enum Cmd {
         /// Force blind zero-knowledge mode (enabled by default for relay-ws unless --allow-edge-tls is set)
         #[arg(long, env = "SKYMUX_ZERO_KNOWLEDGE", default_value_t = false)]
         zero_knowledge: bool,
+        /// Load Express pages for devices that ask. The relay can read those pages, and only those
+        #[arg(long, env = "SKYMUX_EXPRESS_PAGES", value_parser = clap::builder::FalseyValueParser::new())]
+        express_pages: bool,
         #[command(flatten)]
         limits: RelayLimitsArgs,
     },
