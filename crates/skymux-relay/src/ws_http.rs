@@ -1,6 +1,6 @@
 use crate::auth::IpAuthRateLimiter;
 use crate::billing;
-use crate::carrier::{accept_carrier, handle_carrier};
+use crate::carrier::{accept_carrier, handle_carrier, report_congestion_control};
 use crate::config::{validate_auth_token, RelayConfig};
 use crate::debug_reports::{scrub_debug_json, DebugReportStore};
 use crate::dns::{build_edge_tls_config, DnsCache};
@@ -157,6 +157,7 @@ async fn handle_ws_relay_http(
     pair_store: &PairingCodeStore,
     debug_store: &DebugReportStore,
     billing: &billing::BillingService,
+    congestion_control: &str,
 ) {
     let Some((method, path, query, headers, body)) = read_bounded_http_request(tcp).await else {
         write_http_json(
@@ -362,7 +363,7 @@ async fn handle_ws_relay_http(
     }
 
     let body = format!(
-        "{{\"ok\":true,\"service\":\"skymux-ws-relay\",\"ws_path\":\"/mux\",\"zero_knowledge\":{}}}\n",
+        "{{\"ok\":true,\"service\":\"skymux-ws-relay\",\"ws_path\":\"/mux\",\"zero_knowledge\":{},\"congestion_control\":{congestion_control}}}\n",
         config.zero_knowledge
     );
     write_http_json(tcp, "200 OK", &body).await;
@@ -406,6 +407,8 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
         zero_knowledge = config.zero_knowledge,
         "SkyMux WebSocket relay listening"
     );
+    let congestion_control: Arc<str> =
+        serde_json::to_string(&report_congestion_control(true))?.into();
 
     loop {
         let (mut tcp, peer) = accept_carrier(&listener).await;
@@ -440,6 +443,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
         let pair_store = pair_store.clone();
         let debug_store = debug_store.clone();
         let billing = billing.clone();
+        let congestion_control = congestion_control.clone();
         let active_interactive = interactive.for_client(peer_ip);
 
         tokio::spawn(async move {
@@ -460,6 +464,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                     &pair_store,
                     &debug_store,
                     &billing,
+                    &congestion_control,
                 )
                 .await;
                 return;

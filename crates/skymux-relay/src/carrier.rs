@@ -7,7 +7,8 @@ use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use rustls::{ClientConfig, ServerConfig};
 use skymux_proto::{
-    read_frame, tune_tcp_stream, write_frame, Frame, FrameType, HEADER_LEN, PROTO_MAGIC,
+    read_frame, tune_tcp_stream, write_frame, Frame, FrameType, HostCongestionControl, HEADER_LEN,
+    PROTO_MAGIC,
 };
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -25,6 +26,29 @@ const WRITE_BATCH_LEN: usize = 192 * 1024;
 /// Carrier read buffer. TLS yields at most one 16 KiB record per read.
 const READ_BUFFER_LEN: usize = 32 * 1024;
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// Log the congestion control in use. Without BBR, ordinary packet loss makes long-distance
+/// connections slow down sharply. `behind_proxy` relays usually have the client's connection
+/// ending at a proxy, so there the host's default is what counts.
+pub(crate) fn report_congestion_control(behind_proxy: bool) -> HostCongestionControl {
+    let cc = HostCongestionControl::detect();
+    let in_use = if behind_proxy {
+        &cc.host_default
+    } else {
+        &cc.skymux
+    };
+    if in_use == "bbr" {
+        info!(skymux = %cc.skymux, host_default = %cc.host_default, "BBR is in use");
+    } else {
+        warn!(
+            skymux = %cc.skymux,
+            host_default = %cc.host_default,
+            "BBR is not in use, so downloads will be slow on links that lose packets. \
+             See \"Speed\" in deploy/README.md"
+        );
+    }
+    cc
+}
 
 /// Accept the next connection, riding out transient failures. Running out of file descriptors
 /// must delay new carriers, not end the relay and every carrier already on it.
@@ -101,6 +125,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
         zero_knowledge = config.zero_knowledge,
         "skymux relay listening"
     );
+    report_congestion_control(false);
 
     loop {
         let (tcp, peer) = accept_carrier(&listener).await;
