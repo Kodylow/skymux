@@ -42,3 +42,4 @@ rustls-pki-types.workspace = true
 # publishes.
 skymux-eval = { path = "../skymux-eval" }
 skymux-relay.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

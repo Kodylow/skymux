@@ -199,8 +199,8 @@ async fn checkout(
     headers: &[(String, String)],
     request: &Value,
 ) -> ApiResponse {
-    let Some(price_id) = request.get("price_id").and_then(Value::as_str) else {
-        return error("400 Bad Request", "price_id is required");
+    let Some(plan_tier) = request.get("plan_tier").and_then(Value::as_str) else {
+        return error("400 Bad Request", "plan_tier is required");
     };
     let existing = request
         .get("account_code")
@@ -221,7 +221,7 @@ async fn checkout(
     let anon_id_hash = hash_anon_code(&raw_code);
     let origin = public_origin(headers);
     match billing
-        .create_anonymous_checkout(&anon_id_hash, price_id, &origin)
+        .create_anonymous_checkout(&anon_id_hash, plan_tier, &origin)
         .await
     {
         Ok((url, session_id)) => {
