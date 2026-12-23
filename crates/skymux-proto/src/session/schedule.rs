@@ -123,10 +123,15 @@ impl State {
         }
     }
 
-    /// Bytes on the way, except on late carriers, where they no longer occupy the link.
+    /// Bytes on the way, except where they no longer occupy the link: on late carriers, and behind
+    /// a lost packet.
     pub(super) fn occupied(&self, now: Instant) -> usize {
         let lanes = self.lanes.iter().filter(|l| !l.is_late(now));
-        lanes.map(|l| l.in_flight).sum()
+        let (on_way, held_up) = lanes.fold((0, 0), |(on_way, held_up), l| {
+            (on_way + l.in_flight, held_up + self.link.held_up(l))
+        });
+        // Some of it may be on the link after all.
+        on_way - held_up.min(self.link.bulk_limit())
     }
 
     pub(super) fn tell_of_call(&mut self) {

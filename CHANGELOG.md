@@ -40,6 +40,11 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Faster
 
+- **Pages finish sooner on links that lose a lot of data.** SkyMux no longer mistakes what waits
+  behind a lost packet for a full link. On a simulated 2 Mbps satellite link that loses 6% of its
+  packets, a heavy page finished about a tenth sooner.
+- The first new page during downloads waits less often on slow links. SkyMux sometimes took such a
+  link for a fast one and queued up too much.
 - **A call no longer suffers from a download on the same Android phone.** SkyMux notices a call and
   leaves room for it in both directions. On a simulated satellite link with a download running, the
   call's added delay fell from about 200 ms to under 10 ms, and downloads slowed by about a fifth
