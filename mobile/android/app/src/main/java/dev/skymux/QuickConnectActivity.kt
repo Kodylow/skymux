@@ -4,30 +4,17 @@ import android.app.Activity
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.net.VpnService
 import android.os.Bundle
 
 /**
- * Turns SkyMux on from a notification or the Quick Settings tile. It has no screen of its own; it
- * exists because only an activity can show Android's VPN and notification permission dialogs.
+ * Turns SkyMux on from a notification or the Quick Settings tile. It has no screen of its own. When
+ * VPN access is missing it opens the app, which explains the VPN before Android asks about it.
  */
 class QuickConnectActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // After a rotation the permission dialog is still open and will report back here.
-        if (savedInstanceState != null) return
-        val permission = VpnService.prepare(this)
-        if (permission != null) {
-            @Suppress("DEPRECATION")
-            startActivityForResult(permission, REQUEST_VPN)
-        } else {
-            connect()
-        }
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == REQUEST_VPN && resultCode == RESULT_OK) connect() else finish()
+        // After a rotation the notification dialog is still open and will report back here.
+        if (savedInstanceState == null) connect()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
@@ -43,14 +30,13 @@ class QuickConnectActivity : Activity() {
             FlightAssist.StartResult.STARTED, FlightAssist.StartResult.WAITING_FOR_SIGN_IN ->
                 if (!FlightAssist.askForNotifications(this)) finish()
             FlightAssist.StartResult.NEEDS_VPN_PERMISSION, FlightAssist.StartResult.NEEDS_APP -> {
-                startActivity(Intent(this, MainActivity::class.java))
+                startActivity(Intent(this, MainActivity::class.java).setAction(FlightAssist.ACTION_CONNECT))
                 finish()
             }
         }
     }
 
     companion object {
-        private const val REQUEST_VPN = 1
         private const val EXTRA_ALWAYS = "always"
 
         fun pendingIntent(context: Context, always: Boolean): PendingIntent = PendingIntent.getActivity(

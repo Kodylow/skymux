@@ -34,6 +34,9 @@ object FlightAssist {
 
     enum class StartResult { STARTED, WAITING_FOR_SIGN_IN, NEEDS_VPN_PERMISSION, NEEDS_APP }
 
+    /** Opens the app to finish turning on, for example when VPN access has not been granted yet. */
+    const val ACTION_CONNECT = "dev.skymux.CONNECT"
+
     private const val TAG = "FlightAssist"
     private const val PREFS = "flight_assist"
     private const val KEY_MODE = "mode"

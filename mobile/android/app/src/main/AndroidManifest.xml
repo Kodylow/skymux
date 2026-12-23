@@ -40,7 +40,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Invisible: asks for VPN access when needed, then turns SkyMux on. -->
+        <!-- Invisible: turns SkyMux on from the tile or a notification, or opens the app if VPN access is missing. -->
         <activity
             android:name=".QuickConnectActivity"
             android:excludeFromRecents="true"
