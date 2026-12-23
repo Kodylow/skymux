@@ -8,9 +8,7 @@ enum Secret: String {
     /// The access key of the person's own server.
     case ownServer = "own_server_key"
     /// A pass code whose payment has not been confirmed yet.
-    case pendingPass = "pending_anon_code"
-    /// Up to 0.6.7 a pass and a server key shared this one entry.
-    case legacy = "relay_auth_token"
+    case pendingPass = "pending_pass_code"
 }
 
 protocol SecretStore {

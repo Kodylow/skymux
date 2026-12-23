@@ -83,17 +83,6 @@ final class ScreenTests: XCTestCase {
         }
     }
 
-    func testOldSettingsMoveWithoutLosingThePass() {
-        secrets.values[.legacy] = "SKYMUX-AB12-CD34-EF56"
-        defaults.set("wss://skymux.replit.app/mux", forKey: "relayUrl")
-        defaults.set("relay", forKey: "connectionMode")
-        let model = AppModel(secrets: secrets, defaults: defaults)
-        XCTAssertEqual(model.boostServer, .skymux)
-        XCTAssertTrue(model.isBoostOn)
-        XCTAssertFalse(model.isFirstLaunch)
-        XCTAssertEqual(secrets.values, [.pass: "SKYMUX-AB12-CD34-EF56"])
-    }
-
     func testALinkOnlyFillsInTheForm() {
         let model = AppModel(secrets: secrets, defaults: defaults)
         model.open(SetupLink("skymux://pair?relay=relay.example.com&code=482917")!)

@@ -167,7 +167,7 @@ struct MainPage: View {
         case .idle: return nil
         case .needsSkyMux: return "Turn SkyMux on first, to compare."
         case .checking: return "Checking…"
-        case .failed: return "The \(wifi) didn't answer. Try again."
+        case .failed: return "The check couldn't be completed. Try again."
         case .done(let result):
             return "\(result.sentence)\nWithout: \(result.withoutMs) ms. With: \(result.withMs) ms."
         }

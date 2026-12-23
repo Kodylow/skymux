@@ -100,7 +100,10 @@ struct BoostService {
         defer { session.invalidateAndCancel() }
         let start = ContinuousClock.now
         let url = URL(string: "https://www.cloudflare.com/cdn-cgi/trace")!
-        guard (try? await session.data(from: url)) != nil else { return nil }
+        // A closed or empty answer is a failure, however quickly it came.
+        guard let (data, response) = try? await session.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty
+        else { return nil }
         let elapsed = (ContinuousClock.now - start).components
         return Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
     }

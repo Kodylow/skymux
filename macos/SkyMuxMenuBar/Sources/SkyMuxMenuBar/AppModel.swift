@@ -76,7 +76,7 @@ final class AppModel: ObservableObject {
     private enum Key {
         static let server = "boostServer"
         static let pass = "pass"
-        static let managesNetworkSettings = "autoSystemProxy"
+        static let managesNetworkSettings = "managesNetworkSettings"
         static let welcomed = "welcomed"
     }
 
@@ -91,7 +91,6 @@ final class AppModel: ObservableObject {
         managesNetworkSettings = defaults.object(forKey: Key.managesNetworkSettings) as? Bool ?? true
         boostServer = Self.decode(defaults.data(forKey: Key.server))
         pass = Self.decode(defaults.data(forKey: Key.pass))
-        moveLegacySettings()
     }
 
     /// Everything that touches the Mac. Kept out of `init` so tests can draw screens.
@@ -440,28 +439,6 @@ final class AppModel: ObservableObject {
 
     private static func decode<T: Decodable>(_ data: Data?) -> T? {
         data.flatMap { try? JSONDecoder().decode(T.self, from: $0) }
-    }
-
-    /// Up to 0.6.7 the address lived in "relayUrl" and either secret in one entry.
-    private func moveLegacySettings() {
-        guard boostServer == nil, let url = defaults.string(forKey: "relayUrl"), !url.isEmpty,
-              let secret = secrets.read(.legacy)
-        else { return }
-        let server: BoostServer
-        if secret.uppercased().hasPrefix("SKYMUX-") {
-            server = .skymux
-        } else if let address = ServerAddress(url) {
-            server = BoostServer(kind: .own, host: address.host, url: url)
-        } else {
-            return
-        }
-        guard secrets.write(secret, to: server.secret) else { return }
-        boostServer = server
-        defaults.set(try? JSONEncoder().encode(server), forKey: Key.server)
-        wantsBoost = defaults.string(forKey: "connectionMode") == "relay"
-        defaults.set(true, forKey: Key.welcomed)
-        secrets.remove(.legacy)
-        defaults.removeObject(forKey: "relayUrl")
     }
 
     // MARK: Speed check

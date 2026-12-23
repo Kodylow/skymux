@@ -52,7 +52,6 @@ enum Applied {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct SavedService {
     before: MacosProxySnapshot,
-    #[serde(default)]
     auto_proxy_before: AutoProxyState,
     applied: Applied,
 }
@@ -60,14 +59,6 @@ struct SavedService {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 struct SnapshotFile {
     services: Vec<SavedService>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum AnySnapshot {
-    Current(SnapshotFile),
-    /// Written by 0.6.x: one service, always the default ports.
-    Legacy(MacosProxySnapshot),
 }
 
 pub(crate) fn write_macos_proxy_snapshot<T: Serialize>(path: &Path, snap: &T) -> Result<()> {
@@ -81,22 +72,8 @@ fn read_snapshot(path: &Path) -> Result<SnapshotFile> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(SnapshotFile::default()),
         Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
     };
-    let parsed = serde_json::from_str(&raw)
-        .with_context(|| format!("cannot read saved proxy settings in {}", path.display()))?;
-    Ok(match parsed {
-        AnySnapshot::Current(file) => file,
-        AnySnapshot::Legacy(before) => SnapshotFile {
-            services: vec![SavedService {
-                before,
-                auto_proxy_before: AutoProxyState::default(),
-                applied: Applied::Manual {
-                    socks_port: DEFAULT_SOCKS_PORT,
-                    http_port: DEFAULT_HTTP_PORT,
-                    bypass_domains: BYPASS_DOMAINS.map(String::from).to_vec(),
-                },
-            }],
-        },
-    })
+    serde_json::from_str(&raw)
+        .with_context(|| format!("cannot read saved proxy settings in {}", path.display()))
 }
 
 fn store_snapshot(path: &Path, file: &SnapshotFile) -> Result<()> {
@@ -1049,25 +1026,6 @@ mod tests {
             assert!(m.turn_off(None).unwrap().is_empty());
         });
         assert!(mac.is_clean("Wi-Fi"));
-    }
-
-    #[test]
-    fn restores_a_snapshot_written_by_0_6() {
-        let mac = FakeMac::new();
-        with_manager("legacy", &mac, |m| {
-            m.turn_on("Wi-Fi", PORTS, None, None).unwrap();
-            let before = MacosProxySnapshot {
-                service: "Wi-Fi".to_string(),
-                socks: ProxyEndpointState::default(),
-                web: corporate_proxy(),
-                secure_web: ProxyEndpointState::default(),
-                bypass_domains: vec![],
-            };
-            write_macos_proxy_snapshot(&m.snapshot_path, &before).unwrap();
-            m.turn_off(None).unwrap();
-        });
-        assert!(mac.is_clean("Wi-Fi"));
-        assert_eq!(mac.state("Wi-Fi").slots["web"], corporate_proxy());
     }
 
     #[test]
