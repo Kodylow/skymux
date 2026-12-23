@@ -126,6 +126,7 @@ struct MainPage: View {
     private var rows: some View {
         VStack(spacing: 0) {
             if !offersBoost { boostRow }
+            if model.offersExpress { expressRow }
             speedCheckRow
             RowButton(icon: "list.bullet", title: "Details", action: { model.page = .details }) { Chevron() }
         }
@@ -153,6 +154,15 @@ struct MainPage: View {
                 action: { model.page = .getBoost }
             ) { Chevron() }
         }
+    }
+
+    private var expressRow: some View {
+        RowButton(
+            icon: "hare", title: "Open a page in Express",
+            detail: "Sends one page as a small copy. Your Boost server can read it.",
+            action: model.openExpress
+        ) { Image(systemName: "arrow.up.right").foregroundStyle(.secondary).accessibilityHidden(true) }
+        .accessibilityHint("Opens in your browser")
     }
 
     private var speedCheckRow: some View {
@@ -188,7 +198,9 @@ struct MainPage: View {
                 Button("Get Boost") { model.page = .getBoost }
             case .boostReady:
                 Button("Turn on", action: model.turnOn)
-            case .boostUnavailable, .waitingForPayment, .settingsRestored:
+            case .expressNeedsBoost:
+                Button("Turn on Boost", action: model.turnOnBoost)
+            case .boostUnavailable, .waitingForPayment, .settingsRestored, .expressNotOffered, .expressNeedsLink:
                 Button("OK") { model.notice = nil }
             }
         }

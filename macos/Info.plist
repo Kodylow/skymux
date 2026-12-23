@@ -57,5 +57,30 @@
     </dict>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <!-- "Open in Express" for a link in any app. AppDelegate.openInExpress answers it. -->
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMessage</key>
+            <string>openInExpress</string>
+            <key>NSPortName</key>
+            <string>SkyMux</string>
+            <key>NSMenuItem</key>
+            <dict>
+                <key>default</key>
+                <string>Open in Express</string>
+            </dict>
+            <key>NSSendTypes</key>
+            <array>
+                <string>public.url</string>
+                <string>public.utf8-plain-text</string>
+            </array>
+            <key>NSRequiredContext</key>
+            <dict>
+                <key>NSTextContent</key>
+                <string>URL</string>
+            </dict>
+        </dict>
+    </array>
 </dict>
 </plist>

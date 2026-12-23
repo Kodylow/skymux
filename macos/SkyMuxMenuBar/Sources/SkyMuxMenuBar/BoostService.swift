@@ -66,6 +66,13 @@ struct BoostService {
         return (BoostServer(kind: .own, host: server.host, url: url), key)
     }
 
+    /// Whether the server opens Express pages. Nil when it couldn't be asked.
+    func offersExpress(server: String) async -> Bool? {
+        guard let url = Express.healthURL(server: server),
+              let (data, _) = try? await session.data(from: url) else { return nil }
+        return Express.isOffered(health: data)
+    }
+
     /// The code travels after "#", so it never reaches the server's logs.
     static func checkoutURL(code: String) -> URL {
         URL(string: "https://\(BoostServer.skymuxHost)/pricing#code=\(code)")!
