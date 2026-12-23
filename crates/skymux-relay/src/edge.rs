@@ -215,6 +215,24 @@ impl OriginFetcher {
         max_bytes: usize,
     ) -> Result<Bytes, (u16, String)> {
         let origin_req = build_edge_http_request(req).map_err(|e| (400, e.to_string()))?;
+        self.send(origin_req, max_bytes).await
+    }
+
+    /// The same for a caller that unpacks gzip.
+    pub(crate) async fn fetch_gzip(
+        &self,
+        req: &EdgeRequest,
+        max_bytes: usize,
+    ) -> Result<Bytes, (u16, String)> {
+        let origin_req = build_edge_http_request(req).map_err(|e| (400, e.to_string()))?;
+        self.send(origin_req.accepting_gzip(), max_bytes).await
+    }
+
+    async fn send(
+        &self,
+        origin_req: OriginRequest,
+        max_bytes: usize,
+    ) -> Result<Bytes, (u16, String)> {
         let resolve = self.dns_cache.resolve(&origin_req.host, origin_req.port);
         let addrs = tokio::time::timeout(Duration::from_secs(6), resolve)
             .await

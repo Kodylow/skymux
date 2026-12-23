@@ -282,6 +282,13 @@ impl Running {
         let free = |disk: &StatVfs| disk.f_bfree * disk.f_frsize;
         // Not the free ones, which some file systems work out from the free space.
         let files = |disk: &StatVfs| disk.f_files.saturating_sub(disk.f_ffree);
+        let (bytes, new) = (
+            free(&self.disk).saturating_sub(free(&disk)),
+            files(&disk).saturating_sub(files(&self.disk)),
+        );
+        if bytes > MAX_DISK_BYTES || new > MAX_NEW_FILES {
+            tracing::debug!("the disk lost {bytes} bytes and gained {new} files");
+        }
         if free(&self.disk).saturating_sub(free(&disk)) > MAX_DISK_BYTES
             || files(&disk).saturating_sub(files(&self.disk)) > MAX_NEW_FILES
         {

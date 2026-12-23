@@ -23,6 +23,8 @@ const MIN_RENDERED_CHARS: usize = 40;
 /// Below this much text outside links and buttons, a page that has scripts may be a frame of menus
 /// around content that they load.
 const MIN_PROSE_CHARS: usize = 600;
+/// A page with this much text is an index, such as a front page, even if it is all links.
+const INDEX_CHARS: usize = 1500;
 /// Images inside the page's own HTML, such as icons and drawings, are left there up to this.
 const MAX_DATA_URL_BYTES: usize = 48 * 1024;
 /// Stands in for `<noscript>`, whose content a parser would otherwise treat as text.
@@ -85,7 +87,8 @@ impl Page {
 
     /// True when its scripts probably add something worth reading.
     pub(super) fn wants_scripts(&self) -> bool {
-        self.parts.has_scripts && self.text().prose < MIN_PROSE_CHARS
+        let text = self.text();
+        self.parts.has_scripts && text.prose < MIN_PROSE_CHARS && text.all < INDEX_CHARS
     }
 
     /// How much there is to read.

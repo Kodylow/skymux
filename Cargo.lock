@@ -1878,6 +1878,7 @@ dependencies = [
  "bytes",
  "command-fds",
  "encoding_rs",
+ "flate2",
  "futures-util",
  "image",
  "landlock",

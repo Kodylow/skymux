@@ -30,8 +30,10 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 use url::Url;
 
-/// How long a page may keep changing before it is taken as it is.
+/// How long a page may take to open.
 const LOAD_TIME: Duration = Duration::from_secs(8);
+/// How long it may keep changing after that before it is taken as it is.
+const CHANGING_TIME: Duration = Duration::from_secs(4);
 /// A page that has asked for nothing for this long is taken to be finished.
 const QUIET_TIME: Duration = Duration::from_millis(500);
 /// The same while an answer is still outstanding. Some never come, such as a wait for chat messages.
@@ -316,7 +318,7 @@ struct Visit<'a> {
 impl Visit<'_> {
     /// Serve the page until it is quiet, or until `limit` has passed.
     async fn settle(&mut self, limit: Duration, mut loaded: bool) -> Result<()> {
-        let deadline = Instant::now() + limit;
+        let mut deadline = Instant::now() + limit;
         let mut quiet_since = Instant::now();
         let mut waiting = VecDeque::new();
         let mut loading = FuturesUnordered::new();
@@ -345,6 +347,7 @@ impl Visit<'_> {
                         Some("Page.domContentEventFired") => {
                             loaded = true;
                             quiet_since = Instant::now();
+                            deadline = deadline.min(quiet_since + CHANGING_TIME);
                         }
                         Some("Fetch.requestPaused") => {
                             quiet_since = Instant::now();

@@ -61,6 +61,15 @@ pub(crate) struct OriginRequest {
     pub(crate) authenticated: bool,
 }
 
+impl OriginRequest {
+    pub(crate) fn accepting_gzip(mut self) -> Self {
+        let first_line = self.bytes.iter().position(|b| *b == b'\n');
+        let at = first_line.map_or(0, |end| end + 1);
+        self.bytes.splice(at..at, *b"Accept-Encoding: gzip\r\n");
+        self
+    }
+}
+
 pub(crate) struct EdgeUpstream {
     tls: Arc<ClientConfig>,
     idle: Mutex<HashMap<OriginKey, Vec<IdleConn>>>,

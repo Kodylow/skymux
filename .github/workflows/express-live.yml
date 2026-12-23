@@ -38,6 +38,14 @@ jobs:
           SHELL_PATH="$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell"
           "$SHELL_PATH" --version
           echo "SHELL_PATH=$SHELL_PATH" >> "$GITHUB_ENV"
+      - name: Sample the disk (temporary)
+        run: |
+          findmnt -T /tmp; stat -f /tmp
+          (for _ in $(seq 60); do date +%s.%N | cut -c7-14; stat -f -c '%f %a %c %d' /tmp; sleep 0.1; done | paste - - > /tmp/quiet)
+          awk 'NR%6==1' /tmp/quiet
+          (for _ in $(seq 250); do date +%s.%N | cut -c7-14; stat -f -c '%f %a %c %d' /tmp; sleep 0.1; done | paste - - > /tmp/busy) &
+          SKYMUX_TEST_BROWSER="$SHELL_PATH" cargo test --locked --profile quick-release -p skymux-relay --lib express::browser 2>&1 | grep "^test " || true
+          wait; awk 'NR%2==1' /tmp/busy
       - name: Browser tests
         run: SKYMUX_TEST_BROWSER="$SHELL_PATH" cargo test --locked --profile quick-release -p skymux-relay --lib express
       - name: Open the pages

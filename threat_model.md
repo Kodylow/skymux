@@ -197,7 +197,7 @@ Express pages cost the relay more than tunnels do. Each is limited to 20 seconds
 loading, 4 MiB per file and 4 MiB sent, at most 32 are held at once, and page work uses at
 most one thread per core. A browser that runs scripts may use 512 MB. One
 runs per 512 MB of memory, behind the relay in priority, and is the first thing the kernel ends
-when memory runs out. The relay holds at most 32 MiB of answers for each. On a small relay one
+when memory runs out. The relay holds at most 64 MiB of answers for each. On a small relay one
 slow page can keep the only browser for 12 seconds, and other pages then open without scripts. One pass holds at most four of those pages, on all of its
 connections together. A client signed in with the operator's own token or a certificate
 gets four per connection, so such clients can still use up all 32 and deny Express, though

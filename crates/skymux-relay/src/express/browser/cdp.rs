@@ -62,9 +62,9 @@ impl Messages {
         if self.partial.pop() != Some(0) {
             bail!("the browser stopped or sent too much");
         }
-        let message = serde_json::from_slice(&self.partial);
+        let message = parse(&mut self.partial);
         self.partial.clear();
-        Ok(message?)
+        message
     }
 
     /// The result of command `id`, passing over events.
@@ -78,5 +78,50 @@ impl Messages {
                 return Ok(message["result"].take());
             }
         }
+    }
+}
+
+/// JavaScript text may hold half of a two-part character, which the browser passes on and JSON in
+/// Rust refuses. Such halves become the replacement character.
+fn parse(message: &mut [u8]) -> Result<Value> {
+    if let Ok(value) = serde_json::from_slice(message) {
+        return Ok(value);
+    }
+    let half = |text: &[u8]| -> Option<bool> {
+        let digits = std::str::from_utf8(text.strip_prefix(b"\\u")?.get(..4)?).ok()?;
+        match u16::from_str_radix(digits, 16).ok()? {
+            0xd800..=0xdbff => Some(true),
+            0xdc00..=0xdfff => Some(false),
+            _ => None,
+        }
+    };
+    let mut at = 0;
+    while at < message.len() {
+        let rest = &message[at..];
+        at += match (half(rest), rest.first()) {
+            (Some(true), _) if half(&rest[6..]) == Some(false) => 12,
+            (Some(_), _) => {
+                message[at + 2..at + 6].copy_from_slice(b"fffd");
+                6
+            }
+            (None, Some(b'\\')) => 2,
+            _ => 1,
+        };
+    }
+    Ok(serde_json::from_slice(message)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn half_characters_are_replaced() {
+        let mut message =
+            br#"{"a":"\ud83d\ude00 \ud83d \ude00 \\ud83d \u0041","b":"\ud83d"}"#.to_vec();
+        let value = parse(&mut message).unwrap();
+        assert_eq!(value["a"], "\u{1f600} \u{fffd} \u{fffd} \\ud83d A");
+        assert_eq!(value["b"], "\u{fffd}");
+        assert!(parse(&mut br#"{"a":"\ud83"#.to_vec()).is_err());
     }
 }
