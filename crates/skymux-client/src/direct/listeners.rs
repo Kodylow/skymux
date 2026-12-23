@@ -1,6 +1,7 @@
 //! How Direct Mode serves the local proxies: copying between an app and a site.
 
 use super::DirectAccelerator;
+use crate::app_stream::AppStream;
 use crate::proxy::http::{dial, Body, HttpClient, PlainRequest};
 use crate::proxy::{read_proxy_head, Route};
 use anyhow::Result;
@@ -19,15 +20,15 @@ impl Route for DirectAccelerator {
         self.dial_hedged(host, port).await
     }
 
-    async fn tunnel(
+    async fn tunnel<S: AppStream>(
         self: Arc<Self>,
-        local: TcpStream,
+        local: S,
         early: Vec<u8>,
         conn: TcpStream,
         _host: &str,
         _port: u16,
     ) -> Result<()> {
-        let (local_rd, local_wr) = local.into_split();
+        let (local_rd, local_wr) = local.into_halves();
         let (site_rd, site_wr) = conn.into_split();
         // Both sides finish on their own: an app may stop sending and still be receiving.
         tokio::try_join!(

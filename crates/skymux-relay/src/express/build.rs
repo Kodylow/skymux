@@ -6,7 +6,7 @@ use super::{css, images, PageSink};
 use crate::edge::OriginFetcher;
 use bytes::Bytes;
 use futures_util::StreamExt;
-use skymux_net::EgressPolicy;
+use skymux_net::{EgressPolicy, Head};
 use skymux_proto::express::{ExpressReply, ExpressRequest};
 use skymux_proto::EdgeRequest;
 use std::io::Write;
@@ -42,26 +42,22 @@ async fn on_cpu<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) ->
 
 struct Response {
     status: u16,
-    head: String,
+    head: Head,
     body: Bytes,
 }
 
 impl Response {
     fn parse(raw: &Bytes) -> Option<Self> {
-        let end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
-        let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+        let head = Head::parse(raw)?;
         Some(Self {
-            status: head.get(9..12)?.parse().ok()?,
-            body: raw.slice(end + 4..),
+            status: head.status()?,
+            body: raw.slice(head.body_start()..),
             head,
         })
     }
 
     fn header(&self, name: &str) -> &str {
-        let mut lines = self.head.lines().skip(1).filter_map(|l| l.split_once(':'));
-        lines
-            .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
-            .map_or("", |(_, v)| v.trim())
+        self.head.header(name).unwrap_or("")
     }
 }
 

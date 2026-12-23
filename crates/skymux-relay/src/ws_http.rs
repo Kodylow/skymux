@@ -14,8 +14,12 @@ use crate::stream::InteractiveRegistry;
 use crate::trusted_proxy::forwarded_for;
 use crate::ws_io::WsIo;
 use anyhow::Result;
-use serde_json::json;
-use skymux_net::{constant_time_eq, tune_tcp_stream};
+use serde::Serialize;
+use skymux_net::{constant_time_eq, tune_tcp_stream, Head, HostCongestionControl};
+use skymux_proto::api::{
+    ClaimCode, ClaimRefused, Health, PairedDevice, CLAIM_CODE_PATH, HEALTH_PATH, ISSUE_CODE_PATH,
+    RELAY_SERVICE, TUNNEL_PATH,
+};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Once};
 use std::time::Duration;
@@ -25,6 +29,8 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tracing::{debug, info, warn};
+
+const MAX_HEAD_BYTES: usize = 32 * 1024;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 
@@ -40,41 +46,37 @@ fn warn_untrusted_proxy() {
     });
 }
 
-/// Loop-peek until `\r\n\r\n` arrives (or buffer full / timeout) so fragmented TCP upgrade headers
-/// over small-MSS airplane Wi-Fi links are never misclassified or truncated before `Authorization`.
-async fn peek_http_head(tcp: &TcpStream, timeout: Duration) -> Option<Vec<u8>> {
+/// Waits for the whole request head without consuming it, because the tunnel handshake reads it
+/// again. On small packets it can arrive in many pieces. `None` when it is too slow or too long.
+async fn peek_http_head(tcp: &TcpStream, timeout: Duration) -> Option<Head> {
     let deadline = tokio::time::Instant::now() + timeout;
     let mut buf = vec![0u8; 4096];
     loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return None;
-        }
-        let n = tokio::time::timeout(remaining, tcp.peek(&mut buf))
+        let n = tokio::time::timeout_at(deadline, tcp.peek(&mut buf))
             .await
             .ok()?
             .ok()?;
         if n == 0 {
             return None;
         }
-        if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") || n >= buf.len() {
-            buf.truncate(n);
-            return Some(buf);
+        if let Some(head) = Head::parse(&buf[..n]) {
+            return Some(head);
+        }
+        if n == buf.len() {
+            if n >= MAX_HEAD_BYTES {
+                return None;
+            }
+            buf.resize(n * 2, 0);
+            continue;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
-/// The bearer token in a raw request head, if it carries one.
-fn bearer_in_head(head: &str) -> Option<&str> {
-    head.split("\r\n")
-        .skip(1)
-        .take_while(|line| !line.is_empty())
-        .filter_map(|line| line.split_once(':'))
-        .find(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
-        .and_then(|(_, value)| value.trim().split_once(' '))
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-        .map(|(_, token)| token.trim())
+/// The bearer token in a request, if it carries one.
+fn bearer_token(head: &Head) -> Option<&str> {
+    let (scheme, token) = head.header("authorization")?.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
 }
 
 struct WsRelay {
@@ -89,7 +91,7 @@ struct WsRelay {
     edge_tls: Arc<EdgeUpstream>,
     dns_cache: Arc<DnsCache>,
     interactive: InteractiveRegistry,
-    congestion_control: serde_json::Value,
+    congestion_control: HostCongestionControl,
 }
 
 /// Run a relay for WebSocket tunnels, behind a front end that adds HTTPS, such as Caddy, Replit or
@@ -131,7 +133,7 @@ pub async fn run_ws_relay(
             config.effective_dns_cache_max_entries(),
         )),
         interactive: InteractiveRegistry::default(),
-        congestion_control: serde_json::to_value(report_congestion_control(true))?,
+        congestion_control: report_congestion_control(true),
         config: Arc::new(config),
     });
 
@@ -161,17 +163,15 @@ impl WsRelay {
         let Some(head) = peek_http_head(&tcp, Duration::from_secs(5)).await else {
             return;
         };
-        let text = String::from_utf8_lossy(&head);
-        let forwarded = forwarded_for(&text);
+        let forwarded = forwarded_for(&head);
         if !forwarded.is_empty() && !self.config.trusted_proxies.trusts(peer.ip()) {
             warn_untrusted_proxy();
         }
         let peer_ip = self.config.trusted_proxies.client_ip(peer.ip(), &forwarded);
-        let tunnel_token = text
-            .to_ascii_lowercase()
-            .contains("upgrade: websocket")
-            .then(|| bearer_in_head(&text).unwrap_or_default().to_string());
-        drop(text);
+        let tunnel_token = head
+            .header("upgrade")
+            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+            .then(|| bearer_token(&head).unwrap_or_default().to_string());
         // Tunnels stay open for hours, so don't keep the request around.
         drop(head);
         if let Some(token) = tunnel_token {
@@ -282,11 +282,11 @@ impl WsRelay {
 
     async fn answer(&self, request: &HttpRequest, socket_ip: IpAddr) -> HttpResponse {
         match (request.method.as_str(), request.path.as_str()) {
-            ("POST", "/pair/issue") => match self.check_operator(request).await {
+            ("POST", ISSUE_CODE_PATH) => match self.check_operator(request).await {
                 Ok(()) => self.issue_code().await,
                 Err(refusal) => refusal,
             },
-            ("POST", "/pair/claim") => self.claim_code(request).await,
+            ("POST", CLAIM_CODE_PATH) => self.claim_code(request).await,
             ("GET", "/debug/proxy") => match self.check_operator(request).await {
                 // Only ever describes the operator's own request, so no visitor's address shows.
                 Ok(()) => HttpResponse::json(
@@ -304,7 +304,7 @@ impl WsRelay {
                 ),
                 Err(refusal) => refusal,
             },
-            ("GET" | "HEAD", "/health") => self.health(),
+            ("GET" | "HEAD", HEALTH_PATH) => self.health(),
             _ => {
                 if self.app.operator_only(request) {
                     if let Err(refusal) = self.check_operator(request).await {
@@ -321,16 +321,23 @@ impl WsRelay {
     }
 
     fn health(&self) -> HttpResponse {
+        #[derive(Serialize)]
+        struct Answer<'a> {
+            #[serde(flatten)]
+            health: Health,
+            congestion_control: &'a HostCongestionControl,
+        }
         HttpResponse::json(
             "200 OK",
-            &json!({
-                "ok": true,
-                "service": "skymux-ws-relay",
-                "ws_path": "/mux",
-                "zero_knowledge": self.config.zero_knowledge,
-                "express_pages": self.config.express_pages,
-                "congestion_control": self.congestion_control,
-            }),
+            &Answer {
+                health: Health {
+                    ok: true,
+                    service: RELAY_SERVICE.into(),
+                    zero_knowledge: self.config.zero_knowledge,
+                    express_pages: self.config.express_pages,
+                },
+                congestion_control: &self.congestion_control,
+            },
         )
     }
 
@@ -350,16 +357,7 @@ impl WsRelay {
 
     async fn issue_code(&self) -> HttpResponse {
         match self.pair_store.issue().await {
-            Ok((raw_code, formatted, expires_in_secs)) => HttpResponse::json(
-                "200 OK",
-                &json!({
-                    "ok": true,
-                    "code": formatted,
-                    "raw_code": raw_code,
-                    "expires_in_secs": expires_in_secs,
-                    "ws_path": "/mux",
-                }),
-            ),
+            Ok(issued) => HttpResponse::json("200 OK", &issued),
             Err(_) => {
                 HttpResponse::error("500 Internal Server Error", "Failed to issue pairing code")
             }
@@ -370,24 +368,23 @@ impl WsRelay {
         if self.claim_limiter.check(request.peer).await.is_err() {
             return too_many_attempts();
         }
-        let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&request.body) else {
+        let Ok(ClaimCode { code }) = serde_json::from_slice(&request.body) else {
             self.claim_limiter.record_failure(request.peer).await;
             return HttpResponse::error("400 Bad Request", "Invalid JSON body");
         };
-        let code = parsed.get("code").and_then(|v| v.as_str()).unwrap_or("");
-        if let Err(refused) = self.pair_store.claim(code).await {
+        if let Err(reason) = self.pair_store.claim(&code).await {
             self.claim_limiter.record_failure(request.peer).await;
             return HttpResponse::json(
                 "401 Unauthorized",
-                &json!({
-                    "ok": false,
-                    "error": refused.message(),
-                    "reason": refused.reason(),
-                }),
+                &ClaimRefused {
+                    ok: false,
+                    error: reason.to_string(),
+                    reason,
+                },
             );
         }
         self.claim_limiter.record_success(request.peer).await;
-        let Ok((device_id, device_token)) = self.device_tokens.issue() else {
+        let Ok((device_id, auth_token)) = self.device_tokens.issue() else {
             return HttpResponse::error(
                 "500 Internal Server Error",
                 "Failed to issue device token",
@@ -397,13 +394,12 @@ impl WsRelay {
         info!(device_id = %device_id, "paired a new device");
         HttpResponse::json(
             "200 OK",
-            &json!({
-                "ok": true,
-                "ws_path": "/mux",
-                "device_id": device_id,
-                "auth_token": device_token,
-                "carriers": 8,
-            }),
+            &PairedDevice {
+                ok: true,
+                device_id,
+                auth_token,
+                ws_path: TUNNEL_PATH.into(),
+            },
         )
     }
 }
@@ -421,12 +417,17 @@ mod tests {
 
     #[test]
     fn finds_the_bearer_token_and_ignores_the_body() {
-        let head = |h: &str| format!("GET /mux HTTP/1.1\r\n{h}\r\n\r\nAuthorization: Bearer no");
+        let head = |h: &str| {
+            Head::parse(
+                format!("GET /mux HTTP/1.1\r\n{h}\r\n\r\nAuthorization: Bearer no").as_bytes(),
+            )
+            .unwrap()
+        };
         assert_eq!(
-            bearer_in_head(&head("authorization: bearer a-pass")),
+            bearer_token(&head("authorization: bearer a-pass")),
             Some("a-pass")
         );
-        assert_eq!(bearer_in_head(&head("Authorization: Basic abc")), None);
-        assert_eq!(bearer_in_head(&head("Host: relay")), None);
+        assert_eq!(bearer_token(&head("Authorization: Basic abc")), None);
+        assert_eq!(bearer_token(&head("Host: relay")), None);
     }
 }

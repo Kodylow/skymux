@@ -17,7 +17,7 @@ pub(crate) async fn running_status(control: &str) -> Option<serde_json::Value> {
     }
     // Local, so a slow answer means that something else has the port.
     let answer = tokio::time::timeout(LOCAL_TIMEOUT, send(&url, "GET", "/status", &[], "")).await;
-    let status = answer.ok()?.ok()?.json()?;
+    let status: serde_json::Value = answer.ok()?.ok()?.json()?;
     status["live_carriers"].is_number().then_some(status)
 }
 

@@ -33,6 +33,21 @@ There are two kinds of relay connection:
 
 Direct Mode uses no relay. It remembers site addresses and refreshes them in the background. If a connection takes too long to open, it starts another and uses the first to succeed. That helps when Wi-Fi drops packets. Another connection to a site you just used opens about one round trip sooner, but first visits are not faster when nothing is lost. It does not make downloads faster, cannot remove the satellite's delay and cannot rescue a page that stalls halfway. [Measured results](benchmarks.md#direct-mode).
 
+## Every app on Android
+
+Apps that obey Android's proxy setting use the proxy above. SkyMux carries the rest by reading their packets from Android's VPN interface.
+
+| Traffic | What SkyMux does |
+| --- | --- |
+| Address lookups | Answers them on the phone with a placeholder address, which saves a round trip. The relay, or Direct Mode, looks up the real address. |
+| HTTPS | Sends it through the relay, or through Direct Mode without one. If no relay connection is ready within 2 seconds, it connects directly. |
+| Other TCP ports, such as mail | Connects directly, because relays accept only port 443 by default. |
+| QUIC (HTTP/3) | With a relay, refuses it, so the app switches to HTTPS over TCP, which the relay can carry. In Direct Mode it goes straight out. |
+| Calls and other UDP | Sends it straight out, because the relay carries only TCP. |
+| Private addresses | Leaves them on the local network, so printers, casting and the plane's own film server keep working. |
+
+IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
+
 ## What the relay can see
 
 - Website encryption runs from your browser to the site. The relay passes the encrypted data along and does not decrypt it.

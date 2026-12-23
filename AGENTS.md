@@ -15,6 +15,8 @@ on top.
   `App` trait.
 - `crates/skymux-client`: SOCKS5 and HTTP proxies, Direct Mode, the cache, the control API and the
   Flight Deck page (`src/flight_deck.html`).
+- `crates/skymux-tun`: turns packets from the Android VPN into app connections, answers DNS and
+  forwards UDP. Only the phone library uses it.
 - `crates/skymux-ffi`: the C interface the mobile apps call. Its header is `include/skymux.h`.
 - `crates/skymux-cli`: the `skymux` command.
 - `crates/skymux-eval`: the satellite simulator, benchmarks and security checks, run with `skymux-dev`.

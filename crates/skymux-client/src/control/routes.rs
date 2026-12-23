@@ -13,6 +13,7 @@ use crate::probe::url::{
 use crate::probe::ProbeError;
 use anyhow::{anyhow, Result};
 use skymux_core::scrub_endpoint_identifiers;
+use skymux_net::Head;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -32,6 +33,7 @@ where
     let deadline = Instant::now() + header_timeout;
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
+    let mut head = None;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -42,32 +44,24 @@ where
             break;
         }
         buf.extend_from_slice(&chunk[..n]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= MAX_CONTROL_HEADER_BYTES {
+        head = Head::parse(&buf);
+        if head.is_some() || buf.len() >= MAX_CONTROL_HEADER_BYTES {
             break;
         }
     }
     if buf.is_empty() {
         return Ok(None);
     }
-    let header_end = buf
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .unwrap_or(buf.len());
-    let req_head = String::from_utf8_lossy(&buf[..header_end]);
-    let mut lines = req_head.lines();
-    let Some(req_line) = lines.next() else {
-        return Ok(None);
-    };
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next().unwrap_or("GET").to_string();
-    let raw_target = parts.next().unwrap_or("/").to_string();
-    let mut headers = Vec::new();
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            headers.push((k.trim().to_string(), v.trim().to_string()));
-        }
-    }
-    Ok(Some((method, raw_target, headers)))
+    // Acting on part of the headers could miss the one that a check would refuse.
+    let head = head.ok_or_else(|| anyhow!("control request headers are incomplete or too long"))?;
+    let (method, target) = head
+        .request()
+        .ok_or_else(|| anyhow!("malformed control request"))?;
+    let headers = head
+        .headers()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    Ok(Some((method.to_string(), target.to_string(), headers)))
 }
 
 pub(crate) async fn write_control_response<S>(

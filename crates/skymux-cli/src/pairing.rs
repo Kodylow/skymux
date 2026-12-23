@@ -2,6 +2,10 @@ use crate::args::PairArgs;
 use crate::private_file::write_private_file;
 use crate::relay_http::{is_relay_health, send, validate_token, RelayUrl};
 use anyhow::{anyhow, Context, Result};
+use skymux_proto::api::{
+    ClaimCode, ClaimError, ClaimRefused, IssuedCode, PairedDevice, CLAIM_CODE_PATH, HEALTH_PATH,
+    ISSUE_CODE_PATH,
+};
 use std::path::Path;
 
 /// The hosted relay that phones use when no other is given.
@@ -94,7 +98,7 @@ async fn print_code(relay: Option<&str>, address: Option<&str>, auth_token: &str
     let resp = send(
         &url,
         "POST",
-        "/pair/issue",
+        ISSUE_CODE_PATH,
         &[("Authorization", &bearer)],
         "",
     )
@@ -108,31 +112,33 @@ async fn print_code(relay: Option<&str>, address: Option<&str>, auth_token: &str
         }
         status => return Err(anyhow!("{at} didn't issue a code (HTTP {status})")),
     }
-    let parsed = resp
+    let IssuedCode {
+        code,
+        expires_in_secs,
+    } = resp
         .json()
         .ok_or_else(|| anyhow!("{at} didn't answer like a SkyMux relay"))?;
-    let formatted = parsed["code"]
-        .as_str()
-        .ok_or_else(|| anyhow!("{at} answered without a code"))?;
-    let raw_code = parsed["raw_code"].as_str().unwrap_or(formatted);
-    let ttl = parsed["expires_in_secs"].as_u64().unwrap_or(300);
+    let digits = code.replace('-', "");
 
-    println!("This code works once, for {} minutes:\n", ttl / 60);
-    println!("  Code   {formatted}");
+    println!(
+        "This code works once, for {} minutes:\n",
+        expires_in_secs / 60
+    );
+    println!("  Code   {code}");
     let Some(public) = public else {
         println!(
             "\nEnter it in the SkyMux app with this relay's public address. On a laptop, run:"
         );
-        println!("  skymux connect {formatted} --relay https://YOUR-RELAY-ADDRESS");
+        println!("  skymux connect {code} --relay https://YOUR-RELAY-ADDRESS");
         println!("\nFor a link and a QR code, add --address YOUR-RELAY-ADDRESS.");
         return Ok(());
     };
     let public = public.authority();
-    let link = format!("skymux://pair?relay={public}&code={raw_code}");
+    let link = format!("skymux://pair?relay={public}&code={digits}");
     println!("  Link   {link}");
     println!("\nPhone: scan this, or enter the code in the SkyMux app.\n");
     println!("{}", qr_square(&link)?);
-    println!("\nLaptop: skymux connect {formatted} --relay https://{public}");
+    println!("\nLaptop: skymux connect {code} --relay https://{public}");
     Ok(())
 }
 
@@ -163,7 +169,7 @@ async fn find_local_relay() -> Option<RelayUrl> {
             continue;
         };
         // Identify the relay before the caller sends it the token.
-        if matches!(send(&url, "GET", "/health", &[], "").await, Ok(r) if is_relay_health(&r)) {
+        if matches!(send(&url, "GET", HEALTH_PATH, &[], "").await, Ok(r) if is_relay_health(&r)) {
             return Some(url);
         }
     }
@@ -204,16 +210,16 @@ pub(crate) fn parse_pair_link(text: &str) -> Result<Option<(RelayUrl, String)>> 
     }
 }
 
-fn claim_refused(relay: &str, reason: Option<&str>) -> anyhow::Error {
+fn claim_refused(relay: &str, reason: Option<ClaimError>) -> anyhow::Error {
     let problem = match reason {
-        Some("unknown") => {
+        Some(ClaimError::Unknown) => {
             return anyhow!(
                 "{relay} doesn't know that code. Check the digits and the relay address"
             )
         }
-        Some("expired") => "that code has expired",
-        Some("used") => "that code was already used",
-        Some("cancelled") => "that code was cancelled",
+        Some(ClaimError::Expired) => "that code has expired",
+        Some(ClaimError::Used) => "that code was already used",
+        Some(ClaimError::Cancelled) => "that code was cancelled",
         _ => "that code didn't work. Codes last 5 minutes and work once",
     };
     anyhow!("{problem}. Get a new one with `skymux pair` on the relay")
@@ -223,16 +229,14 @@ fn claim_refused(relay: &str, reason: Option<&str>) -> anyhow::Error {
 pub(crate) async fn claim_code(url: RelayUrl, code: &str) -> Result<(RelayUrl, String)> {
     url.require_private()?;
     let at = url.authority();
-    let body = serde_json::json!({ "code": code }).to_string();
+    let body = serde_json::to_string(&ClaimCode { code: code.into() })?;
     let json = [("Content-Type", "application/json")];
-    let resp = send(&url, "POST", "/pair/claim", &json, &body).await?;
+    let resp = send(&url, "POST", CLAIM_CODE_PATH, &json, &body).await?;
     match resp.status {
         200 => {}
         401 => {
-            let reason = resp
-                .json()
-                .and_then(|r| r["reason"].as_str().map(String::from));
-            return Err(claim_refused(&at, reason.as_deref()));
+            let refused: Option<ClaimRefused> = resp.json();
+            return Err(claim_refused(&at, refused.map(|r| r.reason)));
         }
         429 => {
             return Err(anyhow!(
@@ -245,18 +249,11 @@ pub(crate) async fn claim_code(url: RelayUrl, code: &str) -> Result<(RelayUrl, S
             ))
         }
     }
-    let parsed = resp
+    let paired: PairedDevice = resp
         .json()
         .ok_or_else(|| anyhow!("{at} didn't answer like a SkyMux relay"))?;
-    let token = parsed["auth_token"]
-        .as_str()
-        .ok_or_else(|| anyhow!("{at} accepted the code but sent no token"))?;
-    validate_token(token)?;
-    let url = match parsed["ws_path"].as_str() {
-        Some(path) => url.with_ws_path(path)?,
-        None => url,
-    };
-    Ok((url, token.to_string()))
+    validate_token(&paired.auth_token)?;
+    Ok((url.with_ws_path(&paired.ws_path)?, paired.auth_token))
 }
 
 #[cfg(test)]

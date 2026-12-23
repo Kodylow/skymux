@@ -1,0 +1,27 @@
+[package]
+name = "skymux-tun"
+version.workspace = true
+edition.workspace = true
+description = "Turns packets from a VPN interface into connections SkyMux can carry"
+# smoltcp needs 1.91. Only the phone library uses this crate, so the relay and the command line
+# keep building on the workspace's older minimum.
+rust-version = "1.91"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+# Ships inside the mobile apps' native library, never on crates.io.
+publish = false
+
+[target.'cfg(unix)'.dependencies]
+anyhow.workspace = true
+libc = "0.2"
+skymux-client.workspace = true
+smoltcp = { version = "0.14", default-features = false, features = ["std", "async", "medium-ip", "proto-ipv4", "socket-tcp"] }
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+skymux-core.workspace = true
+skymux-net.workspace = true
+skymux-relay.workspace = true

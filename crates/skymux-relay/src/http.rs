@@ -1,6 +1,8 @@
 //! The plain HTTP requests that share a port with tunnels.
 
 use bytes::Bytes;
+use serde::Serialize;
+use skymux_net::Head;
 use std::any::Any;
 use std::net::IpAddr;
 use std::time::Duration;
@@ -49,25 +51,22 @@ impl HttpRequest {
 
     async fn read_bounded(tcp: &mut TcpStream, peer: IpAddr) -> Option<Self> {
         let mut buf = Vec::with_capacity(1024);
-        let head_end = loop {
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                break pos + 4;
+        let head = loop {
+            if let Some(head) = Head::parse(&buf) {
+                break head;
             }
             if buf.len() > MAX_REQUEST_BYTES || read_more(tcp, &mut buf).await? == 0 {
                 return None;
             }
         };
-        let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
-        let mut lines = head.split("\r\n");
-        let mut request_line = lines.next()?.split_whitespace();
-        let method = request_line.next()?.to_ascii_uppercase();
-        let target = request_line.next()?;
+        let (method, target) = head.request()?;
+        let method = method.to_ascii_uppercase();
         let path = target.split('?').next()?.to_string();
-        let headers: Vec<(String, String)> = lines
-            .filter_map(|line| line.split_once(':'))
-            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        let headers: Vec<(String, String)> = head
+            .headers()
+            .map(|(k, v)| (k.to_ascii_lowercase(), v.to_string()))
             .collect();
-        let mut body = buf.split_off(head_end);
+        let mut body = buf.split_off(head.body_start());
         let mut length = 0;
         for (_, value) in headers.iter().filter(|(k, _)| k == "content-length") {
             length = value.parse::<usize>().ok()?;
@@ -125,7 +124,9 @@ impl HttpResponse {
         }
     }
 
-    pub fn json(status: &'static str, body: &serde_json::Value) -> Self {
+    pub fn json(status: &'static str, body: &impl Serialize) -> Self {
+        // Fails only for a map whose keys aren't strings, and no answer has one.
+        let body = serde_json::to_string(body).expect("answers are valid JSON");
         Self::uncached(status, "application/json", format!("{body}\n"))
     }
 

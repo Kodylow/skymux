@@ -3,11 +3,11 @@
   "crates": {
     "skymux-proto": {
       "layer": "Contracts",
-      "modules": [["express"], ["frame"], ["flow"]]
+      "modules": [["api"], ["express"], ["frame"], ["flow"]]
     },
     "skymux-net": {
       "layer": "Foundations",
-      "modules": [["egress"], ["security"], ["socket"], ["tls"], ["pin"]]
+      "modules": [["egress"], ["http"], ["security"], ["socket"], ["tls"], ["pin"]]
     },
     "skymux-core": {
       "layer": "Tunnels",
@@ -23,7 +23,11 @@
     },
     "skymux-client": {
       "layer": "Features",
-      "modules": [["auth"], ["cache"], ["lan_share"], ["pac"], ["saved"], ["config"], ["proxy"], ["direct"], ["probe"], ["recorder"], ["mode"], ["control"], ["engine"]]
+      "modules": [["auth"], ["app_stream"], ["cache"], ["lan_share"], ["pac"], ["saved"], ["config"], ["proxy"], ["direct"], ["app_traffic"], ["probe"], ["recorder"], ["mode"], ["control"], ["engine"]]
+    },
+    "skymux-tun": {
+      "layer": "Features",
+      "modules": [["packet"], ["names"], ["dns"], ["tcp"], ["udp"], ["engine"]]
     },
     "skymux-eval": {
       "layer": "Products",
