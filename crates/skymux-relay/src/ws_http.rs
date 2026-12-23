@@ -396,7 +396,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
     let debug_store = Arc::new(DebugReportStore::new());
     let billing = billing::BillingService::new_from_env();
     if let Err(e) = billing.ensure_schema().await {
-        warn!(error = %e, "could not initialize anon_accounts PostgreSQL schema (using fallback)");
+        warn!(error = %e, "billing database is not ready; checkout stays closed until it answers");
     }
     let config = Arc::new(config);
     let auth_token = Arc::new(auth_token);
@@ -466,25 +466,24 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
             }
 
             // Pre-validate optional anonymous paid account code (SKYMUX-...) from peeked upgrade headers
-            let mut anon_paid_ok = false;
+            let mut pass_lease = None;
             for line in head_raw.split("\r\n").skip(1) {
                 if let Some((k, v)) = line.split_once(':') {
                     let kl = k.trim().to_ascii_lowercase();
                     let val = v.trim();
-                    if kl == "x-skymux-account" && billing.is_active_anon_token(val).await {
-                        anon_paid_ok = true;
-                        break;
+                    if kl == "x-skymux-account" {
+                        pass_lease = billing.admit(val).await;
                     }
                     if kl == "authorization" {
                         if let Some(tok) = val
                             .strip_prefix("Bearer ")
                             .or_else(|| val.strip_prefix("bearer "))
                         {
-                            if billing.is_active_anon_token(tok).await {
-                                anon_paid_ok = true;
-                                break;
-                            }
+                            pass_lease = billing.admit(tok).await;
                         }
+                    }
+                    if pass_lease.is_some() {
+                        break;
                     }
                 }
             }
@@ -492,7 +491,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
             drop(head);
             drop(head_raw);
             drop(peek_buf);
-
+            let anon_paid_ok = pass_lease.is_some();
             let expected = format!("Bearer {}", auth_token);
             #[allow(clippy::result_large_err)]
             let auth_cb = move |req: &Request,
@@ -530,15 +529,22 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
             match ws_res {
                 Ok(Ok(ws)) => {
                     auth_limiter.record_success(peer_ip).await;
-                    if let Err(e) = handle_carrier(
+                    let carrier = handle_carrier(
                         WsIo::new(ws, config.max_pings_per_sec),
                         edge_tls,
                         config.clone(),
                         dns_cache,
                         active_interactive,
-                    )
-                    .await
-                    {
+                    );
+                    let result = match &pass_lease {
+                        // A connection opened on a pass closes when the pass does.
+                        Some(lease) => tokio::select! {
+                            result = carrier => result,
+                            () = lease.ended() => Ok(()),
+                        },
+                        None => carrier.await,
+                    };
+                    if let Err(e) = result {
                         if !config.zero_knowledge {
                             debug!(%peer, error = %e, "ws carrier ended");
                         }

@@ -1,0 +1,43 @@
+name: Rust toolchain and cache
+description: Installs the pinned Rust toolchain and restores compiled dependencies.
+
+inputs:
+  toolchain:
+    description: Used only when the repository has no rust-toolchain.toml.
+    default: "1.97.0"
+  components:
+    description: Extra rustup components, comma separated.
+    default: ""
+  targets:
+    description: Extra compilation targets, comma separated.
+    default: ""
+  cache-key:
+    description: Separates caches for jobs that compile different things.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust
+      shell: bash
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}
+        COMPONENTS: ${{ inputs.components }}
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        set -euo pipefail
+        if [ -f rust-toolchain.toml ]; then
+          TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
+        fi
+        rustup set auto-self-update disable
+        rustup toolchain install "$TOOLCHAIN" --profile minimal \
+          ${COMPONENTS:+--component "$COMPONENTS"} ${TARGETS:+--target "$TARGETS"}
+        rustup default "$TOOLCHAIN"
+        rustc -Vv
+
+    # Pull requests read the cache that main wrote. If every pull request saved its own,
+    # they would push main's copy out of the repository's shared cache allowance.
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: ${{ inputs.cache-key }}
+        save-if: ${{ github.event_name != 'pull_request' }}

@@ -6,8 +6,8 @@ pub mod tls;
 
 pub use egress::EgressPolicy;
 pub use frame::{
-    read_frame, write_frame, EdgeRequest, Frame, FrameType, DEFAULT_STREAM_WINDOW, HEADER_LEN,
-    MAX_CHUNK_LEN, MAX_FRAME_LEN, PROTO_MAGIC,
+    read_frame, write_frame, write_frames, EdgeRequest, Frame, FrameReader, FrameType,
+    DEFAULT_STREAM_WINDOW, HEADER_LEN, MAX_CHUNK_LEN, MAX_FRAME_LEN, PROTO_MAGIC,
 };
 pub use security::{
     constant_time_eq, normalize_peer_ip, PerIpRateLimiter, DEFAULT_MAX_TRACKED_IPS,

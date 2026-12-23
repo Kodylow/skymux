@@ -1,23 +1,27 @@
 ---
 name: dpc-rust-nix
 description: >-
-  Apply Rust + Nix + Crane build-performance guidance when editing flake.nix,
-  Cargo profiles, source filters, dependency caching, or CI gates.
+  Change the Nix build safely. Use when editing flake.nix, its source filter,
+  Crane dependency caching or the Rust toolchain it selects.
 ---
 
-# Rust and Nix Build Performance
+# Rust with Nix and Crane
 
-Modeled on `Kodylow/replmail` and Flakebox/Crane conventions.
+Edit and test with Cargo inside `nix develop`. Use `nix build` and `nix flake check` to prove that a
+release can be reproduced.
 
-## Keep the Feedback Loop Incremental
+- **Source filter.** `flake.nix` lists the files the Rust build may see, so an edit to docs or mobile
+  code rebuilds nothing. When you add an `include_str!`, `include_bytes!` or `#[path]` that points
+  outside `crates/`, add that exact file to the filter. Add files, not whole folders: whatever Nix
+  copies into its store stays there, including a stray credential.
+- **Dependencies once.** The package and Clippy share one `buildDepsOnly` result. Keep their
+  profile, features and target the same, or each compiles its own dependencies.
+- **Tests in the sandbox.** They get only the tools you list and no network beyond loopback. Declare
+  each command a test runs.
+- **Toolchain.** Pin an exact Rust version. A floating `stable` changes the lints and the build
+  without a commit.
+- **Lock file.** Create and update `flake.lock` with `nix flake lock`. Never write a hash by hand.
+- **Moving a binary.** A Nix-built program can point at libraries in `/nix/store`. Check with `ldd`
+  before you copy it to a machine without Nix.
 
-- Use `cargo gc` inside `nix develop` (or the host dev shell) for fast edit/check/test cycles.
-- Reserve `nix build` and `nix flake check` for reproducible release packages and CI gates.
-- Never hardcode developer home paths, host library paths, or invented `flake.lock` hashes. Generate `flake.lock` with `nix flake lock` on a Nix-enabled machine.
-
-## Explicit Source Filtering & Crane Artifact Reuse
-
-- `flake.nix` uses an explicit `builtins.path` filter (`Cargo.toml`, `Cargo.lock`, `deny.toml`, `.cargo/`, `crates/**`) so edits to `eval/`, `mobile/`, `macos/`, or docs do not invalidate Rust builds.
-- Include every compile-time asset (`crates/skymux-client/src/flight_deck.html` via `include_str!`, `crates/skymux-ffi/include/skymux.h`) in the source filter.
-- Share `craneLib.buildDepsOnly` (`native-deps`) across `skymux`, `clippy`, and workspace checks so third-party crates compile once.
-- Always measure performance on `--release`, never on unoptimized dev/CI profiles.
+Profile and build-speed changes belong to the `dev-loop` skill.

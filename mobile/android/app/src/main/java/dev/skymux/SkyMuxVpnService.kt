@@ -1,8 +1,5 @@
 package dev.skymux
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ProxyInfo
@@ -53,6 +50,7 @@ class SkyMuxVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
+        FlightMonitor.attach(this)
         worker.execute {
             startTunnelOnWorker()
         }
@@ -153,18 +151,7 @@ class SkyMuxVpnService : VpnService() {
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val bypass = listOf(
-                    "localhost",
-                    "127.0.0.1",
-                    "*.gogoinflight.com",
-                    "*.inflightinternet.com",
-                    "*.southwestwifi.com",
-                    "*.unitedwifi.com",
-                    "*.aainflight.com",
-                    "*.viasat.com",
-                    "*.panasonic.aero",
-                    "connectivitycheck.gstatic.com"
-                )
+                val bypass = listOf("localhost", "127.0.0.1") + FlightDetector.PORTAL_BYPASS_HOSTS
                 builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", 8080, bypass))
             }
 
@@ -222,42 +209,23 @@ class SkyMuxVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        FlightMonitor.detach(this)
         stopSkyMux(clearError = currentState != State.ERROR)
         worker.shutdownNow()
         super.onDestroy()
     }
 
     private fun startForegroundNotification() {
-        val channelId = "skymux_vpn"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(channelId, "SkyMux Accelerator", NotificationManager.IMPORTANCE_LOW)
-            getSystemService(NotificationManager::class.java)?.createNotificationChannel(ch)
-        }
-        val isDirect = try {
-            val store = CredentialStore(this)
-            store.getMode() == CredentialStore.MODE_DIRECT || !store.hasRelay()
-        } catch (_: Throwable) {
-            true
-        }
-        val notifText = if (isDirect) {
-            "Direct Mode — local DNS cache + hedged TCP retry"
-        } else {
-            "Relay Mode — 8-carrier satellite Wi-Fi acceleration"
-        }
-        val notif = Notification.Builder(this, channelId)
-            .setContentTitle("SkyMux Active")
-            .setContentText(notifText)
-            .setSmallIcon(R.drawable.ic_stat_skymux)
-            .build()
+        val notif = FlightNotifications.ongoing(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             try {
-                startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                startForeground(FlightNotifications.ID_ONGOING, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             } catch (t: Throwable) {
                 Log.w(TAG, "SPECIAL_USE foreground type rejected; falling back", t)
-                startForeground(1, notif)
+                startForeground(FlightNotifications.ID_ONGOING, notif)
             }
         } else {
-            startForeground(1, notif)
+            startForeground(FlightNotifications.ID_ONGOING, notif)
         }
     }
 
