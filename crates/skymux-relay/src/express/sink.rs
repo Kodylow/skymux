@@ -4,6 +4,7 @@ use crate::owner::Owner;
 use skymux_proto::express::ExpressReply;
 use std::time::Duration;
 use tokio::sync::{watch, Notify};
+use tokio::time::Instant;
 
 /// How long a page outlives its last reader, for a client that is changing carriers.
 const RESUME_WINDOW: Duration = Duration::from_secs(30);
@@ -24,6 +25,7 @@ pub(super) struct PageState {
 pub(super) struct PageSink {
     pub(super) page: watch::Sender<PageState>,
     pub(super) owner: Owner,
+    pub(super) started: Instant,
     /// Ends the page to make room for another.
     pub(super) evicted: Notify,
 }
