@@ -1,6 +1,7 @@
 //! The plain HTTP requests that share a port with tunnels.
 
 use bytes::Bytes;
+use serde::Serialize;
 use std::any::Any;
 use std::net::IpAddr;
 use std::time::Duration;
@@ -125,7 +126,9 @@ impl HttpResponse {
         }
     }
 
-    pub fn json(status: &'static str, body: &serde_json::Value) -> Self {
+    pub fn json(status: &'static str, body: &impl Serialize) -> Self {
+        // Fails only for a map whose keys aren't strings, and no answer has one.
+        let body = serde_json::to_string(body).expect("answers are valid JSON");
         Self::uncached(status, "application/json", format!("{body}\n"))
     }
 

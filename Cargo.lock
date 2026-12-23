@@ -1715,6 +1715,7 @@ dependencies = [
  "bytes",
  "ring",
  "serde",
+ "serde_json",
  "tokio",
 ]
 
@@ -1732,6 +1733,7 @@ dependencies = [
  "ring",
  "rustls",
  "rustls-pki-types",
+ "serde",
  "serde_json",
  "skymux-net",
  "skymux-proto",

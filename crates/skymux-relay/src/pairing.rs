@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Result};
 use skymux_net::constant_time_eq;
+use skymux_proto::api::{ClaimError, IssuedCode};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
@@ -12,37 +13,6 @@ const PAIR_CODE_MAX_FAILED_ATTEMPTS: u32 = 20;
 /// How long a finished code is remembered, so its owner hears what happened to it.
 const ENDED_CODE_MEMORY: Duration = Duration::from_secs(900);
 const ENDED_CODES_MAX: usize = 64;
-
-/// Why a code was not accepted. Telling these apart gives a guesser nothing: a finished code
-/// never works again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ClaimError {
-    Unknown,
-    Expired,
-    Used,
-    Cancelled,
-}
-
-impl ClaimError {
-    /// Stable name for apps to act on.
-    pub(crate) fn reason(self) -> &'static str {
-        match self {
-            Self::Unknown => "unknown",
-            Self::Expired => "expired",
-            Self::Used => "used",
-            Self::Cancelled => "cancelled",
-        }
-    }
-
-    pub(crate) fn message(self) -> &'static str {
-        match self {
-            Self::Unknown => "This relay has no such pairing code; check the digits and the relay",
-            Self::Expired => "This pairing code has expired; get a new one",
-            Self::Used => "This pairing code was already used; get a new one",
-            Self::Cancelled => "This pairing code was cancelled; get a new one",
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 struct IssuedPairCode {
@@ -124,10 +94,10 @@ impl PairingCodeStore {
         }
     }
 
-    pub(crate) async fn issue(&self) -> Result<(String, String, u64)> {
+    pub(crate) async fn issue(&self) -> Result<IssuedCode> {
         let now = Instant::now();
         let raw = self.random_six_digits()?;
-        let formatted = format!("{}-{}", &raw[..3], &raw[3..]);
+        let code = format!("{}-{}", &raw[..3], &raw[3..]);
         let mut codes = self.codes.lock().await;
         codes.expire(now);
         while codes.live.len() >= PAIR_CODE_MAX_ACTIVE {
@@ -135,11 +105,14 @@ impl PairingCodeStore {
             codes.end_where(now, ClaimError::Cancelled, |c| c.raw_digits == oldest);
         }
         codes.live.push(IssuedPairCode {
-            raw_digits: raw.clone(),
+            raw_digits: raw,
             expires_at: now + Duration::from_secs(PAIR_CODE_TTL_SECS),
             failed_attempts: 0,
         });
-        Ok((raw, formatted, PAIR_CODE_TTL_SECS))
+        Ok(IssuedCode {
+            code,
+            expires_in_secs: PAIR_CODE_TTL_SECS,
+        })
     }
 
     /// Redeem `candidate`, consuming the matching code.
@@ -192,30 +165,34 @@ mod tests {
             .unwrap()
     }
 
+    async fn issue_digits(store: &PairingCodeStore) -> String {
+        store.issue().await.unwrap().code.replace('-', "")
+    }
+
     #[tokio::test]
     async fn codes_are_single_use_and_survive_a_wrong_guess() {
         let store = PairingCodeStore::new();
-        let (raw, formatted, ttl) = store.issue().await.unwrap();
-        assert_eq!(raw.len(), 6);
-        assert_eq!(formatted.len(), 7);
-        assert_eq!(ttl, PAIR_CODE_TTL_SECS);
+        let issued = store.issue().await.unwrap();
+        assert_eq!(issued.expires_in_secs, PAIR_CODE_TTL_SECS);
+        let raw = issued.code.replace('-', "");
+        assert_eq!((raw.len(), issued.code.len()), (6, 7));
 
         let wrong = wrong_guess(&[&raw]);
         assert_eq!(store.claim(&wrong).await, Err(ClaimError::Unknown));
-        assert_eq!(store.claim(&formatted).await, Ok(()));
+        assert_eq!(store.claim(&issued.code).await, Ok(()));
         assert_eq!(store.claim(&raw).await, Err(ClaimError::Used));
     }
 
     #[tokio::test]
     async fn wrong_guesses_exhaust_a_code_but_malformed_input_does_not() {
         let store = PairingCodeStore::new();
-        let (raw, _, _) = store.issue().await.unwrap();
+        let raw = issue_digits(&store).await;
         for _ in 0..PAIR_CODE_MAX_FAILED_ATTEMPTS * 4 {
             assert_eq!(store.claim("invalid").await, Err(ClaimError::Unknown));
         }
         assert_eq!(store.claim(&raw).await, Ok(()));
 
-        let (next, _, _) = store.issue().await.unwrap();
+        let next = issue_digits(&store).await;
         let wrong = wrong_guess(&[&raw, &next]);
         for _ in 0..PAIR_CODE_MAX_FAILED_ATTEMPTS {
             assert_eq!(store.claim(&wrong).await, Err(ClaimError::Unknown));
@@ -226,11 +203,11 @@ mod tests {
     #[tokio::test]
     async fn issuing_a_code_does_not_refresh_the_budget_of_older_codes() {
         let store = PairingCodeStore::new();
-        let (old, _, _) = store.issue().await.unwrap();
+        let old = issue_digits(&store).await;
         for _ in 0..PAIR_CODE_MAX_FAILED_ATTEMPTS - 1 {
             let _ = store.claim(&wrong_guess(&[&old])).await;
         }
-        let (new, _, _) = store.issue().await.unwrap();
+        let new = issue_digits(&store).await;
         let _ = store.claim(&wrong_guess(&[&old, &new])).await;
         assert_eq!(store.claim(&old).await, Err(ClaimError::Cancelled));
         assert_eq!(store.claim(&new).await, Ok(()));
@@ -239,9 +216,9 @@ mod tests {
     #[tokio::test]
     async fn an_expired_code_says_so_and_retyping_it_spends_no_guesses() {
         let store = PairingCodeStore::new();
-        let (old, _, _) = store.issue().await.unwrap();
+        let old = issue_digits(&store).await;
         store.codes.lock().await.live[0].expires_at = Instant::now();
-        let (new, _, _) = store.issue().await.unwrap();
+        let new = issue_digits(&store).await;
         if old == new {
             return;
         }

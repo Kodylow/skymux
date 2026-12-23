@@ -1,6 +1,8 @@
 //! Relay addresses, and the few plain HTTP requests the command makes to a relay.
 
 use anyhow::{anyhow, Result};
+use serde::de::DeserializeOwned;
+use skymux_proto::api::{Health, RELAY_SERVICE, TUNNEL_PATH};
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -11,7 +13,6 @@ use tokio::net::TcpStream;
 /// Several satellite round trips, plus retransmits.
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
-const DEFAULT_WS_PATH: &str = "/mux";
 
 /// The address of a relay reached over HTTPS or WebSocket.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,7 +95,7 @@ impl RelayUrl {
 
     pub(crate) fn ws_path(&self) -> &str {
         if self.path.is_empty() {
-            DEFAULT_WS_PATH
+            TUNNEL_PATH
         } else {
             &self.path
         }
@@ -201,7 +202,7 @@ pub(crate) struct HttpResponse {
 }
 
 impl HttpResponse {
-    pub(crate) fn json(&self) -> Option<serde_json::Value> {
+    pub(crate) fn json<T: DeserializeOwned>(&self) -> Option<T> {
         serde_json::from_str(self.body.trim()).ok()
     }
 }
@@ -440,7 +441,7 @@ pub(crate) fn is_relay_health(resp: &HttpResponse) -> bool {
     resp.status == 200
         && resp
             .json()
-            .is_some_and(|j| j["service"] == "skymux-ws-relay")
+            .is_some_and(|health: Health| health.service == RELAY_SERVICE)
 }
 
 /// Rejects tokens that could not travel in a header.
@@ -512,7 +513,13 @@ mod tests {
 
         let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n{\"a\r\n3\r\n\":1\r\n1\r\n}\r\n0\r\n\r\n";
         assert!(is_complete(chunked));
-        assert_eq!(parse_response(chunked).unwrap().json().unwrap()["a"], 1);
+        assert_eq!(
+            parse_response(chunked)
+                .unwrap()
+                .json::<serde_json::Value>()
+                .unwrap()["a"],
+            1
+        );
 
         assert!(is_complete(b"HTTP/1.1 101 Switching Protocols\r\n\r\n"));
         assert!(!is_complete(
