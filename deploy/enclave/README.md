@@ -36,7 +36,7 @@ With [Nix](https://nixos.org/download/) on an Intel or AMD computer with Linux:
 nix build github:Kodylow/skymux#sealed-express-image
 ```
 
-`result/` then holds the image, and `trust.json` with its hashes, for `skymux connect --sealed-express`. The same commit gives everyone the same hashes, as two separate computers showed for commit 37cc07a, so you can check that a hash you were given stands for the public source. One part is not built from source: the page browser is a ready-made Chromium that [Playwright](https://playwright.dev/) distributes, and the build only checks that it is that exact file.
+`result/` then holds the image, and `trust.json` with its hashes, for `skymux connect --sealed-express`. The same commit gives everyone the same hashes, so you can check that a hash you were given stands for the public source. One part is not built from source: the page browser is a ready-made Chromium that [Playwright](https://playwright.dev/) distributes, and the build only checks that it is that exact file. GitHub builds the image [on its own computers](../../.github/workflows/sealed-image.yml) when a file in this directory that shapes it changes, and shows the hashes.
 
 ## Let devices use it
 
