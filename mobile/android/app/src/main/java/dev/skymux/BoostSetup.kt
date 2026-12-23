@@ -9,6 +9,22 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.GeneralSecurityException
 
+/** What to say when a server refuses a 6-digit code. [answer] is `ClaimRefused` in skymux-proto. */
+internal fun refusedCodeText(answer: String): Int {
+    val reason = try {
+        JSONObject(answer).optString("reason")
+    } catch (_: JSONException) {
+        ""
+    }
+    return when (reason) {
+        "unknown" -> R.string.error_code_unknown
+        "expired" -> R.string.error_code_expired
+        "used" -> R.string.error_code_used
+        "cancelled" -> R.string.error_code_cancelled
+        else -> R.string.error_code_rejected
+    }
+}
+
 /** Checks pass codes and connects to people's own servers. */
 @SuppressLint("StaticFieldLeak") // Holds no context; each call uses the application's.
 internal object BoostSetup : LongTask<BoostSetup.State>(State.Idle) {
@@ -189,8 +205,10 @@ internal object BoostSetup : LongTask<BoostSetup.State>(State.Idle) {
             }
             when (val status = connection.responseCode) {
                 HttpURLConnection.HTTP_OK -> Unit
-                HttpURLConnection.HTTP_BAD_REQUEST, HttpURLConnection.HTTP_UNAUTHORIZED ->
-                    throw Problem(R.string.error_code_rejected, server)
+                HttpURLConnection.HTTP_UNAUTHORIZED -> {
+                    val answer = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    throw Problem(refusedCodeText(answer), server)
+                }
                 TOO_MANY_REQUESTS -> throw Problem(R.string.error_too_many)
                 in 300..399 -> throw Problem(R.string.error_unreachable, server)
                 else -> {
