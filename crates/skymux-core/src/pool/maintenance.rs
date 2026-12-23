@@ -507,6 +507,7 @@ impl CarrierPool {
         let mut serving = tokio::spawn(async move { pool.serve_link(idx, link).await });
         let ended = |res: Result<Result<()>, JoinError>| res.unwrap_or_else(|e| Err(e.into()));
         let mut quiet_until = Instant::now();
+        let mut failures = 0;
         loop {
             tokio::select! {
                 res = &mut serving => return (ended(res), None),
@@ -537,8 +538,20 @@ impl CarrierPool {
                     self.drain(carrier).await;
                     return (Ok(()), Some(spare));
                 }
-                Ok(_) => quiet_until = Instant::now() + FALSE_ALARM_COOLDOWN,
-                Err(_) => quiet_until = Instant::now() + BACKOFF_FLOOR_REPEATED,
+                Ok(_) => {
+                    failures = 0;
+                    quiet_until = Instant::now() + FALSE_ALARM_COOLDOWN;
+                }
+                Err(_) => {
+                    failures += 1;
+                    tokio::select! {
+                        res = &mut serving => return (ended(res), None),
+                        () = self.wait_to_redial(idx, failures) => {}
+                    }
+                    // Look again at once: a carrier behind a proxy that acknowledges
+                    // everything can stay here for as long as the link is down.
+                    self.stalled[idx - 1].notify_one();
+                }
             }
         }
     }
