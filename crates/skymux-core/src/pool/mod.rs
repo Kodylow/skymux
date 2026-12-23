@@ -270,8 +270,7 @@ impl CarrierPool {
         self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
 
         if let Err(e) = carrier.send_frame(Frame::open(sid, host, port), true).await {
-            carrier.streams.lock().await.remove(&sid);
-            carrier.inflight_opens.fetch_sub(1, Ordering::Relaxed);
+            carrier.remove_stream(sid).await;
             return Err(e);
         }
 
@@ -279,7 +278,7 @@ impl CarrierPool {
             match tokio::time::timeout(Duration::from_secs(10), ok_rx).await {
                 Ok(Ok(true)) => {}
                 _ => {
-                    carrier.streams.lock().await.remove(&sid);
+                    carrier.remove_stream(sid).await;
                     return Err(anyhow!(
                         "relay rejected or timed out OPEN for {host}:{port}"
                     ));
@@ -335,8 +334,7 @@ impl CarrierPool {
             .send_frame(Frame::new(FrameType::EdgeReq, sid, payload), true)
             .await
         {
-            carrier.streams.lock().await.remove(&sid);
-            carrier.inflight_opens.fetch_sub(1, Ordering::Relaxed);
+            carrier.remove_stream(sid).await;
             return Err(e);
         }
         Ok((carrier.id, rx))
@@ -370,8 +368,7 @@ impl CarrierPool {
         carrier.inflight_opens.fetch_add(1, Ordering::Relaxed);
         self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
         if let Err(e) = carrier.send_frame(Frame::open(sid, host, port), true).await {
-            carrier.streams.lock().await.remove(&sid);
-            carrier.inflight_opens.fetch_sub(1, Ordering::Relaxed);
+            carrier.remove_stream(sid).await;
             return Err(e);
         }
         Ok(MuxStream::new(carrier, sid, rx))

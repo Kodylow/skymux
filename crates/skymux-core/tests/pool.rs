@@ -318,7 +318,6 @@ async fn a_stream_nobody_reads_does_not_block_others() {
 }
 
 #[tokio::test]
-#[ignore = "known bug: closed streams that got no data still count as opening"]
 async fn streams_closed_without_data_stop_counting_as_opening() {
     let (_relay, pool, mut carriers) = ScriptedRelay::with_pool(|_| {}).await;
     let carrier = &mut carriers[0];
@@ -340,6 +339,22 @@ async fn streams_closed_without_data_stop_counting_as_opening() {
     drop(ended);
     carrier.expect(FrameType::Rst).await;
 
+    let carriers = pool.metrics().await.carriers;
+    assert_eq!(carriers[0].active_streams, 0);
+    assert_eq!(carriers[0].inflight_opens, 0);
+}
+
+#[tokio::test]
+async fn an_open_the_relay_never_answers_stops_counting_as_opening() {
+    let (_relay, pool, mut carriers) =
+        ScriptedRelay::with_pool(|cfg| cfg.optimistic_open = false).await;
+
+    // Skip through the seconds the pool waits for an answer.
+    tokio::time::pause();
+    assert!(pool.open_stream("example.com", 443).await.is_err());
+    tokio::time::resume();
+
+    carriers[0].expect(FrameType::Open).await;
     let carriers = pool.metrics().await.carriers;
     assert_eq!(carriers[0].active_streams, 0);
     assert_eq!(carriers[0].inflight_opens, 0);
