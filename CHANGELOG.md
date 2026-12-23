@@ -185,6 +185,8 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 
 ### Fixed
 
+- On a busy relay, an Express page whose connection broke for a moment now arrives whole more often. The
+  relay makes room by dropping the oldest page that nobody is reading, no longer a random one.
 - Pages opened while the plane changes satellites load instead of failing first, and SkyMux
   reconnects without a growing delay over a long flight.
 - Downloads and uploads carry on when their relay connection is lost. They continue over another

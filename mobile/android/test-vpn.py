@@ -276,8 +276,15 @@ def mobile_data_used():
     return said and float(said[1]) * {"B": 1, "kB": 1e3, "MB": 1e6}[said[2]]
 
 
-def reopen_settings():
+def leave_settings():
+    # Opening the app again only shows the screen that was open last.
+    if title() is None:
+        shell("input keyevent BACK")
     open_app()
+
+
+def reopen_settings():
+    leave_settings()
     tap("settings")
     for _ in range(4):
         if find("mobile_switch") is not None:
@@ -300,28 +307,27 @@ def mobile_data_helps_only_while_it_may(_):
         download()
         return used() or None
 
-    # Off until the person says yes.
-    download()
-    reopen_settings()
-    assert find("mobile_switch").get("checked") == "false"
-    tap("mobile_switch")
-    tap("android:id/button1")
-    screenshot("mobile-data")
-    wait_for("mobile data carries a part", 120, used_some)
     try:
+        # Off until the person says yes.
+        download()
+        reopen_settings()
+        assert find("mobile_switch").get("checked") == "false"
+        tap("mobile_switch")
+        tap("android:id/button1")
+        wait_for("the count starts", 10, lambda: mobile_data_used() is not None)
+        screenshot("mobile-data")
+        wait_for("mobile data carries a part", 120, used_some)
         shell("cmd connectivity airplane-mode enable; svc wifi enable")
+        # The app reads the count every 15 seconds.
         time.sleep(20)
         before = used()
         for _ in range(2):
             download()
-        # The app reads the count every 15 seconds.
         time.sleep(20)
         assert used() == before, f"{before} bytes became {used()} in flight mode"
     finally:
         shell("cmd connectivity airplane-mode disable; svc wifi enable")
-    reopen_settings()
-    tap("mobile_switch")
-    open_app()
+        leave_settings()
     wait_for("On with Boost", 60, lambda: title() == "On with Boost")
     every_app_is_online(20)
 
