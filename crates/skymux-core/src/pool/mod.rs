@@ -15,7 +15,8 @@ use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
-use skymux_proto::{Frame, FrameType};
+use skymux_proto::flow::{RecvWindow, SendCredit, RECV_QUEUE_FRAMES};
+use skymux_proto::{Frame, FrameType, DEFAULT_STREAM_WINDOW};
 use tokio::sync::{mpsc, oneshot, watch, Mutex, Notify, RwLock};
 use tokio::time::Instant;
 
@@ -71,6 +72,26 @@ pub struct CarrierPool {
     pub(super) activity: Arc<Activity>,
     events: Mutex<VecDeque<DiagnosticEvent>>,
     ab_probes: Mutex<VecDeque<AbProbeRun>>,
+}
+
+async fn register_stream(carrier: &Arc<Carrier>, open_ok: oneshot::Sender<bool>) -> MuxStream {
+    let sid = carrier.next_sid.fetch_add(1, Ordering::Relaxed);
+    let (rx_tx, rx) = mpsc::channel(RECV_QUEUE_FRAMES);
+    let recv_window = Arc::new(RecvWindow::new(DEFAULT_STREAM_WINDOW));
+    let mut streams = carrier.streams.lock().await;
+    let send_credit = Arc::new(SendCredit::new(DEFAULT_STREAM_WINDOW));
+    streams.insert(
+        sid,
+        StreamEntry {
+            rx_tx,
+            open_ok: Some(open_ok),
+            got_first_byte: false,
+            send_credit: send_credit.clone(),
+            recv_window: recv_window.clone(),
+        },
+    );
+    drop(streams);
+    MuxStream::new(carrier.clone(), sid, rx, send_credit, recv_window)
 }
 
 impl CarrierPool {
@@ -363,29 +384,17 @@ impl CarrierPool {
         host: &str,
         port: u16,
     ) -> Result<(MuxStream, oneshot::Receiver<bool>)> {
-        let sid = carrier.next_sid.fetch_add(1, Ordering::Relaxed);
-        let (rx_tx, rx) = mpsc::channel(64);
         let (ok_tx, ok_rx) = oneshot::channel();
-        let entry = StreamEntry {
-            rx_tx,
-            open_ok: Some(ok_tx),
-            got_first_byte: false,
-        };
-        self.send_request(&carrier, entry, Frame::open(sid, host, port))
+        let stream = register_stream(&carrier, ok_tx).await;
+        self.send_request(&carrier, Frame::open(stream.stream_id(), host, port))
             .await?;
         self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
-        Ok((MuxStream::new(carrier, sid, rx), ok_rx))
+        Ok((stream, ok_rx))
     }
 
-    /// Register `entry` for the frame's stream and send the frame that starts it.
-    async fn send_request(
-        &self,
-        carrier: &Arc<Carrier>,
-        entry: StreamEntry,
-        frame: Frame,
-    ) -> Result<()> {
+    /// Send the frame that starts a stream already registered on `carrier`.
+    async fn send_request(&self, carrier: &Arc<Carrier>, frame: Frame) -> Result<()> {
         let sid = frame.stream_id;
-        carrier.streams.lock().await.insert(sid, entry);
         carrier.inflight_opens.fetch_add(1, Ordering::Relaxed);
         if let Err(e) = carrier.send_frame(frame, true).await {
             carrier.remove_stream(sid).await;
@@ -429,17 +438,21 @@ impl CarrierPool {
         };
         let sid = carrier.next_sid.fetch_add(1, Ordering::Relaxed);
         let (rx_tx, rx) = mpsc::channel(4);
-        let entry = StreamEntry {
-            rx_tx,
-            open_ok: None,
-            got_first_byte: false,
-        };
-        self.send_request(
-            &carrier,
-            entry,
-            Frame::new(FrameType::EdgeReq, sid, payload),
-        )
-        .await?;
+        {
+            let mut streams = carrier.streams.lock().await;
+            streams.insert(
+                sid,
+                StreamEntry {
+                    rx_tx,
+                    open_ok: None,
+                    got_first_byte: false,
+                    send_credit: Arc::new(SendCredit::new(0)),
+                    recv_window: Arc::new(RecvWindow::new(0)),
+                },
+            );
+        }
+        let request = Frame::new(FrameType::EdgeReq, sid, payload);
+        self.send_request(&carrier, request).await?;
         if exclude_carrier.is_none() {
             self.edge_requests.fetch_add(1, Ordering::Relaxed);
         }

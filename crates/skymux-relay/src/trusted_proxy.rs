@@ -10,6 +10,7 @@ use std::net::IpAddr;
 use std::str::FromStr;
 
 const ENV: &str = "SKYMUX_TRUSTED_PROXIES";
+const MAX_HOPS: usize = 8;
 
 /// What the `private` keyword stands for: a proxy on the same host or private network.
 const PRIVATE_RANGES: [&str; 8] = [
@@ -25,10 +26,18 @@ const PRIVATE_RANGES: [&str; 8] = [
 
 /// Proxies whose `X-Forwarded-For` header is believed. Trusts nobody by default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TrustedProxies(Vec<Network>);
+pub enum TrustedProxies {
+    #[default]
+    Nobody,
+    /// Proxies known by address.
+    Networks(Vec<Network>),
+    /// This many proxies, whatever their addresses. For hosts such as Replit, whose front end
+    /// uses changing public addresses but is the only way to reach the relay.
+    Hops(usize),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Network {
+pub struct Network {
     base: IpAddr,
     prefix: u32,
 }
@@ -44,33 +53,86 @@ impl TrustedProxies {
         }
     }
 
-    pub(crate) fn contains(&self, ip: IpAddr) -> bool {
+    /// Whether `ip` may name the client it connects for.
+    pub(crate) fn trusts(&self, ip: IpAddr) -> bool {
         let ip = normalize_peer_ip(ip);
-        self.0.iter().any(|network| network.contains(ip))
+        match self {
+            Self::Nobody => false,
+            Self::Networks(networks) => networks.iter().any(|network| network.contains(ip)),
+            Self::Hops(_) => true,
+        }
     }
 
     /// The client behind `peer`.
     ///
     /// Entries are read from the right because proxies append: anything a client puts in the
-    /// header itself ends up further left. The first entry that is not a trusted proxy is the
-    /// client. If the header names none, the proxy is the only address known.
+    /// header itself ends up further left. With a list, the client is the first entry that is
+    /// not a trusted proxy. With a count, each proxy added one entry, so the client is that many
+    /// entries from the right. If the header names none, the socket address is all there is.
     pub(crate) fn client_ip(&self, peer: IpAddr, forwarded_for: &str) -> IpAddr {
-        if !self.contains(peer) {
-            return peer;
-        }
-        forwarded_for
+        let mut entries = forwarded_for
             .rsplit(',')
-            .map_while(|entry| entry.trim().parse::<IpAddr>().ok())
-            .find(|ip| !self.contains(*ip))
-            .unwrap_or(peer)
+            .map_while(|entry| entry.trim().parse::<IpAddr>().ok());
+        let client = match self {
+            Self::Hops(count) => entries.nth(count.saturating_sub(1)),
+            _ if self.trusts(peer) => entries.find(|ip| !self.trusts(*ip)),
+            _ => None,
+        };
+        client.unwrap_or(peer)
+    }
+
+    /// Show an operator how their own request arrived, so they can fill in the setting.
+    ///
+    /// The suggestion assumes the caller sent no `X-Forwarded-For` of their own. The first entry
+    /// is then the caller, and the later entries and the socket peer are the proxies between.
+    pub(crate) fn explain(&self, peer: IpAddr, forwarded_for: &str) -> serde_json::Value {
+        let peer = normalize_peer_ip(peer);
+        let entries: Vec<&str> = forwarded_for
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .collect();
+        serde_json::json!({
+            "ok": true,
+            "connected_from": peer.to_string(),
+            "x_forwarded_for": entries,
+            "limits_apply_to": normalize_peer_ip(self.client_ip(peer, forwarded_for)).to_string(),
+            "suggested_trusted_proxies": suggest(peer, &entries),
+        })
     }
 }
 
-/// Comma-separated addresses, CIDR ranges, or the word `private`.
+/// A value for the setting, or `None` when the header doesn't settle it.
+///
+/// A public `peer` gets no suggestion: the relay is then reachable from the internet, so only
+/// its proxy's own published addresses are safe to trust.
+fn suggest(peer: IpAddr, entries: &[&str]) -> Option<String> {
+    let addresses = entries
+        .iter()
+        .map(|entry| entry.parse::<IpAddr>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    let (_caller, hops) = addresses.split_first()?;
+    let private: TrustedProxies = "private".parse().ok()?;
+    if !private.trusts(peer) {
+        return None;
+    }
+    if hops.iter().all(|hop| private.trusts(*hop)) {
+        return Some("private".to_string());
+    }
+    Some(format!("hops:{}", addresses.len()))
+}
+
+/// Comma-separated addresses, CIDR ranges and the word `private`, or `hops:N` alone.
 impl FromStr for TrustedProxies {
     type Err = anyhow::Error;
 
     fn from_str(list: &str) -> Result<Self> {
+        if let Some(count) = list.trim().strip_prefix("hops:") {
+            return match count.trim().parse() {
+                Ok(count @ 1..=MAX_HOPS) => Ok(Self::Hops(count)),
+                _ => Err(anyhow!("{ENV}: hops: needs a number from 1 to {MAX_HOPS}")),
+            };
+        }
         let mut networks = Vec::new();
         for entry in list.split(',').map(str::trim).filter(|e| !e.is_empty()) {
             if entry.eq_ignore_ascii_case("private") {
@@ -81,7 +143,10 @@ impl FromStr for TrustedProxies {
                 networks.push(entry.parse()?);
             }
         }
-        Ok(Self(networks))
+        if networks.is_empty() {
+            return Ok(Self::Nobody);
+        }
+        Ok(Self::Networks(networks))
     }
 }
 
@@ -105,8 +170,11 @@ impl FromStr for Network {
     type Err = anyhow::Error;
 
     fn from_str(entry: &str) -> Result<Self> {
-        let invalid =
-            || anyhow!("{ENV}: {entry:?} is not an IP address, a CIDR range or \"private\"");
+        let invalid = || {
+            anyhow!(
+                "{ENV}: {entry:?} is not an IP address, a CIDR range, \"private\" or \"hops:N\""
+            )
+        };
         let (address, prefix) = match entry.split_once('/') {
             Some((address, prefix)) => (address, Some(prefix)),
             None => (entry, None),
@@ -185,13 +253,57 @@ mod tests {
     }
 
     #[test]
+    fn suggested_setting_picks_out_the_caller() {
+        let caller = "198.51.100.7";
+        for (peer, header, expected) in [
+            ("127.0.0.1", "198.51.100.7", "private"),
+            ("10.0.0.2", "198.51.100.7, 10.1.2.3", "private"),
+            // A public front end, whose address may change, ahead of a private proxy.
+            ("::ffff:127.0.0.1", "198.51.100.7, 192.0.2.8", "hops:2"),
+        ] {
+            let shown = TrustedProxies::default().explain(ip(peer), header);
+            assert_eq!(shown["suggested_trusted_proxies"], expected, "{header}");
+            assert_ne!(shown["limits_apply_to"], caller);
+
+            // Once applied, an address the caller makes up lands further left, changing nothing.
+            for sent in [header.to_string(), format!("203.0.113.99, {header}")] {
+                let shown = proxies(expected).explain(ip(peer), &sent);
+                assert_eq!(shown["limits_apply_to"], caller, "{sent}");
+            }
+        }
+        let public_peer = TrustedProxies::default().explain(ip("192.0.2.9"), caller);
+        assert!(public_peer["suggested_trusted_proxies"].is_null());
+        for unusable in ["", "unknown", "198.51.100.7, garbage"] {
+            let shown = TrustedProxies::default().explain(ip("10.0.0.2"), unusable);
+            assert!(shown["suggested_trusted_proxies"].is_null(), "{unusable}");
+        }
+    }
+
+    #[test]
+    fn counting_hops_falls_back_to_the_socket_when_entries_are_missing() {
+        let two = proxies("hops:2");
+        let peer = ip("127.0.0.1");
+        for header in ["", "198.51.100.7", "198.51.100.7, unknown"] {
+            assert_eq!(two.client_ip(peer, header), peer, "{header}");
+        }
+    }
+
+    #[test]
     fn parses_ranges_and_refuses_typos() {
-        assert!(proxies("0.0.0.0/0").contains(ip("203.0.113.1")));
-        assert!(!proxies("0.0.0.0/0").contains(ip("2001:db8::1")));
-        assert!(proxies("2001:db8::/32").contains(ip("2001:db8:1::5")));
-        assert!(!proxies("192.0.2.1").contains(ip("192.0.2.2")));
+        assert!(proxies("0.0.0.0/0").trusts(ip("203.0.113.1")));
+        assert!(!proxies("0.0.0.0/0").trusts(ip("2001:db8::1")));
+        assert!(proxies("2001:db8::/32").trusts(ip("2001:db8:1::5")));
+        assert!(!proxies("192.0.2.1").trusts(ip("192.0.2.2")));
         assert_eq!(proxies(" , "), TrustedProxies::default());
-        for typo in ["proxy.example", "10.0.0.0/33", "10.0.0.0/x", "10.0.0/8"] {
+        for typo in [
+            "proxy.example",
+            "hops:0",
+            "hops:two",
+            "private,hops:2",
+            "10.0.0.0/33",
+            "10.0.0.0/x",
+            "10.0.0/8",
+        ] {
             assert!(typo.parse::<TrustedProxies>().is_err(), "accepted {typo}");
         }
     }

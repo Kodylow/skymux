@@ -200,6 +200,7 @@ pub(crate) async fn bridge_stream(
     // Standard full-duplex pump after handshake / first byte
     let mut rbuf = vec![0u8; MAX_CHUNK_LEN];
     let mut local_eof = false;
+    let send_credit = mux.send_credit();
     loop {
         tokio::select! {
             ev = mux.recv() => {
@@ -221,7 +222,10 @@ pub(crate) async fn bridge_stream(
                     }
                 }
             }
-            n = l_rd.read(&mut rbuf), if !local_eof => {
+            n = async {
+                send_credit.ready().await;
+                l_rd.read(&mut rbuf).await
+            }, if !local_eof => {
                 match n {
                     Ok(0) => {
                         local_eof = true;
