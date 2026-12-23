@@ -22,6 +22,7 @@ import tempfile
 import time
 import traceback
 import xml.etree.ElementTree as ElementTree
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
@@ -269,6 +270,37 @@ def boost_carries_every_app(_):
     assert ask_stun() > 0, "calls stopped"
 
 
+def moves():
+    """How often the app was told that the phone uses another network."""
+    return shell("logcat -d -s SkyMuxVpnService").count("The phone uses network")
+
+
+def moving_between_networks_interrupts_nothing(_):
+    before = moves()
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            # Cloudflare refuses 100 MB.
+            going = pool.submit(load, "https://speed.cloudflare.com/__down?bytes=50000000", seconds=60)
+            time.sleep(1.5)
+            assert not going.done(), f"over before the move: {going.result()}"
+            shell("svc wifi disable")
+            reply = going.result()
+        print(f"    50 MB while Wi-Fi goes away: {reply}")
+        assert reply.size == "50000000", f"{reply} instead of 50 MB"
+        wait_for("the app knows", 10, lambda: moves() > before)
+    finally:
+        shell("svc wifi enable")
+
+    def back_on_wifi():
+        reply = load()
+        assert reply.status == "204", f"{reply} while Wi-Fi comes back"
+        return moves() > before + 1
+
+    wait_for("back on Wi-Fi with every page loaded", 60, back_on_wifi)
+    every_app_is_online(5)
+    wait_for("On with Boost", 40, lambda: title() == "On with Boost")
+
+
 def mobile_data_used():
     """What the settings screen says, in bytes, or None while it says something else."""
     texts = (node.get("text") or "" for node in screen())
@@ -396,6 +428,7 @@ CHECKS = [
     it_moves_to_mobile_data_and_back,
     boost_turns_on_from_a_link,
     boost_carries_every_app,
+    moving_between_networks_interrupts_nothing,
     mobile_data_helps_only_while_it_may,
     apps_stay_online_when_the_relay_goes_away,
     boost_comes_back_with_the_relay,
