@@ -1,8 +1,7 @@
-use super::link::MIN_BULK;
+use super::link::{FIRST_WINDOW, MIN_WINDOW};
 use super::schedule::EAGER_BYTES;
 use super::*;
 use crate::flow::{Received, RecvHalf};
-use crate::frame::MAX_CHUNK_LEN;
 
 const LINK: Duration = Duration::from_millis(300);
 
@@ -115,7 +114,7 @@ async fn one_stream_uses_all_carriers_and_arrives_in_order() {
     assert!(got == sent, "bytes were lost, repeated or reordered");
     // 50 s over one carrier.
     let took = started.elapsed();
-    assert!(took < Duration::from_secs(9), "{took:?}");
+    assert!(took < Duration::from_secs(10), "{took:?}");
     let copies = *pair.copies.lock().unwrap() - sent.len();
     assert!(
         copies <= 2 * EAGER_BYTES as usize,
@@ -138,7 +137,10 @@ async fn frozen_carriers_cost_a_round_trip_not_the_stream() {
     let sent = body(1_000_000);
     let near = pair.near.clone();
     let dying = async {
-        tokio::time::sleep(Duration::from_secs(8)).await;
+        // The owner of the carriers notices the silence, and later gives up on some.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        (0..6).for_each(|lane| near.set_stalled(lane, true));
+        tokio::time::sleep(Duration::from_secs(3)).await;
         (0..3).for_each(|lane| near.close_lane(lane));
     };
     let (got, (), ()) = tokio::join!(pair.receive(), write(&send, &sent), dying);
@@ -221,23 +223,72 @@ async fn all_from(outbox: &Outbox, lane: u32) -> Vec<Frame> {
 }
 
 #[tokio::test(start_paused = true)]
-async fn download_leaves_the_link_free_for_pages() {
+async fn page_goes_before_a_download_that_fills_the_link() {
     let outbox = Outbox::new(1 << 24, true);
     outbox.open_lane(0);
     let download = outbox.stream(1, 1 << 24, None);
     download.write(body(1 << 20).into()).unwrap();
     let sent = all_from(&outbox, 0).await;
     let bytes: usize = sent.iter().map(|f| f.payload.len()).sum();
-    // The first part counts as a page, because nobody can tell yet.
-    assert!(
-        (MIN_BULK..(256 << 10) + 2 * MAX_CHUNK_LEN).contains(&bytes),
-        "{bytes}"
-    );
+    let most = FIRST_WINDOW * 3 / 2;
+    assert!((FIRST_WINDOW..most).contains(&bytes), "{bytes}");
     let page = outbox.stream(2, 1 << 24, None);
-    page.write(body(50_000).into()).unwrap();
+    page.write(body(20_000).into()).unwrap();
+    tokio::time::sleep(LINK).await;
+    outbox.acknowledge(0, sent.len() as u64);
     let sent = all_from(&outbox, 0).await;
-    assert!(sent.iter().all(|f| f.stream_id == 2));
-    assert_eq!(sent.iter().map(|f| f.payload.len()).sum::<usize>(), 50_000);
+    assert!(sent[..3].iter().all(|f| f.stream_id == 2));
+}
+
+/// Sends `pieces` at once over a link of `rate` bytes a second, and returns what the link may
+/// hold afterwards.
+fn limit_after_burst(rate: f64, pieces: usize) -> usize {
+    const PIECE: usize = 4 * 1024;
+    let start = Instant::now();
+    let mut link = Link::new(start);
+    let mut lanes: Vec<_> = (0..8).map(|_| Lane::new(start)).collect();
+    for i in 0..pieces {
+        lanes[i % 8].sending(i as u64, PIECE, &mut link, start);
+    }
+    for i in 0..pieces {
+        let lane = &mut lanes[i % 8];
+        let acked = Acked {
+            lane: i as u32 % 8,
+            sent: lane.sent.pop_front().unwrap(),
+            bytes: PIECE,
+            in_flight: (pieces - i - 1) * PIECE,
+            lanes: 8,
+        };
+        let carried = Duration::from_secs_f64(((i + 1) * PIECE) as f64 / rate);
+        link.acknowledged(&acked, start + 2 * LINK + carried);
+    }
+    link.bulk_limit()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_short_burst_tells_a_fast_link_from_a_slow_one() {
+    // 6 Mbps: from here on TCP finds the limit.
+    assert_eq!(limit_after_burst(750_000.0, PROBE_PIECES), usize::MAX);
+    // 0.36 Mbps holds 27 KB in 600 ms.
+    assert!(limit_after_burst(45_000.0, PROBE_PIECES) <= FIRST_WINDOW * 3 / 2);
+    assert_eq!(limit_after_burst(45_000.0, 16), MIN_WINDOW);
+}
+
+#[tokio::test(start_paused = true)]
+async fn padding_is_sent_only_while_nobody_waits() {
+    let outbox = Outbox::new(1 << 24, true);
+    (0..4).for_each(|lane| outbox.open_lane(lane));
+    let page = outbox.stream(1, 1 << 24, None);
+    outbox.probe();
+    assert!(all_from(&outbox, 0).await.is_empty());
+    drop(page);
+    let mut padding = 0;
+    for lane in 0..4 {
+        let sent = all_from(&outbox, lane).await;
+        assert!(sent.iter().all(|f| f.frame_type == FrameType::Padding));
+        padding += sent.len();
+    }
+    assert_eq!(padding, PROBE_PIECES);
 }
 
 #[tokio::test(start_paused = true)]

@@ -10,7 +10,9 @@
 //! 1. control frames, and pieces that a dead carrier lost;
 //! 2. the start of every stream, which is where pages are won, then streams that have sent little,
 //!    then large transfers;
-//! 3. when nothing new is waiting, second copies of pieces that are late on their carrier.
+//! 3. when nothing new is waiting, second copies of pieces on carriers that went silent.
+//!
+//! All of it waits while the link has enough to carry: see [`link::Link`].
 
 mod link;
 mod schedule;
@@ -26,7 +28,7 @@ use bytes::Bytes;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use self::link::{Lane, Link};
+use self::link::{Acked, Lane, Link};
 use self::schedule::{OutStream, State};
 use crate::flow::ByteQueue;
 use crate::frame::{Frame, FrameType, HEADER_LEN};
@@ -40,6 +42,8 @@ const ACK_EVERY: usize = 64 * 1024;
 /// A stream that was quiet for this long starts over as a new one, because a connection that
 /// loaded a video a minute ago may be loading a page now.
 const QUIET: Duration = Duration::from_secs(1);
+/// Pieces of padding that are enough to tell a slow link by, 24 KB in all.
+const PROBE_PIECES: usize = 6;
 /// Frames that may wait to be sent or acknowledged. Far more than any link holds, so the other end
 /// takes them without ever acknowledging one.
 const MAX_UNACKNOWLEDGED: usize = 64 * 1024;
@@ -51,7 +55,15 @@ pub fn is_counted(frame_type: FrameType) -> bool {
     use FrameType::*;
     matches!(
         frame_type,
-        Open | ExpressReq | OpenOk | Data | Fin | Rst | WindowUpdate | LaneClosed | LaneStalled
+        Open | ExpressReq
+            | OpenOk
+            | Data
+            | Fin
+            | Rst
+            | WindowUpdate
+            | LaneClosed
+            | LaneStalled
+            | Padding
     )
 }
 
@@ -77,6 +89,7 @@ impl Outbox {
                 ready: Default::default(),
                 link: Link::new(Instant::now()),
                 memory: 0,
+                padding: 0,
                 rescued: 0,
             }),
             max_memory,
@@ -134,6 +147,13 @@ impl Outbox {
             l.stalled = true;
             st.wake(2);
         }
+    }
+
+    /// Finds out how fast the link is, before anyone waits for it.
+    pub fn probe(&self) {
+        let mut st = self.lock();
+        st.padding = PROBE_PIECES;
+        st.wake(PROBE_PIECES);
     }
 
     /// Bytes on their way over a carrier.
@@ -201,17 +221,23 @@ impl Outbox {
             return;
         }
         l.acked += newly as u64;
-        l.copied = l.copied.saturating_sub(newly);
-        l.sample_rtt(now - l.sent[newly - 1].1);
-        let newest = l.sent[newly - 1].1;
-        let delivered: Vec<u64> = l.sent.drain(..newly).map(|(id, _)| id).collect();
+        let last = l.sent[newly - 1];
+        l.sample_rtt(now - last.at);
+        let delivered: Vec<u64> = l.sent.drain(..newly).map(|sent| sent.id).collect();
         let mut bytes = 0;
         for id in delivered {
             bytes += st.deliver(id, lane);
         }
         let l = st.lanes.get_mut(&lane).expect("looked up above");
         l.delivered(bytes, now);
-        st.link.acknowledged(newest, bytes, now);
+        let acked = Acked {
+            lane,
+            sent: last,
+            bytes,
+            in_flight: st.occupied(now),
+            lanes: st.lanes.len(),
+        };
+        st.link.acknowledged(&acked, now);
         // Large transfers may have waited for this.
         st.wake(1);
     }
