@@ -1,10 +1,12 @@
 //! Express pages over whole carriers.
 
-use super::MAX_PAGES_PER_OWNER;
+use super::sink::{PageSink, PageState};
+use super::{make_room, MAX_PAGES_PER_OWNER};
 use crate::carrier::handle_carrier;
 use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::origin::EdgeUpstream;
+use crate::owner::Owner;
 use skymux_net::EgressPolicy;
 use skymux_proto::express::{ExpressReply, ExpressRequest, Piece, PieceReader, DOCUMENT, REPLY};
 use skymux_proto::session::is_counted;
@@ -17,6 +19,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::{watch, Notify};
+use tokio::time::Instant;
 
 /// The client's end of a carrier.
 struct Carrier {
@@ -205,6 +209,28 @@ async fn one_person_cannot_take_every_page_but_can_move_on() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     greedy.send(&express_request(9, 99, &url, 0)).await;
     assert!(greedy.next_soon().await.is_none(), "refused");
+}
+
+#[tokio::test(start_paused = true)]
+async fn room_for_a_page_comes_from_the_oldest_that_nobody_reads() {
+    let mut pages = HashMap::new();
+    for n in 0..20 {
+        let sink = PageSink {
+            page: watch::channel(PageState::default()).0,
+            owner: Owner::Session(1),
+            started: Instant::now(),
+            evicted: Notify::new(),
+        };
+        pages.insert([n; 16], Arc::new(sink));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let _reader = pages[&[0; 16]].page.subscribe();
+    for gone in 1..10 {
+        let limit = pages.len();
+        assert!(make_room(&mut pages, limit, |_| true));
+        assert!(!pages.contains_key(&[gone; 16]), "kept page {gone}");
+    }
+    assert_eq!(pages.len(), 11);
 }
 
 #[tokio::test]

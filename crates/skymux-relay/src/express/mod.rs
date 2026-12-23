@@ -40,6 +40,7 @@ use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{watch, Notify};
+use tokio::time::Instant;
 
 const BUILD_DEADLINE: Duration = Duration::from_secs(20);
 /// Ends a page whose reader has stopped reading. A whole page needs under a third of this at
@@ -67,7 +68,8 @@ fn pages() -> MutexGuard<'static, HashMap<PageId, Arc<PageSink>>> {
 }
 
 /// Whether there is room for another page that satisfies `counts`, after making some if needed by
-/// ending one that nobody is reading.
+/// ending one that nobody is reading. That is the oldest, because the reader of a newer one may only
+/// have lost its connection and be on the way back.
 fn make_room(
     pages: &mut HashMap<PageId, Arc<PageSink>>,
     limit: usize,
@@ -76,10 +78,11 @@ fn make_room(
     if pages.values().filter(|p| counts(p)).count() < limit {
         return true;
     }
-    let mut unread = pages
+    let unread = pages
         .iter()
         .filter(|(_, p)| p.page.is_closed() && counts(p));
-    let Some(id) = unread.next().map(|(id, _)| *id) else {
+    let oldest = unread.min_by_key(|(_, p)| p.started);
+    let Some(id) = oldest.map(|(id, _)| *id) else {
         return false;
     };
     if let Some(page) = pages.remove(&id) {
@@ -116,6 +119,7 @@ fn open_page(
     let sink = Arc::new(PageSink {
         page: tx,
         owner,
+        started: Instant::now(),
         evicted: Notify::new(),
     });
     pages.insert(id, sink.clone());
