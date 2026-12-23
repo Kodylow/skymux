@@ -249,7 +249,11 @@ pub(crate) async fn run_geo_demo(
             step += 1;
             let oport = origin_ports[step % origin_ports.len()];
             let url_e2e = format!("https://127.0.0.1:{oport}/api");
-            let edge_path = if step % 3 == 0 { "/repo" } else { "/html" };
+            let edge_path = if step.is_multiple_of(3) {
+                "/repo"
+            } else {
+                "/html"
+            };
             let url_edge = format!(
                 "http://127.0.0.1:{accel_port}/fetch?url=https://127.0.0.1:{oport}{edge_path}"
             );
@@ -265,7 +269,7 @@ pub(crate) async fn run_geo_demo(
                 _ = async { tokio::join!(f1, f2) } => {}
             }
 
-            if step % 6 == 0 {
+            if step.is_multiple_of(6) {
                 let _ = traffic_sim.blackhole_busiest(4).await;
             }
             tokio::select! {
