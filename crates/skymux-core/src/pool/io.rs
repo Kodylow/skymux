@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
 use skymux_proto::{tune_tcp_stream, write_frames, Frame, FrameReader, FrameType, MAX_CHUNK_LEN};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, Uri};
@@ -131,6 +132,7 @@ impl CarrierPool {
             unsettled_bytes: AtomicU64::new(0),
             bytes_tx: self.bytes_tx.clone(),
             bytes_rx: self.bytes_rx.clone(),
+            activity: self.activity.clone(),
             cancel_tx: Mutex::new(Some(cancel_tx)),
         });
 
@@ -221,6 +223,7 @@ impl CarrierPool {
                         }
                     }
                     FrameType::Data => {
+                        c_rd.activity.record_traffic();
                         let rx_tx = {
                             let mut streams = c_rd.streams.lock().await;
                             if let Some(entry) = streams.get_mut(&frame.stream_id) {

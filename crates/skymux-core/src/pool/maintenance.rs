@@ -1,8 +1,9 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use skymux_proto::Frame;
+use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 use tracing::{debug, warn};
 
@@ -55,13 +56,15 @@ impl CarrierPool {
 
     pub(super) async fn keepalive_and_watchdog_loop(&self) {
         let mut seq: u64 = 0;
-        let interval = if self.config.blackhole_watchdog {
-            Duration::from_millis(750)
-        } else {
-            Duration::from_secs(12)
-        };
         loop {
-            tokio::time::sleep(interval).await;
+            if self.config.blackhole_watchdog {
+                self.activity.wait_active().await;
+                if !self.awaiting_pong().await {
+                    self.activity.wait_idle().await;
+                }
+            } else {
+                tokio::time::sleep(Duration::from_secs(12)).await;
+            }
             seq += 1;
             let now_ms = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -108,6 +111,15 @@ impl CarrierPool {
         }
     }
 
+    async fn awaiting_pong(&self) -> bool {
+        for c in self.carriers.read().await.values() {
+            if c.is_alive() && c.load.lock().await.pending_ping_sent.is_some() {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(super) async fn maintain_carrier(&self, idx: usize) {
         let connector = self
             .tls_config
@@ -116,6 +128,7 @@ impl CarrierPool {
         let mut backoff = Duration::from_millis(300);
 
         loop {
+            self.activity.wait_online().await;
             let res = self.run_single_carrier(idx, connector.as_ref()).await;
             if let Err(ref e) = res {
                 debug!(carrier = idx, error = %e, "carrier disconnected");

@@ -17,6 +17,10 @@ To run a relay in the workspace instead, also set `SKYMUX_MODE` to `relay-ws`.
 
 To publish the privacy policy at `/privacy`, set `SKYMUX_SUPPORT_EMAIL` in **Tools > Secrets** to a contact address. Until then the page returns 404 and the website does not link to it.
 
+### Tell your users apart
+
+Replit's HTTPS front end sits between your users and the relay, so to the relay they all look like one address and share one set of limits on pairing attempts, unknown passes and checkout. Valid tokens keep working either way. To limit each user separately, add the front end to `SKYMUX_TRUSTED_PROXIES`: comma-separated IP addresses, CIDR ranges, or `private` for a proxy on the same host or private network. The relay logs a warning when it ignores `X-Forwarded-For` from a proxy you have not listed. List only proxies that append to or replace that header and that clients cannot go around.
+
 ## Modes
 
 Set `SKYMUX_MODE` to choose one.
@@ -32,7 +36,7 @@ In the demo modes only port 5000 is public, and it offers the website and a limi
 ## Check your changes
 
 ```bash
-RUSTUP_TOOLCHAIN=1.89.0 ./scripts/gate.sh
+./scripts/gate.sh
 ```
 
 See [Development](docs/development.md) for what it runs and [Benchmarks](docs/benchmarks.md) for speed tests. The Mac and iOS apps cannot be built on Replit.

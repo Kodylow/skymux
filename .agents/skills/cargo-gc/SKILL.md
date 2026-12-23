@@ -15,10 +15,10 @@ it.
 
 ```sh
 cargo install --git https://github.com/leostera/cargo-gc \
-  --rev a6d1a9283ec264b06ce334bec15b89ca27e784de --locked
+  --rev d7a3f3ee0a58355f3446161ddebbf3750f772c83 --locked
 ```
 
-Use this commit or a later one that you have checked. Versions before 9 December 2026, including the
+Use this commit, the same one `scripts/replit-env.sh` pins, or a later one that you have checked. Versions before 9 December 2026, including the
 `v0.2` tag, could delete folders outside `target/`:
 
 - when a program run by `cargo gc test` or `cargo gc run` printed a line that looked like Cargo's log

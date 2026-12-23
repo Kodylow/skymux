@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <TextView
+        android:id="@+id/details_off"
+        style="@style/Text.Body.Muted"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/details_off"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/values"
+        style="@style/Card"
+        android:visibility="gone" />
+
+    <Button
+        android:id="@+id/report"
+        style="@style/Button.Quiet"
+        android:layout_marginTop="24dp"
+        android:text="@string/report_problem" />
+
+    <Button
+        android:id="@+id/privacy"
+        style="@style/Button.Text"
+        android:layout_marginTop="8dp"
+        android:text="@string/privacy_policy" />
+</merge>

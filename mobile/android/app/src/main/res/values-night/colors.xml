@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from the SkyMux design tokens. -->
+<resources>
+    <color name="sky_bg">#090D16</color>
+    <color name="sky_surface">#111A2E</color>
+    <color name="sky_surface_2">#1B2740</color>
+    <color name="sky_ink">#F8FAFC</color>
+    <color name="sky_ink_muted">#A3B1C6</color>
+    <color name="sky_line">#24324B</color>
+    <color name="sky_control_line">#7285A0</color>
+    <color name="sky_accent">#2DD4BF</color>
+    <color name="sky_on_accent">#06231F</color>
+    <color name="sky_accent_soft">#10312F</color>
+    <color name="sky_caution">#FBBF24</color>
+    <color name="sky_caution_soft">#33270F</color>
+    <color name="sky_danger">#FCA5A5</color>
+    <color name="sky_danger_soft">#3A1A1E</color>
+</resources>

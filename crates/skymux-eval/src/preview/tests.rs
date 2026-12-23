@@ -164,11 +164,11 @@ fn mode_resolution_defaults_and_overrides() {
 
 #[test]
 fn relay_args_stay_blind_and_require_opt_in_for_edge() {
-    let tok = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e";
-    let default_args = build_relay_args(8080, tok, false);
+    let default_args = build_relay_args(8080, false);
+    assert!(!default_args.iter().any(|arg| arg.contains("token")));
     assert!(!default_args.contains(&"--allow-edge-tls".to_string()));
 
-    let opt_in_args = build_relay_args(8080, tok, true);
+    let opt_in_args = build_relay_args(8080, true);
     assert!(opt_in_args.contains(&"--allow-edge-tls".to_string()));
 }
 
