@@ -1,5 +1,6 @@
 use super::link::{FIRST_WINDOW, MIN_WINDOW};
 use super::schedule::EAGER_BYTES;
+use super::schedule::PAGE_LEVELS;
 use super::*;
 use crate::flow::{Received, RecvHalf};
 
@@ -238,10 +239,11 @@ async fn page_goes_before_a_download_that_fills_the_link() {
     assert!(sent[..3].iter().all(|f| f.stream_id == 2));
 }
 
-/// Sends `pieces` at once over a link of `rate` bytes a second, and returns what the link may
-/// hold afterwards.
-fn limit_after_burst(rate: f64, pieces: usize) -> usize {
+/// Sends `pieces` at once over a link of `rate` bytes a second, and returns what large transfers
+/// and pages may have on the way afterwards. They arrive in the order `arrival` gives.
+fn limits_after_burst(rate: f64, arrival: &[usize]) -> (usize, usize) {
     const PIECE: usize = 4 * 1024;
+    let pieces = arrival.len();
     let start = Instant::now();
     let mut link = Link::new(start);
     let mut lanes: Vec<_> = (0..8).map(|id| Lane::new(id, start)).collect();
@@ -249,11 +251,11 @@ fn limit_after_burst(rate: f64, pieces: usize) -> usize {
     for i in 0..pieces {
         lanes[i % 8].sending(ids.insert(()), PIECE, &mut link, start);
     }
-    for i in 0..pieces {
-        let lane = &mut lanes[i % 8];
+    for (i, piece) in arrival.iter().enumerate() {
+        let lane = &mut lanes[piece % 8];
         let carried = Duration::from_secs_f64(((i + 1) * PIECE) as f64 / rate);
         let acked = Acked {
-            lane: i as u32 % 8,
+            lane: *piece as u32 % 8,
             sent: lane.sent.pop_front().unwrap(),
             rtt: 2 * LINK + carried,
             bytes: PIECE,
@@ -262,16 +264,29 @@ fn limit_after_burst(rate: f64, pieces: usize) -> usize {
         };
         link.acknowledged(&acked, start + 2 * LINK + carried);
     }
-    link.bulk_limit()
+    (link.bulk_limit(), link.page_limit())
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_short_burst_tells_a_fast_link_from_a_slow_one() {
-    // 6 Mbps: from here on TCP finds the limit.
-    assert_eq!(limit_after_burst(750_000.0, PROBE_PIECES), usize::MAX);
+    let in_order = Vec::from_iter(0..PROBE_PIECES);
+    // 2.5 Mbps holds 190 KB in 600 ms. More would only make new connections wait behind it.
+    let (bulk, page) = limits_after_burst(312_500.0, &in_order);
+    assert!((150_000..300_000).contains(&bulk), "{bulk}");
+    assert_eq!(page, usize::MAX);
+    // 20 Mbps holds 1.5 MB.
+    let (bulk, _) = limits_after_burst(2_500_000.0, &in_order);
+    assert!(bulk > 1_200_000, "{bulk}");
     // 0.36 Mbps holds 27 KB in 600 ms.
-    assert!(limit_after_burst(45_000.0, PROBE_PIECES) <= FIRST_WINDOW * 3 / 2);
-    assert_eq!(limit_after_burst(45_000.0, 16), MIN_WINDOW);
+    let (bulk, _) = limits_after_burst(45_000.0, &in_order);
+    assert!(bulk <= FIRST_WINDOW * 3 / 2, "{bulk}");
+    // Even if the first piece to arrive was not the first one sent.
+    let (_, page) = limits_after_burst(45_000.0, &[3, 5, 1, 0, 2, 4]);
+    assert!(page <= FIRST_WINDOW * 3 / 2, "{page}");
+    assert_eq!(
+        limits_after_burst(45_000.0, &Vec::from_iter(0..16)).0,
+        MIN_WINDOW
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -312,6 +327,36 @@ async fn padding_is_sent_only_while_nobody_waits() {
         padding += sent.len();
     }
     assert_eq!(padding, PROBE_PIECES);
+}
+
+/// Answers the padding on four carriers, each `gap` after the one before, and returns how many
+/// pieces of padding were sent in all.
+async fn padding_sent(gap: Duration) -> usize {
+    let outbox = Outbox::new(1 << 24, true);
+    (0..4).for_each(|lane| outbox.open_lane(lane));
+    outbox.probe();
+    let mut counts = [0; 4];
+    loop {
+        let before: usize = counts.iter().sum();
+        for (lane, count) in counts.iter_mut().enumerate() {
+            *count += all_from(&outbox, lane as u32).await.len();
+        }
+        if counts.iter().sum::<usize>() == before {
+            return before;
+        }
+        tokio::time::sleep(2 * LINK).await;
+        for (lane, count) in counts.iter().enumerate() {
+            outbox.acknowledge(lane as u32, *count as u64, Duration::ZERO);
+            tokio::time::sleep(gap).await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unclear_probe_is_repeated_once() {
+    assert_eq!(padding_sent(Duration::ZERO).await, PROBE_PIECES);
+    let late = Duration::from_millis(200);
+    assert_eq!(padding_sent(late).await, 2 * PROBE_PIECES);
 }
 
 #[tokio::test(start_paused = true)]
@@ -421,4 +466,29 @@ async fn pieces_of_a_closed_stream_leave_no_trace() {
     all_from(&outbox, 1).await;
     outbox.acknowledge(0, sent as u64, Duration::ZERO);
     assert_eq!(outbox.in_flight(0), 0);
+}
+
+/// Large transfers wait for a link that holds little. The end of a page does not.
+#[tokio::test(start_paused = true)]
+async fn a_long_page_stays_a_page() {
+    for (is_page, urgent) in [(false, false), (true, true)] {
+        let outbox = Outbox::new(1 << 24, true);
+        let stream = outbox.stream(1, 1 << 24, None);
+        if is_page {
+            stream.mark_as_page();
+        }
+        let mut st = outbox.lock();
+        let sent = st.streams.get_mut(stream.key).unwrap();
+        sent.recent = 1 << 21;
+        assert_eq!(sent.level() < PAGE_LEVELS, urgent);
+    }
+}
+
+/// Every unacknowledged frame and open stream keeps one of these. Look for a field that belongs in
+/// a box, or a smaller type, before raising a limit.
+#[test]
+fn rows_stay_small() {
+    use super::schedule::{Item, OutStream};
+    assert!(size_of::<Item>() <= 96, "{}", size_of::<Item>());
+    assert!(size_of::<OutStream>() <= 176, "{}", size_of::<OutStream>());
 }

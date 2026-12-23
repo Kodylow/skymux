@@ -9,6 +9,7 @@ use tokio::time::Instant;
 
 use super::lanes::Lanes;
 use super::link::{Link, Sent, FIRST_WINDOW, MIN_PIECE};
+use super::PROBE_PIECES;
 use crate::flow::ByteQueue;
 use crate::frame::{Frame, FrameType, HEADER_LEN};
 use crate::slots::{Key, Slots};
@@ -16,7 +17,7 @@ use crate::slots::{Key, Slots};
 /// Streams that sent less than each of these go ahead of those that sent more.
 const LEVELS: [u64; 4] = [16 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024];
 /// Levels that belong to pages rather than large transfers.
-const PAGE_LEVELS: usize = 3;
+pub(super) const PAGE_LEVELS: usize = 3;
 /// The first bytes of a stream are sent on two carriers at once: a TLS hello, or its answer.
 pub(super) const EAGER_BYTES: u64 = 4 * 1024;
 /// Pieces of a page stay small on a fast link too. An idle connection sends only about 14 KB in
@@ -56,6 +57,8 @@ pub(super) struct OutStream {
     pub(super) closed: bool,
     /// Bytes sent since the stream was last quiet.
     pub(super) recent: u64,
+    /// It never counts as a large transfer.
+    pub(super) is_page: bool,
     pub(super) last_sent: Instant,
     pub(super) scheduled: bool,
     pub(super) changed: Arc<Notify>,
@@ -67,10 +70,13 @@ impl OutStream {
     }
 
     pub(super) fn level(&self) -> usize {
-        LEVELS
-            .iter()
-            .position(|limit| self.recent < *limit)
-            .unwrap_or(LEVELS.len())
+        let level = LEVELS.iter().position(|limit| self.recent < *limit);
+        let last = if self.is_page {
+            PAGE_LEVELS - 1
+        } else {
+            LEVELS.len()
+        };
+        level.map_or(last, |level| level.min(last))
     }
 }
 
@@ -90,6 +96,8 @@ pub(super) struct State {
     pub(super) memory: usize,
     /// Pieces of padding to send while no stream is open.
     pub(super) padding: usize,
+    /// How often such padding may still be sent.
+    pub(super) probes: usize,
     pub(super) rescued: u64,
 }
 
@@ -116,6 +124,20 @@ impl State {
     pub(super) fn occupied(&self, now: Instant) -> usize {
         let lanes = self.lanes.iter().filter(|l| !l.is_late(now));
         lanes.map(|l| l.in_flight).sum()
+    }
+
+    pub(super) fn start_probe(&mut self) {
+        self.probes -= 1;
+        self.padding = PROBE_PIECES;
+        self.wake(PROBE_PIECES);
+    }
+
+    /// Sends padding once more if everything arrived and the speed of the link is still unknown.
+    pub(super) fn probe_again(&mut self) {
+        let idle = self.items.is_empty() && self.streams.is_empty() && self.padding == 0;
+        if idle && self.probes > 0 && !self.link.measured {
+            self.start_probe();
+        }
     }
 
     /// Marks an item as arrived over `lane`, and returns the bytes that left that carrier.
@@ -404,10 +426,12 @@ impl State {
 
     /// Whether an item is part of a page, or says something about a stream or carrier.
     pub(super) fn is_urgent(&self, item: &Item) -> bool {
-        let known = item.stream.is_none_or(|key| self.streams.contains(key));
-        let later = matches!(item.frame.frame_type, FrameType::Data | FrameType::Fin)
-            && item.frame.offset >= LEVELS[PAGE_LEVELS - 1];
-        known && !later
+        let Some(key) = item.stream else {
+            return true;
+        };
+        let part = matches!(item.frame.frame_type, FrameType::Data | FrameType::Fin);
+        let early = !part || item.frame.offset < LEVELS[PAGE_LEVELS - 1];
+        self.streams.get(key).is_some_and(|s| s.is_page || early)
     }
 
     /// Leaves new data to a carrier that has less on the way and is ready for more, once this one
