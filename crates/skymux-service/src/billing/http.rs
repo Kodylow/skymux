@@ -10,10 +10,11 @@ const PRICING_HTML: &str = include_str!("assets/pricing.html");
 const CHECKOUT_SUCCESS_HTML: &str = include_str!("assets/checkout_success.html");
 const PRIVACY_HTML: &str = include_str!("assets/privacy.html");
 
-/// Contact address on `/privacy`. The page and every link to it stay hidden until this is set,
-/// so a policy without a contact is never published.
+/// Contact address on `/privacy` and for Flight Pass refunds. The policy, every link to it and the
+/// refund offer stay hidden until this is set, so none is ever published without a contact.
 const SUPPORT_EMAIL_ENV: &str = "SKYMUX_SUPPORT_EMAIL";
 const PRIVACY_LINK_SLOT: &str = "<!--privacy-link-->";
+const REFUND_SLOT: &str = "<!--refund-->";
 
 /// Returns `true` if the HTTP path belongs to SkyMux's pure-Rust landing & anonymous billing routes.
 pub fn is_billing_path(path: &str) -> bool {
@@ -51,7 +52,7 @@ pub async fn handle_billing_request(
         ("GET", "/landing") => (
             "200 OK",
             "text/html; charset=utf-8",
-            with_privacy_link(LANDING_HTML, support_email().is_some()),
+            with_contact(LANDING_HTML, support_email().as_deref()),
         ),
         ("GET" | "HEAD", "/privacy") => match support_email() {
             Some(_) if method == "HEAD" => ("200 OK", "text/html; charset=utf-8", Vec::new()),
@@ -65,7 +66,7 @@ pub async fn handle_billing_request(
         ("GET", "/pricing") | ("GET", "/checkout/cancel") => (
             "200 OK",
             "text/html; charset=utf-8",
-            with_privacy_link(PRICING_HTML, support_email().is_some()),
+            with_contact(PRICING_HTML, support_email().as_deref()),
         ),
         ("GET", "/checkout/success") => (
             "200 OK",
@@ -124,13 +125,22 @@ fn privacy_page(email: &str) -> String {
     PRIVACY_HTML.replace("{{SUPPORT_EMAIL}}", email)
 }
 
-fn with_privacy_link(page: &str, published: bool) -> Vec<u8> {
-    let link = if published {
-        r#"<a href="/privacy">Privacy</a>"#
-    } else {
-        ""
+/// Fills in what a page may only say when people have an address to write to.
+fn with_contact(page: &str, email: Option<&str>) -> Vec<u8> {
+    let (link, refund) = match email {
+        Some(email) => (
+            r#"<a href="/privacy">Privacy</a>"#,
+            format!(
+                "<p><b>Full refund within 7 days if it does not help on your flight.</b> Email \
+                 <a href=\"mailto:{email}?subject=Flight%20Pass%20refund\">{email}</a> from the \
+                 address you used at checkout.</p>"
+            ),
+        ),
+        None => ("", String::new()),
     };
-    page.replace(PRIVACY_LINK_SLOT, link).into_bytes()
+    page.replace(PRIVACY_LINK_SLOT, link)
+        .replace(REFUND_SLOT, &refund)
+        .into_bytes()
 }
 
 type ApiResponse = (&'static str, Value);
@@ -505,16 +515,22 @@ mod tests {
     }
 
     #[test]
-    fn the_privacy_policy_is_published_only_with_a_contact() {
+    fn the_policy_and_refund_offer_are_published_only_with_a_contact() {
         let policy = privacy_page("help@skymux.example");
         assert!(policy.contains("mailto:help@skymux.example"));
         assert!(!policy.contains("{{") && !policy.contains("[DATE]"));
 
         for page in [LANDING_HTML, PRICING_HTML] {
-            let linked = String::from_utf8(with_privacy_link(page, true)).unwrap();
+            let linked =
+                String::from_utf8(with_contact(page, Some("help@skymux.example"))).unwrap();
             assert!(linked.contains("href=\"/privacy\""));
-            let hidden = String::from_utf8(with_privacy_link(page, false)).unwrap();
+            let hidden = String::from_utf8(with_contact(page, None)).unwrap();
             assert!(!hidden.contains("/privacy") && !hidden.contains(PRIVACY_LINK_SLOT));
+            assert!(!hidden.contains("refund") && !hidden.contains("mailto:"));
         }
+        let pricing = with_contact(PRICING_HTML, Some("help@skymux.example"));
+        let pricing = String::from_utf8(pricing).unwrap();
+        assert!(pricing.contains("Full refund within 7 days"));
+        assert!(pricing.contains("mailto:help@skymux.example?"));
     }
 }

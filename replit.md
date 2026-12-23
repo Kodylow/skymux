@@ -15,7 +15,9 @@ The demo sends traffic over a simulated 600 ms satellite link and freezes a conn
 
 To run a relay in the workspace instead, also set `SKYMUX_MODE` to `relay-ws`.
 
-To publish the privacy policy at `/privacy`, set `SKYMUX_SUPPORT_EMAIL` in **Tools > Secrets** to a contact address. Until then the page returns 404 and the website does not link to it.
+To publish the privacy policy at `/privacy`, set `SKYMUX_SUPPORT_EMAIL` in **Tools > Secrets** to a contact address. Until then the page returns 404 and the website does not link to it. The address also appears on the pricing page, with a promise to refund a Flight Pass within 7 days.
+
+To refund one, find the payment in Stripe by the buyer's email and refund the whole amount. The pass ends by itself if it is still running.
 
 ### Read and delete problem reports
 
