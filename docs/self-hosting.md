@@ -1,0 +1,135 @@
+# Run your own relay
+
+A relay is one program on a server with a fast connection. You can use any small Linux server, or a host that gives your app an HTTPS address. Set it up and test it before you fly.
+
+## 1. Build it
+
+You need [Rust](https://rustup.rs) 1.88 or newer and a C compiler.
+
+```bash
+git clone https://github.com/Kodylow/skymux
+cd skymux
+cargo build --release --bin skymux
+```
+
+## 2. Start it
+
+```bash
+umask 077
+openssl rand -hex 32 > relay-token
+./target/release/skymux relay-ws --listen 127.0.0.1:5000 --auth-token-file relay-token
+```
+
+`relay-token` is the password to your relay. Keep it private.
+
+## 3. Give it an HTTPS address
+
+The relay speaks plain HTTP, so it needs something in front that handles HTTPS and passes WebSockets through.
+
+**On your own server,** [Caddy](https://caddyserver.com) does this and gets a certificate for you. Point your domain at the server, open ports 80 and 443, and use this `Caddyfile`:
+
+```
+relay.example.com {
+	reverse_proxy 127.0.0.1:5000
+}
+```
+
+**On an app host** that provides HTTPS, set `SKYMUX_AUTH_TOKEN` as a secret, leave out `--listen`, and start `skymux relay-ws`. It listens on the port in `PORT`, or 8080 if there is none. For Replit, see [Running on Replit](../replit.md).
+
+Check it from another machine:
+
+```bash
+curl https://relay.example.com/health
+```
+
+The reply starts with `{"ok":true`.
+
+## 4. Connect your devices
+
+**Android and Mac:** make a 6-digit code, then enter it in the app with your relay's address. It works once and lasts 5 minutes.
+
+```bash
+./target/release/skymux pair-code \
+  --relay https://relay.example.com --auth-token-file relay-token
+```
+
+The code gives the device your relay's token. To remove a device later, change the token and pair the others again.
+
+**Terminal:** copy `relay-token` to the laptop, then:
+
+```bash
+./target/release/skymux client \
+  --relay wss://relay.example.com/mux \
+  --auth-token-file relay-token \
+  --control-listen 127.0.0.1:19840
+```
+
+## Use certificates instead of a token
+
+This connects straight to the relay on port 443, with no web server in front.
+
+```bash
+# On the server
+./target/release/skymux keygen --out-dir ./pki --san relay.example.com
+sudo ./target/release/skymux relay --listen 0.0.0.0:443 \
+  --ca-cert ./pki/ca.crt --cert ./pki/relay.crt --key ./pki/relay.key
+```
+
+Copy only `ca.crt`, `client.crt` and `client.key` to the laptop. Anyone with `ca.key` can create new clients, so keep it off other devices. Certificates cannot be revoked one at a time; to remove a device, run `keygen` again and replace them all.
+
+```bash
+# On the laptop: check the connection, then start
+./target/release/skymux doctor --relay relay.example.com:443 \
+  --server-name relay.example.com \
+  --ca-cert ./pki/ca.crt --cert ./pki/client.crt --key ./pki/client.key
+
+./target/release/skymux client --relay relay.example.com:443 \
+  --server-name relay.example.com \
+  --ca-cert ./pki/ca.crt --cert ./pki/client.crt --key ./pki/client.key \
+  --control-listen 127.0.0.1:19840
+```
+
+`skymux pair` puts the same files into one bundle for the Advanced section of the Android app:
+
+```bash
+./target/release/skymux pair --relay relay.example.com:443 \
+  --server-name relay.example.com --pki-dir ./pki --out pair.json
+```
+
+`pair.json` contains a private key. Delete it once you have imported it.
+
+## Set the Mac proxy from the terminal
+
+The Mac app does this for you. With the terminal client running, `on` saves your current Wi-Fi proxy settings and `off` puts them back.
+
+```bash
+./target/release/skymux macos-proxy on
+./target/release/skymux macos-proxy off
+```
+
+## Share one connection with other devices
+
+A laptop can share SkyMux with phones on the same Wi-Fi. Add these to the `client` command:
+
+```bash
+  --lan-share --allow-insecure-control-http \
+  --control-auth-token "$(openssl rand -hex 32)"
+```
+
+The terminal prints a proxy username and password. On the phone, set the Wi-Fi proxy to the laptop's address and port 8080.
+
+**The username and password cross the Wi-Fi unencrypted.** Someone else on the network could read them and use your connection. Websites stay encrypted. Share only on a network you trust, such as your own hotspot, not open cabin Wi-Fi.
+
+## Settings
+
+Run `skymux relay-ws --help` or `skymux relay --help` for every option.
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `--max-connections` | 256 | Each phone uses 8, each terminal client 12 |
+| `--allow-edge-tls` | off | [Lets the relay read Edge requests](how-it-works.md#what-the-relay-can-see) |
+| `--allow-private` | off | Lets clients reach the server's private network. Leave it off |
+
+## Docker and systemd
+
+`deploy/` has a Dockerfile and a systemd unit for the certificate relay. Neither works as it stands: the Dockerfile's Rust 1.86 is too old to build SkyMux, and both run as a user that cannot read the `relay.key` made by `keygen`. Use the commands above for now.

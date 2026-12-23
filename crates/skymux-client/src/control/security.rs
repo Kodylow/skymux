@@ -237,10 +237,9 @@ fn parse_origin_header(raw: &str) -> Option<(u16, ParsedAuthority)> {
     }
     let (default_port, rest) = if let Some(r) = trimmed.strip_prefix("http://") {
         (80u16, r)
-    } else if let Some(r) = trimmed.strip_prefix("https://") {
-        (443u16, r)
     } else {
-        return None;
+        let r = trimmed.strip_prefix("https://")?;
+        (443u16, r)
     };
     if rest.contains('/') || rest.contains('?') || rest.contains('#') || rest.contains('@') {
         return None;
