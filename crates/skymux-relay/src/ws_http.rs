@@ -7,7 +7,7 @@ use crate::device_token::DeviceTokens;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::pairing::PairingCodeStore;
 use crate::pass_auth::{pass_in_head, PassGate, PassRefusal};
-use crate::stream::InteractiveRegistry;
+use crate::session::Sessions;
 use crate::trusted_proxy::forwarded_for;
 use crate::ws_io::WsIo;
 use anyhow::Result;
@@ -474,7 +474,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
     let config = Arc::new(config);
     let device_tokens = Arc::new(DeviceTokens::from_env(&auth_token));
     let auth_token = Arc::new(auth_token);
-    let interactive = Arc::new(InteractiveRegistry::default());
+    let sessions = Arc::new(Sessions::default());
     info!(
         listen = %config.listen_addr,
         zero_knowledge = config.zero_knowledge,
@@ -509,7 +509,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
         let debug_store = debug_store.clone();
         let billing = billing.clone();
         let congestion_control = congestion_control.clone();
-        let interactive = interactive.clone();
+        let sessions = sessions.clone();
 
         tokio::spawn(async move {
             let _conn_permit = conn_permit;
@@ -603,7 +603,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                         edge_tls,
                         config.clone(),
                         dns_cache,
-                        interactive.for_client(peer_ip),
+                        sessions,
                     );
                     let result = match &pass_lease {
                         // A connection opened on a pass closes when the pass does.

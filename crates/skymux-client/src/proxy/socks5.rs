@@ -117,5 +117,5 @@ pub(crate) async fn handle_socks5(
     };
 
     local.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-    bridge_stream(local, stream, pool, &host, port, None).await
+    bridge_stream(local, stream, None).await
 }

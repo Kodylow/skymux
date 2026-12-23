@@ -62,15 +62,7 @@ pub(crate) async fn handle_http(
         local
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             .await?;
-        bridge_stream(
-            local,
-            stream,
-            pool,
-            &host,
-            port,
-            (!early.is_empty()).then_some(early),
-        )
-        .await
+        bridge_stream(local, stream, (!early.is_empty()).then_some(early)).await
     } else {
         let (hostport, path) = if let Some(rest) = target.strip_prefix("http://") {
             match rest.find('/') {
@@ -117,7 +109,7 @@ pub(crate) async fn handle_http(
         rebuilt.push_str("\r\n");
         let mut first = rebuilt.into_bytes();
         first.extend_from_slice(&early);
-        bridge_stream(local, stream, pool, &host, port, Some(first)).await
+        bridge_stream(local, stream, Some(first)).await
     }
 }
 

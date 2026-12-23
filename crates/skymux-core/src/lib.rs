@@ -7,7 +7,6 @@ mod redaction;
 mod stream;
 mod ws_io;
 
-pub use carrier::Carrier;
 pub use config::{validate_ws_transport_security, PoolConfig};
 pub use metrics::{
     AbProbeModeStats, AbProbeRun, CarrierSnapshot, ConnectFailure, ConnectFailureReason,
@@ -15,4 +14,4 @@ pub use metrics::{
 };
 pub use pool::{CarrierPool, DeviceEvent};
 pub use redaction::scrub_endpoint_identifiers;
-pub use stream::{MuxStream, StreamEvent};
+pub use stream::{MuxStream, SendRoom, StreamEvent};

@@ -1,14 +1,15 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bytes::Bytes;
-use skymux_proto::flow::{RecvWindow, SendCredit, WindowTuner};
-use skymux_proto::{Frame, FrameType, MAX_CHUNK_LEN};
-use tokio::sync::mpsc;
-
-use crate::carrier::Carrier;
+use skymux_proto::flow::{Received, RecvHalf, WindowTuner};
+use skymux_proto::session::{Outbox, SendHalf};
+use skymux_proto::{Frame, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN};
+use tokio::sync::oneshot;
 
 #[derive(Debug)]
 pub enum StreamEvent {
@@ -19,185 +20,210 @@ pub enum StreamEvent {
     Rst,
 }
 
+/// What the carriers need to know of a stream.
+pub(crate) struct Stream {
+    pub(crate) recv: RecvHalf,
+    pub(crate) send: SendHalf,
+    /// Told whether the relay reached the destination.
+    opened: Mutex<Option<oneshot::Sender<bool>>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Stream {
+    pub(crate) fn set_opened(&self, reached: bool) {
+        if let Some(tx) = lock(&self.opened).take() {
+            let _ = tx.send(reached);
+        }
+    }
+}
+
+/// Every open stream of a pool, by id, and the outbox they send through.
+pub(crate) struct StreamTable {
+    streams: Mutex<HashMap<u32, Arc<Stream>>>,
+    next_id: AtomicU32,
+    pub(crate) outbox: Arc<Outbox>,
+    /// The lowest round trip of any carrier, which leaves out time spent in queues.
+    min_rtt_ms: AtomicU32,
+}
+
+impl StreamTable {
+    pub(crate) fn new(outbox: Arc<Outbox>) -> Self {
+        Self {
+            streams: Mutex::default(),
+            next_id: AtomicU32::new(1),
+            outbox,
+            min_rtt_ms: AtomicU32::new(u32::MAX),
+        }
+    }
+
+    pub(crate) fn next_id(&self) -> u32 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) fn note_rtt(&self, sample_ms: u64) {
+        self.min_rtt_ms
+            .fetch_min(sample_ms.max(1) as u32, Ordering::Relaxed);
+    }
+
+    /// A new network may be slower.
+    pub(crate) fn forget_rtt(&self) {
+        self.min_rtt_ms.store(u32::MAX, Ordering::Relaxed);
+    }
+
+    fn min_rtt(&self) -> Duration {
+        let ms = self.min_rtt_ms.load(Ordering::Relaxed);
+        Duration::from_millis(if ms == u32::MAX { 600 } else { ms.into() })
+    }
+
+    /// Opens a stream. The receiver learns whether the relay reached `host`.
+    pub(crate) fn open(
+        self: &Arc<Self>,
+        host: &str,
+        port: u16,
+    ) -> (MuxStream, oneshot::Receiver<bool>) {
+        let id = self.next_id();
+        let (opened, reached) = oneshot::channel();
+        let window = DEFAULT_STREAM_WINDOW.into();
+        let open = Frame::open(id, host, port);
+        let stream = Arc::new(Stream {
+            recv: RecvHalf::new(window),
+            send: self.outbox.stream(id, window, Some(open)),
+            opened: Mutex::new(Some(opened)),
+        });
+        lock(&self.streams).insert(id, stream.clone());
+        let stream = MuxStream {
+            id,
+            stream,
+            table: self.clone(),
+            tuner: WindowTuner::default(),
+            fin_sent: false,
+            over: false,
+        };
+        (stream, reached)
+    }
+
+    pub(crate) fn get(&self, id: u32) -> Option<Arc<Stream>> {
+        lock(&self.streams).get(&id).cloned()
+    }
+
+    /// How many streams are open, and how many of those have no reply yet.
+    pub(crate) fn count(&self) -> (usize, usize) {
+        let streams = lock(&self.streams);
+        let unanswered = streams.values().filter(|s| !s.recv.has_started()).count();
+        (streams.len(), unanswered)
+    }
+
+    /// Ends a stream early. Its reader sees `Rst` after what already arrived.
+    pub(crate) fn reset(&self, id: u32) {
+        let stream = lock(&self.streams).remove(&id);
+        if let Some(stream) = stream {
+            stream.set_opened(false);
+            stream.recv.reset();
+            stream.send.close();
+        }
+    }
+
+    pub(crate) fn reset_all(&self) {
+        let ids: Vec<u32> = lock(&self.streams).keys().copied().collect();
+        for id in ids {
+            self.reset(id);
+        }
+    }
+}
+
+/// A connection to a destination through the relay. It uses every carrier and outlives them all.
 pub struct MuxStream {
-    carrier: Arc<Carrier>,
-    stream_id: u32,
-    rx: mpsc::Receiver<StreamEvent>,
-    send_credit: Arc<SendCredit>,
-    recv_window: Arc<RecvWindow>,
+    id: u32,
+    stream: Arc<Stream>,
+    table: Arc<StreamTable>,
     tuner: WindowTuner,
-    bytes_sent: usize,
-    used_lo: bool,
     fin_sent: bool,
-    fin_received: bool,
-    reset: bool,
+    /// Nothing more to receive, and nothing to tell the relay.
+    over: bool,
 }
 
 impl MuxStream {
-    pub(crate) fn new(
-        carrier: Arc<Carrier>,
-        stream_id: u32,
-        rx: mpsc::Receiver<StreamEvent>,
-        send_credit: Arc<SendCredit>,
-        recv_window: Arc<RecvWindow>,
-    ) -> Self {
-        Self {
-            carrier,
-            stream_id,
-            rx,
-            send_credit,
-            recv_window,
-            tuner: WindowTuner::default(),
-            bytes_sent: 0,
-            used_lo: false,
-            fin_sent: false,
-            fin_received: false,
-            reset: false,
-        }
-    }
-
     pub fn stream_id(&self) -> u32 {
-        self.stream_id
+        self.id
     }
 
-    pub fn carrier_id(&self) -> usize {
-        self.carrier.id
-    }
-
-    /// False once the carrier under this stream has died, as opposed to the relay
-    /// or the destination having closed the stream.
-    pub fn carrier_alive(&self) -> bool {
-        self.carrier.is_alive()
-    }
-
-    pub fn carrier(&self) -> &Arc<Carrier> {
-        &self.carrier
-    }
-
-    /// Like [`recv`](Self::recv), but grants the relay no credit, so it suits only the first
-    /// events of a stream.
     pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<StreamEvent>> {
-        self.rx.poll_recv(cx).map(|event| self.note_received(event))
-    }
-
-    /// Receives the next event. Calling this again tells the relay that the previous data was
-    /// handled, so a caller that stops calling pauses only this stream. Cancel safe.
-    pub async fn recv(&mut self) -> Option<StreamEvent> {
-        let early = match self.recv_window.grant_due(self.tuner.target()) {
-            // Data keeps arriving while the control queue is full, so do not wait for a slot alone.
-            Some(credit) => tokio::select! {
-                biased;
-                permit = self.carrier.hi_tx.reserve() => {
-                    if let Ok(permit) = permit {
-                        self.recv_window.record_grant(credit);
-                        permit.send(Frame::window_update(self.stream_id, credit));
-                    }
-                    None
-                }
-                event = self.rx.recv() => Some(event),
-            },
-            None => None,
-        };
-        let event = match early {
-            Some(event) => event,
-            None => self.rx.recv().await,
-        };
-        self.note_received(event)
-    }
-
-    fn note_received(&mut self, event: Option<StreamEvent>) -> Option<StreamEvent> {
-        match &event {
-            Some(StreamEvent::Data(data)) => {
-                self.recv_window.consume(data.len());
-                self.tuner
-                    .consume(data.len(), self.carrier.min_rtt(), Instant::now());
-            }
-            Some(StreamEvent::Fin) => self.fin_received = true,
-            Some(StreamEvent::Rst) => self.reset = true,
-            _ => {}
+        // Asking for more tells the relay that the previous data was handled, so a caller that
+        // stops asking pauses only this stream.
+        if let Some(limit) = self.stream.recv.update_due(self.tuner.target()) {
+            self.table.outbox.send(Frame::window_update(self.id, limit));
         }
-        event
+        let event = std::task::ready!(self.stream.recv.poll_next(cx));
+        Poll::Ready(event.map(|event| match event {
+            Received::Data(data) => {
+                let min_rtt = self.table.min_rtt();
+                self.tuner.consume(data.len(), min_rtt, Instant::now());
+                StreamEvent::Data(data)
+            }
+            Received::Fin => {
+                self.over = self.fin_sent;
+                StreamEvent::Fin
+            }
+            Received::Rst => {
+                self.over = true;
+                StreamEvent::Rst
+            }
+        }))
     }
 
-    /// Credit for sending on this stream. Wait for it before reading data to send, so that a
-    /// paused upload does not stop the caller from receiving.
-    pub fn send_credit(&self) -> Arc<SendCredit> {
-        self.send_credit.clone()
+    /// Receives the next event. Cancel safe.
+    pub async fn recv(&mut self) -> Option<StreamEvent> {
+        std::future::poll_fn(|cx| self.poll_recv(cx)).await
     }
 
-    /// Send data, waiting for the relay to grant credit when it has fallen behind. The first 8 KiB
-    /// of a stream are treated as high-priority (TLS ClientHello + HTTP request headers) when
-    /// priority_scheduling is enabled.
-    /// Once a stream transitions to lo_tx, all subsequent frames (including FIN)
-    /// stay on lo_tx to preserve strict per-stream FIFO ordering.
+    /// Tells when this stream may send, without borrowing it.
+    pub fn send_room(&self) -> SendRoom {
+        SendRoom(self.stream.clone())
+    }
+
+    /// Sends data, waiting for room when the carriers or the relay have fallen behind.
     pub async fn send_data(&mut self, data: &[u8]) -> Result<()> {
         for chunk in data.chunks(MAX_CHUNK_LEN) {
-            let high_prio = !self.used_lo && self.bytes_sent < 8192;
-            if !high_prio {
-                self.used_lo = true;
-            }
-            self.bytes_sent += chunk.len();
-            self.send_credit.ready().await;
-            self.send_credit.consume(chunk.len());
-            self.carrier
-                .send_frame(
-                    Frame::new(
-                        FrameType::Data,
-                        self.stream_id,
-                        Bytes::copy_from_slice(chunk),
-                    ),
-                    high_prio,
-                )
-                .await?;
+            self.stream.send.ready().await;
+            self.stream.send.write(Bytes::copy_from_slice(chunk))?;
         }
         Ok(())
     }
 
-    pub async fn send_fin(&mut self) {
-        if !self.fin_sent && !self.reset {
+    pub fn send_fin(&mut self) {
+        if !self.fin_sent && !self.over {
             self.fin_sent = true;
-            let _ = self
-                .carrier
-                .send_frame(
-                    Frame::new(FrameType::Fin, self.stream_id, Bytes::new()),
-                    !self.used_lo,
-                )
-                .await;
+            self.stream.send.finish();
         }
     }
 
-    pub async fn send_rst(&mut self) {
-        if !self.reset {
-            self.reset = true;
-            self.carrier.remove_stream(self.stream_id).await;
-            let _ = self
-                .carrier
-                .send_frame(
-                    Frame::new(FrameType::Rst, self.stream_id, Bytes::new()),
-                    true,
-                )
-                .await;
+    pub fn send_rst(&mut self) {
+        if !self.over {
+            self.over = true;
+            self.table.reset(self.id);
+            self.table.outbox.send(Frame::rst(self.id));
         }
+    }
+}
+
+/// See [`MuxStream::send_room`].
+pub struct SendRoom(Arc<Stream>);
+
+impl SendRoom {
+    /// Waits until there is room for more data, or the stream is over. Wait for it before reading
+    /// data to send, so that a paused upload does not stop the caller from receiving.
+    pub async fn ready(&self) {
+        self.0.send.ready().await;
     }
 }
 
 impl Drop for MuxStream {
     fn drop(&mut self) {
-        if self.reset {
-            return;
-        }
-        // The relay keeps a stream until both directions finish. Without this Rst it would wait
-        // forever for credit that nobody is left to grant.
-        let finished = self.fin_sent && self.fin_received;
-        let carrier = self.carrier.clone();
-        let sid = self.stream_id;
-        tokio::spawn(async move {
-            carrier.remove_stream(sid).await;
-            if !finished {
-                let _ = carrier
-                    .send_frame(Frame::new(FrameType::Rst, sid, Bytes::new()), true)
-                    .await;
-            }
-        });
+        // The relay keeps a stream until its destination is done or it hears this.
+        self.send_rst();
+        self.table.reset(self.id);
     }
 }

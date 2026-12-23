@@ -5,12 +5,9 @@ pub struct CarrierSnapshot {
     pub id: usize,
     pub alive: bool,
     pub healthy: bool,
-    pub active_streams: usize,
-    pub inflight_opens: u32,
     pub ewma_rtt_ms: f64,
-    pub decayed_load_bytes: f64,
-    pub queued_hi: usize,
-    pub queued_lo: usize,
+    /// Sent on this carrier and not acknowledged by the relay.
+    pub in_flight_bytes: usize,
     pub congestion_control: String,
 }
 
@@ -39,6 +36,9 @@ pub struct PoolMetrics {
     pub target_carriers: usize,
     pub live_carriers: usize,
     pub healthy_carriers: usize,
+    pub active_streams: usize,
+    /// Streams the destination has not answered yet.
+    pub unanswered_streams: usize,
     pub total_streams_opened: u64,
     pub blackhole_evictions: u64,
     pub hedged_failovers: u64,

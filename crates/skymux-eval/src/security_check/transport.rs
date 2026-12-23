@@ -4,7 +4,7 @@ use super::{send_raw_http, skymux_cmd, ChildCleanup};
 use crate::{free_port, wait_port};
 use anyhow::{anyhow, ensure, Result};
 use skymux_net::EgressPolicy;
-use skymux_proto::{read_frame, MAX_FRAME_LEN};
+use skymux_proto::{read_frame, HEADER_LEN, MAX_FRAME_LEN};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::Stdio;
@@ -63,7 +63,7 @@ async fn check_frame_oom_cap() -> Result<()> {
     // Craft a frame header advertising MAX_FRAME_LEN + 1024 bytes without sending payload.
     // read_frame must reject it immediately before attempting any large allocation.
     let claimed_len: u32 = (MAX_FRAME_LEN as u32) + 1024;
-    let mut header = [0u8; 9];
+    let mut header = [0u8; HEADER_LEN];
     header[0] = 0x02; // DATA frame
     header[1..5].copy_from_slice(&1u32.to_be_bytes());
     header[5..9].copy_from_slice(&claimed_len.to_be_bytes());

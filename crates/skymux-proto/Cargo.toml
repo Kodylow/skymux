@@ -17,3 +17,6 @@ anyhow.workspace = true
 bytes.workspace = true
 serde.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

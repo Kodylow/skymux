@@ -21,7 +21,7 @@ SkyMux runs a small proxy on your device and keeps several encrypted connections
 | --- | --- |
 | Connecting to each site costs a round trip | It sends the request to connect and the site's first encrypted message together. The relay looks up the address and connects from the ground. |
 | Downloads hold up small requests | The first 8 KiB each request sends goes ahead of bulk data. |
-| A connection freezes silently | It checks each carrier every 750 ms, and replaces one that has been silent for at least 1.6 seconds, or 2.3 times its usual delay if that is longer. New requests carry on over the others, but a download in progress on that carrier is cut off. |
+| A connection freezes silently | It checks each carrier every 750 ms, and replaces one that has been silent for at least 1.6 seconds, or 2.3 times its usual delay if that is longer. Downloads and uploads on it continue over another carrier from the last byte that arrived. |
 | A new request gets stuck | It sends the site's first encrypted message on two carriers and uses whichever answers first. |
 
 There are two kinds of relay connection:

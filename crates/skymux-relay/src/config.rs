@@ -22,6 +22,8 @@ pub const DEFAULT_AUTH_BACKOFF_MAX_MS: u64 = 60_000;
 pub const DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS: u64 = 300;
 pub const DEFAULT_AUTH_RATE_LIMIT_MAX_ENTRIES: usize = 4096;
 pub const DEFAULT_CARRIER_IDLE_TIMEOUT_SECS: u64 = 90;
+/// Long enough for a device to notice that its carriers died and connect new ones.
+pub const DEFAULT_STREAM_GRACE_SECS: u64 = 60;
 pub const DEFAULT_MAX_PINGS_PER_SEC: u32 = 20;
 pub const DEFAULT_MAX_FRAMES_PER_SEC: u32 = 4096;
 
@@ -54,6 +56,8 @@ pub struct RelayConfig {
     pub auth_rate_limit_max_entries: usize,
     /// Maximum idle duration waiting for the next carrier frame before evicting the carrier.
     pub carrier_idle_timeout: Duration,
+    /// How long streams wait for their device to come back after losing their carrier.
+    pub stream_grace: Duration,
     /// Maximum Ping frames accepted per second per carrier before eviction (0 = unlimited).
     pub max_pings_per_sec: u32,
     /// Total frames read per second per carrier; a faster sender is slowed down (0 = unlimited).
@@ -84,6 +88,7 @@ impl Default for RelayConfig {
             auth_rate_limit_window_secs: DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS,
             auth_rate_limit_max_entries: DEFAULT_AUTH_RATE_LIMIT_MAX_ENTRIES,
             carrier_idle_timeout: Duration::from_secs(DEFAULT_CARRIER_IDLE_TIMEOUT_SECS),
+            stream_grace: Duration::from_secs(DEFAULT_STREAM_GRACE_SECS),
             max_pings_per_sec: DEFAULT_MAX_PINGS_PER_SEC,
             max_frames_per_sec: DEFAULT_MAX_FRAMES_PER_SEC,
             trusted_proxies: TrustedProxies::default(),

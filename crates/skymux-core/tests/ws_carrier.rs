@@ -86,7 +86,7 @@ async fn assert_echoes_in_order(pool: Arc<CarrierPool>) {
     let mut stream = pool.open_stream("echo", 1).await.unwrap();
     let sent: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
     stream.send_data(&sent).await.unwrap();
-    stream.send_fin().await;
+    stream.send_fin();
 
     let mut got = Vec::new();
     while let Some(StreamEvent::Data(data)) = stream.recv().await {
@@ -114,12 +114,12 @@ async fn abandoned_streams_stop_counting_as_unanswered_opens() {
     let pool = ws_pool().await;
     let mut reset = pool.open_stream("silent", 1).await.unwrap();
     let dropped = pool.open_stream("silent", 1).await.unwrap();
-    assert_eq!(pool.metrics().await.carriers[0].inflight_opens, 2);
+    assert_eq!(pool.metrics().await.unanswered_streams, 2);
 
-    reset.send_rst().await;
+    reset.send_rst();
     drop(dropped);
     tokio::time::timeout(Duration::from_secs(5), async {
-        while pool.metrics().await.carriers[0].inflight_opens != 0 {
+        while pool.metrics().await.unanswered_streams != 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
