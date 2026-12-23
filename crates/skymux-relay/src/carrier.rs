@@ -9,10 +9,10 @@ use crate::stream::{
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use rustls::ServerConfig;
+use skymux_net::{tune_tcp_stream, HostCongestionControl};
 use skymux_proto::flow::RECV_QUEUE_FRAMES;
 use skymux_proto::{
-    read_frame, tune_tcp_stream, write_frame, Frame, FrameType, HostCongestionControl,
-    BULK_QUEUE_FRAMES, HEADER_LEN, PROTO_MAGIC,
+    read_frame, write_frame, Frame, FrameType, BULK_QUEUE_FRAMES, HEADER_LEN, PROTO_MAGIC,
 };
 use std::collections::HashMap;
 use std::net::SocketAddr;

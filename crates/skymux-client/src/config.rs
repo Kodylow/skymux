@@ -1,6 +1,6 @@
 use crate::auth::ProxyAuth;
 use rustls::ServerConfig;
-use skymux_proto::EgressPolicy;
+use skymux_net::EgressPolicy;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;

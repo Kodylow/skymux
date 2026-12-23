@@ -1,7 +1,7 @@
 use super::{is_non_loopback_listen_addr, resolve_secret_value};
 use anyhow::{anyhow, Result};
 use skymux_client::{ClientListenConfig, ProxyAuth};
-use skymux_proto::build_https_server_tls_config;
+use skymux_net::build_https_server_tls_config;
 use std::path::PathBuf;
 
 #[allow(clippy::too_many_arguments)]
@@ -86,7 +86,7 @@ mod tests {
     use super::*;
     use crate::args::{Cli, Cmd};
     use clap::Parser;
-    use skymux_proto::generate_mtls_pki;
+    use skymux_net::generate_mtls_pki;
     use std::fs;
 
     #[test]

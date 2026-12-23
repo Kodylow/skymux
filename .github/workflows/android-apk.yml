@@ -11,6 +11,7 @@ on:
       - "crates/skymux-ffi/**"
       - "crates/skymux-client/**"
       - "crates/skymux-core/**"
+      - "crates/skymux-net/**"
       - "crates/skymux-proto/**"
       - "!crates/*/tests/**"
       - "mobile/android/**"

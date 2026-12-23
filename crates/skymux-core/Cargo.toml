@@ -14,12 +14,12 @@ categories = ["network-programming", "asynchronous"]
 
 [dependencies]
 anyhow.workspace = true
-base64.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 ring.workspace = true
 rustls.workspace = true
 serde.workspace = true
+skymux-net.workspace = true
 skymux-proto.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
@@ -29,5 +29,4 @@ webpki-roots.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-rcgen.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

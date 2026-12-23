@@ -2,10 +2,8 @@ use crate::common::{connect, free_addr, loopback_egress_policy, serve, start_tes
 use bytes::Bytes;
 use skymux_client::{run_client_listeners, ClientListenConfig};
 use skymux_core::{CarrierPool, PoolConfig};
-use skymux_proto::{
-    build_client_tls_config, build_server_tls_config, generate_mtls_pki, write_frame, Frame,
-    FrameType, PROTO_MAGIC,
-};
+use skymux_net::{build_client_tls_config, build_server_tls_config, generate_mtls_pki};
+use skymux_proto::{write_frame, Frame, FrameType, PROTO_MAGIC};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;

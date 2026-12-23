@@ -7,7 +7,7 @@ use skymux_client::{
     run_client_listeners, validate_egress_addrs, ClientListenConfig, ParsedProbeUrl, ProbeError,
     ProxyAuth,
 };
-use skymux_proto::EgressPolicy;
+use skymux_net::EgressPolicy;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;

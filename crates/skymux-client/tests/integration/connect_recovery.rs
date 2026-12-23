@@ -6,7 +6,7 @@ use crate::common::{
 use rustls::HandshakeKind;
 use skymux_client::{run_client_listeners, ClientListenConfig};
 use skymux_core::{CarrierPool, ConnectFailureReason, PoolConfig};
-use skymux_proto::{
+use skymux_net::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
 };
 use skymux_relay::{run_relay, run_ws_relay, RelayConfig};

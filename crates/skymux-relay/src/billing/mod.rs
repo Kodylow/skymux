@@ -33,7 +33,7 @@ use anyhow::{anyhow, Result};
 use checkout::CachedPlans;
 use ledger::Ledger;
 use ring::rand::{SecureRandom, SystemRandom};
-use skymux_proto::security::PerIpRateLimiter;
+use skymux_net::PerIpRateLimiter;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

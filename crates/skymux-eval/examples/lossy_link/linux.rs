@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use skymux_core::{CarrierPool, MuxStream, PoolConfig, StreamEvent};
-use skymux_proto::{
+use skymux_net::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, EgressPolicy,
 };
 use skymux_relay::{run_relay, RelayConfig};
@@ -159,7 +159,7 @@ fn run_cell(opts: &Options) -> Result<()> {
         "--cc is bbr or cubic"
     );
 
-    skymux_proto::install_crypto_provider();
+    skymux_net::install_crypto_provider();
     let pki = std::env::temp_dir().join(format!("skymux-lossy-{}", std::process::id()));
     generate_mtls_pki(&pki, &["localhost".to_string()])?;
     let server_tls = build_server_tls_config(

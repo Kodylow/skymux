@@ -14,7 +14,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
-use skymux_proto::{tune_tcp_stream, SendQueue};
+use skymux_net::{tune_tcp_stream, SendQueue};
 use tokio::io::BufReader;
 use tokio::net::TcpStream;
 use tokio::time::Instant;

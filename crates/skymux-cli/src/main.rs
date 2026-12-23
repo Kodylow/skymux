@@ -24,7 +24,7 @@ use pairing::{run_pair, run_pair_code};
 use relay_http::RelayUrl;
 use skymux_client::run_client_listeners;
 use skymux_core::{CarrierPool, PoolConfig};
-use skymux_proto::{build_client_tls_config, build_server_tls_config, generate_mtls_pki};
+use skymux_net::{build_client_tls_config, build_server_tls_config, generate_mtls_pki};
 use skymux_relay::{run_relay, run_ws_relay, TrustedProxies};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};

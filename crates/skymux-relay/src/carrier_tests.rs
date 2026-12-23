@@ -3,9 +3,10 @@ use crate::config::RelayConfig;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::run_edge_request;
 use bytes::Bytes;
+use skymux_net::EgressPolicy;
 use skymux_proto::{
-    read_frame, write_frame, EdgeRequest, EgressPolicy, Frame, FrameType, DEFAULT_STREAM_WINDOW,
-    MAX_CHUNK_LEN, PROTO_MAGIC,
+    read_frame, write_frame, EdgeRequest, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN,
+    PROTO_MAGIC,
 };
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
@@ -567,7 +568,7 @@ async fn saturating_small_frame_upload_still_gets_timely_pongs() {
         .unwrap();
     let (server, _) = listener.accept().await.unwrap();
     for sock in [&client, &server] {
-        skymux_proto::tune_tcp_stream(sock, None);
+        skymux_net::tune_tcp_stream(sock, None);
     }
     let edge_tls = build_edge_tls_config(None).unwrap();
     let dns = Arc::new(DnsCache::new(0, 16));

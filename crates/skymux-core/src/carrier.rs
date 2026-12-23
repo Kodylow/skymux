@@ -4,13 +4,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
+use skymux_net::SendQueue;
 use skymux_proto::flow::{RecvWindow, SendCredit};
-use skymux_proto::{Frame, FrameType, SendQueue};
+use skymux_proto::{Frame, FrameType};
 use tokio::sync::{mpsc, oneshot, Mutex, MutexGuard};
 use tokio::time::Instant;
 
+use crate::activity::Activity;
 use crate::metrics::CarrierSnapshot;
-use crate::pool::power::Activity;
 use crate::stream::StreamEvent;
 
 pub(crate) struct StreamEntry {
