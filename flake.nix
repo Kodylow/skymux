@@ -107,6 +107,7 @@
           default = r.skymux;
           skymux = r.skymux;
         } // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+          inherit (r) sealed-express;
           sealed-express-image = pkgs.callPackage ./deploy/enclave/image.nix {
             skymux = r.sealed-express;
           };
