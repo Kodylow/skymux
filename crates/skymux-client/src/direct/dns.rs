@@ -1,6 +1,6 @@
 //! DNS answers served from memory and refreshed in the background.
 
-use super::destination::embedded_ipv4;
+use super::destination::{embedded_ipv4, is_private_network};
 use super::{CachedDns, DirectAccelerator, LookupResult, NetworkState};
 use anyhow::{anyhow, Result};
 use skymux_net::EgressPolicy;
@@ -51,6 +51,26 @@ impl DirectAccelerator {
             Some(Ok(addrs)) => Ok((addrs.clone(), false)),
             Some(Err(e)) => Err(anyhow!("DNS lookup failed for {host}: {e}")),
             None => unreachable!("wait_for returned before the lookup finished"),
+        }
+    }
+
+    pub(crate) async fn resolve_allowed(
+        self: &Arc<Self>,
+        host: &str,
+        port: u16,
+    ) -> Result<Vec<IpAddr>> {
+        let (addrs, _) = self.resolve(host).await?;
+        self.allowed_addrs(&addrs, port)
+    }
+
+    /// Whether the current network answers `host` with private addresses only, as it does for
+    /// services on board the plane.
+    pub(crate) async fn is_on_board(self: &Arc<Self>, host: &str) -> bool {
+        match self.resolve(host).await {
+            Ok((addrs, _)) => addrs
+                .iter()
+                .all(|ip| is_private_network(embedded_ipv4(*ip))),
+            Err(_) => false,
         }
     }
 

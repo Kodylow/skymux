@@ -42,6 +42,9 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Changed
 
+- On Android, SkyMux now covers every app. Before, apps that ignore Android's proxy setting got no
+  help. With Boost, HTTPS from every app goes through the relay, and address lookups are answered on
+  the phone. Calls and other traffic go straight out.
 - The status that apps and scripts read has the same fields in both modes, plus `mode`.
 - Problem reports survive a server restart when it has a database. They are deleted after 30 days,
   and one can be deleted sooner by its reference.

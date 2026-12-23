@@ -47,6 +47,7 @@ The [GitHub workflows](../.github/workflows) build the Android and Mac apps, and
 | `crates/skymux-service` | Website, passes, payments and problem reports |
 | `crates/skymux-client` | Local proxy, Direct Mode, dashboard |
 | `crates/skymux-cli` | The `skymux` command |
+| `crates/skymux-tun` | Android VPN packets, DNS and UDP |
 | `crates/skymux-ffi` | Library used by the mobile apps |
 | `crates/skymux-eval` | Simulator, benchmarks, security checks, Replit runner |
 | `mobile/`, `macos/` | The apps |

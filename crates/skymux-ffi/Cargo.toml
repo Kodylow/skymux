@@ -23,5 +23,6 @@ serde_json.workspace = true
 skymux-client.workspace = true
 skymux-core.workspace = true
 skymux-net.workspace = true
+skymux-tun.workspace = true
 tokio.workspace = true
 zeroize.workspace = true

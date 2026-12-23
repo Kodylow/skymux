@@ -1,7 +1,9 @@
-use crate::config::{parse_start_plan, Route, StartPlan};
+use crate::config::{parse_start_plan, parse_tun_options, Route, StartPlan};
 use skymux_client::direct::DirectAccelerator;
-use skymux_client::{Engine, Mode, SaveError};
+use skymux_client::{AppTraffic, Engine, Mode, SaveError};
 use skymux_core::{CarrierPool, DeviceEvent};
+use skymux_tun::{Tun, TunConfig};
+use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::runtime::{Handle, Runtime};
@@ -9,6 +11,13 @@ use tokio::runtime::{Handle, Runtime};
 struct Running {
     rt: Runtime,
     engine: Arc<Engine>,
+    tun: Option<AttachedTun>,
+}
+
+struct AttachedTun {
+    /// Held to keep the interface open.
+    _tun: Tun,
+    traffic: Arc<AppTraffic>,
 }
 
 static STATE: Mutex<Option<Running>> = Mutex::new(None);
@@ -61,6 +70,29 @@ pub(crate) fn start(cfg_str: &str) -> anyhow::Result<()> {
     *state_lock() = Some(Running {
         rt,
         engine: Arc::new(engine),
+        tun: None,
+    });
+    Ok(())
+}
+
+/// Carry the packets of a VPN interface through the running engine. The engine owns `fd` from
+/// here on and closes it when it stops or restarts, or if this fails.
+pub(crate) fn attach_tun(fd: OwnedFd, options: &str) -> anyhow::Result<()> {
+    let options = parse_tun_options(options)?;
+    let _lifecycle = lifecycle_lock();
+    let mut state = state_lock();
+    let running = state
+        .as_mut()
+        .ok_or_else(|| anyhow::anyhow!("SkyMux is not running"))?;
+    let traffic = Arc::new(running.engine.app_traffic());
+    let config = TunConfig {
+        mtu: options.mtu,
+        dns_servers: options.dns_servers,
+    };
+    let _runtime = running.rt.enter();
+    running.tun = Some(AttachedTun {
+        _tun: Tun::start(fd, config, traffic.clone())?,
+        traffic,
     });
     Ok(())
 }
@@ -97,7 +129,8 @@ pub(crate) fn stop() {
 
 fn stop_running() {
     let prev = state_lock().take();
-    if let Some(Running { rt, engine }) = prev {
+    if let Some(Running { rt, engine, tun }) = prev {
+        drop(tun);
         drop(engine);
         rt.shutdown_timeout(Duration::from_millis(300));
     }
@@ -105,6 +138,11 @@ fn stop_running() {
 
 /// Hand a device change to the running engine without waiting for it to be processed.
 pub(crate) fn device_event(event: DeviceEvent) {
+    if event == DeviceEvent::NetworkChanged {
+        if let Some(tun) = state_lock().as_ref().and_then(|r| r.tun.as_ref()) {
+            tun.traffic.network_changed();
+        }
+    }
     if let Some((handle, engine)) = running() {
         handle.spawn(async move { engine.device_event(event).await });
     }

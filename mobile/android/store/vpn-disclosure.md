@@ -4,11 +4,11 @@ Google Play requires this before Android's VPN prompt. It must appear in normal 
 
 **Title:** Let SkyMux handle your Wi‑Fi traffic?
 
-**Body:** SkyMux uses Android's VPN permission to pass your apps' web traffic through SkyMux on this phone. That is how it retries slow connections.
+**Body:** SkyMux uses Android's VPN permission to pass your apps' internet traffic through SkyMux on this phone. That is how it retries slow connections.
 
 With Boost off, SkyMux connects straight to each site and sends nothing about your browsing to us.
 
-With Boost on, your traffic also goes through a relay server. The relay can see which sites you connect to and how much data moves, but not what is on pages that use HTTPS, unless you open one in Express. We don't keep a history of the sites you visit or sell your data.
+With Boost on, most of that traffic also goes through a relay server. Calls go straight out. The relay can see which sites you connect to and how much data moves, but not what is on pages that use HTTPS, unless you open one in Express. We don't keep a history of the sites you visit or sell your data.
 
 **Link:** Privacy policy
 
