@@ -218,3 +218,15 @@ async fn the_operator_can_see_how_their_request_arrived_and_what_to_trust() {
     );
     assert_eq!(shown["limits_apply_to"], "198.51.100.7");
 }
+
+#[tokio::test]
+async fn long_headers_are_read_whole_and_endless_ones_are_dropped() {
+    let relay = Relay::start().await;
+    let health = |padding: usize| {
+        let cookie = "c".repeat(padding);
+        format!("GET /health HTTP/1.1\r\nHost: relay\r\nCookie: {cookie}\r\n\r\n")
+    };
+    let answered = relay.send(health(10_000)).await;
+    assert!(answered.starts_with("HTTP/1.1 200"), "got: {answered}");
+    assert_eq!(relay.send(health(40_000)).await, "");
+}
