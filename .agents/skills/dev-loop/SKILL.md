@@ -67,6 +67,17 @@ From pull request 35, on the same Rust version and core count, after an edit to 
 Starting test programs together first exposed tests that raced for ports: 3 of 12 runs failed. With
 the ports fixed (pull request 16), 20 of 20 passed. If failures return, use the `writing-tests` skill.
 
+For 0.8.0, on the same Rust version and core count:
+
+| Change | Before | After |
+|---|---|---|
+| All tests in the full gate: test programs together, and one test that waited 8 s twice in turn | 48 s | 13 s |
+| Command-line program: `--profile dist` in place of `--release`, compressed | 8.9 MB | 5.5 MB |
+
+`dist` optimizes for size except in the crates that move or rewrite traffic. Loopback downloads (9
+alternating pairs) and Express pages (5 pairs) showed no speed difference. It builds in about three
+minutes, so use it only for packages.
+
 Tried and not worth it:
 
 - `opt-level = 1` for dependencies: the cold build went from 28 s to 62 s and tests ran no faster.

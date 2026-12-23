@@ -49,6 +49,9 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **Pages keep their share of busy Wi-Fi.** When someone else on the same home, hotel or cafe Wi-Fi
   was downloading, SkyMux held back too much. On simulated home and hotel links, pages now finish in
   a quarter to 60% of the time they took before. Satellite links work as before.
+- The `skymux` command is a smaller download: 5.5 MB instead of 9 MB on Linux, at the same speed.
+- A relay with a database accepts connections as soon as it starts, instead of waiting for the
+  database first. All the connections a device opens at once now share one check of its pass.
 
 ## [0.7.0] - 2026-12-23
 

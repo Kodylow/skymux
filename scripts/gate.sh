@@ -6,6 +6,7 @@
 #                              the base branch and the crates that depend on them.
 #   scripts/gate.sh --release  everything, with the C interface and security checks run on the
 #                              release build. Run it before publishing.
+#   scripts/gate.sh --tests    everything except formatting and Clippy, which ci.yml runs beside it.
 #
 #   GATE_BASE=<ref>            compare --fast against this instead of origin/main
 set -euo pipefail
@@ -13,7 +14,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 mode="${1:-}"
 case "$mode" in
-  "" | --fast | --release) ;;
+  "" | --fast | --release | --tests) ;;
   -h | --help) awk 'NR > 1 { if (!sub(/^# ?/, "")) exit; print }' "$0"; exit 0 ;;
   *) echo "gate: unknown option $mode (try --help)" >&2; exit 2 ;;
 esac
@@ -82,8 +83,9 @@ affected_crates() {
   done | sort -u
 }
 
-# Build, then run the affected crates' test programs side by side. The build covers the whole
-# workspace because `-p` also picks different dependency features and compiles them again.
+# Build, then run these crates' test programs side by side. The build covers the whole workspace
+# because `-p` also picks different dependency features and compiles them again. Unlike `cargo test`,
+# this leaves out examples in documentation, and SkyMux has none that run.
 test_crates() {
   local crates="$1" dir binary pids=() names=() failed=0 i
   # The JSON is for this script; the compiler's own messages go to stderr.
@@ -135,15 +137,16 @@ if [[ "$mode" == --fast ]]; then
   finish
 fi
 
-step "Format" cargo fmt --all --check
-step "Clippy" "${cargo[@]}" clippy --locked --workspace --all-targets -- -D warnings
-step "Tests" "${cargo[@]}" test --locked --workspace --no-fail-fast
+if [[ "$mode" != --tests ]]; then
+  step "Format" cargo fmt --all --check
+  step "Clippy" "${cargo[@]}" clippy --locked --workspace --all-targets -- -D warnings
+fi
+step "Tests" test_crates "$(ls -d crates/*)"
+# That build also made the programs that the last two steps run.
 profile=debug
 if [[ "$mode" == --release ]]; then
   profile=release
   step "Release build" "${cargo[@]}" build --locked --release --workspace
-else
-  step "Build" build_all
 fi
 step "C interface" c_interface "$profile"
 step "Security checks" "./target/$profile/skymux-dev" security-check

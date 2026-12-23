@@ -50,19 +50,8 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           cache-key: test
-      - name: Compile tests
-        run: cargo test --locked --workspace --no-run
-      - name: Run tests
-        run: cargo test --locked --workspace --no-fail-fast
-      - name: Build the CLI and C library
-        run: cargo build --locked --workspace
-      - name: C interface check
-        run: |
-          gcc -O2 eval/test_ffi.c -I crates/skymux-ffi/include -L target/debug \
-            -Wl,-rpath,"$PWD/target/debug" -lskymux_ffi -o "$RUNNER_TEMP/skymux_test_ffi"
-          ./target/debug/skymux-dev ffi-check --harness "$RUNNER_TEMP/skymux_test_ffi"
-      - name: Security checks
-        run: ./target/debug/skymux-dev security-check
+      # The same command as on a laptop. It runs the test programs side by side.
+      - run: ./scripts/gate.sh --tests
       # eval-geo exits 0 even when requests fail, so check its counts. Timings aren't checked:
       # shared runners are too noisy.
       - name: Every request succeeds over a simulated satellite link
