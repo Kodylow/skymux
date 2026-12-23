@@ -26,7 +26,7 @@ mod web_control;
 use crate::origin_fixtures::{generate_test_pki, OriginCluster};
 use crate::{current_exe_path, TempDir};
 use anyhow::{anyhow, Result};
-use skymux_proto::generate_mtls_pki;
+use skymux_net::generate_mtls_pki;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

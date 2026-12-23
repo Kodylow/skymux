@@ -3,11 +3,15 @@
   "crates": {
     "skymux-proto": {
       "layer": "Contracts",
-      "modules": [["egress"], ["frame"], ["flow"], ["security"], ["socket"], ["tls"]]
+      "modules": [["frame"], ["flow"]]
+    },
+    "skymux-net": {
+      "layer": "Foundations",
+      "modules": [["egress"], ["security"], ["socket"], ["tls"], ["pin"]]
     },
     "skymux-core": {
       "layer": "Tunnels",
-      "modules": [["config"], ["metrics"], ["redaction"], ["spki"], ["ws_io"], ["carrier", "stream", "pool"]]
+      "modules": [["config"], ["metrics"], ["redaction"], ["ws_io"], ["activity"], ["carrier", "stream"], ["pool"]]
     },
     "skymux-relay": {
       "layer": "Tunnels",

@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use base64::engine::general_purpose::{STANDARD as B64_STANDARD, URL_SAFE_NO_PAD as B64_URL};
 use base64::Engine as _;
 use ring::rand::{SecureRandom, SystemRandom};
-use skymux_proto::security::constant_time_eq;
+use skymux_net::constant_time_eq;
 use zeroize::Zeroize;
 
 /// Username/password credentials protecting SOCKS5 (RFC 1929), HTTP CONNECT (`Proxy-Authorization: Basic`),

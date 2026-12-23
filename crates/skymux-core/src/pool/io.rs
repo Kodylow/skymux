@@ -4,9 +4,8 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
-use skymux_proto::{
-    write_frames, Frame, FrameReader, FrameType, SendQueue, BULK_QUEUE_FRAMES, MAX_CHUNK_LEN,
-};
+use skymux_net::SendQueue;
+use skymux_proto::{write_frames, Frame, FrameReader, FrameType, BULK_QUEUE_FRAMES, MAX_CHUNK_LEN};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, Mutex};

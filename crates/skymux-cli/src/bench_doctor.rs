@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Context, Result};
-use skymux_proto::{build_client_tls_config, parse_server_name, tune_tcp_stream, PROTO_MAGIC};
+use skymux_net::{build_client_tls_config, parse_server_name, tune_tcp_stream};
+use skymux_proto::PROTO_MAGIC;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

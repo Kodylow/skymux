@@ -12,7 +12,7 @@ use rustls::ClientConfig;
 use skymux_client::direct::{run_direct_listeners, DirectAccelerator};
 use skymux_client::{run_client_listeners, ClientListenConfig};
 use skymux_core::{CarrierPool, PoolConfig, PoolMetrics};
-use skymux_proto::{
+use skymux_net::{
     build_client_tls_config, build_https_client_tls_config, build_https_server_tls_config,
     build_server_tls_config, EgressPolicy,
 };

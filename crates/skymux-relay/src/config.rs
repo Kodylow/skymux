@@ -1,6 +1,7 @@
 use crate::trusted_proxy::TrustedProxies;
 use anyhow::{anyhow, Result};
-use skymux_proto::{EgressPolicy, MAX_FRAME_LEN};
+use skymux_net::EgressPolicy;
+use skymux_proto::MAX_FRAME_LEN;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;

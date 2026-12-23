@@ -1,5 +1,5 @@
 use crate::args::RelayLimitsArgs;
-use skymux_proto::EgressPolicy;
+use skymux_net::EgressPolicy;
 use skymux_relay::RelayConfig;
 use std::path::PathBuf;
 

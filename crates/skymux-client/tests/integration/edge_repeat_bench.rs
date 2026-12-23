@@ -11,7 +11,7 @@ use crate::common::{free_addr, http_get_raw, status_line};
 use skymux_client::{run_client_listeners, ClientListenConfig};
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_eval::geo_sim::{GeoLinkSimulator, LinkProfile};
-use skymux_proto::{
+use skymux_net::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, EgressPolicy,
 };
 use skymux_relay::{run_relay, RelayConfig};

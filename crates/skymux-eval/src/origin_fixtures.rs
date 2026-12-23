@@ -1,11 +1,11 @@
 //! Deterministic local HTTPS origin cluster and cacheable HTTP origin in pure Rust.
-//! Uses `skymux-proto::generate_mtls_pki` + `tokio-rustls` so no `openssl` CLI is required.
+//! Uses `skymux_net::generate_mtls_pki` + `tokio-rustls` so no `openssl` CLI is required.
 
 use anyhow::{anyhow, Result};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::ServerConfig;
 use rustls_pki_types::pem::PemObject;
-use skymux_proto::generate_mtls_pki;
+use skymux_net::generate_mtls_pki;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufReader;

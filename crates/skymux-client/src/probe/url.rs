@@ -1,6 +1,6 @@
 use crate::config::{DEFAULT_PROBE_URL, MAX_PROBE_ROUNDS};
 use crate::probe::{remaining_timeout, ProbeError};
-use skymux_proto::EgressPolicy;
+use skymux_net::EgressPolicy;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 

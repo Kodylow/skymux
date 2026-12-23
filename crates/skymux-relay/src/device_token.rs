@@ -10,7 +10,7 @@
 use anyhow::{anyhow, Result};
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
-use skymux_proto::security::constant_time_eq;
+use skymux_net::constant_time_eq;
 use std::collections::HashSet;
 
 /// Comma-separated device ids that may no longer connect.

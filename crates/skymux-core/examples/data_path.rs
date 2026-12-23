@@ -100,7 +100,7 @@ fn main() -> Result<()> {
     let relay_rt = runtime("dp-relay")?;
     let client_rt = runtime(CLIENT_THREAD)?;
     let pki = std::env::temp_dir().join(format!("skymux-data-path-{}", std::process::id()));
-    skymux_proto::generate_mtls_pki(&pki, &["localhost".to_string()])?;
+    skymux_net::generate_mtls_pki(&pki, &["localhost".to_string()])?;
 
     println!("{mib} MiB per case, median of {runs} runs");
     println!(
@@ -174,7 +174,7 @@ async fn start_pool(case: &Case, addr: &str, pki: &std::path::Path) -> Result<Ar
     let pool = match case.transport {
         Transport::Tls | Transport::Wss => CarrierPool::start(
             config,
-            skymux_proto::build_client_tls_config(
+            skymux_net::build_client_tls_config(
                 &pki.join("ca.crt"),
                 &pki.join("client.crt"),
                 &pki.join("client.key"),
@@ -233,7 +233,7 @@ async fn start_relay(case: &Case, frames: usize, pki: &std::path::Path) -> Resul
     let addr = listener.local_addr()?.to_string();
     let transport = case.transport;
     let payload = case.payload;
-    let acceptor = tokio_rustls::TlsAcceptor::from(skymux_proto::build_server_tls_config(
+    let acceptor = tokio_rustls::TlsAcceptor::from(skymux_net::build_server_tls_config(
         &pki.join("ca.crt"),
         &pki.join("relay.crt"),
         &pki.join("relay.key"),

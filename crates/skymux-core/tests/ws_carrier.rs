@@ -3,9 +3,8 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use skymux_core::{CarrierPool, PoolConfig, StreamEvent};
-use skymux_proto::{
-    build_client_tls_config, build_server_tls_config, generate_mtls_pki, FrameReader, FrameType,
-};
+use skymux_net::{build_client_tls_config, build_server_tls_config, generate_mtls_pki};
+use skymux_proto::{FrameReader, FrameType};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;

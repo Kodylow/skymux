@@ -7,7 +7,7 @@ use crate::probe::url::{
 use crate::probe::{build_pinned_edge_url, remaining_timeout, ProbeError};
 use anyhow::{anyhow, Result};
 use skymux_core::{scrub_endpoint_identifiers, AbProbeModeStats, AbProbeRun, CarrierPool};
-use skymux_proto::EgressPolicy;
+use skymux_net::EgressPolicy;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

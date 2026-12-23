@@ -1,5 +1,5 @@
 use crate::config::RelayConfig;
-use skymux_proto::security::rate_limit_key;
+use skymux_net::rate_limit_key;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};

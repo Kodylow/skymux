@@ -8,7 +8,7 @@ use crate::geo_sim::{GeoLinkSimulator, LinkProfile};
 use crate::origin_fixtures::{generate_test_pki, OriginCluster};
 use crate::{free_port, wait_port, TempDir};
 use anyhow::{anyhow, Context, Result};
-use skymux_proto::generate_mtls_pki;
+use skymux_net::generate_mtls_pki;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
