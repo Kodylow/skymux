@@ -60,14 +60,14 @@ jobs:
         run: |
           gcc -O2 eval/test_ffi.c -I crates/skymux-ffi/include -L target/debug \
             -Wl,-rpath,"$PWD/target/debug" -lskymux_ffi -o "$RUNNER_TEMP/skymux_test_ffi"
-          ./target/debug/skymux ffi-check --harness "$RUNNER_TEMP/skymux_test_ffi"
+          ./target/debug/skymux-dev ffi-check --harness "$RUNNER_TEMP/skymux_test_ffi"
       - name: Security checks
-        run: ./target/debug/skymux security-check
+        run: ./target/debug/skymux-dev security-check
       # eval-geo exits 0 even when requests fail, so check its counts. Timings aren't checked:
       # shared runners are too noisy.
       - name: Every request succeeds over a simulated satellite link
         run: |
-          ./target/debug/skymux eval-geo --out "$RUNNER_TEMP/geo.json"
+          ./target/debug/skymux-dev eval-geo --out "$RUNNER_TEMP/geo.json"
           jq -e '[.[] | objects | select(has("ok")) | .ok | split("/")] | length > 0 and all(.[0] == .[1])' \
             "$RUNNER_TEMP/geo.json"
 

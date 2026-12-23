@@ -62,7 +62,7 @@ There is no App Store version yet. To run it on your own iPhone you need a Mac w
 
 ### Just looking?
 
-`./target/release/skymux replit-run` runs SkyMux over a simulated satellite link. Open <http://127.0.0.1:5000/flight-deck> to watch it.
+Run `cargo build --release --bin skymux --bin skymux-dev`, then `./target/release/skymux-dev replit-run`. This runs SkyMux over a simulated satellite link. Open <http://127.0.0.1:5000/flight-deck> to watch it.
 
 ## Privacy
 

@@ -10,7 +10,6 @@ use std::fs;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
-pub(crate) const DEFAULT_REPLIT_RUN_PORT: u16 = 5000;
 pub(crate) const DEFAULT_CERT_RELAY_LISTEN: &str = "0.0.0.0:8444";
 pub(crate) const DEFAULT_RELAY_WS_LISTEN: &str = "0.0.0.0:8080";
 
@@ -26,21 +25,6 @@ pub(crate) fn parse_port_env_var(
             .map(Some)
             .map_err(|msg| anyhow!("invalid PORT environment variable: {msg}")),
     }
-}
-
-pub(crate) fn resolve_replit_run_port(
-    port_arg: Option<u16>,
-    port_env: std::result::Result<String, std::env::VarError>,
-) -> Result<u16> {
-    if let Some(port) = port_arg {
-        if port == 0 {
-            return Err(anyhow!(
-                "invalid --port value: port 0 is not allowed; expected an integer in 1..=65535"
-            ));
-        }
-        return Ok(port);
-    }
-    Ok(parse_port_env_var(port_env)?.unwrap_or(DEFAULT_REPLIT_RUN_PORT))
 }
 
 pub(crate) fn resolve_relay_ws_listen(
@@ -130,60 +114,6 @@ pub(crate) fn is_non_loopback_listen_addr(addr: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::args::{Cli, Cmd};
-    use clap::Parser;
-
-    #[test]
-    fn replit_run_port_validation_rejects_invalid_and_allows_explicit_override() {
-        // Default when PORT is unset and --port is omitted.
-        assert_eq!(
-            resolve_replit_run_port(None, Err(std::env::VarError::NotPresent)).unwrap(),
-            5000
-        );
-
-        // Valid PORT boundaries.
-        assert_eq!(
-            resolve_replit_run_port(None, Ok("1".to_string())).unwrap(),
-            1
-        );
-        assert_eq!(
-            resolve_replit_run_port(None, Ok("65535".to_string())).unwrap(),
-            65535
-        );
-        assert_eq!(
-            resolve_replit_run_port(None, Ok(" 8081 ".to_string())).unwrap(),
-            8081
-        );
-
-        // Invalid PORT values fail with actionable errors mentioning PORT.
-        for bad in [
-            "", "   ", "0", "000", "-1", "+5000", "abc", "65536", "70000",
-        ] {
-            let err = resolve_replit_run_port(None, Ok(bad.to_string())).unwrap_err();
-            let msg = err.to_string();
-            assert!(
-                msg.contains("PORT") && msg.contains("1..=65535"),
-                "expected clear PORT error for {bad:?}, got: {msg}"
-            );
-        }
-
-        // Explicit valid --port overrides invalid or empty PORT.
-        for bad in ["", "0", "not-a-port", "70000"] {
-            assert_eq!(
-                resolve_replit_run_port(Some(6123), Ok(bad.to_string())).unwrap(),
-                6123
-            );
-        }
-
-        // CLI rejects --port 0 and accepts valid --port.
-        assert!(Cli::try_parse_from(["skymux", "replit-run", "--port", "0"]).is_err());
-        assert!(Cli::try_parse_from(["skymux", "replit-run", "--port", "abc"]).is_err());
-        let parsed = Cli::try_parse_from(["skymux", "replit-run", "--port", "6123"]).unwrap();
-        match parsed.cmd {
-            Cmd::ReplitRun { port, .. } => assert_eq!(port, Some(6123)),
-            _ => panic!("unexpected command"),
-        }
-    }
 
     #[test]
     fn relay_ws_listen_validates_port_fallback_and_honors_explicit_listen() {
