@@ -2,7 +2,14 @@
 name = "skymux-ffi"
 version.workspace = true
 edition.workspace = true
+description = "C interface to the SkyMux engine for the Android and iOS apps"
+rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+# Ships inside the mobile apps as a native library, never on crates.io.
+publish = false
 
 [lib]
 name = "skymux_ffi"
@@ -12,8 +19,8 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-skymux-client = { path = "../skymux-client" }
-skymux-core = { path = "../skymux-core" }
-skymux-proto = { path = "../skymux-proto" }
+skymux-client.workspace = true
+skymux-core.workspace = true
+skymux-proto.workspace = true
 tokio.workspace = true
 zeroize.workspace = true

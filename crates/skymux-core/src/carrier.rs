@@ -4,10 +4,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{anyhow, Result};
-use skymux_proto::Frame;
+use skymux_proto::{Frame, FrameType};
 use tokio::sync::{mpsc, oneshot, Mutex, MutexGuard};
 
 use crate::metrics::CarrierSnapshot;
+use crate::pool::power::Activity;
 use crate::stream::StreamEvent;
 
 pub(crate) struct StreamEntry {
@@ -40,6 +41,7 @@ pub struct Carrier {
     pub(crate) unsettled_bytes: AtomicU64,
     pub(crate) bytes_tx: Arc<AtomicU64>,
     pub(crate) bytes_rx: Arc<AtomicU64>,
+    pub(crate) activity: Arc<Activity>,
     pub(crate) cancel_tx: Mutex<Option<oneshot::Sender<()>>>,
 }
 
@@ -92,6 +94,9 @@ impl Carrier {
     pub async fn send_frame(&self, frame: Frame, high_priority: bool) -> Result<()> {
         if !self.is_alive() {
             return Err(anyhow!("carrier {} is closed", self.id));
+        }
+        if frame.frame_type != FrameType::Ping {
+            self.activity.record_traffic();
         }
         let n = frame.payload.len() + skymux_proto::HEADER_LEN;
         self.count_traffic(n);

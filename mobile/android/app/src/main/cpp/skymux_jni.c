@@ -62,6 +62,13 @@ Java_dev_skymux_SkyMuxBridge_lastError(JNIEnv *env, jobject thiz) {
 }
 
 JNIEXPORT void JNICALL
+Java_dev_skymux_SkyMuxBridge_networkEvent(JNIEnv *env, jobject thiz, jint event) {
+    (void)env;
+    (void)thiz;
+    skymux_network_event((int32_t)event);
+}
+
+JNIEXPORT void JNICALL
 Java_dev_skymux_SkyMuxBridge_stop(JNIEnv *env, jobject thiz) {
     (void)env;
     (void)thiz;
