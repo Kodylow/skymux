@@ -11,6 +11,7 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 - Settings and server credentials. On Android they are kept in the app's private storage and excluded from backup.
 - Pages you save for a flight, until you remove them. On Android they are kept in the app's private storage and excluded from backup.
 - Site addresses SkyMux has looked up, kept for a short time to avoid repeating the lookup.
+- The browser's cookies, history and stored files, until you close it. If Android ends the app first, they are cleared the next time you open the browser.
 - A log of recent app events, and details of the last crash.
 
 ## What leaves your device
@@ -24,6 +25,8 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 **When the app checks whether you are on a flight.** While the app is open, and each time you join a new Wi-Fi network after your first successful connection, SkyMux contacts the Wi-Fi pages of five airline services and a Google address that shows whether the network needs a sign-in. To stop the background checks on Android, set On flights to Do nothing. If an airline page reports a flight, or the connection is very slow, the app may also ask ipinfo.io which internet provider you are using. Each of these services sees your IP address. SkyMux adds nothing else about you to the request.
 
 **When the Android app is open and SkyMux is on without Boost.** About twice a minute, SkyMux loads an empty page from Google to check that pages load. Google sees your IP address.
+
+**When you use the browser in the Android app.** The sites you open see what any browser shows them, including cookies while the browser is open. Words you type that aren't an address go to DuckDuckGo as a search. While you read, the browser may load the next page of the same site before you tap it, so that site sees a visit you didn't make. You can turn this off in the browser's menu. Android System WebView may check addresses with Google Safe Browsing. We receive none of this, apart from what a relay handles when Boost is on.
 
 **When you run a speed check.** SkyMux loads a small test page from Cloudflare, which sees your IP address or the relay's.
 
