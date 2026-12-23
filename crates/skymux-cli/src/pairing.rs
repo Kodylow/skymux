@@ -1,10 +1,11 @@
 use crate::config::resolve_secret_value;
 use crate::private_file::write_private_file;
-use anyhow::{anyhow, Result};
+use crate::relay_http::{is_relay_health, send, validate_token, RelayUrl};
+use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// The hosted relay that phones use when no other is given.
+pub(crate) const DEFAULT_RELAY: &str = "https://skymux.replit.app";
 
 pub(crate) fn write_pairing_bundle(path: &Path, bundle: &serde_json::Value) -> Result<()> {
     let json = serde_json::to_string(bundle)?;
@@ -35,9 +36,19 @@ pub(crate) fn run_pair(
             "auth_token": tok,
         })
     } else {
-        let ca_pem = std::fs::read_to_string(pki_dir.join("ca.crt"))?;
-        let cert_pem = std::fs::read_to_string(pki_dir.join("client.crt"))?;
-        let key_pem = std::fs::read_to_string(pki_dir.join("client.key"))?;
+        let read_pki = |name: &str| {
+            let path = pki_dir.join(name);
+            std::fs::read_to_string(&path).with_context(|| {
+                format!(
+                    "can't read {}. Create certificates with `skymux keygen`, point to them with \
+                     --pki-dir, or use a wss:// relay",
+                    path.display()
+                )
+            })
+        };
+        let ca_pem = read_pki("ca.crt")?;
+        let cert_pem = read_pki("client.crt")?;
+        let key_pem = read_pki("client.key")?;
         serde_json::json!({
             "schema": "skymux-pair-v1",
             "relay": relay,
@@ -60,112 +71,175 @@ pub(crate) fn run_pair(
     Ok(())
 }
 
-pub(crate) async fn run_pair_code(relay_raw: &str, auth_token: &str) -> Result<()> {
-    let trimmed = relay_raw.trim();
-    let (use_tls, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = trimmed.strip_prefix("wss://") {
-        (true, r)
-    } else if let Some(r) = trimmed.strip_prefix("http://") {
-        (false, r)
-    } else if let Some(r) = trimmed.strip_prefix("ws://") {
-        (false, r)
-    } else {
-        (true, trimmed)
+/// Issues a 6-digit code on `relay`, or on the relay running on this computer.
+pub(crate) async fn run_pair_code(relay: Option<&str>, auth_token: &str) -> Result<()> {
+    validate_token(auth_token)?;
+    let url = match relay {
+        Some(raw) => RelayUrl::parse(raw)?,
+        None => find_local_relay().await.ok_or_else(|| {
+            anyhow!(
+                "no relay is running on this computer. Say which one: \
+                 skymux pair-code --relay https://relay.example.com"
+            )
+        })?,
     };
-
-    let authority = rest.split('/').next().unwrap_or(rest).trim();
-    if authority.is_empty() {
-        return Err(anyhow!("invalid relay host: {relay_raw:?}"));
-    }
-    let (host, port) = if let Some((h, p)) = authority.rsplit_once(':') {
-        if let Ok(port_num) = p.parse::<u16>() {
-            (h.to_string(), port_num)
-        } else {
-            (authority.to_string(), if use_tls { 443 } else { 80 })
-        }
-    } else {
-        (authority.to_string(), if use_tls { 443 } else { 80 })
-    };
-
-    if !use_tls && host != "127.0.0.1" && host != "localhost" && host != "::1" {
-        return Err(anyhow!(
-            "refusing plaintext http:// pairing against non-loopback host {host:?}; use https://"
-        ));
-    }
-
-    let req = format!(
-        "POST /pair/issue HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Bearer {auth_token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    );
-
-    let tcp = tokio::time::timeout(
-        Duration::from_secs(10),
-        tokio::net::TcpStream::connect((host.as_str(), port)),
+    url.require_private()?;
+    let at = url.authority();
+    let bearer = format!("Bearer {auth_token}");
+    let resp = send(
+        &url,
+        "POST",
+        "/pair/issue",
+        &[("Authorization", &bearer)],
+        "",
     )
-    .await
-    .map_err(|_| anyhow!("timed out connecting to {authority}"))??;
-
-    let mut raw_resp = Vec::new();
-    if use_tls {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let mut roots = rustls::RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let tls_cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
+    .await?;
+    match resp.status {
+        200 => {}
+        401 => {
+            return Err(anyhow!(
+            "{at} didn't accept this token. Use the SKYMUX_AUTH_TOKEN the relay was started with"
         ))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(tls_cfg));
-        let server_name = rustls_pki_types::ServerName::try_from(host.clone())
-            .map_err(|_| anyhow!("invalid TLS server name: {host:?}"))?;
-        let mut stream =
-            tokio::time::timeout(Duration::from_secs(10), connector.connect(server_name, tcp))
-                .await
-                .map_err(|_| anyhow!("TLS handshake timed out for {authority}"))??;
-        stream.write_all(req.as_bytes()).await?;
-        stream.flush().await?;
-        let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut raw_resp))
-            .await?;
-    } else {
-        let mut stream = tcp;
-        stream.write_all(req.as_bytes()).await?;
-        stream.flush().await?;
-        let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut raw_resp))
-            .await?;
+        }
+        status => return Err(anyhow!("{at} didn't issue a code (HTTP {status})")),
     }
-
-    let resp_str = String::from_utf8_lossy(&raw_resp);
-    let (head, body) = resp_str
-        .split_once("\r\n\r\n")
-        .ok_or_else(|| anyhow!("malformed HTTP response from {authority}"))?;
-    let status_line = head.lines().next().unwrap_or("");
-    if !status_line.contains(" 200 ") {
-        return Err(anyhow!(
-            "relay rejected /pair/issue ({status_line}): {}",
-            body.trim()
-        ));
-    }
-
-    let parsed: serde_json::Value = serde_json::from_str(body.trim())?;
-    let formatted = parsed
-        .get("code")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow!("missing code in /pair/issue response"))?;
-    let raw_code = parsed
-        .get("raw_code")
-        .and_then(|v| v.as_str())
-        .unwrap_or(formatted);
-    let ttl = parsed
-        .get("expires_in_secs")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(300);
+    let parsed = resp
+        .json()
+        .ok_or_else(|| anyhow!("{at} didn't answer like a SkyMux relay"))?;
+    let formatted = parsed["code"]
+        .as_str()
+        .ok_or_else(|| anyhow!("{at} answered without a code"))?;
+    let raw_code = parsed["raw_code"].as_str().unwrap_or(formatted);
+    let ttl = parsed["expires_in_secs"].as_u64().unwrap_or(300);
 
     println!(
         "SkyMux One-Time Pairing Code (valid for {} min):\n",
         ttl / 60
     );
     println!("  Code:        {formatted}");
-    println!("  Magic Link:  skymux://pair?relay={authority}&code={raw_code}");
+    if url.is_loopback() {
+        println!(
+            "\nEnter it in the SkyMux app with this relay's public address. On a laptop, run:"
+        );
+        println!("  skymux connect {formatted} --relay https://YOUR-RELAY-ADDRESS");
+    } else {
+        println!("  Magic Link:  skymux://pair?relay={at}&code={raw_code}");
+        println!("\nPhone: open the link, or enter the code in the SkyMux app.");
+        println!("Laptop: skymux connect {formatted} --relay https://{at}");
+    }
     Ok(())
+}
+
+/// Looks for a relay on this computer, on the ports `relay-ws` and the guides use.
+async fn find_local_relay() -> Option<RelayUrl> {
+    let from_listen = std::env::var("SKYMUX_WS_LISTEN")
+        .ok()
+        .and_then(|l| l.rsplit_once(':').and_then(|(_, p)| p.parse().ok()));
+    let from_port = std::env::var("PORT").ok().and_then(|p| p.parse().ok());
+    let ports = from_listen
+        .into_iter()
+        .chain(from_port)
+        .chain([8080u16, 5000, 443]);
+    for port in ports {
+        let Ok(url) = RelayUrl::parse(&format!("http://127.0.0.1:{port}")) else {
+            continue;
+        };
+        // Identify the relay before the caller sends it the token.
+        if matches!(send(&url, "GET", "/health", &[], "").await, Ok(r) if is_relay_health(&r)) {
+            return Some(url);
+        }
+    }
+    None
+}
+
+/// Whether `text` is a 6-digit code as people type it, such as `482-917`.
+pub(crate) fn is_pair_code(text: &str) -> bool {
+    let digits: Vec<char> = text.chars().filter(|c| !matches!(c, '-' | ' ')).collect();
+    digits.len() == 6 && digits.iter().all(char::is_ascii_digit)
+}
+
+/// Reads a `skymux://pair?relay=…&code=…` link. `None` means the text isn't such a link.
+pub(crate) fn parse_pair_link(text: &str) -> Result<Option<(RelayUrl, String)>> {
+    let Some(query) = text.trim().strip_prefix("skymux://pair?") else {
+        return Ok(None);
+    };
+    let field = |name: &str| {
+        query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| {
+                v.replace("%3A", ":")
+                    .replace("%3a", ":")
+                    .replace("%2F", "/")
+                    .replace("%2f", "/")
+            })
+    };
+    match (field("relay"), field("code")) {
+        (Some(relay), Some(code)) if is_pair_code(&code) => {
+            Ok(Some((RelayUrl::parse(&relay)?, code)))
+        }
+        // An unquoted & ends the command in a shell, which drops the code.
+        _ => Err(anyhow!(
+            "that link is incomplete. Put it in quotes: skymux connect 'skymux://pair?relay=…&code=…'"
+        )),
+    }
+}
+
+/// Trades a 6-digit code for the relay's token.
+pub(crate) async fn claim_code(url: RelayUrl, code: &str) -> Result<(RelayUrl, String)> {
+    url.require_private()?;
+    let at = url.authority();
+    let body = serde_json::json!({ "code": code }).to_string();
+    let json = [("Content-Type", "application/json")];
+    let resp = send(&url, "POST", "/pair/claim", &json, &body).await?;
+    match resp.status {
+        200 => {}
+        401 => {
+            return Err(anyhow!(
+                "that code didn't work. Codes last 5 minutes and work once. \
+                 Get a new one with `skymux pair-code` on the relay"
+            ))
+        }
+        status => {
+            return Err(anyhow!(
+                "{at} answered, but not as a SkyMux relay (HTTP {status}). Check the address"
+            ))
+        }
+    }
+    let parsed = resp
+        .json()
+        .ok_or_else(|| anyhow!("{at} didn't answer like a SkyMux relay"))?;
+    let token = parsed["auth_token"]
+        .as_str()
+        .ok_or_else(|| anyhow!("{at} accepted the code but sent no token"))?;
+    validate_token(token)?;
+    let url = match parsed["ws_path"].as_str() {
+        Some(path) => url.with_ws_path(path)?,
+        None => url,
+    };
+    Ok((url, token.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_and_links_are_recognised_as_people_paste_them() {
+        for code in ["482-917", "482917", "482 917"] {
+            assert!(is_pair_code(code), "{code}");
+        }
+        for other in ["48291", "4829170", "relay.example.com", "482-91a"] {
+            assert!(!is_pair_code(other), "{other}");
+        }
+        let link = "skymux://pair?relay=r.example%3A8443&code=482917";
+        let (url, code) = parse_pair_link(link).unwrap().unwrap();
+        assert_eq!(url.ws_url(), "wss://r.example:8443/mux");
+        assert_eq!(code, "482917");
+        assert!(parse_pair_link("relay.example.com").unwrap().is_none());
+        // What the shell leaves when the link isn't quoted.
+        let err = parse_pair_link("skymux://pair?relay=r.example").unwrap_err();
+        assert!(err.to_string().contains("quotes"), "{err}");
+    }
 }

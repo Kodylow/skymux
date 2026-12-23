@@ -2,378 +2,644 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>SkyMux Flight Deck — Live Telemetry</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SkyMux dashboard</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b7268'/%3E%3Cpath d='M7 20l18-9-6 14-4-6z' fill='%23fff'/%3E%3C/svg%3E" />
 <style>
-  :root {
-    --bg: #070b16;
-    --panel: #0f1629;
-    --panel2: #141d35;
-    --border: #223052;
-    --text: #e8eefc;
-    --muted: #8b9cc4;
-    --teal: #2dd4bf;
-    --blue: #60a5fa;
-    --amber: #fbbf24;
-    --green: #34d399;
-    --red: #f87171;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: radial-gradient(circle at top right, #101b38 0%, var(--bg) 55%);
-    color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
-    padding: 24px 20px 48px;
-  }
-  .wrap { max-width: 1120px; margin: 0 auto; }
-  header {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 16px;
-    margin-bottom: 20px;
-  }
-  .brand { display: flex; align-items: center; gap: 12px; }
-  .dot {
-    width: 12px; height: 12px; border-radius: 50%;
-    background: var(--green);
-    box-shadow: 0 0 14px var(--green);
-  }
-  h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
-  .sub { font-size: 13px; color: var(--muted); }
-  .pill-row { display: flex; gap: 8px; flex-wrap: wrap; }
-  .pill {
-    font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em;
-    padding: 4px 10px; border-radius: 999px;
-    border: 1px solid var(--border); background: var(--panel);
-    color: var(--teal);
-  }
-  .kpis {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-    gap: 12px;
-    margin-bottom: 18px;
-  }
-  .kpi {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 14px 16px;
-  }
-  .kpi .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-  .kpi .val { font-size: 26px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
-  .kpi .hint { font-size: 12px; color: var(--muted); margin-top: 2px; }
-  .teal { color: var(--teal); }
-  .blue { color: var(--blue); }
-  .green { color: var(--green); }
-  .amber { color: var(--amber); }
-  .grid2 { display: grid; grid-template-columns: 1.5fr 1fr; gap: 16px; margin-bottom: 18px; }
-  @media (max-width: 860px) { .grid2 { grid-template-columns: 1fr; } }
-  .card {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 18px;
-  }
-  .card h2 {
-    margin: 0 0 12px;
-    font-size: 14px;
-    text-transform: uppercase;
-    letter-spacing: 0.07em;
-    color: var(--muted);
-  }
-  canvas { width: 100%; height: 150px; display: block; background: #091022; border-radius: 8px; }
-  .matrix {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-    gap: 10px;
-  }
-  .carrier {
-    background: var(--panel2);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 10px 12px;
-    transition: border-color 0.2s;
-  }
-  .carrier.healthy { border-color: rgba(52, 211, 153, 0.35); }
-  .carrier.dead { border-color: rgba(248, 113, 113, 0.65); opacity: 0.6; }
-  .c-head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 13px; }
-  .c-led { width: 8px; height: 8px; border-radius: 50%; }
-  .c-led.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
-  .c-led.bad { background: var(--red); }
-  .c-rtt { font-size: 18px; font-weight: 700; margin: 4px 0 6px; font-variant-numeric: tabular-nums; }
-  .bar-bg { height: 5px; background: #0a1020; border-radius: 3px; overflow: hidden; margin-bottom: 6px; }
-  .bar-fg { height: 100%; background: linear-gradient(90deg, var(--teal), var(--blue)); transition: width 0.3s; }
-  .c-meta { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; }
-  .stat-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; gap: 12px; align-items: center; flex-wrap: wrap; }
-  .stat-row:last-child { border-bottom: none; }
-  .lan-badge {
-    display: inline-block;
-    font-size: 11px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    padding: 3px 9px;
-    border-radius: 999px;
-    border: 1px solid rgba(52, 211, 153, 0.45);
-    background: rgba(52, 211, 153, 0.12);
-    color: var(--green);
-    margin-left: 8px;
-    vertical-align: middle;
-  }
-  .lan-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .lan-code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12px;
-    background: #090f1d;
-    border: 1px solid #1e293b;
-    border-radius: 6px;
-    padding: 5px 9px;
-    color: var(--teal);
-    word-break: break-all;
-  }
-  .btn-sm {
-    background: #1e293b;
-    color: #e8eefc;
-    border: 1px solid #334155;
-    border-radius: 6px;
-    padding: 5px 10px;
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .btn-sm.primary { background: #0f766e; border-color: #14b8a6; color: #fff; }
-  .lan-steps {
-    margin-top: 12px;
-    padding: 12px;
-    background: var(--panel2);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    font-size: 12px;
-    color: var(--muted);
-    line-height: 1.55;
-  }
-  .lan-steps strong { color: var(--text); }
-  .lan-steps code { color: var(--blue); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+/* SkyMux tokens. Generated by build_tokens.py: paste into each page, since every page ships as one file. */
+:root {
+  color-scheme: light dark;
+  --bg: #f4f7fa;
+  --surface: #ffffff;
+  --surface-2: #e9eef4;
+  --ink: #0f1b2d;
+  --ink-muted: #4b5b70;
+  --line: #d5dde6;
+  --control-line: #6f7f93;
+  --accent: #0b7268;
+  --on-accent: #ffffff;
+  --accent-soft: #ddf3ef;
+  --caution: #8a5200;
+  --caution-soft: #fff1d9;
+  --danger: #b3261e;
+  --danger-soft: #fce8e6;
+  --space-4: 4px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-24: 24px;
+  --space-32: 32px;
+  --space-48: 48px;
+  --radius-control: 12px;
+  --radius-card: 20px;
+  --radius-pill: 999px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --fast: 120ms;
+  --base: 200ms;
+  --slow: 320ms;
+  --ease: cubic-bezier(.2,0,0,1);
+}
+@media (prefers-color-scheme: dark) {
+:root {
+  --bg: #090d16;
+  --surface: #111a2e;
+  --surface-2: #1b2740;
+  --ink: #f8fafc;
+  --ink-muted: #a3b1c6;
+  --line: #24324b;
+  --control-line: #7285a0;
+  --accent: #2dd4bf;
+  --on-accent: #06231f;
+  --accent-soft: #10312f;
+  --caution: #fbbf24;
+  --caution-soft: #33270f;
+  --danger: #fca5a5;
+  --danger-soft: #3a1a1e;
+}
+}
+@media (prefers-reduced-motion: reduce) {
+:root { --fast: 0ms; --base: 0ms; --slow: 0ms; }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 400 16px/24px var(--font); -webkit-text-size-adjust: 100%;
+}
+.page { max-width: 1080px; margin: 0 auto; padding: var(--space-16) var(--space-24) var(--space-48); }
+header { display: flex; align-items: center; min-height: 44px; font-weight: 700; font-size: 20px; }
+.layout { display: grid; gap: var(--space-24); max-width: 480px; margin: 0 auto; }
+.column { display: grid; gap: var(--space-24); align-content: start; min-width: 0; }
+@media (min-width: 960px) {
+  .layout.with-details { max-width: none; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
+}
+h1, h2, h3, p, dl, dd, ol { margin: 0; }
+h1 { font-size: 28px; line-height: 34px; font-weight: 700; text-wrap: balance; }
+h2 { font-size: 20px; line-height: 26px; font-weight: 600; }
+h3 { font-size: 16px; line-height: 24px; font-weight: 600; }
+.muted { color: var(--ink-muted); }
+.small { font-size: 14px; line-height: 20px; }
+.num { font-variant-numeric: tabular-nums; }
+code { font: 14px/20px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+
+.state { text-align: center; padding: var(--space-24) 0 var(--space-8); }
+.state-icon {
+  width: 72px; height: 72px; margin: 0 auto var(--space-16); border-radius: var(--radius-pill);
+  display: grid; place-items: center; background: var(--surface-2); color: var(--ink-muted);
+  transition: background var(--base) var(--ease), color var(--base) var(--ease);
+}
+.state-icon svg { width: 36px; height: 36px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.state p { margin-top: var(--space-4); }
+[data-tone="accent"] .state-icon { background: var(--accent); color: var(--on-accent); }
+[data-tone="caution"] .state-icon { background: var(--caution-soft); color: var(--caution); }
+[data-tone="danger"] .state-icon { background: var(--danger-soft); color: var(--danger); }
+.moving .state-icon { animation: breathe 1.6s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .moving .state-icon { animation: none; } }
+
+.card { background: var(--surface); border-radius: var(--radius-card); padding: var(--space-16); }
+.stack { display: grid; gap: var(--space-12); }
+.message { border-radius: var(--radius-control); padding: var(--space-12) var(--space-16); background: var(--caution-soft); }
+.message p + p { margin-top: var(--space-8); }
+.message.danger { background: var(--danger-soft); }
+
+button, input { font: inherit; color: inherit; }
+button {
+  min-height: 44px; padding: 0 var(--space-16); border: 0; border-radius: var(--radius-control);
+  background: var(--surface-2); font-weight: 600; cursor: pointer;
+  transition: opacity var(--fast) var(--ease);
+}
+button:hover { opacity: .88; }
+button:active { opacity: .7; }
+button.main, button.wide { width: 100%; min-height: 52px; }
+button.main { background: var(--accent); color: var(--on-accent); }
+button[aria-pressed="true"] { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); }
+input {
+  width: 100%; min-height: 48px; padding: 0 var(--space-12); background: var(--surface-2);
+  border: 1px solid var(--control-line); border-radius: var(--radius-control);
+}
+label { display: block; font-weight: 600; margin-bottom: var(--space-4); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.buttons { display: flex; flex-wrap: wrap; gap: var(--space-8); }
+
+.bars { display: grid; gap: var(--space-12); }
+.bar-label { display: flex; justify-content: space-between; gap: var(--space-12); }
+.bar-label strong { font-weight: 600; }
+.track { height: 12px; margin-top: var(--space-4); }
+.fill { height: 100%; min-width: 4px; border-radius: 0 4px 4px 0; background: var(--control-line); transition: width var(--slow) var(--ease); }
+.fill.ours { background: var(--accent); }
+
+details > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-12);
+  min-height: 44px; margin: calc(-1 * var(--space-8)) 0; cursor: pointer; list-style: none; border-radius: var(--space-8);
+}
+summary::-webkit-details-marker { display: none; }
+summary::after {
+  content: ""; width: 8px; height: 8px; flex: none; margin-right: 4px; border: solid var(--ink-muted); border-width: 0 2px 2px 0;
+  transform: rotate(45deg) translate(-2px, -2px); transition: transform var(--base) var(--ease);
+}
+details[open] > summary::after { transform: rotate(225deg) translate(-2px, -2px); }
+details > .stack { padding-top: var(--space-16); gap: var(--space-24); }
+
+.rows > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-16); padding: 10px 0; border-bottom: 1px solid var(--line); }
+.rows > div:last-child { border-bottom: 0; }
+.rows dt { color: var(--ink-muted); }
+.rows dd { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.rows.copyable > div { flex-wrap: nowrap; padding: var(--space-8) 0; }
+.rows.copyable dl, .rows.copyable .value { min-width: 0; }
+.rows.copyable .value { display: grid; }
+.rows.copyable .buttons { flex-wrap: nowrap; flex: none; }
+
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: var(--space-8) 0 var(--space-8) var(--space-8); border-bottom: 1px solid var(--line); font-size: 14px; line-height: 20px; }
+th { font-weight: 400; color: var(--ink-muted); }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+tr:last-child td { border-bottom: 0; }
+
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; height: 132px; overflow: visible; touch-action: pan-y; }
+.chart .grid { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.chart .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.chart .cross { stroke: var(--control-line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.chart-axis { display: flex; justify-content: space-between; margin-top: var(--space-4); }
+.chart-max { position: absolute; top: 2px; left: 0; background: var(--surface); padding-right: 6px; }
+.tip { position: absolute; top: 24px; padding: 4px 8px; border-radius: 8px; background: var(--ink); color: var(--bg); pointer-events: none; white-space: nowrap; }
+.events { list-style: none; padding: 0; display: grid; gap: var(--space-8); }
+.events li > span { flex: none; }
+.events li { display: flex; justify-content: space-between; gap: var(--space-16); }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (forced-colors: active) {
+  .fill, .state-icon { forced-color-adjust: none; }
+  .card { border: 1px solid CanvasText; }
+}
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <div class="brand">
-      <div class="dot" id="liveDot"></div>
-      <div>
-        <h1>SkyMux Flight Deck</h1>
-        <div class="sub" id="relayInfo">Connecting to local SkyMux daemon...</div>
+<div class="page">
+  <header>SkyMux</header>
+  <main class="layout" id="layout">
+    <div class="column">
+      <section class="state" id="state" data-tone="off">
+        <div class="state-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path id="stateIcon" d="" /></svg></div>
+        <div role="status">
+          <h1 id="stateTitle">Checking…</h1>
+          <p class="muted" id="stateText">Asking SkyMux how it’s doing.</p>
+        </div>
+      </section>
+
+      <div class="message" id="helpCard" hidden>
+        <p id="helpCause"></p>
+        <p id="helpBypass">Pages sent through SkyMux won’t load until it’s back. To browse without it, turn off its proxy in your network settings.</p>
       </div>
-    </div>
-    <div class="pill-row">
-      <span class="pill">mTLS 1.3 Pool</span>
-      <span class="pill">Dual-Carrier Race</span>
-      <span class="pill">1-RTT Zstd Edge</span>
-      <span class="pill">E2E TLS Preserved</span>
-    </div>
-  </header>
 
-  <div class="kpis">
-    <div class="kpi">
-      <div class="lbl">Live Carriers</div>
-      <div class="val green" id="kCarriers">—</div>
-      <div class="hint" id="kHealthy">healthy pool</div>
-    </div>
-    <div class="kpi">
-      <div class="lbl">Carrier EWMA RTT</div>
-      <div class="val teal" id="kRtt">—</div>
-      <div class="hint">satellite link baseline</div>
-    </div>
-    <div class="kpi">
-      <div class="lbl">Streams Opened</div>
-      <div class="val blue" id="kStreams">0</div>
-      <div class="hint" id="kEdge">0 1-RTT edge calls</div>
-    </div>
-    <div class="kpi">
-      <div class="lbl">Race Wins / Evictions</div>
-      <div class="val amber" id="kRace">0 / 0</div>
-      <div class="hint">hedged wins / blackholes</div>
-    </div>
-    <div class="kpi">
-      <div class="lbl">Zstd Wire Savings</div>
-      <div class="val teal" id="kZstd">—</div>
-      <div class="hint" id="kZstdBytes">0 KB raw → 0 KB wire</div>
-    </div>
-  </div>
+      <form class="card stack" id="authCard" hidden novalidate>
+        <div>
+          <label for="authTokenInput">Control token</label>
+          <input id="authTokenInput" type="password" autocomplete="current-password" spellcheck="false" aria-describedby="authMsg" />
+        </div>
+        <p class="small muted" id="authMsg" role="alert"></p>
+        <button class="main" type="submit">Unlock</button>
+      </form>
 
-  <div class="grid2">
-    <div class="card">
-      <h2>Live Carrier Pool EWMA RTT (ms)</h2>
-      <canvas id="spark" width="600" height="150"></canvas>
-    </div>
-    <div class="card">
-      <h2>Engine Telemetry</h2>
-      <div class="stat-row"><span>0-RTT Pipelined Open</span><strong id="fOpt">—</strong></div>
-      <div class="stat-row"><span>Interactive Priority Mux</span><strong id="fPrio">—</strong></div>
-      <div class="stat-row"><span>Blackhole Watchdog + Race</span><strong id="fWatch">—</strong></div>
-      <div class="stat-row"><span>Bytes TX / RX</span><strong id="fBytes">—</strong></div>
-      <div class="stat-row"><span>OS Congestion Control</span><strong id="fCc">—</strong></div>
-    </div>
-  </div>
+      <section class="card stack" id="speedCard" aria-labelledby="speedTitle" hidden>
+        <div>
+          <h2 id="speedTitle" aria-live="polite">Is it helping?</h2>
+          <p class="small muted" id="speedText"></p>
+        </div>
+        <div class="bars" id="speedBars" hidden>
+          <div>
+            <div class="bar-label"><span>Without SkyMux</span><strong class="num" id="directValue"></strong></div>
+            <div class="track"><div class="fill" id="directBar"></div></div>
+          </div>
+          <div>
+            <div class="bar-label"><span>With SkyMux</span><strong class="num" id="skymuxValue"></strong></div>
+            <div class="track"><div class="fill ours" id="skymuxBar"></div></div>
+          </div>
+        </div>
+        <button class="main" type="button" id="speedButton">Check speed</button>
+      </section>
 
-  <div class="card" style="margin-bottom: 18px;">
-    <h2>Warm mTLS 1.3 Carrier Matrix</h2>
-    <div class="matrix" id="matrix"></div>
-  </div>
+      <section class="card" id="savedCard" aria-labelledby="savedTitle" hidden>
+        <h2 id="savedTitle" class="num"></h2>
+        <p class="small muted num" id="savedText"></p>
+      </section>
 
-  <div class="card" id="authCard" style="display:none; margin-bottom: 18px; border-color: rgba(251, 191, 36, 0.55);">
-    <h2>Control Server Authentication Required</h2>
-    <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
-      <input id="authTokenInput" type="password" placeholder="Enter control bearer token" style="flex:1; min-width:220px; background:#090f1d; color:#e8eefc; border:1px solid #334155; border-radius:8px; padding:9px 12px; font-family:ui-monospace,monospace; font-size:13px;" />
-      <button onclick="saveAuthToken()" style="background:#2563eb;color:#fff;border:none;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;">Unlock</button>
+      <details class="card" id="setupCard" hidden>
+        <summary><h2>Set up a device</h2></summary>
+        <div class="stack">
+          <section id="localSetup" class="stack">
+            <div>
+              <h3>This computer</h3>
+              <p class="small muted" id="localHint"></p>
+            </div>
+            <div class="rows copyable" id="localRows"></div>
+          </section>
+          <section id="shareOff">
+            <h3>Phones and other computers</h3>
+            <p class="small muted">They can’t reach SkyMux yet. To share it over the cabin Wi‑Fi, restart SkyMux with <code>--lan-share</code>.</p>
+          </section>
+          <section id="lanShareCard" class="stack" hidden>
+            <div>
+              <h3>Phones and other computers</h3>
+              <p class="small muted" id="lanAuthNote"></p>
+            </div>
+            <div>
+              <label for="lanHostInput">This computer’s Wi‑Fi address</label>
+              <input id="lanHostInput" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="192.168.x.x" aria-describedby="lanHostHint" />
+              <p class="small muted" id="lanHostHint"></p>
+            </div>
+            <div class="buttons" id="lanHostCandidates" role="group" aria-label="Detected addresses" hidden></div>
+            <div class="rows copyable" id="lanRows"></div>
+            <div>
+              <h3>iPhone and iPad</h3>
+              <p class="small muted">Settings, Wi‑Fi, the info button beside the network, Configure Proxy, Manual. Turn on Authentication.</p>
+            </div>
+            <div>
+              <h3>Android</h3>
+              <p class="small muted">Settings, Wi‑Fi, the cabin network, Edit, Proxy, Manual. Sign in when asked.</p>
+            </div>
+          </section>
+        </div>
+      </details>
     </div>
-    <div id="authMsg" style="font-size:12px; color:#fbbf24; margin-top:8px;">This control server requires a Bearer token for telemetry and diagnostics.</div>
-  </div>
 
-  <div class="card" id="lanShareCard" style="display:none; margin-bottom: 18px; border-color: rgba(45, 212, 191, 0.45);">
-    <h2>Cabin Wi-Fi LAN Proxy Sharing <span class="lan-badge" id="lanAuthBadge">Proxy Auth Active</span></h2>
-    <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
-      <label for="lanHostInput" style="font-size:12px; color:var(--muted);">Cabin Wi-Fi Host / IP:</label>
-      <input id="lanHostInput" type="text" oninput="onLanHostInput()" placeholder="192.168.x.x" style="min-width:190px; background:#090f1d; color:#e8eefc; border:1px solid #334155; border-radius:8px; padding:6px 10px; font-family:ui-monospace,monospace; font-size:13px;" />
-      <div id="lanHostCandidates" style="display:none; gap:6px; flex-wrap:wrap; align-items:center;"></div>
-      <span id="lanHostHint" style="font-size:12px; color:var(--amber);"></span>
+    <div class="column" id="detailsColumn" hidden>
+      <details class="card" id="detailsCard">
+        <summary><h2>Details</h2></summary>
+        <div class="stack">
+          <section id="delaySection">
+            <div class="bar-label"><h3>Delay to the server</h3><strong class="num" id="delayNow"></strong></div>
+            <div class="chart" id="chart">
+              <svg id="chartSvg" viewBox="0 0 600 132" preserveAspectRatio="none" role="img" aria-label="Delay to the server"></svg>
+              <span class="chart-max small muted num" id="chartMax"></span>
+              <span class="tip small num" id="chartTip" hidden></span>
+            </div>
+            <div class="chart-axis small muted num"><span id="chartStart"></span><span>Now</span></div>
+          </section>
+          <dl class="rows" id="factRows"></dl>
+          <section id="connections">
+            <h3>Connections</h3>
+            <table>
+              <thead><tr><th scope="col">Connection</th><th scope="col">State</th><th scope="col">Delay</th><th scope="col">Requests</th></tr></thead>
+              <tbody id="connectionRows"></tbody>
+            </table>
+          </section>
+          <section id="eventsSection" hidden>
+            <h3>Recent events</h3>
+            <ul class="events small" id="eventList"></ul>
+          </section>
+          <section class="stack" id="reportSection">
+            <div>
+              <h3>Report a problem</h3>
+              <p class="small muted">Server addresses and passwords are removed from the report.</p>
+            </div>
+            <div class="buttons">
+              <button type="button" id="copyReport">Copy report</button>
+              <button type="button" id="downloadReport">Download report</button>
+            </div>
+          </section>
+        </div>
+      </details>
     </div>
-    <div class="stat-row">
-      <span>SOCKS5 Proxy (<code>socks5h</code>)</span>
-      <div class="lan-controls">
-        <code class="lan-code" id="lanSocksVal">—</code>
-        <button class="btn-sm primary" type="button" onclick="copyLanField('socks')">Copy SOCKS5 URL</button>
-      </div>
-    </div>
-    <div class="stat-row">
-      <span>HTTP / HTTPS Proxy (<code>CONNECT</code>)</span>
-      <div class="lan-controls">
-        <code class="lan-code" id="lanHttpVal">—</code>
-        <button class="btn-sm primary" type="button" onclick="copyLanField('http')">Copy HTTP URL</button>
-      </div>
-    </div>
-    <div class="stat-row" id="lanUserRow">
-      <span>Proxy Username</span>
-      <div class="lan-controls">
-        <code class="lan-code" id="lanUserVal">—</code>
-        <button class="btn-sm" type="button" onclick="copyLanField('user')">Copy</button>
-      </div>
-    </div>
-    <div class="stat-row" id="lanPassRow">
-      <span>Session Proxy Password</span>
-      <div class="lan-controls">
-        <code class="lan-code" id="lanPassVal">••••••••••••••••</code>
-        <button class="btn-sm" type="button" id="btnToggleLanPass" onclick="toggleLanPassword()">Show</button>
-        <button class="btn-sm" type="button" onclick="copyLanField('pass')">Copy</button>
-      </div>
-    </div>
-    <div id="lanCopyStatus" style="font-size:12px; color:var(--teal); margin-top:8px; min-height:16px;"></div>
-    <div class="lan-steps">
-      <div><strong>iPhone / iPad (iOS):</strong> Settings &rarr; Wi-Fi &rarr; tap <code>(i)</code> &rarr; Configure Proxy &rarr; <strong>Manual</strong> &rarr; Server <code id="stepIosHost">192.168.x.x</code>, Port <code id="stepIosPort">8080</code>, enable <strong>Authentication</strong>, and enter the Username &amp; Password above.</div>
-      <div style="margin-top:6px;"><strong>Android:</strong> Settings &rarr; Wi-Fi &rarr; cabin network &rarr; Edit &rarr; Proxy: <strong>Manual</strong> &rarr; Hostname <code id="stepAndHost">192.168.x.x</code>, Port <code id="stepAndPort">8080</code> (sign in with Username &amp; Password when prompted).</div>
-      <div style="margin-top:6px;"><strong>Second Laptop (macOS / Windows / CLI):</strong> Configure SOCKS5 (<code id="stepLapSocks">192.168.x.x:1080</code>) or HTTP (<code id="stepLapHttp">192.168.x.x:8080</code>) with Authentication, or test with <code id="stepCurl">curl -x http://... https://1.1.1.1/cdn-cgi/trace</code>.</div>
-    </div>
-  </div>
-
-  <div class="card" style="margin-bottom: 18px;">
-    <h2>Baseline vs SkyMux — Live A/B Proof &amp; Flight Recorder</h2>
-    <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
-      <button id="btnProbe" onclick="runAbProbe()" style="background:#2563eb;color:#fff;border:none;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;">Run Live A/B Proof (3x interleaved)</button>
-      <button id="btnCopyBundle" onclick="copyBundle()" style="background:#0f766e;color:#fff;border:none;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;">Copy Proof &amp; Logs JSON</button>
-      <a href="/diagnostics/bundle" id="btnDownloadBundle" onclick="return downloadBundle(event)" download="skymux-diagnostics.json" style="background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:8px;padding:9px 14px;font-weight:600;text-decoration:none;">Download JSON</a>
-    </div>
-    <div id="probeOut" style="font-family:ui-monospace,monospace;font-size:12px;color:#cbd5e1;background:#090f1d;border:1px solid #1e293b;border-radius:8px;padding:10px;white-space:pre-wrap;">Click "Run Live A/B Proof" to compare Direct Baseline vs SkyMux SOCKS5 vs SkyMux 1-RTT Edge on your current network.</div>
-  </div>
-
-  <div class="card">
-    <h2>Mobile &amp; Cross-Platform Pairing (Android &middot; iOS &middot; Laptop)</h2>
-    <div class="stat-row">
-      <span>Universal Auto-Proxy PAC (auto-bypasses airline captive portals)</span>
-      <strong><a href="/proxy.pac" style="color: var(--teal); text-decoration: none;" id="pacUrl">/proxy.pac</a></strong>
-    </div>
-    <div class="stat-row">
-      <span>Android (Standalone in Termux or Wi-Fi Proxy)</span>
-      <strong style="color: var(--blue);">Wi-Fi &rarr; Proxy &rarr; Proxy Auto-Config &rarr; <code id="pacHint1"></code></strong>
-    </div>
-    <div class="stat-row">
-      <span>iOS (iPhone / iPad)</span>
-      <strong style="color: var(--blue);">Wi-Fi &rarr; Configure Proxy &rarr; Automatic &rarr; <code id="pacHint2"></code></strong>
-    </div>
-    <div class="stat-row">
-      <span>Native Mobile Engine (C-ABI / JNI / XCFramework)</span>
-      <strong style="color: var(--green);"><code>skymux-ffi</code> (Android <code>VpnService.setHttpProxy</code> + iOS <code>NEPacketTunnelProvider</code>)</strong>
-    </div>
-  </div>
+  </main>
+  <div class="visually-hidden" id="announcer" role="status"></div>
 </div>
 
 <script>
-const pacFull = window.location.origin + "/proxy.pac";
-document.getElementById("pacUrl").textContent = pacFull;
-document.getElementById("pacHint1").textContent = pacFull;
-document.getElementById("pacHint2").textContent = pacFull;
-const rttHistory = [];
-const MAX_PTS = 80;
+"use strict";
+const POLL_MS = 1000;
+const REQUEST_TIMEOUT_MS = 5000;
+const RECONNECTING_AFTER_MS = 2000;
+const FAILED_AFTER_MS = 10000;
+const REPORT_REFRESH_MS = 15000;
+const HISTORY = 60;
+const TOKEN_KEY = "skymux_control_token";
+const $ = (id) => document.getElementById(id);
+
+const ICONS = {
+  on: "M5 12.5l4.5 4.5L19 7.5",
+  boost: "M13 3L5 13.5h6L10 21l8-10.5h-6z",
+  wait: "M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z",
+  off: "M12 3v8M7 6.5a7.5 7.5 0 1 0 10 0",
+  failed: "M12 8v5M12 16.5v.01M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z",
+  lock: "M7 11V8a5 5 0 0 1 10 0v3M6 11h12v9H6z",
+};
+
+let latest = null;          // last good /status answer
+let report = null;          // last good /diagnostics/bundle answer
+let reportFetchedAt = 0;
+let reportDenied = false;
+let latestProbe = null;
+let speedProblem = "";
+let checkingSpeed = false;
+let everHealthy = false;
+let noConnectionSince = 0;
+let failedPolls = 0;
+let lastSignature = "";
+const delays = [];          // { at, ms } where ms is null while nothing is connected
+
 let lanShareCreds = null;
 let lanShareLoading = false;
 let lanPassVisible = false;
 let lanDetectedIps = [];
 let lanHostUserEdited = false;
+let pacAvailable = false;
 
-function isLoopbackHost(h) {
-  const clean = (h || "").toLowerCase().replace(/^\[|\]$/g, "");
-  return clean === "localhost" || clean === "127.0.0.1" || clean === "::1" || clean.startsWith("127.");
+/* ---------- small helpers ---------- */
+
+function setText(id, text) {
+  const el = $(id);
+  if (el.textContent !== text) el.textContent = text;
 }
 
-function formatHostForUrl(h) {
-  const clean = (h || "").trim();
-  if (!clean) return "<this-device-lan-ip>";
-  if (clean.includes(":") && !clean.startsWith("[")) return "[" + clean + "]";
-  return clean;
+function make(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
 }
 
-function normalizeLanIps(list) {
-  if (!Array.isArray(list)) return [];
-  const out = [];
-  for (const item of list) {
-    if (typeof item === "string") {
-      const trimmed = item.trim();
-      if (trimmed && !out.includes(trimmed)) {
-        out.push(trimmed);
-      }
-    }
+function formatBytes(value) {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let n = Number(value) || 0;
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i += 1; }
+  return (i === 0 || n >= 100 ? Math.round(n) : n.toFixed(1)) + " " + units[i];
+}
+
+function formatMs(value) {
+  return value >= 1000 ? (value / 1000).toFixed(2) + " s" : Math.round(value) + " ms";
+}
+
+function formatAge(unixMs) {
+  const minutes = Math.floor((Date.now() - unixMs) / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return minutes + " min ago";
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? hours + " h ago" : Math.floor(hours / 24) + " d ago";
+}
+
+function formatDuration(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 1) return "less than a minute";
+  if (minutes < 60) return minutes + " min";
+  return Math.floor(minutes / 60) + " h " + (minutes % 60) + " min";
+}
+
+function authHeaders() {
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  return token ? { Authorization: "Bearer " + token } : {};
+}
+
+async function request(path, options = {}) {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), options.timeoutMs || REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(path, {
+      method: options.method || "GET", cache: "no-store", headers: authHeaders(), signal: abort.signal,
+    });
+    const body = await response.text();
+    return { ok: response.ok, status: response.status, retryAfter: Number(response.headers.get("Retry-After")) || 0, body };
+  } finally {
+    clearTimeout(timer);
   }
-  return out;
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (_) {
+    // Browsers only offer the clipboard API on HTTPS and localhost.
+    const area = make("textarea");
+    area.value = text;
+    area.className = "visually-hidden";
+    document.body.appendChild(area);
+    area.select();
+    const copied = document.execCommand("copy");
+    area.remove();
+    return copied;
+  }
+}
+
+function flash(button, text) {
+  const original = button.dataset.label || button.textContent;
+  button.dataset.label = original;
+  button.textContent = text;
+  setText("announcer", text);
+  clearTimeout(button.flashTimer);
+  button.flashTimer = setTimeout(() => {
+    button.textContent = original;
+    setText("announcer", "");
+  }, 2000);
+}
+
+function copyRow(label, value, copyValue, extraButton) {
+  const row = make("div");
+  const text = make("div", "value");
+  text.append(make("span", "small muted", label), make("code", "", value));
+  const buttons = make("div", "buttons");
+  if (extraButton) buttons.append(extraButton);
+  const copy = make("button", "", "Copy");
+  copy.type = "button";
+  copy.setAttribute("aria-label", "Copy " + label);
+  copy.addEventListener("click", async () => {
+    flash(copy, (await copyText(copyValue)) ? "Copied" : "Copy failed");
+  });
+  buttons.append(copy);
+  row.append(text, buttons);
+  return row;
+}
+
+/* ---------- the one state ---------- */
+
+function showState(state) {
+  $("state").dataset.tone = state.tone;
+  $("state").classList.toggle("moving", Boolean(state.moving));
+  $("stateIcon").setAttribute("d", ICONS[state.icon]);
+  setText("stateTitle", state.title);
+  setText("stateText", state.text);
+  document.title = state.title + " · SkyMux";
+  $("helpCard").hidden = !state.help;
+  $("helpCard").classList.toggle("danger", state.tone === "danger");
+  if (state.help) setText("helpCause", state.help);
+  $("authCard").hidden = !state.locked;
+  $("speedCard").hidden = !state.running;
+  if (!state.running) $("savedCard").hidden = true;
+  $("setupCard").hidden = !(state.running && canSetUpDevices());
+  const hasDetails = Boolean(latest) && !state.locked && !state.isPrivate;
+  $("detailsColumn").hidden = !hasDetails;
+  $("layout").classList.toggle("with-details", hasDetails);
+}
+
+function explainFailure() {
+  const events = report ? report.events : [];
+  const last = events.filter((e) => e.kind === "carrier_disconnect").pop();
+  const detail = last ? last.detail.toLowerCase() : "";
+  if (/refused/.test(detail)) return "The server refused the connection. It may not be running.";
+  if (/certificate|tls|handshake|unknownissuer/.test(detail)) return "The server and this device don’t trust each other. Connect your server again.";
+  if (/401|403|unauthorized|forbidden/.test(detail)) return "The server didn’t accept this device. Check your pass code or token.";
+  if (/lookup|resolve|dns/.test(detail)) return "The server’s address couldn’t be found. If the Wi‑Fi has a sign-in page, finish that first.";
+  if (/timed out|timeout|unreachable/.test(detail)) return "The server didn’t answer. If the Wi‑Fi has a sign-in page, finish that first.";
+  return "If the Wi‑Fi has a sign-in page, finish that first.";
+}
+
+function stateFromStatus(m) {
+  if (m.healthy_carriers > 0) {
+    everHealthy = true;
+    noConnectionSince = 0;
+    if (m.total_streams_opened + m.edge_requests === 0) {
+      return { tone: "accent", icon: "boost", title: "On with Boost", text: "Nothing is using it yet. Set up a device.", running: true, idle: true };
+    }
+    const thin = m.healthy_carriers * 2 < m.target_carriers;
+    return {
+      tone: "accent", icon: "boost", title: "On with Boost", running: true,
+      text: thin ? "Some connections dropped. SkyMux is reopening them." : "Using several connections at once.",
+    };
+  }
+  const now = Date.now();
+  if (!noConnectionSince) noConnectionSince = now;
+  const downFor = now - noConnectionSince;
+  const downSinceStart = !everHealthy && report && report.uptime_secs * 1000 > FAILED_AFTER_MS;
+  if (downFor > FAILED_AFTER_MS || downSinceStart) {
+    return { tone: "danger", icon: "failed", title: "Couldn’t connect", text: "Check the Wi‑Fi. SkyMux keeps trying.", help: explainFailure() };
+  }
+  if (!everHealthy) {
+    return { tone: "accent", icon: "wait", title: "Connecting…", text: "This can take a few seconds.", moving: true };
+  }
+  if (downFor < RECONNECTING_AFTER_MS) return null;
+  return { tone: "caution", icon: "wait", title: "Reconnecting…", text: "The connection dropped. No need to do anything.", moving: true };
+}
+
+/* ---------- is it helping ---------- */
+
+/** True when every try brought back a whole page. A try can end early and still count as ok, so sizes are compared too. */
+function loadedFully(mode, others) {
+  const perTry = (m) => (m && m.ok > 0 ? m.bytes / m.ok : 0);
+  return Boolean(mode) && mode.ok > 0 && mode.ok === mode.total && mode.p50_ms > 0 && mode.bytes > 0
+    && others.every((other) => perTry(mode) >= perTry(other) * 0.9);
+}
+
+function renderSpeed() {
+  if (checkingSpeed) return;
+  setText("speedButton", latestProbe ? "Check again" : "Check speed");
+  $("speedButton").className = latestProbe ? "wide" : "main";
+  if (!latestProbe) {
+    $("speedBars").hidden = true;
+    setText("speedTitle", "Is it helping?");
+    setText("speedText", speedProblem || "Load a tiny page with and without SkyMux to find out. Takes up to 30 seconds.");
+    return;
+  }
+  const direct = latestProbe.baseline_direct;
+  const ours = latestProbe.skymux_socks_e2e;
+  const when = formatAge(latestProbe.ts_unix_ms);
+  const directLoaded = loadedFully(direct, [ours]);
+  const oursLoaded = loadedFully(ours, [direct]);
+  const complete = directLoaded && oursLoaded;
+  $("speedBars").hidden = !complete;
+  if (!complete) {
+    const where = oursLoaded ? "without SkyMux" : directLoaded ? "with SkyMux" : "with or without SkyMux";
+    setText("speedTitle", "The comparison couldn’t be completed");
+    setText("speedText", speedProblem || "The test page didn’t fully load " + where + ", " + when + ".");
+    return;
+  }
+  const ratio = direct.p50_ms / ours.p50_ms;
+  setText("speedTitle", ratio >= 1.1
+    ? "Pages start " + ratio.toFixed(1) + "× sooner with SkyMux"
+    : "SkyMux isn’t helping on this Wi‑Fi right now");
+  setText("speedText", speedProblem || "Middle result of " + latestProbe.rounds + " tries, " + when + ".");
+  const slowest = Math.max(direct.p50_ms, ours.p50_ms);
+  for (const [name, mode] of [["direct", direct], ["skymux", ours]]) {
+    setText(name + "Value", formatMs(mode.p50_ms));
+    $(name + "Bar").style.width = (mode.p50_ms / slowest) * 100 + "%";
+  }
+}
+
+async function checkSpeed() {
+  if (checkingSpeed) return;
+  checkingSpeed = true;
+  setText("speedButton", "Checking…");
+  $("speedButton").setAttribute("aria-disabled", "true");
+  speedProblem = "";
+  try {
+    const r = await request("/diagnostics/probe?rounds=3", { method: "POST", timeoutMs: 40000 });
+    if (r.ok) latestProbe = JSON.parse(r.body);
+    else if (r.status === 401) speedProblem = "Unlock the dashboard first.";
+    else if (r.status === 403) speedProblem = "Speed checks aren’t allowed here.";
+    else if (r.status === 429) speedProblem = "Another check is running. Try again in a few seconds.";
+    else if (r.status === 504) speedProblem = "The check took too long. Try again when the Wi‑Fi is steadier.";
+    else speedProblem = "The check couldn’t finish. Try again.";
+  } catch (_) {
+    speedProblem = "The check couldn’t finish. Try again.";
+  }
+  checkingSpeed = false;
+  $("speedButton").removeAttribute("aria-disabled");
+  renderSpeed();
+  if (!speedProblem) loadReport(true);
+}
+
+function renderSaved(m) {
+  const saved = m.zstd_raw_bytes - m.zstd_wire_bytes;
+  $("savedCard").hidden = saved < 1024;
+  if (saved < 1024) return;
+  setText("savedTitle", formatBytes(saved) + " of data saved");
+  setText("savedText", "Compressed " + formatBytes(m.zstd_raw_bytes) + " down to " + formatBytes(m.zstd_wire_bytes) + " since SkyMux started.");
+}
+
+/* ---------- set up a device ---------- */
+
+function isLoopbackHost(host) {
+  const clean = (host || "").toLowerCase().replace(/^\[|\]$/g, "");
+  return clean === "localhost" || clean === "::1" || clean.startsWith("127.");
+}
+
+function canSetUpDevices() {
+  return isLoopbackHost(location.hostname) || Boolean(latest && latest.lan_share && latest.lan_share.enabled);
+}
+
+function formatHostForUrl(host) {
+  return host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host;
+}
+
+function renderLocalSetup(share) {
+  const local = isLoopbackHost(location.hostname);
+  $("localSetup").hidden = !local;
+  $("shareOff").hidden = share.enabled;
+  if (!local) return;
+  setText("localHint", pacAvailable
+    ? "In your proxy settings, choose automatic setup and paste the setup link. Airline sign-in pages keep working."
+    : "Enter one of these in your proxy settings.");
+  const rows = [];
+  if (pacAvailable) {
+    const link = location.origin + "/proxy.pac";
+    rows.push(copyRow("Setup link (PAC)", link, link));
+  }
+  const http = "127.0.0.1:" + share.http_port;
+  const socks = "127.0.0.1:" + share.socks_port;
+  rows.push(copyRow("HTTP proxy", http, http), copyRow("SOCKS5 proxy", socks, socks));
+  $("localRows").replaceChildren(...rows);
 }
 
 function updateLanDetectedIps(list) {
-  const next = normalizeLanIps(list);
-  const changed = next.length !== lanDetectedIps.length || next.some((v, i) => v !== lanDetectedIps[i]);
+  const next = [...new Set((list || []).filter((ip) => typeof ip === "string" && ip.trim()).map((ip) => ip.trim()))];
+  const changed = next.join() !== lanDetectedIps.join();
   lanDetectedIps = next;
-  if (!lanHostUserEdited && isLoopbackHost(window.location.hostname)) {
-    const input = document.getElementById("lanHostInput");
-    if (input && next.length > 0 && (!input.value.trim() || changed)) {
-      input.value = next[0];
-    }
-  }
   return changed;
 }
 
-function initLanHostInput() {
-  const input = document.getElementById("lanHostInput");
-  if (!input || input.dataset.initialized) return;
-  input.dataset.initialized = "1";
-  const host = window.location.hostname || "";
-  if (host && !isLoopbackHost(host)) {
-    input.value = host;
-  } else if (lanDetectedIps.length > 0) {
-    input.value = lanDetectedIps[0];
-  }
+function currentLanHost() {
+  if (lanHostUserEdited) return $("lanHostInput").value.trim();
+  if (!isLoopbackHost(location.hostname)) return location.hostname;
+  return lanDetectedIps[0] || "";
+}
+
+function lanProxyUrl(scheme, host, port, reveal) {
+  const c = lanShareCreds;
+  const login = c.username && c.password
+    ? encodeURIComponent(c.username) + ":" + (reveal ? encodeURIComponent(c.password) : "••••••••") + "@"
+    : "";
+  return scheme + "://" + login + formatHostForUrl(host) + ":" + port;
 }
 
 function onLanHostInput() {
@@ -381,422 +647,392 @@ function onLanHostInput() {
   renderLanShare();
 }
 
-function selectLanCandidateIp(ip) {
-  const input = document.getElementById("lanHostInput");
-  if (input) {
-    input.value = ip;
+function renderLanShare() {
+  const c = lanShareCreds;
+  $("lanShareCard").hidden = !(c && c.enabled);
+  if (!c || !c.enabled) return;
+  const host = currentLanHost();
+  const input = $("lanHostInput");
+  if (!lanHostUserEdited && input.value !== host) input.value = host;
+  setText("lanAuthNote", c.proxy_auth_enabled
+    ? "Join the same Wi‑Fi, then enter these in its proxy settings."
+    : "Join the same Wi‑Fi, then enter these in its proxy settings. No password is set.");
+  setText("lanHostHint", host ? "" : "Couldn’t detect it. Find it in this computer’s Wi‑Fi settings and enter it here.");
+
+  const candidates = $("lanHostCandidates");
+  candidates.hidden = lanDetectedIps.length < 2;
+  candidates.replaceChildren(...lanDetectedIps.map((ip) => {
+    const button = make("button", "", ip);
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(ip === host));
+    button.addEventListener("click", () => {
+      input.value = ip;
+      onLanHostInput();
+      const again = [...candidates.children].find((b) => b.textContent === ip);
+      if (again) again.focus();
+    });
+    return button;
+  }));
+
+  const rows = [];
+  if (host) rows.push(copyRow("Server", host, host));
+  rows.push(copyRow("Port", String(c.http_port), String(c.http_port)));
+  if (c.username && c.password) {
+    rows.push(copyRow("Username", c.username, c.username));
+    const reveal = make("button", "", lanPassVisible ? "Hide" : "Show");
+    reveal.type = "button";
+    reveal.id = "lanPassToggle";
+    reveal.setAttribute("aria-label", (lanPassVisible ? "Hide" : "Show") + " password");
+    reveal.addEventListener("click", () => {
+      lanPassVisible = !lanPassVisible;
+      renderLanShare();
+      $("lanPassToggle").focus();
+    });
+    rows.push(copyRow("Password", lanPassVisible ? c.password : "••••••••", c.password, reveal));
   }
-  lanHostUserEdited = true;
-  renderLanShare();
-}
-
-function currentLanHost() {
-  const input = document.getElementById("lanHostInput");
-  const typed = input ? input.value.trim() : "";
-  if (typed) return typed;
-  const host = window.location.hostname || "";
-  if (host && !isLoopbackHost(host)) return host;
-  if (!lanHostUserEdited && lanDetectedIps.length > 0) return lanDetectedIps[0];
-  return "<this-device-lan-ip>";
-}
-
-function buildLanProxyUrl(scheme, port, revealPassword) {
-  const host = formatHostForUrl(currentLanHost());
-  if (!lanShareCreds || !lanShareCreds.proxy_auth_enabled || !lanShareCreds.username || !lanShareCreds.password) {
-    return scheme + "://" + host + ":" + port;
+  if (host) {
+    rows.push(copyRow("HTTP address", lanProxyUrl("http", host, c.http_port, lanPassVisible), lanProxyUrl("http", host, c.http_port, true)));
+    rows.push(copyRow("SOCKS5 address", lanProxyUrl("socks5h", host, c.socks_port, lanPassVisible), lanProxyUrl("socks5h", host, c.socks_port, true)));
   }
-  const u = encodeURIComponent(lanShareCreds.username);
-  const p = revealPassword ? encodeURIComponent(lanShareCreds.password) : "••••••••";
-  return scheme + "://" + u + ":" + p + "@" + host + ":" + port;
+  $("lanRows").replaceChildren(...rows);
 }
 
-function clearLanShareState() {
+function clearLanShare() {
   lanShareCreds = null;
-  lanShareLoading = false;
   lanPassVisible = false;
   lanDetectedIps = [];
   lanHostUserEdited = false;
-  const input = document.getElementById("lanHostInput");
-  if (input) {
-    input.value = "";
-    delete input.dataset.initialized;
-  }
-  const candidates = document.getElementById("lanHostCandidates");
-  if (candidates) {
-    candidates.replaceChildren();
-    candidates.style.display = "none";
-  }
-  const card = document.getElementById("lanShareCard");
-  if (card) card.style.display = "none";
+  $("lanHostInput").value = "";
+  $("lanRows").replaceChildren();
+  $("lanShareCard").hidden = true;
 }
 
-function renderLanShare() {
-  const card = document.getElementById("lanShareCard");
-  if (!card || !lanShareCreds || !lanShareCreds.enabled) {
-    if (card) card.style.display = "none";
-    return;
-  }
-  initLanHostInput();
-  card.style.display = "block";
-
-  const host = currentLanHost();
-  const candidates = document.getElementById("lanHostCandidates");
-  if (candidates) {
-    candidates.replaceChildren();
-    if (lanDetectedIps.length > 1) {
-      candidates.style.display = "flex";
-      for (const ip of lanDetectedIps) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = host === ip ? "btn-sm primary" : "btn-sm";
-        btn.textContent = ip;
-        btn.addEventListener("click", () => selectLanCandidateIp(ip));
-        candidates.appendChild(btn);
-      }
-    } else {
-      candidates.style.display = "none";
-    }
-  }
-
-  const hint = document.getElementById("lanHostHint");
-  if (hint) {
-    if (isLoopbackHost(window.location.hostname) && host === "<this-device-lan-ip>") {
-      hint.style.color = "var(--amber)";
-      hint.textContent = "Opened via loopback — no LAN IPv4 detected; enter this device's cabin Wi-Fi IP to copy ready-to-paste peer URLs.";
-    } else if (isLoopbackHost(window.location.hostname) && !lanHostUserEdited && lanDetectedIps.includes(host)) {
-      hint.style.color = "var(--teal)";
-      hint.textContent = "Auto-detected cabin Wi-Fi IP — edit if your peers use a different interface.";
-    } else {
-      hint.textContent = "";
-    }
-  }
-
-  const badge = document.getElementById("lanAuthBadge");
-  if (badge) {
-    badge.textContent = lanShareCreds.proxy_auth_enabled ? "Proxy Auth Active" : "No Proxy Auth";
-  }
-
-  document.getElementById("lanSocksVal").textContent = buildLanProxyUrl("socks5h", lanShareCreds.socks_port, lanPassVisible);
-  document.getElementById("lanHttpVal").textContent = buildLanProxyUrl("http", lanShareCreds.http_port, lanPassVisible);
-
-  const userRow = document.getElementById("lanUserRow");
-  const passRow = document.getElementById("lanPassRow");
-  if (lanShareCreds.proxy_auth_enabled && lanShareCreds.username && lanShareCreds.password) {
-    userRow.style.display = "flex";
-    passRow.style.display = "flex";
-    document.getElementById("lanUserVal").textContent = lanShareCreds.username;
-    document.getElementById("lanPassVal").textContent = lanPassVisible ? lanShareCreds.password : "••••••••••••••••";
-    document.getElementById("btnToggleLanPass").textContent = lanPassVisible ? "Hide" : "Show";
-  } else {
-    userRow.style.display = "none";
-    passRow.style.display = "none";
-  }
-
-  const hostPortHttp = formatHostForUrl(host) + ":" + lanShareCreds.http_port;
-  const hostPortSocks = formatHostForUrl(host) + ":" + lanShareCreds.socks_port;
-  document.getElementById("stepIosHost").textContent = host;
-  document.getElementById("stepIosPort").textContent = String(lanShareCreds.http_port);
-  document.getElementById("stepAndHost").textContent = host;
-  document.getElementById("stepAndPort").textContent = String(lanShareCreds.http_port);
-  document.getElementById("stepLapSocks").textContent = hostPortSocks;
-  document.getElementById("stepLapHttp").textContent = hostPortHttp;
-  document.getElementById("stepCurl").textContent = "curl -x " + buildLanProxyUrl("http", lanShareCreds.http_port, lanPassVisible) + " https://1.1.1.1/cdn-cgi/trace";
-}
-
-async function fetchLanShareCredentials() {
+async function loadLanShare() {
   if (lanShareLoading || lanShareCreds) return;
   lanShareLoading = true;
   try {
-    const r = await fetch("/lan-share/credentials", { cache: "no-store", headers: authHeaders() });
-    if (r.status === 401) {
-      clearLanShareState();
-      return;
-    }
+    const r = await request("/lan-share/credentials");
     if (!r.ok) return;
-    lanShareCreds = await r.json();
-    if (Array.isArray(lanShareCreds.lan_ips)) {
-      updateLanDetectedIps(lanShareCreds.lan_ips);
-    }
+    lanShareCreds = JSON.parse(r.body);
+    updateLanDetectedIps(lanShareCreds.lan_ips);
     renderLanShare();
   } catch (_) {
-    // Retry on subsequent status poll if transient network error occurred.
+    // The next status poll tries again.
   } finally {
     lanShareLoading = false;
   }
 }
 
-function toggleLanPassword() {
-  lanPassVisible = !lanPassVisible;
-  renderLanShare();
-}
-
-async function copyLanField(kind) {
-  const statusEl = document.getElementById("lanCopyStatus");
-  if (!lanShareCreds) return;
-  let value = "";
-  let label = "";
-  if (kind === "socks") {
-    value = buildLanProxyUrl("socks5h", lanShareCreds.socks_port, true);
-    label = "SOCKS5 proxy URL";
-  } else if (kind === "http") {
-    value = buildLanProxyUrl("http", lanShareCreds.http_port, true);
-    label = "HTTP proxy URL";
-  } else if (kind === "user") {
-    value = lanShareCreds.username || "";
-    label = "proxy username";
-  } else if (kind === "pass") {
-    value = lanShareCreds.password || "";
-    label = "session proxy password";
-  }
-  if (!value) return;
+async function findSetupLink() {
+  if (!isLoopbackHost(location.hostname)) return;
   try {
-    await navigator.clipboard.writeText(value);
-    if (statusEl) statusEl.textContent = "Copied " + label + " to clipboard.";
-  } catch (e) {
-    if (statusEl) statusEl.textContent = "Clipboard unavailable — click Show and copy manually. (" + e + ")";
+    pacAvailable = (await request("/proxy.pac")).ok;
+  } catch (_) {
+    pacAvailable = false;
   }
+  lastSignature = "";
 }
 
-function fmtBytes(b) {
-  if (b < 1024) return b + " B";
-  if (b < 1048576) return (b / 1024).toFixed(1) + " KB";
-  return (b / 1048576).toFixed(2) + " MB";
+/* ---------- details ---------- */
+
+function recordDelay(m) {
+  // Polling pauses while the tab is hidden, and the chart assumes evenly spaced points.
+  const last = delays[delays.length - 1];
+  if (last && Date.now() - last.at > 5 * POLL_MS) delays.length = 0;
+  delays.push({ at: Date.now(), ms: m.live_carriers > 0 ? m.avg_rtt_ms : null });
+  if (delays.length > HISTORY) delays.shift();
 }
 
-function drawSpark() {
-  const c = document.getElementById("spark");
-  const ctx = c.getContext("2d");
-  const w = c.width, h = c.height;
-  ctx.clearRect(0, 0, w, h);
-  if (rttHistory.length < 2) return;
-  const maxV = Math.max(800, ...rttHistory) * 1.1;
-  const minV = 0;
+function svg(tag, attributes) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attributes)) el.setAttribute(k, v);
+  return el;
+}
 
-  ctx.strokeStyle = "#1c2848";
-  ctx.lineWidth = 1;
-  for (let i = 1; i <= 3; i++) {
-    const y = (h / 4) * i;
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-  }
+const chartX = (i) => ((HISTORY - delays.length + i) / (HISTORY - 1)) * 600;
 
-  ctx.beginPath();
-  rttHistory.forEach((v, idx) => {
-    const x = (idx / (MAX_PTS - 1)) * w;
-    const y = h - ((v - minV) / (maxV - minV)) * (h - 20) - 10;
-    if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+function renderChart() {
+  const known = delays.filter((d) => d.ms !== null).map((d) => d.ms);
+  $("delaySection").hidden = known.length === 0;
+  const last = delays[delays.length - 1];
+  setText("delayNow", last && last.ms !== null ? formatMs(last.ms) : "No connection");
+  const top = Math.max(100, Math.ceil(Math.max(0, ...known) * 1.2 / 100) * 100);
+  const parts = [0.5, 66, 131.5].map((y) => svg("line", { class: "grid", x1: 0, x2: 600, y1: y, y2: y }));
+  let path = "";
+  let pen = "M";
+  delays.forEach((d, i) => {
+    if (d.ms === null) { pen = "M"; return; }
+    path += pen + chartX(i).toFixed(1) + " " + (132 - (d.ms / top) * 132).toFixed(1);
+    pen = "L";
   });
-  ctx.strokeStyle = "#2dd4bf";
-  ctx.lineWidth = 2.5;
-  ctx.stroke();
-
-  ctx.fillStyle = "#8b9cc4";
-  ctx.font = "11px monospace";
-  ctx.fillText(Math.round(maxV) + " ms", 8, 16);
-  ctx.fillText("latest: " + rttHistory[rttHistory.length - 1].toFixed(1) + " ms", w - 130, 16);
+  if (path) parts.push(svg("path", { class: "line", d: path }));
+  $("chartSvg").replaceChildren(...parts);
+  setText("chartMax", top + " ms");
+  setText("chartStart", "1 min ago");
+  $("chartSvg").setAttribute("aria-label", known.length
+    ? "Delay to the server over the last minute, from " + formatMs(Math.min(...known)) + " to " + formatMs(Math.max(...known))
+    : "No delay measured yet");
 }
 
-function authHeaders() {
-  const tok = sessionStorage.getItem("skymux_control_token");
-  return tok ? { Authorization: "Bearer " + tok } : {};
+function showChartTip(event) {
+  const box = $("chartSvg").getBoundingClientRect();
+  const slot = Math.round(((event.clientX - box.left) / box.width) * (HISTORY - 1)) - (HISTORY - delays.length);
+  const point = delays[slot];
+  const old = $("chartSvg").querySelector(".cross");
+  if (old) old.remove();
+  $("chartTip").hidden = !point;
+  if (!point) return;
+  const x = chartX(slot);
+  $("chartSvg").append(svg("line", { class: "cross", x1: x, x2: x, y1: 0, y2: 132 }));
+  const age = Math.round((Date.now() - point.at) / 1000);
+  setText("chartTip", (point.ms === null ? "No connection" : formatMs(point.ms)) + ", " + (age < 1 ? "now" : age + " s ago"));
+  const left = (x / 600) * box.width;
+  $("chartTip").style.left = Math.max(0, Math.min(box.width - $("chartTip").offsetWidth, left - $("chartTip").offsetWidth / 2)) + "px";
 }
 
-function showAuthPrompt(msg) {
-  const card = document.getElementById("authCard");
-  if (card) card.style.display = "block";
-  if (msg) {
-    const el = document.getElementById("authMsg");
-    if (el) el.textContent = msg;
+function hideChartTip() {
+  $("chartTip").hidden = true;
+  const cross = $("chartSvg").querySelector(".cross");
+  if (cross) cross.remove();
+}
+
+function renderDetails(m) {
+  if (!$("detailsCard").open) return;
+  renderChart();
+  const facts = [
+    ["Connections", m.healthy_carriers + " of " + m.target_carriers],
+    ["Requests", (m.total_streams_opened + m.edge_requests).toLocaleString()],
+    ["Sent", formatBytes(m.bytes_tx)],
+    ["Received", formatBytes(m.bytes_rx)],
+    ["Backup connection answered first", m.hedged_failovers.toLocaleString()],
+    ["Stuck connections replaced", m.blackhole_evictions.toLocaleString()],
+    ["Answered from cache", m.edge_cache_hits.toLocaleString()],
+    ["Server", m.relay_addr],
+    ["Early open", m.optimistic_open ? "On" : "Off"],
+    ["Small requests first", m.priority_scheduling ? "On" : "Off"],
+    ["Stuck connection check", m.blackhole_watchdog ? "On" : "Off"],
+  ];
+  if (m.carriers.length) facts.push(["Congestion control", m.carriers[0].congestion_control]);
+  if (latestProbe && loadedFully(latestProbe.skymux_edge_1rtt, [latestProbe.baseline_direct, latestProbe.skymux_socks_e2e])) {
+    facts.push(["Last check through Edge listener", formatMs(latestProbe.skymux_edge_1rtt.p50_ms)]);
+  }
+  if (report) {
+    facts.push(["Running for", formatDuration((Date.now() - report.started_at_unix_ms) / 1000)], ["Version", report.version]);
+  }
+  $("factRows").replaceChildren(...facts.map(([label, value]) => {
+    const row = make("div");
+    row.append(make("dt", "", label), make("dd", "", value));
+    return row;
+  }));
+
+  $("connections").hidden = m.carriers.length === 0;
+  $("connectionRows").replaceChildren(...m.carriers.map((c) => {
+    const row = make("tr");
+    row.append(
+      make("td", "", String(c.id)),
+      make("td", "", c.healthy ? "Ready" : c.alive ? "Slow" : "Down"),
+      make("td", "", formatMs(c.ewma_rtt_ms)),
+      make("td", "", String(c.active_streams)),
+    );
+    return row;
+  }));
+}
+
+const EVENT_NAMES = {
+  blackhole_evict: "Stuck connection replaced",
+  carrier_disconnect: "Connection dropped",
+  ab_probe: "Speed check finished",
+};
+
+function renderEvents() {
+  const recent = report ? report.events.slice(-5).reverse() : [];
+  $("eventsSection").hidden = recent.length === 0;
+  $("eventList").replaceChildren(...recent.map((e) => {
+    const item = make("li");
+    const text = make("div");
+    text.append(make("div", "", EVENT_NAMES[e.kind] || e.kind), make("div", "muted", e.detail));
+    item.append(text, make("span", "muted num", formatAge(e.ts_unix_ms)));
+    return item;
+  }));
+}
+
+async function loadReport(force) {
+  if (reportDenied || (!force && Date.now() - reportFetchedAt < REPORT_REFRESH_MS)) return;
+  reportFetchedAt = Date.now();
+  try {
+    const r = await request("/diagnostics/bundle");
+    if (r.status === 403) {
+      reportDenied = true;
+      $("reportSection").hidden = true;
+      return;
+    }
+    if (!r.ok) return;
+    report = JSON.parse(r.body);
+    const newest = report.ab_probes[report.ab_probes.length - 1];
+    if (newest && (!latestProbe || newest.ts_unix_ms > latestProbe.ts_unix_ms)) latestProbe = newest;
+    renderEvents();
+  } catch (_) {
+    // Details stay as they were; the next refresh tries again.
   }
 }
 
-function saveAuthToken() {
-  const input = document.getElementById("authTokenInput");
-  const val = input ? input.value.trim() : "";
-  if (!val) {
-    showAuthPrompt("Please enter a non-empty Bearer token.");
+async function sendReport(button, deliver) {
+  try {
+    const r = await request("/diagnostics/bundle");
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    flash(button, (await deliver(r.body)) ? "Done" : "Copy failed");
+  } catch (_) {
+    flash(button, "Couldn’t get report");
+  }
+}
+
+function saveReport(text) {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  const link = make("a");
+  link.href = url;
+  link.download = "skymux-diagnostics.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
+}
+
+/* ---------- polling ---------- */
+
+function showLocked() {
+  const hadToken = sessionStorage.getItem(TOKEN_KEY) !== null;
+  const alreadyLocked = !$("authCard").hidden;
+  sessionStorage.removeItem(TOKEN_KEY);
+  clearLanShare();
+  latest = null;
+  report = null;
+  latestProbe = null;
+  showState({ tone: "off", icon: "lock", title: "Dashboard is locked", text: "Enter the token you started SkyMux with.", locked: true });
+  if (hadToken) setText("authMsg", "That token didn’t work. Check it and try again.");
+  $("authTokenInput").setAttribute("aria-invalid", String(hadToken));
+  if (!alreadyLocked || hadToken) $("authTokenInput").focus();
+}
+
+function showUnreachable() {
+  // It may come back as a new process, so nothing measured before now still applies.
+  noConnectionSince = 0;
+  everHealthy = false;
+  latest = null;
+  report = null;
+  latestProbe = null;
+  delays.length = 0;
+  const local = isLoopbackHost(location.hostname);
+  showState({
+    tone: "off", icon: "off",
+    title: local ? "Off" : "Can’t reach SkyMux",
+    text: local ? "SkyMux isn’t running. Start it and this page will catch up." : "Check that SkyMux is running and you’re on the same Wi‑Fi.",
+  });
+}
+
+function showStatus(m) {
+  const firstAnswer = !latest;
+  latest = m;
+  if (firstAnswer) { loadReport(true); findSetupLink(); }
+  const share = m.lan_share || { enabled: false };
+  recordDelay(m);
+  renderSpeed();
+  const state = stateFromStatus(m);
+  if (state) {
+    showState(state);
+    if (state.idle && !$("setupCard").dataset.offered) {
+      $("setupCard").dataset.offered = "1";
+      $("setupCard").open = true;
+    }
+  }
+  if (m.healthy_carriers > 0) renderSaved(m);
+
+  const signature = JSON.stringify([share, pacAvailable]);
+  if (signature !== lastSignature) {
+    lastSignature = signature;
+    renderLocalSetup(share);
+  }
+  if (share.enabled) {
+    if (updateLanDetectedIps(share.lan_ips) && lanShareCreds) renderLanShare();
+    loadLanShare();
+  } else if (lanShareCreds) {
+    clearLanShare();
+  }
+  renderDetails(m);
+  if ($("detailsCard").open || m.healthy_carriers === 0) loadReport(false);
+}
+
+/** Runs one poll and returns how long to wait before the next, or 0 to stop until something changes. */
+async function poll() {
+  let r;
+  let status = null;
+  try {
+    r = await request("/status");
+    if (r.ok) status = JSON.parse(r.body);
+  } catch (_) {
+    r = { ok: false, status: 0 };
+  }
+  if (status) {
+    failedPolls = 0;
+    showStatus(status);
+    return POLL_MS;
+  }
+  if (r.status === 401) { showLocked(); return 0; }
+  if (r.status === 403) {
+    showState({ tone: "off", icon: "lock", title: "Live status is private", text: "Open the dashboard on the device that runs SkyMux.", isPrivate: true });
+    return 0;
+  }
+  // Too many requests or connections says nothing about the Wi-Fi, so keep the last state.
+  if (r.status === 429 || r.status === 503) return Math.max(2, r.retryAfter || 0) * 1000;
+  failedPolls += 1;
+  if (failedPolls >= 2) showUnreachable();
+  return Math.min(POLL_MS * failedPolls, 5000);
+}
+
+let pollTimer = 0;
+let polling = false;
+async function pollLoop() {
+  if (polling || document.hidden) return;
+  polling = true;
+  clearTimeout(pollTimer);
+  let wait = POLL_MS;
+  try {
+    wait = await poll();
+  } finally {
+    polling = false;
+  }
+  if (wait) pollTimer = setTimeout(pollLoop, wait);
+}
+
+/* ---------- wiring ---------- */
+
+$("speedButton").addEventListener("click", checkSpeed);
+$("copyReport").addEventListener("click", (e) => sendReport(e.currentTarget, copyText));
+$("downloadReport").addEventListener("click", (e) => sendReport(e.currentTarget, saveReport));
+$("lanHostInput").addEventListener("input", onLanHostInput);
+$("chartSvg").addEventListener("pointermove", showChartTip);
+$("chartSvg").addEventListener("pointerdown", showChartTip);
+$("chartSvg").addEventListener("pointerleave", hideChartTip);
+$("detailsCard").addEventListener("toggle", () => {
+  if ($("detailsCard").open && latest) { renderDetails(latest); loadReport(false); }
+});
+$("authCard").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const token = $("authTokenInput").value.trim();
+  if (!token) {
+    setText("authMsg", "Enter the token first.");
     return;
   }
-  sessionStorage.setItem("skymux_control_token", val);
-  clearLanShareState();
-  poll();
-}
+  sessionStorage.setItem(TOKEN_KEY, token);
+  setText("authMsg", "");
+  $("authTokenInput").value = "";
+  pollLoop();
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && $("authCard").hidden) pollLoop();
+});
 
-async function poll() {
-  try {
-    const res = await fetch("/status", { cache: "no-store", headers: authHeaders() });
-    if (res.status === 401) {
-      clearLanShareState();
-      showAuthPrompt("Authentication required (401). Enter the control server Bearer token.");
-      document.getElementById("relayInfo").textContent = "Control server authentication required";
-      return;
-    }
-    if (!res.ok) throw new Error("HTTP " + res.status);
-    const card = document.getElementById("authCard");
-    if (card) card.style.display = "none";
-    const m = await res.json();
-    if (m.lan_share && m.lan_share.enabled) {
-      const ipsChanged = Array.isArray(m.lan_share.lan_ips)
-        ? updateLanDetectedIps(m.lan_share.lan_ips)
-        : false;
-      if (!lanShareCreds) {
-        fetchLanShareCredentials();
-      } else if (ipsChanged) {
-        renderLanShare();
-      }
-    } else if (lanShareCreds) {
-      clearLanShareState();
-    }
-    document.getElementById("relayInfo").textContent =
-      "Relay: " + m.relay_addr + "  •  Live telemetry polling every 500 ms";
-    document.getElementById("kCarriers").textContent = m.live_carriers + " / " + m.target_carriers;
-    document.getElementById("kHealthy").textContent = m.healthy_carriers + " healthy";
-    document.getElementById("kRtt").textContent = m.avg_rtt_ms.toFixed(0) + " ms";
-    document.getElementById("kStreams").textContent = m.total_streams_opened;
-    document.getElementById("kEdge").textContent =
-      (m.edge_requests || 0) + " 1-RTT edge • " + (m.edge_cache_hits || 0) + " cache hits";
-    document.getElementById("kRace").textContent = m.hedged_failovers + " / " + m.blackhole_evictions;
-
-    const raw = m.zstd_raw_bytes || 0;
-    const wire = m.zstd_wire_bytes || 0;
-    if (raw > 0) {
-      const pct = ((1 - wire / raw) * 100).toFixed(1);
-      document.getElementById("kZstd").textContent = pct + "% saved";
-      document.getElementById("kZstdBytes").textContent = fmtBytes(raw) + " → " + fmtBytes(wire);
-    } else {
-      document.getElementById("kZstd").textContent = "Ready";
-      document.getElementById("kZstdBytes").textContent = "Zstd level 3 on 1-RTT edge";
-    }
-
-    document.getElementById("fOpt").textContent = m.optimistic_open ? "ON" : "OFF";
-    document.getElementById("fPrio").textContent = m.priority_scheduling ? "ON" : "OFF";
-    document.getElementById("fWatch").textContent = m.blackhole_watchdog ? "ON (Race)" : "OFF";
-    document.getElementById("fBytes").textContent = fmtBytes(m.bytes_tx) + " / " + fmtBytes(m.bytes_rx);
-    const cc = m.carriers.length ? m.carriers[0].congestion_control : "—";
-    document.getElementById("fCc").textContent = cc;
-
-    rttHistory.push(m.avg_rtt_ms);
-    if (rttHistory.length > MAX_PTS) rttHistory.shift();
-    drawSpark();
-
-    const mat = document.getElementById("matrix");
-    const frag = document.createDocumentFragment();
-    for (const c of m.carriers) {
-      const rtt = Number(c.ewma_rtt_ms) || 0;
-      const pct = Math.max(0, Math.min(100, (rtt / 1200) * 100));
-
-      const card = document.createElement("div");
-      card.className = "carrier " + (c.healthy ? "healthy" : "dead");
-
-      const head = document.createElement("div");
-      head.className = "c-head";
-      const label = document.createElement("span");
-      label.textContent = "Carrier #" + String(c.id);
-      const led = document.createElement("span");
-      led.className = "c-led " + (c.healthy ? "ok" : "bad");
-      head.append(label, led);
-
-      const rttEl = document.createElement("div");
-      rttEl.className = "c-rtt";
-      rttEl.textContent = rtt.toFixed(0) + " ms";
-
-      const barBg = document.createElement("div");
-      barBg.className = "bar-bg";
-      const barFg = document.createElement("div");
-      barFg.className = "bar-fg";
-      barFg.style.width = pct + "%";
-      barBg.appendChild(barFg);
-
-      const meta = document.createElement("div");
-      meta.className = "c-meta";
-      const streamsEl = document.createElement("span");
-      streamsEl.textContent = "streams: " + String(c.active_streams);
-      const loadEl = document.createElement("span");
-      loadEl.textContent = fmtBytes(Number(c.decayed_load_bytes) || 0);
-      meta.append(streamsEl, loadEl);
-
-      card.append(head, rttEl, barBg, meta);
-      frag.appendChild(card);
-    }
-    mat.replaceChildren(frag);
-  } catch (e) {
-    document.getElementById("relayInfo").textContent = "Reconnecting to SkyMux daemon...";
-  }
-}
-
-async function runAbProbe() {
-  const btn = document.getElementById("btnProbe");
-  const out = document.getElementById("probeOut");
-  btn.disabled = true;
-  out.textContent = "Running 3x interleaved Direct vs SkyMux SOCKS5 vs SkyMux 1-RTT Edge probe...";
-  try {
-    const r = await fetch("/diagnostics/probe?rounds=3", { method: "POST", headers: authHeaders() });
-    const d = await r.json();
-    if (!r.ok) {
-      if (r.status === 401) showAuthPrompt("Authentication required to run diagnostic probes.");
-      out.textContent = `Probe rejected (${r.status}): ${d.error || "request failed"}`;
-      return;
-    }
-    const lines = [
-      `Target: ${d.target_url} (${d.rounds} interleaved rounds)`,
-      `Baseline Direct : p50=${d.baseline_direct.p50_ms} ms  p95=${d.baseline_direct.p95_ms} ms  (${d.baseline_direct.ok}/${d.baseline_direct.total} ok)  samples=[${d.baseline_direct.samples_ms.join(", ")}]`,
-      `SkyMux SOCKS5   : p50=${d.skymux_socks_e2e.p50_ms} ms  p95=${d.skymux_socks_e2e.p95_ms} ms  (${d.skymux_socks_e2e.ok}/${d.skymux_socks_e2e.total} ok)  speedup=${d.socks_vs_direct_speedup ?? "n/a"}x`,
-    ];
-    if (d.skymux_edge_1rtt) {
-      lines.push(`SkyMux 1-RTT Ed : p50=${d.skymux_edge_1rtt.p50_ms} ms  p95=${d.skymux_edge_1rtt.p95_ms} ms  (${d.skymux_edge_1rtt.ok}/${d.skymux_edge_1rtt.total} ok)  speedup=${d.edge_vs_direct_speedup ?? "n/a"}x`);
-    }
-    out.textContent = lines.join("\n");
-  } catch (e) {
-    out.textContent = "Probe failed: " + e;
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-async function copyBundle() {
-  const out = document.getElementById("probeOut");
-  try {
-    const r = await fetch("/diagnostics/bundle", { headers: authHeaders() });
-    if (r.status === 401) {
-      showAuthPrompt("Authentication required to read diagnostic bundle.");
-      out.textContent = "Diagnostic bundle requires Bearer authentication.";
-      return;
-    }
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    const txt = await r.text();
-    await navigator.clipboard.writeText(txt);
-    out.textContent = "Copied redacted Flight Recorder bundle (" + txt.length + " bytes) to clipboard! Paste it back to share real proof & logs.";
-  } catch (e) {
-    out.textContent = "Could not copy automatically — click 'Download JSON' instead. (" + e + ")";
-  }
-}
-
-function downloadBundle(event) {
-  const tok = sessionStorage.getItem("skymux_control_token");
-  if (!tok) return true;
-  event.preventDefault();
-  fetch("/diagnostics/bundle", { headers: authHeaders() })
-    .then(r => {
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      return r.blob();
-    })
-    .then(blob => {
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "skymux-diagnostics.json";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    })
-    .catch(e => {
-      document.getElementById("probeOut").textContent = "Download failed: " + e;
-    });
-  return false;
-}
-
-poll();
-setInterval(poll, 500);
+$("stateIcon").setAttribute("d", ICONS.wait);
+$("detailsCard").open = matchMedia("(min-width: 960px)").matches;
+pollLoop();
 </script>
 </body>
 </html>

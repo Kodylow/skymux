@@ -1,0 +1,79 @@
+name: CI
+
+# Covers the same ground as scripts/gate.sh, split into parallel jobs. It runs on every pull
+# request with no path filter, because the tests and security checks also read the Android, iOS
+# and deploy files.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: ${{ github.workflow }}-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Keeps file and line numbers in panics while roughly halving target/.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  lint:
+    name: Format and Clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          components: clippy,rustfmt
+          cache-key: lint
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
+
+  test:
+    name: Tests, C interface and security checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: test
+      - name: Compile tests
+        run: cargo test --locked --workspace --no-run
+      - name: Run tests
+        run: cargo test --locked --workspace --no-fail-fast
+      - name: Build the CLI and C library
+        run: cargo build --locked --workspace
+      - name: C interface check
+        run: |
+          gcc -O2 eval/test_ffi.c -I crates/skymux-ffi/include -L target/debug \
+            -Wl,-rpath,"$PWD/target/debug" -lskymux_ffi -o "$RUNNER_TEMP/skymux_test_ffi"
+          ./target/debug/skymux ffi-check --harness "$RUNNER_TEMP/skymux_test_ffi"
+      - name: Security checks
+        run: ./target/debug/skymux security-check
+
+  dependencies:
+    name: Dependency licenses and advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-deny@0.22.3
+          fallback: none
+      - run: cargo deny --locked --all-features check advisories licenses sources

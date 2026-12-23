@@ -1,35 +1,42 @@
 ---
 name: cargo-gc
 description: >-
-  Use cargo-gc (https://github.com/leostera/cargo-gc) to keep ./target compact
-  across continuous agent builds without sacrificing incremental compilation.
+  Keep target/ small with cargo-gc. Use when target/ is too large, the disk is
+  full, or cargo gc is missing or needs an update.
 ---
 
-# cargo-gc Workflow
+# cargo-gc
 
-Run Cargo through `cargo gc` for all build, test, clippy, and formatting commands:
+`cargo gc <command>` runs the Cargo command, then deletes build files that no current build uses. It
+saves disk, not compile time. Plain `cargo` works everywhere too, and `scripts/gate.sh` falls back to
+it.
+
+## Install a version with the safety fixes
 
 ```sh
-cargo gc fmt --all -- --check
-cargo gc clippy --workspace --all-targets -- -D warnings
-cargo gc test --workspace
-cargo gc build --release --workspace
+cargo install --git https://github.com/leostera/cargo-gc \
+  --rev a6d1a9283ec264b06ce334bec15b89ca27e784de --locked
 ```
 
-Project retention defaults live in `.cargo/config.toml` (`[gc] keep = 4`, `max-size = "10G"`).
+Use this commit or a later one that you have checked. Versions before 9 December 2026, including the
+`v0.2` tag, could delete folders outside `target/`:
 
-## Reclaiming Stale Artifacts
+- when a program run by `cargo gc test` or `cargo gc run` printed a line that looked like Cargo's log
+  ([issue 1](https://github.com/leostera/cargo-gc/issues/1));
+- when a folder inside `target/` was a symbolic link
+  ([issue 3](https://github.com/leostera/cargo-gc/issues/3)).
 
-- Preview what would be removed without touching active generations:
-  ```sh
-  cargo gc --unused --dry-run
-  ```
-- Reclaim stale artifacts from prior commits/toolchains:
-  ```sh
-  cargo gc --unused
-  ```
+`cargo gc --version` does not show the commit. If you don't know which one is installed, install again
+with `--force`.
 
-Never install `cargo-gc` from crates.io (that name is a placeholder). Install from upstream:
+## Use
+
 ```sh
-cargo install --git https://github.com/leostera/cargo-gc --locked
+cargo gc test --workspace       # any Cargo command
+cargo gc --unused --dry-run     # list what is no longer used
+cargo gc --unused               # delete it
 ```
+
+The limits are under `[gc]` in `.cargo/config.toml`. cargo-gc treats files from another Rust version
+or another `Cargo.lock` as unused, so give each toolchain its own `--target-dir`. Sharing one makes
+them delete each other's builds.
