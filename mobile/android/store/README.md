@@ -51,7 +51,7 @@ The service uses the `systemExempted` type, which Android [lists for VPN apps](h
 
 - **Encrypted in transit:** Yes. The relay and all app requests use TLS.
 - **Can people ask for deletion:** Yes, through the support address in the privacy policy.
-- **Location:** No. The app asks ipinfo.io only for the name of the internet provider. Change this answer if the app ever uses the city or coordinates in that reply.
+- **Location:** No. The app reads only the internet provider's name from ipinfo.io, which it contacts after an airline page reports a flight or when the connection is very slow. Change this answer if the app ever uses the city or coordinates in that reply.
 - **Everything else:** No.
 
 Recheck this table if flight detection, problem reports or pass checks change.

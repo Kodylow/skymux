@@ -20,7 +20,7 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 
 **When you use a pass.** The app sends your pass code to the SkyMux server to check it. We store a one-way hash of the code, the plan, its end date, the dates the record was created and changed, and Stripe's reference numbers for the payment. Stripe handles payments made on our website under its own privacy policy, and receives the details you give at checkout. We do not receive your card number.
 
-**When the app checks which network you are on.** SkyMux asks some airline Wi-Fi pages for flight details, and asks ipinfo.io which internet provider you are using. Each of those services sees your IP address.
+**When the app checks whether you are on a flight.** While the app is open, and each time you join a new Wi-Fi network after your first successful connection, SkyMux contacts the Wi-Fi pages of five airline services and a Google address that shows whether the network needs a sign-in. You can stop the background checks by choosing Off for connecting on flights. If an airline page reports a flight, or the connection is very slow, the app may also ask ipinfo.io which internet provider you are using. Each of these services sees your IP address. SkyMux adds nothing else about you to the request.
 
 **When you run a speed check.** SkyMux loads a small test page from Cloudflare, which sees your IP address or the relay's.
 
@@ -28,7 +28,7 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 
 ## Sharing
 
-We do not sell your data or use it for advertising. The companies that receive some of it are our hosting provider (Replit), Stripe for payments, and ipinfo.io and Cloudflare as described above. We may also disclose data if the law requires it.
+We do not sell your data or use it for advertising. The companies that receive some of it are our hosting provider (Replit), Stripe for payments, and ipinfo.io, Cloudflare, Google and airline Wi-Fi services as described above. We may also disclose data if the law requires it.
 
 ## Security
 
