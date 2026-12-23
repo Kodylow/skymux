@@ -92,10 +92,10 @@ jobs:
             env HOME="$HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" PATH="$PATH" \
             emulator -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 \
             >emulator.log 2>&1 &
-          # The connection drops while Android starts, so ask again each time.
-          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null)" = 1 ]; do sleep 2; done' \
-            || { adb devices; tail -30 emulator.log; exit 1; }
-          adb install mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          # Installing fails for a while even after Android says that it has started.
+          timeout 420 bash -c 'until adb install -r mobile/android/app/build/outputs/apk/debug/app-debug.apk; do sleep 5; done' \
+            || { adb devices; adb logcat -d -t 100 *:E; tail -30 emulator.log; exit 1; }
+          adb shell 'getprop sys.boot_completed; getprop sys.system_server.start_count; uptime'
 
       - name: Use the VPN
         run: python3 -u mobile/android/test-vpn.py target/debug/skymux screenshots
