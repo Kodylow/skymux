@@ -8,7 +8,7 @@ use encoding_rs::Encoding;
 use lol_html::html_content::{ContentType, Element, TextType};
 use lol_html::{doc_comments, element, text, HtmlRewriter, MemorySettings, Settings};
 use skymux_proto::express::piece_id;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use url::Url;
@@ -345,12 +345,21 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
     let parts = RefCell::new(Parts::default());
     let forms = RefCell::new(Forms::new(&source));
     let open_form = OpenForm::default();
+    // Whether the open script describes the page.
+    let in_data = Cell::new(false);
     let mut html = Vec::with_capacity(source.len());
     let mut rewriter = HtmlRewriter::new(
         Settings {
             element_content_handlers: vec![
-                element!("script", |_| {
+                element!("script", |el| {
                     parts.borrow_mut().has_scripts = true;
+                    forms.borrow_mut().add_script(el, &in_data);
+                    Ok(())
+                }),
+                text!("script", |t| {
+                    if in_data.get() {
+                        forms.borrow_mut().add_data_text(t.as_str());
+                    }
                     Ok(())
                 }),
                 element!("base[href]", |el| {
@@ -494,10 +503,12 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
     }
     rewriter.end().ok()?;
     let parts = parts.into_inner();
+    let mut forms = forms.into_inner();
+    forms.read_data();
     Some(Page {
         html,
         parts,
-        forms: forms.into_inner(),
+        forms,
         address: address.clone(),
     })
 }

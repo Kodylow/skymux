@@ -167,11 +167,18 @@ pub(super) async fn readable_page(
     loader: &Loader,
 ) -> Option<Page> {
     let (address, body) = (url.clone(), resp.body.clone());
-    let mut plain = on_cpu(move || html::simplify(&body, &content_type, &address)).await??;
     let sought = sought_word(&url);
-    // The answer to a search counts for little without its results.
-    let results = |page: &Page| sought.as_ref().map(|word| mentions(&page.html, word));
-    let lacks_results = plain.has_scripts() && results(&plain).is_some_and(|n| n < ENOUGH_MENTIONS);
+    // The page, and how often it has the word if it answers a search.
+    let simplify = move |body: &[u8], content_type: &str, address: &Url| {
+        let page = html::simplify(body, content_type, address)?;
+        let results = sought.as_ref().map(|word| mentions(&page.html, word));
+        Some((page, results))
+    };
+    let simplify_plain = simplify.clone();
+    let plain = on_cpu(move || simplify_plain(&body, &content_type, &address));
+    let (mut plain, plain_results) = plain.await??;
+    // Such an answer counts for little without its results.
+    let lacks_results = plain.has_scripts() && plain_results.is_some_and(|n| n < ENOUGH_MENTIONS);
     let program = loader.origin.config.express_browser.clone();
     let Some(program) = program.filter(|_| lacks_results || plain.wants_scripts()) else {
         return (!plain.needs_scripts()).then_some(plain);
@@ -179,9 +186,8 @@ pub(super) async fn readable_page(
     let rendered = browser::render(&program, &url, resp, &loader.for_scripts()).await;
     let finished = match rendered {
         Ok(rendered) => {
-            let simplify =
-                move || html::simplify(rendered.html.as_bytes(), RENDERED_TYPE, &rendered.url);
-            on_cpu(simplify).await.flatten()
+            let finished = move || simplify(rendered.html.as_bytes(), RENDERED_TYPE, &rendered.url);
+            on_cpu(finished).await.flatten()
         }
         Err(e) => {
             debug!("a page's scripts could not be run: {e:#}");
@@ -189,13 +195,13 @@ pub(super) async fn readable_page(
         }
     };
     let before = plain.text().all;
-    let after = finished.as_ref().map(|page| page.text().all);
+    let after = finished.as_ref().map(|(page, _)| page.text().all);
     debug!("scripts took a page from {before} characters to {after:?}");
-    let is_better = |page: &Page| {
-        page.text().all >= plain.text().all || (lacks_results && results(page) > results(&plain))
+    let is_better = |page: &Page, results: Option<usize>| {
+        page.text().all >= plain.text().all || (lacks_results && results > plain_results)
     };
     match finished {
-        Some(mut page) if is_better(&page) && !page.is_empty() => {
+        Some((mut page, results)) if is_better(&page, results) && !page.is_empty() => {
             page.keep_search_of(&mut plain);
             Some(page)
         }

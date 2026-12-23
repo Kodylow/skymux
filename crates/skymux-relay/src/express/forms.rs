@@ -109,6 +109,8 @@ pub(super) type OpenForm = Rc<Cell<Option<usize>>>;
 pub(super) struct Forms {
     found: Vec<Form>,
     labels: Vec<Label>,
+    /// The page's descriptions of itself for search engines, as JSON.
+    data: Vec<String>,
     /// Searches that the page describes for search engines or browsers, for pages without a usable
     /// form.
     described: Vec<Form>,
@@ -162,10 +164,8 @@ impl Forms {
         Self {
             found: Vec::new(),
             labels: Vec::new(),
-            described: described::in_page(source)
-                .map(Form::from)
-                .into_iter()
-                .collect(),
+            data: Vec::new(),
+            described: Vec::new(),
             description: None,
             mark: format!("skymux-{:x}", piece_id(&[0; 16], source.as_bytes())),
             has_password: false,
@@ -176,6 +176,27 @@ impl Forms {
     pub(super) fn take_described(&mut self, earlier: &mut Self) {
         self.described.append(&mut earlier.described);
         self.description = self.description.take().or(earlier.description.take());
+    }
+
+    /// For each `script`. Most hold a program and are skipped.
+    pub(super) fn add_script(&mut self, el: &Element, reading: &Cell<bool>) {
+        let kind = attribute(el, "type").unwrap_or_default();
+        reading.set(kind.trim().eq_ignore_ascii_case("application/ld+json"));
+        if reading.get() {
+            self.data.push(String::new());
+        }
+    }
+
+    pub(super) fn add_data_text(&mut self, text: &str) {
+        if let Some(data) = self.data.last_mut() {
+            data.push_str(text);
+        }
+    }
+
+    /// Call this once the page has been read.
+    pub(super) fn read_data(&mut self) {
+        let data = std::mem::take(&mut self.data);
+        self.add_described(data.iter().find_map(|data| described::in_json(data)));
     }
 
     pub(super) fn add_description(&mut self, url: Option<Url>) {
@@ -226,12 +247,21 @@ impl Forms {
     ) {
         let read = |name: &str| attribute(el, name).unwrap_or_default().to_ascii_lowercase();
         let is_get = matches!(read("method").trim(), "" | "get");
-        let is_search = read("role") == "search";
+        let mut is_search = read("role") == "search";
         let action = attribute(el, "action").filter(|action| !action.trim().is_empty());
         let action = match action {
-            Some(action) => web_url(base, &action),
-            // Goes to the page's own address, which only a search page surely answers.
-            None => Some(address.clone()).filter(|url| is_search_path(url.path())),
+            Some(action) => {
+                let action = web_url(base, &action);
+                let path = action.as_ref().map(|url| url.path().to_ascii_lowercase());
+                is_search |= path.is_some_and(|path| is_search_path(&path));
+                action
+            }
+            // Goes to the page's own address, which only a search page surely answers. That page
+            // can have other forms, so this one has to say itself that it is a search.
+            None => {
+                let path = address.path().to_ascii_lowercase();
+                is_search_path(&path).then(|| address.clone())
+            }
         };
         for name in ["method", "action", "enctype", "target", "accept-charset"] {
             el.remove_attribute(name);
@@ -241,9 +271,8 @@ impl Forms {
             open.set(None);
             return;
         }
-        let path = action.as_ref().map(|url| url.path().to_ascii_lowercase());
         self.found.push(Form {
-            is_search: is_search || path.is_some_and(|path| is_search_path(&path)),
+            is_search,
             action: action.filter(|_| is_get),
             is_personal: false,
             field: None,
@@ -478,9 +507,10 @@ mod tests {
     #[test]
     fn a_search_that_the_page_only_describes_works() {
         let html = body(
-            r#"<script type="application/ld+json">{"potentialAction":{"@type":"SearchAction","target":
+            r#"<script>let a = 1;</script><script type="application/ld+json">{"potentialAction":
+            {"@type":"SearchAction","target":
             {"urlTemplate":"https:\/\/shop.example\/find?in=all&words={search_term_string}"},
-            "query-input":"required name=search_term_string"}}</script>"#,
+            "query-input":"required name=search_term_string"}}</script><script>let b = 2;</script>"#,
         );
         for field in [
             "name=\"url\" value=\"https://shop.example/find\"",
@@ -490,11 +520,12 @@ mod tests {
             assert!(html.contains(field), "{field} in {html}");
         }
         for other in [
-            "\"/search/{search_term_string}\"",
-            "\"app:x?q={search_term_string}\"",
-            "={search_term",
+            "/search/{search_term_string}",
+            "app:x?q={search_term_string}",
         ] {
-            assert!(!body(&format!("<script>{other}</script>")).contains("/find"));
+            let data = format!("{{\"@type\":\"SearchAction\",\"target\":\"{other}\"}}");
+            let html = format!("<script type=application/ld+json>{data}</script>");
+            assert!(!body(&html).contains("/find"));
         }
     }
 
@@ -571,8 +602,11 @@ mod tests {
 
     #[test]
     fn a_visitors_text_adds_no_search_of_another_site() {
-        let text = "<p>\"https://evil.example/?q={search_term_string}\"</p>";
-        assert!(!body(text).contains("evil.example\""), "{}", body(text));
+        let comment = "<p>\"https://evil.shop.example/?q={search_term_string}\"</p>";
+        assert!(!body(comment).contains("/find"), "{}", body(comment));
+        let data = "{\"@type\":\"SearchAction\",\"target\":\"https://b.example/?q={search_term}\"}";
+        let foreign = format!("<script type=application/ld+json>{data}</script>");
+        assert!(!body(&foreign).contains("/find"), "{}", body(&foreign));
     }
 
     #[test]
@@ -586,6 +620,16 @@ mod tests {
         };
         assert!(body("https://a.example/search?x=1").contains("action=\"/find\""));
         assert!(!body("https://a.example/research").contains("action=\"/find\""));
+        for form in [
+            "<form><input name=message placeholder='Tell us what went wrong'></form>",
+            "<form method=get action=''><input name=reference placeholder='Your reference number'></form>",
+        ] {
+            let base = Url::parse("https://a.example/search?q=x").unwrap();
+            let mut page = simplify(format!("<body>{form}").as_bytes(), "", &base).unwrap();
+            page.finish_forms();
+            let html = String::from_utf8(page.html).unwrap();
+            assert!(!html.contains("/find\"") && !html.contains("name=message"), "{html}");
+        }
     }
 
     #[test]

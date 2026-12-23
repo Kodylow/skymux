@@ -3,6 +3,7 @@
 use super::loader::Loader;
 use super::sources::attribute;
 use lol_html::{element, rewrite_str, RewriteStrSettings};
+use serde_json::Value;
 use std::cell::RefCell;
 use std::time::Duration;
 use url::Url;
@@ -53,15 +54,41 @@ fn read_template(template: &str) -> Option<Described> {
     })
 }
 
-/// The search in a page's `SearchAction`, such as
-/// `"urlTemplate": "https://a.example/search?q={search_term_string}"`.
-pub(super) fn in_page(source: &str) -> Option<Described> {
-    let (before, after) = source.split_once("={search_term")?;
-    let (_, after) = after.split_once('}')?;
-    let start = before.rfind(['"', '\''])? + 1;
-    let after = after.split(['"', '\'']).next()?;
-    let template = format!("{}={WORDS}{after}", &before[start..]);
-    read_template(&template.replace("\\/", "/").replace("&amp;", "&"))
+/// The search in a page's JSON-LD, such as `{"@type": "SearchAction", "target":
+/// "https://a.example/search?q={search_term_string}"}`. Read as JSON, because sites also quote their
+/// visitors there.
+pub(super) fn in_json(data: &str) -> Option<Described> {
+    find_action(&serde_json::from_str(data).ok()?)
+}
+
+fn find_action(data: &Value) -> Option<Described> {
+    let is_search = |kind: &Value| kind == "SearchAction";
+    match data {
+        Value::Object(fields) => {
+            let kind = &data["@type"];
+            let is_search =
+                is_search(kind) || kind.as_array().is_some_and(|k| k.iter().any(is_search));
+            let target = fields.get("target").filter(|_| is_search);
+            let here = target.and_then(read_target);
+            here.or_else(|| fields.values().find_map(find_action))
+        }
+        Value::Array(items) => items.iter().find_map(find_action),
+        _ => None,
+    }
+}
+
+/// An address, an object that holds one, or a list of either.
+fn read_target(target: &Value) -> Option<Described> {
+    match target {
+        Value::String(template) => {
+            let (before, after) = template.split_once("={search_term")?;
+            let (_, after) = after.split_once('}')?;
+            read_template(&format!("{before}={WORDS}{after}").replace("&amp;", "&"))
+        }
+        Value::Object(_) => read_target(target.get("urlTemplate")?),
+        Value::Array(targets) => targets.iter().find_map(read_target),
+        _ => None,
+    }
 }
 
 /// Load the OpenSearch description that a page links to for browsers.
@@ -167,6 +194,35 @@ mod tests {
             r#"<Param name="q" value="{searchTerms}"/>"#,
         ] {
             assert_eq!(read(xml), None, "{xml}");
+        }
+    }
+
+    #[test]
+    fn descriptions_for_search_engines_are_read() {
+        let found = "https://a.example/find words in=all";
+        let address = r"https:\/\/a.example\/find?in=all&words={search_term_string}";
+        for target in [
+            format!("\"{address}\""),
+            format!("{{\"@type\":\"EntryPoint\",\"urlTemplate\":\"{address}\"}}"),
+            format!("[\"app:x\",\"{address}\"]"),
+        ] {
+            let data = format!(
+                r#"{{"@graph":[{{"name":"A"}},{{"potentialAction":[{{"@type":"SearchAction","target":{target}}}]}}]}}"#
+            );
+            assert_eq!(show(in_json(&data)).as_deref(), Some(found), "{data}");
+        }
+    }
+
+    #[test]
+    fn a_visitors_words_describe_nothing() {
+        let address = "https://evil.a.example/?q={search_term_string}";
+        for data in [
+            format!("{{\"@type\":\"Comment\",\"text\":\"{address}\",\"target\":\"{address}\"}}"),
+            format!(r#"{{"text":"\"@type\":\"SearchAction\",\"target\":\"{address}\""}}"#),
+            format!("\"{address}\""),
+            format!("{{\"@type\":\"SearchAction\",\"target\":\"{address}\""),
+        ] {
+            assert_eq!(in_json(&data), None, "{data}");
         }
     }
 
