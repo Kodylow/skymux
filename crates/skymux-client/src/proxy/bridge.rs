@@ -141,6 +141,10 @@ fn reset_local(rd: OwnedReadHalf, wr: OwnedWriteHalf) {
 impl Route for CarrierPool {
     type Conn = MuxStream;
 
+    fn express_pool(self: &Arc<Self>) -> Option<&Arc<CarrierPool>> {
+        Some(self)
+    }
+
     async fn dial(self: &Arc<Self>, host: &str, port: u16) -> Result<MuxStream> {
         self.open_stream(host, port).await
     }

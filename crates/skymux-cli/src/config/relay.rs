@@ -22,6 +22,7 @@ pub(crate) fn build_relay_config(args: &RelayArgs, listen_addr: String) -> Relay
         max_connections: args.limits.max_connections,
         edge_ca_cert: args.edge_ca_cert.clone().filter(|_| !blind),
         zero_knowledge: blind,
+        express_pages: args.express_pages,
         ..RelayConfig::default()
     }
 }
@@ -64,6 +65,10 @@ mod tests {
             DEFAULT_MAX_EDGE_RESPONSE_BYTES
         );
         assert_eq!(blind.dns_cache_max_entries, DEFAULT_DNS_CACHE_MAX_ENTRIES);
+
+        let express = config(&["--express-pages"]);
+        assert!(!blind.express_pages && express.express_pages);
+        assert!(express.zero_knowledge);
 
         let open = config(&["--edge-ca-cert", "edge.crt", "--allow-edge-tls"]);
         assert!(!open.zero_knowledge);

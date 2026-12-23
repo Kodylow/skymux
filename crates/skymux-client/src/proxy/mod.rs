@@ -3,12 +3,14 @@
 
 mod bridge;
 pub(crate) mod edge;
+mod express;
 pub(crate) mod http;
 pub(crate) mod socks5;
 
 use crate::auth::ProxyAuth;
 use anyhow::Result;
 use http::{HttpClient, PlainRequest};
+use skymux_core::CarrierPool;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,6 +22,11 @@ use tracing::debug;
 /// How traffic leaves this device: through the relay's carriers, or straight to each site.
 pub(crate) trait Route: Send + Sync + 'static {
     type Conn: Send;
+
+    /// The carriers to the relay that loads Express pages, if this route has one.
+    fn express_pool(self: &Arc<Self>) -> Option<&Arc<CarrierPool>> {
+        None
+    }
 
     fn dial(
         self: &Arc<Self>,
