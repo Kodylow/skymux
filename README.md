@@ -60,7 +60,7 @@ Set your system or browser proxy to HTTP `127.0.0.1:8080`, or SOCKS5 `127.0.0.1:
 
 ### iOS
 
-The app and its VPN extension are in [`mobile/ios`](mobile/ios), without an Xcode project, so there is nothing to install yet.
+There is no App Store version yet. To run it on your own iPhone you need a Mac with Xcode, Rust, XcodeGen and a paid Apple developer account. Run `./mobile/ios/build-app.sh project`, then open `mobile/ios/SkyMux.xcodeproj`.
 
 ### Just looking?
 
