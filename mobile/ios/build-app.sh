@@ -55,7 +55,7 @@ check_privacy_manifest() {
 
 case "$command" in
   project)
-    echo "Open mobile/ios/SkyMux.xcodeproj and choose your team under Signing & Capabilities for both targets."
+    echo "Open mobile/ios/SkyMux.xcodeproj and choose your team under Signing & Capabilities for every target."
     ;;
   check)
     xcodebuild -project SkyMux.xcodeproj -scheme SkyMux -configuration Release \
@@ -63,12 +63,15 @@ case "$command" in
       CODE_SIGNING_ALLOWED=NO build
     app=build/check/Build/Products/Release-iphoneos/SkyMux.app
     tunnel="$app/PlugIns/PacketTunnel.appex"
-    for bundle in "$app" "$tunnel"; do
+    express="$app/PlugIns/ExpressAction.appex"
+    for bundle in "$app" "$tunnel" "$express"; do
       [ "$(plutil -extract CFBundleShortVersionString raw "$bundle/Info.plist")" = "$SKYMUX_VERSION" ]
       [ "$(plutil -extract CFBundleVersion raw "$bundle/Info.plist")" = "$SKYMUX_BUILD" ]
       check_privacy_manifest "$bundle"
     done
     [ "$(plutil -extract NSExtension.NSExtensionPrincipalClass raw "$tunnel/Info.plist")" = PacketTunnel.PacketTunnelProvider ]
+    [ "$(plutil -extract NSExtension.NSExtensionPrincipalClass raw "$express/Info.plist")" = ExpressAction.ActionHandler ]
+    [ -f "$express/Action.js" ]
     plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$app/Info.plist" >/dev/null
     echo "Built SkyMux $SKYMUX_VERSION ($SKYMUX_BUILD), $(du -sh "$app" | cut -f1 | tr -d ' ') unsigned"
     ;;
