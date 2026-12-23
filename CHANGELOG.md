@@ -5,7 +5,7 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
-## [0.7.0] - Unreleased
+## [0.7.0] - 2026-12-23
 
 SkyMux is now one switch in every app, works without a relay, and says On only when pages really
 load. Relays can also send small copies of pages, and pages can be saved before a flight.
@@ -90,6 +90,8 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 - The speed check shows both times, and says so when SkyMux isn't helping.
 - Downloads, uploads and pages use all relay connections at once, so a lost packet on one no longer
   slows the others. Pages go ahead of large files.
+- A page you open while something downloads over a slow link starts sooner. On a simulated 2.5 Mbps
+  link, the first new connection took 1.6 seconds, against about 3.6 without SkyMux.
 - When SkyMux can't connect, it says why: the relay refused the pass, couldn't be reached, or failed
   the security check. A refused pairing code is unknown, expired, already used or cancelled.
 - In Direct Mode, another connection to a site you just used starts sooner. First visits are not
@@ -275,7 +277,7 @@ Tagged, but never published as a download.
 
 First release with Android downloads.
 
-[0.7.0]: https://github.com/Kodylow/skymux/compare/v0.6.8...main
+[0.7.0]: https://github.com/Kodylow/skymux/compare/v0.6.8...v0.7.0
 [0.6.8]: https://github.com/Kodylow/skymux/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/Kodylow/skymux/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/Kodylow/skymux/compare/v0.6.5...v0.6.6
