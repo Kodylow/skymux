@@ -65,7 +65,7 @@ data class FlightContext(
             parts.add(rawOrg)
         }
         if (parts.isEmpty()) {
-            return "Network detected · Ready"
+            return "No flight detected"
         }
         return parts.joinToString(" · ")
     }
