@@ -21,9 +21,9 @@ import dev.skymux.engine.VpnState
 import dev.skymux.flight.FlightDetector
 import dev.skymux.state.AppLogBuffer
 import dev.skymux.state.CredentialStore
+import dev.skymux.state.EngineConfig
 import dev.skymux.state.LastTrip
 import dev.skymux.state.TripMeter
-import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
@@ -135,6 +135,7 @@ class SkyMuxVpnService : VpnService() {
                 put("mode", "direct")
                 put("socks_listen", "127.0.0.1:1080")
                 put("http_listen", "127.0.0.1:8080")
+                put("saved_pages_dir", SkyMuxBridge.savedPagesDir(this@SkyMuxVpnService))
             }
         } else {
             val config = try {
@@ -148,30 +149,8 @@ class SkyMuxVpnService : VpnService() {
                 return
             }
 
-            JSONObject().apply {
-                put("mode", "relay")
-                put("relay", config.relay)
-                put("server_name", config.serverName)
-                if (config.isWss) {
-                    put("auth_token", config.authToken)
-                    if (!config.relaySpkiPinSha256.isNullOrBlank()) {
-                        put("relay_spki_pin_sha256", config.relaySpkiPinSha256)
-                    }
-                } else {
-                    put("ca_cert_path", File(config.pkiDir, CredentialStore.FILE_CA_CERT).absolutePath)
-                    put("cert_path", File(config.pkiDir, CredentialStore.FILE_CLIENT_CERT).absolutePath)
-                    put("key_path", File(config.pkiDir, CredentialStore.FILE_CLIENT_KEY).absolutePath)
-                }
-                put("carriers", 8)
-                put("socks_listen", "127.0.0.1:1080")
-                put("http_listen", "127.0.0.1:8080")
-                if (config.edgeEnabled) {
-                    put("accel_listen", "127.0.0.1:8081")
-                }
-            }
+            EngineConfig.relay(this, config)
         }
-
-        cfg.put("saved_pages_dir", SkyMuxBridge.savedPagesDir(this))
 
         // Starting again replaces an engine that is already running, and its numbers with it.
         countTrip()
@@ -313,6 +292,7 @@ class SkyMuxVpnService : VpnService() {
             // Registration failed in onCreate.
         }
         unregisterReceiver(screenOnReceiver)
+        PackJobs.finishLater(this)
         worker.shutdownNow()
         super.onDestroy()
     }

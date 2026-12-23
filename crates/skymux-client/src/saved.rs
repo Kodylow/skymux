@@ -13,6 +13,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// Most pages that someone can ask for. Those that SkyMux packs by itself have their own limit.
 const MAX_PAGES: usize = 100;
 /// Longest first line of a file: an address and a title.
 const MAX_INFO_BYTES: u64 = 64 * 1024;
@@ -20,6 +21,27 @@ const MAX_TITLE_CHARS: usize = 200;
 /// Cap on an unpacked page, on disk or from the relay, so that neither can fill the memory.
 pub(crate) const MAX_PAGE_BYTES: usize = 24 * 1024 * 1024;
 const EXTENSION: &str = "page";
+
+/// Why a page is on this device, the strongest reason first. A page that someone asked for stays until they remove it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageKind {
+    /// Someone picked it, so SkyMux keeps it current.
+    #[default]
+    Picked,
+    /// Someone asked for it once, when it could not load.
+    Later,
+    /// SkyMux packed it, because someone opens the site often.
+    Visited,
+    /// SkyMux packed it, because a page that it keeps current links there.
+    Linked,
+}
+
+impl PageKind {
+    pub(crate) fn is_packed(self) -> bool {
+        matches!(self, Self::Linked | Self::Visited)
+    }
+}
 
 /// The folder that holds saved pages.
 #[derive(Debug, Clone)]
@@ -32,6 +54,8 @@ pub struct SavedPages {
 pub struct SavedPage {
     pub url: String,
     pub title: String,
+    #[serde(default)]
+    pub kind: PageKind,
     /// When the page was last known to be current, in seconds since 1970.
     pub saved_at: u64,
     /// Space it takes on this device.
@@ -41,9 +65,14 @@ pub struct SavedPage {
 
 impl SavedPage {
     pub(crate) fn age(&self) -> Duration {
-        let saved = UNIX_EPOCH + Duration::from_secs(self.saved_at);
-        SystemTime::now().duration_since(saved).unwrap_or_default()
+        Duration::from_secs(now().saturating_sub(self.saved_at))
     }
+}
+
+/// In seconds since 1970.
+pub(crate) fn now() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.unwrap_or_default().as_secs()
 }
 
 /// A piece of a page on this device. `None` is the place of the client's bar.
@@ -66,6 +95,10 @@ impl SavedPages {
 
     pub(crate) fn is_listed(&self) -> bool {
         self.is_listed
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
     }
 
     fn path(&self, url: &str) -> PathBuf {
@@ -109,7 +142,9 @@ impl SavedPages {
     }
 
     pub(crate) fn is_full(&self) -> bool {
-        self.files().is_ok_and(|files| files.len() >= MAX_PAGES)
+        let asked_for =
+            |pages: Vec<SavedPage>| pages.iter().filter(|p| !p.kind.is_packed()).count();
+        self.list().is_ok_and(|pages| asked_for(pages) >= MAX_PAGES)
     }
 
     /// `None` when the page is not saved or its file is damaged.
@@ -132,13 +167,17 @@ impl SavedPages {
     }
 
     /// Save the page as current from now on, replacing an earlier copy.
-    pub(crate) fn store(&self, url: &str, pieces: &[StoredPiece]) -> io::Result<()> {
-        create_private_dir(&self.dir)?;
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    pub(crate) fn store(
+        &self,
+        url: &str,
+        kind: PageKind,
+        pieces: &[StoredPiece],
+    ) -> io::Result<()> {
         let info = SavedPage {
             url: url.to_string(),
             title: title(pieces).unwrap_or_else(|| url.to_string()),
-            saved_at: now.unwrap_or_default().as_secs(),
+            kind,
+            saved_at: now(),
             bytes: 0,
         };
         let mut unpacked = Vec::new();
@@ -151,7 +190,12 @@ impl SavedPages {
         let mut content = serde_json::to_vec(&info)?;
         content.push(b'\n');
         zstd::stream::copy_encode(&unpacked[..], &mut content, 0)?;
+        self.replace(&self.path(url), &content)
+    }
 
+    /// Replace a file in the folder whole, so that nobody ever reads half of it.
+    pub(crate) fn replace(&self, path: &Path, content: &[u8]) -> io::Result<()> {
+        create_private_dir(&self.dir)?;
         let mut unique = [0; 8];
         if SystemRandom::new().fill(&mut unique).is_err() {
             return Err(io::Error::other("no random numbers available"));
@@ -159,8 +203,8 @@ impl SavedPages {
         let temp = self
             .dir
             .join(format!("{:016x}.new", u64::from_ne_bytes(unique)));
-        let written = write_private(&temp, &content);
-        let saved = written.and_then(|()| fs::rename(&temp, self.path(url)));
+        let written = write_private(&temp, content);
+        let saved = written.and_then(|()| fs::rename(&temp, path));
         if saved.is_err() {
             let _ = fs::remove_file(&temp);
         }
@@ -281,9 +325,15 @@ mod tests {
             let head = b"<head><TITLE lang=en>\n Caf&eacute; &amp; &#x2615; </title>".to_vec();
             vec![Some(head), None, Some(text.as_bytes().to_vec())]
         };
-        saved.store("https://a.b/", &page("one")).unwrap();
-        saved.store("https://a.b/", &page("two")).unwrap();
-        saved.store("https://c.d/", &[None]).unwrap();
+        saved
+            .store("https://a.b/", PageKind::Picked, &page("one"))
+            .unwrap();
+        saved
+            .store("https://a.b/", PageKind::Picked, &page("two"))
+            .unwrap();
+        saved
+            .store("https://c.d/", PageKind::Picked, &[None])
+            .unwrap();
 
         let (info, pieces) = saved.load("https://a.b/").unwrap();
         assert_eq!(info.title, "Caf&eacute; & ☕");
@@ -302,7 +352,9 @@ mod tests {
     #[test]
     fn a_damaged_file_counts_as_not_saved() {
         let saved = folder("damaged");
-        saved.store("https://a.b/", &[Some(vec![7; 9000])]).unwrap();
+        saved
+            .store("https://a.b/", PageKind::Picked, &[Some(vec![7; 9000])])
+            .unwrap();
         let path = saved.path("https://a.b/");
         let whole = fs::read(&path).unwrap();
         for length in [0, 10, whole.len() - 3] {
@@ -317,7 +369,9 @@ mod tests {
     fn only_the_owner_can_read_saved_pages() {
         use std::os::unix::fs::PermissionsExt;
         let saved = folder("private");
-        saved.store("https://a.b/", &[None]).unwrap();
+        saved
+            .store("https://a.b/", PageKind::Picked, &[None])
+            .unwrap();
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&saved.dir), 0o700);
         assert_eq!(mode(&saved.path("https://a.b/")), 0o600);

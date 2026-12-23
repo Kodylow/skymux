@@ -80,6 +80,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         var tracker = SkyMuxNetworkTracker()
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { path in
+            // Low Data Mode asks apps to do without what nobody is waiting for.
+            skymux_set_metered(path.isExpensive || path.isConstrained ? 1 : 0)
             // Leave out `.other`: that is this tunnel itself.
             let interfaces = path.availableInterfaces.filter { $0.type != .other }.map(\.name)
             let network = "\(interfaces) \(path.gateways)"
@@ -105,6 +107,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             case .removePage(let url):
                 _ = skymux_remove_saved_page(Self.savedPagesDir, url)
                 answer = Self.savedPages()
+            case .packList: answer = Self.packList()
+            case .changePackList(let json):
+                _ = skymux_pack_change(Self.savedPagesDir, json)
+                answer = Self.packList()
             case nil: answer = nil
             }
             completionHandler(answer.map { Data($0.utf8) })
@@ -113,6 +119,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private static func savedPages() -> String? {
         takeString(skymux_saved_pages_json(savedPagesDir))
+    }
+
+    private static func packList() -> String? {
+        takeString(skymux_pack_json(savedPagesDir))
     }
 
     private func enginePayload(

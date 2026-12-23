@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<merge xmlns:android="http://schemas.android.com/apk/res/android">
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
 
     <include
         layout="@layout/message"
@@ -50,6 +51,13 @@
         android:layout_marginTop="24dp"
         android:visibility="gone" />
 
+    <Button
+        android:id="@+id/load_later"
+        style="@style/Button.Quiet"
+        android:layout_marginTop="12dp"
+        android:text="@string/load_later"
+        android:visibility="gone" />
+
     <TextView
         android:id="@+id/saved_title"
         style="@style/Text.Title"
@@ -80,4 +88,149 @@
         android:layout_marginTop="12dp"
         android:text="@string/update_all"
         android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/later_title"
+        style="@style/Text.Title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:layout_marginBottom="12dp"
+        android:accessibilityHeading="true"
+        android:text="@string/later_title"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/later_pages"
+        style="@style/Card"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/packed"
+        style="@style/Card"
+        android:layout_marginTop="24dp"
+        android:visibility="gone">
+
+        <dev.skymux.screens.RowView
+            android:id="@+id/packed_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/packed"
+            app:opensScreen="true" />
+
+        <LinearLayout
+            android:id="@+id/packed_pages"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/remove_packed"
+            style="@style/Button.Text"
+            android:text="@string/remove_packed"
+            android:textColor="@color/sky_danger"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/packing"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/pack_title"
+            style="@style/Text.Title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="32dp"
+            android:layout_marginBottom="12dp"
+            android:accessibilityHeading="true"
+            android:text="@string/pack_title" />
+
+        <LinearLayout style="@style/Card">
+
+            <dev.skymux.screens.RowView
+                android:id="@+id/pack_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:title="@string/pack"
+                android:summary="@string/pack_text">
+
+                <Switch
+                    android:id="@+id/pack_switch"
+                    style="@style/SwitchSmall"
+                    android:contentDescription="@string/pack"
+                    android:saveEnabled="false"
+                    android:textOff="@string/turn_off"
+                    android:textOn="@string/turn_on" />
+            </dev.skymux.screens.RowView>
+
+            <LinearLayout
+                android:id="@+id/pack_choices"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <dev.skymux.screens.RowView
+                    android:id="@+id/links_row"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:title="@string/pack_links"
+                    android:summary="@string/pack_links_text">
+
+                    <Switch
+                        android:id="@+id/links_switch"
+                        style="@style/SwitchSmall"
+                        android:contentDescription="@string/pack_links"
+                        android:saveEnabled="false"
+                        android:textOff="@string/turn_off"
+                        android:textOn="@string/turn_on" />
+                </dev.skymux.screens.RowView>
+
+                <dev.skymux.screens.RowView
+                    android:id="@+id/sites_row"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:title="@string/pack_sites"
+                    android:summary="@string/pack_sites_text">
+
+                    <Switch
+                        android:id="@+id/sites_switch"
+                        style="@style/SwitchSmall"
+                        android:contentDescription="@string/pack_sites"
+                        android:saveEnabled="false"
+                        android:textOff="@string/turn_off"
+                        android:textOn="@string/turn_on" />
+                </dev.skymux.screens.RowView>
+
+                <dev.skymux.screens.RowView
+                    android:id="@+id/mobile_row"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:title="@string/pack_mobile"
+                    android:summary="@string/pack_mobile_text">
+
+                    <Switch
+                        android:id="@+id/mobile_switch"
+                        style="@style/SwitchSmall"
+                        android:contentDescription="@string/pack_mobile"
+                        android:saveEnabled="false"
+                        android:textOff="@string/turn_off"
+                        android:textOn="@string/turn_on" />
+                </dev.skymux.screens.RowView>
+            </LinearLayout>
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/pack_state"
+            style="@style/Text.Small"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:visibility="gone" />
+    </LinearLayout>
 </merge>

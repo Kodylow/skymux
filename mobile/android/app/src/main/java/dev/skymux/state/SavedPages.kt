@@ -14,18 +14,34 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import org.json.JSONException
+import org.json.JSONObject
 
 /** A page kept on this phone, so it opens without internet. */
-internal data class SavedPage(val url: String, val title: String, val savedAtMs: Long, val bytes: Long) {
+internal data class SavedPage(
+    val url: String,
+    val title: String,
+    val savedAtMs: Long,
+    val bytes: Long,
+    /** SkyMux added it by itself. */
+    val isPacked: Boolean = false,
+) {
     /** `example.com`, for telling apart pages with the same title. */
     val site: String get() = url.substringAfter("://").substringBefore('/').removePrefix("www.")
 
     companion object {
+        private val PACKED_KINDS = setOf("visited", "linked")
+
         fun parse(json: String?): List<SavedPage>? = try {
             val list = JSONArray(json ?: "")
             List(list.length()) { list.getJSONObject(it) }.map {
                 val url = it.getString("url")
-                SavedPage(url, it.optString("title").ifBlank { url }, it.optLong("saved_at") * 1000, it.optLong("bytes"))
+                SavedPage(
+                    url,
+                    it.optString("title").ifBlank { url },
+                    it.optLong("saved_at") * 1000,
+                    it.optLong("bytes"),
+                    isPacked = it.optString("kind") in PACKED_KINDS,
+                )
             }
         } catch (_: JSONException) {
             null
@@ -77,6 +93,10 @@ internal object SavedPages : LongTask<SavedPages.State>(State.Idle) {
     var pages: List<SavedPage>? = null
         private set
 
+    /** What SkyMux packs by itself, or null until it has been read. Only touched on the main thread. */
+    var packList: PackList? = null
+        private set
+
     val isBusy: Boolean get() = state == State.Saving || state is State.Updating
 
     /** Looks at the folder only, so the home screen needn't load the engine to know. */
@@ -90,8 +110,10 @@ internal object SavedPages : LongTask<SavedPages.State>(State.Idle) {
         val dir = SkyMuxBridge.savedPagesDir(context)
         Background.execute {
             val found = engine(null) { SavedPage.parse(SkyMuxBridge.savedPagesJson(dir)) }.orEmpty()
+            val list = engine(null) { PackList.parse(SkyMuxBridge.packJson(dir)) }
             main.post {
                 pages = found
+                packList = list
                 set(state)
             }
         }
@@ -146,6 +168,65 @@ internal object SavedPages : LongTask<SavedPages.State>(State.Idle) {
             load(app)
         }
     }
+
+    /** Changes what SkyMux packs, then passes the new list to [onChanged] on the main thread. */
+    fun choose(context: Context, choices: PackChoices, onChanged: (PackList) -> Unit) =
+        changeList(context, choices.toJson(), onChanged)
+
+    /** Loads [link] once there is a connection. */
+    fun loadLater(context: Context, link: String, onRefused: () -> Unit = {}, onChanged: (PackList) -> Unit) {
+        val refuse = {
+            set(State.NotSaved(SaveProblem.PRIVATE_ADDRESS, link))
+            onRefused()
+        }
+        changeList(context, JSONObject().put("later", link).toString(), onChanged, refuse)
+    }
+
+    fun forgetLater(context: Context, page: LaterPage, onChanged: (PackList) -> Unit) =
+        changeList(context, JSONObject().put("forget_later", page.url).toString(), onChanged)
+
+    fun packSoon(context: Context, onChanged: (PackList) -> Unit) = changeList(context, "\"pack_soon\"", onChanged)
+
+    fun removePacked(context: Context, onChanged: (PackList) -> Unit) =
+        changeList(context, "\"remove_packed\"", onChanged)
+
+    /** Counts a visit to the site of [url], if the person allowed that. The engine keeps only the site. */
+    fun noteVisit(context: Context, url: String) {
+        val dir = SkyMuxBridge.savedPagesDir(context)
+        Background.execute { engine(-1) { SkyMuxBridge.packChange(dir, JSONObject().put("visited", url).toString()) } }
+    }
+
+    private fun changeList(
+        context: Context,
+        change: String,
+        onChanged: (PackList) -> Unit,
+        onRefused: () -> Unit = {},
+    ) {
+        val app = context.applicationContext
+        val dir = SkyMuxBridge.savedPagesDir(app)
+        Background.execute {
+            val code = engine(-1) { SkyMuxBridge.packChange(dir, change) }
+            if (code != 0) {
+                AppLogBuffer.log("PAGES", "The packing list did not change (code $code)")
+                main.post(onRefused)
+            }
+            readPackList(app, onChanged)
+            load(app)
+        }
+    }
+
+    /** Passes the list to [onRead] on the main thread, unless it can't be read. */
+    fun readPackList(context: Context, onRead: (PackList) -> Unit) {
+        val dir = SkyMuxBridge.savedPagesDir(context)
+        Background.execute {
+            val list = engine(null) { PackList.parse(SkyMuxBridge.packJson(dir)) } ?: return@execute
+            main.post { onRead(list) }
+        }
+    }
+
+    /** Packs now, which can take minutes. Returns what the engine reports, or null when it did not start. */
+    fun pack(context: Context, config: String, isMetered: Boolean): String? =
+        SkyMuxBridge.pack(config, browserName(context), LocaleList.getDefault().toLanguageTags(), isMetered)
 
     /** Tells [onAnswer], on the main thread, whether [link] opens from this phone. */
     fun isSaved(context: Context, link: String, onAnswer: (Boolean) -> Unit) {

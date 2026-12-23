@@ -100,16 +100,55 @@ Java_dev_skymux_engine_SkyMuxBridge_savedPagesJson(JNIEnv *env, jobject thiz, js
     return out;
 }
 
-/* Calls a function that takes a folder and an address. */
-static jint with_saved_page(JNIEnv *env, jstring dir, jstring url,
-                            int32_t (*call)(const char *dir, const char *url)) {
+JNIEXPORT jstring JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_packJson(JNIEnv *env, jobject thiz, jstring dir) {
+    (void)thiz;
+    const char *c_dir = (*env)->GetStringUTFChars(env, dir, NULL);
+    if (!c_dir) return NULL;
+    char *json = skymux_pack_json(c_dir);
+    (*env)->ReleaseStringUTFChars(env, dir, c_dir);
+    if (!json) return NULL;
+    jstring out = (*env)->NewStringUTF(env, json);
+    skymux_free_string(json);
+    return out;
+}
+
+JNIEXPORT jstring JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_pack(JNIEnv *env, jobject thiz, jstring config_json, jstring user_agent, jstring accept_language, jboolean is_metered) {
+    (void)thiz;
+    char *json = NULL;
+    const char *c_config = (*env)->GetStringUTFChars(env, config_json, NULL);
+    const char *c_agent = c_config ? (*env)->GetStringUTFChars(env, user_agent, NULL) : NULL;
+    const char *c_language = c_agent ? (*env)->GetStringUTFChars(env, accept_language, NULL) : NULL;
+    if (c_language) {
+        json = skymux_pack(c_config, c_agent, c_language, is_metered == JNI_TRUE);
+        (*env)->ReleaseStringUTFChars(env, accept_language, c_language);
+    }
+    if (c_agent) (*env)->ReleaseStringUTFChars(env, user_agent, c_agent);
+    if (c_config) (*env)->ReleaseStringUTFChars(env, config_json, c_config);
+    if (!json) return NULL;
+    jstring out = (*env)->NewStringUTF(env, json);
+    skymux_free_string(json);
+    return out;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_stopPacking(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    skymux_pack_stop();
+}
+
+/* Calls a function that takes a folder and another string. */
+static jint with_folder(JNIEnv *env, jstring dir, jstring text,
+                        int32_t (*call)(const char *dir, const char *text)) {
     jint rc = -1;
     const char *c_dir = (*env)->GetStringUTFChars(env, dir, NULL);
     if (!c_dir) return rc;
-    const char *c_url = (*env)->GetStringUTFChars(env, url, NULL);
-    if (c_url) {
-        rc = (jint)call(c_dir, c_url);
-        (*env)->ReleaseStringUTFChars(env, url, c_url);
+    const char *c_text = (*env)->GetStringUTFChars(env, text, NULL);
+    if (c_text) {
+        rc = (jint)call(c_dir, c_text);
+        (*env)->ReleaseStringUTFChars(env, text, c_text);
     }
     (*env)->ReleaseStringUTFChars(env, dir, c_dir);
     return rc;
@@ -118,13 +157,19 @@ static jint with_saved_page(JNIEnv *env, jstring dir, jstring url,
 JNIEXPORT jint JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_isPageSaved(JNIEnv *env, jobject thiz, jstring dir, jstring url) {
     (void)thiz;
-    return with_saved_page(env, dir, url, skymux_is_page_saved);
+    return with_folder(env, dir, url, skymux_is_page_saved);
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_packChange(JNIEnv *env, jobject thiz, jstring dir, jstring change_json) {
+    (void)thiz;
+    return with_folder(env, dir, change_json, skymux_pack_change);
 }
 
 JNIEXPORT jint JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_removeSavedPage(JNIEnv *env, jobject thiz, jstring dir, jstring url) {
     (void)thiz;
-    return with_saved_page(env, dir, url, skymux_remove_saved_page);
+    return with_folder(env, dir, url, skymux_remove_saved_page);
 }
 
 JNIEXPORT void JNICALL

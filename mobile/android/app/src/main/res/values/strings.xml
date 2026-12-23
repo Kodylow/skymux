@@ -121,6 +121,30 @@
     <string name="remove_page">Remove %1$s</string>
     <string name="remove_page_title">Remove this page?</string>
     <string name="remove_page_text">To get it back, you\'ll need a connection.</string>
+    <!-- Packing for a flight by itself, and pages that load later -->
+    <string name="pack_title">Pack before a flight</string>
+    <string name="pack">Pack for me</string>
+    <string name="pack_text">Keeps saved pages current on good Wi‑Fi, even while SkyMux is off. Your server loads them and can read them.</string>
+    <string name="pack_links">Stories your pages link to</string>
+    <string name="pack_links_text">Up to 12 from each page</string>
+    <string name="pack_sites">Sites you open often</string>
+    <string name="pack_sites_text">Counts the days you open a site in SkyMux\'s browser or in Express. That stays on this phone.</string>
+    <string name="pack_mobile">Use mobile data</string>
+    <string name="pack_mobile_text">Otherwise SkyMux waits for Wi‑Fi</string>
+    <string name="pack_waiting">SkyMux packs the next time you have good Wi‑Fi.</string>
+    <string name="pack_done">Last packed %1$s. Saved pages take %2$s.</string>
+    <string name="pack_stopped">The last packing stopped: %1$s</string>
+    <string name="packed">Packed for you</string>
+    <plurals name="packed_summary">
+        <item quantity="one">%1$d page · %2$s</item>
+        <item quantity="other">%1$d pages · %2$s</item>
+    </plurals>
+    <string name="remove_packed">Remove packed pages</string>
+    <string name="remove_packed_text">Pages you saved yourself stay. SkyMux packs again on good Wi‑Fi unless you turn that off.</string>
+    <string name="later_title">To load later</string>
+    <string name="later_waiting">Loads when there\'s a connection</string>
+    <string name="load_later">Load it later</string>
+    <string name="load_later_done">SkyMux loads it when there\'s a connection. Find it under Express pages.</string>
     <string name="save_needs_boost">Saving a page needs Boost to be on.</string>
     <string name="save_not_an_address">That link isn\'t a web page.</string>
     <string name="save_private">This link may hold a sign-in or another secret, so SkyMux didn\'t send it to the server.</string>

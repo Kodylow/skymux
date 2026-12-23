@@ -11,6 +11,8 @@ pub mod engine;
 pub mod lan_share;
 pub mod mode;
 pub mod pac;
+mod pack_list;
+mod packing;
 pub mod probe;
 mod proxy;
 pub mod recorder;
@@ -28,6 +30,8 @@ pub use config::{
 pub use engine::Engine;
 pub use lan_share::detect_lan_ipv4_candidates;
 pub use mode::{Diagnostics, Mode, Proxies, Status};
+pub use pack_list::{pack_status, remove_page, LaterPage, PackChange, PackChoices, PackStatus};
+pub use packing::{change_pack_list, pack_once, wants_packing, PackReport};
 pub use probe::{
     build_pinned_edge_url, compare_with_direct, parse_probe_url, probe_http_via_edge_pinned,
     probe_http_via_socks_with_policy, resolve_and_validate_probe_target,
@@ -35,4 +39,4 @@ pub use probe::{
     run_ab_probe_with_policy_and_deadline, validate_egress_addrs, ParsedProbeUrl, ProbeError,
 };
 pub use proxy::express::{is_page_saved, SaveError};
-pub use saved::SavedPages;
+pub use saved::{PageKind, SavedPage, SavedPages};
