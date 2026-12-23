@@ -90,7 +90,8 @@ struct FormPage<'a> {
 impl FormPage<'_> {
     fn render(&self) -> String {
         let save = if self.can_save {
-            "<button class=\"second\" formaction=\"/save\" formmethod=\"post\">Save for the flight</button>"
+            "<button class=\"second\" formaction=\"/save\" formmethod=\"post\">Save for the flight</button>\
+             <p class=\"hint\">Saving can take up to a minute.</p>"
         } else {
             ""
         };
@@ -123,6 +124,15 @@ fn open_button(href: &str, label: &str) -> String {
 
 fn full_page_button(url: &Url) -> String {
     open_button(url.as_str(), "Open the full page")
+}
+
+/// Goes straight to the search engine, because what someone looks for is not the relay's business.
+fn search_button(typed: &str) -> String {
+    let query: String = url::form_urlencoded::byte_serialize(typed.as_bytes()).collect();
+    open_button(
+        &format!("https://duckduckgo.com/?q={query}"),
+        "Search the web",
+    )
 }
 
 /// A button that asks the proxy to do something, about the page at `url` if there is one.
@@ -336,8 +346,9 @@ impl LocalPages {
                 let page = FormPage {
                     status: "400 Bad Request",
                     title: "That is not a web address",
-                    message: "Check the address and try again. It should look like example.com.",
+                    message: "Check the address, or search the web for it instead.",
                     typed,
+                    action: search_button(typed),
                     ..FormPage::default()
                 };
                 return Ok(Some(page.render()));
@@ -466,6 +477,11 @@ mod tests {
         assert!(!ask("/page?url=x", "127.0.0.1:9090"));
         assert!(!ask("/other", "127.0.0.1:8080"));
         assert!(!ask("http://127.0.0.1:8080/", "127.0.0.1:8080"));
+    }
+
+    #[test]
+    fn a_search_keeps_every_character() {
+        assert!(search_button("cats & \"dogs\"").contains("?q=cats+%26+%22dogs%22\""));
     }
 
     #[test]

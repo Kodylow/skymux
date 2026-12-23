@@ -133,6 +133,7 @@ struct MainPage: View {
         VStack(spacing: 0) {
             if !offersBoost { boostRow }
             if model.offersExpress { expressRow }
+            if model.offersSavedPages { savedPagesRow }
             speedCheckRow
             RowButton(icon: "list.bullet", title: "Details", action: { model.page = .details }) { Chevron() }
         }
@@ -168,6 +169,13 @@ struct MainPage: View {
             detail: "Sends one page as a small copy. Your Boost server can read it.",
             action: model.openExpress
         ) { Image(systemName: "arrow.up.right").foregroundStyle(.secondary).accessibilityHidden(true) }
+        .accessibilityHint("Opens in your browser")
+    }
+
+    private var savedPagesRow: some View {
+        RowButton(icon: "bookmark", title: "Saved pages", detail: "Open without internet.", action: model.openExpress) {
+            Image(systemName: "arrow.up.right").foregroundStyle(.secondary).accessibilityHidden(true)
+        }
         .accessibilityHint("Opens in your browser")
     }
 
