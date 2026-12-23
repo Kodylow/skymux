@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             source.resume()
             signals.append(source)
         }
+        NSApp.servicesProvider = self
         model.launch()
         if model.isFirstLaunch {
             model.page = .welcome
@@ -78,6 +79,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let link = urls.lazy.compactMap({ SetupLink($0.absoluteString) }).first else { return }
         model.open(link)
         showWindow()
+    }
+
+    /// "Open in Express" in the Services menu of any app. The name and selector match
+    /// `NSServices` in Info.plist.
+    @objc(openInExpress:userData:error:)
+    func openInExpress(_ pasteboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        let text = pasteboard.string(forType: .URL) ?? pasteboard.string(forType: .string) ?? ""
+        Task { if await !model.openInExpress(text) { showWindow() } }
     }
 
     /// Covers Quit, Command-Q, logging out, restarting and shutting down.

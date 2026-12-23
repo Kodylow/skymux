@@ -44,7 +44,7 @@ struct SkyMuxServerSheet: View {
                     .font(.title3.monospacedDigit())
                     .modifier(SkyMuxPlainTyping(keyboard: .digits))
             }
-            Text("Run skymux pair-code on your server to get a code. It lasts 5 minutes. iOS may ask to add a VPN when you connect.")
+            Text("Run skymux pair on your server to get a code. It lasts 5 minutes. iOS may ask to add a VPN when you connect.")
                 .font(.subheadline)
                 .foregroundColor(SkyColor.inkMuted)
 

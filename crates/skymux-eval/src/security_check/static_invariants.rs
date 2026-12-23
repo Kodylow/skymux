@@ -82,23 +82,25 @@ fn check_static_deploy_invariants(root: &Path) -> Result<()> {
         dockerfile.contains("USER 65532:65532"),
         "deploy/Dockerfile must run as a non-root UID:GID"
     );
-    ensure!(
-        dockerfile.contains("SKYMUX_ZERO_KNOWLEDGE=true")
-            && dockerfile.contains("--zero-knowledge"),
-        "deploy/Dockerfile must default to zero-knowledge mode"
-    );
-
     let service = std::fs::read_to_string(root.join("deploy/skymux-relay.service"))?;
     for required in [
         "DynamicUser=yes",
         "NoNewPrivileges=yes",
         "ProtectSystem=strict",
         "UMask=0077",
-        "SKYMUX_ZERO_KNOWLEDGE=true",
     ] {
         ensure!(
             service.contains(required),
             "deploy/skymux-relay.service missing hardening directive: {required}"
+        );
+    }
+    for (name, text) in [
+        ("Dockerfile", &dockerfile),
+        ("skymux-relay.service", &service),
+    ] {
+        ensure!(
+            !text.contains("--allow-edge-tls") && !text.contains("SKYMUX_ALLOW_EDGE_TLS"),
+            "deploy/{name} must leave the relay blind to traffic"
         );
     }
     Ok(())

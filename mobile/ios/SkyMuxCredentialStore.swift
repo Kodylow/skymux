@@ -600,7 +600,7 @@ public final class SkyMuxCredentialStore {
         )
     }
 
-    /// Parse and persist a JSON pairing bundle emitted by `skymux pair`.
+    /// Parse and persist a JSON pairing bundle emitted by `skymux pair --bundle`.
     @discardableResult
     public func importPairingBundle(jsonString: String) throws -> SkyMuxPairingConfig {
         let trimmed = jsonString.trimmingCharacters(in: .whitespacesAndNewlines)
