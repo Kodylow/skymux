@@ -371,7 +371,7 @@ impl State {
             } else {
                 link.page_limit()
             };
-            if self.lanes.occupied(here, now) >= limit {
+            if self.lanes.occupied(here, link, now) >= limit {
                 link.round_full = true;
                 return self.second_copy(lane, now);
             }

@@ -104,7 +104,7 @@ impl View<'_> {
         let (rtt, speed) = (link.min_rtt(), link.speed());
         let time = |bytes: usize| Duration::from_secs_f64(bytes as f64 / speed);
         // What fits on the link moves along by itself.
-        let queued = time(self.lanes.occupied(network, self.now)).saturating_sub(rtt);
+        let queued = time(self.lanes.occupied(network, link, self.now)).saturating_sub(rtt);
         // Lost packets and pauses take time too. They are why weak Wi-Fi is slow, however close.
         let (sum, n) = self
             .lanes_of(network)
@@ -126,7 +126,7 @@ impl View<'_> {
         } else {
             link.page_limit()
         };
-        self.lanes.occupied(network, self.now) < limit
+        self.lanes.occupied(network, link, self.now) < limit
             && !link.holds_back(self.now)
             && self
                 .lanes_of(network)

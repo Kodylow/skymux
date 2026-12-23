@@ -4,8 +4,11 @@ name: Build iPhone app
 # this runs only for files that change how the app is put together. ios-tests.yml covers the Swift.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - "crates/skymux-ffi/**"
+      - "crates/skymux-ffi/include/**"
+      - "crates/skymux-ffi/build.rs"
+      - "crates/skymux-ffi/Cargo.toml"
       - "mobile/ios/project.yml"
       - "mobile/ios/*.plist"
       - "mobile/ios/*.entitlements"
@@ -14,9 +17,10 @@ on:
       - "mobile/ios/ExpressAction/**"
       - ".github/workflows/ios-app.yml"
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
-  group: ios-app-${{ github.ref }}
+  group: ${{ github.workflow }}-ios-app-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -28,6 +32,7 @@ env:
 
 jobs:
   ios-app:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: macos-26
     timeout-minutes: 30
     steps:

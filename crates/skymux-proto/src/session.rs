@@ -272,15 +272,16 @@ impl Outbox {
         l.sent = sent;
         l.time_oldest();
         l.delivered(bytes, now);
+        let link = &mut st.networks.get_mut(network).link;
         let acked = Acked {
             lane,
             sent: last,
             rtt: (now - last.at).saturating_sub(held),
             bytes,
-            in_flight: st.lanes.occupied(network, now),
+            in_flight: st.lanes.occupied(network, link, now),
             lanes: st.lanes.count(network),
         };
-        st.networks.get_mut(network).link.acknowledged(&acked, now);
+        link.acknowledged(&acked, now);
         st.probe_again(network);
         // Large transfers may have waited for this.
         st.wake(1);

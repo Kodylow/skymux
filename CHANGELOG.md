@@ -45,8 +45,18 @@ command-line options, the relay protocol or the C interface; a patch version won
 - One person can no longer use up all of a sealed service: a relay gives each pass and
   each paired device at most six connections.
 
+### Fixed
+
+- On a busy relay, an Express page whose connection broke for a moment now arrives whole more often. The
+  relay makes room by dropping the oldest page that nobody is reading, no longer a random one.
+
 ### Faster
 
+- **Pages finish sooner on links that lose a lot of data.** SkyMux no longer mistakes what waits
+  behind a lost packet for a full link. On a simulated 2 Mbps satellite link that loses 6% of its
+  packets, a heavy page finished about a tenth sooner.
+- The first new page during downloads waits less often on slow links. SkyMux sometimes took such a
+  link for a fast one and queued up too much.
 - **A call no longer suffers from a download on the same Android phone.** SkyMux notices a call and
   leaves room for it in both directions. On a simulated satellite link with a download running, the
   call's added delay fell from about 200 ms to under 10 ms, and downloads slowed by about a fifth
@@ -56,6 +66,11 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **Pages keep their share of busy Wi-Fi.** When someone else on the same home, hotel or cafe Wi-Fi
   was downloading, SkyMux held back too much. On simulated home and hotel links, pages now finish in
   a quarter to 60% of the time they took before. Satellite links work as before.
+
+### Fixed
+
+- Turning on Boost, or changing networks, could now and then freeze everything that goes through the
+  server until SkyMux was turned off and on. The app still said "On with Boost".
 
 ## [0.7.0] - 2026-12-23
 
@@ -185,8 +200,6 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 
 ### Fixed
 
-- On a busy relay, an Express page whose connection broke for a moment now arrives whole more often. The
-  relay makes room by dropping the oldest page that nobody is reading, no longer a random one.
 - Pages opened while the plane changes satellites load instead of failing first, and SkyMux
   reconnects without a growing delay over a long flight.
 - Downloads and uploads carry on when their relay connection is lost. They continue over another
