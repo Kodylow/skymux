@@ -1,7 +1,7 @@
 # SkyMux privacy policy
 
 Effective date: [DATE]
-Published by: [LEGAL NAME]
+Published by: SkyMux
 Contact: [SUPPORT EMAIL]
 
 SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no analytics service and no sign-up. This policy covers the SkyMux apps and the SkyMux server at skymux.replit.app. If you connect to someone else's server, or your own, whoever runs it decides what it records.

@@ -15,7 +15,7 @@ Time these on one machine, with nothing else running:
 
 - **Cold:** empty `target/`, `cargo test --workspace --locked --no-run`.
 - **Edit:** a real content change, then the same command. Do it at the bottom of the graph
-  (`skymux-proto`), in the middle (`skymux-core`) and at the top (`skymux-cli`). `touch` is not an
+  (`skymux-proto`), in the middle (`skymux-core`) and at the top (`skymux`). `touch` is not an
   edit.
 - **No change:** the same command again.
 - **Run:** the tests with nothing to rebuild.
