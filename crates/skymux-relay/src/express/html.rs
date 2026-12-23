@@ -1,6 +1,7 @@
 //! Rewrites a page's HTML so that it needs nothing else, and lists what must be sent with it.
 
-use super::forms::{Form, Forms, OpenForm};
+use super::described::Described;
+use super::forms::{Forms, OpenForm};
 use super::pieces::BAR_MARK;
 use super::sources::{attribute, image_source, is_tracker, pick_srcset, web_url};
 use encoding_rs::Encoding;
@@ -88,6 +89,10 @@ impl Page {
         self.parts.images.is_empty() && self.text().all < MIN_RENDERED_CHARS
     }
 
+    pub(super) fn has_scripts(&self) -> bool {
+        self.parts.has_scripts
+    }
+
     /// True when its scripts probably add something worth reading.
     pub(super) fn wants_scripts(&self) -> bool {
         let text = self.text();
@@ -110,7 +115,7 @@ impl Page {
         self.forms.missing_description(&self.address)
     }
 
-    pub(super) fn add_search(&mut self, search: Option<Form>) {
+    pub(super) fn add_search(&mut self, search: Option<Described>) {
         self.forms.add_described(search);
     }
 

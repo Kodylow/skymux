@@ -201,8 +201,13 @@ def search(client, body):
         return "search opens directly"
     status, seconds, answer = load(client + to)
     verdict, detail = judge(status, answer)
-    count = detail.lower().count(SEARCH_FOR) and "names it"
-    return f"search {verdict} in {seconds:.1f} s, {detail.split(':')[0]} {count or ''}".strip()
+    if verdict == "readable":
+        text = Text()
+        text.feed(answer.decode("utf-8", "replace"))
+        count = " ".join(text.words).lower().count(SEARCH_FOR)
+        # Fewer are the heading, or a sentence that says there is nothing.
+        verdict = f"shows results ({count} mentions)" if count >= 3 else f"without results ({count})"
+    return f"search {verdict} in {seconds:.1f} s, {detail.split(':')[0]}"
 
 
 def judge(status, body):

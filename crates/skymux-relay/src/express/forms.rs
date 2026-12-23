@@ -5,7 +5,7 @@
 //! nothing about the person. This goes by names and types, so it can take a harmless form for a
 //! private one. The client also withholds typed text that looks private.
 
-use super::described;
+use super::described::{self, Described};
 use super::sources::{attribute, web_url};
 use lol_html::html_content::{ContentType, Element};
 use skymux_proto::express::piece_id;
@@ -62,7 +62,7 @@ const REDIRECTING: [&str; 6] = [
 ];
 
 /// A form, or a search that something else describes.
-pub(super) struct Form {
+struct Form {
     /// Where it sends a search. `None` when it is sent in another way or nowhere.
     action: Option<Url>,
     is_search: bool,
@@ -82,18 +82,20 @@ struct Label {
     text: String,
 }
 
-impl Form {
-    pub(super) fn search(action: Url, field: String, hidden: Vec<(String, String)>) -> Self {
+impl From<Described> for Form {
+    fn from(search: Described) -> Self {
         Self {
-            action: Some(action),
+            action: Some(search.action),
             is_search: true,
             is_personal: false,
-            field: Some(field),
+            field: Some(search.field),
             field_id: String::new(),
-            hidden,
+            hidden: search.hidden,
         }
     }
+}
 
+impl Form {
     fn works(&self) -> Option<(&Url, &str)> {
         let (action, field) = (self.action.as_ref()?, self.field.as_deref()?);
         (self.is_search && !self.is_personal).then_some((action, field))
@@ -133,6 +135,12 @@ fn has_any(text: &str, words: &[&str]) -> bool {
     words.iter().any(|word| text.contains(word))
 }
 
+/// Whether a field of this name usually holds the words to search for.
+pub(super) fn is_search_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    SEARCH_FIELDS.contains(&&*name) || has_any(&name, &SEARCH_WORDS)
+}
+
 /// Not `/research`, so only where a word starts.
 fn is_search_path(path: &str) -> bool {
     let mut words = path.split(|c: char| !c.is_ascii_alphanumeric());
@@ -154,7 +162,10 @@ impl Forms {
         Self {
             found: Vec::new(),
             labels: Vec::new(),
-            described: described::in_page(source).into_iter().collect(),
+            described: described::in_page(source)
+                .map(Form::from)
+                .into_iter()
+                .collect(),
             description: None,
             mark: format!("skymux-{:x}", piece_id(&[0; 16], source.as_bytes())),
             has_password: false,
@@ -171,8 +182,8 @@ impl Forms {
         self.description = self.description.take().or(url);
     }
 
-    pub(super) fn add_described(&mut self, search: Option<Form>) {
-        self.described.extend(search);
+    pub(super) fn add_described(&mut self, search: Option<Described>) {
+        self.described.extend(search.map(Form::from));
     }
 
     /// The first search that works. `address` is the page's own.
@@ -281,8 +292,7 @@ impl Forms {
             return;
         }
         let lower = name.to_ascii_lowercase();
-        let is_search =
-            kind == "search" || SEARCH_FIELDS.contains(&&*lower) || has_any(&lower, &SEARCH_WORDS);
+        let is_search = kind == "search" || is_search_name(&lower);
         let about = [lower, read("id"), read("autocomplete")];
         let hints = [read("placeholder"), read("aria-label")];
         let about = [about.concat(), hints.concat()].map(|text| text.to_ascii_lowercase());
@@ -357,7 +367,7 @@ impl Forms {
         self.read_labels();
         let mut html = String::from_utf8_lossy(html).into_owned();
         if self.search(address).is_none() {
-            self.described.extend(described::of_known_site(address));
+            self.add_described(described::of_known_site(address));
         }
         let search = self.search(address);
         let search = search.map(|(form, action, field)| search_box(form, action, field));
@@ -415,16 +425,6 @@ fn search_box(form: &Form, action: &Url, field: &str) -> String {
         hidden_field("url", action.as_str()),
         escape(field),
     )
-}
-
-#[cfg(test)]
-impl std::fmt::Display for Form {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let (action, field) = self.works().expect("a search that works");
-        write!(f, "{action} {field}")?;
-        let mut hidden = self.hidden.iter();
-        hidden.try_for_each(|(name, value)| write!(f, " {name}={value}"))
-    }
 }
 
 #[cfg(test)]
