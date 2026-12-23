@@ -204,6 +204,7 @@ pub(crate) async fn serve(
     origin: OriginFetcher,
     owner: Owner,
 ) {
+    stream.send.mark_as_page();
     let page = if !origin.config.express_pages {
         Err(ExpressReply::TurnedOff)
     } else {
