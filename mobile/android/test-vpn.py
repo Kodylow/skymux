@@ -22,6 +22,7 @@ import tempfile
 import time
 import traceback
 import xml.etree.ElementTree as ElementTree
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
@@ -269,6 +270,24 @@ def boost_carries_every_app(_):
     assert ask_stun() > 0, "calls stopped"
 
 
+def a_download_survives_moving_between_networks(_):
+    for wifi in ("disable", "enable"):
+        with ThreadPoolExecutor(1) as pool:
+            size = 100_000_000
+            going = pool.submit(load, f"https://speed.cloudflare.com/__down?bytes={size}", seconds=90)
+            time.sleep(2)
+            assert not going.done(), f"too fast for this test: {going.result()}"
+            shell(f"svc wifi {wifi}")
+            reply = going.result()
+        print(f"    wifi {wifi}: {reply}")
+        assert reply.size == str(size), f"{reply} after wifi {wifi}"
+        # Android takes a while to find out that Wi-Fi works.
+        time.sleep(10)
+    moves = shell("logcat -d -s SkyMuxVpnService | grep 'The phone uses' | tail -3")
+    print(moves)
+    wait_for("On with Boost", 40, lambda: title() == "On with Boost")
+
+
 def mobile_data_used():
     """What the settings screen says, in bytes, or None while it says something else."""
     texts = (node.get("text") or "" for node in screen())
@@ -396,6 +415,7 @@ CHECKS = [
     it_moves_to_mobile_data_and_back,
     boost_turns_on_from_a_link,
     boost_carries_every_app,
+    a_download_survives_moving_between_networks,
     mobile_data_helps_only_while_it_may,
     apps_stay_online_when_the_relay_goes_away,
     boost_comes_back_with_the_relay,

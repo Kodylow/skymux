@@ -52,6 +52,11 @@ command-line options, the relay protocol or the C interface; a patch version won
 - One person can no longer use up all of a sealed service: a relay gives each pass and
   each paired device at most six connections.
 
+### Fixed
+
+- On Android, SkyMux now notices at once when the phone moves between Wi-Fi and mobile data. While it was
+  on, Android told it only about its own VPN, so it had to find out from connections that stopped working.
+
 ### Faster
 
 - **Pages load much faster during an upload.** An upload also delays the reports about what has
