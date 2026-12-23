@@ -37,9 +37,7 @@
     <string name="state_stuck">Pages aren\'t loading</string>
     <string name="state_stuck_text">This Wi‑Fi works without SkyMux, so turn it off to keep browsing.</string>
     <string name="state_stuck_action">Turn off</string>
-    <string name="state_boost_failed">Couldn\'t connect</string>
-    <string name="state_boost_failed_text">Boost can\'t be reached from this Wi‑Fi.</string>
-    <string name="state_boost_failed_action">Continue without Boost</string>
+    <string name="continue_without_boost">Continue without Boost</string>
     <string name="state_pass_ended">Your pass has ended</string>
     <string name="state_pass_ended_text">SkyMux works without Boost too.</string>
     <string name="state_refused">Boost needs setting up again</string>
@@ -57,6 +55,8 @@
     <string name="state_on_text">Working on this Wi‑Fi.</string>
     <string name="state_boost">On with Boost</string>
     <string name="state_boost_text">Using several connections at once.</string>
+    <string name="state_without_boost">On, without Boost</string>
+    <string name="state_without_boost_text">Boost can\'t be reached. It will come back by itself.</string>
     <string name="satellite_wifi">Satellite Wi‑Fi</string>
 
     <!-- Boost row -->

@@ -192,7 +192,7 @@ class MainActivity : Page() {
                 internet = currentInternet(),
                 boost = boost,
                 engine = engine,
-                pages = checkPages(service, boost),
+                pages = checkPages(service, boostAnswers = boost && (engine?.healthy ?: 0) > 0),
                 waitingForSignIn = FlightAssist.isWaitingForSignIn(this),
                 permissionRefused = permissionRefused,
                 takenOver = SkyMuxVpnService.takenOver,
@@ -232,7 +232,7 @@ class MainActivity : Page() {
     private fun act(state: HomeState, label: Int) {
         when {
             label == R.string.get_another || label == R.string.state_refused_action -> startActivity(BoostActivity.choose(this))
-            label == R.string.state_boost_failed_action -> setBoost(false)
+            label == R.string.continue_without_boost -> setBoost(false)
             state == HomeState.STUCK -> turnOff()
             state == HomeState.SIGN_IN -> openWeb(SIGN_IN_URL)
             state == HomeState.SLOW -> if (store.hasRelay()) setBoost(true) else open(BoostActivity::class.java)
@@ -267,8 +267,8 @@ class MainActivity : Page() {
         if (state == lastState) return
         lastState = state
         if (state == HomeState.BOOST) Express.askServer(store.relayAddress()) { refresh() }
-        val working = state == HomeState.ON || state == HomeState.BOOST || state == HomeState.SLOW
-        if (state == HomeState.REFUSED || state == HomeState.BOOST_FAILED || state == HomeState.RECONNECTING) refreshPass()
+        val working = state in WORKING
+        if (state in BOOST_IS_AWAY) refreshPass()
         if (!announceResult || !(working || state.failed)) return
         announceResult = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -299,8 +299,8 @@ class MainActivity : Page() {
         }
     }
 
-    private fun checkPages(service: SkyMuxVpnService.State, boost: Boolean): Pages {
-        if (boost || service != SkyMuxVpnService.State.CONNECTED) {
+    private fun checkPages(service: SkyMuxVpnService.State, boostAnswers: Boolean): Pages {
+        if (boostAnswers || service != SkyMuxVpnService.State.CONNECTED) {
             pageCheck.forget()
             return Pages.UNKNOWN
         }
@@ -348,6 +348,11 @@ class MainActivity : Page() {
 
         // Plain HTTP on purpose: a sign-in page can only take over an unencrypted request.
         private const val SIGN_IN_URL = "http://connectivitycheck.gstatic.com/generate_204"
+
+        private val WORKING =
+            setOf(HomeState.ON, HomeState.BOOST, HomeState.WITHOUT_BOOST, HomeState.SLOW)
+        private val BOOST_IS_AWAY =
+            setOf(HomeState.REFUSED, HomeState.WITHOUT_BOOST, HomeState.RECONNECTING)
 
         // Kept for the life of the process, so a rotation doesn't restart the timings.
         private val tracker = HomeStateTracker()

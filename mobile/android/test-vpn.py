@@ -272,7 +272,7 @@ def boost_carries_every_app(_):
 def apps_stay_online_when_the_relay_goes_away(relay):
     relay.stop()
     every_app_is_online()
-    wait_for("the app says so", 60, lambda: title() == "Couldn't connect")
+    wait_for("the app says so", 30, lambda: title() == "On, without Boost")
     every_app_is_online(5)
     chrome_opens_a_page(relay)
 
@@ -345,6 +345,8 @@ def prepare_phone():
     # Chrome reads this only while it is the app being debugged. It skips the welcome screens.
     shell("echo '_ --disable-fre --no-default-browser-check --no-first-run' > /data/local/tmp/chrome-command-line")
     shell("am set-debug-app --persistent com.android.chrome")
+    # Without it, Chrome covers the page with a question about notifications.
+    shell("pm grant com.android.chrome android.permission.POST_NOTIFICATIONS")
     adb("logcat", "-c")
     wait_for("the home screen", 120, lambda: len(screen()) > 5 or None)
 

@@ -48,7 +48,8 @@ command-line options, the relay protocol or the C interface; a patch version won
   help. With Boost, HTTPS from every app goes through the relay, and address lookups are answered on
   the phone. Calls and other traffic go straight out.
 - On phones with Boost on, browsers stay online when the relay can't be reached, and `http://` pages
-  open. Before, both failed until you turned Boost off.
+  open. Before, both failed until you turned Boost off. Android then says "On, without Boost", and
+  Boost comes back by itself.
 - The status that apps and scripts read has the same fields in both modes, plus `mode`.
 - Problem reports survive a server restart when it has a database. They are deleted after 30 days,
   and one can be deleted sooner by its reference.
