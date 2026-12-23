@@ -34,6 +34,8 @@ WEBSITES = "OUTPUT ! -o lo -p tcp --dport 443 -m owner --gid-owner emulated -j R
 
 def adb(*args, timeout=60):
     done = subprocess.run(["adb", *args], capture_output=True, timeout=timeout, check=False)
+    if done.stderr.strip():
+        print(f"    {args[-1][:60]}: {done.stderr.decode(errors='replace').strip()[:300]}")
     return done.stdout.decode(errors="replace")
 
 
@@ -47,7 +49,7 @@ def wait_for(what, seconds, check):
     while True:
         found = check()
         took = time.monotonic() - started
-        if found:
+        if found is not None and found is not False:
             print(f"    {what}: {took:.1f} s", flush=True)
             return found
         if took > seconds:
@@ -89,7 +91,9 @@ def screenshot(name):
 
 
 def open_app():
-    shell(f"am start -W -n {APP}/.MainActivity")
+    started = shell(f"am start -W -n {APP}/.MainActivity")
+    assert "Status: ok" in started, started
+    wait_for("the app", 20, title)
 
 
 # --- Apps ---
@@ -327,13 +331,15 @@ def prepare_phone():
     shell("echo '_ --disable-fre --no-default-browser-check --no-first-run' > /data/local/tmp/chrome-command-line")
     shell("am set-debug-app --persistent com.android.chrome")
     adb("logcat", "-c")
+    print(shell("which curl nc; getprop ro.build.fingerprint"))
+    wait_for("the home screen", 120, lambda: len(screen()) > 5 or None)
 
 
 def explain_failure():
     print("::group::What the phone looked like")
     print([text for node in screen() if (text := node.get("text"))])
     print(shell("ip -br addr; ip rule; dumpsys connectivity | grep -m 12 NetworkAgentInfo"))
-    print(shell("logcat -d -t 4000 | grep -iE 'skymux|AndroidRuntime|DEBUG  |vpn' | tail -80"))
+    print(shell("logcat -d -t 4000 | grep -iE 'skymux|DEBUG  |vpn|FATAL|ActivityTaskManager' | grep -vE 'AppsFilter|Ims|Satellite' | cut -c1-260 | tail -80"))
     print("::endgroup::", flush=True)
 
 
