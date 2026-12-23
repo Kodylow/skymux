@@ -1,6 +1,6 @@
 //! Express pages over whole carriers.
 
-use super::sink::{PageSink, PageState};
+use super::sink::PageSink;
 use super::{make_room, MAX_PAGES_PER_OWNER};
 use crate::carrier::handle_carrier;
 use crate::config::RelayConfig;
@@ -19,8 +19,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::{watch, Notify};
-use tokio::time::Instant;
 
 /// The client's end of a carrier.
 struct Carrier {
@@ -88,6 +86,8 @@ fn express_request(sid: u32, page: u8, url: &str, offset: usize) -> Frame {
         accept_language: String::new(),
         is_for_later: false,
         known: Vec::new(),
+        picture_key: None,
+        wanted_picture: None,
     };
     let payload = serde_json::to_vec(&request).unwrap();
     Frame::express(sid, payload.into())
@@ -215,12 +215,7 @@ async fn one_person_cannot_take_every_page_but_can_move_on() {
 async fn room_for_a_page_comes_from_the_oldest_that_nobody_reads() {
     let mut pages = HashMap::new();
     for n in 0..20 {
-        let sink = PageSink {
-            page: watch::channel(PageState::default()).0,
-            owner: Owner::Session(1),
-            started: Instant::now(),
-            evicted: Notify::new(),
-        };
+        let (sink, _) = PageSink::new(Owner::Session(1));
         pages.insert([n; 16], Arc::new(sink));
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
@@ -270,6 +265,8 @@ async fn images_show_small_first_unless_the_page_is_for_later() {
             accept_language: String::new(),
             is_for_later,
             known: Vec::new(),
+            picture_key: None,
+            wanted_picture: None,
         };
         let payload = serde_json::to_vec(&request).unwrap();
         carrier.send(&Frame::express(sid, payload.into())).await;

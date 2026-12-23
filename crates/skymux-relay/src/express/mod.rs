@@ -18,6 +18,7 @@ mod forms;
 mod html;
 mod images;
 mod loader;
+mod pictures;
 mod pieces;
 mod sink;
 mod sources;
@@ -31,7 +32,7 @@ use crate::owner::Owner;
 use crate::session::RelayStream;
 use anyhow::{ensure, Result};
 use bytes::Bytes;
-use sink::{PageSink, PageState};
+use sink::{PageSink, PageState, MAX_UNREAD};
 use skymux_proto::express::{ExpressReply, ExpressRequest, DOCUMENT, REPLY};
 use skymux_proto::session::SendHalf;
 use skymux_proto::{Frame, MAX_CHUNK_LEN};
@@ -39,8 +40,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tokio::sync::{watch, Notify};
-use tokio::time::Instant;
+use tokio::sync::watch;
 
 const BUILD_DEADLINE: Duration = Duration::from_secs(20);
 /// Ends a page whose reader has stopped reading. A whole page needs under a third of this at
@@ -96,11 +96,11 @@ fn open_page(
     req: ExpressRequest,
     origin: OriginFetcher,
     owner: Owner,
-) -> Result<watch::Receiver<PageState>, ExpressReply> {
+) -> Result<(Arc<PageSink>, watch::Receiver<PageState>), ExpressReply> {
     let id = req.page_id;
     let mut pages = pages();
     if let Some(page) = pages.get(&id) {
-        return Ok(page.page.subscribe());
+        return Ok((page.clone(), page.page.subscribe()));
     }
     if req.offset > 0 {
         return Err(ExpressReply::Failed {
@@ -115,19 +115,24 @@ fn open_page(
     if !make_room(&mut pages, MAX_PAGES, |_| true) {
         return Err(too_busy());
     }
-    let (tx, rx) = watch::channel(PageState::default());
-    let sink = Arc::new(PageSink {
-        page: tx,
-        owner,
-        started: Instant::now(),
-        evicted: Notify::new(),
-    });
+    let (sink, rx) = PageSink::new(owner);
+    let sink = Arc::new(sink);
+    let opened = sink.clone();
     pages.insert(id, sink.clone());
     drop(pages);
     tokio::spawn(async move {
         let building = async {
             let built =
                 tokio::time::timeout(BUILD_DEADLINE, build::build(req, origin, &sink)).await;
+            // The pictures go at the pace of the link, however slow.
+            let built = match built {
+                Ok(Ok(Some(pictures))) => {
+                    pictures.send(&sink).await;
+                    Ok(Ok(()))
+                }
+                Ok(built) => Ok(built.map(|_| ())),
+                Err(late) => Err(late),
+            };
             sink.page.send_modify(|page| {
                 page.done = true;
                 page.reply = match built {
@@ -150,19 +155,25 @@ fn open_page(
         }
         self::pages().remove(&id);
     });
-    Ok(rx)
+    Ok((opened, rx))
 }
 
 /// The way back to a reader.
 pub(crate) trait Answer: Send {
     /// Waits until there is room for more.
     fn ready(&mut self) -> impl Future<Output = ()> + Send;
+    /// Waits until at most `left` bytes have not been sent.
+    fn nearly_sent(&mut self, left: usize) -> impl Future<Output = ()> + Send;
     fn write(&mut self, bytes: Bytes) -> impl Future<Output = Result<()>> + Send;
 }
 
 impl Answer for &SendHalf {
     async fn ready(&mut self) {
         SendHalf::ready(self).await;
+    }
+
+    async fn nearly_sent(&mut self, left: usize) {
+        SendHalf::nearly_sent(self, left).await;
     }
 
     async fn write(&mut self, bytes: Bytes) -> Result<()> {
@@ -180,7 +191,7 @@ pub(crate) async fn answer(
 ) -> Result<()> {
     let offset = request.offset;
     match open_page(request, origin, owner) {
-        Ok(page) => send_page(&mut out, page, offset).await,
+        Ok((sink, page)) => send_page(&mut out, &sink, page, offset).await,
         Err(reply) => send_reply(&mut out, &reply).await,
     }
 }
@@ -192,12 +203,21 @@ pub(crate) async fn serve(
     origin: OriginFetcher,
     owner: Owner,
 ) {
-    stream.send.mark_as_page();
     let mut out = &stream.send;
+    let request = serde_json::from_slice::<ExpressRequest>(&request);
+    stream.send.mark_as_page();
     let sent = if !origin.config.express_pages {
         send_reply(&mut out, &ExpressReply::TurnedOff).await
-    } else if let Ok(request) = serde_json::from_slice(&request) {
-        answer(out, request, origin, owner).await
+    } else if let Ok(request) = request {
+        if let Some(name) = request.wanted_picture {
+            let page = pages().get(&request.page_id).cloned();
+            if let Some(page) = page.filter(|page| page.owner == owner) {
+                page.ask(name);
+            }
+            Ok(())
+        } else {
+            answer(out, request, origin, owner).await
+        }
     } else {
         let reason = "The SkyMux server could not read the request.".to_string();
         send_reply(&mut out, &ExpressReply::Failed { reason }).await
@@ -219,6 +239,7 @@ async fn send_reply(out: &mut impl Answer, reply: &ExpressReply) -> Result<()> {
 
 async fn send_page(
     out: &mut impl Answer,
+    sink: &PageSink,
     mut page: watch::Receiver<PageState>,
     mut offset: usize,
 ) -> Result<()> {
@@ -226,6 +247,9 @@ async fn send_page(
     loop {
         // Waiting for room first leaves the page in one place instead of in every queue.
         out.ready().await;
+        if sink.is_choosing(offset) {
+            out.nearly_sent(MAX_UNREAD).await;
+        }
         let next = {
             let ready = page.wait_for(|p| p.done || p.document.len() > offset);
             let p = ready.await?;
@@ -250,6 +274,7 @@ async fn send_page(
         let finished = chunk.len() <= usize::from(!started);
         started = true;
         out.write(chunk).await?;
+        sink.read.send_replace(offset);
         if finished {
             return Ok(());
         }

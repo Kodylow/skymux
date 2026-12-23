@@ -193,6 +193,8 @@ impl<S: Io> Answer for &mut TlsStream<S> {
     /// Writing waits for room by itself.
     async fn ready(&mut self) {}
 
+    async fn nearly_sent(&mut self, _left: usize) {}
+
     async fn write(&mut self, bytes: Bytes) -> Result<()> {
         let writing = async {
             self.write_all(&bytes).await?;

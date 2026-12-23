@@ -38,7 +38,51 @@ pub struct ExpressRequest {
     pub is_for_later: bool,
     /// The [`piece_id`]s of an earlier copy, which [`Piece::Known`] counts into.
     pub known: Vec<u64>,
+    /// Give pictures [`picture_address`]es under this key, and send them after the text as
+    /// [`picture_piece`]s.
+    pub picture_key: Option<[u8; 16]>,
+    /// The browser wants the picture with this name, which moves to the front if the page `page_id`
+    /// still has to send it. There is no answer, and nothing is loaded that the page does not list.
+    pub wanted_picture: Option<u64>,
 }
+
+/// First byte of a piece that is a picture. No UTF-8 text contains it.
+const PICTURE_MARK: u8 = 0xff;
+const PICTURE_NAME: usize = 8;
+
+/// The content of a piece that brings the picture with this name: its type, a line break and the
+/// picture, or nothing if it could not be loaded. Only pieces like this follow the first one.
+pub fn picture_piece(name: u64, picture: &[u8]) -> Vec<u8> {
+    [&[PICTURE_MARK], &name.to_le_bytes()[..], picture].concat()
+}
+
+/// The name and picture in the content of a [`picture_piece`].
+pub fn read_picture_piece(content: &[u8]) -> Option<(u64, &[u8])> {
+    let content = content.strip_prefix(&[PICTURE_MARK])?;
+    let (name, picture) = content.split_first_chunk::<PICTURE_NAME>()?;
+    Some((u64::from_le_bytes(*name), picture))
+}
+
+/// What the picture with this `id` is called under `key`. Only holders of the key can work it out, so
+/// no website can find out which pictures this device has by asking for them.
+pub fn picture_name(key: &[u8; 16], id: u64) -> u64 {
+    piece_id(key, &id.to_le_bytes())
+}
+
+/// Where a page's browser asks this device for the picture with this `id`.
+pub fn picture_address(key: &[u8; 16], id: u64) -> String {
+    format!("{PICTURE_PATH}?{id:012x}{:012x}", picture_name(key, id))
+}
+
+/// The name in what follows the `?` of a [`picture_address`], if it fits the key.
+pub fn read_picture_address(key: &[u8; 16], query: &str) -> Option<u64> {
+    let (id, name) = query.split_at_checked(12)?;
+    let read = |hex| u64::from_str_radix(hex, 16).ok();
+    let name = read(name)?;
+    (name == picture_name(key, read(id)?)).then_some(name)
+}
+
+pub const PICTURE_PATH: &str = "/picture";
 
 /// The destination that means the relay's sealed Express service. No real host can have this name.
 pub const SEALED_HOST: &str = "sealed-express.invalid";
@@ -168,6 +212,22 @@ mod tests {
     fn a_piece_has_another_name_in_another_request() {
         assert_eq!(piece_id(&[1; 16], b"text"), piece_id(&[1; 16], b"text"));
         assert_ne!(piece_id(&[1; 16], b"text"), piece_id(&[2; 16], b"text"));
+    }
+
+    #[test]
+    fn only_addresses_made_with_the_key_are_read() {
+        let address = picture_address(&[1; 16], 7);
+        let query = address.split_once('?').unwrap().1;
+        let name = picture_name(&[1; 16], 7);
+        assert_eq!(read_picture_address(&[1; 16], query), Some(name));
+        assert_eq!(read_picture_address(&[2; 16], query), None);
+
+        let piece = picture_piece(name, b"image/png\n1");
+        assert_eq!(
+            read_picture_piece(&piece),
+            Some((name, &b"image/png\n1"[..]))
+        );
+        assert_eq!(read_picture_piece(b"<p>"), None);
     }
 
     #[test]

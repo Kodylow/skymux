@@ -54,6 +54,11 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Faster
 
+- **Express pages load the pictures you can see first.** The relay sends pictures in the order it
+  guesses you will see them, and what your browser asks for moves to the front. Before, small
+  previews of all pictures came first, even of those in closed menus. On 23 real sites over simulated
+  links, the first screen was complete about 8% sooner on satellite links and 31% sooner on a fast
+  one, with a little less data. Saved pages and sealed Express work as before.
 - **Pages load much faster during an upload.** An upload also delays the reports about what has
   arrived, and SkyMux took that for a full link and slowed the page down. On two simulated satellite
   links, a heavy page during an upload now finishes in less than half of the time it took before.
@@ -81,6 +86,7 @@ command-line options, the relay protocol or the C interface; a patch version won
   server made room by discarding any page that nobody was reading at that moment. Now it is the oldest.
 - Turning on Boost, or changing networks, could now and then freeze everything that goes through the
   server until SkyMux was turned off and on. The app still said "On with Boost".
+- On some older websites, the first swipe or turn of the mouse wheel on an Express page did nothing.
 - Express pages of sites whose style sheet loads Google Fonts before other style sheets could lose
   those other styles.
 
