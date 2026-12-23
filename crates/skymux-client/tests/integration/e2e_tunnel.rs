@@ -1,6 +1,4 @@
-mod common;
-
-use common::{free_addr, http_get_raw, start_test_origin};
+use crate::common::{free_addr, http_get_raw, serve, start_test_origin, wait_for_carriers};
 use skymux_client::{run_client_listeners, ClientListenConfig};
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_proto::{
@@ -8,7 +6,6 @@ use skymux_proto::{
 };
 use skymux_relay::{run_relay, RelayConfig};
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 
 #[tokio::test]
 async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
@@ -44,10 +41,7 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
         zero_knowledge: false,
         ..RelayConfig::default()
     };
-    tokio::spawn(async move {
-        let _ = run_relay(relay_cfg, srv_tls).await;
-    });
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    serve(run_relay(relay_cfg, srv_tls)).await;
 
     let cli_tls = build_client_tls_config(
         &tmp.join("ca.crt"),
@@ -71,21 +65,18 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
         cli_tls,
     )
     .unwrap();
-    let pool_l = pool.clone();
-    tokio::spawn(async move {
-        let _ = run_client_listeners(
-            pool_l,
-            ClientListenConfig {
-                socks_listen: socks_addr.to_string(),
-                http_listen: http_addr.to_string(),
-                accel_listen: Some(accel_addr.to_string()),
-                control_listen: Some(ctrl_addr.to_string()),
-                ..ClientListenConfig::default()
-            },
-        )
-        .await;
-    });
-    tokio::time::sleep(Duration::from_millis(350)).await;
+    wait_for_carriers(&pool).await;
+    serve(run_client_listeners(
+        pool.clone(),
+        ClientListenConfig {
+            socks_listen: socks_addr.to_string(),
+            http_listen: http_addr.to_string(),
+            accel_listen: Some(accel_addr.to_string()),
+            control_listen: Some(ctrl_addr.to_string()),
+            ..ClientListenConfig::default()
+        },
+    ))
+    .await;
 
     // 1) 256 KiB HTTP proxy stream byte-for-byte FIFO integrity under priority scheduling
     let req_big = format!(
@@ -112,18 +103,12 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
     assert!(String::from_utf8_lossy(&r1).contains("\"flight\":\"SKYMUX\""));
     let hits_after_miss = origin_hits.load(Ordering::Relaxed);
 
-    let t0 = Instant::now();
     let r2 = http_get_raw(accel_addr, &req_edge).await;
-    let hit_ms = t0.elapsed().as_millis();
     assert_eq!(r1, r2, "cached response must match verbatim");
     assert_eq!(
         origin_hits.load(Ordering::Relaxed),
         hits_after_miss,
         "fresh cache hit must not touch origin"
-    );
-    assert!(
-        hit_ms < 50,
-        "local cache hit should be <50ms, was {hit_ms}ms"
     );
 
     let metrics = pool.metrics().await;

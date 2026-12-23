@@ -4,12 +4,10 @@
 //! and a 40 ms / 200 Mbps terrestrial hop between relay and an HTTPS origin.
 //!
 //! ```text
-//! cargo test --release -p skymux-client --test edge_repeat_bench -- --ignored --nocapture
+//! cargo test --release -p skymux-client --test integration edge_repeat_bench -- --ignored --nocapture
 //! ```
 
-mod common;
-
-use common::{free_addr, http_get_raw, status_line};
+use crate::common::{free_addr, http_get_raw, status_line};
 use skymux_client::{run_client_listeners, ClientListenConfig};
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_eval::geo_sim::{GeoLinkSimulator, LinkProfile};

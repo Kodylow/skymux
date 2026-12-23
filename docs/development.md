@@ -6,10 +6,14 @@ You need [rustup](https://rustup.rs) and a C compiler. The project is tested wit
 
 ```bash
 cargo build --release --bin skymux
-RUSTUP_TOOLCHAIN=1.89.0 ./scripts/gate.sh
+./scripts/gate.sh
 ```
 
-`gate.sh` runs formatting, Clippy, all Rust tests, the release build, a C test of the mobile library, and the security checks. The first run also installs Rust 1.89 and `cargo-gc` into `.cache/`. Run it before you open a pull request.
+`gate.sh` runs formatting, Clippy, all Rust tests, a C test of the mobile library, and the security checks. Run it before you open a pull request. It needs a C compiler and the Rust version in `rust-toolchain.toml`, which rustup installs for you. On Replit it installs Rust 1.89 and `cargo-gc` into `.cache/` instead.
+
+While editing, `./scripts/gate.sh --fast` takes seconds and tests only the crates your change can affect. Before a release, `./scripts/gate.sh --release` tests the C library and security on the release build.
+
+For optimized builds while iterating, `cargo build --profile quick-release` rebuilds in about half the time. Take benchmark numbers from `--release`. To step through code in a debugger, use `cargo build --profile debugging`.
 
 ## See it running
 
