@@ -2,7 +2,15 @@
 name = "skymux-core"
 version.workspace = true
 edition.workspace = true
+description = "Warm carrier pool, priority multiplexing and stall recovery for SkyMux satellite Wi-Fi tunnels"
+rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["satellite", "multiplexer", "tunnel", "latency"]
+categories = ["network-programming", "asynchronous"]
 
 [dependencies]
 anyhow.workspace = true
@@ -12,7 +20,7 @@ futures-util.workspace = true
 ring.workspace = true
 rustls.workspace = true
 serde.workspace = true
-skymux-proto = { path = "../skymux-proto" }
+skymux-proto.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
@@ -22,3 +30,4 @@ zeroize.workspace = true
 
 [dev-dependencies]
 rcgen.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

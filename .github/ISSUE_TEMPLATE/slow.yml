@@ -1,0 +1,29 @@
+name: It's slow
+description: SkyMux connects but pages are slow, or slower than without it
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What was slow?
+      description: Which sites or apps, and roughly how long they took with SkyMux on and off.
+    validations:
+      required: true
+  - type: input
+    id: network
+    attributes:
+      label: Airline and Wi-Fi provider
+    validations:
+      required: true
+  - type: textarea
+    id: probe
+    attributes:
+      label: Speed test result
+      description: The live comparison in the app, or the output of `skymux doctor`. Remove relay tokens and private addresses.
+  - type: input
+    id: version
+    attributes:
+      label: App and SkyMux version
+      placeholder: Android 0.7.0
+    validations:
+      required: true

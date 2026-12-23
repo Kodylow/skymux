@@ -473,17 +473,25 @@ function showState(state) {
   $("layout").classList.toggle("with-details", hasDetails);
 }
 
-function explainFailure() {
-  const events = report ? report.events : [];
-  const last = events.filter((e) => e.kind === "carrier_disconnect").pop();
-  const detail = last ? last.detail.toLowerCase() : "";
-  if (/refused/.test(detail)) return "The server refused the connection. It may not be running.";
-  if (/certificate|tls|handshake|unknownissuer/.test(detail)) return "The server and this device don’t trust each other. Connect your server again.";
-  if (/401|403|unauthorized|forbidden/.test(detail)) return "The server didn’t accept this device. Check your pass code or token.";
-  if (/lookup|resolve|dns/.test(detail)) return "The server’s address couldn’t be found. If the Wi‑Fi has a sign-in page, finish that first.";
-  if (/timed out|timeout|unreachable/.test(detail)) return "The server didn’t answer. If the Wi‑Fi has a sign-in page, finish that first.";
-  return "If the Wi‑Fi has a sign-in page, finish that first.";
-}
+// Text and help for each last_failure.reason in /status. Only a rejected pass needs the person to act.
+const FAILURES = {
+  pass_rejected: {
+    text: "The server didn’t accept your pass.",
+    help: "It may have expired or changed. Get a new pass or connect your server again. SkyMux only checks again every few minutes.",
+  },
+  relay_unreachable: {
+    text: "Check the Wi‑Fi. SkyMux keeps trying.",
+    help: "The server didn’t answer. If the Wi‑Fi has a sign-in page, finish that first.",
+  },
+  tls_failed: {
+    text: "A secure connection couldn’t be made.",
+    help: "Finish the Wi‑Fi’s sign-in page if it has one. If this continues, connect your server again.",
+  },
+};
+const UNKNOWN_FAILURE = {
+  text: "Check the Wi‑Fi. SkyMux keeps trying.",
+  help: "If the Wi‑Fi has a sign-in page, finish that first.",
+};
 
 function stateFromStatus(m) {
   if (m.healthy_carriers > 0) {
@@ -502,8 +510,11 @@ function stateFromStatus(m) {
   if (!noConnectionSince) noConnectionSince = now;
   const downFor = now - noConnectionSince;
   const downSinceStart = !everHealthy && report && report.uptime_secs * 1000 > FAILED_AFTER_MS;
-  if (downFor > FAILED_AFTER_MS || downSinceStart) {
-    return { tone: "danger", icon: "failed", title: "Couldn’t connect", text: "Check the Wi‑Fi. SkyMux keeps trying.", help: explainFailure() };
+  const reason = m.last_failure ? m.last_failure.reason : "";
+  // Waiting won't fix a rejected pass, so say so at once.
+  if (reason === "pass_rejected" || downFor > FAILED_AFTER_MS || downSinceStart) {
+    const failure = Object.hasOwn(FAILURES, reason) ? FAILURES[reason] : UNKNOWN_FAILURE;
+    return { tone: "danger", icon: "failed", title: "Couldn’t connect", text: failure.text, help: failure.help };
   }
   if (!everHealthy) {
     return { tone: "accent", icon: "wait", title: "Connecting…", text: "This can take a few seconds.", moving: true };
@@ -812,6 +823,9 @@ function renderDetails(m) {
     ["Small requests first", m.priority_scheduling ? "On" : "Off"],
     ["Stuck connection check", m.blackhole_watchdog ? "On" : "Off"],
   ];
+  if (m.healthy_carriers === 0 && m.last_failure) {
+    facts.push(["Last failed try", formatAge(m.last_failure.at_unix_ms)]);
+  }
   if (m.carriers.length) facts.push(["Congestion control", m.carriers[0].congestion_control]);
   if (latestProbe && loadedFully(latestProbe.skymux_edge_1rtt, [latestProbe.baseline_direct, latestProbe.skymux_socks_e2e])) {
     facts.push(["Last check through Edge listener", formatMs(latestProbe.skymux_edge_1rtt.p50_ms)]);
