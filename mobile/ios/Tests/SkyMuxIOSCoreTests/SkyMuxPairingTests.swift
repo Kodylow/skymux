@@ -62,6 +62,18 @@ final class SkyMuxPairingTests: XCTestCase {
         }
     }
 
+    func testNetworkTrackerReportsOnlyRealChanges() {
+        var tracker = SkyMuxNetworkTracker()
+        let steps: [(Bool, String, SkyMuxNetworkEvent?)] = [
+            (true, "cabin", nil), (true, "cabin", nil),
+            (false, "", .lost), (false, "", nil),
+            (true, "cabin", .usableAgain), (true, "airport", .changed),
+        ]
+        for (usable, network, expected) in steps {
+            XCTAssertEqual(tracker.event(isUsable: usable, network: network), expected)
+        }
+    }
+
     func testAirlineSignInPagesSkipTheAccelerator() {
         for host in ["captive.apple.com", "southwestwifi.com", "*.southwestwifi.com", "*.unitedwifi.com",
                      "*.aainflight.com", "*.inflightinternet.com", "*.deltawifi.com", "*.viasat.com"] {

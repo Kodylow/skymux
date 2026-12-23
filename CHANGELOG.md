@@ -30,6 +30,8 @@ command-line options, the relay protocol or the C interface; a patch version won
   0.75 seconds, so the phone can rest.
 - On Android, SkyMux reacts as soon as the phone changes network. Turbo Boost reconnects, and
   Direct Mode forgets addresses it looked up on the old network.
+- The iPhone app's source is rebuilt around one switch that works without a relay. It says On only
+  after a real request gets through. There is still no iPhone download.
 
 ### Fixed
 

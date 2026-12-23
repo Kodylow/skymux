@@ -33,3 +33,32 @@ public enum SkyMuxTunnelSettings {
         "wifionboard.com",
     ]
 }
+
+/// Events the engine understands (`SKYMUX_NETWORK_*` in skymux.h).
+public enum SkyMuxNetworkEvent: Int32 {
+    case lost = 0
+    case changed = 1
+    case usableAgain = 2
+}
+
+/// Turns the many path updates iOS sends into the few that the engine should act on.
+public struct SkyMuxNetworkTracker {
+    private var lastNetwork: String?
+    private var isLost = false
+
+    public init() {}
+
+    /// `network` identifies the current one, for example by its interfaces and gateways.
+    public mutating func event(isUsable: Bool, network: String) -> SkyMuxNetworkEvent? {
+        guard isUsable else {
+            defer { isLost = true }
+            return isLost ? nil : .lost
+        }
+        defer {
+            lastNetwork = network
+            isLost = false
+        }
+        if let last = lastNetwork, last != network { return .changed }
+        return isLost ? .usableAgain : nil
+    }
+}
