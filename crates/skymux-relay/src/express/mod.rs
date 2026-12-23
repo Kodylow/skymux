@@ -11,6 +11,8 @@ mod build;
 mod css;
 mod html;
 mod images;
+#[cfg(test)]
+mod tests;
 
 use crate::edge::OriginFetcher;
 use bytes::Bytes;
