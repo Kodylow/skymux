@@ -8,6 +8,7 @@ mod e2e_tunnel;
 mod edge_cache;
 mod edge_repeat_bench;
 mod engine;
+mod express_pages;
 mod flow_control;
 mod http_proxy_requests;
 mod lan_proxy_auth;

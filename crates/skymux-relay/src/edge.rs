@@ -199,95 +199,61 @@ pub(crate) fn select_allowed_addr(
     Ok(addrs[0])
 }
 
-pub(crate) async fn run_edge_request(
-    sid: u32,
-    payload: Bytes,
-    config: Arc<RelayConfig>,
-    dns_cache: Arc<DnsCache>,
-    edge_tls: Arc<EdgeUpstream>,
-    hi_tx: mpsc::Sender<Frame>,
-) {
-    let deadline = Duration::from_secs(config.edge_request_timeout_secs.max(1));
-    if tokio::time::timeout(
-        deadline,
-        run_edge_request_inner(sid, payload, config, dns_cache, edge_tls, hi_tx.clone()),
-    )
-    .await
-    .is_err()
-    {
-        let _ = hi_tx.try_send(edge_error_frame(sid, 504, "edge request timed out"));
+/// Loads things from websites. Every request goes through the egress policy.
+#[derive(Clone)]
+pub(crate) struct OriginFetcher {
+    pub(crate) config: Arc<RelayConfig>,
+    pub(crate) dns_cache: Arc<DnsCache>,
+    pub(crate) upstream: Arc<EdgeUpstream>,
+}
+
+impl OriginFetcher {
+    /// The complete response to `req`, or the HTTP status and message that explain the failure.
+    pub(crate) async fn fetch(
+        &self,
+        req: &EdgeRequest,
+        max_bytes: usize,
+    ) -> Result<Bytes, (u16, String)> {
+        let origin_req = build_edge_http_request(req).map_err(|e| (400, e.to_string()))?;
+        let resolve = self.dns_cache.resolve(&origin_req.host, origin_req.port);
+        let addrs = tokio::time::timeout(Duration::from_secs(6), resolve)
+            .await
+            .map_err(|_| (504, "DNS lookup timed out".to_string()))?
+            .map_err(|e| (502, format!("DNS failed: {e}")))?;
+        // Checked on every request, cached answer or not, before any address or idle connection
+        // is used.
+        select_allowed_addr(&addrs, &self.config.egress_policy)
+            .map_err(|_| (403, "blocked by relay SSRF egress policy".to_string()))?;
+        let max_bytes = max_bytes.min(self.config.effective_max_edge_response_bytes());
+        self.upstream
+            .fetch(&origin_req, &addrs, max_bytes)
+            .await
+            .map(Bytes::from)
+            .map_err(|e| (502, e.to_string()))
     }
 }
 
-async fn run_edge_request_inner(
+pub(crate) async fn run_edge_request(
     sid: u32,
     payload: Bytes,
-    config: Arc<RelayConfig>,
-    dns_cache: Arc<DnsCache>,
-    edge_tls: Arc<EdgeUpstream>,
+    origin: OriginFetcher,
     hi_tx: mpsc::Sender<Frame>,
 ) {
-    let req: EdgeRequest = match serde_json::from_slice(&payload) {
-        Ok(r) => r,
-        Err(e) => {
-            let _ = hi_tx
-                .send(edge_error_frame(
-                    sid,
-                    400,
-                    &format!("bad edge request: {e}"),
-                ))
-                .await;
-            return;
-        }
+    let deadline = Duration::from_secs(origin.config.edge_request_timeout_secs.max(1));
+    let answer = async {
+        let result = match serde_json::from_slice::<EdgeRequest>(&payload) {
+            Ok(req) => origin.fetch(&req, usize::MAX).await,
+            Err(e) => Err((400, format!("bad edge request: {e}"))),
+        };
+        let frame = match result {
+            Ok(resp) => compress_response(sid, resp).await,
+            Err((status, msg)) => edge_error_frame(sid, status, &msg),
+        };
+        let _ = hi_tx.send(frame).await;
     };
-    let origin_req = match build_edge_http_request(&req) {
-        Ok(v) => v,
-        Err(e) => {
-            let _ = hi_tx.send(edge_error_frame(sid, 400, &e.to_string())).await;
-            return;
-        }
-    };
-    let addrs = match tokio::time::timeout(
-        Duration::from_secs(6),
-        dns_cache.resolve(&origin_req.host, origin_req.port),
-    )
-    .await
-    {
-        Ok(Ok(a)) => a,
-        Ok(Err(e)) => {
-            let _ = hi_tx
-                .send(edge_error_frame(sid, 502, &format!("DNS failed: {e}")))
-                .await;
-            return;
-        }
-        Err(_) => {
-            let _ = hi_tx
-                .send(edge_error_frame(sid, 504, "DNS lookup timed out"))
-                .await;
-            return;
-        }
-    };
-    // Checked on every request, cached answer or not, before any address or idle connection is used.
-    if select_allowed_addr(&addrs, &config.egress_policy).is_err() {
-        let _ = hi_tx
-            .send(edge_error_frame(
-                sid,
-                403,
-                "blocked by relay SSRF egress policy",
-            ))
-            .await;
-        return;
+    if tokio::time::timeout(deadline, answer).await.is_err() {
+        let _ = hi_tx.try_send(edge_error_frame(sid, 504, "edge request timed out"));
     }
-
-    let max_resp = config.effective_max_edge_response_bytes();
-    let resp_bytes = match edge_tls.fetch(&origin_req, &addrs, max_resp).await {
-        Ok(b) => Bytes::from(b),
-        Err(e) => {
-            let _ = hi_tx.send(edge_error_frame(sid, 502, &e.to_string())).await;
-            return;
-        }
-    };
-    let _ = hi_tx.send(compress_response(sid, resp_bytes).await).await;
 }
 
 /// Media, fonts and archives that zstd cannot shrink further, or a body the origin encoded itself.
@@ -536,9 +502,11 @@ mod tests {
         run_edge_request(
             1,
             Bytes::from(serde_json::to_vec(&bad_req).unwrap()),
-            cfg.clone(),
-            dns.clone(),
-            edge_tls.clone(),
+            OriginFetcher {
+                config: cfg.clone(),
+                dns_cache: dns.clone(),
+                upstream: edge_tls.clone(),
+            },
             hi_tx.clone(),
         )
         .await;
@@ -556,9 +524,11 @@ mod tests {
         run_edge_request(
             2,
             Bytes::from(serde_json::to_vec(&ok_req).unwrap()),
-            cfg,
-            dns,
-            edge_tls,
+            OriginFetcher {
+                config: cfg,
+                dns_cache: dns,
+                upstream: edge_tls,
+            },
             hi_tx,
         )
         .await;

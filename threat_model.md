@@ -119,6 +119,19 @@ The relay sees each destination host and port, when it was opened and how much w
 sent. With `--allow-edge-tls` and an Edge listener it also sees those requests in
 clear text. That mode is off by default.
 
+With `--express-pages`, also off by default, the relay loads pages that a person opens one
+at a time in Express, and can read those pages. The client sends the address, `User-Agent`
+and `Accept-Language`, never cookies or the part after `#`, and withholds addresses that
+look like they hold a secret: user info, telling field names, or a long random run in the
+path. That check goes by names and shapes, so it can miss one. Pages are
+held in memory under a random 128-bit id for up to 30 seconds after the last read, and
+never longer than five minutes.
+
+All Express pages share the local proxy's address, so the client serves them sandboxed,
+with no scripts, forms or network loads, and never passes on headers or a redirect to a
+non-web address from the relay. It answers only requests whose `Host` is that address and
+which a browser marks as opening a document.
+
 ### Elevation of Privilege / SSRF
 
 Every caller-influenced outbound connection from the relay, and every diagnostics
@@ -128,6 +141,11 @@ default blind relay allows port 443 only; port 25 always needs an explicit
 opt-in.
 
 ### Denial of Service
+
+Express pages cost the relay more than tunnels do. Each is limited to 20 seconds of
+loading, 4 MiB per file and 4 MiB sent, at most 32 are held at once, and page work uses at
+most one thread per core. The 32 are shared by everyone on the relay, so one person with
+a valid pass can use them up and deny Express, though not tunnels, to others.
 
 Request sizes, connection counts and the total time to send a request are bounded.
 Unauthenticated callers still share the relay's connection cap with signed-in users.
