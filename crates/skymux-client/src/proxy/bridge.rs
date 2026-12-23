@@ -1,3 +1,7 @@
+//! Relay Mode's route: each connection is a stream on a carrier.
+
+use super::http::{HttpClient, PlainRequest};
+use super::Route;
 use anyhow::Result;
 use skymux_core::{CarrierPool, MuxStream, StreamEvent};
 use skymux_proto::MAX_CHUNK_LEN;
@@ -134,7 +138,45 @@ fn reset_local(rd: OwnedReadHalf, wr: OwnedWriteHalf) {
     }
 }
 
-pub(crate) async fn bridge_stream(
+impl Route for CarrierPool {
+    type Conn = MuxStream;
+
+    fn express_pool(self: &Arc<Self>) -> Option<&Arc<CarrierPool>> {
+        Some(self)
+    }
+
+    async fn dial(self: &Arc<Self>, host: &str, port: u16) -> Result<MuxStream> {
+        self.open_stream(host, port).await
+    }
+
+    async fn tunnel(
+        self: Arc<Self>,
+        local: TcpStream,
+        early: Vec<u8>,
+        conn: MuxStream,
+        host: &str,
+        port: u16,
+    ) -> Result<()> {
+        let first = (!early.is_empty()).then_some(early);
+        bridge_stream(local, conn, self, host, port, first).await
+    }
+
+    /// Everything after this request goes to the same server, but the app may send its next one
+    /// for another host on this connection. Asking the server to close keeps requests apart.
+    async fn plain_http(
+        self: Arc<Self>,
+        client: HttpClient,
+        request: PlainRequest,
+        conn: MuxStream,
+    ) -> Result<()> {
+        let mut first = request.head(true).into_bytes();
+        let (local, early) = client.into_parts()?;
+        first.extend_from_slice(&early);
+        bridge_stream(local, conn, self, &request.host, request.port, Some(first)).await
+    }
+}
+
+async fn bridge_stream(
     local: TcpStream,
     mut mux: MuxStream,
     pool: Arc<CarrierPool>,

@@ -57,7 +57,7 @@ pub(crate) async fn run_local_demo(
     let control_port = 19840;
     let client = Command::new(exe)
         .args([
-            "client",
+            "connect",
             "--relay",
             "127.0.0.1:8444",
             "--server-name",
@@ -78,11 +78,11 @@ pub(crate) async fn run_local_demo(
             &format!("127.0.0.1:{control_port}"),
         ])
         .spawn()
-        .context("failed to spawn skymux client")?;
+        .context("failed to spawn skymux connect")?;
     children.push(client);
     if !wait_port(control_port, Duration::from_secs(20)).await {
         children.terminate_all().await;
-        return Err(anyhow!("skymux client did not open port {control_port}"));
+        return Err(anyhow!("skymux connect did not open port {control_port}"));
     }
 
     let (tx, rx) = watch::channel(false);
@@ -195,7 +195,7 @@ pub(crate) async fn run_geo_demo(
 
     let client = Command::new(exe)
         .args([
-            "client",
+            "connect",
             "--relay",
             &format!("127.0.0.1:{sim_port}"),
             "--server-name",
@@ -218,11 +218,11 @@ pub(crate) async fn run_geo_demo(
             &format!("127.0.0.1:{control_port}"),
         ])
         .spawn()
-        .context("failed to spawn skymux client")?;
+        .context("failed to spawn skymux connect")?;
     children.push(client);
     if !wait_port(control_port, Duration::from_secs(20)).await {
         children.terminate_all().await;
-        return Err(anyhow!("skymux client did not open port {control_port}"));
+        return Err(anyhow!("skymux connect did not open port {control_port}"));
     }
 
     let (tx, rx) = watch::channel(false);

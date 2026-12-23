@@ -14,7 +14,7 @@ With default settings a relay only carries secure sites on port 443. Pages that 
 
 ## The 6-digit code is rejected
 
-Codes work once and last 5 minutes. Restarting the relay cancels them, and so do 5 wrong guesses. Make a new one with `skymux pair-code`.
+Codes work once and last 5 minutes. Restarting the relay cancels them, and so do 5 wrong guesses. Make a new one with `skymux pair`.
 
 ## "Too many attempts"
 
@@ -33,7 +33,7 @@ If people are blocked by someone else's mistakes, the relay is counting everyone
 | `Permission denied` when a relay starts | The user running it cannot read `relay.key`, or port 443 needs `sudo` |
 | `refusing to bind control server on non-loopback address` | Sharing needs [extra options](self-hosting.md#share-one-connection-with-other-devices) |
 
-The terminal client keeps retrying quietly if the token is wrong. If the dashboard shows no live carriers, check the token.
+In a terminal, `skymux connect` stops and says so if the relay refuses the token. Run `skymux doctor` to check each step.
 
 ## Direct Mode fails on Mac
 

@@ -288,6 +288,7 @@ pub async fn start_test_pool_with_addr(
         max_streams_per_carrier: 256,
         edge_ca_cert: None,
         zero_knowledge: false,
+        express_pages: true,
         ..RelayConfig::default()
     };
     serve(run_relay(relay_cfg, srv_tls)).await;

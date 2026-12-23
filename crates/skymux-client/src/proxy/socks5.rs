@@ -1,30 +1,53 @@
+//! The SOCKS5 proxy, for both modes.
+
 use crate::auth::ProxyAuth;
-use crate::proxy::bridge::bridge_stream;
-use crate::proxy::PROXY_HEADER_LINE_TIMEOUT;
+use crate::proxy::{Route, HANDSHAKE_TIMEOUT};
 use anyhow::{anyhow, Result};
-use skymux_core::CarrierPool;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use zeroize::Zeroize;
 
-pub(crate) async fn handle_socks5(
+/// A reply without a bound address, which clients ignore for `CONNECT`.
+const fn reply(code: u8) -> [u8; 10] {
+    [5, code, 0, 1, 0, 0, 0, 0, 0, 0]
+}
+const SUCCEEDED: [u8; 10] = reply(0);
+const HOST_UNREACHABLE: [u8; 10] = reply(4);
+const COMMAND_NOT_SUPPORTED: [u8; 10] = reply(7);
+
+pub(crate) async fn handle_socks5<R: Route>(
     mut local: TcpStream,
-    pool: Arc<CarrierPool>,
+    route: Arc<R>,
     proxy_auth: Option<Arc<ProxyAuth>>,
 ) -> Result<()> {
-    let mut hdr = [0u8; 2];
-    tokio::time::timeout(PROXY_HEADER_LINE_TIMEOUT, local.read_exact(&mut hdr))
+    let request = read_request(&mut local, proxy_auth.as_deref());
+    let (host, port) = tokio::time::timeout(HANDSHAKE_TIMEOUT, request)
         .await
-        .map_err(|_| anyhow!("socks5 greeting timed out"))??;
+        .map_err(|_| anyhow!("SOCKS5 handshake timed out"))??;
+    let conn = match route.dial(&host, port).await {
+        Ok(conn) => conn,
+        Err(e) => {
+            let _ = local.write_all(&HOST_UNREACHABLE).await;
+            return Err(e);
+        }
+    };
+    local.write_all(&SUCCEEDED).await?;
+    route.tunnel(local, Vec::new(), conn, &host, port).await
+}
+
+async fn read_request(
+    local: &mut TcpStream,
+    proxy_auth: Option<&ProxyAuth>,
+) -> Result<(String, u16)> {
+    let mut hdr = [0u8; 2];
+    local.read_exact(&mut hdr).await?;
     if hdr[0] != 5 {
         return Err(anyhow!("unsupported socks version {}", hdr[0]));
     }
     let mut methods = vec![0u8; hdr[1] as usize];
-    tokio::time::timeout(PROXY_HEADER_LINE_TIMEOUT, local.read_exact(&mut methods))
-        .await
-        .map_err(|_| anyhow!("socks5 method list timed out"))??;
+    local.read_exact(&mut methods).await?;
 
     if let Some(auth) = proxy_auth {
         // RFC 1929 Username/Password authentication (method 0x02).
@@ -37,9 +60,7 @@ pub(crate) async fn handle_socks5(
         local.write_all(&[5, 0x02]).await?;
 
         let mut sub_hdr = [0u8; 2];
-        tokio::time::timeout(PROXY_HEADER_LINE_TIMEOUT, local.read_exact(&mut sub_hdr))
-            .await
-            .map_err(|_| anyhow!("socks5 RFC 1929 auth header timed out"))??;
+        local.read_exact(&mut sub_hdr).await?;
         if sub_hdr[0] != 0x01 {
             let _ = local.write_all(&[0x01, 0x01]).await;
             return Err(anyhow!(
@@ -48,17 +69,11 @@ pub(crate) async fn handle_socks5(
             ));
         }
         let mut user_buf = vec![0u8; sub_hdr[1] as usize];
-        tokio::time::timeout(PROXY_HEADER_LINE_TIMEOUT, local.read_exact(&mut user_buf))
-            .await
-            .map_err(|_| anyhow!("socks5 RFC 1929 username read timed out"))??;
+        local.read_exact(&mut user_buf).await?;
         let mut plen_buf = [0u8; 1];
-        tokio::time::timeout(PROXY_HEADER_LINE_TIMEOUT, local.read_exact(&mut plen_buf))
-            .await
-            .map_err(|_| anyhow!("socks5 RFC 1929 password length read timed out"))??;
+        local.read_exact(&mut plen_buf).await?;
         let mut pass_buf = vec![0u8; plen_buf[0] as usize];
-        tokio::time::timeout(PROXY_HEADER_LINE_TIMEOUT, local.read_exact(&mut pass_buf))
-            .await
-            .map_err(|_| anyhow!("socks5 RFC 1929 password read timed out"))??;
+        local.read_exact(&mut pass_buf).await?;
 
         let ok = auth.verify_bytes(&user_buf, &pass_buf);
         pass_buf.zeroize();
@@ -76,11 +91,9 @@ pub(crate) async fn handle_socks5(
     }
 
     let mut req = [0u8; 4];
-    tokio::time::timeout(PROXY_HEADER_LINE_TIMEOUT, local.read_exact(&mut req))
-        .await
-        .map_err(|_| anyhow!("socks5 request header timed out"))??;
+    local.read_exact(&mut req).await?;
     if req[0] != 5 || req[1] != 1 {
-        local.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+        local.write_all(&COMMAND_NOT_SUPPORTED).await?;
         return Err(anyhow!("unsupported socks command {}", req[1]));
     }
 
@@ -106,16 +119,5 @@ pub(crate) async fn handle_socks5(
     };
     let mut pbuf = [0u8; 2];
     local.read_exact(&mut pbuf).await?;
-    let port = u16::from_be_bytes(pbuf);
-
-    let stream = match pool.open_stream(&host, port).await {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = local.write_all(&[5, 4, 0, 1, 0, 0, 0, 0, 0, 0]).await;
-            return Err(e);
-        }
-    };
-
-    local.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-    bridge_stream(local, stream, pool, &host, port, None).await
+    Ok((host, u16::from_be_bytes(pbuf)))
 }

@@ -11,6 +11,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
 pub(crate) const DEFAULT_REPLIT_RUN_PORT: u16 = 5000;
+pub(crate) const DEFAULT_CERT_RELAY_LISTEN: &str = "0.0.0.0:8444";
 pub(crate) const DEFAULT_RELAY_WS_LISTEN: &str = "0.0.0.0:8080";
 
 pub(crate) fn parse_port_env_var(

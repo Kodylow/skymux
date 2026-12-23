@@ -94,9 +94,9 @@ final class SetupTests: XCTestCase {
 
     func testLaunchArgumentsNeverCarryTheSecret() {
         let ports = HelperPorts()
-        XCTAssertEqual(HelperLaunch.arguments(server: nil, ports: ports).first, "direct")
+        XCTAssertEqual(Array(HelperLaunch.arguments(server: nil, ports: ports).prefix(2)), ["connect", "--direct"])
         let boost = HelperLaunch.arguments(server: "wss://relay.example.com/mux", ports: ports)
-        XCTAssertEqual(Array(boost.prefix(3)), ["client", "--relay", "wss://relay.example.com/mux"])
+        XCTAssertEqual(Array(boost.prefix(3)), ["connect", "--relay", "wss://relay.example.com/mux"])
         XCTAssertFalse(boost.contains { $0.contains("token") })
     }
 

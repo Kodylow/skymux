@@ -5,9 +5,9 @@ import FoundationNetworking
 
 /// Something a person can paste or open to connect their own server.
 public enum SkyMuxPairingInput: Equatable {
-    /// `skymux://pair?relay=<host>&code=<digits>`, as printed by `skymux pair-code`.
+    /// `skymux://pair?relay=<host>&code=<digits>`, as printed by `skymux pair`.
     case link(host: String, code: String)
-    /// The JSON printed by `skymux pair`.
+    /// The JSON printed by `skymux pair --bundle`.
     case bundle(String)
     /// Six digits on their own.
     case code(String)

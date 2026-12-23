@@ -42,6 +42,9 @@ pub struct RelayConfig {
     /// Blind zero-knowledge mode: hard-disables 1-RTT Edge TLS termination,
     /// suppresses all peer-IP / destination-host logs, and avoids DNS hostname caching.
     pub zero_knowledge: bool,
+    /// Load Express pages for clients that ask. The relay reads those pages and nothing else, so
+    /// this does not depend on `zero_knowledge`.
+    pub express_pages: bool,
     /// Consecutive auth/handshake failures from one IP before exponential backoff engages.
     pub auth_failure_threshold: u32,
     /// Initial per-IP backoff duration in milliseconds after reaching `auth_failure_threshold`.
@@ -58,7 +61,7 @@ pub struct RelayConfig {
     pub max_pings_per_sec: u32,
     /// Total frames read per second per carrier; a faster sender is slowed down (0 = unlimited).
     pub max_frames_per_sec: u32,
-    /// Proxies in front of `relay-ws` whose `X-Forwarded-For` names the real client.
+    /// Proxies in front of a token relay whose `X-Forwarded-For` names the real client.
     pub trusted_proxies: TrustedProxies,
 }
 
@@ -78,6 +81,7 @@ impl Default for RelayConfig {
             max_connections: DEFAULT_MAX_CONNECTIONS,
             edge_ca_cert: None,
             zero_knowledge: true,
+            express_pages: false,
             auth_failure_threshold: DEFAULT_AUTH_FAILURE_THRESHOLD,
             auth_backoff_base_ms: DEFAULT_AUTH_BACKOFF_BASE_MS,
             auth_backoff_max_ms: DEFAULT_AUTH_BACKOFF_MAX_MS,
