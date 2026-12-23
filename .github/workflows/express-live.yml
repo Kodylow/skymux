@@ -40,12 +40,33 @@ jobs:
           echo "SHELL_PATH=$SHELL_PATH" >> "$GITHUB_ENV"
       - name: Sample the disk (temporary)
         run: |
-          findmnt -T /tmp; stat -f /tmp
-          (for _ in $(seq 60); do date +%s.%N | cut -c7-14; stat -f -c '%f %a %c %d' /tmp; sleep 0.1; done | paste - - > /tmp/quiet)
-          awk 'NR%6==1' /tmp/quiet
-          (for _ in $(seq 250); do date +%s.%N | cut -c7-14; stat -f -c '%f %a %c %d' /tmp; sleep 0.1; done | paste - - > /tmp/busy) &
-          SKYMUX_TEST_BROWSER="$SHELL_PATH" cargo test --locked --profile quick-release -p skymux-relay --lib express::browser 2>&1 | grep "^test " || true
-          wait; awk 'NR%2==1' /tmp/busy
+          T="$(cargo test --locked --profile quick-release -p skymux-relay --lib --no-run 2>&1 | grep -o 'target/[^)]*')"
+          sleep 5
+          cat > /tmp/s.py <<'P'
+          import os, subprocess, sys, time, glob
+          free = lambda: os.statvfs('/tmp').f_bfree * 4096 >> 20
+          for name in sys.argv[2:]:
+              start = free(); began = time.time(); low = start; seen = []
+              env = {**os.environ, 'SKYMUX_TEST_BROWSER': os.environ['SHELL_PATH'], 'RUST_LOG': 'debug'}
+              run = subprocess.Popen([sys.argv[1], name], stdout=subprocess.PIPE, env=env)
+              listed = ''
+              while run.poll() is None:
+                  now = free()
+                  if not seen or abs(seen[-1][1] - (start - now)) > 8: seen.append((round(time.time() - began, 2), start - now))
+                  if now < low - 20:
+                      low = now
+                      listed = subprocess.run("du -ak /tmp/skymux-express-* | sort -rn | head -12; ls -l /proc/$(pgrep -o chrome-headless)/fd | grep deleted | head; cat /proc/meminfo | grep -E 'Dirty|Shmem:'", shell=True, capture_output=True, text=True).stdout
+                  time.sleep(0.02)
+              print(name, 'fell by', seen, run.stdout.read().decode().count('... ok'), 'ok'); print(listed, flush=True)
+          P
+          for i in 1 2; do python3 /tmp/s.py "$T" a_page_made a_page_cannot redirects_and scripts_get a_relay_without express::browser; done
+          python3 -c "
+          import os,time
+          f=lambda: os.statvfs('/tmp').f_bfree*4096>>20
+          s=f(); l=[]
+          for _ in range(500):
+              l.append(s-f()); time.sleep(.02)
+          print('nothing running', min(l), max(l))"
       - name: Browser tests
         run: SKYMUX_TEST_BROWSER="$SHELL_PATH" cargo test --locked --profile quick-release -p skymux-relay --lib express
       - name: Open the pages
