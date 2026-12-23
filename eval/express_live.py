@@ -226,7 +226,7 @@ def judge(status, body):
 def reasons(log, start):
     """What the relay said since `start`, most frequent first, and where its log now ends."""
     said = log.read_text()
-    lines = re.findall(r" (?:DEBUG|WARN) (.*)", said[start:])
+    lines = re.findall(r" (?:DEBUG|WARN) (?!.*DIAG)(.*)", said[start:])
     counted = Counter(lines).most_common(4)
     return "; ".join(f"{line} (x{n})" if n > 1 else line for line, n in counted), len(said)
 

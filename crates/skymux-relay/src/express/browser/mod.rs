@@ -38,7 +38,7 @@ const CHANGING_TIME: Duration = Duration::from_secs(4);
 const QUIET_TIME: Duration = Duration::from_millis(500);
 /// A page with less text than this may still be starting, so it gets longer.
 const ENOUGH_CHARS: u64 = 600;
-/// How long a page with little text must stay the same to be taken as finished.
+/// How long a page with little text must stay the same, and load nothing, to be taken as finished.
 const SHORT_PAGE_TIME: Duration = Duration::from_millis(1500);
 /// Counts the text of a page, inside its web components too.
 const COUNT_TEXT: &str = "(function count(node) {
@@ -84,6 +84,11 @@ const UNWANTED_HOSTS: [&str; 16] = [
     "criteo.com",
     "taboola.com",
     "outbrain.com",
+];
+
+/// Endings of sound and video that scripts load piece by piece. No copy of a page can play them.
+const MEDIA: [&str; 9] = [
+    ".m3u8", ".mpd", ".ts", ".m4s", ".mp4", ".webm", ".mp3", ".m4a", ".aac",
 ];
 
 /// Stands in for every image while the page loads. The real ones are fetched afterwards.
@@ -336,6 +341,8 @@ impl Visit<'_> {
         let mut quiet_since = Instant::now();
         let mut counting = None;
         let mut text = (0, Instant::now());
+        // When the page last asked for something or got it.
+        let mut last_load = Instant::now();
         let mut waiting: VecDeque<(String, BrowserRequest)> = VecDeque::new();
         let mut loading = FuturesUnordered::new();
         loop {
@@ -375,6 +382,7 @@ impl Visit<'_> {
                 }
                 Some((id, response)) = loading.next(), if !loading.is_empty() => {
                     quiet_since = Instant::now();
+                    last_load = quiet_since;
                     self.answer(id, response).await?;
                 }
                 message = self.browser.messages.next() => {
@@ -385,7 +393,9 @@ impl Visit<'_> {
                         if count != text.0 {
                             text = (count, Instant::now());
                         }
-                        let steady = text.1.elapsed() >= SHORT_PAGE_TIME && loading.is_empty();
+                        // Many small files can come one after the other before any text does.
+                        let steady = loading.is_empty()
+                            && text.1.max(last_load).elapsed() >= SHORT_PAGE_TIME;
                         if count >= ENOUGH_CHARS || (count > 0 && steady) {
                             return Ok(());
                         }
@@ -401,6 +411,7 @@ impl Visit<'_> {
                         }
                         Some("Fetch.requestPaused") => {
                             quiet_since = Instant::now();
+                            last_load = quiet_since;
                             let params = &message["params"];
                             let id = params["requestId"].as_str().unwrap_or("").to_string();
                             match self.decide(params) {
@@ -463,6 +474,8 @@ impl Visit<'_> {
         };
         let headers = request.headers.iter().map(|(k, v)| k.len() + v.len());
         self.bytes += request.url.as_str().len() + headers.sum::<usize>() + request.body.len();
+        let path = request.url.path().to_ascii_lowercase();
+        let unwanted = unwanted || MEDIA.iter().any(|ending| path.ends_with(ending));
         if unwanted || self.requests > MAX_REQUESTS || self.bytes > MAX_LOADED_BYTES {
             return Decision::Refuse;
         }
