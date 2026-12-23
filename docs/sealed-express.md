@@ -2,7 +2,7 @@
 
 With normal [Express pages](how-it-works.md#express-pages), whoever runs the relay could read the pages. Sealed Express moves that work into an AWS Nitro Enclave: a locked part of a server that not even its owner can look into. Your device checks what runs inside before it sends an address.
 
-**It has not run on real hardware yet.** The check is tested against a proof that a real enclave signed. Everything else was tested and timed with a stand-in, which protects nothing. It is off by default, and the phone apps cannot use it yet.
+**It has not run on real hardware yet.** The check is tested against a proof that a real enclave signed. The image that an enclave runs has started in a simulated one, and loaded pages there. The speeds below come from a stand-in, which protects nothing. It is off by default, and the phone apps cannot use it yet.
 
 ## How it works
 
@@ -29,7 +29,7 @@ So the operator learns about as much as from normal browsing through a relay. Hi
 It does not protect against:
 
 - **Amazon, or a flaw in its hardware.** The proof is only as good as the company that signs it. In 2025 researchers broke similar protection in Intel and AMD chips with physical access to the server ([TEE.fail](https://tee.fail/)).
-- **A flaw or a back door in the program itself.** The proof says which program runs, not that it is good. That needs public code and a build that anyone can repeat to get the same hashes, and SkyMux does not have such a build yet.
+- **A flaw or a back door in the program itself.** The proof says which program runs, not that it is good. So the code is public, and [anyone can build the image](../deploy/enclave/README.md#build-the-image) and get the same hashes. The page browser inside is the exception: it is a ready-made Chromium that Playwright distributes, checked by its hash but not built from source.
 - **Guessing from sizes.** The amount of data can hint at which page of a known site was opened.
 
 It is not end-to-end encryption: the page is readable inside the enclave.
@@ -57,17 +57,15 @@ skymux connect --relay http://127.0.0.1:8080 --http-listen 127.0.0.1:8081 --seal
 
 Then open `http://127.0.0.1:8081/`. SkyMux warns that this trust file replaces Amazon's root certificate. Whoever made such a file can fake the proof, so never use one from someone else.
 
-## What real hardware still needs
+## On real hardware
 
-- An AWS account, and a server type that supports Nitro Enclaves.
-- An enclave image that starts `skymux sealed-express`. `nitro-cli build-enclave` prints its hashes, `PCR0` to `PCR2`, which go into the trust file:
+[deploy/enclave](../deploy/enclave/README.md) builds the image and tries it on AWS for about $0.33.
 
-  ```json
-  { "images": [{ "PCR0": "…", "PCR1": "…", "PCR2": "…" }] }
-  ```
+An enclave has no network, only a socket to the server around it. `skymux sealed-bridge` runs on that server and connects the two. For each website the enclave asks the bridge to connect by name, and then speaks TLS to the website itself, so the bridge sees names and sizes but no pages. When it starts, the enclave takes random numbers and the time from the hardware, not from the server.
 
-- A network bridge. An enclave has no network of its own, only a socket to its server, so a forwarder has to connect the two, such as [nitriding](https://github.com/brave/nitriding-daemon).
-- A check that the enclave has good random numbers before the service makes its key.
-- A build that gives everyone the same hashes, and a safe way to get new hashes to devices with each release.
-- Its own test of the browser that runs page scripts, which needs Linux 6.2 or later inside the enclave.
+Still missing:
+
+- A run on real hardware, with its speed measured.
+- A safe way to get new hashes to devices with each release.
 - A fair limit for each person. The service cannot tell people apart, so one of them can take all of its 32 pages at once.
+- An image for Graviton servers, which would cost about half as much.

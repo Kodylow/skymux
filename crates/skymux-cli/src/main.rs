@@ -13,7 +13,7 @@ mod secret;
 mod whole_mac;
 
 use anyhow::{anyhow, Context, Result};
-use args::{Cli, Cmd, RelayArgs, SealedExpressArgs};
+use args::{Cli, Cmd, RelayArgs, SealedBridgeArgs, SealedExpressArgs};
 use clap::Parser;
 use config::{build_relay_config, resolve_relay_ws_listen, DEFAULT_CERT_RELAY_LISTEN};
 use macos_proxy::handle_macos_proxy;
@@ -61,7 +61,10 @@ fn main() -> ExitCode {
 fn init_logging(cmd: &Cmd) {
     // The servers log to stdout, as they always have: the Mac app doesn't drain stderr while
     // SkyMux runs, so logging there could fill the pipe and stall it.
-    let is_server = matches!(cmd, Cmd::Connect(_) | Cmd::Relay(_) | Cmd::SealedExpress(_));
+    let is_server = matches!(
+        cmd,
+        Cmd::Connect(_) | Cmd::Relay(_) | Cmd::SealedExpress(_) | Cmd::SealedBridge(_)
+    );
     let default_level = if matches!(cmd, Cmd::Connect(_)) {
         "error"
     } else {
@@ -149,25 +152,49 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 async fn run_sealed_express(args: SealedExpressArgs) -> Result<()> {
-    let enclave = std::sync::Arc::new(skymux_relay::NitroEnclave::open()?);
+    let enclave = skymux_relay::NitroEnclave::start().await?;
     let config = skymux_relay::RelayConfig {
-        listen_addr: args.listen,
+        in_enclave: true,
         // Like a blind relay, so that addresses without `https://` become encrypted ones.
-        egress_policy: skymux_net::EgressPolicy {
-            allowed_ports: Some(vec![443]),
-            ..Default::default()
-        },
+        egress_policy: https_policy(false),
         express_browser: args.express_browser,
+        edge_ca_cert: args.edge_ca_cert,
         max_connections: skymux_relay::MAX_ALLOWED_CONNECTIONS,
         ..Default::default()
     };
     skymux_relay::run_sealed(prepare_express(config).await, enclave).await
 }
 
+#[cfg(target_os = "linux")]
+async fn run_sealed_bridge(args: SealedBridgeArgs) -> Result<()> {
+    skymux_relay::run_bridge(skymux_relay::BridgeConfig {
+        enclave_cid: args.enclave,
+        listen_addr: args.listen,
+        egress_policy: https_policy(args.allow_private),
+    })
+    .await
+}
+
+#[cfg(target_os = "linux")]
+fn https_policy(allow_private: bool) -> skymux_net::EgressPolicy {
+    skymux_net::EgressPolicy {
+        allowed_ports: Some(vec![443]),
+        allow_private,
+        ..Default::default()
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 async fn run_sealed_express(_: SealedExpressArgs) -> Result<()> {
     Err(anyhow!(
         "sealed Express runs only on Linux, inside a Nitro Enclave"
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn run_sealed_bridge(_: SealedBridgeArgs) -> Result<()> {
+    Err(anyhow!(
+        "the bridge runs only on the Linux server around an enclave"
     ))
 }
 
@@ -210,6 +237,7 @@ async fn run(cmd: Cmd) -> Result<()> {
         }
         Cmd::Relay(args) => run_relay_command(&args).await?,
         Cmd::SealedExpress(args) => run_sealed_express(args).await?,
+        Cmd::SealedBridge(args) => run_sealed_bridge(args).await?,
         Cmd::Doctor(args) => doctor::run_doctor(&args).await?,
         Cmd::MacosProxy { action } => {
             handle_macos_proxy(action)?;

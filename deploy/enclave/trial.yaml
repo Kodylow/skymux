@@ -1,0 +1,71 @@
+# Tries sealed Express on a real AWS Nitro Enclave, and removes itself. See README.md.
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Tries SkyMux sealed Express on a real Nitro Enclave for up to two hours
+
+Parameters:
+  Commit:
+    Type: String
+    Description: The SkyMux version to build, as a full commit from github.com/Kodylow/skymux
+    AllowedPattern: "[0-9a-f]{40}"
+  Image:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    AllowedValues: [/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64]
+
+Resources:
+  # Nothing on the internet can connect to the server. It has no key to log in and no AWS rights.
+  Closed:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SkyMux sealed Express trial, nothing gets in
+
+  Server:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref Image
+      # The enclave takes two of the four processors, and an Intel or AMD enclave needs at least two.
+      InstanceType: c6a.xlarge
+      EnclaveOptions:
+        Enabled: true
+      SecurityGroupIds: [!GetAtt Closed.GroupId]
+      # The server turns itself off after two hours, and off means deleted.
+      InstanceInitiatedShutdownBehavior: terminate
+      MetadataOptions:
+        HttpTokens: required
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 40
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: skymux-sealed-trial
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          shutdown -h +120
+          curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/${Commit}/deploy/enclave/trial.sh -o /root/trial.sh
+          bash /root/trial.sh ${Commit} > /root/report.txt 2> /root/trial.log ||
+            { echo "It stopped early. The end of its log:"; tail -n 25 /root/trial.log; } >> /root/report.txt
+          python3 - > /root/signal.json <<'PYTHON'
+          import json
+          report = open("/root/report.txt", errors="replace").read()[-3000:]
+          print(json.dumps({"Status": "SUCCESS", "UniqueId": "report", "Data": report, "Reason": "done"}))
+          PYTHON
+          curl -fsS -X PUT -H "Content-Type:" --data-binary @/root/signal.json "${Done}"
+
+  Done:
+    Type: AWS::CloudFormation::WaitConditionHandle
+  Report:
+    Type: AWS::CloudFormation::WaitCondition
+    DependsOn: Server
+    Properties:
+      Handle: !Ref Done
+      Timeout: "6600"
+
+Outputs:
+  Report:
+    Description: What the trial found
+    Value: !GetAtt Report.Data
