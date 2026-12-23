@@ -9,6 +9,7 @@
 //! be asked for, and loads once there is a connection.
 
 mod address;
+mod find;
 mod pack_page;
 mod page;
 mod receive;
@@ -22,7 +23,8 @@ use address::{read_address, relay_address, Address};
 use anyhow::Result;
 use pack_page::{later_list, megabytes, pack_section, read_choices};
 use page::{
-    describe_age, escape, live_bar, local_link, notice, post_button, saved_bar, send_stored,
+    describe_age, escape, live_bar, local_link, notice, page_head, post_button, saved_bar,
+    send_stored,
 };
 use page::{KnownPieces, Output, PageWriter};
 use receive::receive_page;
@@ -62,7 +64,8 @@ const NO_SERVER_SAVE: &str = "Saving and updating pages needs one. Saved pages s
 pub(super) fn is_for_us(target: &str, headers: &[String], local: SocketAddr) -> bool {
     let path = target.split('?').next().unwrap_or("");
     let ours = [
-        "/", "/page", "/save", "/remove", "/update", "/later", "/forget", "/pack", "/unpack",
+        "/", "/page", "/find", "/save", "/remove", "/update", "/later", "/forget", "/pack",
+        "/unpack",
     ];
     if !ours.contains(&path) {
         return false;
@@ -274,6 +277,7 @@ impl LocalPages {
                     let Some(answer) = opened else { return Ok(()) };
                     Some(answer)
                 }
+                "/find" => find::go_to_answer(query),
                 "/save" if !typed.is_empty() && self.saved.is_some() => {
                     Some(ask_to_save(&typed, self.is_sealed()))
                 }
@@ -496,7 +500,9 @@ impl LocalPages {
             let key = relay_address(&url);
             if let Some((info, pieces)) = on_disk(saved, move |s| s.load(&key)).await? {
                 let copy = (info, pieces);
-                self.open_saved(local, saved, &url, copy, &browser).await?;
+                let head = page_head(header(headers, "host"));
+                self.open_saved(local, head, saved, &url, copy, &browser)
+                    .await?;
                 return Ok(None);
             }
         }
@@ -524,8 +530,14 @@ impl LocalPages {
         let site = url.host_str().unwrap_or("");
         let had = recent.map_or(Vec::new(), |recent| recent.of(site));
         let known = KnownPieces::of(&had);
-        let seen = Vec::new();
-        let mut page = PageWriter::new(Output::Browser { local, bar, seen }, known)?;
+        let head = page_head(header(headers, "host"));
+        let output = Output::Browser {
+            local,
+            head,
+            bar,
+            seen: Vec::new(),
+        };
+        let mut page = PageWriter::new(output, known)?;
         let address = relay_address(&url);
         let received = receive_page(&mut page, route, &address, &browser, GIVE_UP).await;
         if let Some(recent) = recent {
@@ -555,12 +567,13 @@ impl LocalPages {
     async fn open_saved(
         &self,
         local: &mut TcpStream,
+        head: String,
         saved: &SavedPages,
         url: &Url,
         (info, pieces): (SavedPage, Vec<StoredPiece>),
         browser: &Browser,
     ) -> Result<()> {
-        let sent = send_stored(local, &pieces, &saved_bar(url, &info)).await;
+        let sent = send_stored(local, head, &pieces, &saved_bar(url, &info)).await;
         let Some(route) = self.route.as_ref().filter(|_| info.age() >= FRESH_FOR) else {
             return sent;
         };

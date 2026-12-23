@@ -24,6 +24,9 @@ command-line options, the relay protocol or the C interface; a patch version won
 - A Wi-Fi recording ends by saying whether several connections were faster than one there.
 - The Android browser can send files to a site, and says what to do when a page doesn't open.
 - Typing something other than an address in the Express box offers a web search.
+- Search a site from its Express page, in the box under the bar. The relay loads the answer, so it
+  can read what you search for. Sign-in, payment and contact forms still work only on the full page.
+- Express opens sites whose program is one very large file, such as Bluesky.
 - On iPhone, save Express pages for the flight, open them without internet, switch back to an earlier
   server, and see a line about the last trip.
 - Sealed Express has an image for AWS Nitro Enclaves that anyone can rebuild to the same hashes, a
