@@ -38,6 +38,7 @@ The [GitHub workflows](../.github/workflows) build the Android and Mac apps, and
 
 | Path | What it holds |
 | --- | --- |
+| `crates/skymux-quic` | Experimental QUIC tunnels, in no default build ([results](quic-experiment.md)) |
 | `crates/skymux-proto` | Message format, TLS setup, rules for allowed destinations |
 | `crates/skymux-core` | Carriers, scheduling, freeze detection |
 | `crates/skymux-relay` | Relay, pairing codes, website and payments |

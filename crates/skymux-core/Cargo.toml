@@ -12,6 +12,10 @@ readme.workspace = true
 keywords = ["satellite", "multiplexer", "tunnel", "latency"]
 categories = ["network-programming", "asynchronous"]
 
+[features]
+# Experimental QUIC carrier. See docs/quic-experiment.md.
+quic = ["dep:skymux-quic"]
+
 [dependencies]
 anyhow.workspace = true
 base64.workspace = true
@@ -21,6 +25,7 @@ ring.workspace = true
 rustls.workspace = true
 serde.workspace = true
 skymux-proto.workspace = true
+skymux-quic = { workspace = true, optional = true }
 tokio.workspace = true
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
