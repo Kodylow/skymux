@@ -131,6 +131,7 @@ impl CarrierPool {
             unsettled_bytes: AtomicU64::new(0),
             bytes_tx: self.bytes_tx.clone(),
             bytes_rx: self.bytes_rx.clone(),
+            activity: self.activity.clone(),
             cancel_tx: Mutex::new(Some(cancel_tx)),
         });
 
@@ -221,6 +222,7 @@ impl CarrierPool {
                         }
                     }
                     FrameType::Data => {
+                        c_rd.activity.record_traffic();
                         let rx_tx = {
                             let mut streams = c_rd.streams.lock().await;
                             if let Some(entry) = streams.get_mut(&frame.stream_id) {

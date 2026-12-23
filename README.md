@@ -2,29 +2,22 @@
 
 **Faster, steadier browsing on airplane Wi-Fi.**
 
-Satellite Wi-Fi is slow mostly because every request waits about 0.6 seconds for each trip to space and back, and because connections stall without warning. SkyMux keeps several connections open to a small server on the ground (a *relay*), skips some of those trips, and moves your traffic when a connection freezes.
+Satellite Wi-Fi is slow mostly because every request waits about 0.6 seconds for each trip to space and back, and because connections stall without warning. SkyMux keeps several connections open to a small server on the ground (a *relay*), skips some of those trips, and replaces a connection when it freezes.
 
 SkyMux is open source and runs on Android, macOS and Linux. The iOS app is source code only for now.
 
 ## Does it work?
 
-Measured on a simulated satellite link with a delay of 600–620 ms:
+On a simulated 600 ms satellite link, new secure connections through a relay start in about 1.2 seconds instead of 1.8.
 
-| Test | Without SkyMux | With SkyMux and a relay |
-| --- | ---: | ---: |
-| Small page, one at a time | 1.83 s | **1.22 s** |
-| Eight pages at once, typical page | 1.91 s | **1.31 s** |
-| Two connections freeze mid-flight | 4 of 8 pages load | **8 of 8 load** |
-| All 73 requests in the test suite | 54–55 finish | **73 finish** |
-
-These are the middle results of three runs. They come from a simulator, not a plane, and cover Relay Mode. [Direct Mode](docs/benchmarks.md#direct-mode) helps mainly when Wi-Fi drops packets. [How we test, and how to repeat it](docs/benchmarks.md).
+This comes from a simulator, not a plane. SkyMux does not raise the speed of your Wi-Fi, and large downloads can be slower through a relay. Direct Mode showed no speedup on a clean link, and opened the slowest connections sooner when packets were lost. [How we test, and how to repeat it](docs/benchmarks.md).
 
 ## Get started
 
 SkyMux has two modes:
 
-- **Direct Mode** needs no server. It remembers site addresses and retries slow connections. Available on Android.
-- **Relay Mode** does everything above. You need a relay: [run your own](docs/self-hosting.md) or, in the Android and Mac apps, buy a 24-hour pass.
+- **Direct Mode** needs no server. It remembers site addresses and retries connections that are slow to open. Available on Android.
+- **Relay Mode** opens sites sooner and recovers from frozen connections. You need a relay: [run your own](docs/self-hosting.md) or, in the Android and Mac apps, buy a 24-hour pass.
 
 Sign in to the airline's Wi-Fi page before you turn SkyMux on.
 
