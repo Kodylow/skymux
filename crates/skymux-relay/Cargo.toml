@@ -15,6 +15,7 @@ categories = ["network-programming", "web-programming::websocket"]
 [dependencies]
 anyhow.workspace = true
 bytes.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
 ring.workspace = true
 rustls.workspace = true

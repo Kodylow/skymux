@@ -2,6 +2,7 @@ use crate::auth::IpAuthRateLimiter;
 use crate::billing;
 use crate::carrier::{accept_carrier, handle_carrier};
 use crate::config::{validate_auth_token, RelayConfig};
+use crate::db;
 use crate::debug_reports::{log_label, scrub_debug_json, DebugReportStore};
 use crate::device_token::DeviceTokens;
 use crate::dns::{build_edge_tls_config, DnsCache};
@@ -9,6 +10,7 @@ use crate::pairing::PairingCodeStore;
 use crate::pass_auth::{pass_in_head, PassGate, PassRefusal};
 use crate::stream::InteractiveRegistry;
 use crate::trusted_proxy::forwarded_for;
+use crate::web;
 use crate::ws_io::WsIo;
 use anyhow::Result;
 use skymux_proto::security::constant_time_eq;
@@ -49,14 +51,23 @@ async fn write_http_json(tcp: &mut TcpStream, status: &str, body: &str) {
     let _ = tcp.write_all(resp.as_bytes()).await;
 }
 
-async fn write_http_bytes(tcp: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
+const NO_STORE: &str = "Cache-Control: no-store\r\n";
+
+/// `extra_headers` must say how the answer may be cached. Each line ends in CRLF.
+async fn write_http_bytes(
+    tcp: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    extra_headers: &str,
+    body: &[u8],
+) {
     let csp = if content_type.starts_with("text/html") {
         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     } else {
         "default-src 'none'; frame-ancestors 'none'"
     };
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: {csp}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{extra_headers}X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: {csp}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = tcp.write_all(head.as_bytes()).await;
@@ -165,6 +176,37 @@ async fn read_bounded_http_request(
     ))
 }
 
+/// People get a page, programs get JSON.
+async fn write_not_found(tcp: &mut TcpStream, headers: &[(String, String)]) {
+    if web::wants_html(headers) {
+        write_http_bytes(
+            tcp,
+            "404 Not Found",
+            "text/html; charset=utf-8",
+            NO_STORE,
+            web::NOT_FOUND_HTML.as_bytes(),
+        )
+        .await;
+    } else {
+        write_http_json(
+            tcp,
+            "404 Not Found",
+            "{\"ok\":false,\"error\":\"Not found\"}\n",
+        )
+        .await;
+    }
+}
+
+async fn write_reports_unavailable(tcp: &mut TcpStream, error: &anyhow::Error) {
+    warn!(%error, "problem report storage failed");
+    write_http_json(
+        tcp,
+        "503 Service Unavailable",
+        "{\"ok\":false,\"error\":\"Problem reports are unavailable right now; try again shortly\"}\n",
+    )
+    .await;
+}
+
 async fn write_too_many_attempts(tcp: &mut TcpStream) {
     write_http_json(
         tcp,
@@ -218,35 +260,25 @@ async fn handle_ws_relay_http(
         return;
     };
 
-    if billing::is_billing_path(&path) {
+    let is_read = method == "GET" || method == "HEAD";
+    let page = if is_read && path == "/" && web::wants_html(&headers) {
+        "/landing"
+    } else {
+        path.as_str()
+    };
+    if billing::is_billing_path(page) {
         let (status, content_type, resp_body) = billing::handle_billing_request(
-            billing, peer_ip, &method, &path, &query, &headers, &body,
+            billing, peer_ip, &method, page, &query, &headers, &body,
         )
         .await;
-        write_http_bytes(tcp, status, content_type, &resp_body).await;
-        return;
-    }
-
-    if (method == "GET" || method == "HEAD") && path == "/" {
-        let accepts_html = headers
-            .iter()
-            .find(|(k, _)| k == "accept")
-            .map(|(_, v)| v.to_ascii_lowercase().contains("text/html"))
-            .unwrap_or(false);
-        if accepts_html {
-            let (status, content_type, resp_body) = billing::handle_billing_request(
-                billing,
-                peer_ip,
-                &method,
-                "/landing",
-                &query,
-                &headers,
-                &[],
-            )
-            .await;
-            write_http_bytes(tcp, status, content_type, &resp_body).await;
-            return;
+        if status.starts_with("404") && !page.starts_with("/api/") {
+            write_not_found(tcp, &headers).await;
+        } else if let Some((extra, resp_body)) = web::public_page(page, &headers, &resp_body) {
+            write_http_bytes(tcp, status, content_type, &extra, &resp_body).await;
+        } else {
+            write_http_bytes(tcp, status, content_type, NO_STORE, &resp_body).await;
         }
+        return;
     }
 
     if method == "POST" && path == "/debug/report" {
@@ -264,7 +296,7 @@ async fn handle_ws_relay_http(
             }
         };
         scrub_debug_json(&mut parsed);
-        let Some(report_id) = debug_store.submit(peer_ip, parsed.clone()).await else {
+        if !debug_store.allow(peer_ip) {
             write_http_json(
                 tcp,
                 "429 Too Many Requests",
@@ -272,9 +304,16 @@ async fn handle_ws_relay_http(
             )
             .await;
             return;
-        };
+        }
         let app_ver = log_label(parsed.get("app_version"));
         let mode = log_label(parsed.get("mode"));
+        let report_id = match debug_store.submit(parsed).await {
+            Ok(report_id) => report_id,
+            Err(e) => {
+                write_reports_unavailable(tcp, &e).await;
+                return;
+            }
+        };
         info!(
             report_id = %report_id,
             app_version = %app_ver,
@@ -291,11 +330,15 @@ async fn handle_ws_relay_http(
         return;
     }
 
-    if method == "GET"
-        && matches!(
-            path.as_str(),
-            "/debug/reports" | "/debug/latest" | "/debug/proxy"
-        )
+    let report_to_delete = path
+        .strip_prefix("/debug/reports/")
+        .filter(|_| method == "DELETE");
+    if report_to_delete.is_some()
+        || (method == "GET"
+            && matches!(
+                path.as_str(),
+                "/debug/reports" | "/debug/latest" | "/debug/proxy"
+            ))
     {
         let expected = format!("Bearer {auth_token}");
         let provided = headers
@@ -308,6 +351,14 @@ async fn handle_ws_relay_http(
             return;
         }
         auth_limiter.record_success(peer_ip).await;
+        if let Some(report_id) = report_to_delete {
+            match debug_store.delete(report_id).await {
+                Ok(true) => write_http_json(tcp, "200 OK", "{\"ok\":true}\n").await,
+                Ok(false) => write_not_found(tcp, &[]).await,
+                Err(e) => write_reports_unavailable(tcp, &e).await,
+            }
+            return;
+        }
         let payload = if path == "/debug/proxy" {
             // Only ever describes the operator's own request, so no visitor's address shows.
             let forwarded = headers
@@ -321,18 +372,26 @@ async fn handle_ws_relay_http(
                 .trusted_proxies
                 .explain(socket.ip(), &forwarded)
                 .to_string()
-        } else if path == "/debug/latest" {
-            let latest = debug_store.latest().await.map(|r| r.to_json());
-            serde_json::json!({ "ok": true, "report": latest }).to_string()
         } else {
-            let reports: Vec<serde_json::Value> = debug_store
-                .list()
-                .await
-                .into_iter()
-                .map(|r| r.to_json())
-                .collect();
-            serde_json::json!({ "ok": true, "count": reports.len(), "reports": reports })
-                .to_string()
+            let latest_only = path == "/debug/latest";
+            let found = if latest_only {
+                debug_store.list(1).await
+            } else {
+                debug_store.list_all().await
+            };
+            let reports: Vec<serde_json::Value> = match found {
+                Ok(found) => found.iter().map(|r| r.to_json()).collect(),
+                Err(e) => {
+                    write_reports_unavailable(tcp, &e).await;
+                    return;
+                }
+            };
+            if latest_only {
+                serde_json::json!({ "ok": true, "report": reports.first() }).to_string()
+            } else {
+                serde_json::json!({ "ok": true, "count": reports.len(), "reports": reports })
+                    .to_string()
+            }
         };
         write_http_json(tcp, "200 OK", &format!("{payload}\n")).await;
         return;
@@ -430,6 +489,11 @@ async fn handle_ws_relay_http(
         return;
     }
 
+    if !(is_read && matches!(path.as_str(), "/" | "/health")) {
+        write_not_found(tcp, &headers).await;
+        return;
+    }
+
     let body = format!(
         "{{\"ok\":true,\"service\":\"skymux-ws-relay\",\"ws_path\":\"/mux\",\"zero_knowledge\":{}}}\n",
         config.zero_knowledge
@@ -465,7 +529,8 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
     let claim_limiter = Arc::new(IpAuthRateLimiter::from_config(&config));
     let pass_gate = Arc::new(PassGate::default());
     let pair_store = Arc::new(PairingCodeStore::new());
-    let debug_store = Arc::new(DebugReportStore::new());
+    let debug_store = Arc::new(DebugReportStore::new(db::url_from_env()));
+    debug_store.spawn_purge();
     let billing = billing::BillingService::new_from_env();
     if let Err(e) = billing.ensure_schema().await {
         warn!(error = %e, "billing database is not ready; checkout stays closed until it answers");

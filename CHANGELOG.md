@@ -19,6 +19,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Changed
 
+- Problem reports survive a server restart when it has a database. They are deleted after 30 days,
+  and one can be deleted sooner by its reference.
+- Unknown addresses on the relay show a "page not found" page instead of a success message.
+- The website loads with less data, and browsers can keep its pages for ten minutes.
 - A paused or slow download no longer holds up everything else on its connection, and pages open
   sooner while a large download runs.
 - The relay protocol changed. Update the relay and every device together; if they don't match, the
