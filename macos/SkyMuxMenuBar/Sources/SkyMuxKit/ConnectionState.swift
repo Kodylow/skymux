@@ -6,6 +6,7 @@ public let wifi = "Wi\u{2011}Fi"
 /// The states every SkyMux app shares. Words and order come from the design system.
 public enum ConnectionState: Equatable, Sendable {
     case off
+    case signIn
     case noInternet
     case failed(Failure)
     case connecting
@@ -17,6 +18,7 @@ public enum ConnectionState: Equatable, Sendable {
     public var title: String {
         switch self {
         case .off: return "Off"
+        case .signIn: return "Sign in to the \(wifi) first"
         case .noInternet: return "No internet"
         case .failed: return "Couldn't connect"
         case .connecting: return "Connecting…"
@@ -30,6 +32,7 @@ public enum ConnectionState: Equatable, Sendable {
     public var sentence: String {
         switch self {
         case .off: return "Turn on for steadier \(wifi)."
+        case .signIn: return "Open the airline's page, then come back."
         case .noInternet: return "SkyMux will continue when \(wifi) is back."
         case .failed(let failure): return failure.sentence
         case .connecting: return "This can take a few seconds."
@@ -53,7 +56,7 @@ public enum ConnectionState: Equatable, Sendable {
     public var tone: Tone {
         switch self {
         case .off: return .quiet
-        case .noInternet, .reconnecting, .slow: return .caution
+        case .signIn, .noInternet, .reconnecting, .slow: return .caution
         case .failed: return .danger
         case .connecting, .on, .boost: return .accent
         }
@@ -64,7 +67,7 @@ public enum ConnectionState: Equatable, Sendable {
         case .off: return .outline
         case .connecting, .reconnecting: return .faded
         case .on, .boost, .slow: return .filled
-        case .noInternet, .failed: return .attention
+        case .signIn, .noInternet, .failed: return .attention
         }
     }
 

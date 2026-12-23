@@ -11,6 +11,7 @@ final class SessionTests: XCTestCase {
     private func running(boost: Bool) -> Session {
         var session = Session()
         _ = session.turnOn(boost: boost, now: start)
+        _ = session.internetChecked(.online, now: start)
         _ = session.helperReported(good, now: start)
         return session
     }
@@ -22,7 +23,9 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(session.state(now: start), .connecting)
         XCTAssertEqual(session.helperReported(nil, now: at(1)), [])
         XCTAssertEqual(session.helperReported(dead, now: at(2)), [])
-        XCTAssertEqual(session.helperReported(good, now: at(3)), [.useProxy])
+        XCTAssertEqual(session.helperReported(good, now: at(3)), [])
+        XCTAssertEqual(session.state(now: at(3)), .connecting, "no page has loaded yet")
+        XCTAssertEqual(session.internetChecked(.online, now: at(4)), [.useProxy])
         XCTAssertEqual(session.helperReported(good, now: at(4)), [])
         XCTAssertEqual(session.state(now: at(4)), .on)
     }
@@ -101,6 +104,7 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(session.boostWasUnavailable)
         XCTAssertFalse(session.boost)
         _ = session.helperReported(good, now: at(31))
+        _ = session.internetChecked(.online, now: at(31))
         XCTAssertEqual(session.state(now: at(31)), .on)
     }
 
@@ -118,6 +122,7 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(session.networkChanged(available: false, now: at(1)), [])
         XCTAssertEqual(session.state(now: at(1)), .noInternet)
         XCTAssertEqual(session.networkChanged(available: true, now: at(100)), [.useProxy])
+        XCTAssertEqual(session.internetChecked(.online, now: at(100)), [])
         XCTAssertEqual(session.state(now: at(101)), .on)
     }
 
@@ -146,6 +151,45 @@ final class SessionTests: XCTestCase {
                 HelperStatus(live: 1, target: 1, delayMs: 200, replaced: 3), now: at(second))
         }
         XCTAssertEqual(session.state(now: at(200)), .on)
+    }
+
+    func testSignInComesFirstAndSkyMuxContinuesAfterIt() {
+        var session = Session()
+        _ = session.turnOn(boost: false, now: start)
+        _ = session.helperReported(good, now: at(1))
+        XCTAssertEqual(session.internetChecked(.signInNeeded, now: at(1)), [])
+        XCTAssertEqual(session.state(now: at(1)), .signIn)
+        // Reading the airline's page takes minutes and is not a failure.
+        XCTAssertEqual(session.helperReported(good, now: at(300)), [])
+        XCTAssertEqual(session.internetChecked(.online, now: at(300)), [.useProxy])
+        XCTAssertEqual(session.state(now: at(300)), .on)
+        // The airline's session ran out: its page must open without SkyMux in between.
+        XCTAssertEqual(session.internetChecked(.signInNeeded, now: at(900)), [.restoreProxy])
+        XCTAssertEqual(session.state(now: at(900)), .signIn)
+    }
+
+    func testBoostWaitsForSignInInsteadOfGivingUp() {
+        var session = Session()
+        _ = session.turnOn(boost: true, now: start)
+        _ = session.internetChecked(.signInNeeded, now: start)
+        XCTAssertEqual(session.helperReported(dead, now: at(300)), [])
+        XCTAssertEqual(session.internetChecked(.online, now: at(301)), [])
+        XCTAssertEqual(session.helperReported(dead, now: at(302)), [])
+        XCTAssertEqual(session.helperReported(good, now: at(303)), [.useProxy])
+        XCTAssertEqual(session.state(now: at(303)), .boost)
+    }
+
+    func testOneLostCheckIsIgnoredAndTwoMeanNoInternet() {
+        var session = running(boost: false)
+        XCTAssertEqual(session.internetChecked(.offline, now: at(1)), [])
+        XCTAssertEqual(session.state(now: at(1)), .on)
+        XCTAssertEqual(session.internetChecked(.offline, now: at(2)), [.restoreProxy])
+        XCTAssertEqual(session.state(now: at(2)), .noInternet)
+
+        var boosted = running(boost: true)
+        _ = boosted.internetChecked(.offline, now: at(1))
+        XCTAssertEqual(boosted.internetChecked(.offline, now: at(2)), [])
+        XCTAssertEqual(boosted.state(now: at(2)), .boost, "a live server connection is proof enough")
     }
 
     func testAProxyErrorStopsSafelyAndExplains() {

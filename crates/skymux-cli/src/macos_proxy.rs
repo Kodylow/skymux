@@ -9,6 +9,7 @@ use crate::private_file::write_private_file;
 use anyhow::{anyhow, Context, Result};
 use networksetup::*;
 use serde::{Deserialize, Serialize};
+use skymux_client::pac::SIGN_IN_HOSTS;
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -212,9 +213,13 @@ impl ProxyManager<'_> {
                     }
                 }
                 let mut bypass_domains = self.bypass_domains(service)?;
+                let sign_in = SIGN_IN_HOSTS
+                    .iter()
+                    .flat_map(|h| [h.to_string(), format!("*.{h}")]);
                 let extra = BYPASS_DOMAINS
                     .map(String::from)
                     .into_iter()
+                    .chain(sign_in)
                     .chain(relay_host);
                 for domain in extra {
                     if !bypass_domains.contains(&domain) {

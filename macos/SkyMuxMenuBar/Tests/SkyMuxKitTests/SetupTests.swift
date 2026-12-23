@@ -46,6 +46,14 @@ final class SetupTests: XCTestCase {
         }
     }
 
+    func testInternetCheckTellsSignInPagesFromTheInternet() {
+        let success = Data("<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>".utf8)
+        XCTAssertEqual(Internet(status: 200, body: success), .online)
+        XCTAssertEqual(Internet(status: 200, body: Data("<html>Welcome aboard</html>".utf8)), .signInNeeded)
+        XCTAssertEqual(Internet(status: 302, body: Data()), .signInNeeded)
+        XCTAssertEqual(Internet(status: nil, body: nil), .offline)
+    }
+
     func testTimeLeft() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         func left(_ seconds: TimeInterval) -> String {
@@ -102,7 +110,7 @@ final class SetupTests: XCTestCase {
 
     func testEveryStateHasShortPlainWords() {
         let states: [ConnectionState] = [
-            .off, .noInternet, .failed(.noConnection), .failed(.helperMissing), .connecting,
+            .off, .signIn, .noInternet, .failed(.noConnection), .failed(.helperMissing), .connecting,
             .reconnecting, .slow, .on, .boost,
         ]
         for state in states {

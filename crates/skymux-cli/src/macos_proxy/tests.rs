@@ -198,6 +198,7 @@ fn manual_round_trip_restores_proxies_that_were_on_and_off() {
         m.turn_on("Wi-Fi", PORTS, None, None).unwrap();
         let during = mac.state("Wi-Fi");
         assert_eq!(during.slots["web"].port, 8080);
+        assert!(during.bypass.contains(&"*.southwestwifi.com".to_string()));
         assert!(during.bypass.contains(&"*.corp_internal".to_string()));
         m.turn_off(None).unwrap();
     });

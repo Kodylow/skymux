@@ -93,6 +93,9 @@ struct MainPage: View {
                 if offersBoost {
                     Button("Try Boost") { model.setBoost(true) }.buttonStyle(MainButtonStyle())
                 }
+                if model.state == .signIn {
+                    Button("Open sign-in page", action: model.openSignInPage).buttonStyle(MainButtonStyle())
+                }
                 if case .failed = model.state {
                     Button("Try again", action: model.turnOn).buttonStyle(MainButtonStyle())
                 }
@@ -232,6 +235,8 @@ struct GetBoostPage: View {
                 Button("Flight Pass · $4.99", action: model.buyPass)
                     .buttonStyle(MainButtonStyle())
                     .keyboardShortcut(.defaultAction)
+                Button("Monthly · $14.99 a month", action: model.buyPass)
+                    .buttonStyle(QuietButtonStyle())
                 Button("Use your own server, free") { model.page = .ownServer }
                     .buttonStyle(QuietButtonStyle())
             }
@@ -400,7 +405,7 @@ struct SettingsPage: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Boost").font(.headline)
             Text(server.kind == .pass
-                 ? "Flight Pass · \(model.pass?.timeLeft(now: Date()) ?? "Active")"
+                 ? "Pass · \(model.pass?.timeLeft(now: Date()) ?? "Active")"
                  : "Your own server · \(server.host)")
                 .foregroundStyle(.secondary)
             HStack(spacing: 16) {

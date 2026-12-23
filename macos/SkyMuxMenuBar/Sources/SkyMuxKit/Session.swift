@@ -36,6 +36,8 @@ public struct Session: Equatable, Sendable {
     public private(set) var boostWasUnavailable = false
     var hasNetwork = true
     var usingProxy = false
+    var internet: Internet?
+    var failedChecks = 0
     var lastWorked = Date.distantPast
     var restarts = 0
     var lastRestart = Date.distantPast
@@ -61,8 +63,12 @@ public struct Session: Equatable, Sendable {
         case .off: return .off
         case .failed(let failure): return .failed(failure)
         case _ where !hasNetwork: return .noInternet
+        case _ where internet == .signInNeeded: return .signIn
+        case _ where internet == .offline && !isOnline: return .noInternet
         case .connecting(_, let again): return again ? .reconnecting : .connecting
         case .running:
+            // The helper runs without internet too, so it alone is no reason to say On.
+            if !isOnline { return .connecting }
             if now.timeIntervalSince(lastWorked) > Self.reconnectingDelay { return .reconnecting }
             if boost { return .boost }
             return isSlow ? .slow : .on
@@ -73,9 +79,10 @@ public struct Session: Equatable, Sendable {
 
     public mutating func turnOn(boost: Bool, now: Date) -> [Effect] {
         let wasActive = isActive
-        let network = hasNetwork
+        let network = hasNetwork, checked = internet
         self = Session()
         hasNetwork = network
+        if wasActive { internet = checked }
         self.boost = boost
         phase = .connecting(since: now, again: false)
         return (wasActive ? [.restoreProxy, .stopHelper] : []) + [.startHelper(boost: boost)]
@@ -99,16 +106,14 @@ public struct Session: Equatable, Sendable {
             lastWorked = now
             noteStalls(report, now: now)
             if case .connecting = phase { phase = .running }
-            guard !usingProxy else { return [] }
-            usingProxy = true
-            return [.useProxy]
+            return useProxyIfReady()
         }
 
         if boost, report?.isRefused == true { return giveUp(now: now) }
 
         switch phase {
         case .connecting(let since, _)
-            where hasNetwork && now.timeIntervalSince(since) >= Self.connectTimeout:
+            where hasNetwork && !isBlocked && now.timeIntervalSince(since) >= Self.connectTimeout:
             return giveUp(now: now)
         case .running
             where usingProxy && now.timeIntervalSince(lastWorked) >= Self.giveBackDelay:
@@ -147,6 +152,8 @@ public struct Session: Equatable, Sendable {
     public mutating func networkChanged(available: Bool, now: Date) -> [Effect] {
         let returned = available && !hasNetwork
         hasNetwork = available
+        // Another network may want its own sign-in.
+        if returned { internet = nil }
         if returned { restartClocks(now: now) }
         // The Mac may have moved from Wi-Fi to a cable, which has its own proxy settings.
         return available && usingProxy ? [.useProxy] : []
@@ -155,7 +162,40 @@ public struct Session: Equatable, Sendable {
     /// Time asleep must not count as time without a connection.
     public mutating func wokeUp(now: Date) { restartClocks(now: now) }
 
+    /// A real page was requested over the Wi-Fi itself, not through SkyMux.
+    public mutating func internetChecked(_ result: Internet, now: Date) -> [Effect] {
+        guard isActive else { return [] }
+        failedChecks = result == .offline ? failedChecks + 1 : 0
+        // One lost request is normal on satellite Wi-Fi.
+        if result == .offline, internet == .online, failedChecks < 2 { return [] }
+        let wasBlocked = isBlocked
+        internet = result
+        if isBlocked {
+            guard usingProxy else { return [] }
+            // The sign-in page only opens on plain Wi-Fi.
+            usingProxy = false
+            return [.restoreProxy]
+        }
+        if wasBlocked { restartClocks(now: now) }
+        return useProxyIfReady()
+    }
+
     // MARK: Private
+
+    /// Boost has its own proof: a live connection to the server.
+    private var isOnline: Bool {
+        internet == .online || (boost && internet != .signInNeeded && (status?.liveConnections ?? 0) > 0)
+    }
+
+    private var isBlocked: Bool {
+        internet == .signInNeeded || (internet == .offline && !isOnline)
+    }
+
+    private mutating func useProxyIfReady() -> [Effect] {
+        guard phase == .running, isOnline, !usingProxy, (status?.liveConnections ?? 0) > 0 else { return [] }
+        usingProxy = true
+        return [.useProxy]
+    }
 
     private mutating func restartClocks(now: Date) {
         if case .connecting(_, let again) = phase { phase = .connecting(since: now, again: again) }

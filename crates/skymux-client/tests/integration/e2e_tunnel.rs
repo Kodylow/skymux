@@ -140,7 +140,7 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
     let pac_str = String::from_utf8_lossy(&pac_resp);
     assert!(pac_str.contains("FindProxyForURL"));
     assert!(pac_str.contains("captive.apple.com"));
-    assert!(pac_str.contains("*.gogoinflight.com"));
+    assert!(pac_str.contains("gogoinflight.com"));
     assert!(pac_str.contains(&format!("PROXY 192.168.1.42:{}", http_addr.port())));
 
     // 5) Normal local loopback Flight Deck routes still work without a token

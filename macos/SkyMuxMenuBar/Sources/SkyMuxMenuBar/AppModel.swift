@@ -12,7 +12,7 @@ enum Notice: Equatable {
     var text: String {
         switch self {
         case .boostUnavailable: return "Boost is unavailable. SkyMux is still on."
-        case .passEnded: return "Your Flight Pass has ended."
+        case .passEnded: return "Your pass has ended."
         case .waitingForPayment: return "Finish paying in your browser. Boost turns on by itself."
         case .noPaymentYet: return "No payment has arrived yet. Open Get Boost to finish."
         case .boostReady: return "Boost is ready."
@@ -69,6 +69,7 @@ final class AppModel: ObservableObject {
     private let defaults: UserDefaults
     private var effects: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
+    private var internetCheck: Task<Void, Never>?
     private var paymentCheck: Task<Void, Never>?
     private let network = NWPathMonitor()
     private var lastPath: String?
@@ -105,7 +106,10 @@ final class AppModel: ObservableObject {
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.send { $0.wokeUp(now: $1); return [] } }
+            Task { @MainActor in
+                self?.send { $0.wokeUp(now: $1); return [] }
+                self?.restartInternetCheck()
+            }
         }
         refreshLoginItem()
         enqueue { [helper] in
@@ -140,7 +144,6 @@ final class AppModel: ObservableObject {
 
     /// Finishes when the Mac's own settings are back and the helper has stopped.
     func shutDown() async {
-        ticker?.cancel()
         send { session, _ in session.turnOff() }
         await effects?.value
     }
@@ -236,8 +239,11 @@ final class AppModel: ObservableObject {
         guard session.isActive else {
             ticker?.cancel()
             ticker = nil
+            internetCheck?.cancel()
+            internetCheck = nil
             return
         }
+        if internetCheck == nil { restartInternetCheck() }
         guard ticker == nil else { return }
         ticker = Task { [weak self] in
             while !Task.isCancelled {
@@ -252,12 +258,31 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Often until the internet works, for example during sign-in, and then once a minute.
+    private func restartInternetCheck() {
+        internetCheck?.cancel()
+        internetCheck = nil
+        guard session.isActive else { return }
+        internetCheck = Task { [weak self] in
+            while !Task.isCancelled {
+                let result = await BoostService.checkInternet()
+                guard !Task.isCancelled, let self else { return }
+                self.send { $0.internetChecked(result, now: $1) }
+                try? await Task.sleep(nanoseconds: result == .online ? 60_000_000_000 : 3_000_000_000)
+            }
+        }
+    }
+
+    /// macOS opens the airline's own page in place of this one.
+    func openSignInPage() { NSWorkspace.shared.open(Internet.checkURL) }
+
     private func networkChanged(available: Bool, route: String) {
         // The monitor also reports changes that do not matter, such as signal strength.
         let path = "\(available) \(route)"
         guard path != lastPath else { return }
         lastPath = path
         send { $0.networkChanged(available: available, now: $1) }
+        restartInternetCheck()
     }
 
     private func becameVisible() {

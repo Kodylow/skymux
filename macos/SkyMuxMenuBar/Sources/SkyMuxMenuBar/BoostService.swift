@@ -71,6 +71,22 @@ struct BoostService {
         URL(string: "https://\(BoostServer.skymuxHost)/pricing#code=\(code)")!
     }
 
+    /// Asks over the Wi-Fi itself, whatever proxy the Mac is using.
+    static func checkInternet() async -> Internet {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 10
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: config, delegate: RedirectRefuser(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let answer = try? await session.data(from: Internet.checkURL)
+        let result = Internet(status: (answer?.1 as? HTTPURLResponse)?.statusCode, body: answer?.0)
+        guard result == .offline else { return result }
+        // Some networks block Apple's page, so ask someone else before saying "No internet".
+        let second = try? await session.data(from: URL(string: "https://www.cloudflare.com/cdn-cgi/trace")!)
+        return (second?.1 as? HTTPURLResponse)?.statusCode == 200 ? .online : .offline
+    }
+
     /// Three requests each way, alternating so a passing slowdown hits both. Each uses a
     /// new connection, because starting one is what satellite Wi-Fi makes slow.
     static func speedCheck(httpPort: UInt16) async -> SpeedCheck? {
@@ -107,5 +123,16 @@ struct BoostService {
         else { return nil }
         let elapsed = (ContinuousClock.now - start).components
         return Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
+    }
+}
+
+/// Cabin Wi-Fi answers with a redirect to its sign-in page. Following it would hide that.
+private final class RedirectRefuser: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
     }
 }

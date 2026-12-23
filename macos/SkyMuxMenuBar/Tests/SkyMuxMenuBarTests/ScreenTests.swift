@@ -39,6 +39,7 @@ final class ScreenTests: XCTestCase {
             ("boost", model(.boost, boost: .skymux, pass: flightPass, status: status)),
             ("slow", model(.slow, status: status)),
             ("reconnecting", model(.reconnecting)),
+            ("sign-in", model(.signIn)),
             ("no-internet", model(.noInternet)),
             ("failed", model(.failed(.noConnection))),
             ("failed-locked", model(.failed(.networkSettingsLocked))),
