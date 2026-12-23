@@ -49,7 +49,7 @@ Timed in Chrome on 2026-12-23 over a simulated satellite link (6 Mbps, 600 ms, 1
 | First text | 6.7 | 3.9 | 3.2 |
 | Largest text or image | 8.2 | 4.6 | 4.1 |
 
-Compared with SkyMux in your usual browser, the window gains most on sites that ask for many files and little on others; a few pages were slower. Whole pages finished in about the same time.
+Compared with SkyMux in your usual browser, the window gains most on sites that ask for many files and little on others. On 8 of the 24 the first text came later. Whole pages finished in about the same time.
 
 ## When it doesn't help
 
