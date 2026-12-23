@@ -129,11 +129,9 @@ impl Mode {
     }
 
     pub async fn device_event(&self, event: DeviceEvent) {
-        match self {
-            Self::Relay(pool) => pool.handle_device_event(event).await,
-            // Waking or losing the network invalidates nothing that Direct Mode remembers.
-            Self::Direct(accel) if event == DeviceEvent::NetworkChanged => accel.network_changed(),
-            Self::Direct(_) => {}
+        // Waking or losing the network invalidates nothing that Direct Mode remembers.
+        if let Self::Relay(pool) = self {
+            pool.handle_device_event(event).await;
         }
     }
 }

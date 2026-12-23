@@ -1,0 +1,397 @@
+#!/usr/bin/env python3
+"""Uses the SkyMux VPN on an Android emulator the way a person would, with real internet.
+
+    test-vpn.py <skymux binary> <screenshot folder>
+
+Needs one running emulator with the app installed, and sudo for iptables. Start the emulator with
+the group `emulated`, so that websites can be cut off for the phone and nothing else:
+
+    sudo groupadd emulated
+    sudo setpriv --reuid "$(id -u)" --regid emulated --init-groups env HOME="$HOME" emulator ...
+
+OtherApp.java is the app that ignores the proxy setting. Chrome is the app that obeys it.
+"""
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+import xml.etree.ElementTree as ElementTree
+from pathlib import Path
+from urllib.parse import quote
+
+APP = "dev.skymux"
+PAGE = "https://www.google.com/generate_204"
+RELAY_PORT = 8444
+SKYMUX = Path(sys.argv[1]).resolve()
+SHOTS = Path(sys.argv[2])
+WEBSITES = "OUTPUT ! -o lo -p tcp --dport 443 -m owner --gid-owner emulated -j REJECT --reject-with tcp-reset"
+
+
+def adb(*args, timeout=60):
+    done = subprocess.run(["adb", *args], capture_output=True, timeout=timeout, check=False)
+    if done.stderr.strip():
+        print(f"    {args[-1][:60]}: {done.stderr.decode(errors='replace').strip()[:300]}")
+    return done.stdout.decode(errors="replace")
+
+
+def shell(command, timeout=60):
+    return adb("shell", command, timeout=timeout)
+
+
+def wait_for(what, seconds, check):
+    """Returns the first true answer of `check`, and says how long it took."""
+    started = time.monotonic()
+    while True:
+        found = check()
+        took = time.monotonic() - started
+        if found is not None and found is not False:
+            print(f"    {what}: {took:.1f} s", flush=True)
+            return found
+        if took > seconds:
+            raise AssertionError(f"waited {seconds} s for {what}")
+        time.sleep(0.5)
+
+
+# --- The screen ---
+
+
+def screen():
+    text = adb("exec-out", "uiautomator", "dump", "/dev/tty")
+    end = text.rfind("</hierarchy>")
+    if end < 0:
+        return []
+    return list(ElementTree.fromstring(text[text.index("<?xml") : end + 12]).iter("node"))
+
+
+def find(name):
+    """A view by its id, such as `state_title`, or `package:id/name` for other apps."""
+    wanted = name if ":" in name else f"{APP}:id/{name}"
+    return next((node for node in screen() if node.get("resource-id") == wanted), None)
+
+
+def title():
+    view = find("state_title")
+    return view.get("text") if view is not None else None
+
+
+def tap(name, seconds=20):
+    view = wait_for(f"button {name}", seconds, lambda: find(name))
+    left, top, right, bottom = map(int, re.findall(r"\d+", view.get("bounds")))
+    shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+
+
+def screenshot(name):
+    with open(SHOTS / f"{name}.png", "wb") as file:
+        subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=file, timeout=60, check=False)
+
+
+def open_app():
+    started = shell(f"am start -W -n {APP}/.MainActivity")
+    assert "Status: ok" in started, started
+    wait_for("the app", 20, title)
+
+
+# --- Apps ---
+
+
+class Reply:
+    def __init__(self, text):
+        self.text = text.strip()
+        words = self.text.split()
+        done = len(words) == 4 and words[0].isdigit()
+        self.status, self.address, self.size, self.seconds = words if done else ("", "", "", "")
+        self.through_vpn = self.address.startswith(("198.18.", "198.19."))
+
+    def __repr__(self):
+        return self.text[:200] or "no answer"
+
+
+def install_other_app(folder):
+    """Runs from the shell, which Android counts as an app of its own."""
+    sdk = Path(os.environ["ANDROID_HOME"])
+    android = sorted(sdk.glob("platforms/android-*/android.jar"))[-1]
+    d8 = sorted(sdk.glob("build-tools/*/d8"))[-1]
+    source = Path(__file__).with_name("OtherApp.java")
+    subprocess.run(["javac", "--release", "17", "-cp", android, "-d", folder, source], check=True)
+    subprocess.run([d8, "--lib", android, "--output", f"{folder}/other.jar", f"{folder}/OtherApp.class"], check=True)
+    adb("push", f"{folder}/other.jar", "/data/local/tmp/other.jar")
+
+
+def load(url=PAGE, proxy=False, seconds=15):
+    how = "proxy" if proxy else ""
+    run = "CLASSPATH=/data/local/tmp/other.jar app_process / OtherApp"
+    return Reply(shell(f"{run} '{url}' {seconds} {how} 2>&1 | tail -1", timeout=seconds * 4 + 30))
+
+
+def loads(**options):
+    reply = load(seconds=5, **options)
+    return reply if reply.status == "204" else None
+
+
+def ask_stun():
+    """Sends what a call sends first, and returns the size of the answer."""
+    ask = r"\x00\x01\x00\x00\x21\x12\xa4\x42abcdefghijkl"
+    return int(shell(f"printf '{ask}' | nc -u -W 3 -q 3 stun.l.google.com 19302 | wc -c") or 0)
+
+
+def every_app_is_online(seconds=30):
+    reply = wait_for("an app that ignores the proxy is online", seconds, loads)
+    assert reply.through_vpn, f"it went around SkyMux: {reply}"
+    wait_for("an app that uses the proxy is online", seconds, lambda: loads(proxy=True))
+
+
+def no_vpn_is_left():
+    assert not re.search(r"\btun\d", shell("ip -br addr")), "the VPN interface is still there"
+    reply = load()
+    assert reply.status == "204" and not reply.through_vpn, f"the phone is not back to normal: {reply}"
+
+
+# --- The world around the phone ---
+
+
+def websites_blocked(blocked):
+    subprocess.run(["sudo", "iptables", "-A" if blocked else "-D", *WEBSITES.split()], check=True)
+
+
+class Relay:
+    def __init__(self, folder):
+        self.pki = f"{folder}/pki"
+        subprocess.run([SKYMUX, "keygen", "--out-dir", self.pki, "--san", "localhost"], check=True, capture_output=True)
+        self.process = None
+
+    def start(self):
+        files = ["--ca-cert", f"{self.pki}/ca.crt", "--cert", f"{self.pki}/relay.crt", "--key", f"{self.pki}/relay.key"]
+        self.process = subprocess.Popen([SKYMUX, "relay", "--listen", f"127.0.0.1:{RELAY_PORT}", *files])
+
+    def stop(self):
+        if self.process:
+            self.process.kill()
+            self.process.wait()
+
+    def setup_link(self):
+        # The emulator reaches this computer's own localhost at 10.0.2.2.
+        address = f"10.0.2.2:{RELAY_PORT}"
+        command = [SKYMUX, "pair", "--bundle", "--relay", address, "--pki-dir", self.pki]
+        bundle = json.loads(subprocess.run(command, check=True, capture_output=True).stdout)
+        return f"skymux://pair?relay={quote(address)}&code={quote(json.dumps(bundle))}"
+
+
+# --- What is checked, in order ---
+
+
+def the_phone_works_without_skymux(_):
+    no_vpn_is_left()
+    assert ask_stun() > 0, "this network carries no UDP, so calls can't be checked"
+
+
+def it_never_says_on_while_pages_dont_load(_):
+    websites_blocked(True)
+    try:
+        open_app()
+        assert title() == "Off", title()
+        tap("main_switch")
+        tap("accept")
+        tap("android:id/button1")
+        seen = set()
+        for _ in range(12):
+            seen.add(title())
+            time.sleep(1)
+        print(f"    it said {seen}")
+        assert "No internet" in seen, seen
+        assert not any(said and said.startswith("On") for said in seen), seen
+    finally:
+        websites_blocked(False)
+
+
+def it_says_on_once_pages_load(_):
+    wait_for("On", 40, lambda: (title() or "").startswith("On"))
+
+
+def an_app_that_ignores_the_proxy_gets_through(_):
+    replies = [load() for _ in range(10)]
+    print(f"    {replies}")
+    assert all(reply.status == "204" and reply.through_vpn for reply in replies)
+    big = load("https://speed.cloudflare.com/__down?bytes=20000000", seconds=60)
+    print(f"    20 MB: {big}")
+    assert big.size == "20000000", f"{big.size} bytes arrived"
+    plain = load("http://example.com/")
+    assert plain.status == "200" and plain.through_vpn, plain
+
+
+def calls_get_through(_):
+    assert ask_stun() > 0
+
+
+def chrome_opens_a_page(_):
+    shell("am force-stop com.android.chrome")
+    shell("am start -W -a android.intent.action.VIEW -d https://example.com/ com.android.chrome", timeout=90)
+    wait_for("the page in Chrome", 60, lambda: any("Example Domain" in (node.get("text") or "") for node in screen()))
+    screenshot("chrome")
+    open_app()
+
+
+def it_moves_to_mobile_data_and_back(_):
+    try:
+        shell("svc wifi disable")
+        time.sleep(3)
+        every_app_is_online()
+    finally:
+        shell("svc wifi enable")
+    time.sleep(10)
+    every_app_is_online()
+    wait_for("On", 40, lambda: (title() or "").startswith("On"))
+
+
+def boost_turns_on_from_a_link(relay):
+    relay.start()
+    shell(f"am start -W -a android.intent.action.VIEW -d {shlex.quote(relay.setup_link())} {APP}")
+    tap("use_server")
+    wait_for("On with Boost", 40, lambda: title() == "On with Boost")
+
+
+def boost_carries_every_app(_):
+    # The relay runs outside the block, so a page can only come through it.
+    websites_blocked(True)
+    try:
+        every_app_is_online()
+    finally:
+        websites_blocked(False)
+    # Relays carry only HTTPS, so these must go around it.
+    for proxy in (False, True):
+        plain = load("http://example.com/", proxy=proxy)
+        assert plain.status == "200", f"plain HTTP, proxy {proxy}: {plain}"
+    assert ask_stun() > 0, "calls stopped"
+
+
+def apps_stay_online_when_the_relay_goes_away(relay):
+    relay.stop()
+    every_app_is_online()
+    wait_for("the app says so", 30, lambda: title() == "On, without Boost")
+    every_app_is_online(5)
+    chrome_opens_a_page(relay)
+
+
+def boost_comes_back_with_the_relay(relay):
+    relay.start()
+    wait_for("On with Boost", 90, lambda: title() == "On with Boost")
+    every_app_is_online(5)
+
+
+def apps_stay_online_after_a_crash(_):
+    # Android may not start a VPN again by itself, but it must not leave the phone offline.
+    shell(f"am crash {APP}")
+    wait_for("an app is online", 20, loads)
+    open_app()
+    if title() == "Off":
+        tap("main_switch")
+    wait_for("On with Boost", 60, lambda: title() == "On with Boost")
+    every_app_is_online(5)
+
+
+def turning_it_off_restores_the_network(_):
+    tap("main_switch")
+    wait_for("Off", 10, lambda: title() == "Off")
+    no_vpn_is_left()
+
+
+def it_can_be_switched_fast(_):
+    for _ in range(3):
+        tap("main_switch")
+        time.sleep(0.5)
+        tap("main_switch")
+    time.sleep(3)
+    assert title() == "Off", title()
+    no_vpn_is_left()
+    tap("main_switch")
+    wait_for("On with Boost", 40, lambda: title() == "On with Boost")
+    every_app_is_online()
+
+
+def removing_the_app_restores_the_network(_):
+    adb("uninstall", APP)
+    time.sleep(2)
+    no_vpn_is_left()
+
+
+CHECKS = [
+    the_phone_works_without_skymux,
+    it_never_says_on_while_pages_dont_load,
+    it_says_on_once_pages_load,
+    an_app_that_ignores_the_proxy_gets_through,
+    calls_get_through,
+    chrome_opens_a_page,
+    it_moves_to_mobile_data_and_back,
+    boost_turns_on_from_a_link,
+    boost_carries_every_app,
+    apps_stay_online_when_the_relay_goes_away,
+    boost_comes_back_with_the_relay,
+    apps_stay_online_after_a_crash,
+    turning_it_off_restores_the_network,
+    it_can_be_switched_fast,
+    removing_the_app_restores_the_network,
+]
+
+
+def prepare_phone():
+    # Reading the screen needs it to hold still, and the lock screen to be gone.
+    for scale in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+        shell(f"settings put global {scale} 0")
+    shell("settings put global hide_error_dialogs 1")
+    shell("svc power stayon true; input keyevent WAKEUP; wm dismiss-keyguard")
+    shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
+    # Chrome reads this only while it is the app being debugged. It skips the welcome screens.
+    shell("echo '_ --disable-fre --no-default-browser-check --no-first-run' > /data/local/tmp/chrome-command-line")
+    shell("am set-debug-app --persistent com.android.chrome")
+    # Without it, Chrome covers the page with a question about notifications.
+    shell("pm grant com.android.chrome android.permission.POST_NOTIFICATIONS")
+    adb("logcat", "-c")
+    wait_for("the home screen", 120, lambda: len(screen()) > 5 or None)
+
+
+def explain_failure():
+    print("::group::What the phone looked like")
+    print([text[:60] for node in screen() if (text := node.get("text"))])
+    print("\n".join(shell("logcat -d -b crash").splitlines()[-25:]))
+    print(shell("dumpsys activity activities | grep -m 3 ResumedActivity"))
+    print(shell("ip -br addr | grep UP; dumpsys connectivity | grep -m 12 NetworkAgentInfo"))
+    print(shell("logcat -d -t 4000 | grep -iE 'skymux|DEBUG  |vpn|FATAL|ActivityTaskManager' | grep -vE 'AppsFilter|Ims|Satellite' | cut -c1-260 | tail -80"))
+    print("::endgroup::", flush=True)
+
+
+def main():
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    prepare_phone()
+    failed = []
+    with tempfile.TemporaryDirectory() as folder:
+        install_other_app(folder)
+        relay = Relay(folder)
+        try:
+            for number, check in enumerate(CHECKS, 1):
+                name = check.__name__.replace("_", " ")
+                print(f"{number}. {name}", flush=True)
+                started = time.monotonic()
+                try:
+                    check(relay)
+                    print(f"    ok, {time.monotonic() - started:.0f} s", flush=True)
+                except Exception:  # The later checks still say something, so carry on.
+                    traceback.print_exc(file=sys.stdout)
+                    failed.append(name)
+                    explain_failure()
+                screenshot(f"{number}-{check.__name__}")
+        finally:
+            relay.stop()
+            (SHOTS / "logcat.txt").write_text(adb("logcat", "-d", timeout=120))
+    print(f"\n{len(CHECKS) - len(failed)} of {len(CHECKS)} checks passed.")
+    for name in failed:
+        print(f"Failed: {name}")
+    sys.exit(bool(failed))
+
+
+if __name__ == "__main__":
+    main()

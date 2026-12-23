@@ -1,6 +1,6 @@
 use crate::config::{parse_start_plan, parse_tun_options, Route, StartPlan};
 use skymux_client::direct::DirectAccelerator;
-use skymux_client::{AppTraffic, Engine, Mode, SaveError};
+use skymux_client::{Engine, Mode, SaveError};
 use skymux_core::{CarrierPool, DeviceEvent};
 use skymux_tun::{Tun, TunConfig};
 use std::os::fd::OwnedFd;
@@ -11,13 +11,8 @@ use tokio::runtime::{Handle, Runtime};
 struct Running {
     rt: Runtime,
     engine: Arc<Engine>,
-    tun: Option<AttachedTun>,
-}
-
-struct AttachedTun {
-    /// Held to keep the interface open.
-    _tun: Tun,
-    traffic: Arc<AppTraffic>,
+    /// Held to keep the VPN interface open.
+    tun: Option<Tun>,
 }
 
 static STATE: Mutex<Option<Running>> = Mutex::new(None);
@@ -84,16 +79,13 @@ pub(crate) fn attach_tun(fd: OwnedFd, options: &str) -> anyhow::Result<()> {
     let running = state
         .as_mut()
         .ok_or_else(|| anyhow::anyhow!("SkyMux is not running"))?;
-    let traffic = Arc::new(running.engine.app_traffic());
+    let traffic = running.engine.app_traffic().clone();
     let config = TunConfig {
         mtu: options.mtu,
         dns_servers: options.dns_servers,
     };
     let _runtime = running.rt.enter();
-    running.tun = Some(AttachedTun {
-        _tun: Tun::start(fd, config, traffic.clone())?,
-        traffic,
-    });
+    running.tun = Some(Tun::start(fd, config, traffic)?);
     Ok(())
 }
 
@@ -138,11 +130,6 @@ fn stop_running() {
 
 /// Hand a device change to the running engine without waiting for it to be processed.
 pub(crate) fn device_event(event: DeviceEvent) {
-    if event == DeviceEvent::NetworkChanged {
-        if let Some(tun) = state_lock().as_ref().and_then(|r| r.tun.as_ref()) {
-            tun.traffic.network_changed();
-        }
-    }
     if let Some((handle, engine)) = running() {
         handle.spawn(async move { engine.device_event(event).await });
     }

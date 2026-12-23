@@ -70,8 +70,7 @@ jobs:
       - name: Build the app and the test
         run: |
           set -euo pipefail
-          # The library needs a name of its own for the app to find it. Goes away with crates/skymux-ffi/build.rs.
-          RUSTFLAGS=-Clink-arg=-Wl,-soname,libskymux_ffi.so SKYMUX_ABIS=x86_64 ./mobile/android/build-android-lib.sh
+          SKYMUX_ABIS=x86_64 ./mobile/android/build-android-lib.sh
           cd mobile/android
           ./gradlew --build-cache --parallel -Pskymux.abis=x86_64 assembleDebug assembleDebugAndroidTest
 

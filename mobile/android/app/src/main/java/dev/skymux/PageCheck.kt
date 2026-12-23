@@ -21,8 +21,8 @@ internal enum class Pages {
 }
 
 /**
- * Loads a small page through SkyMux now and then. Without Boost the engine has no server to ask, so
- * its own status can't tell a working connection from a dead one. Used on the main thread only.
+ * Loads a small page through SkyMux now and then. While no Boost server answers, the engine's
+ * own status can't tell a working connection from a dead one. Used on the main thread only.
  */
 internal class PageCheck(
     private val loads: (throughSkyMux: Boolean) -> Boolean,

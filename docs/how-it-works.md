@@ -36,7 +36,7 @@ Direct Mode uses no relay. It remembers site addresses and refreshes them in the
 
 ## Every app on Android
 
-Apps that obey Android's proxy setting use the proxy above. SkyMux carries the rest by reading their packets from Android's VPN interface.
+Apps that obey Android's proxy setting use the proxy above. SkyMux carries the rest by reading their packets from Android's VPN interface. Both follow the same rules, so a relay that goes away never leaves apps offline:
 
 | Traffic | What SkyMux does |
 | --- | --- |
