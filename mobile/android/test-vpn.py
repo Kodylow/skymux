@@ -126,7 +126,7 @@ def install_other_app(folder):
 def load(url=PAGE, proxy=False, seconds=15):
     how = "proxy" if proxy else ""
     run = "CLASSPATH=/data/local/tmp/other.jar app_process / OtherApp"
-    return Reply(shell(f"{run} '{url}' {seconds} {how} 2>&1 | grep -v '^\\s*at ' | tail -1", timeout=seconds * 4 + 30))
+    return Reply(shell(f"{run} '{url}' {seconds} {how} 2>&1 | tail -1", timeout=seconds * 4 + 30))
 
 
 def loads(**options):
@@ -147,7 +147,7 @@ def every_app_is_online(seconds=30):
 
 
 def no_vpn_is_left():
-    assert "tun" not in shell("ip -br addr"), "the VPN interface is still there"
+    assert not re.search(r"\btun\d", shell("ip -br addr")), "the VPN interface is still there"
     reply = load()
     assert reply.status == "204" and not reply.through_vpn, f"the phone is not back to normal: {reply}"
 
@@ -283,10 +283,13 @@ def boost_comes_back_with_the_relay(relay):
     every_app_is_online(5)
 
 
-def apps_come_back_after_a_crash(_):
+def apps_stay_online_after_a_crash(_):
+    # Android may not start a VPN again by itself, but it must not leave the phone offline.
     shell(f"am crash {APP}")
-    wait_for("an app is online", 60, loads)
+    wait_for("an app is online", 20, loads)
     open_app()
+    if title() == "Off":
+        tap("main_switch")
     wait_for("On with Boost", 60, lambda: title() == "On with Boost")
     every_app_is_online(5)
 
@@ -328,7 +331,7 @@ CHECKS = [
     boost_carries_every_app,
     apps_stay_online_when_the_relay_goes_away,
     boost_comes_back_with_the_relay,
-    apps_come_back_after_a_crash,
+    apps_stay_online_after_a_crash,
     turning_it_off_restores_the_network,
     it_can_be_switched_fast,
     removing_the_app_restores_the_network,
@@ -356,7 +359,7 @@ def explain_failure():
     print([text[:60] for node in screen() if (text := node.get("text"))])
     print("\n".join(shell("logcat -d -b crash").splitlines()[-25:]))
     print(shell("dumpsys activity activities | grep -m 3 ResumedActivity"))
-    print(shell("ip -br addr; ip rule; dumpsys connectivity | grep -m 12 NetworkAgentInfo"))
+    print(shell("ip -br addr | grep UP; dumpsys connectivity | grep -m 12 NetworkAgentInfo"))
     print(shell("logcat -d -t 4000 | grep -iE 'skymux|DEBUG  |vpn|FATAL|ActivityTaskManager' | grep -vE 'AppsFilter|Ims|Satellite' | cut -c1-260 | tail -80"))
     print("::endgroup::", flush=True)
 

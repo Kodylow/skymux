@@ -101,7 +101,7 @@ class MainActivity : Page() {
         if (prefs.shakeToReport) shake.start()
         showCrash()
         showPlace()
-        BoostSetup.listen { if (it == BoostSetup.State.Done) boostIsReady() }
+        BoostSetup.listen(this) { if (it == BoostSetup.State.Done) boostIsReady() }
         // Someone who paid and then came straight here should not have to find the right screen.
         if (store.hasPendingAnonCode()) BoostSetup.checkPurchase(this, quiet = true)
         if (store.getMode() == CredentialStore.MODE_RELAY && prefs.passEndsAt == 0L) refreshPass()
@@ -113,7 +113,7 @@ class MainActivity : Page() {
         main.removeCallbacks(poll)
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(internet)
         shake.stop()
-        BoostSetup.stopListening()
+        BoostSetup.stopListening(this)
         setPulse(false)
         super.onStop()
     }

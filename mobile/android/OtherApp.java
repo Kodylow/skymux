@@ -11,7 +11,16 @@ import java.io.InputStream;
  * as an app that obeys the setting does.
  */
 public final class OtherApp {
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
+        try {
+            load(args);
+        } catch (Exception failure) {
+            System.out.println(failure.toString().replace('\n', ' '));
+        }
+        System.exit(0);
+    }
+
+    private static void load(String[] args) throws Exception {
         URL url = new URL(args[0]);
         int timeout = Integer.parseInt(args[1]) * 1000;
         boolean usesProxy = args.length > 2;
@@ -33,6 +42,5 @@ public final class OtherApp {
         }
         double seconds = (System.nanoTime() - started) / 1e9;
         System.out.printf("%d %s %d %.2f%n", status, address, size, seconds);
-        System.exit(0);
     }
 }

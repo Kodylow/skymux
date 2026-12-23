@@ -158,11 +158,11 @@ class RecordActivity : Page() {
 
     override fun onStart() {
         super.onStart()
-        WifiRecorder.listen(::render)
+        WifiRecorder.listen(this, ::render)
     }
 
     override fun onStop() {
-        WifiRecorder.stopListening()
+        WifiRecorder.stopListening(this)
         main.removeCallbacks(poll)
         // Android pauses apps in the background, and a paused recording would show losses that
         // never happened.
