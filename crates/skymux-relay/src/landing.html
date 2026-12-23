@@ -62,7 +62,6 @@ details{border-bottom:1px solid var(--line)}
 summary{cursor:pointer;font-weight:600;padding:16px 0}
 details p{padding-bottom:16px;max-width:680px}
 .card details{border:0;margin-top:8px}.card summary{padding:12px 0}
-code{font:.875rem ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
 footer{display:flex;flex-wrap:wrap;gap:0 24px;border-top:1px solid var(--line);padding:24px 0 48px}
 footer a{display:flex;align-items:center;min-height:44px}
 @media(max-width:800px){.hero{grid-template-columns:1fr;padding:24px 0 48px;gap:32px}.three,.two{grid-template-columns:1fr;gap:24px}.phone{width:100%;max-width:340px;margin:0 auto}}
@@ -121,8 +120,8 @@ footer a{display:flex;align-items:center;min-height:44px}
 
 <section aria-labelledby="h-num">
   <h2 id="h-num">What we measured</h2>
-  <p class="lead" style="margin:24px 0 0;max-width:720px">With Boost on, a new site answered in <b>1.2 seconds</b> over a link with a 0.6 second delay. With two of the eight connections frozen, it still took <b>1.2 seconds</b>.</p>
-  <p class="small muted" style="margin-top:16px">Median times on a simulated satellite link, not on a flight. Yours will vary, so the app has a speed check that compares your Wi‑Fi with and without Boost. To repeat our test, run <code>skymux eval-geo</code>.</p>
+  <p class="lead" style="margin:24px 0 0;max-width:720px">On a simulated 600 ms satellite link, new secure connections through a relay start in about <b>1.2 seconds instead of 1.8</b>. While downloads are running, new connections start at least 1.6 times faster.</p>
+  <p class="small muted" style="margin-top:16px;max-width:720px">A relay is the server Boost uses. Without Boost, SkyMux took the same 1.8 seconds in this test. It helps when a connection stalls. This was a simulation, not a flight, so yours will vary. The app has a speed check for your own Wi‑Fi. <a href="https://github.com/Kodylow/skymux/blob/main/docs/benchmarks.md">How we test</a></p>
 </section>
 
 <section aria-labelledby="h-faq">
