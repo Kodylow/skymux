@@ -38,18 +38,6 @@ jobs:
           SHELL_PATH="$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell"
           "$SHELL_PATH" --version
           echo "SHELL_PATH=$SHELL_PATH" >> "$GITHUB_ENV"
-      - name: Find what stops the browser (temporary)
-        run: |
-          sudo apt-get install -qqy strace >/dev/null; cat /proc/sys/kernel/core_pattern; grep -m1 "model name" /proc/cpuinfo
-          J=crates/skymux-relay/src/express/browser/jail.rs; cp $J /tmp/j
-          sed -i 's/\.stderr(Stdio::null())/.stderr(Stdio::inherit())/; s/tracing::warn!("ended/eprintln!("ENDED ended/' $J
-          cp "$(cargo test --locked --profile quick-release -p skymux-relay --lib --no-run 2>&1 | grep -o 'target/[^)]*')" /tmp/t; cp /tmp/j $J
-          export SKYMUX_TEST_BROWSER="$SHELL_PATH"
-          cat > /tmp/one.sh <<'S'
-          o=$($2 timeout 60 /tmp/t $1 --nocapture 2>&1); echo "$o" | grep -q "test result: ok" && echo "ok $1" || { echo "BAD $1"; echo "$o" | grep -vE "dbus|udev|DnsHosts|inotify|vaapi|NETLINK|cache" | tail -45 | cut -c1-260; }
-          S
-          for P in 1 4; do echo "PARALLEL $P"; for t in a_page_cannot a_page_made redirects_ scripts_get; do for i in $(seq 15); do echo $t; done; done | xargs -P $P -I{} bash /tmp/one.sh {} > /tmp/o$P; grep -c "^ok" /tmp/o$P; grep -v "^ok" /tmp/o$P | head -120; done
-          for i in $(seq 12); do timeout 60 strace -f -o /tmp/st$i /tmp/t a_page_cannot >/dev/null 2>&1 || { echo "STRACE $i"; grep -nE -B25 -m2 "SIG(SEGV|ILL|TRAP|ABRT|BUS)|exit_group\([1-9]" /tmp/st$i | cut -c1-220; break; }; done
       - name: Browser tests
         run: SKYMUX_TEST_BROWSER="$SHELL_PATH" cargo test --locked --profile quick-release -p skymux-relay --lib express
       - name: Open the pages

@@ -37,10 +37,19 @@ const READABLE: [&str; 6] = [
     "/etc/ld.so.cache",
 ];
 const DEVICES: [&str; 2] = ["/dev/null", "/dev/urandom"];
-/// Private memory for each of the browser's processes. An ordinary page uses under 100 MB.
-const MAX_PROCESS_BYTES: u64 = 512 * 1024 * 1024;
-/// For one file.
-const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
+/// For each of the browser's processes.
+const LIMITS: [(Resource, u64); 4] = [
+    // Private memory. An ordinary page uses under 100 MB.
+    (Resource::Data, 512 * 1024 * 1024),
+    // For each thread, and all of it counts as private memory, used or not. Some systems give
+    // 16 MB, which leaves room for only 30 threads.
+    (Resource::Stack, 4 * 1024 * 1024),
+    // For one file.
+    (Resource::Fsize, 128 * 1024 * 1024),
+    // A crash would leave the page's text on the disk. Of all values, 1 also stops a dump that goes
+    // to a program, such as systemd's.
+    (Resource::Core, 1),
+];
 /// Behind the relay's own work, which carries everyone's traffic.
 const NICENESS: i32 = 10;
 
@@ -197,6 +206,13 @@ impl Jailed {
         let rules = file_rules(&program, &folder.0)?;
         let filters = system_call_filters()?;
         let confine = move || {
+            for (resource, most) in LIMITS {
+                let limit = Rlimit {
+                    current: Some(most),
+                    maximum: Some(most),
+                };
+                rustix::process::setrlimit(resource, limit)?;
+            }
             let apply = |filter: &BpfProgram| seccompiler::apply_filter(filter);
             filters.iter().try_for_each(apply).map_err(|e| match e {
                 seccompiler::Error::Prctl(e) | seccompiler::Error::Seccomp(e) => e,
@@ -233,23 +249,6 @@ impl Jailed {
             shared,
             folder,
         };
-        let limit = Rlimit {
-            current: Some(MAX_PROCESS_BYTES),
-            maximum: Some(MAX_PROCESS_BYTES),
-        };
-        rustix::process::prlimit(Some(pid), Resource::Data, limit)?;
-        let limit = Rlimit {
-            current: Some(MAX_FILE_BYTES),
-            maximum: Some(MAX_FILE_BYTES),
-        };
-        rustix::process::prlimit(Some(pid), Resource::Fsize, limit)?;
-        // A crash would leave the page's text on the disk. Of all values, 1 also stops a dump that
-        // goes to a program, such as systemd's.
-        let limit = Rlimit {
-            current: Some(1),
-            maximum: Some(1),
-        };
-        rustix::process::prlimit(Some(pid), Resource::Core, limit)?;
         rustix::process::setpriority_process(Some(pid), NICENESS)?;
         // When memory runs out, the kernel ends the browser before the relay.
         std::fs::write(
