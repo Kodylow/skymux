@@ -25,6 +25,10 @@ command-line options, the relay protocol or the C interface; a patch version won
   and one can be deleted sooner by its reference.
 - Unknown addresses on the relay show a "page not found" page instead of a success message.
 - The website loads with less data, and browsers can keep its pages for ten minutes.
+- The website sends the apps itself, so a download starts sooner on slow Wi-Fi, and shows the
+  install steps while it runs.
+- The Android download is much smaller. It no longer installs on Chromebooks or emulators with
+  Intel or AMD chips.
 - A paused or slow download no longer holds up everything else on its connection, and pages open
   sooner while a large download runs.
 - The relay protocol changed. Update the relay and every device together; if they don't match, the

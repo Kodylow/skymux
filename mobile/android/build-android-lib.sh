@@ -21,6 +21,8 @@ export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384 -C link-
 if [ "$PROFILE" = release ]; then
   export CARGO_PROFILE_RELEASE_LTO=fat
   export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+  # Smaller download. Ciphers are hand-written assembly, so they keep their speed.
+  export CARGO_PROFILE_RELEASE_OPT_LEVEL=s
 fi
 
 # Drop libraries from earlier runs so a skipped ABI cannot ship a stale engine.

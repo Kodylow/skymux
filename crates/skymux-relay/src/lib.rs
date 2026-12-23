@@ -6,6 +6,7 @@ mod db;
 mod debug_reports;
 mod device_token;
 mod dns;
+mod downloads;
 mod edge;
 mod origin;
 mod pairing;

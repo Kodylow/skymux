@@ -300,7 +300,7 @@ async fn subscription_follows_stripe_and_ignores_stale_events() {
     about(shop.seconds_left(&code).await, 30 * DAY + 3600);
 
     // A second purchase on a subscribed code would buy nothing.
-    let buy = json!({ "account_code": code, "price_id": "price_f" });
+    let buy = json!({ "account_code": code, "plan_tier": "flight_pass" });
     assert_eq!(shop.post("/api/billing/checkout", buy).await.0, "409");
 
     let (status, _) = shop
@@ -363,7 +363,7 @@ async fn checkout_finds_plans_past_the_first_page_and_rejects_bad_requests() {
     let (status, body) = shop
         .post(
             "/api/billing/checkout",
-            json!({ "account_code": code, "price_id": "price_f" }),
+            json!({ "account_code": code, "plan_tier": "flight_pass" }),
         )
         .await;
     assert_eq!(status, "200", "{body}");
@@ -378,11 +378,11 @@ async fn checkout_finds_plans_past_the_first_page_and_rejects_bad_requests() {
 
     for (bad, expected) in [
         (
-            json!({ "account_code": code, "price_id": "price_1c" }),
+            json!({ "account_code": code, "plan_tier": "price_1c" }),
             "400",
         ),
         (
-            json!({ "account_code": "SKYMUX-MYVACATION", "price_id": "price_f" }),
+            json!({ "account_code": "SKYMUX-MYVACATION", "plan_tier": "flight_pass" }),
             "400",
         ),
     ] {

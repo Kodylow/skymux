@@ -6,6 +6,7 @@ use crate::db;
 use crate::debug_reports::{log_label, scrub_debug_json, DebugReportStore};
 use crate::device_token::DeviceTokens;
 use crate::dns::{build_edge_tls_config, DnsCache};
+use crate::downloads;
 use crate::pairing::PairingCodeStore;
 use crate::pass_auth::{pass_in_head, PassGate, PassRefusal};
 use crate::stream::InteractiveRegistry;
@@ -261,8 +262,13 @@ async fn handle_ws_relay_http(
         return;
     };
 
+    if downloads::serve(tcp, &method, &path, &headers).await {
+        return;
+    }
+
     let is_read = method == "GET" || method == "HEAD";
     let page = if is_read && path == "/" && web::wants_html(&headers) {
+        downloads::warm(web::header(&headers, "user-agent"));
         "/landing"
     } else {
         path.as_str()

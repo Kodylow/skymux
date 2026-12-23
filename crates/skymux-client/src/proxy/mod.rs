@@ -1,16 +1,93 @@
-pub mod bridge;
-pub mod edge;
-pub mod http_connect;
-pub mod socks5;
+//! The local proxies that apps connect to. SOCKS5 and HTTP work the same in both modes; a
+//! [`Route`] decides how traffic leaves the device.
 
+mod bridge;
+pub(crate) mod edge;
+pub(crate) mod http;
+pub(crate) mod socks5;
+
+use crate::auth::ProxyAuth;
+use anyhow::Result;
+use http::{HttpClient, PlainRequest};
+use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
+use tracing::debug;
 
-pub(crate) const MAX_PROXY_HEADER_LINE_BYTES: usize = 8 * 1024;
-pub(crate) const MAX_PROXY_HEADER_COUNT: usize = 100;
-pub(crate) const PROXY_HEADER_LINE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How traffic leaves this device: through the relay's carriers, or straight to each site.
+pub(crate) trait Route: Send + Sync + 'static {
+    type Conn: Send;
 
-pub(crate) const HTTP_407_PROXY_AUTH_REQUIRED: &[u8] = b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"SkyMux Proxy\"\r\nContent-Length: 30\r\nConnection: close\r\n\r\nProxy authentication required\n";
+    fn dial(
+        self: &Arc<Self>,
+        host: &str,
+        port: u16,
+    ) -> impl Future<Output = Result<Self::Conn>> + Send;
+
+    /// Copy both ways until the connection ends. `early` arrived from the app before the reply.
+    fn tunnel(
+        self: Arc<Self>,
+        local: TcpStream,
+        early: Vec<u8>,
+        conn: Self::Conn,
+        host: &str,
+        port: u16,
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    /// Serve a plain `http://` request, and any later ones on the same app connection.
+    fn plain_http(
+        self: Arc<Self>,
+        client: HttpClient,
+        request: PlainRequest,
+        conn: Self::Conn,
+    ) -> impl Future<Output = Result<()>> + Send;
+}
+
+/// Total time an app gets to finish the SOCKS5 handshake.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Accept apps and run `handle` for each. At the limit of `slots`, new connections wait in the
+/// listen queue instead of being dropped.
+pub(crate) async fn accept_loop<R, F, Fut>(
+    listener: TcpListener,
+    slots: Arc<Semaphore>,
+    route: Arc<R>,
+    proxy_auth: Option<Arc<ProxyAuth>>,
+    handle: F,
+) where
+    R: Route,
+    F: Fn(TcpStream, Arc<R>, Option<Arc<ProxyAuth>>) -> Fut,
+    Fut: Future<Output = Result<()>> + Send + 'static,
+{
+    loop {
+        let Ok(slot) = slots.clone().acquire_owned().await else {
+            return;
+        };
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(e) => {
+                debug!(error = %e, "proxy accept failed");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+        };
+        let _ = stream.set_nodelay(true);
+        let session = handle(stream, route.clone(), proxy_auth.clone());
+        tokio::spawn(async move {
+            let _slot = slot;
+            if let Err(e) = session.await {
+                debug!(error = %e, "proxy session ended");
+            }
+        });
+    }
+}
+
+const MAX_PROXY_HEADER_LINE_BYTES: usize = 8 * 1024;
+const MAX_PROXY_HEADER_COUNT: usize = 100;
+const PROXY_HEADER_LINE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 pub(crate) enum HeaderReadError {
@@ -62,7 +139,7 @@ impl HeaderReadError {
     }
 }
 
-pub(crate) async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     max_bytes: usize,
     timeout: Duration,
@@ -100,7 +177,7 @@ pub(crate) async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     .map_err(|_| HeaderReadError::Timeout)?
 }
 
-pub(crate) async fn read_bounded_http_head<R: AsyncBufRead + Unpin>(
+async fn read_bounded_http_head<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     max_line_bytes: usize,
     max_headers: usize,
@@ -123,6 +200,20 @@ pub(crate) async fn read_bounded_http_head<R: AsyncBufRead + Unpin>(
         headers.push(hl);
     }
     Ok(Some((req_line, headers)))
+}
+
+/// Read a proxy request's head within the limits every local proxy shares. `None` if the app closed
+/// the connection first.
+pub(crate) async fn read_proxy_head(
+    reader: &mut (impl AsyncBufRead + Unpin),
+) -> std::result::Result<Option<(String, Vec<String>)>, HeaderReadError> {
+    read_bounded_http_head(
+        reader,
+        MAX_PROXY_HEADER_LINE_BYTES,
+        MAX_PROXY_HEADER_COUNT,
+        PROXY_HEADER_LINE_TIMEOUT,
+    )
+    .await
 }
 
 #[cfg(test)]
