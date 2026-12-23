@@ -1,5 +1,8 @@
 mod io;
 mod maintenance;
+pub(crate) mod power;
+
+pub use power::DeviceEvent;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,6 +16,7 @@ use rustls::ClientConfig;
 use skymux_proto::{Frame, FrameType};
 use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 
+use self::power::Activity;
 use crate::carrier::{Carrier, StreamEntry};
 use crate::config::{validate_ws_transport_security, PoolConfig};
 use crate::metrics::{AbProbeRun, DiagnosticBundle, DiagnosticEvent, PoolMetrics};
@@ -37,6 +41,7 @@ pub struct CarrierPool {
     pub(super) bytes_rx: Arc<AtomicU64>,
     started_at: Instant,
     started_at_unix_ms: u64,
+    pub(super) activity: Arc<Activity>,
     events: Mutex<VecDeque<DiagnosticEvent>>,
     ab_probes: Mutex<VecDeque<AbProbeRun>>,
 }
@@ -98,6 +103,7 @@ impl CarrierPool {
             bytes_rx: Arc::new(AtomicU64::new(0)),
             started_at: Instant::now(),
             started_at_unix_ms,
+            activity: Arc::new(Activity::new()),
             events: Mutex::new(VecDeque::with_capacity(256)),
             ab_probes: Mutex::new(VecDeque::with_capacity(32)),
         });
