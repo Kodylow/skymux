@@ -126,9 +126,14 @@ async fn paired_device_can_connect_but_holds_no_operator_powers() {
 #[tokio::test]
 async fn rejected_tunnel_sign_ins_never_block_pages_or_valid_clients_at_the_address() {
     const CABIN: &str = "203.0.113.5";
+    const EXPIRED: [&str; 3] = [
+        "SKYMUX-1234-5678-9ABC-DEF0-1234-5678-9ABC-0001",
+        "SKYMUX-1234-5678-9ABC-DEF0-1234-5678-9ABC-0002",
+        "SKYMUX-1234-5678-9ABC-DEF0-1234-5678-9ABC-0003",
+    ];
     let relay = Relay::start().await;
     for _ in 0..40 {
-        for expired in ["SKYMUX-AAAA-0001", "SKYMUX-AAAA-0002", "SKYMUX-AAAA-0003"] {
+        for expired in EXPIRED {
             let refused = relay.upgrade(expired, CABIN).await;
             assert!(refused.starts_with("HTTP/1.1 401"), "got: {refused}");
         }

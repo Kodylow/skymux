@@ -1,13 +1,19 @@
 mod args;
 mod bench_doctor;
 mod config;
+mod connect;
+mod direct;
+mod doctor;
+mod listen_error;
 mod macos_proxy;
 mod pairing;
 mod private_file;
+mod relay_http;
+mod saved;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use args::{Cli, Cmd};
-use bench_doctor::{run_bench_load, run_bench_origin, run_doctor};
+use bench_doctor::{run_bench_load, run_bench_origin, run_mtls_doctor};
 use clap::Parser;
 use config::{
     build_client_listen_config, build_relay_config, resolve_relay_ws_listen,
@@ -15,25 +21,139 @@ use config::{
 };
 use macos_proxy::handle_macos_proxy;
 use pairing::{run_pair, run_pair_code};
+use relay_http::RelayUrl;
 use skymux_client::run_client_listeners;
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_proto::{build_client_tls_config, build_server_tls_config, generate_mtls_pki};
 use skymux_relay::{run_relay, run_ws_relay, TrustedProxies};
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .with_target(false)
-        .init();
-
+fn main() -> ExitCode {
     let cli = Cli::parse();
-    match cli.cmd {
+    init_logging(&cli.cmd);
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("error: can't start SkyMux: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = runtime.block_on(run(cli.cmd));
+    // Don't make the person wait for a stuck DNS lookup.
+    runtime.shutdown_background();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            // One line, because the Mac app shows the last line of stderr.
+            eprintln!("error: {}", format!("{e:#}").replace('\n', " "));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn init_logging(cmd: &Cmd) {
+    // The servers log to stdout, as they always have: the Mac app doesn't drain stderr while
+    // SkyMux runs, so logging there could fill the pipe and stall it.
+    let is_server = matches!(
+        cmd,
+        Cmd::Client { .. }
+            | Cmd::Direct { .. }
+            | Cmd::Relay { .. }
+            | Cmd::RelayWs { .. }
+            | Cmd::ReplitRun { .. }
+    );
+    let default_level = if matches!(cmd, Cmd::Connect(_)) {
+        "error"
+    } else {
+        "info"
+    };
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_level));
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false);
+    if is_server {
+        builder.with_ansi(use_color(std::io::stdout())).init();
+    } else {
+        builder
+            .with_ansi(use_color(std::io::stderr()))
+            .with_writer(std::io::stderr)
+            .init();
+    }
+}
+
+fn use_color(out: impl IsTerminal) -> bool {
+    out.is_terminal() && std::env::var_os("NO_COLOR").is_none()
+}
+
+/// Moves certificates already in `dir` aside, because replacing them disconnects every device.
+fn back_up_pki(dir: &Path) -> Result<Option<PathBuf>> {
+    const FILES: [&str; 6] = [
+        "ca.crt",
+        "ca.key",
+        "relay.crt",
+        "relay.key",
+        "client.crt",
+        "client.key",
+    ];
+    let existing: Vec<_> = FILES.iter().filter(|f| dir.join(f).exists()).collect();
+    if existing.is_empty() {
+        return Ok(None);
+    }
+    let backup = (1..)
+        .map(|n| dir.join(format!("old-{n}")))
+        .find(|p| !p.exists())
+        .context("no free backup folder name")?;
+    std::fs::create_dir(&backup).with_context(|| format!("can't create {}", backup.display()))?;
+    for file in existing {
+        std::fs::rename(dir.join(file), backup.join(file))
+            .with_context(|| format!("can't move {file} to {}", backup.display()))?;
+    }
+    Ok(Some(backup))
+}
+
+/// People paste the relay's web address; the engine wants the WebSocket one.
+fn websocket_address(relay: String) -> String {
+    if relay.starts_with("https://") || relay.starts_with("http://") {
+        RelayUrl::parse(&relay).map_or(relay, |url| url.ws_url())
+    } else {
+        relay
+    }
+}
+
+fn missing_certs() -> anyhow::Error {
+    anyhow!(
+        "a relay given as host:port needs --ca-cert, --cert and --key. \
+         If yours uses a token, write it as wss://host/mux"
+    )
+}
+
+async fn run(cmd: Cmd) -> Result<()> {
+    match cmd {
+        Cmd::Connect(args) => connect::run_connect(args).await?,
+        Cmd::Forget => {
+            if saved::forget()? {
+                println!("Removed the saved relay. `skymux connect` now goes without one.");
+            } else {
+                println!("No relay was saved.");
+            }
+        }
         Cmd::Keygen { out_dir, sans } => {
-            generate_mtls_pki(&out_dir, &sans)?;
+            let backup = back_up_pki(&out_dir)?;
+            generate_mtls_pki(&out_dir, &sans)
+                .with_context(|| format!("can't create certificates in {}", out_dir.display()))?;
+            if let Some(backup) = backup {
+                println!(
+                    "Moved the previous certificates to {}. Devices set up with them need new ones.",
+                    backup.display()
+                );
+            }
             println!("Generated mTLS PKI in {}", out_dir.display());
             println!("  CA cert:     {}/ca.crt", out_dir.display());
             println!(
@@ -73,7 +193,10 @@ async fn main() -> Result<()> {
                 zero_knowledge,
                 limits,
             );
-            run_relay(relay_cfg, tls_cfg).await?;
+            let listen = relay_cfg.listen_addr.clone();
+            if let Err(e) = run_relay(relay_cfg, tls_cfg).await {
+                return Err(listen_error::explain(e, &[("--listen", &listen)]).await);
+            }
         }
         Cmd::RelayWs {
             listen,
@@ -93,7 +216,7 @@ async fn main() -> Result<()> {
                 resolve_secret_value(auth_token, auth_token_file, "auth-token")?.ok_or_else(
                     || {
                         anyhow!(
-                            "missing relay auth token: set SKYMUX_AUTH_TOKEN, --auth-token-file, or --auth-token"
+                            "a relay needs a secret token. Create one with: export SKYMUX_AUTH_TOKEN=\"$(openssl rand -hex 32)\""
                         )
                     },
                 )?;
@@ -111,7 +234,10 @@ async fn main() -> Result<()> {
                 limits,
             );
             relay_cfg.trusted_proxies = TrustedProxies::from_env()?;
-            run_ws_relay(relay_cfg, resolved_auth_token).await?;
+            let listen = relay_cfg.listen_addr.clone();
+            if let Err(e) = run_ws_relay(relay_cfg, resolved_auth_token).await {
+                return Err(listen_error::explain(e, &[("--listen", &listen)]).await);
+            }
         }
         Cmd::Client {
             relay,
@@ -155,6 +281,7 @@ async fn main() -> Result<()> {
                 allow_insecure_control_http,
                 lan_share,
             )?;
+            let relay = websocket_address(relay);
             let is_ws = relay.starts_with("ws://") || relay.starts_with("wss://");
             let pool_cfg = PoolConfig {
                 relay_addr: relay,
@@ -171,9 +298,9 @@ async fn main() -> Result<()> {
             let pool = if is_ws {
                 CarrierPool::start_ws(pool_cfg)?
             } else {
-                let ca = ca_cert.ok_or_else(|| anyhow!("--ca-cert required for mTLS relay"))?;
-                let c = cert.ok_or_else(|| anyhow!("--cert required for mTLS relay"))?;
-                let k = key.ok_or_else(|| anyhow!("--key required for mTLS relay"))?;
+                let ca = ca_cert.ok_or_else(missing_certs)?;
+                let c = cert.ok_or_else(missing_certs)?;
+                let k = key.ok_or_else(missing_certs)?;
                 let tls_cfg = build_client_tls_config(&ca, &c, &k)?;
                 CarrierPool::start(pool_cfg, tls_cfg)?
             };
@@ -185,17 +312,55 @@ async fn main() -> Result<()> {
                     );
                 }
             }
-            run_client_listeners(pool, listen_cfg).await?;
+            let socks = listen_cfg.socks_listen.clone();
+            let http = listen_cfg.http_listen.clone();
+            let accel = listen_cfg.accel_listen.clone();
+            let control = listen_cfg.control_listen.clone();
+            if let Err(e) = run_client_listeners(pool, listen_cfg).await {
+                let mut listens = vec![("--socks-listen", &*socks), ("--http-listen", &*http)];
+                listens.extend(accel.as_deref().map(|a| ("--accel-listen", a)));
+                listens.extend(control.as_deref().map(|c| ("--control-listen", c)));
+                return Err(listen_error::explain(e, &listens).await);
+            }
+        }
+        Cmd::Direct {
+            socks_listen,
+            http_listen,
+            control_listen,
+        } => {
+            let res = direct::run_direct(
+                socks_listen.clone(),
+                http_listen.clone(),
+                control_listen.clone(),
+            )
+            .await;
+            if let Err(e) = res {
+                let mut listens = vec![
+                    ("--socks-listen", socks_listen.as_str()),
+                    ("--http-listen", http_listen.as_str()),
+                ];
+                listens.extend(control_listen.as_deref().map(|c| ("--control-listen", c)));
+                return Err(listen_error::explain(e, &listens).await);
+            }
         }
         Cmd::Doctor {
             relay,
+            auth_token,
+            auth_token_file,
+            json,
             server_name,
             ca_cert,
             cert,
             key,
-        } => {
-            run_doctor(&relay, &server_name, &ca_cert, &cert, &key).await?;
-        }
+        } => match (relay, ca_cert, cert, key) {
+            (Some(relay), Some(ca), Some(cert), Some(key)) => {
+                run_mtls_doctor(&relay, &server_name, &ca, &cert, &key).await?;
+            }
+            (relay, ..) => {
+                let token = resolve_secret_value(auth_token, auth_token_file, "auth-token")?;
+                doctor::run_doctor(relay, token, json).await?;
+            }
+        },
         Cmd::MacosProxy { action } => {
             handle_macos_proxy(action)?;
         }
@@ -226,11 +391,11 @@ async fn main() -> Result<()> {
             let tok = resolve_secret_value(auth_token, auth_token_file, "auth-token")?.ok_or_else(
                 || {
                     anyhow!(
-                        "SKYMUX_AUTH_TOKEN, --auth-token-file, or --auth-token required to issue a pairing code"
+                        "this needs the token the relay was started with. Set SKYMUX_AUTH_TOKEN, or use --auth-token-file"
                     )
                 },
             )?;
-            run_pair_code(&relay, &tok).await?;
+            run_pair_code(relay.as_deref(), &tok).await?;
         }
         Cmd::BenchOrigin { listen } => run_bench_origin(&listen).await?,
         Cmd::BenchLoad {
@@ -266,6 +431,36 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_certificates_never_destroy_old_ones() {
+        let dir = std::env::temp_dir().join(format!("skymux-cli-pki-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(back_up_pki(&dir).unwrap(), None);
+        for expected in ["old-1", "old-2"] {
+            generate_mtls_pki(&dir, &[]).unwrap();
+            let ca = std::fs::read(dir.join("ca.key")).unwrap();
+            let backup = back_up_pki(&dir).unwrap().unwrap();
+            assert_eq!(backup, dir.join(expected));
+            assert_eq!(std::fs::read(backup.join("ca.key")).unwrap(), ca);
+            assert!(!dir.join("ca.key").exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_addresses_become_websocket_addresses() {
+        assert_eq!(
+            websocket_address("https://r.example".into()),
+            "wss://r.example/mux"
+        );
+        assert_eq!(websocket_address("r.example:443".into()), "r.example:443");
+    }
 }
 
 #[cfg(test)]

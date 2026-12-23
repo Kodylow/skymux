@@ -8,11 +8,11 @@
 //! unknown passes, refilled at a steady rate. The budget slows an attacker down but never
 //! closes the address: a pass that worked before is exempt, and a new one gets in on a retry.
 
-use crate::billing::{hash_anon_code, BillingService};
+use crate::billing::{hash_anon_code, is_valid_anon_code_format, BillingService, PassLease};
 use skymux_proto::security::rate_limit_key;
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Failures of one pass before it is refused without a lookup.
@@ -27,8 +27,7 @@ const GUESSES_PER_SEC: f64 = 2.0;
 const MAX_ENTRIES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PassDecision {
-    Active,
+pub(crate) enum PassRefusal {
     Rejected,
     /// This address is trying too many different passes; worth retrying shortly.
     Throttled,
@@ -61,21 +60,25 @@ struct GuessBudget {
 impl PassGate {
     pub(crate) async fn decide(
         &self,
-        billing: &BillingService,
+        billing: &Arc<BillingService>,
         peer: IpAddr,
         pass: &str,
-    ) -> PassDecision {
+    ) -> Result<PassLease, PassRefusal> {
+        if !is_valid_anon_code_format(pass) {
+            return Err(PassRefusal::Rejected);
+        }
         let address = rate_limit_key(peer);
         let key = (address, hash_anon_code(pass));
-        if let Err(refusal) = self.lock().admit(&key, Instant::now()) {
-            return refusal;
-        }
-        if billing.is_active_anon_token(pass).await {
-            self.lock().succeeded(&key, Instant::now());
-            PassDecision::Active
-        } else {
-            self.lock().failed(key, Instant::now());
-            PassDecision::Rejected
+        self.lock().admit(&key, Instant::now())?;
+        match billing.admit(pass).await {
+            Some(lease) => {
+                self.lock().succeeded(&key, Instant::now());
+                Ok(lease)
+            }
+            None => {
+                self.lock().failed(key, Instant::now());
+                Err(PassRefusal::Rejected)
+            }
         }
     }
 
@@ -85,11 +88,11 @@ impl PassGate {
 }
 
 impl GateState {
-    fn admit(&mut self, key: &(IpAddr, String), now: Instant) -> Result<(), PassDecision> {
+    fn admit(&mut self, key: &(IpAddr, String), now: Instant) -> Result<(), PassRefusal> {
         if let Some(known) = self.failures.get(key) {
             // A repeat of a known-bad pass is not a new guess, so it costs no budget.
             return match known.blocked_until {
-                Some(until) if now < until => Err(PassDecision::Rejected),
+                Some(until) if now < until => Err(PassRefusal::Rejected),
                 _ => Ok(()),
             };
         }
@@ -107,7 +110,7 @@ impl GateState {
         budget.tokens = (budget.tokens + elapsed.as_secs_f64() * GUESSES_PER_SEC).min(GUESS_BURST);
         budget.last_seen = now;
         if budget.tokens < 1.0 {
-            return Err(PassDecision::Throttled);
+            return Err(PassRefusal::Throttled);
         }
         budget.tokens -= 1.0;
         Ok(())
@@ -182,10 +185,7 @@ pub(crate) fn pass_in_head(head: &str) -> Option<&str> {
                 None
             }
         })
-        .find(|v| {
-            v.get(..7)
-                .is_some_and(|p| p.eq_ignore_ascii_case("SKYMUX-"))
-        })
+        .find(|v| v.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("SKYMUX")))
 }
 
 #[cfg(test)]
@@ -198,13 +198,14 @@ mod tests {
         CABIN.parse().unwrap()
     }
 
-    async fn billing_with_active_pass() -> (BillingService, String) {
-        let billing = BillingService::new_with_db_url(None);
-        let (code, hash) = billing.generate_anon_code().unwrap();
-        billing
-            .activate_anon_plan(&hash, "flight_pass", i64::MAX / 2, None, None)
-            .await
-            .unwrap();
+    /// A well-formed code that nobody bought.
+    fn unknown_pass(n: u32) -> String {
+        format!("SKYMUX-1234-5678-9ABC-DEF0-1234-5678-9ABC-{n:04X}")
+    }
+
+    async fn billing_with_active_pass() -> (Arc<BillingService>, String) {
+        let billing = Arc::new(BillingService::new_with_db_url(None));
+        let code = billing.sell_test_pass().await;
         (billing, code)
     }
 
@@ -213,12 +214,11 @@ mod tests {
         let (billing, valid) = billing_with_active_pass().await;
         let gate = PassGate::default();
         for _ in 0..200 {
-            for expired in ["SKYMUX-AAAA-0001", "SKYMUX-AAAA-0002", "SKYMUX-AAAA-0003"] {
-                let decision = gate.decide(&billing, cabin(), expired).await;
-                assert_eq!(decision, PassDecision::Rejected);
+            for expired in 0..3 {
+                let refusal = gate.decide(&billing, cabin(), &unknown_pass(expired)).await;
+                assert_eq!(refusal.err(), Some(PassRefusal::Rejected));
             }
-            let decision = gate.decide(&billing, cabin(), &valid).await;
-            assert_eq!(decision, PassDecision::Active);
+            assert!(gate.decide(&billing, cabin(), &valid).await.is_ok());
         }
     }
 
@@ -228,39 +228,30 @@ mod tests {
         let gate = PassGate::default();
         let mut throttled = 0;
         for n in 0..200 {
-            let guess = format!("SKYMUX-BBBB-{n:04}");
-            if gate.decide(&billing, cabin(), &guess).await == PassDecision::Throttled {
+            let refusal = gate.decide(&billing, cabin(), &unknown_pass(n)).await;
+            if refusal.err() == Some(PassRefusal::Throttled) {
                 throttled += 1;
             }
         }
         assert!(throttled > 100, "only {throttled} of 200 guesses throttled");
 
-        let elsewhere = "198.51.100.1".parse().unwrap();
-        assert_eq!(
-            gate.decide(&billing, elsewhere, &valid).await,
-            PassDecision::Active
-        );
-
+        // Before the pass is known to be valid, so that only the refill can let it in.
         let key = (rate_limit_key(cabin()), hash_anon_code(&valid));
         let soon = Instant::now() + Duration::from_secs(2);
         assert_eq!(gate.lock().admit(&key, soon), Ok(()));
+
+        let elsewhere = "198.51.100.1".parse().unwrap();
+        assert!(gate.decide(&billing, elsewhere, &valid).await.is_ok());
     }
 
     #[tokio::test]
     async fn a_pass_that_worked_before_reconnects_while_a_neighbour_floods_guesses() {
         let (billing, valid) = billing_with_active_pass().await;
         let gate = PassGate::default();
-        assert_eq!(
-            gate.decide(&billing, cabin(), &valid).await,
-            PassDecision::Active
-        );
+        assert!(gate.decide(&billing, cabin(), &valid).await.is_ok());
         for n in 0..200 {
-            let guess = format!("SKYMUX-CCCC-{n:04}");
-            gate.decide(&billing, cabin(), &guess).await;
-            assert_eq!(
-                gate.decide(&billing, cabin(), &valid).await,
-                PassDecision::Active
-            );
+            let _ = gate.decide(&billing, cabin(), &unknown_pass(n)).await;
+            assert!(gate.decide(&billing, cabin(), &valid).await.is_ok());
         }
     }
 
@@ -273,7 +264,7 @@ mod tests {
             assert_eq!(state.admit(&key, now), Ok(()));
             state.failed(key.clone(), now);
         }
-        assert_eq!(state.admit(&key, now), Err(PassDecision::Rejected));
+        assert_eq!(state.admit(&key, now), Err(PassRefusal::Rejected));
         assert_eq!(state.admit(&key, now + REJECTED_PASS_BACKOFF), Ok(()));
     }
 

@@ -6,7 +6,7 @@ use crate::debug_reports::{log_label, scrub_debug_json, DebugReportStore};
 use crate::device_token::DeviceTokens;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::pairing::PairingCodeStore;
-use crate::pass_auth::{pass_in_head, PassDecision, PassGate};
+use crate::pass_auth::{pass_in_head, PassGate, PassRefusal};
 use crate::stream::AbortOnDrop;
 use crate::trusted_proxy::forwarded_for;
 use anyhow::Result;
@@ -450,7 +450,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
     let debug_store = Arc::new(DebugReportStore::new());
     let billing = billing::BillingService::new_from_env();
     if let Err(e) = billing.ensure_schema().await {
-        warn!(error = %e, "could not initialize anon_accounts PostgreSQL schema (using fallback)");
+        warn!(error = %e, "billing database is not ready; checkout stays closed until it answers");
     }
     let config = Arc::new(config);
     let device_tokens = Arc::new(DeviceTokens::from_env(&auth_token));
@@ -519,17 +519,21 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                 return;
             }
 
-            let pass = match pass_in_head(&head_raw) {
-                Some(code) => pass_gate.decide(&billing, peer_ip, code).await,
-                None => PassDecision::Rejected,
+            let (pass_lease, throttled) = match pass_in_head(&head_raw) {
+                Some(code) => match pass_gate.decide(&billing, peer_ip, code).await {
+                    Ok(lease) => (Some(lease), false),
+                    Err(refusal) => (None, refusal == PassRefusal::Throttled),
+                },
+                None => (None, false),
             };
 
+            let anon_paid_ok = pass_lease.is_some();
             let expected = format!("Bearer {}", auth_token);
             #[allow(clippy::result_large_err)]
             let auth_cb = move |req: &Request,
                                 resp: Response|
                   -> std::result::Result<Response, ErrorResponse> {
-                if pass == PassDecision::Active {
+                if anon_paid_ok {
                     return Ok(resp);
                 }
                 let provided = req
@@ -543,7 +547,7 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                 if is_device || constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
                     Ok(resp)
                 } else {
-                    if pass == PassDecision::Throttled {
+                    if throttled {
                         let mut err = ErrorResponse::new(None);
                         *err.status_mut() = StatusCode::TOO_MANY_REQUESTS;
                         return Err(err);
@@ -607,15 +611,22 @@ pub async fn run_ws_relay(config: RelayConfig, auth_token: String) -> Result<()>
                         let _ = b_wr.shutdown().await;
                     }));
 
-                    if let Err(e) = handle_carrier(
+                    let carrier = handle_carrier(
                         relay_io,
                         edge_tls,
                         config.clone(),
                         dns_cache,
                         active_interactive,
-                    )
-                    .await
-                    {
+                    );
+                    let result = match &pass_lease {
+                        // A connection opened on a pass closes when the pass does.
+                        Some(lease) => tokio::select! {
+                            result = carrier => result,
+                            () = lease.ended() => Ok(()),
+                        },
+                        None => carrier.await,
+                    };
+                    if let Err(e) = result {
                         if !config.zero_knowledge {
                             debug!(%peer, error = %e, "ws carrier ended");
                         }
