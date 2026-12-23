@@ -1,5 +1,6 @@
 name: Test macOS app
 
+# release.yml also calls this, so no release goes out unless these tests pass on its commit.
 on:
   pull_request:
     paths:
@@ -10,10 +11,11 @@ on:
       - "crates/skymux-cli/src/connect.rs"
       - ".github/workflows/macos-app-tests.yml"
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
-  group: macos-app-tests-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-macos-app-tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:

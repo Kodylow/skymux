@@ -61,6 +61,11 @@ jobs:
       NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
       NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
 
+  # Includes the check that the Mac app can't leave someone offline. Last in line for a Mac.
+  macos-tests:
+    needs: macos
+    uses: ./.github/workflows/macos-app-tests.yml
+
   # One job builds both Mac command lines, because GitHub can keep each Mac job waiting for an hour.
   cli:
     name: CLI (${{ matrix.name }})
@@ -97,7 +102,7 @@ jobs:
 
   publish:
     name: Checksums and release
-    needs: [version, checks, android, macos, cli, image]
+    needs: [version, checks, android, macos, macos-tests, cli, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
