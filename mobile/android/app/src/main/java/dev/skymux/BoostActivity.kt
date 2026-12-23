@@ -1,7 +1,6 @@
 package dev.skymux
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -244,16 +243,6 @@ class BoostActivity : Page() {
         // Carry on without Boost instead of leaving the engine on a server that was just removed.
         if (wasBoosting) FlightAssist.start(this)
         finish()
-    }
-
-    private fun confirm(title: Int, text: Int, action: Int, onConfirm: () -> Unit) {
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage(text)
-            .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(action) { _, _ -> onConfirm() }
-            .show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(getColor(R.color.sky_danger))
     }
 
     /** Back steps out of a form first, then leaves. */

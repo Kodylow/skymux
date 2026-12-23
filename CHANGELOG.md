@@ -11,6 +11,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 - Set up your own relay with one command. It gets its own HTTPS certificate, needs no domain name,
   and ends with a pairing code. Run it again to upgrade without pairing your devices again.
+- Android: share a link and choose "Save for the flight", then open, update or remove saved pages from
+  Express pages on the home screen.
 - Android: share a link to SkyMux and choose "Open in Express", or use Express pages on the home screen
   when your server allows them.
 - Express pages: open `http://127.0.0.1:8080/` and type an address, and the relay loads that page on

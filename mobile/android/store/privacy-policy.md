@@ -9,6 +9,7 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 ## What stays on your device
 
 - Settings and server credentials. On Android they are kept in the app's private storage and excluded from backup.
+- Pages you save for a flight, until you remove them. On Android they are kept in the app's private storage and excluded from backup.
 - Site addresses SkyMux has looked up, kept for a short time to avoid repeating the lookup.
 - A log of recent app events, and details of the last crash.
 
