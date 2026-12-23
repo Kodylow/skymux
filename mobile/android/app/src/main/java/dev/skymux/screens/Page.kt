@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.view.View
 import android.view.WindowInsets
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import dev.skymux.R
@@ -69,6 +70,20 @@ abstract class Page : Activity() {
     }
 
     protected fun onTap(id: Int, action: () -> Unit) = findViewById<View>(id).setOnClickListener { action() }
+
+    /** Makes the whole row work the switch, not only the switch itself. */
+    protected fun toggle(rowId: Int, switchId: Int, isOn: Boolean, onChange: (Boolean) -> Unit) {
+        val switch = findViewById<Switch>(switchId)
+        // Without this, showing a new state would count as a change by the person.
+        switch.setOnCheckedChangeListener(null)
+        switch.isChecked = isOn
+        switch.setOnCheckedChangeListener { _, checked -> onChange(checked) }
+        val row = findViewById<View>(rowId)
+        row.setOnClickListener { switch.toggle() }
+        // One stop for screen readers: the switch, which carries the row's name and state.
+        row.isFocusable = false
+        row.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
 
     protected fun open(screen: Class<out Activity>) = startActivity(Intent(this, screen))
 

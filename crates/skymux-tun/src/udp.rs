@@ -2,7 +2,7 @@
 
 use crate::packet;
 use anyhow::{anyhow, Result};
-use skymux_client::AppTraffic;
+use skymux_client::{AppTraffic, Call};
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 /// How long a silent flow stays open. RFC 4787 asks for at least two minutes.
 const IDLE: Duration = Duration::from_secs(120);
@@ -72,6 +73,65 @@ impl Flows {
     }
 }
 
+/// How often a flow is looked at.
+const CALL_CHECK: Duration = Duration::from_millis(500);
+/// Packets in that time, both ways together, that look like a call. Audio alone sends 25 each way.
+const CALL_PACKETS: u32 = 10;
+/// How often in a row that makes it one.
+const CALL_STARTS: u32 = 2;
+/// How long a call may be nearly silent. Some apps stop sending while nobody speaks.
+const CALL_ENDS: Duration = Duration::from_secs(10);
+
+/// Tells a call from other UDP traffic by its steady stream of packets.
+struct CallMeter {
+    traffic: Arc<AppTraffic>,
+    since: Instant,
+    sent: u32,
+    received: u32,
+    busy_checks: u32,
+    last_busy: Instant,
+    call: Option<Call>,
+}
+
+impl CallMeter {
+    fn new(traffic: Arc<AppTraffic>) -> Self {
+        let now = Instant::now();
+        Self {
+            traffic,
+            since: now,
+            sent: 0,
+            received: 0,
+            busy_checks: 0,
+            last_busy: now,
+            call: None,
+        }
+    }
+
+    /// Call it with every packet, and now and then without any.
+    fn count(&mut self, sent: u32, received: u32) {
+        self.sent += sent;
+        self.received += received;
+        let now = Instant::now();
+        if now - self.since < CALL_CHECK {
+            return;
+        }
+        let busy = self.sent + self.received >= CALL_PACKETS && self.sent > 0 && self.received > 0;
+        (self.since, self.sent, self.received) = (now, 0, 0);
+        if busy {
+            self.busy_checks += 1;
+            self.last_busy = now;
+            if self.busy_checks >= CALL_STARTS && self.call.is_none() {
+                self.call = Some(self.traffic.call_began());
+            }
+        } else {
+            self.busy_checks = 0;
+            if now - self.last_busy >= CALL_ENDS {
+                self.call = None;
+            }
+        }
+    }
+}
+
 async fn run_flow(
     app: SocketAddrV4,
     mut outgoing: mpsc::Receiver<Datagram>,
@@ -82,6 +142,8 @@ async fn run_flow(
     let mut real_by_seen: HashMap<SocketAddrV4, SocketAddr> = HashMap::new();
     let mut seen_by_real: HashMap<SocketAddr, SocketAddrV4> = HashMap::new();
     let mut buf = vec![0u8; 64 * 1024];
+    let mut meter = CallMeter::new(traffic.clone());
+    let mut last_packet = Instant::now();
     loop {
         let received = tokio::select! {
             datagram = outgoing.recv() => {
@@ -104,14 +166,22 @@ async fn run_flow(
                 };
                 // Errors belong to one destination or one moment, not to the flow.
                 let _ = socket.send_to(&datagram.data, real).await;
+                last_packet = Instant::now();
+                meter.count(1, 0);
                 continue;
             }
             received = socket.recv_from(&mut buf) => received,
-            () = tokio::time::sleep(IDLE) => return Ok(()),
+            () = tokio::time::sleep_until(last_packet + IDLE) => return Ok(()),
+            () = tokio::time::sleep(CALL_ENDS), if meter.call.is_some() => {
+                meter.count(0, 0);
+                continue;
+            }
         };
         // Only from places the app has written to, as a home router would allow.
         let Ok((len, from)) = received else { continue };
         if let Some(seen_as) = seen_by_real.get(&from) {
+            last_packet = Instant::now();
+            meter.count(0, 1);
             if let Some(packet) = packet::udp(*seen_as, app, &buf[..len]) {
                 replies.send(packet).await?;
             }

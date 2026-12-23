@@ -7,10 +7,14 @@ public struct SkyMuxHomeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @State private var isShowingSettings: Bool
+    @State private var isShowingPacking: Bool
 
-    public init(model: SkyMuxCompanionViewModel, isShowingSettings: Bool = false) {
+    public init(
+        model: SkyMuxCompanionViewModel, isShowingSettings: Bool = false, isShowingPacking: Bool = false
+    ) {
         self.model = model
         _isShowingSettings = State(initialValue: isShowingSettings)
+        _isShowingPacking = State(initialValue: isShowingPacking)
     }
 
     public var body: some View {
@@ -36,8 +40,11 @@ public struct SkyMuxHomeView: View {
                     if model.state == .boost && model.offersExpress {
                         expressRow
                     }
-                    if !model.savedPages.isEmpty {
+                    if model.savedPages.contains(where: { !$0.isPacked }) {
                         SkyMuxSavedPagesRow(model: model)
+                    }
+                    if model.offersPacking {
+                        SkyMuxPackRow(model: model, isOpen: $isShowingPacking)
                     }
                     if model.state == .boost {
                         SkyMuxSpeedCheckRow(model: model)
@@ -83,6 +90,7 @@ public struct SkyMuxHomeView: View {
 
     private func poll() async {
         model.loadSavedPages()
+        model.loadPackList()
         while isPolling && !Task.isCancelled {
             model.refreshEngineStatus()
             // Look often while something is settling, rarely once it works.
@@ -218,62 +226,43 @@ public struct SkyMuxHomeView: View {
 private struct SkyMuxSavedPagesRow: View {
     @ObservedObject var model: SkyMuxCompanionViewModel
     @State private var isOpen = false
-    @State private var pageToRemove: SkyMuxSavedPage?
 
     var body: some View {
         DisclosureGroup(isExpanded: $isOpen) {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(model.savedPages) { page in
-                    SkyMuxSavedPageLine(page: page) { pageToRemove = page }
-                }
-            }
-            .padding(.top, 12)
+            SkyMuxSavedPageList(model: model, pages: model.savedPages.filter { !$0.isPacked })
+                .padding(.top, 12)
         } label: {
             SkyMuxRowLabel(icon: "bookmark", title: "Saved pages", subtitle: "Open without internet")
                 .foregroundColor(SkyColor.ink)
         }
         .modifier(SkyMuxCard())
-        .confirmationDialog(
-            "Remove this page?",
-            isPresented: Binding(get: { pageToRemove != nil }, set: { if !$0 { pageToRemove = nil } }),
-            titleVisibility: .visible,
-            presenting: pageToRemove
-        ) { page in
-            Button("Remove", role: .destructive) { model.removeSavedPage(page) }
-        } message: { _ in
-            Text("To get it back, you'll need a connection.")
-        }
     }
 }
 
-private struct SkyMuxSavedPageLine: View {
-    let page: SkyMuxSavedPage
-    let onRemove: () -> Void
-    @Environment(\.openURL) private var openURL
+private struct SkyMuxPackRow: View {
+    @ObservedObject var model: SkyMuxCompanionViewModel
+    @Binding var isOpen: Bool
+
+    private var subtitle: String {
+        guard model.packList?.choices.isOn == true else { return "Pages that load themselves on good Wi‑Fi" }
+        let count = model.savedPages.filter(\.isPacked).count
+        return count == 1 ? "On · 1 page packed" : "On · \(count) pages packed"
+    }
 
     var body: some View {
-        HStack {
-            Button {
-                if let url = SkyMuxExpress.pageURL(for: page.url) { openURL(url) }
-            } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(page.title).font(.body).lineLimit(2)
-                    Text("\(page.site) · \(page.savedAt, style: .relative) ago")
-                        .font(.subheadline)
-                        .foregroundColor(SkyColor.inkMuted)
-                }
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+        Button {
+            isOpen = true
+        } label: {
+            SkyMuxRow(icon: "suitcase", title: "Pack before a flight", subtitle: subtitle) {
+                Image(systemName: "chevron.right")
+                    .foregroundColor(SkyColor.inkMuted)
+                    .accessibilityHidden(true)
             }
-            .accessibilityHint("Opens in your browser")
-            Button(action: onRemove) {
-                Image(systemName: "trash").frame(minWidth: 44, minHeight: 44)
-            }
-            .foregroundColor(SkyColor.inkMuted)
-            .accessibilityLabel("Remove \(page.title)")
         }
         .buttonStyle(.plain)
+        .sheet(isPresented: $isOpen) {
+            SkyMuxPackSheet(model: model) { isOpen = false }
+        }
     }
 }
 

@@ -20,6 +20,7 @@ let expected: [String: [String]] = [
     "server-error": ["Enter all 6 digits"],
     "settings": ["Settings", "Your own server", "Switch back to home.example.com", "Report a problem"],
     "saved-pages": ["Saved pages", "Open without internet"],
+    "packing": ["Pack before a flight", "Pack for me", "Stories your pages link to", "Use mobile data"],
     "last-trip": ["Last time on", "14 stuck connections replaced"],
 ]
 

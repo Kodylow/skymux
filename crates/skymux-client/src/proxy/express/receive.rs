@@ -2,6 +2,8 @@
 
 use super::page::PageWriter;
 use super::sealed::{SealedError, SealedExpress, SealedPage};
+use crate::config::ExpressLoader;
+use crate::pack_list::Browser;
 use anyhow::{bail, Result};
 use bytes::Buf;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -9,10 +11,14 @@ use skymux_core::{CarrierPool, MuxStream, StreamEvent};
 use skymux_proto::express::{ExpressReply, ExpressRequest, REPLY};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 /// Pause before asking again after a stream broke off at once.
 const RETRY_PAUSE: Duration = Duration::from_millis(250);
+
+/// How long to look for a relay that cannot be reached, however long the page itself may take.
+const UNREACHABLE: Duration = Duration::from_secs(8);
 
 /// Who loads the pages.
 #[derive(Clone)]
@@ -33,6 +39,31 @@ enum PageStream {
 }
 
 impl ExpressRoute {
+    /// The way that `loader` allows. One of `servers` keeps a sealed service ready.
+    pub(crate) fn start(
+        servers: &mut JoinSet<()>,
+        pool: &Arc<CarrierPool>,
+        loader: ExpressLoader,
+    ) -> Result<Self> {
+        Ok(match loader {
+            ExpressLoader::Relay => Self::Relay(pool.clone()),
+            ExpressLoader::Sealed(trust) => {
+                let sealed = Arc::new(SealedExpress::new(pool.clone(), trust)?);
+                servers.spawn(sealed.clone().keep_ready());
+                Self::Sealed(sealed)
+            }
+            ExpressLoader::SealedIfOffered(trust) => {
+                let sealed = Arc::new(SealedExpress::new(pool.clone(), trust)?);
+                let (offers, waiting) = (pool.clone(), sealed.clone());
+                servers.spawn(async move {
+                    offers.sealed_express_offered().await;
+                    waiting.keep_ready().await;
+                });
+                Self::SealedIfOffered(pool.clone(), sealed)
+            }
+        })
+    }
+
     async fn load(&self, request: &ExpressRequest) -> Result<PageStream, SealedError> {
         let pool = match self {
             Self::Relay(pool) => pool,
@@ -72,20 +103,14 @@ impl PageStream {
     }
 }
 
-/// Who the page is for, as far as the site may know.
-pub(super) struct Reader {
-    pub(super) user_agent: String,
-    pub(super) accept_language: String,
-}
-
 /// Receive the page into `page`, or return why there is none. The carriers share the page between
 /// them, and only a relay that restarted breaks it off. Nothing new for as long as `give_up` ends
-/// it, or a quarter of that while the relay cannot be reached.
+/// it, and at most [`UNREACHABLE`] while there is no connection to the relay.
 pub(super) async fn receive_page(
     page: &mut PageWriter<'_>,
     route: &ExpressRoute,
     url: &str,
-    reader: &Reader,
+    browser: &Browser,
     give_up: Duration,
 ) -> Result<Option<ExpressReply>> {
     let mut page_id = [0; 16];
@@ -96,8 +121,8 @@ pub(super) async fn receive_page(
         page_id,
         offset: 0,
         url: url.to_string(),
-        user_agent: reader.user_agent.clone(),
-        accept_language: reader.accept_language.clone(),
+        user_agent: browser.user_agent.clone(),
+        accept_language: browser.accept_language.clone(),
         is_for_later: page.is_kept(),
         known: page.known_ids(&page_id),
     };
@@ -127,7 +152,7 @@ pub(super) async fn receive_page(
             }
             Err(SealedError::Unreachable(_)) => {
                 // There is no connection at all, so waiting longer is less likely to help.
-                if request.offset == 0 && heard.elapsed() > give_up / 4 {
+                if request.offset == 0 && heard.elapsed() > UNREACHABLE.min(give_up / 4) {
                     break;
                 }
                 tokio::time::sleep(RETRY_PAUSE).await;

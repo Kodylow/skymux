@@ -3,18 +3,19 @@
 use crate::app_traffic::AppTraffic;
 use crate::auth::ProxyAuth;
 use crate::cache::EdgeCache;
-use crate::config::{is_loopback_ip, ClientListenConfig, ExpressLoader};
+use crate::config::{is_loopback_ip, ClientListenConfig};
 use crate::control::{run_control_server, ControlServerState};
 use crate::direct::DirectAccelerator;
 use crate::mode::{Diagnostics, Mode, Proxies, Status};
+use crate::pack_list::Browser;
+use crate::packing::{keep_packed, Packer};
 use crate::probe::ProbeError;
 use crate::proxy::edge::handle_accel_edge;
-use crate::proxy::express::{
-    save_page, ExpressRoute, LocalPages, RecentPages, SaveError, SealedExpress,
-};
+use crate::proxy::express::{save_page, ExpressRoute, LocalPages, RecentPages, SaveError};
 use crate::proxy::http::handle_http;
 use crate::proxy::socks5::handle_socks5;
 use crate::proxy::{accept_loop, Route};
+use crate::saved::{PageKind, SavedPages};
 use anyhow::{anyhow, Context, Result};
 use skymux_core::{AbProbeRun, DeviceEvent};
 use skymux_net::{EgressPolicy, PerIpRateLimiter};
@@ -22,7 +23,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{watch, Notify, Semaphore};
 use tokio::task::JoinSet;
 use tokio_rustls::TlsAcceptor;
 use tracing::{info, warn};
@@ -39,6 +40,7 @@ pub struct Engine {
     probe_policy: Arc<EgressPolicy>,
     probe_timeout: Duration,
     pages: LocalPages,
+    is_metered: watch::Sender<Option<bool>>,
     servers: JoinSet<()>,
 }
 
@@ -93,30 +95,22 @@ impl Engine {
         let probe_policy = Arc::new(cfg.probe_egress_policy);
         let mut servers = JoinSet::new();
         let express_route = match &mode {
-            Mode::Relay(pool) => Some(match cfg.express_loader {
-                ExpressLoader::Relay => ExpressRoute::Relay(pool.clone()),
-                ExpressLoader::Sealed(trust) => {
-                    let sealed = Arc::new(SealedExpress::new(pool.clone(), trust)?);
-                    servers.spawn(sealed.clone().keep_ready());
-                    ExpressRoute::Sealed(sealed)
-                }
-                ExpressLoader::SealedIfOffered(trust) => {
-                    let sealed = Arc::new(SealedExpress::new(pool.clone(), trust)?);
-                    let (offers, waiting) = (pool.clone(), sealed.clone());
-                    servers.spawn(async move {
-                        offers.sealed_express_offered().await;
-                        waiting.keep_ready().await;
-                    });
-                    ExpressRoute::SealedIfOffered(pool.clone(), sealed)
-                }
-            }),
+            Mode::Relay(pool) => Some(ExpressRoute::start(&mut servers, pool, cfg.express_loader)?),
             Mode::Direct(_) => None,
         };
         let pages = LocalPages {
             route: express_route,
             saved: cfg.saved_pages,
             recent: RecentPages::default(),
+            list_changed: Arc::new(Notify::new()),
         };
+        // Only a phone keeps its list off the local page, and there the app has to say what data costs.
+        let is_computer = pages.saved.as_ref().is_some_and(SavedPages::is_listed);
+        let (is_metered, _) = watch::channel(is_computer.then_some(false));
+        if let (Mode::Relay(pool), Some(packer)) = (&mode, packer(&pages, &is_metered)) {
+            let changed = pages.list_changed.clone();
+            servers.spawn(keep_packed(packer, pool.clone(), changed));
+        }
         match &mode {
             Mode::Relay(pool) => {
                 let slots = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
@@ -173,6 +167,7 @@ impl Engine {
             probe_policy,
             probe_timeout: cfg.probe_timeout,
             pages,
+            is_metered,
             servers,
         })
     }
@@ -213,10 +208,26 @@ impl Engine {
     ) -> Result<(), SaveError> {
         match (&self.pages.route, &self.pages.saved) {
             (Some(route), Some(saved)) => {
-                save_page(route, saved, address, user_agent, accept_language).await
+                let browser = Browser {
+                    user_agent: user_agent.to_string(),
+                    accept_language: accept_language.to_string(),
+                };
+                save_page(route, saved, address, PageKind::Picked, &browser).await
             }
             _ => Err(SaveError::NoRelay),
         }
+    }
+
+    /// Look at the packing list again, after another part of the app changed it.
+    pub fn pack_list_changed(&self) {
+        self.pages.list_changed.notify_one();
+    }
+
+    /// Say whether data costs money on the current network. A phone's engine packs pages by itself
+    /// only after this, and stops when the answer changes to one that the reader's choices forbid.
+    pub fn set_metered(&self, is_metered: bool) {
+        self.is_metered.send_replace(Some(is_metered));
+        self.pack_list_changed();
     }
 
     pub async fn device_event(&self, event: DeviceEvent) {
@@ -234,6 +245,14 @@ impl Engine {
             _ => anyhow!("SkyMux stopped"),
         }
     }
+}
+
+fn packer(pages: &LocalPages, is_metered: &watch::Sender<Option<bool>>) -> Option<Packer> {
+    Some(Packer {
+        is_metered: is_metered.subscribe(),
+        route: pages.route.clone()?,
+        saved: pages.saved.clone()?,
+    })
 }
 
 fn check_limits(cfg: &ClientListenConfig) -> Result<()> {

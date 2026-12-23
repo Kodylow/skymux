@@ -35,6 +35,16 @@ pub struct AppTraffic {
     relay_down: AtomicBool,
     /// Hosts found to be on board after the relay could not reach them.
     learned: Mutex<HashSet<String>>,
+    calls: Mutex<usize>,
+}
+
+/// A call of an app. Until it is dropped, everything SkyMux carries leaves room for it.
+pub struct Call(Arc<AppTraffic>);
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        self.0.count_call(|calls| calls - 1);
+    }
 }
 
 impl AppTraffic {
@@ -45,6 +55,7 @@ impl AppTraffic {
             relay_takes_any_port: false,
             relay_down: AtomicBool::new(false),
             learned: Mutex::default(),
+            calls: Mutex::default(),
         }
     }
 
@@ -70,6 +81,20 @@ impl AppTraffic {
     /// Names that lead to this device or an unexpected private service are refused.
     pub async fn resolve_direct(&self, host: &str, port: u16) -> Result<Vec<IpAddr>> {
         self.direct.resolve_allowed(host, port).await
+    }
+
+    pub fn call_began(self: &Arc<Self>) -> Call {
+        self.count_call(|calls| calls + 1);
+        Call(self.clone())
+    }
+
+    fn count_call(&self, change: impl FnOnce(usize) -> usize) {
+        // Held while the pool is told, so that it hears of changes in order.
+        let mut calls = self.calls.lock().unwrap_or_else(|e| e.into_inner());
+        *calls = change(*calls);
+        if let Some(pool) = &self.relay {
+            pool.set_call(*calls > 0);
+        }
     }
 
     pub fn uses_relay(&self) -> bool {

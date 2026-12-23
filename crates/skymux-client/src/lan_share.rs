@@ -139,6 +139,14 @@ pub fn detect_lan_ipv4_candidates(bound_ips: &[IpAddr]) -> Vec<String> {
     select_lan_ipv4_candidates(bound_ips, &route_ips, &iface_ips)
 }
 
+/// Whether this device reaches the internet through an iPhone that shares its mobile data. iPhones
+/// always use this range, and hardly anything else does.
+pub(crate) fn is_on_iphone_hotspot() -> bool {
+    probe_outbound_ipv4_routes()
+        .iter()
+        .any(|ip| matches!(ip.octets(), [172, 20, 10, 0..=15]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
