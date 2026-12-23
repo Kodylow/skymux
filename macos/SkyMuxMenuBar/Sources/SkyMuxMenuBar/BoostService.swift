@@ -43,27 +43,21 @@ struct BoostService {
 
     /// Exchanges a 6-digit code for the server's key.
     func connect(to server: ServerAddress, code: String) async throws -> (BoostServer, key: String) {
-        struct Answer: Decodable {
-            let ok: Bool
-            let ws_path: String?
-            let auth_token: String?
-        }
         var request = URLRequest(url: server.claimURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(["code": SixDigitCode.digits(in: code)])
 
-        guard let (data, _) = try? await session.data(for: request) else {
+        guard let (data, response) = try? await session.data(for: request) else {
             throw SetupError(message: "Couldn't reach \(server.host). Check the address and the \(wifi).")
         }
-        guard let answer = try? JSONDecoder().decode(Answer.self, from: data) else {
-            throw SetupError(message: "\(server.host) isn't a SkyMux server. Check the address.")
+        switch PairingAnswer(status: (response as? HTTPURLResponse)?.statusCode ?? 0, body: data) {
+        case .paired(let key, let path):
+            let url = server.connectionURL(path: path)
+            return (BoostServer(kind: .own, host: server.host, url: url), key)
+        case .refused(let problem):
+            throw SetupError(message: problem.message(host: server.host))
         }
-        guard answer.ok, let key = answer.auth_token, !key.isEmpty else {
-            throw SetupError(message: "That code is wrong or has expired. Run skymux pair for a new one.")
-        }
-        let url = server.connectionURL(path: answer.ws_path)
-        return (BoostServer(kind: .own, host: server.host, url: url), key)
     }
 
     /// Whether the server opens Express pages. Nil when it couldn't be asked.
