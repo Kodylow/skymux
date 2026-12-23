@@ -355,7 +355,7 @@ fn find_relay_and_client(supervisor_pid: u32, timeout: Duration) -> (u32, u32) {
             .map(|(pid, _)| *pid);
         let client = children
             .iter()
-            .find(|(_, args)| args.iter().any(|a| a == "client"))
+            .find(|(_, args)| args.iter().any(|a| a == "connect"))
             .map(|(pid, _)| *pid);
         if let (Some(r), Some(c)) = (relay, client) {
             return (r, c);

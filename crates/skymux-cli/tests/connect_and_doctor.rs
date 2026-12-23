@@ -60,7 +60,7 @@ fn wait_for(addr: &str) {
 fn start_relay(home: &Home) -> (Running, String) {
     let addr = free_addr();
     let child = home
-        .skymux(&["relay-ws", "--listen", &addr])
+        .skymux(&["relay", "--listen", &addr])
         .env("SKYMUX_AUTH_TOKEN", TOKEN)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -115,17 +115,17 @@ fn a_code_pairs_once_and_is_remembered_until_forgotten() {
     let (_relay, addr) = start_relay(&home);
     let relay = format!("http://{addr}");
 
-    // On the relay's own machine, `pair-code` needs no address.
+    // On the relay's own machine, `pair` needs no address.
     let issued = home
-        .skymux(&["pair-code"])
+        .skymux(&["pair"])
         .env("SKYMUX_AUTH_TOKEN", TOKEN)
-        .env("SKYMUX_WS_LISTEN", &addr)
+        .env("SKYMUX_LISTEN", &addr)
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&issued.stdout).into_owned();
     let code = text
         .lines()
-        .find_map(|l| l.trim().strip_prefix("Code:"))
+        .find_map(|l| l.trim().strip_prefix("Code "))
         .unwrap_or_else(|| panic!("no code in {text}{}", stderr(&issued)))
         .trim();
 

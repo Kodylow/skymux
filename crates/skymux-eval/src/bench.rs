@@ -83,7 +83,7 @@ pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
         );
         let cli = Command::new(&exe)
             .args([
-                "client",
+                "connect",
                 "--relay",
                 &format!("127.0.0.1:{sim_port}"),
                 "--server-name",

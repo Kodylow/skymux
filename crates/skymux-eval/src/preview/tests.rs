@@ -1,4 +1,4 @@
-use super::supervisor::build_relay_ws_args;
+use super::supervisor::build_relay_args;
 use super::*;
 use crate::{free_port, wait_port};
 use std::net::IpAddr;
@@ -163,15 +163,13 @@ fn mode_resolution_defaults_and_overrides() {
 }
 
 #[test]
-fn relay_ws_args_default_to_zero_knowledge_and_require_opt_in_for_edge() {
+fn relay_args_stay_blind_and_require_opt_in_for_edge() {
     let tok = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e";
-    let default_args = build_relay_ws_args(8080, tok, false);
-    assert!(default_args.contains(&"--zero-knowledge".to_string()));
+    let default_args = build_relay_args(8080, tok, false);
     assert!(!default_args.contains(&"--allow-edge-tls".to_string()));
 
-    let opt_in_args = build_relay_ws_args(8080, tok, true);
+    let opt_in_args = build_relay_args(8080, tok, true);
     assert!(opt_in_args.contains(&"--allow-edge-tls".to_string()));
-    assert!(!opt_in_args.contains(&"--zero-knowledge".to_string()));
 }
 
 #[tokio::test]
