@@ -73,6 +73,15 @@ enum Link {
 
 type Connecting = watch::Receiver<Option<Result<Link, OriginError>>>;
 
+/// Who a connection is for. The relay sends the start of every connection's data first and can't
+/// look inside, so on one connection a page would wait behind files that were asked for earlier.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Lane {
+    Browser,
+    /// Files that the browser has not asked for yet.
+    Ahead,
+}
+
 struct Host {
     name: String,
     link: Mutex<Option<Connecting>>,
@@ -88,7 +97,7 @@ pub(super) struct Origins {
     pool: Arc<CarrierPool>,
     tls: TlsConnector,
     pub(super) early: EarlyTls,
-    hosts: Mutex<HashMap<String, Arc<Host>>>,
+    hosts: Mutex<HashMap<(String, Lane), Arc<Host>>>,
 }
 
 impl Origins {
@@ -112,7 +121,7 @@ impl Origins {
         &self.pool
     }
 
-    fn host(&self, name: &str) -> Arc<Host> {
+    fn host(&self, name: &str, lane: Lane) -> Arc<Host> {
         let mut hosts = lock(&self.hosts);
         if hosts.len() >= MAX_HOSTS {
             hosts.retain(|_, host| Arc::strong_count(host) > 1);
@@ -125,22 +134,24 @@ impl Origins {
                 slots: Arc::new(Semaphore::new(MAX_HTTP1_CONNECTIONS)),
             })
         };
-        hosts.entry(name.to_string()).or_insert_with(new).clone()
+        let key = (name.to_string(), lane);
+        hosts.entry(key).or_insert_with(new).clone()
     }
 
     /// Starts connecting to a host that will soon be needed.
-    pub(super) fn prepare(self: &Arc<Self>, name: &str) {
-        self.link(&self.host(name));
+    pub(super) fn prepare(self: &Arc<Self>, name: &str, lane: Lane) {
+        self.link(&self.host(name, lane));
     }
 
-    /// Waits until requests to this host can go out.
+    /// Waits until files can be asked for ahead.
     pub(super) async fn connected(self: &Arc<Self>, name: &str) -> Result<(), OriginError> {
-        self.usable_link(&self.host(name)).await.map(|_| ())
+        let host = self.host(name, Lane::Ahead);
+        self.usable_link(&host).await.map(|_| ())
     }
 
-    /// Uses a connection that the relay started, unless there is one to that host already.
+    /// Uses a connection that the relay started to ask ahead, unless there is one already.
     pub(super) fn adopt(self: &Arc<Self>, name: &str, hello: EarlyHello, tunnel: DuplexStream) {
-        let host = self.host(name);
+        let host = self.host(name, Lane::Ahead);
         let mut link = lock(&host.link);
         if link.is_some() {
             return;
@@ -195,10 +206,18 @@ impl Origins {
     pub(super) async fn send(
         self: &Arc<Self>,
         name: &str,
+        lane: Lane,
         request: Request<Body>,
     ) -> Result<Response<Body>, OriginError> {
         use http_body_util::BodyExt;
-        let host = self.host(name);
+        let mut host = self.host(name, lane);
+        if lane == Lane::Browser && !host.is_ready() {
+            // Better behind other files than after another round trip.
+            let other = lock(&self.hosts)
+                .get(&(name.to_string(), Lane::Ahead))
+                .cloned();
+            host = other.filter(|other| other.is_ready()).unwrap_or(host);
+        }
         let answered = match self.usable_link(&host).await? {
             Link::Http2(mut sender) => {
                 let sent = async {
@@ -264,6 +283,16 @@ pub(super) fn pipe(tunnel: MuxStream) -> DuplexStream {
 }
 
 impl Host {
+    /// Whether a request can go out at once.
+    fn is_ready(&self) -> bool {
+        let link = lock(&self.link);
+        link.as_ref().is_some_and(|link| match &*link.borrow() {
+            Some(Ok(Link::Http2(sender))) => !sender.is_closed(),
+            Some(Ok(Link::Http1)) => true,
+            _ => false,
+        })
+    }
+
     async fn speak<S>(&self, tls: TlsStream<S>) -> Result<Link>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,

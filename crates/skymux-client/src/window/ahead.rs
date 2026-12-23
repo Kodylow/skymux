@@ -3,14 +3,15 @@
 //! When the browser opens a page of a site for the first time, the relay says which files the front
 //! page of that site needs. This module asks the sites for them over connections that only this
 //! device can read, and keeps the answers until the browser wants them. A file is asked for without
-//! cookies, and an answer is only handed over if a shared cache could: the site allows keeping it,
-//! and it does not depend on anything that the browser's own request says differently.
+//! cookies. If the browser has cookies for it, the answer is only handed over if a shared cache
+//! could do so. It never is if it depends on anything that the browser's own request says
+//! differently.
 //!
 //! The link is busy with one page at a time, so what shows first has to arrive first. The relay
 //! cannot put files in order, because it cannot tell them apart. So the files wait here, sorted, and
 //! go out as fast as the link can probably bring the answers.
 
-use super::origins::{pipe, Body, BoxError, Origins};
+use super::origins::{pipe, Body, BoxError, Lane, Origins};
 use anyhow::{ensure, Context as _, Result};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty};
@@ -39,6 +40,9 @@ use url::Url;
 const EARLY_CONNECTIONS: usize = 6;
 /// How long an answer waits for the browser. Slow links take this long for a page.
 const KEPT: Duration = Duration::from_secs(60);
+/// How long after a page the browser asks for the files that the page names. It finds them at once,
+/// but is busy.
+const ASKS_WITHIN: Duration = Duration::from_millis(700);
 /// Files whose address the browser had, so that it probably still has them. When full, all are
 /// forgotten, which costs a few files twice.
 const MAX_SEEN: usize = 20_000;
@@ -78,11 +82,18 @@ enum Wait {
     Asked(oneshot::Receiver<Answer>),
 }
 
+struct Waiting {
+    /// The page's.
+    site: String,
+    kind: FileKind,
+    answer: Wait,
+}
+
 #[derive(Default)]
 struct State {
     /// Sites whose front page was looked into.
     sites: HashSet<String>,
-    waiting: HashMap<String, Wait>,
+    waiting: HashMap<String, Waiting>,
     seen: HashSet<String>,
 }
 
@@ -123,6 +134,7 @@ impl Ahead {
             is_mobile: mobile || agent.contains("Mobi"),
         };
         let (ahead, origins) = (self.clone(), origins.clone());
+        origins.prepare(site, Lane::Ahead);
         tokio::spawn(async move {
             let page = Arc::new(page);
             for place in 0..EARLY_CONNECTIONS {
@@ -145,6 +157,34 @@ impl Ahead {
         });
     }
 
+    /// Call it when all of the page is here. From now on the browser asks for what it needs by
+    /// itself, in the right order, and what it leaves was a wrong guess.
+    pub(super) fn page_arrived(self: &Arc<Self>, site: &str) {
+        self.give_up(site, |file| {
+            // The page does not name its fonts.
+            file.kind != FileKind::Font && matches!(file.answer, Wait::Queued)
+        });
+        let (ahead, site) = (self.clone(), site.to_string());
+        tokio::spawn(async move {
+            tokio::time::sleep(ASKS_WITHIN).await;
+            // Browsers take their time with images.
+            ahead.give_up(&site, |file| {
+                !matches!(file.kind, FileKind::Font | FileKind::Image)
+            });
+        });
+    }
+
+    /// Stops the files that `which` is true for.
+    fn give_up(&self, site: &str, which: impl Fn(&Waiting) -> bool) {
+        let mut state = self.state();
+        let before = state.waiting.len();
+        state
+            .waiting
+            .retain(|_, file| file.site != site || !which(file));
+        let given_up = before - state.waiting.len();
+        debug!(given_up, "the page is here");
+    }
+
     /// The answer to a request of the browser, if it was asked for ahead and fits.
     pub(super) async fn take(
         &self,
@@ -157,7 +197,7 @@ impl Ahead {
                 state.seen.clear();
             }
             state.seen.insert(url.to_string());
-            state.waiting.remove(url)?
+            state.waiting.remove(url)?.answer
         };
         let Wait::Asked(answer) = wait else {
             return None;
@@ -165,7 +205,15 @@ impl Ahead {
         let answer = answer.await.ok()?;
         let fits = answers(&answer, headers);
         debug!(fits, "the browser wants a file that was asked for ahead");
-        fits.then(|| hyper::Response::from_parts(answer.head, answer.body.boxed_unsync()))
+        let mut head = fits.then_some(answer.head)?;
+        if headers.contains_key(header::COOKIE) {
+            // They were made for someone new, and would replace what the browser has.
+            head.headers.remove(header::SET_COOKIE);
+        }
+        Some(hyper::Response::from_parts(
+            head,
+            answer.body.boxed_unsync(),
+        ))
     }
 
     /// Asks for the files of a page, the most urgent first. Notes their addresses in `mine`.
@@ -192,10 +240,11 @@ impl Ahead {
             tokio::select! {
                 block = blocks.recv(), if is_open => match block {
                     Some(files) => {
-                        self.enqueue(files, &mut queue, mine);
+                        self.enqueue(&page.site, files, &mut queue, mine);
                         for file in &queue {
                             if let Some(host) = host_of(&file.url) {
-                                origins.prepare(&host);
+                                origins.prepare(&host, Lane::Ahead);
+                                origins.prepare(&host, Lane::Browser);
                             }
                         }
                     }
@@ -208,11 +257,11 @@ impl Ahead {
                 // Otherwise the browser has asked for it by itself.
                 let answer = {
                     let mut state = self.state();
-                    let Some(wait @ Wait::Queued) = state.waiting.get_mut(&file.url) else {
+                    let Some(waiting) = state.waiting.get_mut(&file.url) else {
                         continue;
                     };
                     let (tx, rx) = oneshot::channel();
-                    *wait = Wait::Asked(rx);
+                    waiting.answer = Wait::Asked(rx);
                     tx
                 };
                 let load = pace.asked(file.kind);
@@ -224,6 +273,7 @@ impl Ahead {
 
     fn enqueue(
         &self,
+        site: &str,
         files: Vec<AheadFile>,
         queue: &mut VecDeque<AheadFile>,
         mine: &mut Vec<String>,
@@ -232,7 +282,12 @@ impl Ahead {
         for file in files {
             let is_new = !state.seen.contains(&file.url) && !state.waiting.contains_key(&file.url);
             if is_new && mine.len() < MAX_AHEAD_FILES {
-                state.waiting.insert(file.url.clone(), Wait::Queued);
+                let waiting = Waiting {
+                    site: site.to_string(),
+                    kind: file.kind,
+                    answer: Wait::Queued,
+                };
+                state.waiting.insert(file.url.clone(), waiting);
                 mine.push(file.url.clone());
                 queue.push_back(file);
             }
@@ -411,10 +466,10 @@ async fn fetch(
         to.clone_from(&headers);
     }
     let empty = Empty::new().map_err(|never| match never {}).boxed_unsync();
-    let sent = origins.send(host, request.body(empty)?).await;
+    let sent = origins.send(host, Lane::Ahead, request.body(empty)?).await;
     let response = sent.map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let (head, mut body) = response.into_parts();
-    ensure!(may_be_kept(&head), "the site does not want it kept");
+    ensure!(head.status == StatusCode::OK, "not found");
     let (tx, held) = mpsc::channel(HELD_PIECES);
     let given = answer.send(Answer {
         asked: headers,
@@ -509,10 +564,7 @@ fn may_be_kept(head: &response::Parts) -> bool {
         Some(seconds) => seconds > 0,
         None => head.headers.contains_key(header::EXPIRES) || control.contains("immutable"),
     };
-    head.status == StatusCode::OK
-        && !is_forbidden
-        && lasts
-        && !head.headers.contains_key(header::SET_COOKIE)
+    !is_forbidden && lasts
 }
 
 /// Whether the site would have given the same answer to the browser's own request.
@@ -530,7 +582,9 @@ fn answers(answer: &Answer, wanted: &HeaderMap) -> bool {
         "if-none-match",
         "if-modified-since",
     ];
-    !special.iter().any(|name| wanted.contains_key(*name))
+    // Without cookies, the browser asks just what was asked for ahead.
+    (!wanted.contains_key(header::COOKIE) || may_be_kept(&answer.head))
+        && !special.iter().any(|name| wanted.contains_key(*name))
         && same("origin")
         && varies.all(|name| {
             let name = name.trim();
@@ -581,7 +635,12 @@ pub(super) mod tests {
             };
             let (tx, rx) = oneshot::channel();
             let mut state = self.state();
-            state.waiting.insert(file.url.clone(), Wait::Asked(rx));
+            let waiting = Waiting {
+                site: site.to_string(),
+                kind: file.kind,
+                answer: Wait::Asked(rx),
+            };
+            state.waiting.insert(file.url.clone(), waiting);
             let load = Pace::new(Duration::from_millis(100)).asked(file.kind);
             spawn_fetch(origins.clone(), Arc::new(page), file, load, tx);
         }
@@ -612,24 +671,24 @@ pub(super) mod tests {
             assert_eq!(may_be_kept(&head), expected, "{control}");
         }
         assert!(!may_be_kept(&head(&[])));
-        // It starts to follow whoever got it.
-        let cookie = [("cache-control", "max-age=60"), ("set-cookie", "id=1")];
-        assert!(!may_be_kept(&head(&cookie)));
-        let mut missing = head(&[("cache-control", "max-age=60")]);
-        missing.status = StatusCode::NOT_FOUND;
-        assert!(!may_be_kept(&missing));
     }
 
     #[test]
     fn an_answer_fits_only_the_request_it_would_have_had() {
-        let fits = |vary: &str, asked: &[(&'static str, &str)], wanted: &[(&'static str, &str)]| {
+        type Headers<'a> = &'a [(&'static str, &'a str)];
+        let fits_if = |control: &str, vary: &str, asked: Headers, wanted: Headers| {
             let answer = Answer {
                 asked: head(asked).headers,
-                head: head(&[("vary", vary)]),
+                head: head(&[("vary", vary), ("cache-control", control)]),
                 body: HeldBody(mpsc::channel(1).1),
             };
             answers(&answer, &head(wanted).headers)
         };
+        let fits = |vary: &str, asked: Headers, wanted: Headers| {
+            fits_if("max-age=60", vary, asked, wanted)
+        };
+        assert!(fits_if("no-store", "", &[], &[]));
+        assert!(!fits_if("no-store", "", &[], &[("cookie", "a=1")]));
         assert!(fits("", &[], &[("cookie", "a=1")]));
         assert!(!fits("Accept, Cookie", &[], &[("cookie", "a=1")]));
         assert!(fits("Accept", &[("accept", "x")], &[("accept", "x")]));

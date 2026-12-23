@@ -1,7 +1,7 @@
 //! Answers the requests of the browser window.
 
 use super::ahead::Ahead;
-use super::origins::{Body, BoxError, OriginError, Origins};
+use super::origins::{Body, BoxError, Lane, OriginError, Origins};
 use anyhow::Result;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -150,6 +150,16 @@ impl Visit {
             Ok(answer) if is_page && has(answer.headers(), "cf-mitigated", "challenge") => {
                 self.leave_alone(&url)
             }
+            Ok(answer) if is_page && answer.status().is_success() => {
+                let arrived = Arrived(self.sites.ahead.clone(), self.host.clone());
+                for_browser(answer.map(|body| {
+                    let whole = body.map_frame(move |frame| {
+                        let _ = &arrived;
+                        frame
+                    });
+                    whole.boxed_unsync()
+                }))
+            }
             Ok(answer) => for_browser(answer),
             Err(OriginError::LeaveToBrowser) if is_page => self.leave_alone(&url),
             Err(e) => {
@@ -164,10 +174,14 @@ impl Visit {
 
     async fn ask(&self, head: request::Parts, body: Body) -> Result<Response<Body>, OriginError> {
         let request = Request::from_parts(head, body);
-        self.sites.origins.send(&self.host, request).await
+        self.sites
+            .origins
+            .send(&self.host, Lane::Browser, request)
+            .await
     }
 
     fn leave(&self) -> bool {
+        debug!("leaving a site to the browser");
         let is_new = self.sites.left_alone().insert(self.host.clone());
         self.leave.notify_one();
         is_new
@@ -184,6 +198,15 @@ impl Visit {
         let forget = HeaderValue::from_static("no-store");
         response.headers_mut().insert(header::CACHE_CONTROL, forget);
         response
+    }
+}
+
+/// Says that a page has arrived when it is dropped, along with the page's last byte.
+struct Arrived(Arc<Ahead>, String);
+
+impl Drop for Arrived {
+    fn drop(&mut self) {
+        self.0.page_arrived(&self.1);
     }
 }
 

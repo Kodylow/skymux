@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,4 +45,4 @@ jobs:
           chmod +x skymux
           sudo modprobe tcp_bbr
           NODE="$(ls -d /opt/hostedtoolcache/node/2[24]*/x64/bin/node | tail -1)"
-          sudo python3 eval/private_live.py "$PWD/skymux" "$(command -v google-chrome)" "$NODE" 6 600 1 ${{ matrix.part }} 6
+          sudo python3 eval/private_live.py "$PWD/skymux" "$(command -v google-chrome)" "$NODE" 6 600 1 ${{ matrix.part }} 12

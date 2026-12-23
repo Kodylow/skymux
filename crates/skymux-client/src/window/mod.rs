@@ -26,7 +26,7 @@ use crate::app_stream::AppStream;
 use crate::proxy::{bridge_stream, HttpClient, PlainRequest, Route};
 use anyhow::{Context as _, Result};
 use identity::Identity;
-use origins::Origins;
+use origins::{Lane, Origins};
 use rustls::pki_types::{pem::PemObject, CertificateDer};
 use rustls::server::Acceptor;
 use rustls::RootCertStore;
@@ -105,7 +105,7 @@ impl Route for Window {
         }
         if !self.sites.left_alone().contains(host) {
             // Its own first message takes the browser a few milliseconds.
-            self.sites.origins.prepare(host);
+            self.sites.origins.prepare(host, Lane::Browser);
         }
         Ok(None)
     }

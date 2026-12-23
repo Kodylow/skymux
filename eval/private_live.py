@@ -157,7 +157,7 @@ def main():
         for process in processes: process.kill(); process.wait()
         text = open(folder / "log").read()
         notes = collections.Counter(l.split("DEBUG ")[-1][:110] for l in text.splitlines() if "DEBUG" in l)
-        print(json.dumps(dict(result, site=site, system=system, run=run, kb=kb, notes=dict(notes.most_common(6)) if system == "window" else None)), flush=True)
+        print(json.dumps(dict(result, site=site, system=system, run=run, kb=kb, notes=dict(notes.most_common(9)) if system == "window" else None)), flush=True)
         time.sleep(1)
 
 
