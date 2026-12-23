@@ -80,6 +80,7 @@ class BrowserLiveTest {
         waitFor("the next page", 30) { js("location.href") == js("${JSONObject.quote(next)}") }
         Log.i(TAG, "Opened after ${SystemClock.elapsedRealtime() - before} ms, ${prefs.today.bytes} bytes loaded early")
         val navigation = "performance.getEntriesByType('navigation')[0]"
+        Log.i(TAG, "Early pages opened: ${prefs.today.opened}, $next, ${js("JSON.stringify($navigation)")}")
         Log.i(TAG, "Loaded ${js("Math.round($navigation.activationStart - $navigation.loadEventEnd)")} ms before it was opened")
         assertTrue("the page shown was the one loaded early", js("$navigation.activationStart > 0") == "true")
         assertEquals(1, prefs.today.opened)

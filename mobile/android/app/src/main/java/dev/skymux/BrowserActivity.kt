@@ -276,13 +276,19 @@ class BrowserActivity : Page() {
         WebViewCompat.prerenderUrlAsync(
             web ?: return, url, signal, mainExecutor,
             object : PrerenderOperationCallback {
-                override fun onPrerenderActivated() = Unit
+                override fun onPrerenderActivated() = note("Opened the page loaded early")
 
                 override fun onError(error: PrerenderException) {
+                    note("The page loaded early is gone: $error, caused by ${error.cause}")
                     if (loading === signal) readAhead.failed(url)
                 }
             },
         )
+    }
+
+    /** The browser's messages can hold addresses, and problem reports include the system log. */
+    private fun note(message: String) {
+        if (BuildConfig.DEBUG) Log.i(TAG, message)
     }
 
     private inner class Client : WebViewClient() {
