@@ -61,7 +61,9 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 
 ## Express pages
 
-A normal page needs many round trips and hundreds of files, and each one crosses the satellite. For an Express page the relay loads everything on the ground and sends one small document: the text first, then a small preview of every image, then the images themselves, resized for a phone.
+A normal page needs many round trips and hundreds of files, and each one crosses the satellite. For an Express page the relay loads everything on the ground and sends one small document with the text and layout. Your browser then asks for each picture as it comes near the screen, resized for a phone, so the pictures you can see come first. The rest follow one at a time while nothing else is wanted, and are already there when you scroll. They stay in SkyMux's memory for up to an hour, never on disk.
+
+[Saved pages](#save-pages-for-the-flight) and [sealed Express](sealed-express.md) send every picture inside the page instead: a saved page must work offline, and asking for pictures one by one would show whoever counts bytes how far you scroll.
 
 Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address. Links inside an Express page open in Express too, and every page has a link to the full one. The relay must run with `--express-pages`, which is off by default.
 

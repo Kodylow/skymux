@@ -149,7 +149,17 @@ never longer than five minutes.
 All Express pages share the local proxy's address, so the client serves them sandboxed,
 with no scripts or network loads, and never passes on headers or a redirect to a
 non-web address from the relay. It answers only requests whose `Host` is that address and
-which a browser marks as opening a document.
+which a browser marks as opening a document. The exception is `/picture`, the only address a page
+may load from, which a browser must mark as an image. Each picture's address holds a name that the
+relay makes from its address and a random key, new each time the client starts, so a website cannot
+ask the client to load an address of its choice, or find out which pictures it holds. The relay
+applies its usual egress rules to these requests. It gets the key with each request, but can load
+any address anyway.
+
+The browser asks for pictures as they come near the screen, so the relay, and the site when the
+relay asks it, can tell roughly how far someone scrolled in the first moments. The rest are loaded
+soon after, whether seen or not. Someone who only sees the encrypted link sees sizes and times, as
+with ordinary browsing. Sealed Express sends all pictures in the page, so it shows none of this.
 
 A page's form can reach only the proxy's `/find`, which the browser enforces through the page's
 content policy. The relay points a form there only if it is a search with one field to type in, sent

@@ -40,6 +40,9 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Faster
 
+- **Express pages load the pictures you can see first.** The browser asks for each picture as it
+  comes near the screen, and the rest follow quietly. Before, small previews of all of them came
+  first. Saved pages and sealed Express still carry every picture.
 - **A call no longer suffers from a download on the same Android phone.** SkyMux notices a call and
   leaves room for it in both directions. On a simulated satellite link with a download running, the
   call's added delay fell from about 200 ms to under 10 ms, and downloads slowed by about a fifth
@@ -49,6 +52,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **Pages keep their share of busy Wi-Fi.** When someone else on the same home, hotel or cafe Wi-Fi
   was downloading, SkyMux held back too much. On simulated home and hotel links, pages now finish in
   a quarter to 60% of the time they took before. Satellite links work as before.
+
+### Fixed
+
+- On some older websites, the first swipe or turn of the mouse wheel on an Express page did nothing.
 
 ## [0.7.0] - 2026-12-23
 
