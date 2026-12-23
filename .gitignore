@@ -9,3 +9,4 @@ generated-artifacts/
 __pycache__/
 .build/
 .swiftpm/
+/dist/
