@@ -423,10 +423,14 @@ async fn idle_memory(relay: &Relay, origin: SocketAddr) -> Result<String> {
             open(wr, sid, origin, b'I').await?;
         }
         let mut left = IDLE_RESPONSE * STREAMS as usize;
+        let mut counted = 0;
         while left > 0 {
             let f = tokio::time::timeout(Duration::from_secs(10), read_frame(rd)).await??;
+            counted += u64::from(is_counted(f.frame_type));
             if f.frame_type == FrameType::Data {
                 left -= f.payload.len();
+                write_frame(wr, &Frame::ack(0, counted)).await?;
+                wr.flush().await?;
             }
         }
     }

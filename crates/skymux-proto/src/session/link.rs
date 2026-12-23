@@ -12,7 +12,9 @@ use crate::frame::{Frame, MAX_CHUNK_LEN};
 /// Smallest piece, and the size on a slow link. A late piece holds up everything after it.
 pub(super) const MIN_PIECE: usize = 4 * 1024;
 /// Pieces a carrier's round trip is cut into.
-const PIECES_PER_ROUND: usize = 8;
+const PIECES_PER_ROUND: u32 = 8;
+/// Pieces that take less time than this only cost work.
+const PIECE_TIME: Duration = Duration::from_millis(5);
 /// How long a lowest round trip counts.
 const RTT_EPOCH: Duration = Duration::from_secs(10);
 /// Rounds over which the fastest one tells the speed of the link.
@@ -115,7 +117,7 @@ impl Link {
     /// Bytes of large transfers worth having on the way. More would only wait in a queue on the
     /// way, and pages behind them.
     pub(super) fn bulk_limit(&self) -> usize {
-        let fits = self.rate() * self.min_rtt().as_secs_f64();
+        let fits = self.rate() * (self.min_rtt() + PIECE_TIME).as_secs_f64();
         let gain = if self.steady_rounds < 3 {
             STARTUP_GAIN
         } else {
@@ -186,8 +188,9 @@ impl Lane {
         let elapsed = now - self.round_start;
         let rtt = self.rtt.map_or(FIRST_RTT, |(rtt, _)| rtt);
         if elapsed >= rtt {
-            let per_round = self.round_bytes as f64 * rtt.as_secs_f64() / elapsed.as_secs_f64();
-            let piece = per_round as usize / PIECES_PER_ROUND;
+            let rate = self.round_bytes as f64 / elapsed.as_secs_f64();
+            let time = (rtt / PIECES_PER_ROUND).max(PIECE_TIME);
+            let piece = (rate * time.as_secs_f64()) as usize;
             self.piece = piece.clamp(MIN_PIECE, MAX_CHUNK_LEN);
             self.round_start = now;
             self.round_bytes = 0;
