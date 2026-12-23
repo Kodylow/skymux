@@ -79,8 +79,11 @@ jobs:
           set -euo pipefail
           PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n skymux -k "$SYSTEM_IMAGE" -d pixel_6
+          trap 'tail -60 emulator.log' ERR
+          df -h . && emulator -accel-check
           emulator -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 >emulator.log 2>&1 &
-          timeout 300 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
+          sleep 5 && kill -0 $! # Stops here when the emulator can't start.
+          timeout 420 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
           adb install mobile/android/app/build/outputs/apk/debug/app-debug.apk
           adb install mobile/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           adb logcat -c
