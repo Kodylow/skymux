@@ -44,7 +44,9 @@ struct Keychain: SecretStore {
         let data = [kSecValueData as String: Data(value.utf8)]
         let status = SecItemUpdate(query(secret) as CFDictionary, data as CFDictionary)
         guard status == errSecItemNotFound else { return status == errSecSuccess }
-        let item = query(secret).merging(data) { $1 }
+        var item = query(secret).merging(data) { $1 }
+        // Never carried to another Mac by a backup or a migration.
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 

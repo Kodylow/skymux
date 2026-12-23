@@ -128,11 +128,13 @@ final class SessionTests: XCTestCase {
         _ = session.helperReported(HelperStatus(live: 1, target: 1, delayMs: 200), now: at(3))
         XCTAssertEqual(session.state(now: at(3)), .on)
 
-        _ = session.helperReported(HelperStatus(live: 1, target: 1, delayMs: 200, retried: 3), now: at(4))
+        _ = session.helperReported(HelperStatus(live: 1, target: 1, delayMs: 200, backupFirst: 9), now: at(3.5))
+        XCTAssertEqual(session.state(now: at(3.5)), .on)
+        _ = session.helperReported(HelperStatus(live: 1, target: 1, delayMs: 200, replaced: 3), now: at(4))
         XCTAssertEqual(session.state(now: at(4)), .slow)
         for second in stride(from: 5.0, through: 200, by: 5) {
             _ = session.helperReported(
-                HelperStatus(live: 1, target: 1, delayMs: 200, retried: 3), now: at(second))
+                HelperStatus(live: 1, target: 1, delayMs: 200, replaced: 3), now: at(second))
         }
         XCTAssertEqual(session.state(now: at(200)), .on)
     }

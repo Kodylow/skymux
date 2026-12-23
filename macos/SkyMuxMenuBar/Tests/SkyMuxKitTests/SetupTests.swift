@@ -64,7 +64,7 @@ final class SetupTests: XCTestCase {
         let direct = #"{"live_carriers":1,"target_carriers":1,"avg_rtt_ms":610.5,"hedged_failovers":2}"#
         XCTAssertEqual(
             try JSONDecoder().decode(HelperStatus.self, from: Data(direct.utf8)),
-            HelperStatus(live: 1, target: 1, delayMs: 610.5, retried: 2, replaced: 0)
+            HelperStatus(live: 1, target: 1, delayMs: 610.5, backupFirst: 2, replaced: 0)
         )
     }
 

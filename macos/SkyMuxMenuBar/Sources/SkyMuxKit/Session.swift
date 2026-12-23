@@ -177,7 +177,8 @@ public struct Session: Equatable, Sendable {
     }
 
     private mutating func noteStalls(_ report: HelperStatus, now: Date) {
-        let total = report.retried + report.replaced
+        // A backup connection answering first is normal, so only stuck ones count.
+        let total = report.replaced
         if let last = stalls.last, total < last.total { stalls = [] }
         stalls.append(Stall(at: now, total: total))
         // Keep one sample older than the window as the baseline.

@@ -329,7 +329,7 @@ struct DetailsPage: View {
                 VStack(spacing: 12) {
                     row("Connections", "\(status.liveConnections) of \(status.targetConnections)")
                     row("Delay", String(format: "%.0f ms", status.delayMs))
-                    row("Slow requests retried", "\(status.retried)")
+                    row("Backup connection answered first", "\(status.backupFirst)")
                     row("Stuck connections replaced", "\(status.replaced)")
                 }
             } else {

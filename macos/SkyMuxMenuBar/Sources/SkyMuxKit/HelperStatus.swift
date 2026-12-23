@@ -6,14 +6,14 @@ public struct HelperStatus: Decodable, Equatable, Sendable {
     public var liveConnections: Int
     public var targetConnections: Int
     public var delayMs: Double
-    public var retried: Int
+    public var backupFirst: Int
     public var replaced: Int
 
-    public init(live: Int, target: Int, delayMs: Double = 0, retried: Int = 0, replaced: Int = 0) {
+    public init(live: Int, target: Int, delayMs: Double = 0, backupFirst: Int = 0, replaced: Int = 0) {
         liveConnections = live
         targetConnections = target
         self.delayMs = delayMs
-        self.retried = retried
+        self.backupFirst = backupFirst
         self.replaced = replaced
     }
 
@@ -21,7 +21,7 @@ public struct HelperStatus: Decodable, Equatable, Sendable {
         case liveConnections = "live_carriers"
         case targetConnections = "target_carriers"
         case delayMs = "avg_rtt_ms"
-        case retried = "hedged_failovers"
+        case backupFirst = "hedged_failovers"
         case replaced = "blackhole_evictions"
     }
 
@@ -30,7 +30,7 @@ public struct HelperStatus: Decodable, Equatable, Sendable {
         liveConnections = try c.decode(Int.self, forKey: .liveConnections)
         targetConnections = try c.decode(Int.self, forKey: .targetConnections)
         delayMs = try c.decodeIfPresent(Double.self, forKey: .delayMs) ?? 0
-        retried = try c.decodeIfPresent(Int.self, forKey: .retried) ?? 0
+        backupFirst = try c.decodeIfPresent(Int.self, forKey: .backupFirst) ?? 0
         replaced = try c.decodeIfPresent(Int.self, forKey: .replaced) ?? 0
     }
 }

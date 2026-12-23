@@ -31,7 +31,7 @@ final class ScreenTests: XCTestCase {
 
     func testEveryScreenDraws() throws {
         let flightPass = Pass(expires: Date().addingTimeInterval(21.5 * 3600))
-        let status = HelperStatus(live: 8, target: 8, delayMs: 612, retried: 19, replaced: 3)
+        let status = HelperStatus(live: 8, target: 8, delayMs: 612, backupFirst: 19, replaced: 3)
         var screens: [(String, AppModel)] = [
             ("off", model(.off)),
             ("connecting", model(.connecting)),
