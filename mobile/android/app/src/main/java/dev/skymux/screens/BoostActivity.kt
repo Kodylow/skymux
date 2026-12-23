@@ -27,6 +27,7 @@ import dev.skymux.state.PassCode
 import dev.skymux.state.SetupLink
 import dev.skymux.state.SkyMuxServer
 import dev.skymux.state.isSkyMuxServer
+import dev.skymux.state.previousServerName
 import dev.skymux.state.savedServerName
 import java.security.GeneralSecurityException
 
@@ -127,6 +128,7 @@ class BoostActivity : Page() {
         onTap(R.id.copy_pending) { copy(findViewById<TextView>(R.id.pending_code).text) }
         onTap(R.id.forget_purchase) { confirmForget() }
 
+        PREVIOUS_BUTTONS.forEach { onTap(it) { BoostSetup.usePrevious(this) } }
         onTap(R.id.copy_ready) { copy(findViewById<TextView>(R.id.ready_code).text) }
         onTap(R.id.use_different) { show(Section.CHOOSE) }
         onTap(R.id.remove_boost) { confirmRemove() }
@@ -157,10 +159,14 @@ class BoostActivity : Page() {
             Section.WAITING -> showSecret(R.id.pending_code) { store.getPendingAnonCode() }
             Section.READY -> showReady()
             Section.SERVER -> findViewById<TextView>(R.id.replaces).setTextOrHide(
-                savedServerName(this)?.let { getString(R.string.replaces_server, it) },
+                savedServerName(this)?.let {
+                    getString(if (store.canComeBack()) R.string.keeps_server else R.string.replaces_server, it)
+                },
             )
             Section.CHOOSE, Section.PASS -> Unit
         }
+        val switchBack = previousServerName(this)?.let { getString(R.string.use_previous, it) }
+        PREVIOUS_BUTTONS.forEach { findViewById<Button>(it).setTextOrHide(switchBack) }
         render(BoostSetup.state)
     }
 
@@ -287,6 +293,8 @@ class BoostActivity : Page() {
     }
 
     companion object {
+        /** The same button, in the two sections where someone picks a server. */
+        private val PREVIOUS_BUTTONS = listOf(R.id.choose_previous, R.id.ready_previous)
         private const val KEY_SECTION = "section"
         private const val KEY_FROM_LINK = "from_link"
         private const val EXTRA_PASS = "pass"

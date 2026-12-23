@@ -11,6 +11,9 @@ struct BoostServer: Codable, Equatable {
     static let skymuxHost = "skymux.replit.app"
     static let skymux = BoostServer(kind: .pass, host: skymuxHost, url: "wss://\(skymuxHost)/mux")
 
+    /// The name to show for it.
+    var name: String { kind == .pass ? "your SkyMux pass" : host }
+
     var secret: Secret { kind == .pass ? .pass : .ownServer }
 }
 
@@ -128,7 +131,7 @@ struct BoostService {
 }
 
 /// Cabin Wi-Fi answers with a redirect to its sign-in page. Following it would hide that.
-private final class RedirectRefuser: NSObject, URLSessionTaskDelegate {
+final class RedirectRefuser: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession, task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
