@@ -1,7 +1,20 @@
 name: Test macOS app
 
 # release.yml also calls this, so no release goes out unless these tests pass on its commit.
+# Pull requests run it only for Mac files, because GitHub runs few Mac jobs at once. Main runs it
+# for every Rust change, so an engine change that breaks the Mac app shows up there.
 on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
+      - "crates/**"
+      - "!crates/*/tests/**"
+      - "macos/**"
+      - ".github/actions/rust/**"
+      - ".github/workflows/macos-app-tests.yml"
   pull_request:
     paths:
       - "macos/**"
