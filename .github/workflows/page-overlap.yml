@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2]
+        part: [0, 1, 2, 3, 4]
         link:
           - { name: high satellite, args: "6 600 1" }
           - { name: rough, args: "2 760 6" }
@@ -58,7 +58,7 @@ jobs:
       - run: |
           chmod +x bin/*
           sudo modprobe tcp_bbr
-          sudo python3 eval/page_reuse.py "$PWD/bin/before" "$PWD/bin/after" ${{ matrix.link.args }} report ${{ matrix.part }} 3
+          sudo python3 eval/page_reuse.py "$PWD/bin/before" "$PWD/bin/after" ${{ matrix.link.args }} report ${{ matrix.part }} 5
           sudo chmod -R a+rX report
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}

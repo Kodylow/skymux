@@ -84,8 +84,9 @@ class Link:
                     time.sleep(0.0005)
                     continue
                 due, packet = waiting[0]
-                if due > time.monotonic():
-                    time.sleep(min(due - time.monotonic(), 0.002) if due > time.monotonic() else 0)
+                early = due - time.monotonic()
+                if early > 0:
+                    time.sleep(min(early, 0.002))
                     continue
                 waiting.popleft()
                 try:
@@ -157,10 +158,13 @@ def pick(front, site):
     """Articles from different sections, and one from the same section as the first."""
     found = [url for url in links(front, site) if url.count("-") >= 2] or links(front, site)
     section = lambda url: urllib.parse.urlsplit(url).path.split("/")[1]
-    chosen = found[:1]
-    chosen += [u for u in found if section(u) not in {section(c) for c in chosen}][:1]
-    chosen += [u for u in found[1:] if chosen and section(u) == section(chosen[0])][:1]
-    return chosen
+    if not found:
+        return []
+    first = found[0]
+    other = [url for url in found if section(url) != section(first)][:1]
+    same = [url for url in found[1:] if section(url) == section(first)][:1]
+    steps = [("first", [first]), ("other section", other), ("same section", same)]
+    return [(step, url) for step, urls in steps for url in urls]
 
 
 def main():
@@ -174,9 +178,10 @@ def main():
     subprocess.run([builds["after"], "keygen", "--out-dir", keys], check=True, capture_output=True)
     link = Link(mbps, round_trip / 1000, loss / 100)
     results = open(report / f"times-{part}.jsonl", "w")
-    for number, site in enumerate(SITES[part::parts]):
-        chosen = None
-        order = list(builds)[:: 1 if number % 2 else -1]
+    sites, picked = SITES[part::parts], {}
+    for number, site in enumerate(sites + sites):
+        # The second round turns the order around.
+        order = list(builds)[:: 1 if (number + (number >= len(sites))) % 2 else -1]
         for build in order:
             processes = start(builds[build], keys, link, folder)
             try:
@@ -186,7 +191,7 @@ def main():
                     page = open_page(link, url)
                     body = page.pop("body")
                     whole = is_whole(body)
-                    row = dict(site=site, build=build, step=step, url=url, whole=whole, size=len(body), **page)
+                    row = dict(site=site, round=number >= len(sites), build=build, step=step, url=url, whole=whole, size=len(body), **page)
                     print(json.dumps(row), flush=True)
                     print(json.dumps(row), file=results, flush=True)
                     if whole and build == "after":
@@ -196,8 +201,7 @@ def main():
                         if not whole:
                             break
                         # Both builds open the same pages.
-                        chosen = chosen or pick(body, site)
-                        steps = list(zip(("first", "other section", "same section"), chosen))
+                        steps = list(picked.setdefault(site, pick(body, site)))
             finally:
                 for process in processes:
                     process.kill()
