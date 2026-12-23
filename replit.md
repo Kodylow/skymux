@@ -2,7 +2,7 @@
 
 ## Try the demo
 
-Click **Run**. The first run installs Rust 1.89, so it takes longer. When it is ready, Preview shows the SkyMux website on port 5000, with the dashboard at `/flight-deck`.
+Click **Run**. The first run installs Rust, so it takes longer. When it is ready, Preview shows the SkyMux website on port 5000, with the dashboard at `/flight-deck`.
 
 The demo sends traffic over a simulated 600 ms satellite link and freezes a connection now and then, so you can watch SkyMux recover. It does not speed up your own browsing.
 
@@ -11,7 +11,7 @@ The demo sends traffic over a simulated 600 ms satellite link and freezes a conn
 1. In **Tools > Secrets**, set `SKYMUX_AUTH_TOKEN` to the output of `openssl rand -hex 32`.
 2. Publish the project on a Reserved VM. With the token set, a published project starts as a relay.
 3. Open `https://your-app.replit.app/health`. The reply starts with `{"ok":true`.
-4. [Connect your devices](docs/self-hosting.md#4-connect-your-devices) using that address.
+4. [Connect your devices](docs/self-hosting.md#connect-your-devices) using that address.
 
 To run a relay in the workspace instead, also set `SKYMUX_MODE` to `relay-ws`.
 
