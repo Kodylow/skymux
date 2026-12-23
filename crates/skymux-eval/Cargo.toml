@@ -28,3 +28,6 @@ tracing.workspace = true
 bytes.workspace = true
 skymux-client.workspace = true
 skymux-core.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
