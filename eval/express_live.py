@@ -207,6 +207,8 @@ def search(client, body):
         count = " ".join(text.words).lower().count(SEARCH_FOR)
         # Fewer are the heading, or a sentence that says there is nothing.
         verdict = f"shows results ({count} mentions)" if count >= 3 else f"without results ({count})"
+    text = Text(); text.feed(answer.decode("utf-8", "replace")); w = " ".join(text.words)
+    print("DIAG", to, "::", w[:1500], " ... ", w[-1200:])
     return f"search {verdict} in {seconds:.1f} s, {detail.split(':')[0]}"
 
 
@@ -232,7 +234,7 @@ def reasons(log, start):
     """What the relay said since `start`, most frequent first, and where its log now ends."""
     said = log.read_text()
     lines = re.findall(r" (?:DEBUG|WARN) (.*)", said[start:])
-    counted = Counter(lines).most_common(4)
+    counted = Counter(lines).most_common(400)
     return "; ".join(f"{line} (x{n})" if n > 1 else line for line, n in counted), len(said)
 
 
