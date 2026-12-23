@@ -38,6 +38,7 @@
     <LinearLayout
         android:id="@+id/result"
         style="@style/Card"
+        android:layout_marginTop="16dp"
         android:visibility="gone" />
 
     <Button

@@ -61,6 +61,12 @@ final class ScreenTests: XCTestCase {
         XCTAssertTrue(express.offersExpress)
         screens.append(("express", express))
 
+        XCTAssertFalse(express.offersSavedPages)
+        let offline = model(.noInternet)
+        offline.previewSavedPages()
+        XCTAssertTrue(offline.offersSavedPages)
+        screens.append(("saved-pages", offline))
+
         let landed = model(.off)
         landed.previewLastTrip(Trip(minutes: 130, stuckReplaced: 14, ended: Date()))
         screens.append(("last-trip", landed))

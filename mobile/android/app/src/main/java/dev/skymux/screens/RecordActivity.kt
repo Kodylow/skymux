@@ -44,7 +44,7 @@ class RecordActivity : Page() {
         main.removeCallbacks(poll)
         // Android pauses apps in the background, and a paused recording would show losses that
         // never happened.
-        if (!isChangingConfigurations) WifiRecorder.stop()
+        if (!isChangingConfigurations) WifiRecorder.leave()
         super.onStop()
     }
 
@@ -55,7 +55,7 @@ class RecordActivity : Page() {
             when (state) {
                 WifiRecorder.State.Recording -> getString(R.string.record_keep_open)
                 is WifiRecorder.State.Failed -> getString(state.message)
-                is WifiRecorder.State.Finished -> null
+                is WifiRecorder.State.Finished -> verdict(state.recording)
                 WifiRecorder.State.Ready -> getString(R.string.record_intro)
             },
         )
@@ -117,6 +117,16 @@ class RecordActivity : Page() {
     }
 
     private fun row(label: String, value: String) = ValueView(this).apply { set(label, value) }
+
+    /** What the numbers mean for the choice this app offers. */
+    private fun verdict(r: WifiRecording): String? {
+        val gain = r.gainFromSeveral ?: return null
+        return if (gain >= WORTH_BOOSTING) {
+            getString(R.string.record_boost_helps, number(gain))
+        } else {
+            getString(R.string.record_boost_no_gain)
+        }
+    }
 
     private fun rows(r: WifiRecording): List<Pair<Int, String>> = listOf(
         R.string.detail_delay to delay(r),
@@ -182,6 +192,7 @@ class RecordActivity : Page() {
     private companion object {
         const val POLL_MS = 300L
         const val MOST_LISTED = 10
+        const val WORTH_BOOSTING = 1.5
 
         /** In the order of `Step` in the Rust recorder. */
         val STEPS = listOf(

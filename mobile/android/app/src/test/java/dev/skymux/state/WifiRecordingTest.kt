@@ -2,6 +2,7 @@ package dev.skymux.state
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -15,6 +16,15 @@ class WifiRecordingTest {
         )
         val expected = WifiRecording(1766468552000, "Viasat GEO", 612.4, null, 5.8, null, false, listOf(22, 853))
         assertEquals(WifiRecorder.State.Finished(expected), readRecorderAnswer(answer))
+        assertNull(expected.gainFromSeveral)
+    }
+
+    @Test
+    fun `the gain from several connections needs both speeds`() {
+        val slow = WifiRecording(0, null, 612.4, null, 6.0, null, true, emptyList(), oneDownloadMbps = 2.0)
+        assertEquals(3.0, slow.gainFromSeveral!!, 0.001)
+        assertNull(slow.copy(oneDownloadMbps = 0.0).gainFromSeveral)
+        assertNull(slow.copy(downloadMbps = null).gainFromSeveral)
     }
 
     @Test

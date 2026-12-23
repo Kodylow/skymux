@@ -24,6 +24,18 @@ final class ExpressTests: XCTestCase {
         XCTAssertNil(found(""))
     }
 
+    func testFindsSavedPages() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        XCTAssertFalse(Express.hasSavedPages(home: home))
+        let folder = home.appendingPathComponent(".config/skymux/pages")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data().write(to: folder.appendingPathComponent("a.part"))
+        XCTAssertFalse(Express.hasSavedPages(home: home))
+        try Data().write(to: folder.appendingPathComponent("a.page"))
+        XCTAssertTrue(Express.hasSavedPages(home: home))
+    }
+
     func testReadsWhatTheServerOffers() {
         XCTAssertEqual(
             Express.healthURL(server: "wss://relay.example.com:8443/mux")?.absoluteString,
