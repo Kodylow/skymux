@@ -11,7 +11,9 @@ pub const PROTO_MAGIC: &[u8; 4] = b"SKM3";
 /// Frame type (1 byte), stream id (4), payload length (4) and stream offset (8).
 pub const HEADER_LEN: usize = 17;
 pub const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
-pub const MAX_CHUNK_LEN: usize = 64 * 1024;
+/// Most data in one frame. With the header it fills 64 KB, which TLS takes in one write. Any more
+/// would leave a tiny packet after every frame.
+pub const MAX_CHUNK_LEN: usize = 64 * 1024 - HEADER_LEN;
 /// The credit every stream starts with in each direction. Both ends must agree on it.
 pub const DEFAULT_STREAM_WINDOW: u32 = 1024 * 1024;
 
