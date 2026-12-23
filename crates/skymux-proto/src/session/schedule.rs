@@ -100,6 +100,8 @@ pub(super) struct State {
     /// How often such padding may still be sent.
     pub(super) probes: usize,
     pub(super) rescued: u64,
+    /// How often a call began or ended. Odd while one is on.
+    pub(super) call_changes: u64,
 }
 
 impl State {
@@ -125,6 +127,11 @@ impl State {
     pub(super) fn occupied(&self, now: Instant) -> usize {
         let lanes = self.lanes.iter().filter(|l| !l.is_late(now));
         lanes.map(|l| l.in_flight).sum()
+    }
+
+    pub(super) fn tell_of_call(&mut self) {
+        self.control.push_back(Frame::call(self.call_changes));
+        self.wake(1);
     }
 
     pub(super) fn start_probe(&mut self) {
@@ -213,10 +220,16 @@ impl State {
         let others = self.lanes.iter().filter(|l| l.id != lane);
         let silent = others.filter_map(|l| l.silent_at);
         let silent = silent.filter(|at| *at > now).min();
-        [late, silent, self.lanes.get(lane).and_then(|l| l.report_at)]
-            .into_iter()
-            .flatten()
-            .min()
+        let paced = self.link.next_piece_at().filter(|at| waiting && *at > now);
+        [
+            paced,
+            late,
+            silent,
+            self.lanes.get(lane).and_then(|l| l.report_at),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Records that a counted frame goes out on `lane`, and adds it to `out`.
@@ -339,7 +352,7 @@ impl State {
                 self.link.round_full = true;
                 return self.second_copy(lane, now);
             }
-            if self.yields(lane, now) {
+            if self.link.next_piece_at().is_some_and(|at| at > now) || self.yields(lane, now) {
                 return None;
             }
             if let Some(id) = self.new_piece(level, now, fair, max) {
@@ -402,6 +415,7 @@ impl State {
             } else {
                 continue;
             };
+            self.link.sends_piece(HEADER_LEN + frame.payload.len(), now);
             stream.in_flight += 1;
             stream.last_sent = now;
             stream.changed.notify_waiters();

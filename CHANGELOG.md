@@ -40,6 +40,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Faster
 
+- **A call no longer suffers from a download on the same Android phone.** SkyMux notices a call and
+  leaves room for it in both directions. On a simulated satellite link with a download running, the
+  call's added delay fell from about 200 ms to under 10 ms, and downloads slowed by about a fifth
+  while it lasted.
 - **The next Express page of a site costs less.** SkyMux remembers pieces of the site's recent pages
   for up to an hour, in memory only, and the relay skips the ones you already have.
 - **Pages keep their share of busy Wi-Fi.** When someone else on the same home, hotel or cafe Wi-Fi

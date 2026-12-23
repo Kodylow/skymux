@@ -8,7 +8,8 @@
 //! - **DNS** is answered on this phone. Each name gets a placeholder address, so a lookup costs
 //!   no round trip and the relay resolves the name where the internet is fast.
 //! - **UDP**, such as calls, leaves directly, because the relay carries only TCP. The exception
-//!   is QUIC while the relay is in use: it is refused, and apps fall back to TCP at once.
+//!   is QUIC while the relay is in use: it is refused, and apps fall back to TCP at once. While a
+//!   call is on, everything the relay carries leaves room for it.
 //!
 //! IPv6 is not handled: the VPN has no IPv6 address, so Android blocks it and apps use IPv4.
 #![cfg(unix)]

@@ -19,7 +19,7 @@ pub mod recorder;
 pub mod saved;
 
 pub use app_stream::AppStream;
-pub use app_traffic::AppTraffic;
+pub use app_traffic::{AppTraffic, Call};
 pub use auth::ProxyAuth;
 pub use config::{
     ClientListenConfig, ExpressLoader, DEFAULT_CONTROL_HEADER_TIMEOUT,
