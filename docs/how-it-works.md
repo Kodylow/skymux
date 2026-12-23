@@ -69,7 +69,9 @@ Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address
 - An address that may hold a secret, such as a password reset link, opens directly and the relay never sees it. SkyMux recognizes these by field names and by long random text in the address, so it can miss one. Don't open private links in Express.
 - If the local proxy has a password, as it does with `--lan-share`, Express pages do not open.
 - Scripts never run on your device. If a page shows little without them, the relay can run them first and send you the result. That needs a browser on the relay: see [Self-hosting](self-hosting.md#pages-that-need-scripts). Without one, such a page opens directly.
-- Expect to read, not to use an app. Search boxes, forms, video and anything that needs you to sign in work only on the full page.
+- You can search a site from its Express page, in the box under the bar. The relay can read what you search for, as it can read the answer. Something that looks like an email address or a card number goes straight to the site instead.
+- Other forms do nothing here, and each says so. That covers signing in, paying, and any form that asks for a password, an email address or a phone number. A page that is mainly for signing in opens directly. SkyMux recognizes these by names, so think before you type something private into a search.
+- Expect to read, not to use an app. Video and anything that needs you to sign in work only on the full page.
 - The relay keeps a page in memory while it is being sent and for 30 seconds after, so that a dropped connection can pick up where it stopped. It does not log the address, and writes no page to disk. A browser on the relay uses a temporary folder of its own, which is deleted with it a few seconds later.
 
 A [test version](sealed-express.md) loads these pages inside a sealed part of a server, where not even its owner can read them.

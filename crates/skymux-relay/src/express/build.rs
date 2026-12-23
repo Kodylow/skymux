@@ -163,7 +163,7 @@ pub(super) async fn readable_page(
     loader: &Loader,
 ) -> Option<Page> {
     let (address, body) = (url.clone(), resp.body.clone());
-    let plain = on_cpu(move || html::simplify(&body, &content_type, &address)).await??;
+    let mut plain = on_cpu(move || html::simplify(&body, &content_type, &address)).await??;
     let program = loader.origin.config.express_browser.clone();
     let Some(program) = program.filter(|_| plain.wants_scripts()) else {
         return (!plain.needs_scripts()).then_some(plain);
@@ -184,7 +184,10 @@ pub(super) async fn readable_page(
     let after = finished.as_ref().map(|page| page.text().all);
     debug!("scripts took a page from {before} characters to {after:?}");
     match finished {
-        Some(page) if page.text().all >= plain.text().all && !page.is_empty() => Some(page),
+        Some(mut page) if page.text().all >= plain.text().all && !page.is_empty() => {
+            page.keep_search_of(&mut plain);
+            Some(page)
+        }
         _ => (!plain.needs_scripts()).then_some(plain),
     }
 }

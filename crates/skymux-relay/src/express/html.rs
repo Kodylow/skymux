@@ -100,6 +100,11 @@ impl Page {
         self.forms.has_password && text.prose < MIN_PROSE_CHARS && text.all < INDEX_CHARS
     }
 
+    /// Call this on a page whose scripts have run, with the page as it was before.
+    pub(super) fn keep_search_of(&mut self, earlier: &mut Self) {
+        self.forms.take_described(&mut earlier.forms);
+    }
+
     /// Turn on the page's searches. What this adds is not part of the page's own text.
     pub(super) fn finish_forms(&mut self) {
         self.html = self.forms.finish(&self.html, &self.address);

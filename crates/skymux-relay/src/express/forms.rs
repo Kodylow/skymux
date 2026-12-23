@@ -83,6 +83,8 @@ pub(super) type OpenForm = Rc<Cell<Option<usize>>>;
 /// The forms of one page, in order.
 pub(super) struct Forms {
     found: Vec<Form>,
+    /// The search that the page describes for search engines, for pages without a usable form.
+    described: Option<Form>,
     /// Marks places to fill in once a form has been seen whole. No page can hold its own mark.
     mark: String,
     /// Whether the page has a place for a password.
@@ -108,9 +110,15 @@ impl Forms {
     pub(super) fn new(source: &str) -> Self {
         Self {
             found: Vec::new(),
+            described: described_search(source),
             mark: format!("skymux-{:x}", piece_id(source.as_bytes())),
             has_password: false,
         }
+    }
+
+    /// Use the search that an earlier copy of the page describes. Running its scripts loses that.
+    pub(super) fn take_described(&mut self, earlier: &mut Self) {
+        self.described = self.described.take().or(earlier.described.take());
     }
 
     /// Where a search box of the relay's own goes, if the page has a search.
@@ -223,10 +231,8 @@ impl Forms {
     /// Fill in the marks, now that every form is known. `address` is the page's own.
     pub(super) fn finish(&self, html: &[u8], address: &Url) -> Vec<u8> {
         let mut html = String::from_utf8_lossy(html).into_owned();
-        let search = self
-            .found
-            .iter()
-            .find_map(|form| Some((form, form.works()?)));
+        let mut forms = self.found.iter().chain(&self.described);
+        let search = forms.find_map(|form| Some((form, form.works()?)));
         let search = search.map(|(form, (action, field))| search_box(form, action, field));
         html = html.replacen(&self.search_mark(), &search.unwrap_or_default(), 1);
         let mut notes = 0;
@@ -249,6 +255,29 @@ impl Forms {
         }
         html.into_bytes()
     }
+}
+
+/// The search in a page's `SearchAction`, such as
+/// `"urlTemplate": "https://a.example/search?q={search_term_string}"`.
+fn described_search(source: &str) -> Option<Form> {
+    let (before, after) = source.split_once("={search_term")?;
+    let (_, after) = after.split_once('}')?;
+    let start = before.rfind(['"', '\''])? + 1;
+    let after = after.split(['"', '\'']).next()?;
+    let template = format!("{}=skymux-words{after}", &before[start..]);
+    let mut action = Url::parse(&template.replace("\\/", "/").replace("&amp;", "&")).ok()?;
+    let fields: Vec<_> = action.query_pairs().into_owned().collect();
+    let (words, hidden): (Vec<_>, Vec<_>) = fields.into_iter().partition(|f| f.1 == "skymux-words");
+    let (field, _) = words.into_iter().next()?;
+    action.set_query(None);
+    let is_web = matches!(action.scheme(), "http" | "https");
+    is_web.then_some(Form {
+        action: Some(action),
+        is_search: true,
+        is_personal: false,
+        field: Some(field),
+        hidden,
+    })
 }
 
 /// Under a form that does not work here.
@@ -330,6 +359,29 @@ mod tests {
         );
         let field = "<input type=\"hidden\" name=\"lang\" value=\"a&quot;b&amp;c\">";
         assert!(html.contains(field), "{html}");
+    }
+
+    #[test]
+    fn a_search_that_the_page_only_describes_works() {
+        let html = body(
+            r#"<script type="application/ld+json">{"potentialAction":{"@type":"SearchAction","target":
+            {"urlTemplate":"https:\/\/shop.example\/find?in=all&words={search_term_string}"},
+            "query-input":"required name=search_term_string"}}</script>"#,
+        );
+        for field in [
+            "name=\"url\" value=\"https://shop.example/find\"",
+            "name=\"in\" value=\"all\"",
+            "type=\"search\" name=\"words\"",
+        ] {
+            assert!(html.contains(field), "{field} in {html}");
+        }
+        for other in [
+            "\"/search/{search_term_string}\"",
+            "\"app:x?q={search_term_string}\"",
+            "={search_term",
+        ] {
+            assert!(!body(&format!("<script>{other}</script>")).contains("/find"));
+        }
     }
 
     #[test]
