@@ -100,7 +100,7 @@ impl MuxStream {
     pub async fn send_rst(&mut self) {
         if !self.closed {
             self.closed = true;
-            self.carrier.streams.lock().await.remove(&self.stream_id);
+            self.carrier.remove_stream(self.stream_id).await;
             let _ = self
                 .carrier
                 .send_frame(
@@ -118,7 +118,7 @@ impl Drop for MuxStream {
             let carrier = self.carrier.clone();
             let sid = self.stream_id;
             tokio::spawn(async move {
-                carrier.streams.lock().await.remove(&sid);
+                carrier.remove_stream(sid).await;
                 let _ = carrier
                     .send_frame(Frame::new(FrameType::Rst, sid, Bytes::new()), true)
                     .await;

@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use anyhow::{anyhow, Result};
 use skymux_proto::Frame;
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex, MutexGuard};
 
 use crate::metrics::CarrierSnapshot;
 use crate::stream::StreamEvent;
@@ -49,6 +49,8 @@ pub struct Carrier {
     pub(crate) priority_scheduling: bool,
     pub(crate) streams: Mutex<HashMap<u32, StreamEntry>>,
     pub(crate) load: Mutex<LoadState>,
+    /// Traffic counted since the last [`Carrier::settle_load`].
+    pub(crate) unsettled_bytes: AtomicU64,
     pub(crate) bytes_tx: Arc<AtomicU64>,
     pub(crate) bytes_rx: Arc<AtomicU64>,
     pub(crate) cancel_tx: Mutex<Option<oneshot::Sender<()>>>,
@@ -63,21 +65,41 @@ impl Carrier {
         self.alive.load(Ordering::Relaxed) && self.healthy.load(Ordering::Relaxed)
     }
 
-    pub(crate) async fn record_load(&self, n: usize) {
+    /// Counts `n` bytes of traffic without touching the clock or the load lock.
+    fn count_traffic(&self, n: usize) {
+        self.unsettled_bytes.fetch_add(n as u64, Ordering::Relaxed);
+    }
+
+    /// Moves counted traffic into the decaying load. The reader and writer call this once per
+    /// batch of frames, because doing it per frame dominates the cost of small frames.
+    pub(crate) async fn settle_load(&self) -> MutexGuard<'_, LoadState> {
         let mut st = self.load.lock().await;
         let now = Instant::now();
         let dt = now.duration_since(st.ts).as_secs_f64();
-        if dt > 0.0 {
-            st.bytes *= 0.35_f64.powf(dt);
-            st.ts = now;
+        st.bytes *= 0.35_f64.powf(dt);
+        st.bytes += self.unsettled_bytes.swap(0, Ordering::Relaxed) as f64;
+        st.ts = now;
+        st
+    }
+
+    pub(crate) fn count_received(&self, n: usize) {
+        self.bytes_rx.fetch_add(n as u64, Ordering::Relaxed);
+        self.count_traffic(n);
+    }
+
+    /// Forgets a stream, and stops counting it as an unanswered open if no data ever came back.
+    pub(crate) async fn remove_stream(&self, stream_id: u32) {
+        let removed = self.streams.lock().await.remove(&stream_id);
+        if removed.is_some_and(|entry| !entry.got_first_byte) {
+            let _ = self
+                .inflight_opens
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_sub(1));
         }
-        st.bytes += n as f64;
     }
 
     pub(crate) async fn current_load(&self) -> (f64, f64) {
-        let st = self.load.lock().await;
-        let dt = Instant::now().duration_since(st.ts).as_secs_f64();
-        (st.bytes * 0.35_f64.powf(dt), st.ewma_rtt_ms)
+        let st = self.settle_load().await;
+        (st.bytes, st.ewma_rtt_ms)
     }
 
     pub async fn send_frame(&self, frame: Frame, high_priority: bool) -> Result<()> {
@@ -85,7 +107,7 @@ impl Carrier {
             return Err(anyhow!("carrier {} is closed", self.id));
         }
         let n = frame.payload.len() + skymux_proto::HEADER_LEN;
-        self.record_load(n).await;
+        self.count_traffic(n);
         self.bytes_tx.fetch_add(n as u64, Ordering::Relaxed);
         let tx = if self.priority_scheduling && high_priority {
             &self.hi_tx

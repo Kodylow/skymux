@@ -1,10 +1,10 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{anyhow, Result};
-use skymux_proto::{read_frame, write_frame, Frame, FrameType};
+use skymux_proto::{write_frames, Frame, FrameReader, FrameType, MAX_CHUNK_LEN};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot, Mutex};
 
@@ -12,6 +12,8 @@ use crate::carrier::{Carrier, LoadState};
 use crate::stream::StreamEvent;
 
 use super::CarrierPool;
+
+const MAX_BATCH_FRAMES: usize = 64;
 
 impl CarrierPool {
     pub(super) async fn run_carrier_io<S>(
@@ -24,9 +26,8 @@ impl CarrierPool {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let (rd, wr) = tokio::io::split(stream);
-        let mut rd = tokio::io::BufReader::with_capacity(256 * 1024, rd);
-        let mut wr = tokio::io::BufWriter::with_capacity(256 * 1024, wr);
+        let (rd, mut wr) = tokio::io::split(stream);
+        let mut rd = FrameReader::new(rd);
         wr.write_all(skymux_proto::PROTO_MAGIC).await?;
         wr.flush().await?;
 
@@ -53,6 +54,7 @@ impl CarrierPool {
                 pending_ping_sent: None,
                 congestion_control,
             }),
+            unsettled_bytes: AtomicU64::new(0),
             bytes_tx: self.bytes_tx.clone(),
             bytes_rx: self.bytes_rx.clone(),
             cancel_tx: Mutex::new(Some(cancel_tx)),
@@ -61,7 +63,9 @@ impl CarrierPool {
         self.register(carrier.clone()).await;
 
         let prio = self.config.priority_scheduling;
+        let c_wr = carrier.clone();
         let writer_task = tokio::spawn(async move {
+            let mut batch = Vec::with_capacity(MAX_BATCH_FRAMES);
             loop {
                 let frame = if prio {
                     // Strict biased priority: hi_rx is bounded to control + first 8 KiB per stream,
@@ -80,44 +84,41 @@ impl CarrierPool {
                         else => break,
                     }
                 };
-                if write_frame(&mut wr, &frame).await.is_err() {
-                    break;
-                }
-                // Drain any immediately queued frames into BufWriter before flushing
-                let mut coalesced = 0;
-                while coalesced < 32 {
+                // Send whatever else is already queued along with it, up to a size that a frame
+                // arriving on hi_rx meanwhile can afford to wait for.
+                let mut batch_len = frame.payload.len();
+                batch.push(frame);
+                while batch_len < MAX_CHUNK_LEN && batch.len() < MAX_BATCH_FRAMES {
                     let next = if prio {
-                        hi_rx.try_recv().ok().or_else(|| lo_rx.try_recv().ok())
+                        hi_rx.try_recv().or_else(|_| lo_rx.try_recv())
                     } else {
-                        lo_rx.try_recv().ok().or_else(|| hi_rx.try_recv().ok())
+                        lo_rx.try_recv().or_else(|_| hi_rx.try_recv())
                     };
-                    match next {
-                        Some(nf) => {
-                            if write_frame(&mut wr, &nf).await.is_err() {
-                                return;
-                            }
-                            coalesced += 1;
-                        }
-                        None => break,
-                    }
+                    let Ok(next) = next else { break };
+                    batch_len += next.payload.len();
+                    batch.push(next);
                 }
-                if wr.flush().await.is_err() {
+                if write_frames(&mut wr, &batch).await.is_err() || wr.flush().await.is_err() {
                     break;
                 }
+                batch.clear();
+                drop(c_wr.settle_load().await);
             }
         });
 
         let c_rd = carrier.clone();
         let clock = self.started_at;
         let reader_fut = async move {
+            let mut unsettled = 0;
             loop {
-                let frame = read_frame(&mut rd).await?;
+                let frame = rd.read_frame().await?;
                 let n = frame.payload.len() + skymux_proto::HEADER_LEN;
-                c_rd.record_load(n).await;
-                c_rd.bytes_rx.fetch_add(n as u64, Ordering::Relaxed);
-                {
-                    let mut st = c_rd.load.lock().await;
-                    st.last_rx = Instant::now();
+                c_rd.count_received(n);
+                unsettled += n;
+                if unsettled >= MAX_CHUNK_LEN || !rd.has_buffered_frame() {
+                    unsettled = 0;
+                    let mut st = c_rd.settle_load().await;
+                    st.last_rx = st.ts;
                 }
 
                 match frame.frame_type {

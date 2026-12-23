@@ -5,6 +5,7 @@ mod pool;
 mod redaction;
 pub mod spki;
 mod stream;
+mod ws_io;
 
 pub use carrier::Carrier;
 pub use config::{validate_ws_transport_security, PoolConfig};

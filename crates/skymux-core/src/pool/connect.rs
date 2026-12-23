@@ -13,22 +13,26 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use futures_util::stream::FuturesUnordered;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use skymux_proto::tune_tcp_stream;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::BufReader;
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, Uri};
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::MaybeTlsStream;
 use zeroize::Zeroize;
 
 use crate::config::{is_plaintext_ws_url, is_ws_url, validate_ws_transport_security};
 
+use crate::ws_io::WsIo;
+
 use super::CarrierPool;
 
+/// Read-ahead between the socket and the decoder above it. Without it, tungstenite makes one system
+/// call per 4 KiB, and rustls about one per 16 KiB record.
+const SOCKET_READ_BUFFER: usize = 256 * 1024;
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 const TCP_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
@@ -39,6 +43,8 @@ const REPEAT_STAGGER: Duration = Duration::from_secs(2);
 const MAX_ADDRESSES: usize = 4;
 const MAX_TCP_ATTEMPTS: usize = 6;
 
+type Socket = BufReader<TcpStream>;
+
 /// A connected transport that is not carrying frames yet.
 pub(super) struct Link {
     io: LinkIo,
@@ -47,8 +53,8 @@ pub(super) struct Link {
 }
 
 enum LinkIo {
-    Tls(Box<TlsStream<TcpStream>>),
-    Ws(Box<WebSocketStream<MaybeTlsStream<TcpStream>>>),
+    Tls(Box<TlsStream<Socket>>),
+    Ws(Box<WsIo<MaybeTlsStream<Socket>>>),
 }
 
 /// Relay addresses remembered between dials.
@@ -114,7 +120,7 @@ impl CarrierPool {
         .await
         .context("WebSocket handshake timed out")??;
         Ok(Link {
-            io: LinkIo::Ws(Box::new(ws)),
+            io: LinkIo::Ws(Box::new(WsIo::new(ws))),
             // TCP, TLS 1.3 and the HTTP upgrade take one round trip each.
             rtt_ms: rtt_estimate(t0, if plaintext { 2 } else { 3 }),
             congestion_control: "wss-tls13".to_string(),
@@ -123,7 +129,7 @@ impl CarrierPool {
 
     /// Connect to `target` (`host:port`), returning the tuned socket, its congestion
     /// control, and when dialing began (name lookup excluded).
-    async fn dial_tcp(&self, target: &str) -> Result<(TcpStream, String, Instant)> {
+    async fn dial_tcp(&self, target: &str) -> Result<(Socket, String, Instant)> {
         let (addrs, proven) = self.relay_addrs(target).await?;
         let t0 = Instant::now();
         let raced = tokio::time::timeout(
@@ -151,6 +157,7 @@ impl CarrierPool {
         }
         drop(known);
         let tune = tune_tcp_stream(&tcp, self.config.mss);
+        let tcp = BufReader::with_capacity(SOCKET_READ_BUFFER, tcp);
         Ok((tcp, tune.congestion_control, t0))
     }
 
@@ -182,53 +189,16 @@ impl CarrierPool {
             rtt_ms,
             congestion_control,
         } = link;
-        let ws = match io {
+        match io {
             LinkIo::Tls(tls) => {
-                return self
-                    .run_carrier_io(idx, *tls, rtt_ms, congestion_control)
-                    .await;
-            }
-            LinkIo::Ws(ws) => *ws,
-        };
-        let (mut ws_tx, mut ws_rx) = ws.split();
-        let (client_io, bridge_io) = tokio::io::duplex(512 * 1024);
-        let (mut b_rd, mut b_wr) = tokio::io::split(bridge_io);
-        let pump_out = tokio::spawn(async move {
-            let mut buf = vec![0u8; 64 * 1024];
-            while let Ok(n) = b_rd.read(&mut buf).await {
-                if n == 0 {
-                    let _ = ws_tx.send(Message::Close(None)).await;
-                    break;
-                }
-                if ws_tx
-                    .send(Message::Binary(buf[..n].to_vec()))
+                self.run_carrier_io(idx, *tls, rtt_ms, congestion_control)
                     .await
-                    .is_err()
-                {
-                    break;
-                }
             }
-        });
-        let pump_in = tokio::spawn(async move {
-            while let Some(Ok(msg)) = ws_rx.next().await {
-                match msg {
-                    Message::Binary(data) => {
-                        if b_wr.write_all(&data).await.is_err() {
-                            break;
-                        }
-                    }
-                    Message::Close(_) => break,
-                    _ => {}
-                }
+            LinkIo::Ws(ws) => {
+                self.run_carrier_io(idx, *ws, rtt_ms, congestion_control)
+                    .await
             }
-            let _ = b_wr.shutdown().await;
-        });
-        let res = self
-            .run_carrier_io(idx, client_io, rtt_ms, congestion_control)
-            .await;
-        pump_out.abort();
-        pump_in.abort();
-        res
+        }
     }
 }
 
