@@ -24,10 +24,10 @@ pub(super) fn page_head(host: &str) -> String {
     )
 }
 const CUT_SHORT: &str = "<p style=\"padding:12px 16px;font:15px/1.4 system-ui;background:#fff1d9;\
-    color:#0f1b2d\">The connection dropped before the rest of this page arrived. \
+    color:#102742\">The connection dropped before the rest of this page arrived. \
     Reload to try again.</p>";
 
-const LINK: &str = "style=\"color:#0b7268;text-decoration:underline\"";
+const LINK: &str = "style=\"color:#102742;text-decoration:underline\"";
 
 pub(super) fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -65,7 +65,7 @@ pub(super) fn describe_age(age: Duration) -> String {
 fn bar(url: &Url, start: &str, end: &str) -> String {
     let full = escape(url.as_str());
     format!(
-        "<p style=\"margin:0;padding:12px 16px;font:15px/1.4 system-ui;background:#ddf3ef;color:#0f1b2d\">\
+        "<p style=\"margin:0;padding:12px 16px;font:15px/1.4 system-ui;background:#f0e8d6;color:#102742\">\
          {start} <a {LINK} href=\"{full}\">Open the full page</a>{end}</p>"
     )
 }
@@ -91,7 +91,7 @@ pub(super) fn notice(text: &str, link: Option<(&str, &str)>) -> String {
     });
     format!(
         "<p style=\"position:fixed;z-index:2147483647;left:0;right:0;bottom:0;margin:0;padding:12px 16px;\
-         font:15px/1.4 system-ui;background:#fff1d9;color:#0f1b2d\">{text}{link}</p>"
+         font:15px/1.4 system-ui;background:#fff1d9;color:#102742\">{text}{link}</p>"
     )
 }
 

@@ -140,7 +140,7 @@ impl HttpResponse {
     /// A failed write means the client left, so there is nobody to tell.
     pub(crate) async fn write(self, tcp: &mut TcpStream, is_head: bool) {
         let csp = if self.content_type.starts_with("text/html") {
-            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         } else {
             "default-src 'none'; frame-ancestors 'none'"
         };

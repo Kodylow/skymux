@@ -21,7 +21,7 @@ async fn page(path: &str) -> String {
 }
 
 #[tokio::test]
-async fn pages_fit_in_the_first_round_trip_with_only_local_visual_enhancements() {
+async fn pages_fit_in_the_first_round_trip_and_load_only_the_poster_and_font() {
     for path in ["/landing", "/pricing", "/checkout/success"] {
         let html = page(path).await;
         let budget = if path == "/landing" {
@@ -34,19 +34,12 @@ async fn pages_fit_in_the_first_round_trip_with_only_local_visual_enhancements()
             "{path} is {} bytes, over the {budget} budget",
             html.len()
         );
-        // Only the optional poster and non-blocking styles may load separately.
-        // Keep scripts inline so downloads never wait for a second request.
-        let style = if path == "/landing" {
-            "/alpine.css"
-        } else {
-            "/ticket.css"
-        };
-        let mut rest = html
-            .replace(&format!(r#"<link rel="stylesheet" href="{style}" media="print" onload="this.media='all'">"#), "")
-            .replace(&format!(r#"<noscript><link rel="stylesheet" href="{style}"></noscript>"#), "");
-        if path == "/landing" {
-            rest = rest.replacen(r#"<img src="/alpine.webp""#, "", 1);
-        }
+        // Only the poster and the font load separately. The page reads without either.
+        let rest = html.replacen(r#"<img src="/alpine.webp""#, "", 1).replacen(
+            r#"url("/archivo.woff2")"#,
+            "",
+            1,
+        );
         for loads_a_file in [
             "<script src",
             "<img",

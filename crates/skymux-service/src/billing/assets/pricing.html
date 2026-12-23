@@ -5,95 +5,61 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SkyMux pricing</title>
 <meta name="description" content="SkyMux is free. Boost costs $4.99 for 24 hours or $14.99 a month, or nothing on your own server.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23102742' d='M1 5L31 3L17 30L15 17L5 19L11 14Z'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ef5429' d='M1 5L31 3L17 30L15 17L5 19L11 14Z'/%3E%3C/svg%3E">
 <style>
-:root{color-scheme:light dark;--bg:#FAF6EB;--surface:#fdfbf4;--surface-2:#F3ECDB;--ink:#102742;--ink-muted:#3D4E66;--line:#D6CDB9;--control-line:#647187;--accent:#B93A14;--on-accent:#fff;--accent-soft:#FBD9CB;--caution:#8a5200;--caution-soft:#fff1d9;--danger:#b3261e;--danger-soft:#fce8e6}
-@media(prefers-color-scheme:dark){:root{--bg:#102742;--surface:#1B3A5F;--surface-2:#263F5D;--ink:#FAF6EB;--ink-muted:#C9D8E6;--line:#47617F;--control-line:#7285a0;--accent:#FF986F;--on-accent:#102742;--accent-soft:#533429;--caution:#fbbf24;--caution-soft:#33270f;--danger:#fca5a5;--danger-soft:#3a1a1e}}
-*{box-sizing:border-box}
-[hidden]{display:none!important}
-body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.5rem system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-a{color:var(--accent)}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-h1,h2,p,ul,ol{margin:0}
-h2{font-size:1.25rem;line-height:1.625rem;font-weight:600}
-.muted{color:var(--ink-muted)}
-.small{font-size:.875rem;line-height:1.25rem}
-.brand{display:flex;align-items:center;gap:8px;min-height:44px;font-size:1.25rem;font-weight:700;color:var(--ink);text-decoration:none}
-.brand svg{width:24px;fill:var(--accent)}
-.btn{display:flex;align-items:center;justify-content:center;width:100%;min-height:52px;padding:8px 16px;border:0;border-radius:12px;font:inherit;font-weight:600;text-align:center;text-decoration:none;cursor:pointer;background:var(--surface-2);color:var(--ink)}
-.btn.main{background:var(--accent);color:var(--on-accent)}
-.btn:hover{text-decoration:underline}
-.btn[aria-busy=true]{cursor:wait}
-.card{background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:24px}
-.msg{border-radius:12px;padding:12px 16px}
-.msg.good{background:var(--accent-soft)}.msg.warn{background:var(--caution-soft)}.msg.bad{background:var(--danger-soft)}
-.code{font:1rem/1.5rem ui-monospace,SFMono-Regular,Menlo,monospace}
-summary{cursor:pointer;font-weight:600;padding:12px 0}
-.wrap{max-width:1080px;margin:0 auto;padding:0 24px 48px}
-header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;min-height:72px}
-header>a:last-child{display:flex;align-items:center;min-height:44px}
-h1{font-size:2.5rem;line-height:2.75rem;letter-spacing:-.02em;margin:24px 0 16px;text-wrap:balance}
-.lead{max-width:640px;font-size:1.125rem;line-height:1.75rem}
-#note{margin-top:24px}
-.plans{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:32px 0 16px}
-.plan{display:flex;flex-direction:column}
-.plan ul{padding-left:20px;margin:16px 0 24px;flex:1}
-.plan li+li{margin-top:8px}
-.price{margin-top:8px}.price b{font-size:2.5rem;line-height:3rem;letter-spacing:-.02em}
-section{border-top:1px solid var(--line);margin-top:48px;padding-top:32px}
-section details{border-bottom:1px solid var(--line)}
-section details p,section details pre{padding-bottom:16px;max-width:680px}
-form{display:flex;gap:8px;margin:8px 0;max-width:680px}
-label{font-weight:600}
-input{flex:1;min-width:0;min-height:52px;padding:0 12px;border:1px solid var(--control-line);border-radius:12px;background:var(--surface-2);color:var(--ink)}
-::placeholder{color:var(--ink-muted);opacity:1}
-form .btn{width:auto}
-pre{margin:0;overflow-x:auto;font:.875rem/1.25rem ui-monospace,SFMono-Regular,Menlo,monospace}
-@media(max-width:800px){.plans{grid-template-columns:1fr}.plan.pass{order:-1}}
-@media(max-width:480px){h1{font-size:2.125rem;line-height:2.5rem}form{flex-direction:column}form .btn{width:100%}input{flex:none}}
+/* Shared by every page on the site. Each page carries a copy so it needs one request on slow Wi-Fi. */
+@font-face{font-family:Archivo;font-weight:100 900;font-display:swap;src:url("/archivo.woff2") format("woff2")}
+:root{color-scheme:light dark;--bg:#faf6eb;--soft:#f0e8d6;--field:#fffdf7;--ink:#102742;--muted:#3d4e66;--edge:#647187;--main:#ef5429;--on-main:#08192c;--warn:#fff1d9;--bad:#fce8e6;--danger:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#102742;--soft:#1b3a5f;--field:#102742;--ink:#faf6eb;--muted:#c9d8e6;--edge:#8499b3;--warn:#4a3a16;--bad:#4b262c;--danger:#ffb4ab}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.5 Archivo,system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+a{color:inherit;text-underline-offset:.2em}:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+h1,h2,h3,p,ul,ol{margin:0}h1{font-size:clamp(2.25rem,5vw,3.75rem);line-height:1.05;font-weight:800;letter-spacing:-.035em;text-wrap:balance}
+h2{font-size:1.5rem;line-height:1.25;font-weight:750;letter-spacing:-.02em}
+.muted{color:var(--muted)}
+.wrap{max-width:1120px;margin:0 auto;padding:0 24px 64px}
+header,nav{display:flex;align-items:center}header{justify-content:space-between;min-height:72px}nav{gap:16px}nav a,.brand{display:flex;align-items:center;min-height:44px;text-decoration:none;font-weight:650}nav a:hover{text-decoration:underline}
+.brand{gap:10px;font-size:1.5rem;font-weight:800;letter-spacing:-.04em}svg{width:24px;height:24px;fill:currentColor;flex:none}nav svg{margin:0 10px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:52px;padding:8px 24px;border:0;border-radius:10px;font:inherit;font-weight:700;text-align:center;text-decoration:none;cursor:pointer;background:var(--soft);color:var(--ink)}
+.btn:hover{text-decoration:underline}.btn.main{background:var(--main);color:var(--on-main)}.btn[aria-busy=true]{cursor:wait}
+summary{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:48px;font-weight:650;cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary::after{content:"+";font-size:1.5rem;font-weight:400}details[open]>summary::after{content:"\2212"}summary:hover{text-decoration:underline}details>p{color:var(--muted);padding-bottom:16px}
+.qa{margin-top:64px}.qa h2{margin-bottom:8px}
+footer{display:flex;flex-wrap:wrap;gap:0 24px;margin-top:48px}footer a{display:flex;align-items:center;min-height:44px}
+main{padding-top:24px}.lead{font-size:1.25rem;margin:12px 0 32px}
+.plans{display:grid;grid-template-columns:1fr 1fr;gap:24px}.plan{background:var(--soft);border-radius:12px;padding:32px}.plan .btn{width:100%;margin-top:24px}.plan .btn:not(.main){background:var(--field)}
+.price b{margin-right:8px;font-size:3.5rem;line-height:1.2;font-weight:800;letter-spacing:-.04em}
+.msg{border-radius:10px;padding:12px 16px;margin-top:16px}.warn{background:var(--warn)}.bad{background:var(--bad)}
+#have{margin-top:48px}label{font-weight:650}.line{display:flex;gap:8px;margin:8px 0}
+input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--edge);border-radius:10px;background:var(--field);color:var(--ink);font:1rem ui-monospace,SFMono-Regular,Menlo,monospace}::placeholder{color:var(--muted);opacity:1}
+#codeSays{min-height:1.5rem}#cancel{margin-top:8px;color:var(--danger)}
+@media(max-width:767px){.plans{grid-template-columns:1fr;gap:16px}.plan{padding:24px}.qa{margin-top:40px}}
 </style>
-<link rel="stylesheet" href="/ticket.css" media="print" onload="this.media='all'">
-<noscript><link rel="stylesheet" href="/ticket.css"></noscript>
 </head>
 <body>
 <div class="wrap">
-<header><a class="brand" href="/"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M1 5L31 3L17 30L15 17L5 19L11 14Z"/></svg>SkyMux</a><a href="/#download">Download</a></header>
+<header><a class="brand" href="/"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M1 5L31 3L17 30L15 17L5 19L11 14Z"/></svg>SkyMux</a>
+<nav aria-label="Main"><a href="/pricing">Pricing</a><a href="https://github.com/Kodylow/skymux" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg></a></nav></header>
 <main>
-<h1>Free to use. Pay only for Boost.</h1>
-<p class="lead muted">Boost sends your traffic over eight connections through a SkyMux server. If one freezes, the others carry on.</p>
-<div id="note" class="msg" role="status" hidden></div>
-
+<h1>Pricing</h1>
+<p class="lead muted">The <a href="/">SkyMux app</a> is free. Boost is a paid option that uses several connections at once, so one stall does not stop a page.</p>
 <div class="plans">
-  <div class="card plan"><h2>SkyMux</h2><p class="price"><b>Free</b></p>
-    <ul><li>Retries slow connections early</li><li>Remembers site addresses</li><li>No time limit</li></ul>
-    <a class="btn" href="/#download">Download free</a></div>
-  <div class="card plan pass"><h2>Flight Pass</h2><p class="price"><b id="p-flight_pass">$4.99</b> <span class="muted">for 24 hours</span></p>
-    <ul><li>SkyMux with Boost</li><li>The 24 hours start when you pay</li><li>One payment. It does not renew</li></ul>
-    <button class="btn main" data-tier="flight_pass">Get Flight Pass</button></div>
-  <div class="card plan"><h2>Monthly</h2><p class="price"><b id="p-pro">$14.99</b> <span class="muted">a month</span></p>
-    <ul><li>SkyMux with Boost on every flight</li><li>Costs less if you fly <span id="days">4</span> or more days a month</li><li>Renews every month until you cancel, on this page</li></ul>
-    <button class="btn" data-tier="pro">Get Monthly</button></div>
+<div class="plan"><h2>Flight Pass</h2><p class="price"><b id="p-flight_pass">$4.99</b> for 24 hours</p><p class="muted">Starts when you pay. Does not renew.</p><button class="btn main" data-tier="flight_pass">Buy Flight Pass</button></div>
+<div class="plan"><h2>Monthly</h2><p class="price"><b id="p-pro">$14.99</b> a month</p><p class="muted">Renews until you cancel.</p><button class="btn" data-tier="pro">Subscribe to Monthly</button></div>
 </div>
-<p class="small muted">No account needed. Stripe handles payment and keeps payer details. SkyMux does not store your name, email or card. <!--privacy-link--></p>
-
-<section>
-  <form id="have"><div style="flex:1;min-width:0"><label for="code">Already have a pass code?</label>
-    <input id="code" class="code" style="width:100%;margin-top:8px" placeholder="SKYMUX-…" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
-    <button class="btn" style="align-self:end">Check it</button></form>
-  <p id="codeSays" class="muted" role="status"></p>
-  <button id="cancel" class="btn" style="width:auto;margin-top:16px;color:var(--danger)" hidden></button>
-</section>
-
-<section>
-  <h2>Questions</h2>
-  <details><summary>When should I buy a Flight Pass?</summary><p class="muted">When you are on the plane’s Wi‑Fi, or just before boarding, because the 24 hours start when you pay. A second pass adds another 24 hours. Install the free app before you fly.</p></details>
-  <details><summary>How do I get my pass into the app?</summary><p class="muted">Start from Get Boost in the app and it is added for you. If you buy here instead, you get a pass code to open or paste in the app.</p></details>
-  <details><summary>How do I cancel Monthly?</summary><p class="muted">Enter your pass code above, choose Check it, then Cancel subscription. Boost keeps working until the end of the month you paid for.</p></details>
-  <details><summary>What if I lose my pass code?</summary><p class="muted">We cannot look it up, because we keep only a scrambled copy of it and no email. Save the code when you get it.</p></details>
-  <details><summary>What does SkyMux store about me?</summary><p class="muted">For a pass: the scrambled copy of your code, the pass type, its dates and Stripe’s reference numbers, which connect the pass to your payment. While you use Boost, the server also sees your internet address and the names of the sites you connect to. It cannot read secure (https) pages.</p></details>
-  <details><summary>Can I use my own server?</summary><p class="muted">Yes, and Boost is then free. You need a computer that is always online, with a web address that supports https. <a href="https://github.com/Kodylow/skymux#readme">Read the setup guide</a></p></details>
+<div id="note" class="msg" role="status" hidden></div>
+<form id="have"><label for="code">Pass code</label>
+<div class="line"><input id="code" placeholder="SKYMUX-…" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="codeSays"><button class="btn">Check pass</button></div>
+<p id="codeSays" role="status"></p>
+<button id="cancel" class="btn" type="button" hidden></button></form>
+<section class="qa">
+<h2>Questions</h2>
+<details><summary>How do I cancel Monthly?</summary><p>Enter your pass code above, choose Check pass, then Cancel subscription.</p></details>
+<details><summary>What if I lose my pass code?</summary><p>We cannot recover it. Save it when you get it.</p></details>
+<details><summary>What does SkyMux store about me?</summary><p>A scrambled copy of your pass code, the pass type, its dates and the Stripe reference that connects it to your payment. We do not store your name, email or card. While you use Boost, the server also sees your internet address and the names of the sites you connect to. It cannot read secure (https) pages.</p></details>
+<details><summary>Can I use my own server?</summary><p>Yes, and Boost is then free. <a href="https://github.com/Kodylow/skymux#readme">Read the setup guide</a></p></details>
 </section>
 </main>
+<footer><!--privacy-link--></footer>
 </div>
 <script>
 const KEY = 'skymux_anon_code_v1', $ = id => document.getElementById(id);
@@ -112,12 +78,10 @@ async function api(path, opts = {}) {
   }
   finally { clearTimeout(t); }
 }
-function note(kind, text, link) {
-  const n = $('note');
-  n.className = 'msg ' + kind;
-  n.textContent = text;
-  if (link) { const a = document.createElement('a'); a.href = link; a.textContent = 'Open SkyMux'; n.append(' ', a); }
-  n.hidden = false;
+function note(kind, text) {
+  $('note').className = 'msg ' + kind;
+  $('note').textContent = text;
+  $('note').hidden = false;
 }
 
 // Prices are in the page so it reads at once. Stripe's are the real ones and replace them.
@@ -128,14 +92,13 @@ api('plans').then(d => {
   for (const p of d.plans) if (!by[p.plan_tier]) by[p.plan_tier] = p;
   for (const tier in names) if (by[tier]) $('p-' + tier).textContent =
     new Intl.NumberFormat('en-US', { style: 'currency', currency: by[tier].currency || 'usd' }).format(by[tier].unit_amount / 100);
-  if (by.flight_pass && by.pro) $('days').textContent = Math.floor(by.pro.unit_amount / by.flight_pass.unit_amount) + 1;
 }).catch(() => {});
 
 async function check(typed) {
   const d = await api('status', { headers: { 'X-SkyMux-Account': typed } });
   if (!d.ok) throw 0;
   const until = d.active_until_unix && new Date(d.active_until_unix * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-  return { active: d.active, monthly: d.active && d.plan_tier === 'pro', until, text: d.active ? `Your ${names[d.plan_tier] || 'pass'} is on until ${until}.` : until ? `This pass ended ${until}.` : 'There is no pass on this code yet.' };
+  return { active: d.active, monthly: d.active && d.plan_tier === 'pro', until, text: d.active ? `Your ${names[d.plan_tier] || 'pass'} is on until ${until}.` : until ? `This pass ended ${until}.` : 'This code has no pass.' };
 }
 const openLink = c => /Android/.test(navigator.userAgent) ? 'skymux://activate?code=' + encodeURIComponent(c) : '';
 
@@ -152,31 +115,34 @@ for (const b of document.querySelectorAll('[data-tier]')) {
       const body = { plan_tier: b.dataset.tier };
       if (okCode(code)) body.account_code = code;
       const d = await api('checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      if (d.status === 409) { reset(); return note('warn', 'This pass code already has Monthly, so there is nothing more to buy.'); }
-      if (d.status === 503) { reset(); return note('warn', 'Passes are not on sale right now. You have not been charged.'); }
+      if (d.status === 409) { reset(); return note('warn', 'This pass code already has Monthly.'); }
+      if (d.status === 503) { reset(); return note('warn', 'Passes are not on sale right now. You were not charged.'); }
       if (!d.ok || !d.url) throw 0;
       if (d.account_code) save(code = d.account_code);
       location.href = d.url;
     } catch {
       reset();
-      note('bad', 'Checkout did not open, and you have not been charged. Check the Wi‑Fi, then try again.');
-      $('note').scrollIntoView({ block: 'center' });
+      note('bad', 'Checkout did not open. You were not charged. Check the Wi‑Fi, then try again.');
+      $('note').scrollIntoView({ block: 'nearest' });
     }
   };
 }
 
+// Says what a code is good for, and offers to cancel when it renews.
+async function show(c) {
+  const r = await check(c), says = $('codeSays'), link = r.active && openLink(c);
+  says.textContent = r.text;
+  if (link) { const a = document.createElement('a'); a.href = link; a.textContent = 'Open SkyMux'; says.append(' ', a); }
+  if (r.active) save(code = c);
+  if (r.monthly) offerCancel(c, r.until);
+}
 $('have').onsubmit = async e => {
   e.preventDefault();
   const typed = $('code').value.trim(), says = $('codeSays');
-  if (!okCode(typed)) { says.textContent = 'A pass code starts with SKYMUX- and has eight groups of letters and numbers.'; return; }
   $('cancel').hidden = true;
+  if (!okCode(typed)) { says.textContent = 'Enter the full code. It starts with SKYMUX-.'; return; }
   says.textContent = 'Checking…';
-  try {
-    const r = await check(typed);
-    says.textContent = r.text;
-    if (r.active) { save(code = typed); note('good', r.text, openLink(typed)); }
-    if (r.monthly) offerCancel(typed, r.until);
-  } catch { says.textContent = 'Could not check the code. Check the Wi‑Fi, then try again.'; }
+  try { await show(typed); } catch { says.textContent = 'Could not check the code. Check the Wi‑Fi, then try again.'; }
 };
 
 // Two taps: the first explains what happens, the second does it.
@@ -188,21 +154,21 @@ function offerCancel(c, until) {
   b.onclick = async () => {
     if (!sure) {
       sure = true;
-      says.textContent = `Boost keeps working until ${until}, and you will not be charged again.`;
-      b.textContent = 'Yes, cancel it';
+      says.textContent = `Boost will work until ${until}. You will not be charged again.`;
+      b.textContent = 'Confirm cancellation';
       return;
     }
     if (b.getAttribute('aria-busy')) return;
     b.setAttribute('aria-busy', 'true');
-    b.textContent = 'Cancelling…';
+    b.textContent = 'Canceling…';
     try {
       const d = await api('cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account_code: c }) });
       if (!d.canceled) throw d.status;
-      says.textContent = `Cancelled. Boost keeps working until ${until}.`;
+      says.textContent = `Subscription canceled. Boost works until ${until}.`;
       b.hidden = true;
     } catch (e) {
-      says.textContent = e === 404 ? 'There is no subscription on this code.' : 'It was not cancelled. Check the Wi‑Fi, then try again.';
-      b.textContent = 'Try again';
+      says.textContent = e === 404 ? 'There is no subscription on this code.' : 'The subscription was not canceled. Check the Wi‑Fi, then try again.';
+      b.textContent = 'Cancel subscription';
     } finally { b.removeAttribute('aria-busy'); }
   };
 }
@@ -213,8 +179,8 @@ if (handed && okCode(handed)) {
   save(code = handed);
   history.replaceState(null, '', location.pathname + location.search);
 }
-if (/canceled=1/.test(location.search) || location.pathname === '/checkout/cancel') note('warn', 'You left checkout, and you have not been charged.');
-if (okCode(code)) check(code).then(r => r.active && note('good', r.text, openLink(code))).catch(() => {});
+if (/canceled=1/.test(location.search) || location.pathname === '/checkout/cancel') note('warn', 'Checkout canceled. You were not charged.');
+if (okCode(code)) show(code).catch(() => {});
 </script>
 </body>
 </html>

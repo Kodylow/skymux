@@ -4,8 +4,8 @@
 <meta name="viewport" content="width=device-width">
 <title>SkyMux Express</title>
 <style>
-:root{color-scheme:light dark;--bg:#f4f7fa;--surface:#fff;--ink:#0f1b2d;--muted:#4b5b70;--edge:#6f7f93;--accent:#0b7268;--on-accent:#fff}
-@media (prefers-color-scheme:dark){:root{--bg:#090d16;--surface:#1b2740;--ink:#f8fafc;--muted:#a3b1c6;--edge:#7285a0;--accent:#2dd4bf;--on-accent:#06231f}}
+:root{color-scheme:light dark;--bg:#faf6eb;--surface:#fffdf7;--ink:#102742;--muted:#3d4e66;--edge:#647187;--soft:#f0e8d6;--accent:#ef5429;--on-accent:#08192c}
+@media (prefers-color-scheme:dark){:root{--bg:#102742;--surface:#102742;--ink:#faf6eb;--muted:#c9d8e6;--edge:#8499b3;--soft:#1b3a5f}}
 *{box-sizing:border-box}
 body{margin:0 auto;max-width:34rem;padding:max(3rem,14vh) 1.25rem 2rem;font:1.0625rem/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
 h1{margin:0 0 .5rem;font-size:1.75rem;line-height:1.2}
@@ -14,13 +14,13 @@ label{display:block;margin-bottom:.5rem;font-weight:600}
 input,button,.button{display:block;width:100%;min-height:3rem;padding:.7rem 1rem;border-radius:.75rem;font:inherit}
 input{border:1px solid var(--edge);background:var(--surface);color:var(--ink)}
 button,.button{margin-top:.75rem;border:0;background:var(--accent);color:var(--on-accent);font-weight:600;text-align:center;text-decoration:none}
-:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
-button.second{border:1px solid var(--edge);background:none;color:var(--ink)}
+:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+button.second{background:var(--soft);color:var(--ink)}
 form{margin-bottom:1.5rem}
 .hint{margin:.5rem 0 0;font-size:.9375rem}
 h2{margin:2rem 0 .5rem;font-size:1.25rem}
 ul{margin:0 0 1rem;padding:0;list-style:none}
-li{display:grid;grid-template-columns:1fr auto;gap:.25rem 1rem;align-items:center;padding:.75rem 0;border-bottom:1px solid var(--edge)}
+li{display:grid;grid-template-columns:1fr auto;gap:.25rem 1rem;align-items:center;padding:.75rem 0}
 li a{color:var(--ink);font-weight:600;overflow-wrap:anywhere}
 li small{grid-column:1}
 .choice{display:flex;align-items:flex-start;gap:.75rem;margin:0 0 1rem}

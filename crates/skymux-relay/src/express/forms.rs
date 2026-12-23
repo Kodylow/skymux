@@ -428,7 +428,7 @@ fn note(address: &Url) -> String {
     let address = escape(address.as_str());
     format!(
         "<p style=\"margin:4px 0;font:15px/1.4 system-ui\"><a href=\"{address}\" \
-         style=\"color:#0b7268;text-decoration:underline\">Open the full page to use this form</a></p>"
+         style=\"color:#102742;text-decoration:underline\">Open the full page to use this form</a></p>"
     )
 }
 
@@ -445,11 +445,11 @@ fn search_box(form: &Form, action: &Url, field: &str) -> String {
     // `all:revert` undoes what the page's own styles do to its fields.
     format!(
         "<form action=\"/find\" style=\"all:revert;display:flex;gap:8px;margin:0;padding:0 16px 12px;\
-         background:#ddf3ef\">{}{hidden}<input type=\"search\" name=\"{}\" required \
+         background:#f0e8d6\">{}{hidden}<input type=\"search\" name=\"{}\" required \
          placeholder=\"Search {host}\" aria-label=\"Search {host}\" style=\"all:revert;flex:1;min-width:0;\
-         box-sizing:border-box;padding:8px 12px;font:16px/1.4 system-ui;color:#0f1b2d;background:#fff;\
-         border:1px solid #0b7268;border-radius:8px\"><button style=\"all:revert;padding:8px 16px;\
-         font:600 16px/1.4 system-ui;color:#fff;background:#0b7268;border:0;border-radius:8px\">\
+         box-sizing:border-box;padding:8px 12px;font:16px/1.4 system-ui;color:#102742;background:#fff;\
+         border:1px solid #102742;border-radius:8px\"><button style=\"all:revert;padding:8px 16px;\
+         font:600 16px/1.4 system-ui;color:#fff;background:#102742;border:0;border-radius:8px\">\
          Search</button></form>",
         hidden_field("url", action.as_str()),
         escape(field),
