@@ -2,7 +2,7 @@
 
 While you read a page, this browser extension loads the page you are likely to open next. If the guess is right, the page is already there when you click.
 
-Unlike [Express pages](how-it-works.md#express-pages), nobody can read what you open. The browser loads the page itself, through SkyMux, with the site's encryption intact.
+Unlike [Express pages](how-it-works.md#express-pages), the relay can't read the pages. The browser loads them itself, through SkyMux, with each site's encryption intact.
 
 ## Install
 
