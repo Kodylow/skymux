@@ -269,7 +269,7 @@ tr:last-child td { border-bottom: 0; }
         <summary><h2>Details</h2></summary>
         <div class="stack">
           <section id="delaySection">
-            <div class="bar-label"><h3>Delay to the server</h3><strong class="num" id="delayNow"></strong></div>
+            <div class="bar-label"><h3 id="delayTitle">Delay to the server</h3><strong class="num" id="delayNow"></strong></div>
             <div class="chart" id="chart">
               <svg id="chartSvg" viewBox="0 0 600 132" preserveAspectRatio="none" role="img" aria-label="Delay to the server"></svg>
               <span class="chart-max small muted num" id="chartMax"></span>
@@ -497,6 +497,13 @@ function stateFromStatus(m) {
   if (m.healthy_carriers > 0) {
     everHealthy = true;
     noConnectionSince = 0;
+    if (m.mode === "direct") {
+      const idle = m.total_streams_opened === 0;
+      return {
+        tone: "accent", icon: "boost", title: "On", running: true, idle,
+        text: idle ? "Nothing is using it yet. Set up a device." : "Connecting straight to each site, without a server.",
+      };
+    }
     if (m.total_streams_opened + m.edge_requests === 0) {
       return { tone: "accent", icon: "boost", title: "On with Boost", text: "Nothing is using it yet. Set up a device.", running: true, idle: true };
     }
@@ -763,8 +770,10 @@ function svg(tag, attributes) {
 const chartX = (i) => ((HISTORY - delays.length + i) / (HISTORY - 1)) * 600;
 
 function renderChart() {
-  const known = delays.filter((d) => d.ms !== null).map((d) => d.ms);
+  const known = delays.filter((d) => d.ms > 0).map((d) => d.ms);
   $("delaySection").hidden = known.length === 0;
+  const title = latest && latest.mode === "direct" ? "Time to reach a site" : "Delay to the server";
+  setText("delayTitle", title);
   const last = delays[delays.length - 1];
   setText("delayNow", last && last.ms !== null ? formatMs(last.ms) : "No connection");
   const top = Math.max(100, Math.ceil(Math.max(0, ...known) * 1.2 / 100) * 100);
@@ -781,7 +790,7 @@ function renderChart() {
   setText("chartMax", top + " ms");
   setText("chartStart", "1 min ago");
   $("chartSvg").setAttribute("aria-label", known.length
-    ? "Delay to the server over the last minute, from " + formatMs(Math.min(...known)) + " to " + formatMs(Math.max(...known))
+    ? title + " over the last minute, from " + formatMs(Math.min(...known)) + " to " + formatMs(Math.max(...known))
     : "No delay measured yet");
 }
 
@@ -811,18 +820,23 @@ function renderDetails(m) {
   if (!$("detailsCard").open) return;
   renderChart();
   const facts = [
-    ["Connections", m.healthy_carriers + " of " + m.target_carriers],
     ["Requests", (m.total_streams_opened + m.edge_requests).toLocaleString()],
     ["Sent", formatBytes(m.bytes_tx)],
     ["Received", formatBytes(m.bytes_rx)],
     ["Backup connection answered first", m.hedged_failovers.toLocaleString()],
+  ];
+  facts.push(...(m.mode === "direct" ? [
+    ["Site lookups saved", m.dns_cache_hits.toLocaleString()],
+    ["Sites that couldn’t be reached", m.failed_dials.toLocaleString()],
+  ] : [
+    ["Connections", m.healthy_carriers + " of " + m.target_carriers],
     ["Stuck connections replaced", m.blackhole_evictions.toLocaleString()],
     ["Answered from cache", m.edge_cache_hits.toLocaleString()],
     ["Server", m.relay_addr],
     ["Early open", m.optimistic_open ? "On" : "Off"],
     ["Small requests first", m.priority_scheduling ? "On" : "Off"],
     ["Stuck connection check", m.blackhole_watchdog ? "On" : "Off"],
-  ];
+  ]));
   if (m.healthy_carriers === 0 && m.last_failure) {
     facts.push(["Last failed try", formatAge(m.last_failure.at_unix_ms)]);
   }

@@ -1,4 +1,5 @@
 use anyhow::Result;
+use skymux_client::{ClientListenConfig, Engine, Mode};
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_net::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
@@ -42,6 +43,12 @@ pub async fn serve(server: impl Future<Output = Result<()>> + Send + 'static) {
         panic!("server stopped during startup: {result:?}");
     }
     tokio::spawn(server);
+}
+
+/// Start SkyMux and leave it running until the test ends.
+pub async fn start_engine(mode: impl Into<Mode>, listen: ClientListenConfig) {
+    let mut engine = Engine::start(mode, listen).await.unwrap();
+    tokio::spawn(async move { engine.stopped().await });
 }
 
 /// Wait until every configured carrier is connected.

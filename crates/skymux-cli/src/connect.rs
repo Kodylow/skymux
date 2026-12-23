@@ -2,13 +2,13 @@
 
 use crate::args::ConnectArgs;
 use crate::config::build_client_listen_config;
-use crate::direct::run_direct;
 use crate::listen_error;
 use crate::pairing::{claim_code, is_pair_code, parse_pair_link, DEFAULT_RELAY};
 use crate::relay_http::{check_token, validate_token, HttpError, RelayUrl, TokenVerdict};
 use crate::saved::{self, SavedRelay};
 use anyhow::{anyhow, Context, Result};
-use skymux_client::{detect_lan_ipv4_candidates, run_client_listeners, ClientListenConfig};
+use skymux_client::direct::DirectAccelerator;
+use skymux_client::{detect_lan_ipv4_candidates, ClientListenConfig, Engine};
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_net::build_client_tls_config;
 use std::convert::Infallible;
@@ -35,17 +35,10 @@ enum Plan {
 pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
     let plan = choose(&args).await?;
     let (listen, is_login_generated) = build_client_listen_config(&args)?;
-    if matches!(plan, Plan::Direct) {
-        let needs_relay = listen.lan_share
-            || listen.proxy_auth.is_some()
-            || listen.accel_listen.is_some()
-            || listen.control_auth_token.is_some()
-            || listen.control_tls.is_some();
-        if needs_relay {
-            return Err(anyhow!(
-                "sharing, proxy logins and the edge proxy only work with a relay. Add --relay"
-            ));
-        }
+    if matches!(plan, Plan::Direct) && listen.accel_listen.is_some() {
+        return Err(anyhow!(
+            "--accel-listen only works with a relay. Add --relay"
+        ));
     }
     let control = listen.control_listen.clone().unwrap_or_default();
     let (socks, http) = (listen.socks_listen.clone(), listen.http_listen.clone());
@@ -66,33 +59,30 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
     let running = async {
         match plan {
             Plan::Direct => {
-                tokio::select! {
-                    biased;
-                    res = run_direct(socks.clone(), http.clone(), Some(control.clone())) => res,
-                    never = announce_direct(&args) => match never {},
-                }
+                let accel = Arc::new(DirectAccelerator::new());
+                let mut engine = Engine::start(accel, listen).await?;
+                announce_direct(&args);
+                Err(engine.stopped().await)
             }
             Plan::Relay { url, token, is_new } => {
                 run_token_relay(&args, listen, url, token, is_new).await
             }
             Plan::CertRelay { address, tls } => {
                 let pool = CarrierPool::start(pool_config(&args, address.clone(), None), tls)?;
-                let announce = async {
-                    println!("Connecting to {address}…");
-                    connected(&pool).await;
-                    announce_on(&args, &pool, &address).await
-                };
+                let mut engine = Engine::start(pool.clone(), listen).await?;
+                println!("Connecting to {address}…");
                 tokio::select! {
-                    biased;
-                    res = run_client_listeners(pool.clone(), listen) => res,
-                    never = announce => match never {},
+                    err = engine.stopped() => return Err(err),
+                    () = connected(&pool) => {}
                 }
+                announce_on(&args, &pool, &address).await;
+                Err(engine.stopped().await)
             }
         }
     };
     tokio::select! {
         res = running => match res {
-            Ok(()) => Err(anyhow!("SkyMux stopped unexpectedly. Run `skymux connect` again")),
+            Ok(never) => match never {},
             Err(e) => Err(listen_error::explain(e, &listens).await),
         },
         () = asked_to_stop() => {
@@ -222,7 +212,7 @@ async fn run_token_relay(
     url: RelayUrl,
     token: String,
     is_new: bool,
-) -> Result<()> {
+) -> Result<Infallible> {
     url.require_private()?;
     let at = url.authority();
     if is_new {
@@ -246,21 +236,21 @@ async fn run_token_relay(
     }
 
     let pool = CarrierPool::start_ws(pool_config(args, url.ws_url(), Some(token.clone())))?;
-    let listeners = run_client_listeners(pool.clone(), listen);
+    let mut engine = Engine::start(pool.clone(), listen).await?;
     tokio::select! {
-        biased;
-        res = listeners => res,
-        err = announce_relay(args, &pool, &url, &token) => Err(err),
+        err = engine.stopped() => return Err(err),
+        res = announce_relay(args, &pool, &url, &token) => res?,
     }
+    Err(engine.stopped().await)
 }
 
-/// Reports when the relay connection is up. Returns only when it can never come up.
+/// Reports when the relay connection is up. Fails if it can never come up.
 async fn announce_relay(
     args: &ConnectArgs,
     pool: &Arc<CarrierPool>,
     url: &RelayUrl,
     token: &str,
-) -> anyhow::Error {
+) -> Result<()> {
     let at = url.authority();
     println!("Connecting to {at}…");
     // Ask alongside the engine. Once it has failed a few times, a relay stops saying why.
@@ -271,8 +261,8 @@ async fn announce_relay(
     };
     match verdict {
         Ok(TokenVerdict::Accepted) => {}
-        Ok(TokenVerdict::Rejected) => return rejected(&at),
-        Ok(TokenVerdict::Unexpected(status)) => return not_a_relay(&at, status),
+        Ok(TokenVerdict::Rejected) => return Err(rejected(&at)),
+        Ok(TokenVerdict::Unexpected(status)) => return Err(not_a_relay(&at, status)),
         Err(HttpError::Closed { .. }) => eprintln!(
             "{at} is hanging up. It does that for a while after wrong tokens, so your pass or \
              token may have ended. Still trying…"
@@ -280,15 +270,14 @@ async fn announce_relay(
         Err(e) => eprintln!("Still trying: {e}."),
     }
     connected(pool).await;
-    match announce_on(args, pool, &at).await {}
+    announce_on(args, pool, &at).await;
+    Ok(())
 }
 
-async fn announce_on(args: &ConnectArgs, pool: &CarrierPool, at: &str) -> Infallible {
+async fn announce_on(args: &ConnectArgs, pool: &CarrierPool, at: &str) {
     let delay = pool.avg_rtt_ms().await;
     println!("SkyMux is on, through {at} ({delay:.0} ms delay).");
-    println!("Dashboard: http://{}", args.control_listen);
     print_usage(args);
-    std::future::pending().await
 }
 
 async fn connected(pool: &CarrierPool) {
@@ -297,19 +286,12 @@ async fn connected(pool: &CarrierPool) {
     }
 }
 
-async fn announce_direct(args: &ConnectArgs) -> Infallible {
-    while tokio::net::TcpStream::connect(&args.http_listen)
-        .await
-        .is_err()
-    {
-        tokio::time::sleep(POLL).await;
-    }
+fn announce_direct(args: &ConnectArgs) {
     println!("SkyMux is on, without a relay.");
     print_usage(args);
     println!(
         "To go through a relay instead: skymux connect 123-456 --relay https://relay.example.com"
     );
-    std::future::pending().await
 }
 
 fn print_usage(args: &ConnectArgs) {
@@ -317,6 +299,7 @@ fn print_usage(args: &ConnectArgs) {
     println!("  HTTP proxy   {}", args.http_listen);
     println!("  SOCKS5 proxy {}", args.socks_listen);
     println!("  Auto setup   http://{}/proxy.pac", args.control_listen);
+    println!("  Dashboard    http://{}", args.control_listen);
     if args.sharing.lan_share {
         for ip in detect_lan_ipv4_candidates(&[]) {
             println!("  Other devices use {ip} with the same ports");

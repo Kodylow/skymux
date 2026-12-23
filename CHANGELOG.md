@@ -19,8 +19,12 @@ command-line options, the relay protocol or the C interface; a patch version won
   opens a link from any app.
 - Every release archive includes the licences of the open-source libraries SkyMux is built from.
 
+- Direct Mode on a computer has the same dashboard, speed check, problem report and Wi-Fi sharing
+  as a relay connection.
+
 ### Changed
 
+- The status that apps and scripts read has the same fields in both modes, plus `mode`.
 - The website sends the apps itself, so a download starts sooner on slow Wi-Fi, and shows the
   install steps while it runs.
 - The Android download is much smaller. It no longer installs on Chromebooks or emulators with

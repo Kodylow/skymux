@@ -2,7 +2,6 @@ mod args;
 mod bench;
 mod config;
 mod connect;
-mod direct;
 mod doctor;
 mod listen_error;
 mod macos_proxy;
