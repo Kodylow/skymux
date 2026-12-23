@@ -9,6 +9,11 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- Switch back to the Boost server you used before, on Android and Mac, without a new code.
+- After a trip, Android and Mac show how long SkyMux was on and how many stuck connections it
+  replaced. This stays on your device.
+- The Mac app says so when you join plane Wi-Fi, and turns SkyMux on with one click. It asks five
+  airline pages whether you are on a flight. You can turn this off in Settings.
 - Sealed Express has an image for AWS Nitro Enclaves that anyone can rebuild to the same hashes, a
   bridge that connects it to the internet, and a trial on real hardware that removes itself. See
   [deploy/enclave](deploy/enclave/README.md).

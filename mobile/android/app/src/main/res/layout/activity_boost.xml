@@ -41,6 +41,12 @@
             android:text="@string/use_own_server" />
 
         <Button
+            android:id="@+id/choose_previous"
+            style="@style/Button.Quiet"
+            android:layout_marginTop="12dp"
+            android:visibility="gone" />
+
+        <Button
             android:id="@+id/have_code"
             style="@style/Button.Text"
             android:layout_marginTop="8dp"
@@ -307,9 +313,15 @@
         </LinearLayout>
 
         <Button
-            android:id="@+id/use_different"
+            android:id="@+id/ready_previous"
             style="@style/Button.Quiet"
             android:layout_marginTop="24dp"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/use_different"
+            style="@style/Button.Quiet"
+            android:layout_marginTop="12dp"
             android:text="@string/use_different" />
 
         <Button
