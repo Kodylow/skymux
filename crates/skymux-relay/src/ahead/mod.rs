@@ -202,14 +202,6 @@ async fn abandoned(page: &watch::Sender<Page>) {
 async fn look_into(url: Url, loader: Loader, page: &watch::Sender<Page>) -> Option<()> {
     let _place = LOADING.acquire().await.ok()?;
     let site = url.domain()?.to_string();
-    // Experiment: the right answer.
-    if let Ok(path) = std::env::var("SKYMUX_RIGHT") {
-        let text = std::fs::read_to_string(path).ok()?;
-        let mut found = Found::default();
-        found.files = serde_json::from_str(&text).ok()?;
-        publish(page, &found, &site, None);
-        return Some(());
-    }
     let (url, resp) = loader.load(url, MAX_PAGE_BYTES).await.ok()?;
     let content_type = resp.header("content-type").to_string();
     if resp.status != 200 || !content_type.contains("html") {

@@ -213,11 +213,6 @@ impl Ahead {
             }
             state.waiting.remove(url)?.answer
         };
-        debug!(
-            "WANT {} {}",
-            matches!(wait, Wait::Asked(_)),
-            &url[8..url.len().min(90)]
-        );
         let Wait::Asked(answer) = wait else {
             return None;
         };
@@ -284,11 +279,6 @@ impl Ahead {
                     tx
                 };
                 let load = pace.asked(file.kind);
-                debug!(
-                    "ASK {:?} {}",
-                    file.kind,
-                    &file.url[8..file.url.len().min(90)]
-                );
                 spawn_fetch(origins.clone(), page.clone(), file, load, answer);
             }
         }
@@ -504,7 +494,6 @@ async fn fetch(
     let response = sent.map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let (head, mut body) = response.into_parts();
     ensure!(head.status == StatusCode::OK, "not found");
-    debug!("GOT {}", &file.url[8..file.url.len().min(90)]);
     let (tx, held) = mpsc::channel(HELD_PIECES);
     let given = answer.send(Answer {
         asked: headers,
