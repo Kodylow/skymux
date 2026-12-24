@@ -108,6 +108,7 @@ impl CarrierPool {
             last_failure: self.last_failure.get(),
             carriers: snaps,
             extra_network: self.extra_use().await,
+            radio_nudges: self.radio.nudges(),
         }
     }
 

@@ -18,10 +18,12 @@ mod names;
 pub mod pac;
 mod pack_list;
 mod packing;
+mod ping;
 pub mod probe;
 mod proxy;
 pub mod recorder;
 pub mod saved;
+pub mod wifi_hop;
 
 pub use app_stream::AppStream;
 pub use app_traffic::{AppTraffic, Call};
@@ -35,7 +37,7 @@ pub use config::{
 pub use direct_sites::{site_of, DirectSites};
 pub use engine::Engine;
 pub use lan_share::detect_lan_ipv4_candidates;
-pub use learning::{LearningConfig, Pace};
+pub use learning::{forget_checkups, share_checkup, LearningConfig, Pace};
 pub use mode::{Diagnostics, Mode, Proxies, Status};
 pub use pack_list::{pack_status, remove_page, LaterPage, PackChange, PackChoices, PackStatus};
 pub use packing::{change_pack_list, pack_once, wants_packing, PackReport};

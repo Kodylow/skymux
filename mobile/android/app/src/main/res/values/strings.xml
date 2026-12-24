@@ -90,7 +90,7 @@
     <!-- Asked once on Home, when Boost first works. The switch in Settings has the same text. -->
     <string name="share_ask">Help make SkyMux faster for everyone?</string>
     <string name="share">Help make SkyMux faster</string>
-    <string name="share_text">While you browse with Boost, SkyMux compares two ways of sending and tells the server which was faster, and roughly how fast your network is. Never which sites you visit or where you are.</string>
+    <string name="share_text">While you browse with Boost, SkyMux compares two ways of sending and tells the server which was faster, and roughly how fast your network is. After a check of a slow connection, it also tells the server what was slow and whether a fix helped. Never which sites you visit or where you are.</string>
     <string name="share_yes">Help</string>
     <string name="share_no">No thanks</string>
 

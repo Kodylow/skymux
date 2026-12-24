@@ -47,7 +47,7 @@ The service uses the `systemExempted` type, which Android [lists for VPN apps](h
 | User IDs | Yes | No | Yes | App functionality | Pass code, stored as a hash |
 | Crash logs | Yes, stored for up to 30 days, at most the 500 most recent | No | Yes | App functionality | Only when the person taps Send on a report |
 | Diagnostics | Yes, as above | No | Yes | App functionality | Same report: app and system log lines, connection status |
-| App info and performance: other | Yes | No | Yes | Analytics | Only after the person agrees to help: how two sets of settings compared and roughly how fast the network is, added up without a name |
+| App info and performance: other | Yes | No | Yes | Analytics | Only after the person agrees to help: how two sets of settings compared, roughly how fast the network is, what a check found slow and whether a fix helped, added up without a name |
 | Other user-generated content | Yes, as above | No | Yes | App functionality | The optional note in a report |
 
 - **Encrypted in transit:** Yes. The relay and all app requests use TLS.

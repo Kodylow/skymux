@@ -5,7 +5,7 @@ use crate::app_stream::AppStream;
 use crate::proxy::http::dial;
 use crate::proxy::{another_follows, read_proxy_head, HttpClient, OneRequest, PlainRequest, Route};
 use anyhow::Result;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -33,9 +33,9 @@ impl Route for DirectAccelerator {
         // Both sides finish on their own: an app may stop sending and still be receiving.
         let mut answered = false;
         let ended = tokio::try_join!(
-            pump(early.chain(&mut local_rd), site_wr, &self.bytes_tx),
+            pump(early.chain(&mut local_rd), site_wr, |n| self.count_sent(n)),
             async {
-                pump(site_rd, &mut local_wr, &self.bytes_rx).await?;
+                pump(site_rd, &mut local_wr, |n| self.count_received(n)).await?;
                 answered = true;
                 Ok(())
             },
@@ -62,11 +62,11 @@ impl Route for DirectAccelerator {
             }
             let (site_rd, mut site_wr) = conn.into_split();
             let next = {
-                let responses = pump(site_rd, &mut client.writer, &self.bytes_rx);
+                let responses = pump(site_rd, &mut client.writer, |n| self.count_received(n));
                 tokio::pin!(responses);
                 let next = tokio::select! {
                     res = &mut responses => return Ok(res?),
-                    next = forward_requests(&mut client.reader, &mut site_wr, request, &self.bytes_tx) => next,
+                    next = forward_requests(&mut client.reader, &mut site_wr, request, |n| self.count_sent(n)) => next,
                 };
                 match next {
                     Ok(Some(next)) => Ok(next),
@@ -90,12 +90,24 @@ impl Route for DirectAccelerator {
     }
 }
 
+impl DirectAccelerator {
+    fn count_sent(&self, bytes: usize) {
+        self.bytes_tx.fetch_add(bytes as u64, Ordering::Relaxed);
+        self.sent();
+    }
+
+    fn count_received(&self, bytes: usize) {
+        self.bytes_rx.fetch_add(bytes as u64, Ordering::Relaxed);
+        self.radio.used();
+    }
+}
+
 /// Copy until end of stream, then shut down the writer. The buffer starts small, since most
 /// connections sit idle, and grows only while reads fill it.
 async fn pump(
     mut from: impl AsyncRead + Unpin,
     mut to: impl AsyncWrite + Unpin,
-    copied: &AtomicU64,
+    copied: impl Fn(usize),
 ) -> std::io::Result<()> {
     let mut buf = vec![0u8; MIN_COPY_BUF];
     loop {
@@ -104,7 +116,7 @@ async fn pump(
             return to.shutdown().await;
         }
         to.write_all(&buf[..n]).await?;
-        copied.fetch_add(n as u64, Ordering::Relaxed);
+        copied(n);
         if n == buf.len() && n < MAX_COPY_BUF {
             buf.resize(n * 2, 0);
         }
@@ -120,14 +132,14 @@ async fn forward_requests(
     reader: &mut BufReader<impl AsyncRead + Unpin>,
     upstream: &mut (impl AsyncWrite + Unpin),
     mut request: PlainRequest,
-    sent: &AtomicU64,
+    sent: impl Fn(usize),
 ) -> Result<Option<PlainRequest>> {
     while let Some(len) = request.length() {
         let head = request.head(false);
         upstream.write_all(head.as_bytes()).await?;
-        sent.fetch_add(head.len() as u64, Ordering::Relaxed);
+        sent(head.len());
         let copied = tokio::io::copy(&mut (&mut *reader).take(len), upstream).await?;
-        sent.fetch_add(copied, Ordering::Relaxed);
+        sent(copied as usize);
         if copied < len {
             return Ok(None);
         }
