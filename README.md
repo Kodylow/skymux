@@ -8,18 +8,23 @@ SkyMux is open source and runs on Android, macOS and Linux. The iOS app is sourc
 
 ## Does it work?
 
-On a simulated 600 ms satellite link, new secure connections through a relay start in about 1.2 seconds instead of 1.8.
+We opened 24 public websites over recordings of real connections, with and without SkyMux:
 
-On the same link, Direct Mode opens another connection to a site you just used in about 1.2 seconds instead of 1.8. First visits are not faster.
+| | First text without | With Boost | With Express |
+| --- | ---: | ---: | ---: |
+| Planes with high satellites | 6.2 s | 3.6 s | 1.2 s |
+| Planes with Starlink | 0.9 s | 0.7 s | 0.5 s |
+| Restaurant Wi-Fi, 4G and trains | 0.8 s | 0.7 s | 0.5 s |
 
-These numbers come from a simulator, not a plane. SkyMux does not raise the speed of your Wi-Fi, and on a link that loses data, large downloads can be slower through a relay. [How we test, and how to repeat it](docs/benchmarks.md).
+These are medians over recordings, not from a plane with SkyMux on it. SkyMux does not raise the speed of your Wi-Fi: on most planes with high satellites a large download takes as long as before, and a large upload takes about 9% longer through a relay. [How we test, and how to repeat it](docs/benchmarks.md).
 
 ## Get started
 
-SkyMux has two modes:
+SkyMux works at three levels, and you choose how far to go:
 
-- **Direct Mode** needs no server. It remembers site addresses and retries connections that are slow to open. Available on Android.
-- **Relay Mode** opens sites sooner and recovers from frozen connections. You need a relay: [run your own](docs/self-hosting.md) or, in the Android and Mac apps, buy a 24-hour pass.
+- **On** needs no server and no account. It remembers site addresses and retries connections that are slow to open.
+- **Boost** also sends your traffic through a relay on the ground, over several connections at once. Use a pass, or [run your own relay](docs/self-hosting.md) for free.
+- **Express** is for one page at a time, when Boost is on and you want to read it soon. The relay loads the page on the ground and sends one small copy. It can read the pages you open this way, and no others, and it never gets your sign-ins.
 
 Sign in to the airline's Wi-Fi page before you turn SkyMux on.
 
@@ -27,19 +32,24 @@ Sign in to the airline's Wi-Fi page before you turn SkyMux on.
 
 Needs Android 10 or newer.
 
-1. On your phone, download the file ending in `android-release.apk` from the [latest release](https://github.com/Kodylow/skymux/releases/latest) and open it. Android will ask you to allow installs from your browser.
-2. Open SkyMux, tap the switch and accept the VPN prompt. Direct Mode is now on.
-3. To use a relay, tap **8× Turbo Boost**, then enter its address and 6-digit code. (That is only the button's name: it opens 8 connections, not 8 times the speed.)
+1. On your phone, download `skymux-android.apk` from the [latest release](https://github.com/Kodylow/skymux/releases/latest) and open it. Android will ask you to allow installs from your browser.
+2. Open SkyMux, tap the switch and accept the VPN prompt. It now works for every app.
+3. For slow Wi-Fi, tap **Get Boost**, then use a pass or your own server.
+
+**Browse** in the app opens a small browser that [loads the next page while you read](docs/read-ahead.md#on-android).
 
 ### Mac
 
-Needs macOS 13 or newer on Apple silicon, and a relay.
+Needs macOS 13 or newer on Apple silicon.
 
-1. Download the file ending in `macos-arm64.zip` from the [latest release](https://github.com/Kodylow/skymux/releases/latest), unzip it and move SkyMux to Applications.
+1. Download `skymux-macos-arm64.zip` from the [latest release](https://github.com/Kodylow/skymux/releases/latest), unzip it and move SkyMux to Applications.
 2. Open it. The app is not notarized yet, so macOS will block it the first time. Allow it in System Settings, under Privacy & Security.
-3. Click the airplane in the menu bar, turn on **8× Turbo Boost**, then enter your relay's address and 6-digit code.
+3. Click SkyMux in the menu bar and turn it on. For slow Wi-Fi, choose **Get Boost**.
+4. If you use Chrome or Edge, [add the browser extension](docs/read-ahead.md#install).
 
-Direct Mode does not start on Mac yet. [Details](docs/troubleshooting.md#direct-mode-fails-on-mac).
+### Chrome and Edge on a computer
+
+[The extension](docs/read-ahead.md) works together with SkyMux on the same computer. On slow Wi-Fi it shows a page's words before the rest has arrived. It also loads the next page while you read, keeps silent videos from starting, carries on with broken downloads, and opens a page in Express.
 
 ### Linux, or any terminal
 
@@ -54,6 +64,8 @@ cargo build --release --bin skymux
 
 This works without a relay. If you have one, connect to it once with a 6-digit code: `skymux connect 482-917 --relay https://relay.example.com`.
 
+The [latest release](https://github.com/Kodylow/skymux/releases/latest) also has finished programs for Linux and Mac.
+
 Set your system or browser proxy to HTTP `127.0.0.1:8080`, or SOCKS5 `127.0.0.1:1080`. On a Mac, `skymux connect --whole-mac` does this for you. Open <http://127.0.0.1:19840> to see whether SkyMux is helping. If something doesn't work, run `skymux doctor`.
 
 ### iOS
@@ -67,7 +79,7 @@ Run `cargo build --release --bin skymux --bin skymux-dev`, then `./target/releas
 ## Privacy
 
 - Websites stay encrypted between your device and the site. SkyMux never installs a certificate on your device.
-- The relay sees which sites you connect to, when, and how much data moves. It does not see what you send, unless its operator turns on Edge TLS.
+- The relay sees which sites you connect to, when, and how much data moves. It does not see what you send, except on pages you open in Express, or if its operator turns on Edge TLS.
 - The Mac and Android apps ask five airline pages whether you are on a flight. Settings stops them asking in the background.
 - The Android app asks ipinfo.io which network you are on. Bug reports you send go to your relay, or to `skymux.replit.app` if you have none.
 
@@ -83,7 +95,7 @@ Run `cargo build --release --bin skymux --bin skymux-dev`, then `./target/releas
 - [How it works](docs/how-it-works.md)
 - [Run your own relay](docs/self-hosting.md)
 - [Calls and video on bad Wi-Fi](docs/calls.md)
-- [Read ahead in Chrome, Edge and the Android app](docs/read-ahead.md)
+- [The Chrome and Edge extension, and the Android browser](docs/read-ahead.md)
 - [Use two networks at once](docs/two-networks.md)
 - [Keep the whole home quick, from your router](docs/home.md)
 - [How SkyMux learns from everyday use](docs/learning.md)

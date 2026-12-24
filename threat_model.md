@@ -98,7 +98,13 @@ mode from `SKYMUX_MODE`/deployment env:
   from the control API. On slow connections it also shows a page's words before the page is
   drawn. It parses the page's own reply in a document where nothing runs or loads, asks only the
   browser's cache for it, and copies text alone, never markup, into a closed shadow root that the
-  page can remove but not read. `videos.js` runs inside the page, in the extension and in the
+  page can remove but not read. `screens.js` keeps copies of a web app's screens in the memory of
+  that page alone and shows them over it, in a frame without scripts or forms. A copy can be out of
+  date: it is labelled with its age, never handed to the app, and thrown away in every tab of the
+  site after signs that something was sent, deleted or signed out, or when a sign-in page or password
+  field appears. Some of those signs are words, mostly English, so a copy can outlast an action with
+  another name, such as a switch of accounts without a password. A tap on a link in a copy is passed
+  on only to a link of the app with the same address and text that does nothing but open it. `videos.js` runs inside the page, in the extension and in the
   Android app's browser. It can do nothing that the page couldn't do itself and has no way to reach
   the extension, but a page can notice or undo it.
 - **Device → what the relay learns** (`skymux_proto::learning`) — a device whose owner agreed sends
@@ -202,7 +208,7 @@ token and the sister key, so they are one trust domain: whoever controls one con
 - Which sister was fastest for a site is remembered for ten minutes within one session, never across
   devices. Otherwise timing would tell one person what another opened.
 
-With `--express-pages`, also off by default, the relay loads pages that a person opens or saves
+With `--express-pages`, which the hosted server and `deploy/install.sh` set, the relay loads pages that a person opens or saves
 in Express, or that they let the client pack, and can read those pages. The client sends the address, `User-Agent`
 and `Accept-Language`, never cookies or the part after `#`, and withholds addresses that
 look like they hold a secret: user info, telling field names, or a long random run in the

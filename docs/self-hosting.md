@@ -197,7 +197,7 @@ Each viewer keeps about 0.7 of a core busy and takes 180 MB of memory while a vi
 
 ### Pages that need scripts
 
-Many sites are blank until their scripts run. With `deploy/install.sh --express` the relay already handles them. Otherwise, give the relay Chromium's headless shell and it runs them for Express pages:
+Many sites are blank until their scripts run. A relay with Express from `deploy/install.sh` already handles them. Otherwise, give the relay Chromium's headless shell and it runs them for Express pages:
 
 ```bash
 sudo apt install chromium-headless-shell   # Debian

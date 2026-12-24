@@ -1,6 +1,6 @@
 //! Racing connection attempts, and reusing the loser of a race.
 
-use super::accelerator::{DirectAccelerator, Name, NetworkState, Spare};
+use super::accelerator::{smoothed, DirectAccelerator, Name, NetworkState, Spare};
 use super::destination::is_self_connection;
 use anyhow::{anyhow, Result};
 use socket2::{SockRef, TcpKeepalive};
@@ -262,10 +262,7 @@ impl DirectAccelerator {
 impl NetworkState {
     /// Learn from a finished race: the winning address goes first next time.
     fn won(&mut self, name: &Name, winner: IpAddr, took: Duration, first: Option<IpAddr>) {
-        self.connect_ewma = Some(match self.connect_ewma {
-            Some(prev) => (prev * 3 + took) / 4,
-            None => took,
-        });
+        self.connect_ewma = Some(smoothed(self.connect_ewma, took));
         if winner.is_ipv4() && first.is_some_and(|ip| ip.is_ipv6()) {
             self.prefer_v4_until = Some(Instant::now() + PREFER_V4_FOR);
         }

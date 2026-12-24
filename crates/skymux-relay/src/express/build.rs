@@ -1,7 +1,6 @@
 //! Loads a page and everything it shows, and assembles the document.
 
 use super::answers::{sought_word, Answer};
-use super::cpu::on_cpu;
 use super::html::{self, Page};
 use super::loader::{Loader, Response};
 use super::pictures::PictureQueue;
@@ -47,7 +46,13 @@ pub(super) async fn build(
     let previews = !req.is_for_later;
     let url = Url::parse(&req.url).map_err(|_| failed("That address is not valid."))?;
     let has_player = !req.is_for_later && origin.config.express_video_encoder.is_some();
-    let loader = Loader::new(origin, req.user_agent, req.accept_language, ACCEPT);
+    let loader = Loader::new(
+        origin,
+        &sink.owner,
+        req.user_agent,
+        req.accept_language,
+        ACCEPT,
+    );
     let (url, resp) = loader.load(url, usize::MAX).await.map_err(|e| failed(&e))?;
     let original = ExpressReply::OpenOriginal {
         url: url.to_string(),
@@ -88,7 +93,7 @@ pub(super) async fn build(
     let (stylesheets, search) = tokio::join!(load_stylesheets(&loader, stylesheets), search);
     page.add_search(search);
     let text_known = known.clone();
-    let compressed = on_cpu(move || {
+    let compressed = loader.cpu.run(move || {
         add_styles(&mut page, &stylesheets);
         let mut out = Compressor::new()?;
         let mut pieces = Vec::new();
@@ -117,10 +122,11 @@ pub(super) async fn build(
 
     // They finish in any order, because each one names the slot it fills.
     let images = slots.into_iter().map(|slot| {
+        let cpu = loader.cpu.clone();
         let loaded = loader.clone().load_part(slot.url.clone(), usize::MAX);
         async move {
             let resp = loaded.await?;
-            on_cpu(move || {
+            cpu.run(move || {
                 let content_type = resp.header("content-type").to_ascii_lowercase();
                 let image = images::shrink(&content_type, resp.body)?;
                 let preview = image.preview.filter(|_| previews);
@@ -181,7 +187,9 @@ pub(super) async fn readable_page(
         Some((page, answer))
     };
     let simplify_plain = simplify.clone();
-    let plain = on_cpu(move || simplify_plain(&body, &content_type, &address));
+    let plain = loader
+        .cpu
+        .run(move || simplify_plain(&body, &content_type, &address));
     let (mut plain, plain_answer) = plain.await??;
     // Such an answer counts for little without its results.
     let lacks_results =
@@ -203,7 +211,7 @@ pub(super) async fn readable_page(
     let finished = match rendered {
         Ok(rendered) => {
             let finished = move || simplify(rendered.html.as_bytes(), RENDERED_TYPE, &rendered.url);
-            on_cpu(finished).await.flatten()
+            loader.cpu.run(finished).await.flatten()
         }
         Err(e) => {
             debug!("a page's scripts could not be run: {e:#}");
