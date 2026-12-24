@@ -26,8 +26,14 @@ const PAGES = {
     headers: { vary: "Cookie", "set-cookie": "seen=1" },
   },
   "/both": { body: long(`<link rel="stylesheet" href="/slow.css"><script src="/slow.js"></script>`), headers: { "content-security-policy": STRICT } },
+  "/frame": long(`<script src="/adds-frame.js"></script><link rel="stylesheet" href="/slow.css">`),
+  "/adds-frame.js": {
+    body: `if (document.body) document.body.append(Object.assign(document.createElement("iframe"), { src: "/framed" }));`,
+    headers: { "content-type": "text/javascript" },
+  },
+  "/framed": story("Framed"),
   "/slow.css": slow("text/css", "#first { color: rgb(1, 2, 3) }"),
-  "/slow.js": slow("text/javascript", "window.bodyInHead = document.body?.childNodes.length ?? 0; document.documentElement.dataset.ran = 1"),
+  "/slow.js": slow("text/javascript", "document.documentElement.dataset.styles = document.styleSheets.length"),
   "/": HOME,
   "/strict": { body: HOME, headers: { "content-security-policy": "default-src 'none'; script-src 'self'" } },
   "/form": HOME + "<input type=password>",
@@ -145,7 +151,8 @@ describe("in Chromium", { concurrency: 3 }, () => {
   test("shows the words before styles and scripts on a slow connection, then the untouched page", async (browser) => {
     await browser.open("/");
     await until(() => wordsAreOn(browser), "words first to be on");
-    for (const path of ["/style", "/script", "/both"]) {
+    for (const path of ["/style", "/script", "/both", "/frame"]) {
+      browser.requests.length = 0;
       await browser.open(path);
       await until(() => browser.evaluate(`location.pathname === "${path}" && ${isDone}`), path);
       await sleep(300);
@@ -157,7 +164,12 @@ describe("in Chromium", { concurrency: 3 }, () => {
         text: document.body.innerText.length,
       })`);
       assert.deepEqual({ ...page, text: page.text > 400 }, { parts: "head,body", color: "rgb(1, 2, 3)", text: true });
-      assert.equal(browser.requests.filter((request) => request.path === path).length, 1, `${path} asked for once`);
+      const asked = browser.requests.map((request) => request.path);
+      assert.deepEqual(asked, [...new Set(asked)], `${path} and its files asked for once`);
+      if (path === "/both") {
+        assert.equal(await browser.evaluate("document.documentElement.dataset.styles"), "1", "the script ran after the styles");
+      }
+      if (path === "/frame") assert.ok(asked.includes("/framed"), "the frame loaded");
     }
   });
 

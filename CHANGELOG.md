@@ -76,8 +76,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **Read a page before it has finished loading.** On a slow connection, the browser extension shows a
   page's headings and paragraphs as soon as they arrive, instead of a white page until all styles and
   scripts are there. The site gets no extra request, and the relay still can't read the page. On
-  simulated satellite links the first text of a heavy page appeared after 1.5 s instead of 3.5 s, and
-  after 2.6 s instead of 26 s at 0.36 Mbps. The whole page can finish a second or so later. You can
+  simulated satellite links the first text of a heavy page appeared after 1.5 s instead of 3.4 s, and
+  after 2.5 s instead of 28 s at 0.36 Mbps. The whole page can finish one to three seconds later. You can
   turn it off in the extension.
 - **The first reply of a page arrives sooner after a pause.** Its last part no longer waits on one
   connection while the others have nothing to do. On two simulated satellite links with a round trip

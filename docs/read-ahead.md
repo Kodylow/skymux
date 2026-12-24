@@ -53,7 +53,7 @@ A browser shows nothing of a page until the page's styles and many of its script
 - The words come from the reply your browser is receiving anyway. The site gets no extra request, the relay still can't read the page, and nothing is stored.
 - Links in the plain text don't work. They do once the page is there, usually a few seconds later.
 - Some pages gain nothing: those that consist of scripts only, and those whose reply the browser doesn't hand to extensions. They open as before.
-- A page can finish later than without it, because your browser starts drawing earlier. On simulated satellite links a heavy page finished up to about a second and a half later.
+- A page can finish later than without it, because your browser starts drawing earlier. On simulated satellite links a heavy page finished about one to three seconds later.
 - A script that expects the page to be empty while it runs could notice that it isn't. If a site misbehaves, turn it off for that site, or turn **Words first** off.
 
 The browser in the Android app doesn't have it yet.

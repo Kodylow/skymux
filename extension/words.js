@@ -38,7 +38,12 @@
         watch.disconnect();
         body = node;
         // Scripts in the head may have used the early one.
-        body.prepend(...early.childNodes);
+        const first = body.firstChild;
+        for (const part of [...early.childNodes]) {
+          // An ordinary move would load a frame again. Chromium has had this one since 133.
+          if (body.moveBefore) body.moveBefore(part, first);
+          else body.insertBefore(part, first);
+        }
         early.remove();
         return settle();
       }
@@ -97,14 +102,12 @@
       inside.innerHTML = `<style>${LOOK}</style><main></main>`;
       shown = inside.querySelector("main");
       root.append(host);
-      // The first style sheet of a page holds up drawing even with a body there. Looking at it again
-      // corrects that.
+      // The first style sheet of a page holds up drawing even with a body there. Off and on again
+      // corrects that. The load that is under way goes on, and scripts still wait for it.
       const link = document.querySelector("head link[rel~=stylesheet i]");
-      if (link && !link.sheet) {
-        const media = link.getAttribute("media");
-        link.setAttribute("media", "not all");
-        if (media === null) link.removeAttribute("media");
-        else link.setAttribute("media", media);
+      if (link && !link.sheet && !link.disabled) {
+        link.disabled = true;
+        link.disabled = false;
       }
     }
     for (const [name, text] of waiting) shown.appendChild(document.createElement(name)).textContent = text;
