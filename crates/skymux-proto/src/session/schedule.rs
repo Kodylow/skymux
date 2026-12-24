@@ -35,13 +35,6 @@ const HELD_FOR: Duration = Duration::from_secs(20);
 const THEN_FREE_FOR: Duration = Duration::from_secs(5);
 /// The first bytes of a stream are sent on two carriers at once: a TLS hello, or its answer.
 pub(super) const EAGER_BYTES: u64 = 4 * 1024;
-/// So are the first bytes that a relay sends after a quiet time: most likely the answer to a click.
-/// Half an answer shows nothing, and one packet that is lost ahead of it, even another stream's,
-/// would hold it up for a round trip.
-const ANSWER_BYTES: u64 = 48 * 1024;
-/// Bytes a second that a link must carry for that. On slower ones the copies take longer than they
-/// save: pages took 40% longer at 0.36 Mbps.
-const ANSWER_SPEED: f64 = 480_000.0;
 /// Pieces of a page stay small on a fast link too. An idle connection sends only about 14 KB in
 /// its first round trip, so a reply arrives soonest when every carrier takes a little of it.
 const PAGE_PIECE: usize = 8 * 1024;
@@ -92,8 +85,6 @@ pub(super) struct OutStream {
     pub(super) closed: bool,
     /// Bytes sent since the stream was last quiet.
     pub(super) recent: u64,
-    /// It carries answers that someone waits for, so their start is worth sending twice.
-    pub(super) answers: bool,
     pub(super) kind: Kind,
     pub(super) last_sent: Instant,
     pub(super) scheduled: bool,
@@ -540,16 +531,8 @@ impl State {
             };
             let (frame, eager) = if let Some(chunk) = stream.queue.take(size) {
                 let len = chunk.len() as u64;
-                let answer = stream.answers
-                    && !fair
-                    && stream.recent < offset
-                    && stream.recent < ANSWER_BYTES
-                    && self.networks.get(here).link.speed() >= ANSWER_SPEED;
                 stream.recent += if fair { 0 } else { len };
-                (
-                    Frame::data(sid, offset, chunk),
-                    offset < EAGER_BYTES || answer,
-                )
+                (Frame::data(sid, offset, chunk), offset < EAGER_BYTES)
             } else if stream.finished {
                 stream.finished = false;
                 (Frame::fin(sid, offset), offset < EAGER_BYTES)

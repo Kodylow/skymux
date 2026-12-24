@@ -423,8 +423,6 @@ impl Outbox {
             in_flight: 0,
             closed: false,
             recent: 0,
-            // Whoever opens a stream sends the requests.
-            answers: !eager && kind != Kind::Background,
             kind,
             last_sent: Instant::now(),
             scheduled: false,

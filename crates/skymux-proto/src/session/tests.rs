@@ -268,37 +268,6 @@ async fn first_message_arrives_on_time_though_its_carrier_froze() {
     assert!(started.elapsed() < Duration::from_millis(350));
 }
 
-#[tokio::test(start_paused = true)]
-async fn answer_on_a_used_stream_arrives_on_time_though_a_carrier_froze() {
-    let pair = Pair::new();
-    let frozen = Instant::now() + Duration::from_secs(5);
-    pair.lane(0, 1e6, Some(frozen));
-    pair.lane(1, 1e6, None);
-    let send = pair.near.stream(1, 1 << 20, None);
-    let answer = async |len: usize| {
-        let asked = Instant::now();
-        send.write(body(len).into()).unwrap();
-        let mut got = 0;
-        while got < len {
-            let Some(Received::Data(bytes)) = pair.recv.next().await else {
-                panic!("the stream ended");
-            };
-            got += bytes.len();
-        }
-        asked.elapsed()
-    };
-    *pair.opens.lock().unwrap() += 1;
-    answer(100_000).await;
-    tokio::time::sleep_until(frozen + Duration::from_millis(1)).await;
-    let took = answer(40_000).await;
-    assert!(took < Duration::from_millis(450), "{took:?}");
-    let copies = *pair.copies.lock().unwrap() - 140_000;
-    assert!(
-        copies <= 40_000 + EAGER_BYTES as usize,
-        "{copies} bytes repeated"
-    );
-}
-
 /// Sends 5 MB through a router that carries 625 KB a second, and returns how long that took and how
 /// long data waited in the router on average. Other people keep `others` packets of a download on
 /// the way, and `uploads` packets on the way back, which carries 125 KB a second.
