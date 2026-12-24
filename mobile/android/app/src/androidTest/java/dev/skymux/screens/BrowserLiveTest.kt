@@ -77,9 +77,10 @@ class BrowserLiveTest {
     @Test
     fun opensThePageItLoadedEarly() {
         readAheadOnce()
-        // Again after closing the browser, with the app still running.
+        // Again after closing the browser, with the app still running, and now with words first as well.
         stopEngine()
         startEngine()
+        BrowserActivity.slowMs = 0.0
         readAheadOnce()
     }
 
