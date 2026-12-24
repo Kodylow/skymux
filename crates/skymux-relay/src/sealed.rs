@@ -112,6 +112,7 @@ pub async fn run_sealed(config: RelayConfig, attester: Arc<dyn Attester>) -> Res
                 config.effective_dns_cache_max_entries(),
             )),
             upstream: build_edge_tls_config(config.edge_ca_cert.as_ref())?,
+            owner: None,
             config: config.clone(),
         },
     });

@@ -340,6 +340,7 @@ where
         config: config.clone(),
         dns_cache: dns_cache.clone(),
         upstream: edge_tls,
+        owner: Some(owner.clone()),
     };
     let mut edge_tasks = tokio::task::JoinSet::new();
     let mut ping_limiter = WindowCounter::new(config.max_pings_per_sec);
@@ -418,6 +419,7 @@ where
                                 open.port,
                                 config.clone(),
                                 dns_cache.clone(),
+                                owner.clone(),
                                 detours,
                             );
                             session.run(sid, async move {

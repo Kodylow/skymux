@@ -454,6 +454,27 @@ pub unsafe extern "C" fn skymux_use_extra_network(options_json: *const c_char) -
     })
 }
 
+/// Replace the sites that the running engine opens without the relay. Returns 0 on success, non-zero
+/// on failure (call `skymux_last_error` for details), and then the old list stays.
+///
+/// # Safety
+/// `sites_json` must be a valid, NUL-terminated C string readable for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_set_direct_sites(sites_json: *const c_char) -> i32 {
+    ffi_guard("skymux_set_direct_sites", -99, || {
+        let Some(sites) = read_arg("sites_json", sites_json) else {
+            return -1;
+        };
+        match runtime::set_direct_sites(sites) {
+            Ok(()) => 0,
+            Err(e) => {
+                set_last_error(e.to_string());
+                -3
+            }
+        }
+    })
+}
+
 /// Tell the running engine whether data costs money on the current network. It packs pages by itself
 /// only after it was told so. Returns without blocking, and does nothing when the engine is stopped.
 #[no_mangle]
