@@ -74,7 +74,7 @@ p, dl, dd { margin: 0; }
 .title { font-size: 20px; line-height: 26px; font-weight: 600; }
 #about { color: var(--ink-muted); font-size: 14px; line-height: 20px; }
 #site { overflow-wrap: anywhere; }
-#videos-row, #site-row, dl { margin-top: var(--space-12); border-top: 1px solid var(--line); padding-top: var(--space-4); }
+#words-row, #site-row, dl { margin-top: var(--space-12); border-top: 1px solid var(--line); padding-top: var(--space-4); }
 dl .row { min-height: 32px; font-size: 14px; }
 dt { color: var(--ink-muted); }
 dd { font-variant-numeric: tabular-nums; }
