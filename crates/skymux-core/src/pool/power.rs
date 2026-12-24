@@ -50,6 +50,8 @@ impl CarrierPool {
         if sockets_lost {
             self.home.addrs(Network::Main).forget();
             self.relay().addrs(Network::Main).forget();
+            self.home.ports.forget_records();
+            self.relay().ports.forget_records();
             self.drop_prepared();
             self.small_packets.store(false, Ordering::Relaxed);
             self.last_failure.clear();
@@ -57,6 +59,7 @@ impl CarrierPool {
             self.accepted.store(false, Ordering::Relaxed);
             self.pause_calls();
             self.network_epoch.send_modify(|n| *n += 1);
+            self.early.start_over();
             for c in self.all_carriers().await {
                 if c.network == Network::Main {
                     self.retire(&c).await;

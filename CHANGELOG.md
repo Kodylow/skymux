@@ -14,11 +14,19 @@ command-line options, the relay protocol or the C interface; a patch version won
   what SkyMux can do and opens a test page with and without it. Add a website, as in
   `skymux fix example.com`, to check that one too. See
   [Troubleshooting](docs/troubleshooting.md#websites-are-slow).
+- **Fix slow internet on Android.** The new first row on the home screen runs the same check. It shows
+  the cause, what you can do, and how fast a page opens with and without the fix, which you can then
+  turn on with one tap. Check again after changing something to see whether it helped.
+- **Faster website lookup on Android**, in Settings. Without Boost, SkyMux then asks Cloudflare for
+  website addresses, for networks that are slow at it. It is off by default.
 - `skymux connect --fast-names` looks websites up at Cloudflare, for networks that are slow at it.
 - **Put your relay in several places.** Devices use the nearest one, and change by themselves when you
   travel, also in the middle of a flight. A website far away is reached through the relay close to it.
   `sudo docker exec skymux-relay add-location` prints what to run on the new server. See
   [Several places](deploy/README.md#several-places).
+- **Give your relay a second port** with `--second-port`, for networks where port 443 is blocked or
+  broken. One connection tries it, and the others follow if theirs doesn't work. See
+  [A second port](deploy/README.md#a-second-port).
 - **Use two networks at once.** `skymux connect --also-use en7` adds a second network, such as a phone
   on a cable, to your Wi-Fi. Their speeds add up, and a download survives losing one of them. It is off
   until you turn it on, and stops at a data limit. It needs a relay. See
@@ -26,15 +34,20 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **Add mobile data to weak Wi-Fi on Android.** Turn on "Add mobile data" in Settings, and SkyMux with
   Boost uses both at once. You choose a monthly limit and see how much was used. It is off by default,
   and stays off in flight mode, while roaming and with Data Saver on.
+- **SkyMux Home keeps every device at home quick, from your router.** While someone uploads or
+  downloads, calls and pages on all other devices stay fast, TVs, consoles and guests' phones
+  included. It finds your line's speed by itself. It runs on routers with OpenWrt and on Linux. See
+  [Keep the whole home quick](docs/home.md).
 - **SkyMux can pack for a flight by itself.** Turn on "Pack for me", and it keeps your saved pages
   current on good Wi-Fi. If you allow it, it also saves the stories they link to and the front pages
   of sites you open often. It is off by default, waits for Wi-Fi on phones unless you allow mobile
   data, and shows the space it uses. The server can read the pages it loads. On an iPhone it packs
   while SkyMux is on.
 - **SkyMux gets faster as people use it.** Devices whose owners agree compare two ways of sending while
-  they browse, and what works best goes out to everyone. The Android, iPhone and Mac apps ask
-  once, and `skymux share on` does the same in a terminal. It shares how the two compared and roughly how fast the network is, never sites, pages or places. See
-  [How SkyMux learns from everyday use](docs/learning.md).
+  they browse, and what works best goes out to everyone. The Android, iPhone and Mac apps ask once, and
+  `skymux share on` does the same in a terminal. It shares how the two compared and roughly how fast
+  the network is, never sites, pages or places. What `skymux fix` finds slow, and whether a fix helped,
+  counts too. See [How SkyMux learns from everyday use](docs/learning.md).
 - **Send saved pages to a device nearby.** Pass pages from your laptop to your phone, or to the person
   next to you, with AirDrop, Quick Share or a cable, without using the plane's Wi-Fi again. SkyMux
   checks each page with the server when it is opened, so nobody can slip in a changed one.
@@ -71,6 +84,11 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Fixed
 
+- The first page after turning SkyMux on, changing networks or waking up arrives a round trip sooner
+  on computers with a hosted relay, about 0.6 s on a satellite. What the page sends first travels
+  with the request that opens the tunnel.
+- `skymux connect` with a token starts at once. It used to ask the relay about the token first, which
+  took about 2 s on a satellite.
 - **SkyMux connects after a sign-in page.** Some Wi-Fi gives out its own address for every site until you
   sign in. SkyMux kept that address and never connected, until you turned it off and on.
 - **Pages load on Wi-Fi that silently drops large packets.** SkyMux said it was on, but nothing loaded.
@@ -126,7 +144,18 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **Pages keep their share of busy Wi-Fi.** When someone else on the same home, hotel or cafe Wi-Fi
   was downloading, SkyMux held back too much. On simulated home and hotel links, pages now finish in
   a quarter to 60% of the time they took before. Satellite links work as before.
-- The `skymux` command is a smaller download: 5.5 MB instead of 9 MB on Linux, at the same speed.
+- **SkyMux no longer starves on crowded Wi-Fi.** When other people's downloads kept the access point's
+  queue full, and some of them sat far away from it, pages could take longer with SkyMux than without.
+  Your own relay now competes for its share of such a queue, and goes back to normal when the queue
+  is gone. On a simulated fast satellite link behind such an access point, a heavy page took 9 s
+  instead of 40. On satellites with a delay of 600 ms this rarely helps yet.
+- **Small requests wait less for a napping Wi-Fi radio.** To save power, a device's radio sleeps a
+  moment after the last packet, and an answer then waits at the access point for up to a tenth of a
+  second. SkyMux now keeps the radio awake while an answer is due. On a simulated fast satellite link,
+  with a radio that sleeps after 40 ms, a small request took 138 ms instead of 184, and 203 ms instead
+  of 327 in Direct Mode. The radio was on for 41% of the time instead of 31% during steady small
+  requests, so expect a little more battery use. No real phone was measured.
+- The `skymux` command is a smaller download: 6.3 MB instead of 9 MB on Linux, at the same speed.
 - A relay with a database accepts connections as soon as it starts, instead of waiting for the
   database first. All the connections a device opens at once now share one check of its pass.
 

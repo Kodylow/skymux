@@ -9,8 +9,10 @@ use crate::saved::{self, SavedRelay};
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use skymux_client::doctor::{
-    examine, judge, treat, Device, Exam, Fix, Stage, Treatment, Verdict, MAX_DATA_MB, TRIAL_MB,
+    examine, judge, treat, Advise, Device, Exam, Fix, Report, Stage, Treatment, Verdict,
+    MAX_DATA_MB, TRIAL_MB,
 };
+use skymux_client::share_checkup;
 use skymux_core::CarrierPool;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -31,7 +33,7 @@ struct Checkup {
 pub(crate) async fn run_fix(args: &FixArgs) -> Result<()> {
     let mut exam = Exam::new(Device::detect());
     exam.site = args.website.as_deref().map(host_of).transpose()?;
-    let relay = saved::load()?;
+    let relay = relay(args)?;
     let address = relay.as_ref().map(|r| RelayUrl::parse(&r.relay));
     exam.relay = address.transpose()?.map(|url| url.host_and_port());
 
@@ -63,8 +65,15 @@ pub(crate) async fn run_fix(args: &FixArgs) -> Result<()> {
     if let Err(e) = save(&checkup) {
         eprintln!("Couldn't keep the result for next time: {e:#}");
     }
+    let treatment = checkup.treatment.filter(|_| saved::shares());
+    if let Some(found) = treatment.and_then(|t| t.to_share(&checkup.verdict)) {
+        if let Err(e) = share_checkup(&saved::lesson_path()?, &found) {
+            eprintln!("Couldn't keep the result for your relay: {e:#}");
+        }
+    }
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&checkup)?);
+        let report = Report::new(&checkup.verdict, checkup.treatment);
+        println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
     print_trial(&checkup);
@@ -74,11 +83,28 @@ pub(crate) async fn run_fix(args: &FixArgs) -> Result<()> {
     Ok(())
 }
 
+fn relay(args: &FixArgs) -> Result<Option<SavedRelay>> {
+    let Some(relay) = args.relay.clone() else {
+        return saved::load();
+    };
+    let auth_token = args
+        .token
+        .resolve()?
+        .context("--relay needs its token, in SKYMUX_AUTH_TOKEN or --auth-token-file")?;
+    Ok(Some(SavedRelay { relay, auth_token }))
+}
+
 fn connect(relay: &SavedRelay) -> Result<Arc<CarrierPool>> {
     let url = RelayUrl::parse(&relay.relay)?;
     url.require_private()?;
     let token = Some(relay.auth_token.clone());
-    let config = pool_config(CARRIERS, "localhost".to_string(), url.ws_url(), token);
+    let config = pool_config(
+        CARRIERS,
+        "localhost".to_string(),
+        url.ws_url(),
+        token,
+        Vec::new(),
+    );
     CarrierPool::start_ws(config)
 }
 
@@ -143,12 +169,7 @@ fn print_trial(checkup: &Checkup) {
     println!();
     let (Some(with), Some(fix)) = (page.with, tried) else {
         println!("The test page opens in {} s.", page.without);
-        let wants_boost = checkup
-            .verdict
-            .findings
-            .iter()
-            .any(|f| f.cause.advice().fix == Some(Fix::TurnOnBoost));
-        if wants_boost {
+        if checkup.verdict.wants_boost() {
             println!("Boost may help here. Connect a server to try it: skymux connect --help");
         }
         return;

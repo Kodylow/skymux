@@ -306,6 +306,7 @@ async fn download_through_router(
     others: usize,
     uploads: usize,
     call: bool,
+    crowded: bool,
 ) -> (Duration, Duration) {
     let router = Router::new(625_000.0);
     let back = Router::new(125_000.0);
@@ -322,6 +323,9 @@ async fn download_through_router(
     pair.far.set_call(call);
     tokio::time::sleep(back.wait() + NEAR * 2).await;
     assert_eq!(pair.near.in_call(), call);
+    for lane in 0..8 {
+        pair.near.lane_crowded(lane, crowded);
+    }
     let send = pair.near.stream(1, 1 << 24, None);
     let sent = body(5_000_000);
     let started = Instant::now();
@@ -342,37 +346,69 @@ async fn download_through_router(
 #[tokio::test(start_paused = true)]
 async fn someone_elses_download_leaves_us_a_fair_share() {
     // 150 packets of theirs keep the queue at a third of a second.
-    let (took, _) = download_through_router(150, 0, false).await;
+    let (took, _) = download_through_router(150, 0, false, false).await;
     // 8 s without them, so 16 s is half of the link.
     assert!(took < Duration::from_secs(22), "{took:?}");
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_long_queue_of_someone_else_leaves_us_a_fair_share() {
+    // 400 packets of theirs take 0.9 s, which looks like a link far away.
+    let (took, _) = download_through_router(400, 0, false, true).await;
+    assert!(took < Duration::from_secs(16), "{took:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_crowd_counts_only_the_connections_there_are() {
+    let near = Pair::new().near;
+    let crowded = || {
+        let mut st = near.lock();
+        st.networks.get_mut(Network::Main).link.share.is_open(false)
+    };
+    for lane in 0..3 {
+        near.open_lane(lane, Network::Main);
+        near.lane_crowded(lane, true);
+    }
+    assert!(crowded());
+    // New ones start without a crowd.
+    (3..6).for_each(|lane| near.open_lane(lane, Network::Main));
+    assert!(!crowded());
+    near.close_lane(5);
+    assert!(crowded());
+    near.lane_closed(4, 0);
+    (0..3).for_each(|lane| near.close_lane(lane));
+    assert!(!crowded());
+    near.close_lane(3);
+    near.open_lane(6, Network::Main);
+    assert!(!crowded());
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_upload_does_not_slow_a_download() {
     // Acknowledgements wait for almost half a second, but the download has the link to itself.
-    let (took, wait) = download_through_router(0, 40, false).await;
+    let (took, wait) = download_through_router(0, 40, false, false).await;
     assert!(took < Duration::from_secs(10), "{took:?}");
     assert!(wait < Duration::from_millis(100), "{wait:?}");
 }
 
 #[tokio::test(start_paused = true)]
 async fn our_own_download_builds_no_queue() {
-    let (took, wait) = download_through_router(0, 0, false).await;
+    let (took, wait) = download_through_router(0, 0, false, false).await;
     assert!(took < Duration::from_secs(9), "{took:?}");
     assert!(wait < Duration::from_millis(60), "{wait:?}");
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_busy_way_back_slows_a_download_during_a_call() {
-    let (fast, _) = download_through_router(0, 40, false).await;
-    let (took, wait) = download_through_router(0, 40, true).await;
+    let (fast, _) = download_through_router(0, 40, false, false).await;
+    let (took, wait) = download_through_router(0, 40, true, false).await;
     assert!(took > fast.mul_f64(1.3), "{took:?} {fast:?}");
     assert!(wait < Duration::from_millis(20), "{wait:?}");
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_download_stays_out_of_the_way_of_a_call() {
-    let (took, wait) = download_through_router(0, 0, true).await;
+    let (took, wait) = download_through_router(0, 0, true, false).await;
     assert!(took < Duration::from_secs(14), "{took:?}");
     assert!(wait < Duration::from_millis(20), "{wait:?}");
 }

@@ -31,6 +31,11 @@ internal class AppPrefs(context: Context) {
         get() = prefs.getBoolean("shake_to_report", false)
         set(value) = prefs.edit().putBoolean("shake_to_report", value).apply()
 
+    /** Without Boost, look websites up at Cloudflare instead of the Wi-Fi's own server. */
+    var fastNames: Boolean
+        get() = prefs.getBoolean("fast_names", false)
+        set(value) = prefs.edit().putBoolean("fast_names", value).apply()
+
     /** When the saved pass ends, in seconds since 1970, or 0 when unknown or not a pass. */
     var passEndsAt: Long
         get() = prefs.getLong("pass_ends_at", 0L)

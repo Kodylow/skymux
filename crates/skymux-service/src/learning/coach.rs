@@ -7,9 +7,11 @@
 //! compare the best settings with SkyMux's own, and if those turn out better, everyone goes back
 //! to them.
 
+use super::checkups::Checkups;
 use super::evidence::Evidence;
 use serde::{Deserialize, Serialize};
-use skymux_proto::learning::{Lesson, Note, Reach, Speed, Trial, TrialResult};
+use skymux_proto::checkup::Checkup;
+use skymux_proto::learning::{Lesson, Reach, Speed, Trial, TrialResult};
 use skymux_proto::tuning::{Changes, Setting};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::Duration;
@@ -221,6 +223,8 @@ pub struct Coach {
     events: VecDeque<Event>,
     /// How many comparisons came from each kind of network.
     networks: BTreeMap<Reach, BTreeMap<Speed, u64>>,
+    #[serde(default)]
+    checkups: Checkups,
 }
 
 /// Evenly from 0 to 1, without 1.
@@ -231,12 +235,11 @@ impl Coach {
     pub fn learn(
         &mut self,
         person: &str,
-        note: &Note,
+        result: &TrialResult,
         rules: &Rules,
         now: u64,
         dice: Dice<'_>,
     ) -> bool {
-        let Note::Trial(result) = note;
         let find =
             |attempt: &Option<Attempt>| attempt.as_ref().is_some_and(|a| a.id == result.trial);
         let course = self
@@ -278,6 +281,16 @@ impl Coach {
         }
         self.plan(dice);
         true
+    }
+
+    /// Returns whether it counts.
+    pub(super) fn add_checkup(&mut self, person: &str, checkup: &Checkup, now: u64) -> bool {
+        self.checkups.add(person, checkup, now)
+    }
+
+    /// Forgets who took part in checks once that no longer matters.
+    pub(super) fn forget_old(&mut self, now: u64) {
+        self.checkups.forget_old(now);
     }
 
     /// Makes sure that something is on trial at every distance.
@@ -359,6 +372,7 @@ impl Coach {
         serde_json::json!({
             "settings": courses,
             "networks": self.networks,
+            "checkups": self.checkups.report(),
             "decisions": self.events.iter().rev().collect::<Vec<_>>(),
         })
     }

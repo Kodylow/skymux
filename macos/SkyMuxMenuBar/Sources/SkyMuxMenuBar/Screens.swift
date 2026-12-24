@@ -398,7 +398,7 @@ struct DetailsPage: View {
 }
 
 /// Said where people are asked and beside the switch.
-private let sharingText = "While you browse with Boost, SkyMux compares two ways of sending and tells the server which was faster, and roughly how fast your network is. Never which sites you visit or where you are."
+private let sharingText = "While you browse with Boost, SkyMux compares two ways of sending and tells the server which was faster, and roughly how fast your network is. After a check of a slow connection, it also tells the server what was slow and whether a fix helped. Never which sites you visit or where you are."
 
 struct SettingsPage: View {
     @ObservedObject var model: AppModel

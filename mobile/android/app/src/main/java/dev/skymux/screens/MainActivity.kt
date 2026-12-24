@@ -88,6 +88,7 @@ class MainActivity : Page() {
         boostSwitch.setOnCheckedChangeListener { _, on -> if (!rendering) setBoost(on) }
         onTap(R.id.settings) { open(SettingsActivity::class.java) }
         onTap(R.id.boost_row) { open(BoostActivity::class.java) }
+        onTap(R.id.fix_row) { open(FixActivity::class.java) }
         onTap(R.id.speed_row) { open(SpeedCheckActivity::class.java) }
         onTap(R.id.record_row) { open(RecordActivity::class.java) }
         onTap(R.id.express_row) { open(SavedPagesActivity::class.java) }

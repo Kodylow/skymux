@@ -44,6 +44,11 @@ impl Stream {
     }
 }
 
+/// How many times longer than its shortest a round trip takes in a queue that others keep full, and
+/// by how many milliseconds at least.
+const CROWDED: u32 = 3;
+const CROWDED_MS: u32 = 150;
+
 /// Every open stream of a pool, by id, and the outbox they send through.
 pub(crate) struct StreamTable {
     streams: Mutex<HashMap<u32, Arc<Stream>>>,
@@ -51,6 +56,8 @@ pub(crate) struct StreamTable {
     pub(crate) outbox: Arc<Outbox>,
     /// The lowest round trip of any carrier of each network, which leaves out time spent in queues.
     min_rtt_ms: [AtomicU32; 2],
+    /// The latest one, whatever carrier it was on.
+    last_rtt_ms: [AtomicU32; 2],
     pub(crate) counter: Counter,
 }
 
@@ -61,6 +68,7 @@ impl StreamTable {
             next_id: AtomicU32::new(1),
             outbox,
             min_rtt_ms: [AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX)],
+            last_rtt_ms: [AtomicU32::new(0), AtomicU32::new(0)],
             counter: Counter::default(),
         }
     }
@@ -70,7 +78,9 @@ impl StreamTable {
     }
 
     pub(crate) fn note_rtt(&self, network: Network, sample_ms: u64) {
-        self.min_rtt_ms[network as usize].fetch_min(sample_ms.max(1) as u32, Ordering::Relaxed);
+        let sample = sample_ms.max(1) as u32;
+        self.min_rtt_ms[network as usize].fetch_min(sample, Ordering::Relaxed);
+        self.last_rtt_ms[network as usize].store(sample, Ordering::Relaxed);
     }
 
     /// A new network may be slower.
@@ -92,9 +102,21 @@ impl StreamTable {
         self.counter.read(&asked)
     }
 
-    /// Of the slower network, because a stream waits for what is on it.
-    fn min_rtt(&self) -> Duration {
-        let known = self.min_rtt_ms.iter().map(|ms| ms.load(Ordering::Relaxed));
+    /// What a receive window has to cover. Of the slower network, because a stream waits for what
+    /// is on it.
+    fn window_rtt(&self) -> Duration {
+        let known = self.min_rtt_ms.iter().zip(&self.last_rtt_ms);
+        let known = known.map(|(min, last)| {
+            let (min, last) = (min.load(Ordering::Relaxed), last.load(Ordering::Relaxed));
+            // Our own queue never gets this long, because the sender sees to that. Others keep one
+            // like this full, and only what is in it brings a share of the link.
+            let crowded = min != u32::MAX && last / CROWDED >= min && last - min >= CROWDED_MS;
+            if crowded {
+                last
+            } else {
+                min
+            }
+        });
         let slowest = known.filter(|ms| *ms != u32::MAX).max();
         Duration::from_millis(slowest.unwrap_or(600).into())
     }
@@ -206,8 +228,8 @@ impl MuxStream {
         let event = std::task::ready!(self.stream.recv.poll_next(cx));
         Poll::Ready(event.map(|event| match event {
             Received::Data(data) => {
-                let min_rtt = self.table.min_rtt();
-                self.tuner.consume(data.len(), min_rtt, Instant::now());
+                let rtt = self.table.window_rtt();
+                self.tuner.consume(data.len(), rtt, Instant::now());
                 lock(&self.stream.asking).receives(data.len(), &self.table.counter);
                 StreamEvent::Data(data)
             }

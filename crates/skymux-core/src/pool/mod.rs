@@ -3,6 +3,7 @@
 mod addrs;
 mod calls;
 mod connect;
+mod early;
 mod extra;
 mod failure;
 mod io;
@@ -10,6 +11,7 @@ mod learn;
 mod link;
 mod open;
 mod packets;
+mod ports;
 mod power;
 mod redial;
 mod report;

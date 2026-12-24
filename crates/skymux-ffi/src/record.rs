@@ -1,42 +1,18 @@
 //! Recording the Wi-Fi from an app. Independent of the engine: it works while SkyMux is off.
 
+use crate::job::Job;
 use serde_json::{json, Value};
 use skymux_client::recorder::{record, store, Plan, RecordError, Targets};
 use std::path::Path;
-use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::Mutex;
-use tokio::sync::oneshot;
 
-/// The step in progress, or 0 when nothing is being recorded.
-static STEP: AtomicI32 = AtomicI32::new(0);
-
-/// Stops the recording in progress. `Some` exactly while there is one.
-static STOP: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
-
-fn stop_slot() -> std::sync::MutexGuard<'static, Option<oneshot::Sender<()>>> {
-    STOP.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Clears both statics when a recording ends, however it ends.
-struct Running;
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        STEP.store(0, Ordering::Relaxed);
-        *stop_slot() = None;
-    }
-}
+static JOB: Job = Job::new();
 
 pub(crate) fn step() -> i32 {
-    STEP.load(Ordering::Relaxed)
+    JOB.step()
 }
 
 pub(crate) fn stop() {
-    // The slot is cleared by the recording itself, so that a new one can't start before it ended.
-    if let Some(sender) = stop_slot().as_mut() {
-        let (used, _) = oneshot::channel();
-        let _ = std::mem::replace(sender, used).send(());
-    }
+    JOB.stop();
 }
 
 /// `{"record": …}` once it is saved in `dir`, or `{"error": "<code>"}`.
@@ -48,36 +24,12 @@ pub(crate) fn run(dir: &Path, context: Value) -> Value {
 }
 
 fn run_and_save(dir: &Path, context: Value, targets: &Targets) -> Result<Value, &'static str> {
-    let (sender, mut stopped) = oneshot::channel();
-    {
-        let mut slot = stop_slot();
-        if slot.is_some() {
-            return Err("busy");
-        }
-        *slot = Some(sender);
-    }
-    let _running = Running;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| "failed")?;
     let plan = Plan::default();
-    let result = runtime.block_on(async {
-        let recording = record(targets, &plan, context, |step| {
-            STEP.store(step as i32, Ordering::Relaxed);
-        });
-        tokio::select! {
-            result = recording => Some(result),
-            _ = &mut stopped => None,
-        }
-    });
-    // A lookup that hangs would otherwise keep this call from returning.
-    runtime.shutdown_background();
+    let result = JOB.run(record(targets, &plan, context, |step| JOB.at(step as i32)))?;
     let record = match result {
-        None => return Err("stopped"),
-        Some(Err(RecordError::SignInNeeded)) => return Err("sign_in"),
-        Some(Err(RecordError::Offline)) => return Err("offline"),
-        Some(Ok(record)) => record,
+        Err(RecordError::SignInNeeded) => return Err("sign_in"),
+        Err(RecordError::Offline) => return Err("offline"),
+        Ok(record) => record,
     };
     store::save(dir, &record).map_err(|_| "storage")?;
     serde_json::to_value(&record).map_err(|_| "failed")

@@ -6,7 +6,7 @@ use crate::common::{
 };
 use rustls::HandshakeKind;
 use skymux_client::ClientListenConfig;
-use skymux_core::{CarrierPool, ConnectFailureReason, PoolConfig};
+use skymux_core::{CarrierPool, ConnectFailureReason, PoolConfig, StreamEvent};
 use skymux_net::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
 };
@@ -109,7 +109,16 @@ async fn rejected_token_is_reported_without_getting_the_address_blocked() {
     cfg.auth_token = Some("an-expired-pass".to_string());
     cfg.allow_insecure_ws = true;
     let pool = CarrierPool::start_ws(cfg).unwrap();
+    // This page goes out with the first try, before the relay has looked at the pass.
+    let early = pool.open_stream("example.com", 443).await;
     wait_for_failure(&pool, ConnectFailureReason::PassRejected).await;
+    if let Ok(mut early) = early {
+        let end = tokio::time::timeout(Duration::from_secs(1), early.recv()).await;
+        assert!(
+            matches!(end, Ok(None | Some(StreamEvent::Rst))),
+            "got {end:?}"
+        );
+    }
     let json = serde_json::to_value(pool.metrics().await).unwrap();
     assert_eq!(json["last_failure"]["reason"], "pass_rejected");
 

@@ -31,6 +31,10 @@ pub const DEFAULT_MAX_FRAMES_PER_SEC: u32 = 4096;
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
     pub listen_addr: String,
+    /// More addresses to listen on, in case a network blocks or breaks the first one's port.
+    pub also_listen: Vec<String>,
+    /// Every port that devices can reach this relay on.
+    pub public_ports: Vec<u16>,
     pub egress_policy: EgressPolicy,
     pub dns_cache_ttl_secs: u64,
     pub dns_cache_max_entries: usize,
@@ -95,6 +99,8 @@ impl Default for RelayConfig {
     fn default() -> Self {
         Self {
             listen_addr: "0.0.0.0:8444".to_string(),
+            also_listen: Vec::new(),
+            public_ports: Vec::new(),
             egress_policy: EgressPolicy::default(),
             dns_cache_ttl_secs: 0,
             dns_cache_max_entries: DEFAULT_DNS_CACHE_MAX_ENTRIES,

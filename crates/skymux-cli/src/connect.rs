@@ -87,6 +87,7 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
                         args.server_name.clone(),
                         address.clone(),
                         None,
+                        args.relay_ports.clone(),
                     ),
                     tls,
                 )?;
@@ -135,6 +136,7 @@ pub(crate) fn pool_config(
     server_name: String,
     relay_addr: String,
     auth_token: Option<String>,
+    relay_ports: Vec<u16>,
 ) -> PoolConfig {
     PoolConfig {
         relay_addr,
@@ -147,6 +149,7 @@ pub(crate) fn pool_config(
         // `require_private` already limits plain ws:// to this computer.
         allow_insecure_ws: true,
         relay_spki_pin_sha256: None,
+        relay_ports,
         sister_of: None,
         relay_addr_file: saved::relay_addr_file(),
     }
@@ -258,32 +261,12 @@ async fn run_token_relay(
     is_new: bool,
 ) -> Result<Infallible> {
     url.require_private()?;
-    let at = url.authority();
-    if is_new {
-        // Ask once before starting: many connections with a wrong token would get this address
-        // blocked by the relay for a while.
-        match check_token(&url, &token).await {
-            Ok(TokenVerdict::Rejected) => return Err(rejected(&at)),
-            Ok(TokenVerdict::Accepted) if args.save => {
-                saved::save(&SavedRelay {
-                    relay: url.ws_url(),
-                    auth_token: token.clone(),
-                })?;
-                println!("Saved. Next time, run `skymux connect`.");
-            }
-            Ok(TokenVerdict::Unexpected(status)) => return Err(not_a_relay(&at, status)),
-            Ok(TokenVerdict::Accepted) => {}
-            // The Wi-Fi may come back, so keep going and let the engine retry.
-            Err(e) if args.save => eprintln!("Not saved yet: {e}."),
-            Err(_) => {}
-        }
-    }
-
     let pool = CarrierPool::start_ws(pool_config(
         args.carriers,
         args.server_name.clone(),
         url.ws_url(),
         Some(token.clone()),
+        args.relay_ports.clone(),
     ))?;
     let mut engine = Engine::start(pool.clone(), listen).await?;
     engine.watch_device();
@@ -291,16 +274,18 @@ async fn run_token_relay(
     use_extra_network(args, &pool).await;
     tokio::select! {
         err = engine.stopped() => Err(err),
-        err = announce_relay(args, &pool, &url, &token) => Err(err),
+        err = announce_relay(args, &pool, &url, &token, is_new && args.save) => Err(err),
     }
 }
 
-/// Reports when the relay connection is up. Returns only when it can never come up.
+/// Reports when the relay connection is up, and then remembers it if `save` is set. Returns only
+/// when it can never come up.
 async fn announce_relay(
     args: &ConnectArgs,
     pool: &Arc<CarrierPool>,
     url: &RelayUrl,
     token: &str,
+    save: bool,
 ) -> anyhow::Error {
     let at = url.authority();
     println!("Connecting to {at}…");
@@ -326,6 +311,16 @@ async fn announce_relay(
     }
     if !connected(pool).await {
         return rejected(&at);
+    }
+    if save {
+        let saved = saved::save(&SavedRelay {
+            relay: url.ws_url(),
+            auth_token: token.to_string(),
+        });
+        match saved {
+            Ok(()) => println!("Saved. Next time, run `skymux connect`."),
+            Err(e) => return e,
+        }
     }
     match announce_on(args, pool, &at).await {}
 }

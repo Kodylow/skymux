@@ -57,6 +57,8 @@ pub struct PoolMetrics {
     pub last_failure: Option<ConnectFailure>,
     pub carriers: Vec<CarrierSnapshot>,
     pub extra_network: ExtraNetworkUse,
+    /// Packets sent only as far as the first router, to have the Wi-Fi radio on when an answer comes.
+    pub radio_nudges: u64,
 }
 
 /// What the second network does and has cost since the engine started.

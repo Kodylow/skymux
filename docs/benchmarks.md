@@ -65,6 +65,26 @@ cargo build --release -p skymux-client --example direct_proxy
 sudo python3 eval/direct_bench.py after=target/release/examples/direct_proxy
 ```
 
+## SkyMux Home
+
+The results are in [Keep the whole home quick](home.md#what-it-gains). The test isn't in this repository,
+because it needs a virtual machine that boots a router's kernel.
+
+- Router: Linux 6.8 in QEMU without hardware help, 2 cores, on a machine with 4. Built with
+  `cargo build --profile dist -p skymux-home --target x86_64-unknown-linux-musl`, started with
+  `skymux-home run --log --ping` and three addresses behind the simulated line.
+- Modem: a plain queue of 200 ms at 200/20 Mbps, 120 ms down and 500 ms up at 150/10 and
+  400 ms down and 800 ms up on the others. The hotel line also loses 0.2% of packets.
+- Load: 4 uploads or 8 downloads from one device, with TCP Cubic. The call sends a packet every 20 ms. The
+  page opens in Chrome again and again for 21 seconds, starting 8 seconds after the load.
+- The virtual router can't carry 200 Mbps while it queues. The router set by hand reached 136 Mbps there
+  and SkyMux Home 154, so part of that row's lost speed belongs to the test.
+
+It was also tried on OpenWrt 25.12.7 with that kernel: turning it on, crashing it, turning it off, and
+one run of the DSL line, which gave 62 ms and 2.6 s. OpenWrt's own firewall didn't start on that kernel,
+so plain address translation stood in for it. Not tested: a real router, its download of packages, and
+fast lines on slow routers.
+
 ## Finding the cause of slow internet
 
 In 300 simulated homes, `skymux fix` named the slowest part correctly in 290, and named every fault and nothing else in 284. An earlier run of the same homes gave 290 and 280. It blamed nothing in the 44 homes without a fault.
@@ -135,6 +155,26 @@ What this does not show:
 - Not everything got faster. From the UAE, with the nearest of the three relays 83 ms away, first visits to the US site were 0.3 s slower than with one relay there. A 10 MB download from US East to Southeast Asia took 3.1 s with three relays, 2.2 with one and 3.2 without. The reason is not known.
 
 Measured on 24 December 2026 on a 4-core Linux cloud machine, `b1fcdfb` against `2c5c2d5`.
+
+## A second port
+
+[A second port](../deploy/README.md#a-second-port) decides whether pages load at all where port 443 can't be used. Where port 443 works badly, it changes little.
+
+Seconds until the same page has finished loading in Chrome, on a simulated 620 ms satellite link with 0.5% loss, where only port 443 is touched. Medians of 8 runs, 5 in the last row, first visit:
+
+| What happens on port 443 | Without | SkyMux on 443 | SkyMux on 443 and 8443 | SkyMux on 8443 |
+| --- | ---: | ---: | ---: | ---: |
+| Connections are reset, after 20 seconds on average | never complete | 8.9 | 9.0 | 8.2 |
+| Connections go silent, after 30 seconds on average | 2 of 8 finished within 2 minutes | 8.9 | 8.7 | 8.4 |
+| Every connection ends within a second | never | no page loaded, 2 runs | 8.2 | not run |
+
+What this does not show:
+
+- The links are simulated. That a plane's proxy breaks port 443 and leaves other ports alone comes from [one passenger's measurements](https://github.com/Th0rgal/satmux). How often it breaks connections is a guess.
+- It does not help on Wi-Fi that lets only port 443 out, or that blocks everything until you sign in.
+- It makes nothing faster elsewhere. On seven other simulated networks, from home Wi-Fi to satellites and one that blocks the second port, pages finished between 3% sooner and 4% later than without it, which is about the noise of 6 runs.
+
+Measured on 24 December 2026 on a 4-core Linux cloud machine.
 
 ## Quick check
 
