@@ -6,7 +6,14 @@ set -eu
 umask 077
 case ${1:-} in
 '') ;;
---unpair) rm -f /data/token ;;
+--unpair)
+    if [ -n "${SKYMUX_AUTH_TOKEN:-}" ]; then
+        echo "This container was started with SKYMUX_AUTH_TOKEN, which would bring the old token back." >&2
+        echo "Create it again without that variable, then run this again." >&2
+        exit 1
+    fi
+    rm -f /data/token
+    ;;
 *)
     echo "Unknown option $1. The only one is --unpair." >&2
     exit 1
