@@ -289,7 +289,7 @@ async fn new_page_overtakes_a_queued_upload() {
         }
     }
     assert!(
-        before_page <= queued_by_page - MAX_CHUNK_LEN,
+        before_page <= queued_by_page - 2 * MAX_CHUNK_LEN,
         "{before_page} of {queued_by_page} bytes came first, including queued ones"
     );
     while carrier.recv().await.frame_type != FrameType::Fin {}

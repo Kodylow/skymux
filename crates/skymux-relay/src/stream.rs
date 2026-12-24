@@ -1,7 +1,6 @@
 use crate::config::RelayConfig;
 use crate::dns::DnsCache;
 use crate::edge::select_allowed_addr;
-use crate::read_ahead::ReadAhead;
 use crate::session::RelayStream;
 use bytes::{Bytes, BytesMut};
 use skymux_net::tune_tcp_stream;
@@ -12,6 +11,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
+use tokio::net::tcp::ReadHalf;
 use tokio::net::{TcpStream, ToSocketAddrs};
 use tracing::warn;
 
@@ -19,7 +19,7 @@ const MIN_READ_LEN: usize = 16 * 1024;
 
 /// Read the next chunk from the origin; empty means EOF. No buffer is held while waiting, so an
 /// idle stream costs no read memory.
-async fn read_chunk(target: &TcpStream, read_len: &mut usize) -> io::Result<Bytes> {
+async fn read_chunk(target: &ReadHalf<'_>, read_len: &mut usize) -> io::Result<Bytes> {
     loop {
         target.readable().await?;
         let mut buf = BytesMut::with_capacity(*read_len);
@@ -57,7 +57,6 @@ pub(crate) async fn run_target_stream(
     }
     stream.control(Frame::new(FrameType::OpenOk, stream.id, Bytes::new()));
     let (t_rd, mut t_wr) = target.split();
-    let mut ahead = ReadAhead::new(t_rd.as_ref());
 
     // Pump carrier -> target. Finishing (FIN or a dead origin) only closes this direction.
     let upload = async {
@@ -85,7 +84,7 @@ pub(crate) async fn run_target_stream(
             // Reading only with room in the window leaves the excess with the origin, not in our
             // memory.
             stream.send.ready().await;
-            match read_chunk(t_rd.as_ref(), &mut read_len).await {
+            match read_chunk(&t_rd, &mut read_len).await {
                 Ok(chunk) if chunk.is_empty() => {
                     stream.send.finish();
                     // Until then a carrier may still lose the last bytes.
@@ -93,7 +92,6 @@ pub(crate) async fn run_target_stream(
                     break;
                 }
                 Ok(chunk) => {
-                    ahead.read(t_rd.as_ref(), chunk.len());
                     if stream.send.write(chunk).is_err() {
                         break;
                     }
