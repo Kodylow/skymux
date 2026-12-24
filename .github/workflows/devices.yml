@@ -1,9 +1,21 @@
 name: Main on every device
 
-# Pull requests run the slow Android, Mac and iPhone jobs only when they change those apps. Every
-# three hours this runs them on main for what changed since they last passed, however many pull
+# Pull requests run the slow Android, Mac and iPhone jobs only when they change those apps. This runs
+# them on main at most every three hours, for what changed since they last passed, however many pull
 # requests that was. Its Android build is the one to install. release.yml runs its own.
 on:
+  # GitHub can start a schedule hours late or not at all, so a push starts a run that is due. What is
+  # pushed less than three hours after a run waits for the schedule or the next push.
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.*"
+      - "rust-toolchain.toml"
+      - "crates/**"
+      - "macos/**"
+      - "mobile/**"
+      - "extension/links.js"
+      - ".github/**"
   schedule:
     - cron: "17 */3 * * *"
   workflow_dispatch:
@@ -29,6 +41,7 @@ jobs:
       android: ${{ steps.diff.outputs.android }}
       mac: ${{ steps.diff.outputs.mac }}
       iphone: ${{ steps.diff.outputs.iphone }}
+      dependencies: ${{ steps.diff.outputs.dependencies }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,26 +53,36 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # The newest run on main in which every job of a device passed, or was skipped because
-          # nothing had changed since such a run.
-          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/devices.yml/runs?branch=main&status=completed&per_page=10" \
-            --jq '.workflow_runs[] | "\(.id) \(.head_sha)"')"
-          passed() {
-            local id sha
-            while read -r id sha; do
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/devices.yml/runs?branch=main&status=completed&per_page=30" \
+            --jq '.workflow_runs[] | select(.event != "pull_request") | "\(.id) \(.head_sha) \(.created_at)"')"
+          # The commit and time of the newest run on main in which the jobs of device $1 ended in one
+          # of the results $2. Skipped jobs say nothing: they may have been skipped as not due.
+          newest() {
+            local id sha time
+            while read -r id sha time; do
               [ -n "$id" ] || continue
-              if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=50" | jq -e --arg device "$1-" '
-                any(.jobs[]; .name == "What changed" and .conclusion == "success") and
-                ([.jobs[] | select(.name | startswith($device)) | .conclusion] | length > 0 and
-                  all(. == "success" or . == "skipped"))' >/dev/null; then
-                echo "$sha"
+              if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=50" | jq -e --arg device "$1" --argjson results "$2" '
+                [.jobs[] | select(.name | startswith($device)) | .conclusion] |
+                  length > 0 and all(IN($results[]))' >/dev/null; then
+                echo "$sha $time"
                 return
               fi
             done <<<"$runs"
           }
+          # Whether a push has to run device $1. Runs wait for each other, so none is under way.
+          due() {
+            local time
+            [ "$GITHUB_EVENT_NAME" = push ] || return 0
+            time="$(newest "$1" '["success", "failure"]' | cut -d" " -f2)"
+            [ -z "$time" ] || [ $(($(date +%s) - $(date -d "$time" +%s))) -ge 10800 ]
+          }
           check() {
             local sha files
-            sha="$(passed "$1")"
+            if ! due "$1-"; then
+              echo "$1: ran less than three hours ago"
+              return
+            fi
+            sha="$(newest "$1-" '["success"]' | cut -d" " -f1)"
             # It runs when it isn't clear what changed.
             if [ -n "$sha" ] && files="$(git diff --name-only "$sha" HEAD)" &&
               ! grep -qE "^(\.github/(workflows|actions)/|$2)" <<<"$files"; then
@@ -73,10 +96,13 @@ jobs:
           check android "$rust|mobile/android/|extension/links\.js"
           check mac "$rust|macos/"
           check iphone "$rust|mobile/ios/"
+          if due Dependency; then echo "dependencies=true" >> "$GITHUB_OUTPUT"; fi
 
   # New advisories turn up without a change here.
   dependencies:
     name: Dependency licenses and advisories
+    needs: changes
+    if: needs.changes.outputs.dependencies
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
