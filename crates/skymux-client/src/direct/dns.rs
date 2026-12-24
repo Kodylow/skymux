@@ -1,6 +1,6 @@
 //! DNS answers served from memory and refreshed in the background.
 
-use super::accelerator::{CachedDns, DirectAccelerator, LookupResult, NetworkState};
+use super::accelerator::{CachedDns, DirectAccelerator, LookupResult, Name, NetworkState};
 use super::destination::{embedded_ipv4, is_private_network};
 use anyhow::{anyhow, Result};
 use skymux_net::EgressPolicy;
@@ -21,10 +21,15 @@ const DNS_MAX_ENTRIES: usize = 1024;
 
 impl DirectAccelerator {
     /// Resolve `host`, reporting whether the answer came from the cache.
-    pub(super) async fn resolve(self: &Arc<Self>, host: &str) -> Result<(Vec<IpAddr>, bool)> {
+    pub(super) async fn resolve(
+        self: &Arc<Self>,
+        host: &str,
+        port: u16,
+    ) -> Result<(Vec<IpAddr>, bool)> {
+        let name = self.name(host, port);
         let mut lookup = {
             let mut net = self.network();
-            if let Some(entry) = net.dns.get(host) {
+            if let Some(entry) = net.dns.get(&name) {
                 let age = entry.resolved_at.elapsed();
                 let (fresh, usable) = if entry.private {
                     (DNS_PRIVATE_TTL, DNS_PRIVATE_TTL)
@@ -34,14 +39,14 @@ impl DirectAccelerator {
                 if age < usable {
                     let addrs = entry.addrs.clone();
                     if age >= fresh {
-                        self.start_lookup(&mut net, host);
+                        self.start_lookup(&mut net, &name);
                     }
                     self.dns_hits.fetch_add(1, Ordering::Relaxed);
                     return Ok((addrs, true));
                 }
             }
             self.dns_misses.fetch_add(1, Ordering::Relaxed);
-            self.start_lookup(&mut net, host)
+            self.start_lookup(&mut net, &name)
         };
         let done = tokio::time::timeout(DNS_TIMEOUT, lookup.wait_for(Option::is_some))
             .await
@@ -59,14 +64,14 @@ impl DirectAccelerator {
         host: &str,
         port: u16,
     ) -> Result<Vec<IpAddr>> {
-        let (addrs, _) = self.resolve(host).await?;
+        let (addrs, _) = self.resolve(host, port).await?;
         self.allowed_addrs(&addrs, port)
     }
 
     /// Whether the current network answers `host` with private addresses only, as it does for
     /// services on board the plane.
     pub(crate) async fn is_on_board(self: &Arc<Self>, host: &str) -> bool {
-        match self.resolve(host).await {
+        match self.resolve(host, 80).await {
             Ok((addrs, _)) => addrs
                 .iter()
                 .all(|ip| is_private_network(embedded_ipv4(*ip))),
@@ -74,21 +79,21 @@ impl DirectAccelerator {
         }
     }
 
-    /// Join the lookup already running for `host`, or start one. It runs in its own task, so it
+    /// Join the lookup already running for `name`, or start one. It runs in its own task, so it
     /// still fills the cache if the connection that asked for it goes away.
     fn start_lookup(
         self: &Arc<Self>,
         net: &mut NetworkState,
-        host: &str,
+        name: &Name,
     ) -> watch::Receiver<Option<LookupResult>> {
-        if let Some(running) = net.lookups.get(host) {
+        if let Some(running) = net.lookups.get(name) {
             return running.clone();
         }
         let (tx, rx) = watch::channel(None);
-        net.lookups.insert(host.to_string(), rx.clone());
-        let (accel, host, generation) = (self.clone(), host.to_string(), net.generation);
+        net.lookups.insert(name.clone(), rx.clone());
+        let (accel, name, generation) = (self.clone(), name.clone(), net.generation);
         tokio::spawn(async move {
-            let result = match (accel.resolver)(host.clone()).await {
+            let result = match (accel.resolver)(name.clone()).await {
                 Ok(addrs) if addrs.is_empty() => Err("no addresses".to_string()),
                 Ok(addrs) => Ok(addrs),
                 Err(e) => Err(e.to_string()),
@@ -96,9 +101,9 @@ impl DirectAccelerator {
             {
                 let mut net = accel.network();
                 if net.generation == generation {
-                    net.lookups.remove(&host);
+                    net.lookups.remove(&name);
                     if let Ok(addrs) = &result {
-                        net.insert_dns(host, addrs.clone());
+                        net.insert_dns(name, addrs.clone());
                     }
                 }
             }
@@ -109,8 +114,8 @@ impl DirectAccelerator {
 }
 
 impl NetworkState {
-    fn insert_dns(&mut self, host: String, addrs: Vec<IpAddr>) {
-        if self.dns.len() >= DNS_MAX_ENTRIES && !self.dns.contains_key(&host) {
+    fn insert_dns(&mut self, name: Name, addrs: Vec<IpAddr>) {
+        if self.dns.len() >= DNS_MAX_ENTRIES && !self.dns.contains_key(&name) {
             let oldest = self.dns.iter().min_by_key(|(_, v)| v.resolved_at);
             if let Some(key) = oldest.map(|(k, _)| k.clone()) {
                 self.dns.remove(&key);
@@ -123,7 +128,7 @@ impl NetworkState {
                 .is_err()
         });
         self.dns.insert(
-            host,
+            name,
             CachedDns {
                 addrs,
                 resolved_at: Instant::now(),

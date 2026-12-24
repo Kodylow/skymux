@@ -9,6 +9,16 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- **Find out why the internet is slow.** `skymux fix` names the part to blame, such as the Wi-Fi, the
+  router's queue, the provider or a backup running in the background. It says what you can do, tries
+  what SkyMux can do and opens a test page with and without it. Add a website, as in
+  `skymux fix example.com`, to check that one too. See
+  [Troubleshooting](docs/troubleshooting.md#websites-are-slow).
+- `skymux connect --fast-names` looks websites up at Cloudflare, for networks that are slow at it.
+- **Put your relay in several places.** Devices use the nearest one, and change by themselves when you
+  travel, also in the middle of a flight. A website far away is reached through the relay close to it.
+  `sudo docker exec skymux-relay add-location` prints what to run on the new server. See
+  [Several places](deploy/README.md#several-places).
 - **Use two networks at once.** `skymux connect --also-use en7` adds a second network, such as a phone
   on a cable, to your Wi-Fi. Their speeds add up, and a download survives losing one of them. It is off
   until you turn it on, and stops at a data limit. It needs a relay. See
@@ -22,9 +32,8 @@ command-line options, the relay protocol or the C interface; a patch version won
   data, and shows the space it uses. The server can read the pages it loads. On an iPhone it packs
   while SkyMux is on.
 - **SkyMux gets faster as people use it.** Devices whose owners agree compare two ways of sending while
-  they browse, and what works best goes out to everyone. The Android app asks once, and
-  `skymux share on` does the same on a computer. It shares
-  how the two compared and roughly how fast the network is, never sites, pages or places. See
+  they browse, and what works best goes out to everyone. The Android, iPhone and Mac apps ask
+  once, and `skymux share on` does the same in a terminal. It shares how the two compared and roughly how fast the network is, never sites, pages or places. See
   [How SkyMux learns from everyday use](docs/learning.md).
 - **Send saved pages to a device nearby.** Pass pages from your laptop to your phone, or to the person
   next to you, with AirDrop, Quick Share or a cable, without using the plane's Wi-Fi again. SkyMux
@@ -62,6 +71,11 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Fixed
 
+- The first page after turning SkyMux on, changing networks or waking up arrives a round trip sooner
+  on computers with a hosted relay, about 0.6 s on a satellite. What the page sends first travels
+  with the request that opens the tunnel.
+- `skymux connect` with a token starts at once. It used to ask the relay about the token first, which
+  took about 2 s on a satellite.
 - **SkyMux connects after a sign-in page.** Some Wi-Fi gives out its own address for every site until you
   sign in. SkyMux kept that address and never connected, until you turned it off and on.
 - **Pages load on Wi-Fi that silently drops large packets.** SkyMux said it was on, but nothing loaded.
@@ -78,6 +92,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Faster
 
+- **Pages no longer wait for updates and photo backups.** Transfers with iCloud, OneDrive and Apple,
+  Google and Windows updates pause while a page loads, for at most 20 seconds at a time, and run at
+  full speed otherwise. On a simulated satellite link, a page beside a photo backup finished in 7.8 s
+  instead of 9.4, about as fast as with no backup at all.
 - **Read a page before it has finished loading.** On a slow connection, the browser extension shows a
   page's headings and paragraphs as soon as they arrive, instead of a white page until all styles and
   scripts are there. The site gets no extra request, and the relay still can't read the page. On
@@ -125,6 +143,12 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Fixed
 
+- **A lost name lookup costs a website 0.7 seconds instead of 5.** The relay asks again sooner.
+- A relay ran out of connections at 32 devices, and its own website stopped answering. It now has
+  room for about 500 devices. On Linux it raises its own limit on open files, and takes fewer devices
+  where the system allows fewer than 8,192.
+- On Android, SkyMux needs less of the processor when apps keep many connections open. With 800
+  open, a download took 3.5 times as much work as with none, and now takes the same.
 - An Express page could end early after a dropped connection while the server was busy, because the
   server made room by discarding any page that nobody was reading at that moment. Now it is the oldest.
 - Turning on Boost, or changing networks, could now and then freeze everything that goes through the

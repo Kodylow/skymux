@@ -68,6 +68,12 @@ mode from `SKYMUX_MODE`/deployment env:
   upgrade requires the operator token, a device token, or an active pass. Without
   one a caller reaches the public pages, billing routes, `POST /pair/claim` and
   `POST /debug/report`.
+- **A tunnel's first bytes** — up to 4 KB travel in the `Authorization` header of the WebSocket
+  upgrade, after the token. They hold site names and the start of the browser's own encrypted
+  connection. The relay uses them only after it accepts the token. A front proxy sees no more than it
+  sees inside the tunnel, and that header is one that web servers leave out of their logs. This is not
+  TLS early data, which stays off, so an outsider cannot replay it. A front proxy that repeats an
+  upgrade joins the same session twice, and sessions ignore bytes they already have.
 - **Front proxy → token relay** — TLS normally ends at a proxy, so every socket comes
   from one address. The relay believes `X-Forwarded-For` only from proxies listed in
   `SKYMUX_TRUSTED_PROXIES` (addresses, CIDR ranges, or `private`), and takes the
@@ -163,6 +169,34 @@ the device's address on both, and that they belong together. The client ties tho
 that network and never uses it unasked. It counts what it carries and stops at the limit it was given.
 On Android this is off by default. Once a person turns it on, the app asks each Wi-Fi network it joins
 while SkyMux is on the same questions as flight detection does, to keep mobile data off on planes.
+
+With `--sister-key-file`, relays in several places work together. The setup command makes that key
+on every server, but without a second relay it opens nothing new. All relays hold the operator
+token and the sister key, so they are one trust domain: whoever controls one controls all.
+
+- Only the sister key lets a relay name others, and through them move devices to another server. It
+  is random, must differ from the operator token, and never goes to a device, because older paired
+  devices and command-line clients hold that token. The relay logs each new sister and who named it.
+- A relay passes the sister key only to `wss://` addresses that its operator set or that another
+  holder of the key named. Loopback and private addresses are refused unless the relay may reach
+  them anyway. Sisters name each other, up to eight.
+- A device takes the list only from the relay it was set up with, over TLS, asks that relay again at
+  each comparison, and sends its credential to the relays on the list. That relay could pass the
+  credential on by itself anyway. A device that pins a certificate ignores the list, and guests
+  with a pass don't get it.
+- A removed relay is shut out by a new sister key (`new-key`), which every remaining relay gets by
+  joining again. Until then the others keep offering the key to its old address, whoever has it now.
+  `SKYMUX_REVOKED_DEVICES` and a new operator token count only on the relays that got them.
+- What a sister sends waits in this relay until the device takes it. All tunnels of one session
+  together get at most 64 MiB for that, on top of its other data. Without room, a website is
+  reached from here.
+- For a website more than 30 ms away, the relay names the site to all of its sisters. The TLS
+  greeting goes out twice only if it is complete and holds no early data, so nothing that a website
+  acts on is ever repeated. Anything else goes from here after a sister was asked only if the sister
+  says that it sent nothing. When the connection to it is lost, the stream ends. Every sister applies its own `EgressPolicy`, and declines sites that are
+  far from it, so a request never travels on to a third relay.
+- Which sister was fastest for a site is remembered for ten minutes within one session, never across
+  devices. Otherwise timing would tell one person what another opened.
 
 With `--express-pages`, also off by default, the relay loads pages that a person opens or saves
 in Express, or that they let the client pack, and can read those pages. The client sends the address, `User-Agent`
@@ -414,5 +448,15 @@ carrier as while connected.
 - Direct Mode never connects to this device. It does follow a site name to a private address on
   ports 80 and 443, because airline sign-in pages live there, so a website can point its own name
   at a web server on the local network.
+- `skymux fix` talks to the network as it is: it pings Cloudflare, Google and the router, moves test
+  data to and from Cloudflare, and looks up 16 well-known websites and connects to them. Whoever
+  runs the network can see that a check ran. When this device's own lookup is slow, Cloudflare is
+  also asked for the website the person named and for their relay, unless the name is local. The result stays in a file that only the person can read.
+- `skymux connect --fast-names` sends lookups to Cloudflare over plain UDP. Cloudflare and the network
+  can read them, and a hostile network can forge the answers, as it can with its own name server.
+  HTTPS still protects the pages, and connections to port 80 keep using the network's own name
+  server. So do names in the hosts file, names without a dot, local endings such as `nas.local`, and
+  the names that common routers answer to, such as `fritz.box`. Other names skip the network's
+  filters, and a company's internal names under a public ending go to Cloudflare.
 - `--lan-share` credentials cross the cabin Wi-Fi in clear text (HTTP Basic, SOCKS5).
 - Any app on the same device can use the loopback proxy ports.

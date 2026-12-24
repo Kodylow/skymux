@@ -9,6 +9,7 @@ enum SkyMuxPreview {
         case boostAway = "boost-away", signIn = "sign-in", noInternet = "no-internet"
         case server, serverError = "server-error", settings
         case savedPages = "saved-pages", packing, lastTrip = "last-trip"
+        case shareQuestion = "share-question"
     }
 
     /// Read `-SkyMuxPreview <scene>`.
@@ -30,7 +31,8 @@ enum SkyMuxPreview {
             previousTokenStore: PreviewTokenStore(),
             pkiDirURL: FileManager.default.temporaryDirectory
         )
-        let usesServer = [.boost, .boostAway, .reconnecting, .failed, .settings, .savedPages, .packing].contains(scene)
+        let usesServer = [.boost, .boostAway, .reconnecting, .failed, .settings, .savedPages, .packing, .shareQuestion].contains(scene)
+        if scene != .shareQuestion { store.setSharesLearning(false) }
         if scene == .settings {
             _ = try? store.saveWsPairing(
                 relayRaw: "wss://home.example.com/mux", serverNameRaw: "home.example.com", authTokenRaw: "preview"
@@ -78,7 +80,7 @@ enum SkyMuxPreview {
         case .slow:
             tunnel.delay = 712
             tunnel.move(to: .connected)
-        case .boost, .savedPages, .packing:
+        case .boost, .savedPages, .packing, .shareQuestion:
             tunnel.delay = 640
             tunnel.healthy = 8
             tunnel.move(to: .connected)

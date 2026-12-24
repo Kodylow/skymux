@@ -1,6 +1,6 @@
 //! Racing connection attempts, and reusing the loser of a race.
 
-use super::accelerator::{DirectAccelerator, NetworkState, Spare};
+use super::accelerator::{DirectAccelerator, Name, NetworkState, Spare};
 use super::destination::is_self_connection;
 use anyhow::{anyhow, Result};
 use socket2::{SockRef, TcpKeepalive};
@@ -71,18 +71,18 @@ impl DirectAccelerator {
             self.check_destination(ip, port, true)?;
             return self.race(host, port, &[ip]).await;
         }
-        let (addrs, cached) = self.resolve(host).await?;
+        let (addrs, cached) = self.resolve(host, port).await?;
         let addrs = self.allowed_addrs(&addrs, port)?;
         let err = match self.race(host, port, &addrs).await {
             Ok(dialed) => return Ok(dialed),
             Err(e) => e,
         };
-        self.network().dns.remove(host);
+        self.network().dns.remove(&self.name(host, port));
         if !cached {
             return Err(err);
         }
         // The host may have moved since the answer was cached.
-        let (current, _) = self.resolve(host).await?;
+        let (current, _) = self.resolve(host, port).await?;
         let current = self.allowed_addrs(&current, port)?;
         if current.iter().all(|ip| addrs.contains(ip)) {
             return Err(err);
@@ -169,9 +169,10 @@ impl DirectAccelerator {
             tune(&stream);
             self.connected(&stream);
             {
+                let name = self.name(host, port);
                 let mut net = self.network();
                 if net.generation == generation {
-                    net.won(host, ip, took, first);
+                    net.won(&name, ip, took, first);
                 }
             }
             self.keep_loser(attempts, host, port, generation);
@@ -260,7 +261,7 @@ impl DirectAccelerator {
 
 impl NetworkState {
     /// Learn from a finished race: the winning address goes first next time.
-    fn won(&mut self, host: &str, winner: IpAddr, took: Duration, first: Option<IpAddr>) {
+    fn won(&mut self, name: &Name, winner: IpAddr, took: Duration, first: Option<IpAddr>) {
         self.connect_ewma = Some(match self.connect_ewma {
             Some(prev) => (prev * 3 + took) / 4,
             None => took,
@@ -268,7 +269,7 @@ impl NetworkState {
         if winner.is_ipv4() && first.is_some_and(|ip| ip.is_ipv6()) {
             self.prefer_v4_until = Some(Instant::now() + PREFER_V4_FOR);
         }
-        if let Some(entry) = self.dns.get_mut(host) {
+        if let Some(entry) = self.dns.get_mut(name) {
             if let Some(pos) = entry.addrs.iter().position(|ip| *ip == winner) {
                 entry.addrs[..=pos].rotate_right(1);
             }

@@ -31,6 +31,7 @@ impl CarrierPool {
         initial_rtt: f64,
         congestion_control: String,
         send_queue: SendQueue,
+        let_in: Arc<AtomicBool>,
     ) -> Result<()>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -59,6 +60,7 @@ impl CarrierPool {
             id: idx,
             alive: AtomicBool::new(true),
             healthy: AtomicBool::new(true),
+            let_in,
             lane,
             network,
             outbox: outbox.clone(),
@@ -224,6 +226,11 @@ impl CarrierPool {
                         }
                     }
                     FrameType::Rst => {
+                        if frame.is_refusal() {
+                            if let Some(stream) = self.streams.get(frame.stream_id) {
+                                stream.set_opened(false);
+                            }
+                        }
                         self.streams.reset(frame.stream_id);
                         let waiting = c_rd.edge_requests.lock().await.remove(&frame.stream_id);
                         if let Some(waiting) = waiting {

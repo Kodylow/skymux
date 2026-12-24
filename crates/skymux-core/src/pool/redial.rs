@@ -11,7 +11,7 @@ use tokio::task::JoinError;
 use tokio::time::Instant;
 use tracing::debug;
 
-use super::connect::Link;
+use super::link::Link;
 use super::state::CarrierPool;
 
 /// A carrier that lasted this long was working, so its loss is redialed at once.
@@ -55,6 +55,10 @@ impl CarrierPool {
         let mut spare: Option<Link> = None;
         let mut rejected_waits = 0;
         loop {
+            if spare.is_none() && self.network_of(idx) == Network::Main {
+                spare = self.take_prepared(self.packet_size(idx));
+                network.borrow_and_update();
+            }
             let link = match spare.take() {
                 Some(link) => Ok(link),
                 None => {
@@ -85,6 +89,8 @@ impl CarrierPool {
             };
             let connected_at = Instant::now();
             let res = match link {
+                // The pool moved to another relay while this one was being dialed.
+                Ok(link) if link.relay != self.relay().name => continue,
                 Ok(link) => {
                     let (res, next) = self.serve_with_spare(idx, link).await;
                     spare = next;
@@ -107,6 +113,8 @@ impl CarrierPool {
                     if self.last_failure.is_rejected() {
                         // Waiting pages fail now instead of at their deadline.
                         self.carriers_changed.notify_waiters();
+                        self.start_new_session(self.session(), "the relay rejected the pass")
+                            .await;
                     }
                 }
                 self.record_event("carrier_disconnect", Some(idx), format!("{e}"))
@@ -194,11 +202,11 @@ impl CarrierPool {
                 spare = &mut dialing => spare,
             };
             match spare {
-                Ok(spare) if self.is_stalled(&carrier).await => {
-                    self.drain(carrier).await;
-                    return (Ok(()), Some(spare));
-                }
-                Ok(_) => {
+                Ok(spare) => {
+                    if self.is_stalled(&carrier).await {
+                        self.drain(carrier).await;
+                        return (Ok(()), Some(spare));
+                    }
                     failures = 0;
                     quiet_until = Instant::now() + FALSE_ALARM_COOLDOWN;
                 }

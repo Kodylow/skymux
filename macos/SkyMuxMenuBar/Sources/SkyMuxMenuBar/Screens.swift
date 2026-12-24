@@ -107,11 +107,20 @@ struct MainPage: View {
                 }
             }
             if let notice = model.notice { message(notice) }
+            if model.asksToShare { shareQuestion }
             rows
         }
     }
 
     private var offersBoost: Bool { model.state == .slow }
+
+    private var shareQuestion: some View {
+        MessageView(text: "Help make SkyMux faster for everyone? \(sharingText)", tone: .accent) {
+            Button("Help") { model.chooseSharing(true) }
+            Button("No thanks") { model.chooseSharing(false) }
+        }
+        .buttonStyle(TextButtonStyle())
+    }
 
     private var header: some View {
         HStack(spacing: 8) {
@@ -388,6 +397,9 @@ struct DetailsPage: View {
     }
 }
 
+/// Said where people are asked and beside the switch.
+private let sharingText = "While you browse with Boost, SkyMux compares two ways of sending and tells the server which was faster, and roughly how fast your network is. Never which sites you visit or where you are."
+
 struct SettingsPage: View {
     @ObservedObject var model: AppModel
     @State private var didCopy = false
@@ -405,6 +417,14 @@ struct SettingsPage: View {
             }
             Toggle("Tell me when I'm on plane \(wifi)", isOn: $model.offersOnFlights)
                 .help("Each time your Mac joins \(wifi) while SkyMux is off, it asks five airline pages whether this is a flight.")
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Help make SkyMux faster", isOn: Binding(
+                    get: { model.sharesLearning == true }, set: model.chooseSharing
+                ))
+                Text(sharingText)
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let server = model.boostServer { boost(server) }
             DisclosureGroup("Advanced") {
                 VStack(alignment: .leading, spacing: 8) {

@@ -7,15 +7,17 @@ use crate::app::App;
 use crate::calls::{CallServer, OpenPath};
 use crate::config::RelayConfig;
 use crate::owner::{Owner, SealedStreams};
+use crate::sisters::{KnownExits, Sisters};
 use bytes::Bytes;
 use skymux_proto::flow::RecvHalf;
 use skymux_proto::session::{Outbox, SendHalf};
-use skymux_proto::{Frame, FrameType, Join, Network, DEFAULT_STREAM_WINDOW};
+use skymux_proto::{Frame, FrameType, Join, Network, Purpose, DEFAULT_STREAM_WINDOW};
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 
 /// Most bytes kept for one session, so a client that never acknowledges anything cannot fill the
@@ -87,6 +89,10 @@ pub(crate) struct Session {
     probed: [AtomicBool; 2],
     /// Where its calls go, once it was offered.
     calls: Mutex<Option<OpenPath>>,
+    /// Which way its websites were reached. Never shared between devices: it says where someone was.
+    pub(crate) exits: KnownExits,
+    /// Bytes that may still come from sisters before the device has taken what came before.
+    pub(crate) detour_room: Arc<Semaphore>,
 }
 
 impl Session {
@@ -98,6 +104,8 @@ impl Session {
             streams: Mutex::default(),
             probed: Default::default(),
             calls: Mutex::default(),
+            exits: KnownExits::default(),
+            detour_room: Arc::new(Semaphore::new(MAX_MEMORY)),
         })
     }
 
@@ -131,7 +139,13 @@ impl Session {
         self.lock().has_ended(sid)
     }
 
-    pub(crate) fn open(&self, sid: u32, limit: u64, config: &RelayConfig) -> Opened {
+    pub(crate) fn open(
+        &self,
+        sid: u32,
+        limit: u64,
+        purpose: Purpose,
+        config: &RelayConfig,
+    ) -> Opened {
         let mut streams = self.lock();
         if streams.live.contains_key(&sid) || streams.has_ended(sid) {
             return Opened::Known;
@@ -143,7 +157,7 @@ impl Session {
         }
         let stream = Arc::new(RelayStream {
             id: sid,
-            send: self.outbox.stream(sid, limit, None),
+            send: self.outbox.stream_for(purpose, sid, limit, None),
             recv: RecvHalf::new(DEFAULT_STREAM_WINDOW.into()),
             outbox: self.outbox.clone(),
         });
@@ -201,6 +215,7 @@ pub(crate) struct Sessions {
     by_id: Mutex<HashMap<[u8; 16], Arc<Session>>>,
     pub(crate) sealed: SealedStreams,
     pub(crate) calls: Option<Arc<CallServer>>,
+    pub(crate) sisters: Option<Arc<Sisters>>,
     pub(crate) app: Option<Arc<dyn App>>,
 }
 
