@@ -73,7 +73,7 @@ class Screen:
     def read(self):
         for _ in range(3):
             if self.process is None or self.process.poll() is not None:
-                command = f"CLASSPATH={HELPERS} app_process / Screen 2>/dev/null"
+                command = f"CLASSPATH={HELPERS} app_process / Screen"
                 self.process = subprocess.Popen(
                     ["adb", "shell", "-T", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE
                 )
@@ -86,7 +86,7 @@ class Screen:
             except (OSError, ValueError) as problem:
                 print(f"    the screen can't be read: {problem}")
             self.stop()
-        return []
+        raise AssertionError("the screen can't be read")
 
     def stop(self):
         if self.process:
