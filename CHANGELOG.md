@@ -34,6 +34,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **Add mobile data to weak Wi-Fi on Android.** Turn on "Add mobile data" in Settings, and SkyMux with
   Boost uses both at once. You choose a monthly limit and see how much was used. It is off by default,
   and stays off in flight mode, while roaming and with Data Saver on.
+- **SkyMux Home keeps every device at home quick, from your router.** While someone uploads or
+  downloads, calls and pages on all other devices stay fast, TVs, consoles and guests' phones
+  included. It finds your line's speed by itself. It runs on routers with OpenWrt and on Linux. See
+  [Keep the whole home quick](docs/home.md).
 - **SkyMux can pack for a flight by itself.** Turn on "Pack for me", and it keeps your saved pages
   current on good Wi-Fi. If you allow it, it also saves the stories they link to and the front pages
   of sites you open often. It is off by default, waits for Wi-Fi on phones unless you allow mobile
@@ -146,7 +150,7 @@ command-line options, the relay protocol or the C interface; a patch version won
   with a radio that sleeps after 40 ms, a small request took 138 ms instead of 184, and 203 ms instead
   of 327 in Direct Mode. The radio was on for 41% of the time instead of 31% during steady small
   requests, so expect a little more battery use. No real phone was measured.
-- The `skymux` command is a smaller download: 5.5 MB instead of 9 MB on Linux, at the same speed.
+- The `skymux` command is a smaller download: 6.3 MB instead of 9 MB on Linux, at the same speed.
 - A relay with a database accepts connections as soon as it starts, instead of waiting for the
   database first. All the connections a device opens at once now share one check of its pass.
 
