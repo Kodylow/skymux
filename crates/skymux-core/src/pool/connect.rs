@@ -34,8 +34,8 @@ use crate::ws_io::WsIo;
 use super::addrs::Candidates;
 use super::failure::is_rejection;
 use super::link::{Link, LinkIo, Socket};
-use super::relay::Relay;
-use super::state::CarrierPool;
+use super::relay::{port_of, Relay};
+use super::state::{CarrierPool, SMALL_PACKET_SLOT};
 
 /// Read-ahead between the socket and the decoder above it. Without it, tungstenite makes one system
 /// call per 4 KiB, and rustls about one per 16 KiB record.
@@ -45,8 +45,6 @@ const TCP_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 /// Longest handshake, beyond four round trips, while other connections to the relay work.
 const LATE_HANDSHAKE: Duration = Duration::from_secs(3);
-/// The slot whose packets are always small.
-pub(super) const SMALL_PACKET_SLOT: usize = 2;
 /// Head start each address gets over the next one when none is known to work.
 const ADDRESS_STAGGER: Duration = Duration::from_millis(300);
 /// Head start for an address that worked last time, and the spacing of repeat SYNs.
@@ -398,16 +396,6 @@ async fn first_ok<T>(
 
 fn rtt_estimate(t0: Instant, round_trips: u32) -> f64 {
     (t0.elapsed().as_secs_f64() * 1000.0 / f64::from(round_trips)).clamp(10.0, 2000.0)
-}
-
-/// The port in a relay's address.
-pub(super) fn port_of(relay: &str) -> u16 {
-    if is_ws_url(relay) {
-        let own = relay.parse::<Uri>().ok().and_then(|uri| uri.port_u16());
-        return own.unwrap_or(if is_plaintext_ws_url(relay) { 80 } else { 443 });
-    }
-    let port = relay.rsplit_once(':').and_then(|(_, p)| p.parse().ok());
-    port.unwrap_or(443)
 }
 
 /// What to look up for a relay's address, as `host:port`.

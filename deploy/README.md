@@ -34,6 +34,16 @@ curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.
 
 The relay can't listen in on call apps that encrypt between the people in the call, but its address is the one that others in the call see. Upgrades keep this on until you add `--no-calls`. App platforms such as Replit don't offer UDP, so this needs your own server. Read [what it helps and what it can't](../docs/calls.md).
 
+## A second port
+
+Some networks block port 443, or pass it through a proxy that breaks connections when it is busy. Open TCP port 8443 to the internet too and add `--second-port`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.sh | sudo sh -s -- --second-port
+```
+
+Devices learn of it the next time they connect. From then on, one of their connections tries the second port, and the others follow if the usual one is blocked or keeps breaking. Upgrades keep this on until you add `--no-second-port`. [What this gains](../docs/benchmarks.md#a-second-port) is a connection on networks that block port 443, and little anywhere else.
+
 ## Several places
 
 A relay far away makes pages slower: every trip goes through it, wherever the website is. If you use the internet in different parts of the world, or fly, put a relay in more than one place. Devices then use the nearest one, and change by themselves when another becomes nearer. For a website far from there, the relays work together: the one near you passes the connection to the one near the website, if that is faster.

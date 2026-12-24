@@ -24,11 +24,12 @@ use crate::metrics::{AbProbeRun, DiagnosticEvent};
 use crate::redaction::scrub_endpoint_identifiers;
 use crate::stream::StreamTable;
 
-use super::connect::SMALL_PACKET_SLOT;
 use super::failure::LastFailure;
 use super::link::Link;
 use super::relay::Relay;
 
+/// The slot whose packets are always small.
+pub(super) const SMALL_PACKET_SLOT: usize = 2;
 /// How much longer the carrier with small packets must have heard from the relay than one that died.
 const PACKET_SIZE_PROOF: Duration = Duration::from_secs(1);
 

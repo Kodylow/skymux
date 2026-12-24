@@ -13,6 +13,10 @@
 # To also let the relay carry calls from Android phones, add --calls and open UDP port 8446 to the
 # internet. Later runs keep that choice until you add --no-calls.
 #
+# To also let devices reach the relay on port 8443, for networks that block or break port 443, add
+# --second-port and open TCP port 8443 to the internet. Later runs keep that choice until you add
+# --no-second-port.
+#
 # To add a server in another place to a relay you already have, run this there:
 #
 #   sudo docker exec skymux-relay add-location
@@ -127,10 +131,12 @@ start() {
     docker run -d --name "$NAME" --restart unless-stopped \
         --label "dev.skymux.address=$ADDRESS" --label "dev.skymux.bbr=$BBR" \
         --label "dev.skymux.express=$EXPRESS" --label "dev.skymux.calls=$CALLS" \
+        --label "dev.skymux.second-port=$SECOND_PORT" \
         ${BBR:+--sysctl net.ipv4.tcp_congestion_control=bbr} \
         -e "SKYMUX_ADDRESS=$ADDRESS" \
         ${SKYMUX_ACME_CA:+-e "SKYMUX_ACME_CA=$SKYMUX_ACME_CA"} \
         ${CALLS:+-e SKYMUX_CALLS_LISTEN=0.0.0.0:8446 -p 8446:8446/udp} \
+        ${SECOND_PORT:+-e SKYMUX_PUBLIC_PORTS=443,8443 -p 8443:8443} \
         -v "$NAME:/data" -p 80:8080 -p 443:8443 \
         --read-only --cap-drop ALL --security-opt no-new-privileges:true \
         --memory "$memory" --pids-limit "$threads" ${EXPRESS:+--tmpfs /tmp:size=512m} \
@@ -155,7 +161,7 @@ put_back_previous() {
 why_not_started() {
     case $1 in
     *"address already in use"* | *"port is already allocated"*)
-        say "Another program on this server is using port 80 or 443${CALLS:+, or UDP port 8446}. The relay needs them. Stop it, then run this again." ;;
+        say "Another program on this server is using port 80 or 443${SECOND_PORT:+, or 8443}${CALLS:+, or UDP port 8446}. The relay needs them. Stop it, then run this again." ;;
     *) say "Docker couldn't start the relay: $1" ;;
     esac
 }
@@ -175,6 +181,7 @@ main() {
     ADDRESS=
     EXPRESS=keep
     CALLS=keep
+    SECOND_PORT=keep
     JOIN=
     build=
     while [ $# -gt 0 ]; do
@@ -191,6 +198,8 @@ main() {
         --no-express) EXPRESS= ;;
         --calls) CALLS=1 ;;
         --no-calls) CALLS= ;;
+        --second-port) SECOND_PORT=1 ;;
+        --no-second-port) SECOND_PORT= ;;
         -*) fail "Unknown option $arg" ;;
         *) ADDRESS=${arg#https://} ADDRESS=${ADDRESS%/} ;;
         esac
@@ -204,6 +213,7 @@ main() {
     choose_address
     [ "$EXPRESS" != keep ] || EXPRESS=$(label dev.skymux.express)
     [ "$CALLS" != keep ] || CALLS=$(label dev.skymux.calls)
+    [ "$SECOND_PORT" != keep ] || SECOND_PORT=$(label dev.skymux.second-port)
     tag=latest
     [ -z "$EXPRESS" ] || tag=express
     IMAGE=${SKYMUX_IMAGE:-ghcr.io/kodylow/skymux-relay:$tag}
@@ -224,6 +234,7 @@ main() {
         [ "$(docker container inspect -f '{{.Image}}' "$NAME" 2>/dev/null)" = "$(docker image inspect -f '{{.Id}}' "$IMAGE")" ] &&
         [ "$(label dev.skymux.address)" = "$ADDRESS" ] && [ "$(label dev.skymux.bbr)" = "$BBR" ] &&
         [ "$(label dev.skymux.calls)" = "$CALLS" ] &&
+        [ "$(label dev.skymux.second-port)" = "$SECOND_PORT" ] &&
         docker exec "$NAME" healthy >/dev/null 2>&1; then
         say "The relay is up to date"
         exec docker exec "$NAME" pair
@@ -261,6 +272,7 @@ The relay from before this run has been put back."
         say "Express works, except for pages that need scripts. They need Linux 6.2 or later."
     fi
     [ -z "$CALLS" ] || say "For calls, open UDP port 8446 in your cloud provider's firewall."
+    [ -z "$SECOND_PORT" ] || say "For the second port, open TCP port 8443 there too."
     if [ -n "$JOIN" ]; then
         say "This relay now works together with the one at $JOIN. Devices paired with either use both."
         return
