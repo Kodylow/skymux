@@ -61,6 +61,13 @@ class BrowserLiveTest {
 
     @After
     fun stopEngine() {
+        if (::activity.isInitialized) {
+            instrumentation.runOnMainSync {
+                web().clearCache(true)
+                activity.finish()
+            }
+            instrumentation.waitForIdleSync()
+        }
         VpnState.current = VpnState.State.DISCONNECTED
         SkyMuxBridge.stop()
         link.close()
@@ -109,15 +116,20 @@ class BrowserLiveTest {
         link.delayMs = 300
         startBrowser()
         instrumentation.runOnMainSync {
-            // The script leaves nothing behind, so note when its box is there. Only that hangs from the root.
+            // The script leaves nothing behind, so note when its box is there. Sites add boxes to the root too,
+            // but not with its place above everything.
             val script = "new MutationObserver((all) => all.forEach(({ target, addedNodes }) => addedNodes.forEach((node) => " +
-                "{ if (target === document.documentElement && node.localName === 'div') window.sawWords = true; })))" +
+                "{ if (target === document.documentElement && node.style?.zIndex === '2147483647') window.sawWords = true; })))" +
                 ".observe(document, { childList: true, subtree: true })"
             WebViewCompat.addDocumentStartJavaScript(web(), script, setOf("*"))
         }
-        var shown = 0
+        val shown = mutableSetOf<String>()
         for (page in PAGES) {
-            for (on in listOf(false, true)) {
+            // The first round only warms up name lookups and connections, for both alike.
+            for ((round, on) in listOf(false, false, true, false, true).withIndex()) {
+                // The same address again would count as loading the page anew.
+                instrumentation.runOnMainSync { web().loadUrl("about:blank") }
+                waitFor("an empty page", 30) { js("location.href") == "\"about:blank\"" }
                 prefs.wordsFirst = on
                 SystemClock.sleep(2 * ReadAhead.TICK_MS) // The browser looks at its settings now and then.
                 instrumentation.runOnMainSync { web().clearCache(true) }
@@ -126,15 +138,18 @@ class BrowserLiveTest {
                 SystemClock.sleep(500)
                 val text = js("Math.round(performance.getEntriesByName('first-contentful-paint')[0]?.startTime)")
                 val saw = js("window.sawWords === true") == "true"
-                Log.i(TAG, "$page, words first ${if (on) "on" else "off"}: first text after $text ms, saw words: $saw, " +
-                    "service worker: ${js("navigator.serviceWorker.controller !== null")}")
+                Log.i(
+                    TAG,
+                    "$page round $round, words first ${if (on) "on" else "off"}: first text after $text ms, " +
+                        "saw words: $saw, service worker: ${js("navigator.serviceWorker.controller !== null")}",
+                )
                 assertTrue("words only when they are on", on || !saw)
-                assertEquals("nothing is left behind", "\"HEAD,BODY\"", js("[...document.documentElement.children].map((part) => part.tagName).join()"))
-                if (saw) shown += 1
-                if (on) saveScreenshot("words-${page.substringBefore('/')}")
+                assertEquals("nothing is left behind", "false", js("[...document.documentElement.children].some((part) => part.style.zIndex === '2147483647')"))
+                if (saw) shown += page
             }
+            saveScreenshot("words-${page.substringBefore('/')}")
         }
-        assertTrue("words first showed on $shown pages", shown > 0)
+        assertTrue("words first showed only on $shown", shown.size >= 2)
     }
 
     private fun startBrowser() {
