@@ -424,18 +424,26 @@ async fn a_relay_that_restarted_ends_the_old_streams() {
 }
 
 #[tokio::test]
-async fn a_stream_without_any_carrier_ends_after_a_while() {
+async fn without_any_carrier_answers_are_given_up_before_quiet_connections() {
     let (relay, pool, mut carriers) = ScriptedRelay::with_pool(|_| {}).await;
-    let mut stream = pool.open_stream("a.example", 443).await.unwrap();
+    let mut page = pool.open_stream("a.example", 443).await.unwrap();
+    page.send_data(b"GET /").await.unwrap();
     carriers[0].expect_open().await;
+    let mut quiet = pool.open_stream("b.example", 443).await.unwrap();
     drop((relay, carriers));
     wait_until(&pool, |c| c.is_empty()).await;
 
     tokio::time::pause();
     let lost_at = Instant::now();
-    let event = tokio::time::timeout(Duration::from_secs(120), stream.recv()).await;
-    assert!(matches!(event, Ok(Some(StreamEvent::Rst))));
-    assert!(lost_at.elapsed() >= Duration::from_secs(55));
+    for (stream, minutes) in [(&mut page, 1), (&mut quiet, 15)] {
+        let event = tokio::time::timeout(Duration::from_secs(1200), stream.recv()).await;
+        assert!(matches!(event, Ok(Some(StreamEvent::Rst))));
+        let waited = lost_at.elapsed().as_secs();
+        assert!(
+            (60 * minutes - 5..60 * minutes + 60).contains(&waited),
+            "{waited} s"
+        );
+    }
 }
 
 #[tokio::test]

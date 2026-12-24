@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test as nodeTest } from "node:test";
-import { chromePath, sleep, start, until } from "./browser.mjs";
+import { readFileSync } from "node:fs";
+import { chromePath, SITE, sleep, start, until } from "./browser.mjs";
 
 const story = (title, more = "") =>
   `<!doctype html><title>${title}</title><main><h1>${title}</h1><p>Text.</p>${more}</main>`;
@@ -70,6 +71,26 @@ Object.assign(PAGES, {
     </script>`,
 });
 
+// Breaks off halfway, and stays out of reach until `online`.
+const FILE = Buffer.alloc(200_000, "SkyMux");
+const HALF = FILE.length / 2;
+const file = { online: true };
+PAGES["/file.bin"] = {
+  serve({ headers: { range }, socket }, reply) {
+    if (!file.online) return socket.destroy();
+    const headers = { "content-type": "application/octet-stream", "accept-ranges": "bytes", etag: '"1"', "cache-control": "no-store" };
+    if (range) {
+      const from = Number(range.match(/\d+/)[0]);
+      const about = { "content-length": FILE.length - from, "content-range": `bytes ${from}-${FILE.length - 1}/${FILE.length}` };
+      reply.writeHead(206, { ...headers, ...about });
+      return reply.end(FILE.subarray(from));
+    }
+    reply.writeHead(200, { ...headers, "content-length": FILE.length });
+    file.online = false;
+    reply.write(FILE.subarray(0, HALF), () => setTimeout(() => socket.destroy(), 500));
+  },
+};
+
 const options = { skip: !chromePath() && "set CHROME to a Chromium that accepts --load-extension", timeout: 60_000 };
 const test = (name, run) =>
   nodeTest(name, options, async () => {
@@ -103,6 +124,33 @@ describe("in Chromium", { concurrency: 3 }, () => {
     await browser.open("/?again");
     await until(() => browser.early().length === 4, "two more pages");
     assert.deepEqual(browser.early().slice(2), ["/second-story", "/third-story"]);
+  });
+
+  test("finishes a download that broke off once SkyMux is connected again, unless told not to", async (browser) => {
+    const newest = () => browser.inWorker("chrome.downloads.search({ orderBy: ['-startTime'] }).then(([item]) => item)");
+    const reaches = (state) => until(async () => (await newest())?.state === state, `a download that is ${state}`);
+    const breakOff = async () => {
+      browser.skymux.on = false;
+      file.online = true;
+      await browser.inWorker(`chrome.downloads.download({ url: "${SITE}/file.bin" })`);
+      await reaches("interrupted");
+      await sleep(2000);
+      file.online = true;
+    };
+
+    await breakOff();
+    await sleep(2000);
+    assert.equal((await newest()).state, "interrupted", "SkyMux is not connected yet");
+    browser.skymux.on = true;
+    await reaches("complete");
+    assert.equal(browser.requests.at(-1).range, `bytes=${HALF}-`, "only the rest");
+    assert.ok(readFileSync((await newest()).filename).equals(FILE), "the file is whole");
+
+    await browser.inWorker("chrome.storage.local.set({ finishDownloads: false })");
+    await breakOff();
+    browser.skymux.on = true;
+    await sleep(3000);
+    assert.equal((await newest()).state, "interrupted", "left alone");
   });
 
   test("works on a site that allows no scripts but its own", async (browser) => {

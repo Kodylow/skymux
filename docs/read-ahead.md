@@ -38,6 +38,16 @@ Opening some links changes something, so these are never loaded early: sign-in a
 
 This goes by the words in the address and on the link, mostly in English with some other European languages. A badly built site could still have a link that acts when it is loaded and doesn't look like it. If a site misbehaves, open the extension and turn it off for that site.
 
+## Finish downloads
+
+When a download breaks off because the connection was lost, the extension waits until SkyMux is connected again and lets the browser carry on. The browser asks the site only for the part that is missing. Without this, Chrome shows the download as failed and waits for you to press Resume. It also does that whenever a computer's Wi-Fi turns off for a moment, or a Mac sleeps.
+
+- It resumes what broke off in the last 24 hours. It gives up on a download after 5 tries in which nothing arrived.
+- It leaves alone what you paused or cancelled, and downloads that the site can't continue.
+- Uploads can't be continued this way. Only the site itself can offer that.
+- To do this it sees your browser's list of downloads. It doesn't read the files and sends the list nowhere.
+- Turn it off with the switch in the extension.
+
 ## What it costs
 
 A wrong guess costs that page's data, up to about 8 MB for one page. The extension shows how much it has used today, how many pages it loaded and how many of those you opened. If your Wi-Fi plan is limited by data, turn it off.

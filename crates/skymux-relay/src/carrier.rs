@@ -286,6 +286,7 @@ where
     let outbox = session.outbox.clone();
     let lane = membership.lane;
     let owner = owner.unwrap_or(Owner::Session(session.number));
+    session.belongs_to(&owner);
 
     if let Some(calls) = &sessions.calls {
         session.offer_calls(calls, &owner);
@@ -353,6 +354,7 @@ where
                 Some(frame) => frame,
                 None => read_frame_within(&mut rd, io_timeout).await?,
             };
+            session.heard();
             outbox.count_received(lane, &frame);
             frame_pacer.admit().await;
             match frame.frame_type {
@@ -414,12 +416,12 @@ where
                                 _ => Detours::None,
                             };
                             let work = run_target_stream(
-                                stream,
-                                open.host,
-                                open.port,
+                                (session.clone(), stream),
+                                (open.host, open.port),
                                 config.clone(),
                                 dns_cache.clone(),
                                 owner.clone(),
+                                sessions.kept.enter(session.person()),
                                 detours,
                             );
                             session.run(sid, async move {
