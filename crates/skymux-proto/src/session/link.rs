@@ -29,8 +29,7 @@ const RATE_ROUNDS: usize = 6;
 const BESIDE_PAGE: f64 = 0.7;
 /// The same near by, whether or not a queue shows. A page is over sooner there than a queue can show.
 const NEAR_BESIDE_PAGE: f64 = 0.35;
-/// A page counts as on its way for this many round trips after its last piece. Most pages ask for
-/// more as soon as something arrives.
+/// Round trips that a page counts as on its way after its last piece. Most then ask for more.
 const PAGE_LASTS: u32 = 6;
 /// The least gain near by, where a queue takes little time. With less, repairs leave the link empty.
 const NEAR_GAIN: f64 = 1.25;
@@ -58,8 +57,7 @@ const MIN_NEAR_WINDOW: usize = 16 * 1024;
 /// second of queue that everything else waits in. Not where many packets get lost: rounds with
 /// losses look slower than the link is, and less on the way would make the next one slower still.
 const MIN_SLOW_WINDOW: usize = 12 * 1024;
-/// What may be on the way while nothing is known about the link. At 0.36 Mbps it already takes
-/// 1.5 s to arrive.
+/// What may be on the way while nothing is known about the link: 1.5 s of data at 0.36 Mbps.
 pub(super) const FIRST_WINDOW: usize = 64 * 1024;
 /// The same where no padding will tell the speed before something large goes out. That is the way
 /// from a device to the relay, which is often 10 to 100 times slower than the way back. With more,
