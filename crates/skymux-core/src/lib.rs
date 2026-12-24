@@ -1,4 +1,5 @@
 mod activity;
+mod background;
 mod calls;
 mod carrier;
 mod config;

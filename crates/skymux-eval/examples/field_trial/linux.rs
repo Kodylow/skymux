@@ -91,8 +91,9 @@ impl App for Teacher {
         match self {
             Self::Learning(learning) => learning.learn(person, &note),
             Self::Fixed { gains, .. } => {
-                let Note::Trial(result) = note;
-                gains.lock().unwrap().push(result.gain);
+                if let Note::Trial(result) = note {
+                    gains.lock().unwrap().push(result.gain);
+                }
             }
         }
     }

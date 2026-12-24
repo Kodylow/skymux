@@ -168,7 +168,13 @@ impl Route for AppTraffic {
             } else {
                 RELAY_WAIT
             };
-            let opened = tokio::time::timeout(wait, pool.dial(host, port)).await;
+            let opened = async {
+                let stream = pool.dial(host, port).await?;
+                // The stream may be ahead of the relay's consent. Without that, go direct.
+                pool.connected().await;
+                anyhow::Ok(stream)
+            };
+            let opened = tokio::time::timeout(wait, opened).await;
             self.relay_down
                 .store(!matches!(opened, Ok(Ok(_))), Ordering::Relaxed);
             if let Ok(Ok(stream)) = opened {
@@ -311,11 +317,8 @@ mod tests {
         reply
     }
 
-    #[tokio::test]
-    async fn apps_that_use_the_proxy_stay_online_without_the_relay() {
-        let nobody = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let relay_addr = format!("ws://{}/mux", nobody.local_addr().unwrap());
-        drop(nobody);
+    async fn assert_online_with_relay_at(relay: SocketAddr) {
+        let relay_addr = format!("ws://{relay}/mux");
         let pool = CarrierPool::start_ws(PoolConfig {
             relay_addr,
             server_name: "localhost".into(),
@@ -341,5 +344,31 @@ mod tests {
         let plain = format!("GET http://{site}/ HTTP/1.1\r\nHost: {site}\r\n\r\n");
         let reply = through_proxy(&relay_first, &plain).await;
         assert!(reply.starts_with("HTTP/1.1 204"), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn apps_that_use_the_proxy_stay_online_without_the_relay() {
+        let nobody = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = nobody.local_addr().unwrap();
+        drop(nobody);
+        assert_online_with_relay_at(address).await;
+    }
+
+    /// The web server in front of a relay answers even while the relay is down.
+    #[tokio::test]
+    async fn apps_that_use_the_proxy_stay_online_while_the_relay_restarts() {
+        let front = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = front.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut tunnel, _)) = front.accept().await {
+                let _ = tunnel.read(&mut [0; 8192]).await;
+                let answer = b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
+                let _ = tunnel.write_all(answer).await;
+            }
+        });
+        let online = assert_online_with_relay_at(address);
+        tokio::time::timeout(Duration::from_secs(10), online)
+            .await
+            .expect("apps wait for a relay that is down");
     }
 }

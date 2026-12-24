@@ -11,6 +11,7 @@ use phone::{
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::net::UdpSocket;
 
 fn bytes(len: usize) -> Vec<u8> {
@@ -79,6 +80,18 @@ async fn connections_at_the_same_time_keep_their_own_bytes() {
     }
     for (i, app) in apps.iter().enumerate() {
         assert_eq!(app.read_to_end().await.unwrap(), vec![i as u8; 20_000]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_port_works_again_after_its_connection_was_reset() {
+    let site = serve(Site::ResetAfter(b"half".to_vec())).await;
+    let mut phone = Phone::direct();
+    for _ in 0..3 {
+        let app = phone.connect_from(30_000, site);
+        app.send(b"GET").await;
+        let read = tokio::time::timeout(Duration::from_secs(5), app.read_to_end()).await;
+        assert!(read.expect("no answer on a reused port").is_err());
     }
 }
 

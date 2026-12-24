@@ -559,6 +559,7 @@ mod tests {
                 blackhole_watchdog: true,
                 last_failure: None,
                 carriers: vec![],
+                radio_nudges: 0,
                 extra_network: Default::default(),
             },
             ab_probes: vec![skymux_core::AbProbeRun {

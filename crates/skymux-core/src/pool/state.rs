@@ -11,7 +11,7 @@ use bytes::Bytes;
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
-use skymux_net::PacketSize;
+use skymux_net::{PacketSize, Radio};
 use skymux_proto::calls::CallPath;
 use skymux_proto::Network;
 use tokio::sync::{watch, Mutex, Notify, RwLock};
@@ -21,12 +21,13 @@ use tracing::{info, warn};
 use crate::activity::{Activity, Demand};
 use crate::calls::CallLink;
 use crate::carrier::Carrier;
-use crate::config::{is_ws_url, ExtraNetwork, PoolConfig};
+use crate::config::{ExtraNetwork, PoolConfig};
 use crate::metrics::{AbProbeRun, DiagnosticEvent};
 use crate::redaction::scrub_endpoint_identifiers;
 use crate::stream::StreamTable;
 
 use super::addrs::Relay;
+use super::early::EarlyBytes;
 use super::failure::LastFailure;
 use super::link::Link;
 
@@ -69,9 +70,9 @@ pub struct CarrierPool {
     pub(super) next_lane: AtomicU32,
     /// The relay has answered on this session.
     pub(super) session_known: AtomicBool,
-    /// The relay said so on some connection. It cannot take that back while this pool runs, or it
-    /// could switch to reading pages in the middle of a flight.
-    pub(super) offers_sealed_express: watch::Sender<bool>,
+    /// Known once the relay has let this device in. It cannot take an offer back while this pool
+    /// runs, or it could switch to reading pages in the middle of a flight.
+    pub(super) offers_sealed_express: watch::Sender<Option<bool>>,
     /// Where calls go, if the relay carries them.
     pub(super) calls: std::sync::Mutex<Calls>,
     /// The device changed network since, so that path has to be tried again.
@@ -102,6 +103,7 @@ pub struct CarrierPool {
     pub(super) extra_epoch: watch::Sender<u64>,
     /// Where `extra_used` turns the extra network off.
     pub(super) extra_limit: AtomicU64,
+    pub(super) early: Arc<EarlyBytes>,
     /// The newest one from the relay. Empty before the first.
     pub(super) lessons: watch::Sender<Bytes>,
     pub(super) last_failure: LastFailure,
@@ -110,6 +112,7 @@ pub struct CarrierPool {
     /// It has done so on any network, so it won't reject the pass now.
     pub(super) was_accepted: AtomicBool,
     pub(super) activity: Arc<Activity>,
+    pub(super) radio: Arc<Radio>,
     pub(super) events: Mutex<VecDeque<DiagnosticEvent>>,
     pub(super) ab_probes: Mutex<VecDeque<AbProbeRun>>,
 }
@@ -233,13 +236,24 @@ impl CarrierPool {
         self.carriers.write().await.insert(idx, carrier);
         info!(carrier = idx, rtt_ms = rtt_ms as u64, "carrier ready");
         self.carriers_changed.notify_waiters();
-        // A WebSocket relay has checked the token by now, so the other slots can dial. An
-        // mTLS relay may still refuse the certificate: they wait for its first answer.
-        if is_ws_url(&self.config.relay_addr) {
-            self.redial_now();
-        }
         // Measure the real round trip now, not one heartbeat from now.
         self.heartbeat_wake.notify_one();
+    }
+
+    /// Whether some carrier is past the relay's door.
+    pub(super) async fn is_let_in(&self) -> bool {
+        let carriers = self.carriers.read().await;
+        let is_in = carriers.values().any(|c| c.is_healthy() && c.is_let_in());
+        is_in
+    }
+
+    /// The relay opened a WebSocket, so it has checked the token and the other slots can dial. An
+    /// mTLS relay may still refuse the certificate: they wait for its first answer to a ping.
+    pub(super) fn relay_let_us_in(&self, offers_sealed_express: bool) {
+        self.offers_sealed_express
+            .send_modify(|known| *known = Some(*known == Some(true) || offers_sealed_express));
+        self.carriers_changed.notify_waiters();
+        self.redial_now();
     }
 
     /// Kill `carrier` and drop it from the pool, unless its slot already has a successor.

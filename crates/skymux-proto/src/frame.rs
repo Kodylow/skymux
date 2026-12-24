@@ -9,7 +9,7 @@ use smallvec::SmallVec;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Names the protocol version. Change it with any incompatible change to the wire format.
-pub const PROTO_MAGIC: &[u8; 4] = b"SKM6";
+pub const PROTO_MAGIC: &[u8; 4] = b"SKM7";
 /// Frame type (1 byte), stream id (4), payload length (4) and stream offset (8).
 pub const HEADER_LEN: usize = 17;
 pub const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
@@ -152,10 +152,20 @@ pub struct Arrival {
     pub clock: Duration,
 }
 
+/// Whether anyone waits for a stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// Someone may be waiting.
+    Ordinary,
+    /// Nobody is: a backup, a folder that syncs, or an update.
+    Background,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Open {
     pub host: String,
     pub port: u16,
+    pub purpose: Purpose,
     /// Offset up to which the relay may send.
     pub limit: u64,
 }
@@ -294,9 +304,10 @@ impl Frame {
         }
     }
 
-    pub fn open(stream_id: u32, host: &str, port: u16) -> Self {
-        let mut buf = BytesMut::with_capacity(host.len() + 2);
+    pub fn open(stream_id: u32, host: &str, port: u16, purpose: Purpose) -> Self {
+        let mut buf = BytesMut::with_capacity(host.len() + 3);
         buf.put_u16(port);
+        buf.put_u8(purpose as u8);
         buf.put_slice(host.as_bytes());
         Self {
             offset: DEFAULT_STREAM_WINDOW.into(),
@@ -314,10 +325,15 @@ impl Frame {
 
     pub fn parse_open(&self) -> Result<Open> {
         let mut rest = &self.payload[..];
-        if rest.len() < 2 {
+        if rest.len() < 3 {
             return Err(anyhow!("malformed OPEN payload"));
         }
         let port = rest.get_u16();
+        let purpose = match rest.get_u8() {
+            0 => Purpose::Ordinary,
+            1 => Purpose::Background,
+            other => return Err(anyhow!("unknown purpose in OPEN: {other}")),
+        };
         let host = std::str::from_utf8(rest)
             .context("invalid UTF-8 host in OPEN")?
             .to_string();
@@ -327,6 +343,7 @@ impl Frame {
         Ok(Open {
             host,
             port,
+            purpose,
             limit: self.offset,
         })
     }
@@ -507,9 +524,10 @@ mod tests {
 
     #[test]
     fn open_frame_roundtrip() {
-        let f = Frame::open(42, "example.com", 443);
+        let f = Frame::open(42, "example.com", 443, Purpose::Background);
         let open = f.parse_open().unwrap();
         assert_eq!((open.host.as_str(), open.port), ("example.com", 443));
+        assert_eq!(open.purpose, Purpose::Background);
         assert_eq!(open.limit, u64::from(DEFAULT_STREAM_WINDOW));
         let join = Join {
             session: [7; 16],
@@ -524,7 +542,7 @@ mod tests {
     async fn codec_roundtrip_and_invalid_frames() {
         let (mut a, mut b) = tokio::io::duplex(64 * 1024);
         let frames = vec![
-            Frame::open(7, "api.example.com", 443),
+            Frame::open(7, "api.example.com", 443, Purpose::Ordinary),
             Frame::data(7, 1 << 40, Bytes::from_static(b"hello satellite")),
             Frame::new(
                 FrameType::EdgeReq,

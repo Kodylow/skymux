@@ -31,6 +31,7 @@ webpki-roots.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 # Path only, because skymux-eval depends on this crate: Cargo leaves such a dependency out when it
 # publishes.
 skymux-eval = { path = "../skymux-eval" }

@@ -3,15 +3,15 @@
   "crates": {
     "skymux-proto": {
       "layer": "Contracts",
-      "modules": ["api", "express", "tuning", "learning", "frame", "flow", "slots", "calls", "session"]
+      "modules": ["api", "express", "tuning", "checkup", "learning", "frame", "flow", "slots", "calls", "session"]
     },
     "skymux-net": {
       "layer": "Foundations",
-      "modules": ["egress", "http", "security", "signed", "lookup", "socket", "device_network", "tls", "pin", "attestation"]
+      "modules": ["egress", "http", "security", "signed", "lookup", "socket", "device_network", "tls", "wifi", "radio", "pin", "attestation"]
     },
     "skymux-core": {
       "layer": "Tunnels",
-      "modules": ["config", "metrics", "redaction", "ws_io", "activity", "tally", "stream", "carrier", "calls", "pool"]
+      "modules": ["config", "metrics", "redaction", "ws_io", "activity", "tally", "stream", "carrier", "calls", "background", "pool"]
     },
     "skymux-relay": {
       "layer": "Relay",
@@ -23,7 +23,7 @@
     },
     "skymux-client": {
       "layer": "Features",
-      "modules": ["auth", "app_stream", "names", "cache", "lan_share", "pac", "saved", "pack_list", "learning", "config", "proxy", "packing", "direct", "app_traffic", "probe", "recorder", "mode", "device_watch", "control", "engine", "doctor"]
+      "modules": ["auth", "app_stream", "names", "cache", "lan_share", "pac", "saved", "pack_list", "learning", "config", "proxy", "packing", "direct", "app_traffic", "probe", "ping", "recorder", "wifi_hop", "mode", "device_watch", "control", "engine", "doctor"]
     },
     "skymux-tun": {
       "layer": "Whole device",

@@ -8,12 +8,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, Result};
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
+use skymux_net::Radio;
 use skymux_proto::session::Outbox;
 use tokio::sync::{watch, Mutex, Notify, RwLock};
 use tokio::time::Instant;
 
 use crate::activity::{Activity, Demand};
-use crate::config::{validate_ws_transport_security, PoolConfig};
+use crate::config::{is_ws_url, validate_ws_transport_security, PoolConfig};
 use crate::stream::StreamTable;
 
 use super::addrs::{Relay, RelayAddrs};
@@ -73,6 +74,8 @@ impl CarrierPool {
             Some(file) => RelayAddrs::saved_in(file.clone(), config.relay_addr.clone()),
             None => RelayAddrs::default(),
         };
+        // A relay with certificates has no way to offer it.
+        let offered = (!is_ws_url(&config.relay_addr)).then_some(false);
         let home = Relay::new(&config.relay_addr, main_addrs);
         let pool = Arc::new(Self {
             relay: std::sync::Mutex::new(home.clone()),
@@ -99,7 +102,7 @@ impl CarrierPool {
             session: std::sync::Mutex::new(session),
             next_lane: AtomicU32::new(1),
             session_known: AtomicBool::new(false),
-            offers_sealed_express: watch::Sender::new(false),
+            offers_sealed_express: watch::Sender::new(offered),
             calls: std::sync::Mutex::default(),
             calls_moved: AtomicBool::new(false),
             cut_off_since: Mutex::default(),
@@ -116,11 +119,13 @@ impl CarrierPool {
             extra_used: AtomicU64::new(0),
             extra_epoch: watch::Sender::new(0),
             extra_limit: AtomicU64::new(0),
+            early: Arc::default(),
             lessons: watch::Sender::default(),
             last_failure: LastFailure::default(),
             accepted: AtomicBool::new(false),
             was_accepted: AtomicBool::new(false),
             activity: Arc::new(Activity::new()),
+            radio: Arc::new(Radio::default()),
             events: Mutex::new(VecDeque::with_capacity(256)),
             ab_probes: Mutex::new(VecDeque::with_capacity(32)),
         });
@@ -138,6 +143,9 @@ impl CarrierPool {
                 p.maintain_extra_carrier(idx).await;
             });
         }
+
+        let radio = pool.radio.clone();
+        tokio::spawn(async move { radio.run().await });
 
         if pool.config.sister_of.is_none() {
             let p_route = pool.clone();
