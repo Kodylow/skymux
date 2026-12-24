@@ -246,6 +246,11 @@ impl WsRelay {
             }
             let mut err = ErrorResponse::new(None);
             *err.status_mut() = refusal;
+            if has_early {
+                // Then the device knows that the refusal is the relay's own.
+                err.headers_mut()
+                    .insert(EARLY_HEADER, HeaderValue::from_static("1"));
+            }
             Err(err)
         };
         // The carrier writer already batches, so tungstenite should not buffer on top of it.

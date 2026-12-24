@@ -16,8 +16,8 @@ pub const TUNNEL_PATH: &str = "/mux";
 /// A header in the relay's answer when a tunnel opens: it has a sealed service for Express pages.
 /// See [`crate::express::SEALED_HOST`].
 pub const SEALED_HEADER: &str = "skymux-sealed-express";
-/// A header in the same answer: the relay has the first bytes of the tunnel from
-/// [`tunnel_authorization`]. Without it they have to be sent again.
+/// A header in the same answer, and in a refusal: the relay got the first bytes of the tunnel from
+/// [`tunnel_authorization`]. Without it the device opens another tunnel and sends none.
 pub const EARLY_HEADER: &str = "skymux-early";
 /// [`Health::service`] of every relay.
 pub const RELAY_SERVICE: &str = "skymux-ws-relay";

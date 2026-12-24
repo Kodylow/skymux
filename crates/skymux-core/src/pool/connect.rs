@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use futures_util::stream::FuturesUnordered;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use skymux_net::{tune_tcp_stream, DeviceNetwork, PacketSize, SendQueue};
 use skymux_proto::api::{tunnel_authorization, EARLY_HEADER, SEALED_HEADER};
 use skymux_proto::Network;
@@ -28,8 +28,7 @@ use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::client::Request;
-use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode, Uri};
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, Uri};
 use tokio_tungstenite::MaybeTlsStream;
 use zeroize::Zeroize;
 
@@ -181,25 +180,33 @@ impl CarrierPool {
         let (pool, tells) = (self.clone(), let_in.clone());
         let open = async move |early: Vec<u8>| {
             let request = pool.opening_request(&early).map_err(io::Error::other)?;
+            let mut early_try = (!early.is_empty()).then(|| pool.early.try_out());
             let opening = tokio_tungstenite::client_async(request, stream);
             let opened = tokio::time::timeout(HANDSHAKE_TIMEOUT, opening)
                 .await
                 .map_err(|_| io::ErrorKind::TimedOut)?;
-            if let Err(tungstenite::Error::Http(refusal)) = &opened {
-                if !early.is_empty() && is_about_the_request(refusal.status()) {
-                    pool.sends_early.store(false, Ordering::Relaxed);
+            let answer = match &opened {
+                Ok((_, answer)) => Some(answer),
+                Err(tungstenite::Error::Http(refusal)) => Some(refusal),
+                Err(_) => None,
+            };
+            if let (Some(early_try), Some(answer)) = (&mut early_try, answer) {
+                early_try.arrived = answer.headers().contains_key(EARLY_HEADER);
+                if !early_try.arrived {
+                    // Whoever answered may not be the relay, so this says nothing about the pass.
+                    return Err(io::Error::other(format!(
+                        "answer {} does not confirm the tunnel's first bytes",
+                        answer.status()
+                    )));
                 }
             }
-            let (mut ws, answer) = opened.map_err(to_io_error)?;
-            if !answer.headers().contains_key(EARLY_HEADER) && !early.is_empty() {
-                ws.send(Message::Binary(early)).await.map_err(to_io_error)?;
-            }
+            let (ws, answer) = opened.map_err(to_io_error)?;
             tells.store(true, Ordering::Relaxed);
             pool.relay_let_us_in(answer.headers().contains_key(SEALED_HEADER));
             io::Result::Ok(ws)
         };
         // Pages can't wait for the relay's answer when there is no other way to send them.
-        let sends_early = self.sends_early.load(Ordering::Relaxed);
+        let sends_early = self.config.auth_token.is_some() && self.early.are_welcome();
         let io = if !sends_early || self.is_let_in().await {
             WsIo::new(open(Vec::new()).await?)
         } else {
@@ -352,15 +359,6 @@ fn answered_as_a_server(error: &anyhow::Error) -> bool {
     error
         .chain()
         .any(|cause| matches!(find(cause), Some(tungstenite::Error::Http(_))))
-}
-
-/// Whether a web server in front of the relay didn't like the request itself, such as its size.
-fn is_about_the_request(status: StatusCode) -> bool {
-    use StatusCode as S;
-    matches!(
-        status,
-        S::BAD_REQUEST | S::PAYLOAD_TOO_LARGE | S::REQUEST_HEADER_FIELDS_TOO_LARGE
-    )
 }
 
 /// The first of two attempts to succeed, or the first one's error.

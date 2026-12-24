@@ -109,31 +109,46 @@ async fn data_survives_the_wss_round_trip_in_order() {
     assert_echoes_in_order(wss_pool().await).await;
 }
 
-/// Nginx and others refuse requests with headers longer than they like.
-#[tokio::test]
-async fn a_web_server_that_refuses_long_headers_gets_short_ones() {
+/// A web server that treats requests with long headers as `on_long` says, in front of a relay.
+async fn assert_connects_past(on_long: &'static str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut config = config(format!("ws://{}/mux", listener.local_addr().unwrap()));
     config.auth_token = Some("a-token".to_string());
     config.allow_insecure_ws = true;
+    config.blackhole_watchdog = true;
     tokio::spawn(async move {
+        let mut ignored = Vec::new();
         loop {
             let (mut tcp, _) = listener.accept().await.unwrap();
             let mut head = [0; 4096];
             let n = tcp.peek(&mut head).await.unwrap();
             if String::from_utf8_lossy(&head[..n]).contains("Bearer a-token\r\n") {
                 spawn_echo_relay(tcp);
-                continue;
+            } else if on_long == "silence" {
+                ignored.push(tcp);
+            } else {
+                tcp.read_exact(&mut head[..n]).await.unwrap();
+                let answer = format!("HTTP/1.1 {on_long}\r\nContent-Length: 0\r\n\r\n");
+                let answer = if on_long == "hang up" { "" } else { &answer };
+                tcp.write_all(answer.as_bytes()).await.unwrap();
             }
-            tcp.read_exact(&mut head[..n]).await.unwrap();
-            tcp.write_all(b"HTTP/1.1 431 Too Large\r\nContent-Length: 0\r\n\r\n")
-                .await
-                .unwrap();
         }
     });
     let pool = CarrierPool::start_ws(config).unwrap();
-    let connected = tokio::time::timeout(Duration::from_secs(5), wait_until_connected(pool));
-    assert_echoes_in_order(connected.await.unwrap()).await;
+    let connected = tokio::time::timeout(Duration::from_secs(15), wait_until_connected(pool));
+    let pool = connected.await.unwrap_or_else(|_| panic!("{on_long}"));
+    assert_echoes_in_order(pool).await;
+}
+
+#[tokio::test]
+async fn a_web_server_that_dislikes_long_headers_gets_short_ones() {
+    tokio::join!(
+        assert_connects_past("431 Too Large"),
+        assert_connects_past("403 Forbidden"),
+        assert_connects_past("401 Unauthorized"),
+        assert_connects_past("hang up"),
+        assert_connects_past("silence"),
+    );
 }
 
 #[tokio::test]

@@ -114,7 +114,7 @@ impl CarrierPool {
             extra_used: AtomicU64::new(0),
             extra_epoch: watch::Sender::new(0),
             extra_limit: AtomicU64::new(0),
-            sends_early: AtomicBool::new(true),
+            early: Arc::default(),
             last_failure: LastFailure::default(),
             accepted: AtomicBool::new(false),
             was_accepted: AtomicBool::new(false),

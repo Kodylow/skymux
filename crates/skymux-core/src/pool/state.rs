@@ -25,6 +25,7 @@ use crate::redaction::scrub_endpoint_identifiers;
 use crate::stream::StreamTable;
 
 use super::addrs::RelayAddrs;
+use super::early::EarlyBytes;
 use super::failure::LastFailure;
 
 #[derive(Default)]
@@ -93,8 +94,7 @@ pub struct CarrierPool {
     pub(super) extra_epoch: watch::Sender<u64>,
     /// Where `extra_used` turns the extra network off.
     pub(super) extra_limit: AtomicU64,
-    /// Tunnels open with their first bytes in the request, until a web server refuses one.
-    pub(super) sends_early: AtomicBool,
+    pub(super) early: Arc<EarlyBytes>,
     pub(super) last_failure: LastFailure,
     /// The relay has answered a ping since the pool started or the network changed.
     pub(super) accepted: AtomicBool,
