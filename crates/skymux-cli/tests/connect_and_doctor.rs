@@ -90,7 +90,7 @@ fn start_relay(home: &Home) -> (Running, String) {
 
 /// Starts `skymux connect` on free ports and waits until it says it is on.
 fn connect(home: &Home, args: &[&str]) -> (Running, String) {
-    let (socks, http, control) = (free_addr(), free_addr(), free_addr());
+    let [socks, http, control] = std::array::from_fn(|_| free_addr());
     let mut child = home
         .skymux(&["connect"])
         .args(args)
@@ -179,13 +179,14 @@ fn a_code_pairs_once_and_is_remembered_until_forgotten() {
 fn a_wrong_token_stops_with_one_line_that_says_what_to_do() {
     let home = Home::new("wrong");
     let (_relay, addr) = start_relay(&home);
-    let out = home.output(&[
-        "connect",
-        "--relay",
-        &format!("ws://{addr}/mux"),
-        "--auth-token",
-        "wrong",
-    ]);
+    let relay = format!("ws://{addr}/mux");
+    let [socks, http, control] = std::array::from_fn(|_| free_addr());
+    let mut command = home.skymux(&["connect", "--relay", &relay, "--auth-token", "wrong"]);
+    command.args(["--socks-listen", &socks, "--http-listen", &http]);
+    let out = command
+        .args(["--control-listen", &control])
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(1));
     let err = stderr(&out);
     assert_eq!(err.trim().lines().count(), 1, "{err}");

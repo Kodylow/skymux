@@ -28,7 +28,7 @@ SkyMux runs a small proxy on your device and keeps several encrypted connections
 
 ### When the connection is gone for longer
 
-Satellites leave gaps, laptops sleep and Wi-Fi drops out. SkyMux and the relay keep what was open for 15 minutes:
+Satellites leave gaps, laptops sleep and Wi-Fi drops out. SkyMux and the relay keep what was open for 15 minutes. When many people are gone at once and the relay runs out of room, it lets go of some after the first minute.
 
 - **A download** continues where it stopped. Web servers give up on one in which nothing moves, some after a minute, so the relay keeps reading a little of it and saves that for you. Of 21 public download sites, 10 still had the download after 5 silent minutes, and all 21 when it was read that slowly (HTTP/1.1, from a GitHub machine, 2026-12-24). After 15 minutes it was 2 of 20 and 16 of 21. With HTTP/2, which browsers use for most sites, the browser itself limits how far ahead a site may send, so the site may still give up. The [browser extension](read-ahead.md#finish-downloads) covers those. The relay also can't do this for a website that it reaches through another relay.
 - **An upload** continues if the site is still waiting. Many servers wait only a minute. Nothing can keep them waiting longer, because there is nothing new to send them.

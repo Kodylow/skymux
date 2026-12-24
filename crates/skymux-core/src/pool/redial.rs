@@ -113,6 +113,8 @@ impl CarrierPool {
                     if self.last_failure.is_rejected() {
                         // Waiting pages fail now instead of at their deadline.
                         self.carriers_changed.notify_waiters();
+                        self.start_new_session(self.session(), "the relay rejected the pass")
+                            .await;
                     }
                 }
                 self.record_event("carrier_disconnect", Some(idx), format!("{e}"))
@@ -200,11 +202,11 @@ impl CarrierPool {
                 spare = &mut dialing => spare,
             };
             match spare {
-                Ok(spare) if self.is_stalled(&carrier).await => {
-                    self.drain(carrier).await;
-                    return (Ok(()), Some(spare));
-                }
-                Ok(_) => {
+                Ok(spare) => {
+                    if self.is_stalled(&carrier).await {
+                        self.drain(carrier).await;
+                        return (Ok(()), Some(spare));
+                    }
                     failures = 0;
                     quiet_until = Instant::now() + FALSE_ALARM_COOLDOWN;
                 }

@@ -192,6 +192,12 @@ impl RecvHalf {
         Ok(())
     }
 
+    /// Bytes that arrived and wait to be read.
+    pub fn buffered(&self) -> usize {
+        let st = self.lock();
+        st.ready.len() + st.early.values().map(Bytes::len).sum::<usize>()
+    }
+
     /// Takes a `Fin` frame.
     pub fn fin(&self, len: u64) -> Result<(), Violation> {
         let mut st = self.lock();

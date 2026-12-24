@@ -18,6 +18,7 @@ mod nitro;
 mod origin;
 mod owner;
 mod pairing;
+mod room;
 mod savings;
 mod sealed;
 mod session;

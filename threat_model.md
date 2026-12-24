@@ -68,6 +68,12 @@ mode from `SKYMUX_MODE`/deployment env:
   upgrade requires the operator token, a device token, or an active pass. Without
   one a caller reaches the public pages, billing routes, `POST /pair/claim` and
   `POST /debug/report`.
+- **A tunnel's first bytes** — up to 4 KB travel in the `Authorization` header of the WebSocket
+  upgrade, after the token. They hold site names and the start of the browser's own encrypted
+  connection. The relay uses them only after it accepts the token. A front proxy sees no more than it
+  sees inside the tunnel, and that header is one that web servers leave out of their logs. This is not
+  TLS early data, which stays off, so an outsider cannot replay it. A front proxy that repeats an
+  upgrade joins the same session twice, and sessions ignore bytes they already have.
 - **Front proxy → token relay** — TLS normally ends at a proxy, so every socket comes
   from one address. The relay believes `X-Forwarded-For` only from proxies listed in
   `SKYMUX_TRUSTED_PROXIES` (addresses, CIDR ranges, or `private`), and takes the
@@ -425,11 +431,14 @@ not tunnels, to others.
 Request sizes, connection counts and the total time to send a request are bounded.
 Unauthenticated callers still share the relay's connection cap with signed-in users.
 When a device disappears, its streams stay open for 15 minutes so that it can continue them. After the
-first minute that covers at most 4,096 streams, over all devices; further ones end. Meanwhile the relay
-keeps reading a little of each download, so that the website doesn't give up. That data stays in
-memory, encrypted as the website sent it, up to 40 MiB for each stream and 128 MiB for the whole
-relay. A signed-in client could use all of this up. Others then lose what they had open after a
-minute, or when the website gives up.
+first minute the relay keeps at most 4,096 streams, or a quarter of the files it may open if that is
+less, and 256 MiB of their data, over all devices. A person gets at most a quarter of both. Everyone
+with the operator's token counts as one person, and a sister relay has no limit of its own. A device
+that doesn't fit loses its streams. Its room is free again within five seconds of its return.
+While a device can't be reached, the relay keeps reading a little of each download, so that the
+website doesn't give up. That data stays in memory, encrypted as the website sent it. It counts
+towards the same 256 MiB, with at most 40 MiB for each stream. Four people can still use up everything.
+Others then lose what they had open after a minute, or when the website gives up.
 Each session keeps at most about 64 MiB of unacknowledged data and the same number of streams per
 carrier as while connected.
 

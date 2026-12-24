@@ -3,6 +3,7 @@ use crate::detour::{self, Detours, Exit};
 use crate::dns::DnsCache;
 use crate::edge::check_allowed_addrs;
 use crate::origin::connect_first;
+use crate::room::Place;
 use crate::savings::{Savings, SAVE_EVERY};
 use crate::session::{RelayStream, Session};
 use bytes::{Bytes, BytesMut};
@@ -17,7 +18,6 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::ReadHalf;
 use tokio::net::TcpStream;
-use tokio::sync::Semaphore;
 use tracing::warn;
 
 const MIN_READ_LEN: usize = 16 * 1024;
@@ -52,7 +52,7 @@ pub(crate) async fn run_target_stream(
     port: u16,
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
-    room_for_savings: Arc<Semaphore>,
+    room_for_savings: Place,
     detours: Detours,
 ) {
     let own = connect_target(&host, port, &config, &dns_cache);
@@ -128,7 +128,7 @@ pub(crate) async fn run_target_stream(
             // memory.
             let ready = tokio::time::timeout(SAVE_EVERY, stream.send.ready()).await;
             if ready.is_err() {
-                if session.is_away() && savings.has_room() {
+                if session.is_away() && savings.make_room() {
                     read_len = MAX_CHUNK_LEN;
                     tokio::select! {
                         biased;

@@ -23,8 +23,9 @@ pub const DEFAULT_AUTH_BACKOFF_MAX_MS: u64 = 60_000;
 pub const DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS: u64 = 300;
 pub const DEFAULT_AUTH_RATE_LIMIT_MAX_ENTRIES: usize = 4096;
 pub const DEFAULT_CARRIER_IDLE_TIMEOUT_SECS: u64 = 90;
-/// Long enough for a device to notice that its carriers died and connect new ones.
+/// Long enough for most gaps in a satellite connection, and for a laptop that is closed for a while.
 pub const DEFAULT_STREAM_GRACE_SECS: u64 = 900;
+pub(crate) const MAX_KEPT_STREAMS: usize = 4096;
 pub const DEFAULT_MAX_PINGS_PER_SEC: u32 = 20;
 pub const DEFAULT_MAX_FRAMES_PER_SEC: u32 = 4096;
 
@@ -147,6 +148,14 @@ impl RelayConfig {
             );
         }
         allowed
+    }
+
+    /// How many streams to keep for devices that are gone for longer than a minute. Each is an open
+    /// connection to a website, so they get at most a quarter of the open files.
+    pub(crate) fn kept_stream_limit(&self) -> usize {
+        open_file_limit().map_or(MAX_KEPT_STREAMS, |files| {
+            most_connections(MAX_KEPT_STREAMS, files / 2)
+        })
     }
 
     pub fn effective_max_connections(&self) -> usize {

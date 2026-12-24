@@ -262,6 +262,7 @@ where
     let outbox = session.outbox.clone();
     let lane = membership.lane;
     let owner = owner.unwrap_or(Owner::Session(session.number));
+    session.belongs_to(&owner);
 
     if let Some(calls) = &sessions.calls {
         session.offer_calls(calls, &owner);
@@ -386,7 +387,7 @@ where
                                 open.port,
                                 config.clone(),
                                 dns_cache.clone(),
-                                sessions.savings.clone(),
+                                sessions.kept.enter(session.person()),
                                 detours,
                             );
                             session.run(sid, async move {
