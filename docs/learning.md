@@ -55,10 +55,10 @@ These numbers come from `learning_people`, which simulates people, not networks.
 cargo run --release -p skymux-eval --example learning_people -- --noise 0.3
 ```
 
-To run the whole loop with real clients and relays over simulated links, on Linux as root:
+With 30 real clients on simulated links (40 ms, 1% loss, 5 and 20 Mbps, on one Linux machine with 4 cores, 24 December 2026), the relay found and kept its first improvement by itself after 5 minutes and 322 comparisons. Pages opened about 10% sooner. The clients compared nonstop there, which people don't. To run it on Linux as root:
 
 ```sh
-cargo run --release -p skymux-eval --example field_trial -- --phones 30 --seconds 115 --turn 10
+cargo run --release -p skymux-eval --example field_trial -- --phones 30 --seconds 400 --turn 10 --rtt 40 --loss 1 --mbps 5,20 --people 10 --seed 21
 ```
 
 ## If you run a relay
