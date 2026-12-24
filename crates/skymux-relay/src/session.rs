@@ -7,6 +7,7 @@ use crate::app::App;
 use crate::calls::{CallServer, OpenPath};
 use crate::config::RelayConfig;
 use crate::owner::{Owner, SealedStreams};
+use crate::room::{Room, MAX_BYTES};
 use crate::sisters::{KnownExits, Sisters};
 use bytes::Bytes;
 use skymux_proto::flow::RecvHalf;
@@ -15,16 +16,21 @@ use skymux_proto::{Frame, FrameType, Join, Network, Purpose, DEFAULT_STREAM_WIND
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
+use tokio::time::Instant;
 
 /// Most bytes kept for one session, so a client that never acknowledges anything cannot fill the
 /// relay's memory.
 const MAX_MEMORY: usize = 64 * 1024 * 1024;
 /// Carriers a new session needs before the relay finds out how fast the link is.
 const PROBE_AT: usize = 4;
+/// After a device has been gone for this long, its streams only stay if there is room for them.
+const SHORT_GRACE: Duration = Duration::from_secs(60);
+/// How often the relay looks again whether it still has room for a device that is gone.
+const CHECK_ROOM_EVERY: Duration = Duration::from_secs(5);
 /// Ended streams remembered in one session. See [`Streams::has_ended`].
 const MAX_ENDED: usize = 4096;
 
@@ -62,6 +68,8 @@ struct Streams {
     ended_below: u32,
     /// For each network.
     carriers: [usize; 2],
+    /// How often the last carrier has left.
+    departures: u64,
 }
 
 impl Streams {
@@ -89,6 +97,11 @@ pub(crate) struct Session {
     probed: [AtomicBool; 2],
     /// Where its calls go, once it was offered.
     calls: Mutex<Option<OpenPath>>,
+    /// When anything last arrived from the device.
+    heard_at: Mutex<Instant>,
+    away_after: Duration,
+    /// Who its device belongs to. See [`Owner::person`].
+    person: OnceLock<Option<String>>,
     /// Which way its websites were reached. Never shared between devices: it says where someone was.
     pub(crate) exits: KnownExits,
     /// Bytes that may still come from sisters before the device has taken what came before.
@@ -104,6 +117,9 @@ impl Session {
             streams: Mutex::default(),
             probed: Default::default(),
             calls: Mutex::default(),
+            heard_at: Mutex::new(Instant::now()),
+            away_after: config.away_after,
+            person: OnceLock::new(),
             exits: KnownExits::default(),
             detour_room: Arc::new(Semaphore::new(MAX_MEMORY)),
         })
@@ -111,6 +127,40 @@ impl Session {
 
     fn lock(&self) -> MutexGuard<'_, Streams> {
         self.streams.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes that something arrived from the device.
+    pub(crate) fn heard(&self) {
+        *self.heard_at.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
+
+    pub(crate) fn belongs_to(&self, owner: &Owner) {
+        self.person.get_or_init(|| owner.person());
+    }
+
+    pub(crate) fn person(&self) -> Option<String> {
+        self.person.get().cloned().flatten()
+    }
+
+    /// Whether the device has lost its connection, as far as anyone can tell. One that is merely
+    /// quiet, or whose app stopped reading, has acknowledged everything it got.
+    pub(crate) fn is_away(&self) -> bool {
+        let heard_at = *self.heard_at.lock().unwrap_or_else(PoisonError::into_inner);
+        heard_at.elapsed() >= self.away_after
+            && (!self.has_carriers() || self.outbox.is_overdue(self.away_after))
+    }
+
+    fn has_carriers(&self) -> bool {
+        self.lock().carriers != [0; 2]
+    }
+
+    /// How many streams it has, and the bytes that wait in the relay for either end of them.
+    fn size(&self) -> (usize, usize) {
+        let from_sisters = MAX_MEMORY.saturating_sub(self.detour_room.available_permits());
+        let streams = self.lock();
+        let uploads = streams.live.values().map(|l| l.stream.recv.buffered());
+        let bytes = self.outbox.memory() + from_sisters + uploads.sum::<usize>();
+        (streams.live.len(), bytes)
     }
 
     /// Tells the device where to send its calls, once.
@@ -217,6 +267,9 @@ pub(crate) struct Sessions {
     pub(crate) calls: Option<Arc<CallServer>>,
     pub(crate) sisters: Option<Arc<Sisters>>,
     pub(crate) app: Option<Arc<dyn App>>,
+    /// What it keeps for devices that are gone for longer than [`SHORT_GRACE`], and what it reads
+    /// for those that are away. See [`crate::savings`].
+    pub(crate) kept: Arc<Room>,
 }
 
 impl Sessions {
@@ -234,6 +287,7 @@ impl Sessions {
         Ok(Self {
             calls,
             app,
+            kept: Arc::new(Room::new(config.kept_stream_limit(), MAX_BYTES)),
             ..Self::default()
         })
     }
@@ -306,20 +360,36 @@ impl Sessions {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let left = {
+        let departure = {
             let mut streams = session.lock();
             streams.carriers[network as usize] -= 1;
-            streams.carriers
+            if streams.carriers != [0; 2] {
+                return;
+            }
+            streams.departures += 1;
+            streams.departures
         };
-        if left != [0; 2] {
-            return;
-        }
+        let until = Instant::now() + grace;
         runtime.spawn(async move {
-            tokio::time::sleep(grace).await;
+            let is_gone = || {
+                let streams = session.lock();
+                streams.carriers == [0; 2] && streams.departures == departure
+            };
+            tokio::time::sleep(grace.min(SHORT_GRACE)).await;
+            // Given back as soon as this ends, also because the device returned.
+            let mut place = self.kept.enter(session.person());
+            while is_gone() && Instant::now() < until {
+                let (streams, bytes) = session.size();
+                if streams == 0 || !place.resize(streams, bytes) {
+                    break;
+                }
+                let next = Instant::now() + CHECK_ROOM_EVERY;
+                tokio::time::sleep_until(next.min(until)).await;
+            }
             // Joining takes this lock too, so no carrier can slip in between.
             let mut sessions = self.lock();
             let current = sessions.get(&id).is_some_and(|s| Arc::ptr_eq(s, &session));
-            if current && session.lock().carriers == [0; 2] {
+            if current && is_gone() {
                 sessions.remove(&id);
                 drop(sessions);
                 session.end_all();
@@ -359,5 +429,83 @@ impl Drop for Membership {
             }
             None => self.session.end_all(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const JOIN: Join = Join {
+        session: [7; 16],
+        lane: 1,
+        known: false,
+        network: Network::Main,
+    };
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quiet_device_is_not_away_until_something_stays_unacknowledged() {
+        let sessions = Arc::new(Sessions::default());
+        let config = Arc::new(RelayConfig::default());
+        let member = sessions.join(JOIN, &config).unwrap();
+        let session = member.session.clone();
+        tokio::time::advance(config.away_after * 3).await;
+        assert!(!session.is_away(), "connected and quiet");
+
+        let mut frames = Vec::new();
+        session.outbox.send(Frame::rst(1));
+        assert!(session.outbox.next(1, &mut frames).await);
+        assert!(!session.is_away(), "it just went out");
+        tokio::time::advance(config.away_after).await;
+        assert!(session.is_away());
+        session
+            .outbox
+            .acknowledge(&Frame::ack(1, frames.len() as u64));
+        assert!(!session.is_away());
+        drop(member);
+        assert!(session.is_away(), "no connection is left");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_device_that_is_gone_takes_room_until_it_returns() {
+        let sessions = Arc::new(Sessions {
+            kept: Arc::new(Room::new(4, MAX_BYTES)),
+            ..Sessions::default()
+        });
+        let config = Arc::new(RelayConfig::default());
+        let owner = Owner::Device("phone".to_string());
+        let leave = |id: u8, streams: u32| {
+            let join = Join {
+                session: [id; 16],
+                ..JOIN
+            };
+            let member = sessions.join(join, &config).unwrap();
+            member.session.belongs_to(&owner);
+            for sid in 1..=streams {
+                let opened = member.session.open(sid, 0, Purpose::Ordinary, &config);
+                assert!(matches!(opened, Opened::New(_)));
+            }
+        };
+        let is_known = |id: u8| sessions.lock().contains_key(&[id; 16]);
+        leave(1, 1);
+        leave(2, 2);
+        tokio::time::sleep(SHORT_GRACE - Duration::from_secs(1)).await;
+        assert!(is_known(1) && is_known(2), "both may be gone for a minute");
+        tokio::time::sleep(CHECK_ROOM_EVERY * 2).await;
+        assert!(is_known(1));
+        assert!(!is_known(2), "more than this person's share");
+
+        let free = || sessions.kept.enter(owner.person()).resize(1, 0);
+        assert!(!free());
+        let join = Join {
+            session: [1; 16],
+            lane: 2,
+            known: true,
+            ..JOIN
+        };
+        let _member = sessions.join(join, &config).unwrap();
+        tokio::time::sleep(CHECK_ROOM_EVERY * 2).await;
+        assert!(free());
+        assert!(is_known(1));
     }
 }

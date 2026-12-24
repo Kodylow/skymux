@@ -16,12 +16,13 @@ function size(bytes) {
 }
 
 async function show(site, running) {
-  const saved = await chrome.storage.local.get({ on: true, wordsFirst: true, holdVideos: true, offSites: [], totals: null });
-  const { on, wordsFirst, holdVideos, offSites, totals } = saved;
+  const saved = await chrome.storage.local.get({ on: true, wordsFirst: true, holdVideos: true, finishDownloads: true, offSites: [], totals: null });
+  const { on, wordsFirst, holdVideos, finishDownloads, offSites, totals } = saved;
   const siteOn = !offSites.includes(site);
   const today = totals?.day === new Date().toDateString() ? totals : { loaded: 0, opened: 0, bytes: 0 };
   $("on").checked = on;
   $("words").checked = wordsFirst;
+  $("finish").checked = finishDownloads;
   $("about").textContent = !on
     ? "Turn on to load the page you may open next while you read."
     : !running
@@ -44,6 +45,7 @@ chrome.storage.onChanged.addListener(() => show(site, running));
 $("on").addEventListener("change", ({ target }) => chrome.storage.local.set({ on: target.checked }));
 $("words").addEventListener("change", ({ target }) => chrome.storage.local.set({ wordsFirst: target.checked }));
 $("hold-videos").addEventListener("change", ({ target }) => chrome.storage.local.set({ holdVideos: target.checked }));
+$("finish").addEventListener("change", ({ target }) => chrome.storage.local.set({ finishDownloads: target.checked }));
 $("site-on").addEventListener("change", async ({ target }) => {
   const { offSites } = await chrome.storage.local.get({ offSites: [] });
   const others = offSites.filter((other) => other !== site);

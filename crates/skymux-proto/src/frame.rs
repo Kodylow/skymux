@@ -9,7 +9,7 @@ use smallvec::SmallVec;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Names the protocol version. Change it with any incompatible change to the wire format.
-pub const PROTO_MAGIC: &[u8; 4] = b"SKM7";
+pub const PROTO_MAGIC: &[u8; 4] = b"SKM8";
 /// Frame type (1 byte), stream id (4), payload length (4) and stream offset (8).
 pub const HEADER_LEN: usize = 17;
 pub const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;

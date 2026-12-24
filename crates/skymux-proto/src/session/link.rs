@@ -45,7 +45,7 @@ const CALL_BURST: Duration = Duration::from_millis(10);
 pub(super) const MIN_WINDOW: usize = 32 * 1024;
 /// The same during a call.
 const CALL_MIN_WINDOW: usize = 8 * 1024;
-/// The same below a round trip of `NEARBY`. At 1 Mbps it takes 0.13 s to arrive, and pages wait
+/// The same near by. At 1 Mbps it takes 0.13 s to arrive, and pages wait
 /// behind it.
 const MIN_NEAR_WINDOW: usize = 16 * 1024;
 /// The same once enough full rounds have told how slow the link is. At 0.25 Mbps, `MIN_WINDOW` is a
@@ -80,15 +80,12 @@ const LOSS_PIECES: f64 = 32.0;
 /// Share of pieces that wait for a lost packet from which on a link loses a lot. With no loss at
 /// all, slow connections reach half of this. With 6% of packets lost, most links exceed it.
 const LOSES_A_LOT: f64 = 0.2;
-/// Below this round trip, look for queues that other people fill. It takes a few round trips with
-/// a longer queue to find out, which pages would feel on a satellite link.
-const NEARBY: Duration = Duration::from_millis(200);
 
 /// What the link behind all carriers together can take.
 pub(super) struct Link {
     /// Lowest round trip lately, in the current and the previous epoch.
     min_rtt: [Option<Duration>; 2],
-    /// The same for the way there alone, in microseconds. The two clocks don't agree, so only
+    /// `min_rtt` for the way there alone, in microseconds. The two clocks don't agree, so only
     /// differences between these mean anything.
     min_way: [Option<i64>; 2],
     /// Zero on the sender's clock.
@@ -135,7 +132,7 @@ pub(super) struct Link {
     /// Between [`Setting::MinGain`] and [`Setting::MaxGain`].
     gain: f64,
     tuning: Tuning,
-    share: Share,
+    pub(super) share: Share,
     /// A call is on, so stay out of its way.
     call: bool,
     /// When the link has carried everything sent so far, going by its speed.
@@ -248,6 +245,7 @@ impl Link {
 
     pub(super) fn set_call(&mut self, on: bool) {
         self.call = on;
+        self.share.start_over();
         self.behind = Duration::ZERO;
         // Whatever waits in a queue now goes first.
         let gain = if on {
@@ -310,7 +308,7 @@ impl Link {
         let unprobed = self.starting && !self.measured;
         if self.call {
             CALL_MIN_WINDOW
-        } else if self.min_rtt() < NEARBY {
+        } else if self.share.nearest.is_near() {
             MIN_NEAR_WINDOW
         } else if unprobed || self.rates.len() >= RATE_ROUNDS / 2 && self.loss < LOSES_A_LOT / 2.0 {
             MIN_SLOW_WINDOW
@@ -383,6 +381,7 @@ impl Link {
             self.burst_spread(acked)
         };
         self.min_rtt[0] = Some(self.min_rtt[0].map_or(rtt, |min| min.min(rtt)));
+        self.share.nearest.note(rtt, now);
         let there = self.way_there(acked);
         let overtaken = self.is_overtaken(acked.sent.at);
         self.newest = self.newest.max(acked.sent.at);
@@ -516,7 +515,7 @@ impl Link {
     /// Whether enough acknowledgements in a row waited in a queue, this one included.
     fn count_queued(&mut self, acked: &Acked) -> bool {
         // With so little on the way, any queue belongs to someone else.
-        let ours = if self.measured && self.min_rtt() < NEARBY {
+        let ours = if self.measured && self.share.nearest.is_near() {
             PROOF.max(self.window / 2)
         } else if !self.measured {
             PROOF.min(self.window / 2)
@@ -595,9 +594,11 @@ impl Link {
         }
         if let Some(Trip { rtt, there }) = self
             .round_trip
-            .filter(|_| min < NEARBY && self.rates.len() >= 2)
+            .filter(|_| self.share.is_open(self.call) && self.rates.len() >= 2)
         {
-            let little = (min / 8).max(PIECE_TIME * 2);
+            // A queue that never empties is part of the lowest round trip of late.
+            let empty = self.share.nearest.or(min);
+            let little = (empty / 8).max(PIECE_TIME * 2);
             let first = self.tuning.get(Setting::FirstGain);
             let cut_once = first * self.tuning.get(Setting::GainCut);
             self.share.end_round(&Round {
@@ -605,8 +606,9 @@ impl Link {
                 bytes: self.round_bytes,
                 rtt,
                 full: self.round_full,
-                waited: self.gain < cut_once && there > min + little,
+                waited: self.gain < cut_once && there > empty + little,
                 there,
+                call: self.call,
                 limit: self.limit_ahead(),
             });
         }
@@ -653,7 +655,7 @@ impl Link {
 
     /// The part of the limit that is for data that has not arrived.
     fn limit_ahead(&self) -> usize {
-        let share = self.share.limit().filter(|_| self.min_rtt() < NEARBY);
+        let share = self.share.limit().filter(|_| self.share.is_open(self.call));
         if let Some(limit) = share {
             return limit.max(self.least());
         }

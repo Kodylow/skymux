@@ -1,0 +1,21 @@
+[package]
+name = "skymux-home"
+version.workspace = true
+edition.workspace = true
+description = "Keeps a home's internet quick for every device while someone uploads or downloads"
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["router", "openwrt", "bufferbloat", "cake", "latency"]
+categories = ["command-line-utilities", "network-programming"]
+
+# Runs on routers with little storage, so it uses the system's `tc` and no async runtime.
+[target.'cfg(target_os = "linux")'.dependencies]
+anyhow.workspace = true
+libc = "0.2"
+serde.workspace = true
+serde_json.workspace = true
+socket2.workspace = true

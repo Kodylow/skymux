@@ -279,7 +279,17 @@ impl State {
         if self.networks.get(gone.network).reporter == Some(lane) {
             self.choose_reporter(gone.network, Instant::now());
         }
+        self.count_crowded(gone.network);
         self.wake(2);
+    }
+
+    /// Works out again whether most connections of a network compete with others for room.
+    pub(super) fn count_crowded(&mut self, network: Network) {
+        let here = self.lanes.iter().filter(|l| l.network == network);
+        let compete = here.filter(|l| l.crowded).count();
+        let most = compete * 2 > self.lanes.count(network);
+        let share = &mut self.networks.get_mut(network).link.share;
+        share.set_crowded(most);
     }
 
     /// Puts a stream in line if it has something to send.

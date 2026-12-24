@@ -12,6 +12,12 @@
             android:title="@string/get_boost"
             android:summary="@string/boost_for_slow"
             app:opensScreen="true" />
+
+        <dev.skymux.screens.RowView
+            android:id="@+id/direct_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/direct_sites" />
     </LinearLayout>
 
     <TextView

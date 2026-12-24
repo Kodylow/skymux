@@ -186,6 +186,19 @@
     <string name="save_storage">Your phone couldn\'t store the page. Free up some space, then try again.</string>
     <string name="save_other">The page couldn\'t be saved. Try again.</string>
 
+    <!-- Sites opened without Boost -->
+    <string name="direct_sites">Sites without Boost</string>
+    <string name="direct_sites_text">For sites that turn you away while Boost is on</string>
+    <string name="direct_add">Add a site</string>
+    <string name="direct_hint" translatable="false">example.com</string>
+    <string name="direct_not_a_site">Type a site\'s name, such as example.com.</string>
+    <string name="direct_open">Open %1$s without Boost</string>
+    <string name="direct_ask">Open %1$s without Boost?</string>
+    <string name="direct_ask_text">Some sites turn away visitors who come through a server. Without Boost, %1$s and every site whose name ends in .%1$s see your phone\'s own internet address, as they do when SkyMux is off. They may load more slowly.</string>
+    <string name="direct_accept">Open without Boost</string>
+    <string name="direct_remove">Use Boost for %1$s again?</string>
+    <string name="direct_remove_accept">Use Boost</string>
+
     <!-- Boost setup -->
     <string name="boost_about">Sends your traffic over several connections at once. It helps most on slow, crowded Wi‑Fi.</string>
     <string name="buy_pass">Flight Pass · $4.99</string>

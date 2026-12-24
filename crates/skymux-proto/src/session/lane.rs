@@ -67,6 +67,8 @@ pub(super) struct Lane {
     pub(super) piece: usize,
     /// The owner heard nothing from it for too long.
     pub(super) stalled: bool,
+    /// Its connection competes with others for room in a queue.
+    pub(super) crowded: bool,
     /// Counted frames that arrived here, and when the last one did.
     pub(super) received: u64,
     pub(super) received_at: Instant,
@@ -95,6 +97,7 @@ impl Lane {
             round_bytes: 0,
             piece: MIN_PIECE,
             stalled: false,
+            crowded: false,
             received: 0,
             received_at: now,
             reported: 0,

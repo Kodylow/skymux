@@ -22,6 +22,33 @@ pub enum StreamEvent {
     Rst,
 }
 
+/// A stream that moved this much without a long pause is a transfer, and worth waiting for when the
+/// connection is lost. Anything less is a page or a message, which is better asked for again.
+const TRANSFER: u64 = 512 * 1024;
+const LONG_PAUSE: Duration = Duration::from_secs(10);
+
+/// What a stream has been used for lately.
+#[derive(Default)]
+struct Use {
+    /// Bytes moved since the last long pause.
+    moved: u64,
+    moved_at: Option<Instant>,
+    /// The app sent something and has heard nothing since.
+    awaits_reply: bool,
+}
+
+impl Use {
+    fn note(&mut self, bytes: usize, awaits_reply: bool) {
+        let now = Instant::now();
+        if self.moved_at.is_none_or(|at| now - at >= LONG_PAUSE) {
+            self.moved = 0;
+        }
+        self.moved += bytes as u64;
+        self.moved_at = Some(now);
+        self.awaits_reply = awaits_reply;
+    }
+}
+
 /// What the carriers need to know of a stream.
 pub(crate) struct Stream {
     pub(crate) recv: RecvHalf,
@@ -30,6 +57,7 @@ pub(crate) struct Stream {
     /// sent there. Dropped when the stream ends otherwise, because then nobody knows.
     opened: Mutex<Option<oneshot::Sender<bool>>>,
     asking: Mutex<Asking>,
+    lately: Mutex<Use>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -44,6 +72,11 @@ impl Stream {
     }
 }
 
+/// How many times longer than its shortest a round trip takes in a queue that others keep full, and
+/// by how many milliseconds at least.
+const CROWDED: u32 = 3;
+const CROWDED_MS: u32 = 150;
+
 /// Every open stream of a pool, by id, and the outbox they send through.
 pub(crate) struct StreamTable {
     streams: Mutex<HashMap<u32, Arc<Stream>>>,
@@ -51,6 +84,8 @@ pub(crate) struct StreamTable {
     pub(crate) outbox: Arc<Outbox>,
     /// The lowest round trip of any carrier of each network, which leaves out time spent in queues.
     min_rtt_ms: [AtomicU32; 2],
+    /// The latest one, whatever carrier it was on.
+    last_rtt_ms: [AtomicU32; 2],
     pub(crate) counter: Counter,
 }
 
@@ -61,6 +96,7 @@ impl StreamTable {
             next_id: AtomicU32::new(1),
             outbox,
             min_rtt_ms: [AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX)],
+            last_rtt_ms: [AtomicU32::new(0), AtomicU32::new(0)],
             counter: Counter::default(),
         }
     }
@@ -70,7 +106,9 @@ impl StreamTable {
     }
 
     pub(crate) fn note_rtt(&self, network: Network, sample_ms: u64) {
-        self.min_rtt_ms[network as usize].fetch_min(sample_ms.max(1) as u32, Ordering::Relaxed);
+        let sample = sample_ms.max(1) as u32;
+        self.min_rtt_ms[network as usize].fetch_min(sample, Ordering::Relaxed);
+        self.last_rtt_ms[network as usize].store(sample, Ordering::Relaxed);
     }
 
     /// A new network may be slower.
@@ -92,9 +130,21 @@ impl StreamTable {
         self.counter.read(&asked)
     }
 
-    /// Of the slower network, because a stream waits for what is on it.
-    fn min_rtt(&self) -> Duration {
-        let known = self.min_rtt_ms.iter().map(|ms| ms.load(Ordering::Relaxed));
+    /// What a receive window has to cover. Of the slower network, because a stream waits for what
+    /// is on it.
+    fn window_rtt(&self) -> Duration {
+        let known = self.min_rtt_ms.iter().zip(&self.last_rtt_ms);
+        let known = known.map(|(min, last)| {
+            let (min, last) = (min.load(Ordering::Relaxed), last.load(Ordering::Relaxed));
+            // Our own queue never gets this long, because the sender sees to that. Others keep one
+            // like this full, and only what is in it brings a share of the link.
+            let crowded = min != u32::MAX && last / CROWDED >= min && last - min >= CROWDED_MS;
+            if crowded {
+                last
+            } else {
+                min
+            }
+        });
         let slowest = known.filter(|ms| *ms != u32::MAX).max();
         Duration::from_millis(slowest.unwrap_or(600).into())
     }
@@ -116,6 +166,7 @@ impl StreamTable {
                 .stream_for(purpose, id, window, Some(request(id))),
             opened: Mutex::new(Some(opened)),
             asking: Mutex::new(Asking::No),
+            lately: Mutex::default(),
         });
         lock(&self.streams).insert(id, stream.clone());
         let stream = MuxStream {
@@ -148,6 +199,23 @@ impl StreamTable {
             lock(&stream.opened).take();
             stream.recv.reset();
             stream.send.close();
+        }
+    }
+
+    /// Ends the streams that an app waits for, except large transfers.
+    pub(crate) fn reset_waiting(&self) {
+        let waits = |stream: &Stream| {
+            let lately = lock(&stream.lately);
+            lately.awaits_reply && lately.moved < TRANSFER
+        };
+        let waiting: Vec<u32> = lock(&self.streams)
+            .iter()
+            .filter(|(_, stream)| waits(stream))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in waiting {
+            self.reset(id);
+            self.outbox.send(Frame::rst(id));
         }
     }
 
@@ -206,9 +274,10 @@ impl MuxStream {
         let event = std::task::ready!(self.stream.recv.poll_next(cx));
         Poll::Ready(event.map(|event| match event {
             Received::Data(data) => {
-                let min_rtt = self.table.min_rtt();
-                self.tuner.consume(data.len(), min_rtt, Instant::now());
+                let rtt = self.table.window_rtt();
+                self.tuner.consume(data.len(), rtt, Instant::now());
                 lock(&self.stream.asking).receives(data.len(), &self.table.counter);
+                lock(&self.stream.lately).note(data.len(), false);
                 StreamEvent::Data(data)
             }
             Received::Fin => {
@@ -239,6 +308,7 @@ impl MuxStream {
         for chunk in data.chunks(MAX_CHUNK_LEN) {
             self.stream.send.ready().await;
             self.stream.send.write(Bytes::copy_from_slice(chunk))?;
+            lock(&self.stream.lately).note(chunk.len(), true);
         }
         Ok(())
     }
@@ -281,6 +351,28 @@ impl Drop for MuxStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn giving_up_on_answers_spares_transfers_and_quiet_connections() {
+        let table = Arc::new(StreamTable::new(Outbox::new(usize::MAX, true)));
+        let request = |id| Frame::open(id, "example.com", 443, Purpose::Ordinary);
+        let open = || table.open(Purpose::Ordinary, request).0;
+        let (mut page, mut upload, mut chat) = (open(), open(), open());
+        let quiet = open();
+        page.send_data(b"GET /").await.unwrap();
+        lock(&upload.stream.lately).note(TRANSFER as usize, true);
+        upload.send_data(b"more").await.unwrap();
+        chat.send_data(b"hello").await.unwrap();
+        let answer = Bytes::from_static(b"hi");
+        table.get(chat.id).unwrap().recv.data(0, answer).unwrap();
+        assert!(matches!(chat.recv().await, Some(StreamEvent::Data(_))));
+
+        table.reset_waiting();
+        assert!(matches!(page.recv().await, Some(StreamEvent::Rst)));
+        for kept in [&upload, &chat, &quiet] {
+            assert!(table.get(kept.id).is_some());
+        }
+    }
 
     #[tokio::test]
     async fn only_a_refusal_says_that_nothing_was_sent() {

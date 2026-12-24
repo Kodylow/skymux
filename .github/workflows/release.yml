@@ -98,6 +98,42 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Named after what `uname -m` says on the router, so one line there fetches the right one.
+  home:
+    name: SkyMux Home for routers
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          targets: aarch64-unknown-linux-musl,armv7-unknown-linux-musleabihf,x86_64-unknown-linux-musl
+          cache-key: home
+      - name: Build
+        env:
+          RUSTFLAGS: -C linker=rust-lld
+        run: |
+          set -euo pipefail
+          mkdir dist
+          while read -r name target; do
+            cargo build --locked --profile dist -p skymux-home --target "$target"
+            cp "target/$target/dist/skymux-home" "dist/skymux-home-$name"
+          done <<TARGETS
+          aarch64 aarch64-unknown-linux-musl
+          armv7l armv7-unknown-linux-musleabihf
+          x86_64 x86_64-unknown-linux-musl
+          TARGETS
+          ./dist/skymux-home-x86_64 --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skymux-home
+          path: dist/skymux-home-*
+          if-no-files-found: error
+          retention-days: 14
+
   image:
     needs: version
     uses: ./.github/workflows/relay-image.yml
@@ -106,7 +142,7 @@ jobs:
 
   files:
     name: Files and checksums
-    needs: [android, macos, cli]
+    needs: [android, macos, cli, home]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -116,7 +152,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: skymux-{android,macos,cli-*}
+          pattern: skymux-{android,macos,cli-*,home}
           path: in
 
       # skymux-android.apk and skymux-macos-arm64.zip keep the same name in every release, so
@@ -134,11 +170,12 @@ jobs:
           cp in/skymux-macos/skymux-macos-arm64.zip out/
           cp in/skymux-macos/skymux-macos-arm64.zip "out/skymux-$V-macos-arm64.zip"
           cp in/skymux-cli-*/* out/
+          cp in/skymux-home/* out/
           cp THIRD_PARTY_LICENSES.md out/
           ./extension/package.sh out/skymux-read-ahead.zip
           cd out
           for sum in *.tar.gz.sha256; do sha256sum --check "$sum"; done
-          sha256sum -- *.apk *.md *.txt *.zip *.tar.gz > SHA256SUMS.txt
+          sha256sum -- *.apk *.md *.txt *.zip *.tar.gz skymux-home-* > SHA256SUMS.txt
           { echo '```'; cat SHA256SUMS.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -159,6 +196,7 @@ jobs:
           **Mac (Apple silicon):** download \`skymux-macos-arm64.zip\`, unzip it and move SkyMux to Applications. If macOS blocks the first launch, allow it in System Settings, under Privacy & Security.
           **Chrome and Edge:** \`skymux-read-ahead.zip\` loads the next page while you read. Unzip it and follow [these steps]($FILES/docs/read-ahead.md).
           **Command line:** pick the \`.tar.gz\` for your system.
+          **Router:** \`skymux-home-*\` keeps every device at home quick while someone uploads. Follow [these steps]($FILES/docs/home.md).
 
           Check a download with \`sha256sum --check --ignore-missing SHA256SUMS.txt\`, or confirm this repository built it with \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`.
           NOTES

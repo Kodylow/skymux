@@ -1,6 +1,7 @@
 use crate::config::RelayConfig;
 use crate::dns::DnsCache;
 use crate::origin::{EdgeUpstream, OriginRequest, Way};
+use crate::owner::Owner;
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use skymux_net::{EgressPolicy, Head};
@@ -202,6 +203,8 @@ pub(crate) struct OriginFetcher {
     pub(crate) config: Arc<RelayConfig>,
     pub(crate) dns_cache: Arc<DnsCache>,
     pub(crate) upstream: Arc<EdgeUpstream>,
+    /// Who asked, if this relay knows.
+    pub(crate) owner: Option<Owner>,
 }
 
 impl OriginFetcher {
@@ -240,7 +243,8 @@ impl OriginFetcher {
                 .map(Bytes::from)
                 .map_err(|e| (502, e.to_string()));
         }
-        let resolve = self.dns_cache.resolve(&origin_req.host, origin_req.port);
+        let (host, port) = (&origin_req.host, origin_req.port);
+        let resolve = self.dns_cache.resolve_for(self.owner.as_ref(), host, port);
         let addrs = tokio::time::timeout(Duration::from_secs(6), resolve)
             .await
             .map_err(|_| (504, "DNS lookup timed out".to_string()))?
@@ -521,6 +525,7 @@ mod tests {
                 config: cfg.clone(),
                 dns_cache: dns.clone(),
                 upstream: edge_tls.clone(),
+                owner: None,
             },
             hi_tx.clone(),
         )
@@ -543,6 +548,7 @@ mod tests {
                 config: cfg,
                 dns_cache: dns,
                 upstream: edge_tls,
+                owner: None,
             },
             hi_tx,
         )

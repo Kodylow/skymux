@@ -18,6 +18,10 @@ pub struct ExtraNetwork {
 pub struct PoolConfig {
     pub relay_addr: String,
     pub server_name: String,
+    /// Other ports the relay can be reached on. Over TLS it names them itself,
+    /// so this only saves finding out. Over plain `ws://` only these count.
+    #[serde(default)]
+    pub relay_ports: Vec<u16>,
     pub num_carriers: usize,
     pub optimistic_open: bool,
     pub priority_scheduling: bool,
@@ -33,7 +37,7 @@ pub struct PoolConfig {
     /// know it. The pool then stays with that sister, which takes only websites close to it.
     #[serde(default)]
     pub sister_of: Option<String>,
-    /// Where to keep the address the relay was last reached at, for a start without a name lookup.
+    /// Where to keep where the relay was last reached and its ports, for a start without a name lookup.
     #[serde(default)]
     pub relay_addr_file: Option<PathBuf>,
 }
@@ -51,6 +55,7 @@ impl Default for PoolConfig {
         Self {
             relay_addr: "127.0.0.1:8444".to_string(),
             server_name: "localhost".to_string(),
+            relay_ports: Vec::new(),
             num_carriers: 12,
             // Round 0 baseline defaults:
             optimistic_open: false,

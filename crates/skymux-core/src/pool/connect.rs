@@ -19,7 +19,8 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use skymux_net::{tune_tcp_stream, DeviceNetwork, PacketSize, RadioNudge, SendQueue};
 use skymux_proto::api::{
-    tunnel_authorization, EARLY_HEADER, FROM_SISTER_HEADER, SEALED_HEADER, SISTERS_HEADER,
+    tunnel_authorization, EARLY_HEADER, FROM_SISTER_HEADER, PORTS_HEADER, SEALED_HEADER,
+    SISTERS_HEADER,
 };
 use skymux_proto::Network;
 use tokio::io::BufReader;
@@ -37,7 +38,7 @@ use crate::config::{is_plaintext_ws_url, is_ws_url, validate_ws_transport_securi
 use crate::ws_io::{to_io_error, WsIo};
 
 use super::addrs::{Candidates, Relay, RelayAddrs};
-use super::failure::find;
+use super::failure::{find, is_rejection};
 use super::link::{Link, LinkIo, Socket};
 use super::state::CarrierPool;
 
@@ -72,16 +73,30 @@ impl CarrierPool {
     pub(super) async fn dial_link(self: &Arc<Self>, idx: usize) -> Result<Link> {
         let network = self.network_of(idx);
         self.count_dial(network);
-        self.dial(&self.relay(), network, self.packet_size(idx), true)
-            .await
+        let (relay, packets) = (self.relay(), self.packet_size(idx));
+        if network == Network::Extra {
+            let port = relay.ports.own();
+            return self.dial(&relay, network, port, packets, true).await;
+        }
+        let port = relay.ports.pick(idx);
+        let dialed = self.dial(&relay, network, port, packets, true).await;
+        match &dialed {
+            Ok(_) => {}
+            Err(e) if is_rejection(e) => relay.ports.opened(port),
+            // Without any connection that works, this says nothing about the port.
+            Err(_) if !self.is_let_in().await => relay.ports.learned_nothing(port),
+            Err(_) => relay.ports.failed(port),
+        }
+        dialed
     }
 
-    /// Opens a tunnel to `relay`. With `may_send_early` it may return before the relay has let this
-    /// device in, so that what is sent first arrives sooner.
+    /// Opens a tunnel to `port` of `relay`. With `may_send_early` it may return before the relay has
+    /// let this device in, so that what is sent first arrives sooner.
     pub(super) async fn dial(
         self: &Arc<Self>,
         relay: &Relay,
         network: Network,
+        port: u16,
         packets: PacketSize,
         may_send_early: bool,
     ) -> Result<Link> {
@@ -93,15 +108,17 @@ impl CarrierPool {
             relay.name.to_string()
         };
         let addrs = relay.addrs(network);
-        let dialed = self.dial_tcp(&target, addrs, network, packets).await?;
+        let dialed = self
+            .dial_tcp(&target, port, addrs, network, packets)
+            .await?;
         let addr = dialed.addr;
         // TCP took one round trip. A few lost packets don't make a handshake this late.
         let is_late = 4 * dialed.started.elapsed() + LATE_HANDSHAKE;
         let handshake = async {
             if is_ws {
-                self.open_ws(&relay.name, dialed, may_send_early).await
+                self.open_ws(relay, port, dialed, may_send_early).await
             } else {
-                self.open_mtls(&relay.name, dialed).await
+                self.open_mtls(relay, port, dialed).await
             }
         };
         let handshake = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake);
@@ -122,11 +139,12 @@ impl CarrierPool {
         };
         match done {
             Ok(Ok(link)) => {
-                addrs.reached(addr);
+                relay.reached(network, addr);
                 Ok(link)
             }
             Ok(Err(e)) => {
-                if !answered_as_a_server(&e) {
+                // If other connections work, only this port is at fault.
+                if !answered_as_a_server(&e) && !self.is_let_in().await {
                     addrs.was_someone_else(addr);
                 }
                 Err(e)
@@ -135,7 +153,7 @@ impl CarrierPool {
         }
     }
 
-    async fn open_mtls(&self, relay: &Arc<str>, dialed: Dialed) -> Result<Link> {
+    async fn open_mtls(&self, relay: &Relay, port: u16, dialed: Dialed) -> Result<Link> {
         let tls_config = self
             .tls_config
             .clone()
@@ -144,8 +162,10 @@ impl CarrierPool {
         let tls = TlsConnector::from(tls_config)
             .connect(self.server_name.clone(), dialed.tcp)
             .await?;
+        relay.ports.opened(port);
         Ok(Link {
             relay: relay.clone(),
+            port,
             packets: dialed.packets,
             io: LinkIo::Tls(Box::new(tls)),
             // TCP and TLS 1.3 take one round trip each.
@@ -159,13 +179,14 @@ impl CarrierPool {
 
     async fn open_ws(
         self: &Arc<Self>,
-        relay: &Arc<str>,
+        relay: &Relay,
+        port: u16,
         dialed: Dialed,
         may_send_early: bool,
     ) -> Result<Link> {
         let send_queue = SendQueue::of(dialed.tcp.get_ref())?;
-        let uri: Uri = relay.parse()?;
-        let stream = if is_plaintext_ws_url(relay) {
+        let uri: Uri = relay.name.parse()?;
+        let stream = if is_plaintext_ws_url(&relay.name) {
             MaybeTlsStream::Plain(dialed.tcp)
         } else {
             let tls_config = self
@@ -182,10 +203,10 @@ impl CarrierPool {
         // TCP and TLS 1.3 take one round trip each.
         let rtt_ms = rtt_estimate(dialed.started, if has_tls { 2 } else { 1 });
         let let_in = Arc::new(AtomicBool::new(false));
-        let (pool, tells, name) = (self.clone(), let_in.clone(), relay.clone());
+        let (pool, tells, to) = (self.clone(), let_in.clone(), relay.clone());
         let open = async move |early: Vec<u8>| {
             let request = pool
-                .opening_request(&name, &early)
+                .opening_request(&to.name, &early)
                 .map_err(io::Error::other)?;
             let mut early_try = (!early.is_empty()).then(|| pool.early.try_out());
             let opening = tokio_tungstenite::client_async(request, stream);
@@ -209,9 +230,17 @@ impl CarrierPool {
             }
             let (ws, answer) = opened.map_err(to_io_error)?;
             tells.store(true, Ordering::Relaxed);
+            to.ports.opened(port);
             let sisters = answer.headers().get(SISTERS_HEADER);
             let sisters = sisters.and_then(|s| s.to_str().ok()).unwrap_or_default();
-            pool.note_sisters(&name, sisters);
+            pool.note_sisters(&to.name, sisters);
+            if let Some(named) = answer.headers().get(PORTS_HEADER) {
+                let named = named.to_str().unwrap_or_default().split(',');
+                let named = named.filter_map(|port| port.trim().parse().ok());
+                if to.learn_ports(named) {
+                    pool.ports_learned.notify_one();
+                }
+            }
             pool.relay_let_us_in(answer.headers().contains_key(SEALED_HEADER));
             io::Result::Ok(ws)
         };
@@ -226,6 +255,7 @@ impl CarrierPool {
         };
         Ok(Link {
             relay: relay.clone(),
+            port,
             packets: dialed.packets,
             io: LinkIo::Ws(Box::new(io)),
             rtt_ms,
@@ -264,7 +294,7 @@ impl CarrierPool {
         // Handshakes with large packets may never end on some networks.
         let packets = PacketSize::Small;
         let dialed = self
-            .dial_tcp(&target, addrs, Network::Main, packets)
+            .dial_tcp(&target, relay.ports.usual(), addrs, Network::Main, packets)
             .await?;
         let Some(tls_config) = self.tls_config.clone().filter(|_| !plaintext) else {
             return Ok(dialed.started.elapsed());
@@ -274,7 +304,7 @@ impl CarrierPool {
         let handshake = TlsConnector::from(tls_config).connect(name, dialed.tcp);
         match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await? {
             Ok(_) => {
-                addrs.reached(dialed.addr);
+                relay.reached(Network::Main, dialed.addr);
                 Ok(t0.elapsed())
             }
             Err(e) => {
@@ -284,10 +314,12 @@ impl CarrierPool {
         }
     }
 
-    /// Connect to `target` (`host:port`), whose addresses are kept in `addrs`.
+    /// Connect to `port` of the host in `target` (`host:port`), whose addresses are kept in `addrs`
+    /// with the port in `target`.
     async fn dial_tcp(
         &self,
         target: &str,
+        port: u16,
         addrs: &RelayAddrs,
         network: Network,
         packets: PacketSize,
@@ -300,12 +332,13 @@ impl CarrierPool {
             }
         };
         let through = device_network.as_ref();
-        let connect = |addr| async move {
+        let connect = |addr: SocketAddr| async move {
             // Each attempt keeps its own start, because a repeat says nothing about the first.
             let started = Instant::now();
+            let door = SocketAddr::new(addr.ip(), port);
             let tcp = match through {
-                Some(network) => network.connect(addr, packets).await?,
-                None => skymux_net::connect(addr, packets).await?,
+                Some(network) => network.connect(door, packets).await?,
+                None => skymux_net::connect(door, packets).await?,
             };
             anyhow::Ok((addr, tcp, started))
         };
@@ -335,8 +368,11 @@ impl CarrierPool {
         let (addr, tcp, started) = match raced {
             Ok(won) => won,
             Err(e) => {
-                // The relay may have moved: look its name up again next time.
-                addrs.forget();
+                // The relay may have moved: look its name up again next time. If other connections
+                // work, only this port is out of reach.
+                if !self.is_let_in().await {
+                    addrs.forget();
+                }
                 return Err(e);
             }
         };

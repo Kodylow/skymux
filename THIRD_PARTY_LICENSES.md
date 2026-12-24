@@ -5302,6 +5302,7 @@ Used by:
 - [skymux-core 0.8.0](https://github.com/Kodylow/skymux)
 - [skymux-eval 0.8.0](https://github.com/Kodylow/skymux)
 - [skymux-ffi 0.8.0](https://github.com/Kodylow/skymux)
+- [skymux-home 0.8.0](https://github.com/Kodylow/skymux)
 - [skymux-net 0.8.0](https://github.com/Kodylow/skymux)
 - [skymux-proto 0.8.0](https://github.com/Kodylow/skymux)
 - [skymux-relay 0.8.0](https://github.com/Kodylow/skymux)

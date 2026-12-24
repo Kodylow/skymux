@@ -115,6 +115,10 @@ mode from `SKYMUX_MODE`/deployment env:
   is signed with a key made from the operator token. The device pins the first key it sees over the
   signed-in connection until the last lesson from it runs out, and refuses older lessons. So a lesson
   can make a device slower, but not run code on it or send its traffic elsewhere.
+- **Relay → device, other ports** — a relay can name up to four ports of its own. The device tries
+  them only at the relay's address, with the same certificate check, so the list can't send it
+  elsewhere. Over plain `ws://` nothing proves who answers, so there the device ignores the list and
+  uses only ports given with `--relay-ports`.
 - **Relay → origin servers** — the SSRF boundary. `EgressPolicy` must block
   loopback, RFC1918, CGNAT, link-local/metadata, IPv6 ULA/link-local, and
   IPv4-mapped-IPv6 on both tunnel opens (`run_target_stream`) and edge requests
@@ -414,6 +418,28 @@ that ignores SkyMux's own questions is checked only while the app asks it someth
 that recognizes calls only by the amount of sound and pictures sees too little of them. This is a promise
 about the app; it does not bind a client that someone else writes.
 
+### SkyMux Home on a router
+
+`skymux-home` runs as root on the router, because it changes the kernel's queues. It is kept small for
+that reason, and uses no code from the rest of SkyMux.
+
+- It opens no port and downloads nothing itself. `on` installs three packages with the router's own
+  package manager.
+- It reads byte counters and the answers to its own pings, never what people send. Nothing about the
+  home's traffic is stored or sent anywhere.
+- An answer to a ping comes from outside, so it is parsed as untrusted. A false quick answer would make
+  every honest one look late, and hold the home at 128 kbps. So answers count only if they arrive on
+  the internet card, which keeps out devices in the home, and repeat a random number that was in the
+  ping. Someone on the way to the server, such as the internet provider, can still forge or delay
+  them, but could slow the home down anyway.
+- It removes only the queues and the filter that it added. It refuses to start on a card where another
+  program limits the speed or filters what arrives, because that can be a firewall.
+- With systemd it may only change the network and send pings. OpenWrt gives it all of root's rights.
+- `--interface` and `--ping` end up in the service's start line, so only the characters of a network
+  card's name and plain addresses are accepted.
+- It manages only what passes through its own machine. It never redirects other devices' traffic to
+  itself.
+
 ### Denial of Service
 
 Express pages cost the relay more than tunnels do. Each has 20 seconds
@@ -430,7 +456,15 @@ not tunnels, to others.
 
 Request sizes, connection counts and the total time to send a request are bounded.
 Unauthenticated callers still share the relay's connection cap with signed-in users.
-When a device disappears, its streams stay open for 60 seconds so that it can continue them.
+When a device disappears, its streams stay open for 15 minutes so that it can continue them. After the
+first minute the relay keeps at most 4,096 streams, or a quarter of the files it may open if that is
+less, and 256 MiB of their data, over all devices. A person gets at most a quarter of both. Everyone
+with the operator's token counts as one person, and a sister relay has no limit of its own. A device
+that doesn't fit loses its streams. Its room is free again within five seconds of its return.
+While a device can't be reached, the relay keeps reading a little of each download, so that the
+website doesn't give up. That data stays in memory, encrypted as the website sent it. It counts
+towards the same 256 MiB, with at most 40 MiB for each stream. Four people can still use up everything.
+Others then lose what they had open after a minute, or when the website gives up.
 Each session keeps at most about 64 MiB of unacknowledged data and the same number of streams per
 carrier as while connected.
 

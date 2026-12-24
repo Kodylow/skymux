@@ -166,7 +166,7 @@ extern "C" {
         option_len: u32,
     ) -> i32;
     #[link_name = "getsockopt"]
-    fn getsockopt_raw(
+    pub(crate) fn getsockopt_raw(
         socket: i32,
         level: i32,
         name: i32,

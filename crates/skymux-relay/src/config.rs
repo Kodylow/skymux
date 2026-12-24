@@ -23,14 +23,19 @@ pub const DEFAULT_AUTH_BACKOFF_MAX_MS: u64 = 60_000;
 pub const DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS: u64 = 300;
 pub const DEFAULT_AUTH_RATE_LIMIT_MAX_ENTRIES: usize = 4096;
 pub const DEFAULT_CARRIER_IDLE_TIMEOUT_SECS: u64 = 90;
-/// Long enough for a device to notice that its carriers died and connect new ones.
-pub const DEFAULT_STREAM_GRACE_SECS: u64 = 60;
+/// Long enough for most gaps in a satellite connection, and for a laptop that is closed for a while.
+pub const DEFAULT_STREAM_GRACE_SECS: u64 = 900;
+pub(crate) const MAX_KEPT_STREAMS: usize = 4096;
 pub const DEFAULT_MAX_PINGS_PER_SEC: u32 = 20;
 pub const DEFAULT_MAX_FRAMES_PER_SEC: u32 = 4096;
 
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
     pub listen_addr: String,
+    /// More addresses to listen on, in case a network blocks or breaks the first one's port.
+    pub also_listen: Vec<String>,
+    /// Every port that devices can reach this relay on.
+    pub public_ports: Vec<u16>,
     pub egress_policy: EgressPolicy,
     pub dns_cache_ttl_secs: u64,
     pub dns_cache_max_entries: usize,
@@ -81,6 +86,8 @@ pub struct RelayConfig {
     pub auth_rate_limit_max_entries: usize,
     /// Maximum idle duration waiting for the next carrier frame before evicting the carrier.
     pub carrier_idle_timeout: Duration,
+    /// A device that is loading something and sends nothing for this long has lost its connection.
+    pub away_after: Duration,
     /// How long streams wait for their device to come back after losing their carrier.
     pub stream_grace: Duration,
     /// Maximum Ping frames accepted per second per carrier before eviction (0 = unlimited).
@@ -95,6 +102,8 @@ impl Default for RelayConfig {
     fn default() -> Self {
         Self {
             listen_addr: "0.0.0.0:8444".to_string(),
+            also_listen: Vec::new(),
+            public_ports: Vec::new(),
             egress_policy: EgressPolicy::default(),
             dns_cache_ttl_secs: 0,
             dns_cache_max_entries: DEFAULT_DNS_CACHE_MAX_ENTRIES,
@@ -121,6 +130,7 @@ impl Default for RelayConfig {
             auth_rate_limit_window_secs: DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS,
             auth_rate_limit_max_entries: DEFAULT_AUTH_RATE_LIMIT_MAX_ENTRIES,
             carrier_idle_timeout: Duration::from_secs(DEFAULT_CARRIER_IDLE_TIMEOUT_SECS),
+            away_after: Duration::from_secs(5),
             stream_grace: Duration::from_secs(DEFAULT_STREAM_GRACE_SECS),
             max_pings_per_sec: DEFAULT_MAX_PINGS_PER_SEC,
             max_frames_per_sec: DEFAULT_MAX_FRAMES_PER_SEC,
@@ -144,6 +154,14 @@ impl RelayConfig {
             );
         }
         allowed
+    }
+
+    /// How many streams to keep for devices that are gone for longer than a minute. Each is an open
+    /// connection to a website, so they get at most a quarter of the open files.
+    pub(crate) fn kept_stream_limit(&self) -> usize {
+        open_file_limit().map_or(MAX_KEPT_STREAMS, |files| {
+            most_connections(MAX_KEPT_STREAMS, files / 2)
+        })
     }
 
     pub fn effective_max_connections(&self) -> usize {

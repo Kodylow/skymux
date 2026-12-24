@@ -121,7 +121,9 @@ impl Outbox {
     /// Adds a carrier. Its writer calls [`next`](Self::next) until that returns false.
     pub fn open_lane(&self, lane: u32, network: Network) {
         let now = Instant::now();
-        self.lock().lanes.insert(Lane::new(lane, network, now));
+        let mut st = self.lock();
+        st.lanes.insert(Lane::new(lane, network, now));
+        st.count_crowded(network);
     }
 
     /// Gives up on a carrier. What the other end did not acknowledge goes out on another one, and
@@ -163,6 +165,17 @@ impl Outbox {
         if let Some(l) = st.lanes.get_mut(lane) {
             l.stalled = true;
             st.wake(2);
+        }
+    }
+
+    /// Whether the connection of a carrier found a queue that others keep full, and now competes for
+    /// room in it. What this end sends follows once most of a network's connections do.
+    pub fn lane_crowded(&self, lane: u32, crowded: bool) {
+        let mut st = self.lock();
+        if let Some(l) = st.lanes.get_mut(lane) {
+            l.crowded = crowded;
+            let network = l.network;
+            st.count_crowded(network);
         }
     }
 
@@ -241,6 +254,18 @@ impl Outbox {
     /// Bytes on their way over a carrier.
     pub fn in_flight(&self, lane: u32) -> usize {
         self.lock().lanes.get(lane).map_or(0, |l| l.in_flight)
+    }
+
+    /// Bytes of streams kept until the other end acknowledges them.
+    pub fn memory(&self) -> usize {
+        self.lock().memory
+    }
+
+    /// Whether something went out at least `limit` ago and was not acknowledged since.
+    pub fn is_overdue(&self, limit: Duration) -> bool {
+        let st = self.lock();
+        let mut oldest = st.lanes.iter().filter_map(|l| l.sent.front());
+        oldest.any(|sent| sent.at.elapsed() >= limit)
     }
 
     /// First messages that arrived sooner on their second carrier.
