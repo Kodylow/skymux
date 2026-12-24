@@ -29,7 +29,7 @@ main{padding-top:24px}.lead{font-size:1.25rem;margin:12px 0 32px}
 .plans{display:grid;grid-template-columns:1fr 1fr;gap:24px}.plan{background:var(--soft);border-radius:12px;padding:32px}.plan{display:flex;flex-direction:column;gap:12px}.plan .btn{margin-top:auto}.plan .btn:not(.main){background:var(--field)}
 .price b{margin-right:8px;font-size:3.5rem;line-height:1.2;font-weight:800;letter-spacing:-.04em}
 .msg{border-radius:10px;padding:12px 16px;margin-top:16px}.warn{background:var(--warn)}.bad{background:var(--bad)}
-#proof,#have{margin-top:48px}#proof p{margin-top:12px}.bar{display:flex;justify-content:space-between;margin-top:12px}.bar+i{display:block;height:12px;margin-top:4px;background:var(--edge)}.bar+.ours{width:67.2%;background:var(--ink)}label{font-weight:650}.line{display:flex;gap:8px;margin:8px 0}
+#proof,#have{margin-top:48px}#proof p{margin-top:12px}.bar{display:flex;justify-content:space-between;margin-top:12px}.bar+i{display:block;height:12px;margin-top:4px;background:var(--edge)}.bar+.ours{width:73.5%;background:var(--ink)}label{font-weight:650}.line{display:flex;gap:8px;margin:8px 0}
 input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--edge);border-radius:10px;background:var(--field);color:var(--ink);font:1rem ui-monospace,SFMono-Regular,Menlo,monospace}::placeholder{color:var(--muted);opacity:1}
 #codeSays{min-height:1.5rem}#cancel{margin-top:8px;color:var(--danger)}
 @media(max-width:767px){.plans{grid-template-columns:1fr;gap:16px}.plan{padding:24px}.qa{margin-top:40px}}
@@ -48,10 +48,11 @@ input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--e
 </div>
 <div id="note" class="msg" role="status" hidden></div>
 <section id="proof">
-<h2>New sites answered 0.6 seconds sooner in our test</h2>
-<div class="bar"><span>Without SkyMux</span><b>1.8 s</b></div><i></i>
-<div class="bar"><span>With Boost</span><b>1.2 s</b></div><i class="ours"></i>
-<p class="muted">This was a simulated satellite link. Flights vary. <a href="https://github.com/Kodylow/skymux/blob/main/docs/benchmarks.md">See how we tested</a></p>
+<h2>Time until text shows</h2>
+<div class="bar"><span>Without SkyMux</span><b>4.9 s</b></div><i></i>
+<div class="bar"><span>With Boost</span><b>3.6 s</b></div><i class="ours"></i>
+<div class="bar"><span>In Express</span><b>1.2 s</b></div><i class="ours" style="width:24%"></i>
+<p class="muted">Real sites over recorded plane Wi‑Fi. Flights vary. <a href="https://github.com/Kodylow/skymux/blob/main/docs/benchmarks.md">How we tested</a></p>
 </section>
 <form id="have"><label for="code">Pass code</label>
 <div class="line"><input id="code" placeholder="SKYMUX-…" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="codeSays"><button class="btn">Check pass</button></div>
@@ -59,7 +60,7 @@ input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--e
 <button id="cancel" class="btn" type="button" hidden></button></form>
 <section class="qa">
 <h2>Questions</h2>
-<details><summary>Will everything be faster?</summary><p>No. Boost helps most when sites open or connections freeze. Large downloads can be slower when the Wi‑Fi loses data.</p></details>
+<details><summary>Will everything be faster?</summary><p>No. Large downloads take as long as before, or longer when the Wi‑Fi loses data.</p></details>
 <details><summary>How do I cancel Monthly?</summary><p>Enter your pass code above, choose Check pass, then Cancel subscription.</p></details>
 <details><summary>What if I lose my pass code?</summary><p>We cannot recover it. Save it when you get it.</p></details>
 <details><summary>What does SkyMux store about me?</summary><p>A scrambled copy of your pass code, the pass type, its dates and the Stripe reference that connects it to your payment. We do not store your name, email or card. While you use Boost, the server also sees your internet address and the names of the sites you connect to. It cannot read secure (https) pages.</p></details>
