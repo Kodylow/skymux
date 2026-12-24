@@ -29,9 +29,12 @@ const BESIDE_PAGE: f64 = 0.7;
 /// A page counts as on its way for this many round trips after its last piece. Most pages ask for
 /// more as soon as something arrives.
 const PAGE_LASTS: u32 = 6;
+/// The least gain near by, where a longer queue takes hardly any time. With less, connections that
+/// repair a loss leave the link empty.
+const NEAR_GAIN: f64 = 1.25;
 /// The gain during a call, which waits in every queue we make. These steps are smaller, because each
-/// one too many can be heard.
-const CALL_GAIN: (f64, f64) = (0.6, 1.0);
+/// one too many can be heard. It has to exceed 1, or a transfer never gets faster than it was.
+const CALL_GAIN: (f64, f64) = (0.6, 1.25);
 const CALL_STEP: f64 = 0.05;
 /// How much faster than the link large transfers go out. Sent all at once, what the link holds for
 /// a round trip overflows short queues, and providers that enforce a speed drop it.
@@ -575,8 +578,10 @@ impl Link {
             let step = if queued { -2.0 * CALL_STEP } else { CALL_STEP };
             self.gain = (self.gain + step).clamp(CALL_GAIN.0, CALL_GAIN.1);
         } else if queued {
+            let near = self.share.nearest.is_near();
+            let least = if near { NEAR_GAIN } else { 0.0 };
             let cut = self.gain * self.tuning.get(Setting::GainCut);
-            self.gain = cut.max(self.tuning.get(Setting::MinGain));
+            self.gain = cut.max(self.tuning.get(Setting::MinGain)).max(least);
         } else if self.round_full && !self.starting {
             let raised = self.gain + self.tuning.get(Setting::GainStep);
             self.gain = raised.min(self.tuning.get(Setting::MaxGain));

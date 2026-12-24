@@ -7,6 +7,7 @@ use crate::flow::{Received, RecvHalf};
 
 mod arrivals;
 mod background;
+mod calls;
 mod two_networks;
 
 const LINK: Duration = Duration::from_millis(300);
@@ -15,14 +16,14 @@ const NEAR: Duration = Duration::from_millis(20);
 
 /// One queue that everybody's data waits in, like the one in a Wi-Fi router.
 struct Router {
-    rate: f64,
+    rate: Mutex<f64>,
     free_at: Mutex<Instant>,
 }
 
 impl Router {
     fn new(rate: f64) -> Arc<Self> {
         Arc::new(Self {
-            rate,
+            rate: Mutex::new(rate),
             free_at: Mutex::new(Instant::now()),
         })
     }
@@ -30,7 +31,7 @@ impl Router {
     /// When data that arrives now has left it.
     fn pass(&self, bytes: usize) -> Instant {
         let mut free_at = self.free_at.lock().unwrap();
-        let took = Duration::from_secs_f64(bytes as f64 / self.rate);
+        let took = Duration::from_secs_f64(bytes as f64 / *self.rate.lock().unwrap());
         *free_at = (*free_at).max(Instant::now()) + took;
         *free_at
     }
@@ -392,32 +393,6 @@ async fn our_own_download_builds_no_queue() {
     let (took, wait) = download_through_router(0, 0, false, false).await;
     assert!(took < Duration::from_secs(9), "{took:?}");
     assert!(wait < Duration::from_millis(60), "{wait:?}");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_busy_way_back_slows_a_download_during_a_call() {
-    let (fast, _) = download_through_router(0, 40, false, false).await;
-    let (took, wait) = download_through_router(0, 40, true, false).await;
-    assert!(took > fast.mul_f64(1.3), "{took:?} {fast:?}");
-    assert!(wait < Duration::from_millis(20), "{wait:?}");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_download_stays_out_of_the_way_of_a_call() {
-    let (took, wait) = download_through_router(0, 0, true, false).await;
-    assert!(took < Duration::from_secs(14), "{took:?}");
-    assert!(wait < Duration::from_millis(20), "{wait:?}");
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_newest_word_about_a_call_counts() {
-    let outbox = Outbox::new(1 << 24, true);
-    // The call ended, but that overtook the news that it began.
-    outbox.call_changed(2);
-    outbox.call_changed(1);
-    assert!(!outbox.in_call());
-    outbox.call_changed(3);
-    assert!(outbox.in_call());
 }
 
 #[tokio::test(start_paused = true)]
