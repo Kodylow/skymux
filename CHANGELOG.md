@@ -9,6 +9,12 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- **Find out why the internet is slow.** `skymux fix` names the part to blame, such as the Wi-Fi, the
+  router's queue, the provider or a backup running in the background. It says what you can do, tries
+  what SkyMux can do and opens a test page with and without it. Add a website, as in
+  `skymux fix example.com`, to check that one too. See
+  [Troubleshooting](docs/troubleshooting.md#websites-are-slow).
+- `skymux connect --fast-names` looks websites up at Cloudflare, for networks that are slow at it.
 - **Put your relay in several places.** Devices use the nearest one, and change by themselves when you
   travel, also in the middle of a flight. A website far away is reached through the relay close to it.
   `sudo docker exec skymux-relay add-location` prints what to run on the new server. See
