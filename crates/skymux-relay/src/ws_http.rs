@@ -2,7 +2,9 @@
 
 use crate::app::{Admission, App, Guest};
 use crate::auth::IpAuthRateLimiter;
-use crate::carrier::{accept_carrier, handle_carrier, report_congestion_control};
+use crate::carrier::{
+    accept_carrier, handle_carrier, raise_connection_limit, report_congestion_control,
+};
 use crate::config::{validate_auth_token, RelayConfig};
 use crate::device_token::DeviceTokens;
 use crate::dns::{build_edge_tls_config, DnsCache};
@@ -103,6 +105,7 @@ pub async fn run_ws_relay(
 ) -> Result<()> {
     validate_auth_token(&auth_token)?;
     let listener = TcpListener::bind(&config.listen_addr).await?;
+    raise_connection_limit();
     let edge_tls = build_edge_tls_config(if config.zero_knowledge {
         None
     } else {

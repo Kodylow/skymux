@@ -51,6 +51,23 @@ pub(crate) fn report_congestion_control(behind_proxy: bool) -> HostCongestionCon
     cc
 }
 
+/// Lets this program hold as many connections as the system allows. Many systems start programs with
+/// 1,024, and every open page of every device needs one.
+pub(crate) fn raise_connection_limit() {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+        let limit = getrlimit(Resource::Nofile);
+        let raised = Rlimit {
+            current: limit.maximum,
+            maximum: limit.maximum,
+        };
+        if let Err(e) = setrlimit(Resource::Nofile, raised) {
+            warn!(error = %e, "could not raise the limit on open connections");
+        }
+    }
+}
+
 /// Accept the next connection, riding out transient failures. Running out of file descriptors
 /// must delay new carriers, not end the relay and every carrier already on it.
 pub(crate) async fn accept_carrier(listener: &TcpListener) -> (TcpStream, SocketAddr) {
@@ -142,6 +159,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Result<()> {
     let listener = TcpListener::bind(&config.listen_addr).await?;
+    raise_connection_limit();
     let acceptor = TlsAcceptor::from(tls_config);
     let edge_tls = build_edge_tls_config(if config.zero_knowledge {
         None

@@ -1,18 +1,21 @@
 use crate::config::RelayConfig;
 use crate::dns::DnsCache;
-use crate::edge::select_allowed_addr;
+use crate::edge::check_addrs;
+use crate::origin::connect_first;
 use crate::session::RelayStream;
+use anyhow::Result;
 use bytes::{Bytes, BytesMut};
 use skymux_net::tune_tcp_stream;
 use skymux_proto::express::SEALED_HOST;
 use skymux_proto::flow::Received;
 use skymux_proto::{Frame, FrameType, MAX_CHUNK_LEN};
+use std::future::Future;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::ReadHalf;
-use tokio::net::{TcpStream, ToSocketAddrs};
+use tokio::net::TcpStream;
 use tracing::warn;
 
 const MIN_READ_LEN: usize = 16 * 1024;
@@ -121,24 +124,24 @@ async fn connect_target(
 ) -> Option<TcpStream> {
     // The operator chose this address, so the policy for what devices may reach does not apply.
     if host == SEALED_HOST {
-        return dial(config.sealed_express.as_deref()?).await;
+        let addr = config.sealed_express.as_deref()?;
+        return dial(async { Ok(TcpStream::connect(addr).await?) }).await;
     }
     let addrs = tokio::time::timeout(Duration::from_secs(6), dns_cache.resolve(host, port))
         .await
         .ok()?
         .ok()?;
-    // Enforce egress policy on every resolved address before dialing
-    let Ok(addr) = select_allowed_addr(&addrs, &config.egress_policy) else {
+    if check_addrs(&addrs, &config.egress_policy).is_err() {
         if !config.zero_knowledge {
             warn!(%host, port, "destination blocked by egress policy");
         }
         return None;
-    };
-    dial(addr).await
+    }
+    dial(async { Ok(connect_first(&addrs).await?.0) }).await
 }
 
-async fn dial(addr: impl ToSocketAddrs) -> Option<TcpStream> {
-    let target = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(addr))
+async fn dial(connecting: impl Future<Output = Result<TcpStream>>) -> Option<TcpStream> {
+    let target = tokio::time::timeout(Duration::from_secs(8), connecting)
         .await
         .ok()?
         .ok()?;

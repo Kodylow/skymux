@@ -186,17 +186,11 @@ fn build_edge_http_request(req: &EdgeRequest) -> Result<OriginRequest> {
 }
 
 /// Every resolved IP address for a target host must satisfy the egress policy.
-pub(crate) fn select_allowed_addr(
-    addrs: &[SocketAddr],
-    policy: &EgressPolicy,
-) -> Result<SocketAddr> {
+pub(crate) fn check_addrs(addrs: &[SocketAddr], policy: &EgressPolicy) -> Result<()> {
     if addrs.is_empty() {
         return Err(anyhow!("no resolved addresses"));
     }
-    for addr in addrs {
-        policy.check_addr(*addr)?;
-    }
-    Ok(addrs[0])
+    addrs.iter().try_for_each(|addr| policy.check_addr(*addr))
 }
 
 /// Loads things from websites. Every request goes through the egress policy.
@@ -250,7 +244,7 @@ impl OriginFetcher {
             .map_err(|e| (502, format!("DNS failed: {e}")))?;
         // Checked on every request, cached answer or not, before any address or idle connection
         // is used.
-        select_allowed_addr(&addrs, &self.config.egress_policy)
+        check_addrs(&addrs, &self.config.egress_policy)
             .map_err(|_| (403, "blocked by relay SSRF egress policy".to_string()))?;
         self.upstream
             .fetch(&origin_req, Way::Direct(&addrs), max_bytes)
@@ -418,41 +412,38 @@ mod tests {
     }
 
     #[test]
-    fn select_allowed_addr_blocks_mixed_dns_and_special_ranges() {
+    fn check_addrs_blocks_mixed_dns_and_special_ranges() {
         let policy = EgressPolicy::default();
 
         let public = vec![
             "93.184.216.34:443".parse().unwrap(),
             "1.1.1.1:443".parse().unwrap(),
         ];
-        assert_eq!(
-            select_allowed_addr(&public, &policy).unwrap(),
-            "93.184.216.34:443".parse().unwrap()
-        );
+        assert!(check_addrs(&public, &policy).is_ok());
 
         let mixed_loopback = vec![
             "93.184.216.34:443".parse().unwrap(),
             "127.0.0.1:443".parse().unwrap(),
         ];
-        assert!(select_allowed_addr(&mixed_loopback, &policy).is_err());
+        assert!(check_addrs(&mixed_loopback, &policy).is_err());
 
         let mixed_metadata = vec![
             "1.1.1.1:80".parse().unwrap(),
             "169.254.169.254:80".parse().unwrap(),
         ];
-        assert!(select_allowed_addr(&mixed_metadata, &policy).is_err());
+        assert!(check_addrs(&mixed_metadata, &policy).is_err());
 
         let mixed_nat64 = vec![
             "1.1.1.1:443".parse().unwrap(),
             "[64:ff9b::10.0.0.1]:443".parse().unwrap(),
         ];
-        assert!(select_allowed_addr(&mixed_nat64, &policy).is_err());
+        assert!(check_addrs(&mixed_nat64, &policy).is_err());
 
         let mixed_bench = vec![
             "1.1.1.1:443".parse().unwrap(),
             "198.18.0.1:443".parse().unwrap(),
         ];
-        assert!(select_allowed_addr(&mixed_bench, &policy).is_err());
+        assert!(check_addrs(&mixed_bench, &policy).is_err());
     }
 
     #[tokio::test]
