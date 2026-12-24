@@ -16,9 +16,18 @@ command-line options, the relay protocol or the C interface; a patch version won
 - Express can play videos as small copies that fit a link of 0.36 Mbps, where a page names its video
   file (test version). Off until whoever runs the relay gives it an encoder. See
   [Videos](docs/how-it-works.md#videos).
+- The Chrome and Edge extension has a button that opens the page you are on in Express.
+- The browser extension shows a screen of a web app right away when you open it again on a slow
+  connection: a copy with its age on it, until the app has the real one. See
+  [Saved screens](docs/read-ahead.md#saved-screens).
 
 ### Changed
 
+- The SkyMux server and new relays offer Express without a setting. You still choose each page, and
+  the relay can read only those. Turn it off with `--no-express` in `deploy/install.sh`, or
+  `SKYMUX_EXPRESS_PAGES=false` on Replit. A relay you already run keeps what it had.
+- The Chrome and Edge extension no longer guesses the next page while SkyMux adds mobile data to
+  weak Wi-Fi, and neither does the browser in the Android app.
 - Pages and small requests wait less behind a large download when the relay is near (a round trip under
   0.2 s, as on Starlink planes, home and cafe Wi-Fi). The download makes room at once instead of only
   after a queue has shown.
@@ -28,6 +37,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Fixed
 
+- Without Boost, SkyMux took slow satellite Wi-Fi for fast on planes whose equipment answers in place
+  of websites. It now goes by how long websites take, so the apps suggest Boost and Words first
+  turns on.
+- Words first works from the first page after you turn SkyMux on.
 - The app and the relay could keep a processor busy for up to 0.3 s when a connection went quiet in the
   middle of a transfer.
 

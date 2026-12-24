@@ -326,6 +326,7 @@ pub(super) async fn play(
     };
     let loader = Loader::new(
         origin,
+        &owner,
         request.user_agent,
         request.accept_language,
         "video/*,*/*;q=0.8",

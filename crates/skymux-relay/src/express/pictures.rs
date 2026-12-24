@@ -1,7 +1,6 @@
 //! Sends a page's pictures after its text. Waiting for the browser to ask would cost a trip over the
 //! satellite, so the relay starts with its best guess. What the browser asks for goes first.
 
-use super::cpu::on_cpu;
 use super::html::Slot;
 use super::images;
 use super::loader::Loader;
@@ -19,8 +18,9 @@ const PARALLEL_FETCHES: usize = 8;
 /// A picture's type, a line break and the picture, or nothing if it did not load.
 pub(super) async fn load(loader: Loader, url: Url) -> Vec<u8> {
     let load = async {
+        let cpu = loader.cpu.clone();
         let resp = loader.load_part(url, usize::MAX).await?;
-        on_cpu(move || {
+        cpu.run(move || {
             let content_type = resp.header("content-type").to_ascii_lowercase();
             Some(images::shrink(&content_type, resp.body)?.full.into_answer())
         })

@@ -50,9 +50,25 @@ pub(super) struct NetworkState {
     pub(super) lookups: HashMap<Name, watch::Receiver<Option<LookupResult>>>,
     pub(super) spares: HashMap<(String, u16), Spare>,
     pub(super) connect_ewma: Option<Duration>,
+    /// How long websites take to answer the start of encryption. Most planes with a high satellite
+    /// answer a connection themselves within milliseconds, so opening one says nothing there.
+    pub(super) answer_ewma: Option<Duration>,
     pub(super) prefer_v4_until: Option<Instant>,
     /// The radio has been told whether this network is Wi-Fi.
     radio_told: bool,
+}
+
+impl NetworkState {
+    /// One trip to a website and back.
+    pub(super) fn round_trip(&self) -> Duration {
+        let answer = self.answer_ewma.unwrap_or_default();
+        answer.max(self.connect_ewma.unwrap_or_default())
+    }
+}
+
+/// `sample` counts for a quarter, so that one slow site doesn't make the whole network look slow.
+pub(super) fn smoothed(before: Option<Duration>, sample: Duration) -> Duration {
+    before.map_or(sample, |before| (before * 3 + sample) / 4)
 }
 
 /// What only Direct Mode counts.
@@ -184,7 +200,7 @@ impl DirectAccelerator {
     /// Something was sent to a site, so have the radio on when the answer comes.
     pub(super) fn sent(&self) {
         // Sites differ in distance, and the nearest ones answer before the average.
-        let round_trip = self.network().connect_ewma.unwrap_or_default() * 3 / 4;
+        let round_trip = self.network().round_trip() * 3 / 4;
         self.radio.expect_answer(round_trip, true);
     }
 
@@ -219,12 +235,12 @@ impl DirectAccelerator {
 
     /// The network itself counts as one healthy connection; nothing here applies to carriers.
     pub fn metrics(&self) -> PoolMetrics {
-        let connect = self.network().connect_ewma.unwrap_or_default();
+        let round_trip = self.network().round_trip();
         PoolMetrics {
             target_carriers: 1,
             live_carriers: 1,
             healthy_carriers: 1,
-            avg_rtt_ms: (connect.as_secs_f64() * 10_000.0).round() / 10.0,
+            avg_rtt_ms: (round_trip.as_secs_f64() * 10_000.0).round() / 10.0,
             hedged_failovers: self.hedged_wins.load(Ordering::Relaxed),
             total_streams_opened: self.streams_opened.load(Ordering::Relaxed),
             bytes_tx: self.bytes_tx.load(Ordering::Relaxed),
