@@ -53,4 +53,19 @@ A search costs $0.01. Most of the rest is the text of the results, which the mod
 
 ## How fast it is
 
-@@FAST@@
+Waiting time for one task: find something out from a search page and three more pages. Each page counts until its text shows, and reading takes no time at all, so a person needs longer than this for every column but the last. Chrome on simulated links, middle of 5 runs. The model is a stand-in that takes 15 seconds, which is a **guess**: nobody has timed the real one here.
+
+| Link | Without SkyMux | SkyMux | Express | Answers |
+| --- | --- | --- | --- | --- |
+| 42 Mbps, 620 ms, 1% loss | 37 s | 21 s | 3 s | 16 s |
+| 6 Mbps, 600 ms, 1% loss | 36 s | 22 s | 3 s | 16 s |
+| 2 Mbps, 760 ms, 6% loss | 69 s | 55 s | 7 s | 16 s |
+| 0.36 Mbps, 750 ms, 1% loss | 176 s | 135 s | 11 s | 16 s |
+| 6 Mbps, there for 15 s of every minute (4 runs) | 336 s | 117 s | 4 s | 53 s |
+| 6 Mbps, there for 5 s of every minute (4 runs) | none done in 10 minutes | 1 done in 10 minutes | 90 s | 60 s |
+
+- In the last two rows tasks begin while the connection is there. Three of the four Express tasks in the fifth row fit into that first moment, and one took 51 s.
+- The link adds about one second to whatever the model takes, on every link, and about 27 KB travel in place of 5 to 8 MB.
+- **If you know which pages you need, Express is faster.** Answers helps when you would have to look for them, when they don't work in Express, or when you have a connection only for moments: the question leaves in the first one and the answer comes in a later one.
+
+Measured on 2026-12-24 with a release build on a 4-core Linux container, up to nine runs at a time.
