@@ -94,11 +94,15 @@ jobs:
           adb install mobile/android/app/build/outputs/apk/debug/app-debug.apk
           adb install mobile/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           adb logcat -c
-          adb shell am instrument -w dev.skymux.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt
+          # Each in a process of its own, so that neither finds what the other left in the browser.
+          for test in opensThePageItLoadedEarly showsTheWordsBeforeTheRestOfThePage; do
+            adb shell am instrument -w -e class "dev.skymux.screens.BrowserLiveTest#$test" \
+              dev.skymux.test/androidx.test.runner.AndroidJUnitRunner | tee -a result.txt
+          done
           mkdir -p screenshots
           adb pull /sdcard/Android/data/dev.skymux/files/. screenshots/ || true
           adb logcat -d -s BrowserLiveTest SkyMux AndroidRuntime chromium | tail -200
-          grep -q '^OK (' result.txt
+          test "$(grep -c '^OK (' result.txt)" = 2
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
