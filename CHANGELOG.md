@@ -9,6 +9,11 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- **Downloads finish after a gap in the connection.** SkyMux and the relay now keep what was open for
+  15 minutes instead of one, and the relay keeps the website from giving up on HTTP/1.1 downloads. See
+  [How SkyMux works](docs/how-it-works.md#when-the-connection-is-gone-for-longer).
+- The browser extension resumes downloads that broke off, once SkyMux is connected again, however long
+  the gap was. It needs permission to see your downloads, and has a switch.
 - **Put your relay in several places.** Devices use the nearest one, and change by themselves when you
   travel, also in the middle of a flight. A website far away is reached through the relay close to it.
   `sudo docker exec skymux-relay add-location` prints what to run on the new server. See

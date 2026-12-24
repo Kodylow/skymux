@@ -4,13 +4,14 @@ use crate::common::MtlsRelay;
 use bytes::Bytes;
 use skymux_net::EgressPolicy;
 use skymux_proto::flow::{Received, RecvHalf};
+use skymux_proto::session::is_counted;
 use skymux_proto::{read_frame, write_frame, Frame, FrameType, Join, Network, MAX_CHUNK_LEN};
 use skymux_relay::RelayConfig;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio_rustls::client::TlsStream;
 
 fn loopback_config() -> RelayConfig {
@@ -340,6 +341,78 @@ async fn streams_end_when_the_device_does_not_come_back() {
         .await
         .expect("the relay must close it after the grace period")
         .unwrap();
+}
+
+/// An earlier absence must not shorten the time a device gets now.
+#[tokio::test]
+async fn every_absence_gets_the_whole_grace_period() {
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = MtlsRelay::start(RelayConfig {
+        stream_grace: Duration::from_millis(1000),
+        ..loopback_config()
+    })
+    .await;
+    let mut carrier = joined(&relay, SESSION, 1).await;
+    let target = origin.local_addr().unwrap();
+    send(&mut carrier, open_frame(1, target)).await;
+    let (mut accepted, _) = origin.accept().await.unwrap();
+    drop(carrier);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut carrier = joined(&relay, SESSION, 2).await;
+    send(&mut carrier, Frame::ping(1, 1)).await;
+    next_frame(&mut carrier).await;
+    drop(carrier);
+    let mut buf = [0; 1];
+    let early = tokio::time::timeout(Duration::from_millis(750), accepted.read(&mut buf)).await;
+    assert!(early.is_err(), "closed because of the first absence");
+}
+
+/// Servers give up on a download that takes nothing for a while.
+#[tokio::test]
+async fn a_download_keeps_moving_while_the_device_is_away() {
+    const LEN: usize = 24 * 1024 * 1024;
+    // Room for a write shows once a third of this is gone, so a small one keeps the test short.
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_send_buffer_size(64 * 1024).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let origin = socket.listen(1).unwrap();
+    let relay = MtlsRelay::start(RelayConfig {
+        away_after: Duration::from_millis(200),
+        ..loopback_config()
+    })
+    .await;
+    let mut carrier = joined(&relay, SESSION, 1).await;
+    send(&mut carrier, open_frame(1, origin.local_addr().unwrap())).await;
+    let (mut accepted, _) = origin.accept().await.unwrap();
+    let body: Vec<u8> = (0..LEN).map(|i| (i / 7 % 251) as u8).collect();
+    let mut sent = 0;
+    // Fill everything between the origin and the device.
+    while let Ok(n) =
+        tokio::time::timeout(Duration::from_millis(500), accepted.write(&body[sent..])).await
+    {
+        sent += n.unwrap();
+    }
+    drop(carrier);
+    let more = tokio::time::timeout(Duration::from_secs(60), accepted.write(&body[sent..])).await;
+    sent += more.expect("the origin is stuck").unwrap();
+
+    let mut carrier = joined(&relay, SESSION, 2).await;
+    let rest = body[sent..].to_vec();
+    tokio::spawn(async move { accepted.write_all(&rest).await });
+    let reply = RecvHalf::new(LEN as u64);
+    send(&mut carrier, Frame::window_update(1, 2 * LEN as u64)).await;
+    let mut arrived = 0;
+    loop {
+        let frame = next_frame(&mut carrier).await;
+        arrived += u64::from(is_counted(frame.frame_type));
+        match frame.frame_type {
+            FrameType::Data => reply.data(frame.offset, frame.payload).unwrap(),
+            FrameType::Fin => break reply.fin(frame.offset).unwrap(),
+            _ => {}
+        }
+        send(&mut carrier, Frame::ack(2, arrived)).await;
+    }
+    assert!(whole(&reply).await == body, "bytes were lost or changed");
 }
 
 /// Streams belong to whoever knows the session's secret id.

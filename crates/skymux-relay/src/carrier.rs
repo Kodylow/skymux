@@ -319,6 +319,7 @@ where
                 Some(frame) => frame,
                 None => read_frame_within(&mut rd, io_timeout).await?,
             };
+            session.heard();
             outbox.count_received(lane, &frame);
             frame_pacer.admit().await;
             match frame.frame_type {
@@ -380,11 +381,12 @@ where
                                 _ => Detours::None,
                             };
                             let work = run_target_stream(
-                                stream,
+                                (session.clone(), stream),
                                 open.host,
                                 open.port,
                                 config.clone(),
                                 dns_cache.clone(),
+                                sessions.savings.clone(),
                                 detours,
                             );
                             session.run(sid, async move {

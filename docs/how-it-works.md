@@ -25,6 +25,15 @@ SkyMux runs a small proxy on your device and keeps several encrypted connections
 | A connection freezes silently | It checks each carrier every 750 ms while something is loading, and every 20 seconds when nothing is. If answers stop, what was on that carrier is sent again over the others, and a replacement is opened. Downloads and uploads continue from the last byte that arrived. |
 | A new request gets stuck | It sends the site's first encrypted message on two carriers and uses whichever answers first. |
 
+### When the connection is gone for longer
+
+Satellites leave gaps, laptops sleep and Wi-Fi drops out. SkyMux and the relay keep what was open for 15 minutes:
+
+- **A download** continues where it stopped. Web servers give up on one in which nothing moves, some after a minute, so the relay keeps reading a little of it and saves that for you. Of 21 public download sites, 10 still had the download after 5 silent minutes, and all 21 when it was read that slowly (HTTP/1.1, from a GitHub machine, 2026-12-24). After 15 minutes it was 2 of 20 and 16 of 21. With HTTP/2, which browsers use for most sites, the browser itself limits how far ahead a site may send, so the site may still give up. The [browser extension](read-ahead.md#finish-downloads) covers those. The relay also can't do this for a website that it reaches through another relay.
+- **An upload** continues if the site is still waiting. Many servers wait only a minute. Nothing can keep them waiting longer, because there is nothing new to send them.
+- **A page or message** that waits for an answer fails after a minute, so that you or the app can try again.
+- **A connection that nobody is using**, such as one an app keeps open for notifications, stays.
+
 There are two kinds of relay connection:
 
 - **WebSocket** (`wss://`), signed in with a token. It looks like ordinary HTTPS on port 443 and works behind any web host.

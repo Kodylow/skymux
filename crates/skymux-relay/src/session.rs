@@ -19,12 +19,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
+use tokio::time::Instant;
 
 /// Most bytes kept for one session, so a client that never acknowledges anything cannot fill the
 /// relay's memory.
 const MAX_MEMORY: usize = 64 * 1024 * 1024;
 /// Carriers a new session needs before the relay finds out how fast the link is.
 const PROBE_AT: usize = 4;
+/// After a device has been gone for this long, its streams only stay if there is room for them.
+const SHORT_GRACE: Duration = Duration::from_secs(60);
+/// Streams kept for devices that have been gone for longer than that, over all of them.
+const MAX_HELD: usize = 4096;
+/// Most bytes that all streams together save up for devices that are away. See [`crate::stream`].
+const MAX_SAVED: usize = 128 * 1024 * 1024;
 /// Ended streams remembered in one session. See [`Streams::has_ended`].
 const MAX_ENDED: usize = 4096;
 
@@ -62,6 +69,8 @@ struct Streams {
     ended_below: u32,
     /// For each network.
     carriers: [usize; 2],
+    /// How often the last carrier has left.
+    departures: u64,
 }
 
 impl Streams {
@@ -89,6 +98,9 @@ pub(crate) struct Session {
     probed: [AtomicBool; 2],
     /// Where its calls go, once it was offered.
     calls: Mutex<Option<OpenPath>>,
+    /// When anything last arrived from the device.
+    heard_at: Mutex<Instant>,
+    away_after: Duration,
     /// Which way its websites were reached. Never shared between devices: it says where someone was.
     pub(crate) exits: KnownExits,
     /// Bytes that may still come from sisters before the device has taken what came before.
@@ -104,6 +116,8 @@ impl Session {
             streams: Mutex::default(),
             probed: Default::default(),
             calls: Mutex::default(),
+            heard_at: Mutex::new(Instant::now()),
+            away_after: config.away_after,
             exits: KnownExits::default(),
             detour_room: Arc::new(Semaphore::new(MAX_MEMORY)),
         })
@@ -111,6 +125,17 @@ impl Session {
 
     fn lock(&self) -> MutexGuard<'_, Streams> {
         self.streams.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes that something arrived from the device.
+    pub(crate) fn heard(&self) {
+        *self.heard_at.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
+
+    /// Whether the device has lost its connection, as far as anyone can tell.
+    pub(crate) fn is_away(&self) -> bool {
+        let heard_at = *self.heard_at.lock().unwrap_or_else(PoisonError::into_inner);
+        heard_at.elapsed() >= self.away_after
     }
 
     /// Tells the device where to send its calls, once.
@@ -204,13 +229,30 @@ impl Session {
 }
 
 /// The sessions of all devices, by their secret id.
-#[derive(Default)]
 pub(crate) struct Sessions {
     by_id: Mutex<HashMap<[u8; 16], Arc<Session>>>,
     pub(crate) sealed: SealedStreams,
     pub(crate) calls: Option<Arc<CallServer>>,
     pub(crate) sisters: Option<Arc<Sisters>>,
     pub(crate) app: Option<Arc<dyn App>>,
+    /// A permit for each stream that may wait longer for a device that is gone.
+    held: Arc<Semaphore>,
+    /// A permit for each byte that may be saved up for devices that are away.
+    pub(crate) savings: Arc<Semaphore>,
+}
+
+impl Default for Sessions {
+    fn default() -> Self {
+        Self {
+            by_id: Mutex::default(),
+            sealed: SealedStreams::default(),
+            calls: None,
+            sisters: None,
+            app: None,
+            held: Arc::new(Semaphore::new(MAX_HELD)),
+            savings: Arc::new(Semaphore::new(MAX_SAVED)),
+        }
+    }
 }
 
 impl Sessions {
@@ -300,20 +342,31 @@ impl Sessions {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let left = {
+        let departure = {
             let mut streams = session.lock();
             streams.carriers[network as usize] -= 1;
-            streams.carriers
+            if streams.carriers != [0; 2] {
+                return;
+            }
+            streams.departures += 1;
+            streams.departures
         };
-        if left != [0; 2] {
-            return;
-        }
         runtime.spawn(async move {
-            tokio::time::sleep(grace).await;
+            let short = grace.min(SHORT_GRACE);
+            tokio::time::sleep(short).await;
+            let streams = session.lock().live.len() as u32;
+            let held = self.held.clone().try_acquire_many_owned(streams);
+            let is_gone = || {
+                let streams = session.lock();
+                streams.carriers == [0; 2] && streams.departures == departure
+            };
+            if held.is_ok() && streams > 0 && is_gone() {
+                tokio::time::sleep(grace - short).await;
+            }
             // Joining takes this lock too, so no carrier can slip in between.
             let mut sessions = self.lock();
             let current = sessions.get(&id).is_some_and(|s| Arc::ptr_eq(s, &session));
-            if current && session.lock().carriers == [0; 2] {
+            if current && is_gone() {
                 sessions.remove(&id);
                 drop(sessions);
                 session.end_all();

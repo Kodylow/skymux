@@ -4,7 +4,9 @@
 // Also decides when videos.js keeps videos from starting by themselves.
 //
 // Site names and addresses are kept in memory only (storage.session). What reaches the disk is the
-// three switches and today's totals.
+// four switches and today's totals.
+
+import { finishDownloads } from "./downloads.js";
 
 const STATUS_URL = "http://127.0.0.1:19840/status";
 const QUIET_MS = 1500; // Longer than a satellite round trip, or a reply on its way looks like silence.
@@ -273,3 +275,5 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
     tell(port, { close: true });
   }
 });
+
+finishDownloads(async () => (await received()) !== null);
