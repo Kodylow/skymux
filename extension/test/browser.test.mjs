@@ -24,6 +24,20 @@ const PAGES = {
   "/small-link": { body: story("Small link"), wait: 1500 },
 };
 
+// Two frames of 16 by 16 pixels.
+const VIDEO = Buffer.from("GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAITEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggEeTbuMU6uEHFO7a1OsggH97AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjAuMTYuMTAwV0GNTGF2ZjYwLjE2LjEwMESJiECPQAAAAAAAFlSua8GuAQAAAAAAADjXgQFzxYi4r8fioXwiEpyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhB3NZQDgibCBELqBEJqBAhJUw2f8c3OgY8CAZ8iaRaOHRU5DT0RFUkSHjUxhdmY2MC4xNi4xMDBzc9ZjwItjxYi4r8fioXwiEmfIoUWjh0VOQ09ERVJEh5RMYXZjNjAuMzEuMTAyIGxpYnZweGfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDEuMDAwMDAwMDAwAB9DtnXZ54EAo72BAACA8AIAnQEqEAAQAABHCIWFiIWEiAICAnWqA/gD+gINTRgA/v1u8//jmTcwxP+Obf/xYTwOKMj/8VEAo5WBAfQAsQEAARAQABgAGFgv9AAIAAAcU7trkbuPs4EAt4r3gQHxggGf8IED", "base64");
+Object.assign(PAGES, {
+  "/clip.webm": VIDEO,
+  "/videos": `<!doctype html><title>Videos</title>
+    <video id="tag" autoplay muted poster="/p.png" src="/clip.webm?tag" width="200" height="100"></video>
+    <video id="script" muted width="200" height="100" poster="/p.png"></video>
+    <script>
+      const clip = document.querySelector("#script");
+      clip.src = "/clip.webm?script";
+      clip.play().catch((error) => (clip.title = error.name));
+    </script>`,
+});
+
 const options = { skip: !chromePath() && "set CHROME to a Chromium that accepts --load-extension", timeout: 60_000 };
 const test = (name, run) =>
   nodeTest(name, options, async () => {
@@ -84,6 +98,26 @@ describe("in Chromium", { concurrency: 3 }, () => {
     const settled = browser.early().length;
     await sleep(1000);
     assert.equal(browser.early().length, settled);
+  });
+
+  test("keeps silent videos from loading until they are pressed, and only while SkyMux is on", async (browser) => {
+    const clips = () => browser.requests.filter(({ path }) => path.startsWith("/clip.webm")).map(({ path }) => path);
+    const isHeld = "chrome.scripting.getRegisteredContentScripts().then((scripts) => scripts.length)";
+    await until(() => browser.inWorker(isHeld), "the script to be ready");
+    await browser.open("/videos");
+    await until(() => browser.evaluate("document.querySelector('#script')?.title === 'NotAllowedError'"), "the refusal");
+    await sleep(500);
+    assert.deepEqual(clips(), []);
+
+    await browser.press("#script");
+    await until(() => browser.evaluate("document.querySelector('#script').played.length > 0"), "the pressed video");
+    assert.deepEqual([...new Set(clips())], ["/clip.webm?script"]);
+
+    browser.skymux.on = false;
+    await browser.open("/form");
+    await until(async () => !(await browser.inWorker(isHeld)), "the script to be gone");
+    await browser.open("/videos");
+    await until(() => clips().includes("/clip.webm?tag"), "the video that starts by itself");
   });
 
   test("loads the link under the pointer, and leaves pages with a password box alone", async (browser) => {
