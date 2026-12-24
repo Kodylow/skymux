@@ -1,0 +1,19 @@
+name: Relay survey
+# Temporary, removed before this branch is merged.
+on:
+  push:
+    branches: [claude/project-thread-r1glkj]
+    paths: ["survey/**", ".github/workflows/survey.yml"]
+permissions:
+  contents: read
+jobs:
+  survey:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: curl -s https://ipinfo.io/region || true
+      - run: python3 survey/sites.py 1500
+      - run: cat /proc/sys/net/ipv4/tcp_available_congestion_control
