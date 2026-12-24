@@ -4,7 +4,9 @@ use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::{run_edge_request, OriginFetcher};
 use bytes::Bytes;
 use skymux_net::EgressPolicy;
-use skymux_proto::{write_frame, EdgeRequest, Frame, FrameType, MAX_CHUNK_LEN, PROTO_MAGIC};
+use skymux_proto::{
+    write_frame, EdgeRequest, Frame, FrameType, Purpose, MAX_CHUNK_LEN, PROTO_MAGIC,
+};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -327,7 +329,12 @@ async fn carrier_evicts_idle_connection_and_reclaims_stream_tasks() {
     client_io.write_all(PROTO_MAGIC).await.unwrap();
     write_frame(
         &mut client_io,
-        &Frame::open(7, &origin_addr.ip().to_string(), origin_addr.port()),
+        &Frame::open(
+            7,
+            &origin_addr.ip().to_string(),
+            origin_addr.port(),
+            Purpose::Ordinary,
+        ),
     )
     .await
     .unwrap();
@@ -520,7 +527,12 @@ async fn carrier_evicts_stalled_stream_when_origin_stops_reading() {
     client_io.write_all(PROTO_MAGIC).await.unwrap();
     write_frame(
         &mut client_io,
-        &Frame::open(9, &origin_addr.ip().to_string(), origin_addr.port()),
+        &Frame::open(
+            9,
+            &origin_addr.ip().to_string(),
+            origin_addr.port(),
+            Purpose::Ordinary,
+        ),
     )
     .await
     .unwrap();

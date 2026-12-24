@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
-use skymux_proto::{Frame, FrameType};
+use skymux_proto::{Frame, FrameType, Purpose};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::background::purpose_of;
 use crate::carrier::Carrier;
 use crate::stream::{MuxStream, StreamEvent};
 
@@ -27,7 +28,10 @@ impl CarrierPool {
             // They all are, and now someone is waiting.
             self.redial_now();
         }
-        let (mut stream, reached) = self.streams.open(|id| Frame::open(id, host, port));
+        let purpose = purpose_of(host);
+        let (mut stream, reached) = self
+            .streams
+            .open(purpose, |id| Frame::open(id, host, port, purpose));
         self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
         if !self.config.optimistic_open {
             match tokio::time::timeout(Duration::from_secs(10), reached).await {
@@ -110,7 +114,9 @@ impl CarrierPool {
     /// [`skymux_proto::express`].
     pub async fn open_express(&self, request: Bytes) -> Result<MuxStream> {
         self.wait_for_carrier().await?;
-        let (stream, _) = self.streams.open(|id| Frame::express(id, request));
+        let (stream, _) = self
+            .streams
+            .open(Purpose::Ordinary, |id| Frame::express(id, request));
         self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
         Ok(stream)
     }

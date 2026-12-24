@@ -35,9 +35,9 @@ use tokio::time::Instant;
 use self::lanes::Lanes;
 use self::link::{Acked, Lane, ACK_DELAY};
 use self::networks::Networks;
-use self::schedule::{Opening, OutStream, State};
+use self::schedule::{Kind, Opening, OutStream, State};
 use crate::flow::ByteQueue;
-use crate::frame::{Arrival, Frame, FrameType, Network, HEADER_LEN};
+use crate::frame::{Arrival, Frame, FrameType, Network, Purpose, HEADER_LEN};
 use crate::slots::{Key, Slots};
 
 /// Bytes a stream may keep waiting for a carrier. More would only sit in memory.
@@ -95,6 +95,8 @@ impl Outbox {
                 lost: VecDeque::new(),
                 eager: VecDeque::new(),
                 ready: Default::default(),
+                page_at: None,
+                held_since: None,
                 networks: Networks::new(started),
                 memory: 0,
                 rescued: 0,
@@ -330,6 +332,32 @@ impl Outbox {
 
     /// Adds a stream. `open` is sent ahead of it on every carrier it uses.
     pub fn stream(self: &Arc<Self>, id: u32, limit: u64, open: Option<Frame>) -> SendHalf {
+        self.add_stream(id, limit, open, Kind::Ordinary)
+    }
+
+    /// The same for a stream that may be one nobody waits for. Those use only what is left over, and
+    /// stop while a page loads.
+    pub fn stream_for(
+        self: &Arc<Self>,
+        purpose: Purpose,
+        id: u32,
+        limit: u64,
+        open: Option<Frame>,
+    ) -> SendHalf {
+        let kind = match purpose {
+            Purpose::Ordinary => Kind::Ordinary,
+            Purpose::Background => Kind::Background,
+        };
+        self.add_stream(id, limit, open, kind)
+    }
+
+    fn add_stream(
+        self: &Arc<Self>,
+        id: u32,
+        limit: u64,
+        open: Option<Frame>,
+        kind: Kind,
+    ) -> SendHalf {
         let mut st = self.lock();
         let changed = Arc::<Notify>::default();
         let eager = open.is_some();
@@ -347,11 +375,14 @@ impl Outbox {
             in_flight: 0,
             closed: false,
             recent: 0,
-            is_page: false,
+            kind,
             last_sent: Instant::now(),
             scheduled: false,
             changed: changed.clone(),
         });
+        if kind != Kind::Background {
+            st.page_at = Some(Instant::now());
+        }
         if eager {
             st.schedule(key);
         }
@@ -376,7 +407,7 @@ impl SendHalf {
     /// Says that everything on this stream is one page someone waits for, however long it is.
     pub fn mark_as_page(&self) {
         if let Some(stream) = self.outbox.lock().streams.get_mut(self.key) {
-            stream.is_page = true;
+            stream.kind = Kind::Page;
         }
     }
 

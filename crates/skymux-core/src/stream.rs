@@ -8,7 +8,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use skymux_proto::flow::{Received, RecvHalf, WindowTuner};
 use skymux_proto::session::{Outbox, SendHalf};
-use skymux_proto::{Frame, Network, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN};
+use skymux_proto::{Frame, Network, Purpose, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN};
 use tokio::sync::oneshot;
 
 #[derive(Debug)]
@@ -83,6 +83,7 @@ impl StreamTable {
     /// the relay reached the destination.
     pub(crate) fn open(
         self: &Arc<Self>,
+        purpose: Purpose,
         request: impl FnOnce(u32) -> Frame,
     ) -> (MuxStream, oneshot::Receiver<bool>) {
         let id = self.next_id();
@@ -90,7 +91,9 @@ impl StreamTable {
         let window = DEFAULT_STREAM_WINDOW.into();
         let stream = Arc::new(Stream {
             recv: RecvHalf::new(window),
-            send: self.outbox.stream(id, window, Some(request(id))),
+            send: self
+                .outbox
+                .stream_for(purpose, id, window, Some(request(id))),
             opened: Mutex::new(Some(opened)),
         });
         lock(&self.streams).insert(id, stream.clone());

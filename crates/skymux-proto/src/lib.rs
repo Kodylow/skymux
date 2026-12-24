@@ -8,5 +8,6 @@ mod slots;
 
 pub use frame::{
     read_frame, write_frame, write_frames, EdgeRequest, Frame, FrameReader, FrameType, Join,
-    Network, Open, DEFAULT_STREAM_WINDOW, HEADER_LEN, MAX_CHUNK_LEN, MAX_FRAME_LEN, PROTO_MAGIC,
+    Network, Open, Purpose, DEFAULT_STREAM_WINDOW, HEADER_LEN, MAX_CHUNK_LEN, MAX_FRAME_LEN,
+    PROTO_MAGIC,
 };

@@ -4,7 +4,9 @@ use crate::common::MtlsRelay;
 use bytes::Bytes;
 use skymux_net::EgressPolicy;
 use skymux_proto::flow::{Received, RecvHalf};
-use skymux_proto::{read_frame, write_frame, Frame, FrameType, Join, Network, MAX_CHUNK_LEN};
+use skymux_proto::{
+    read_frame, write_frame, Frame, FrameType, Join, Network, Purpose, MAX_CHUNK_LEN,
+};
 use skymux_relay::RelayConfig;
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -54,7 +56,12 @@ async fn next_frame(rd: &mut (impl AsyncRead + Unpin)) -> Frame {
 }
 
 fn open_frame(sid: u32, target: SocketAddr) -> Frame {
-    Frame::open(sid, &target.ip().to_string(), target.port())
+    Frame::open(
+        sid,
+        &target.ip().to_string(),
+        target.port(),
+        Purpose::Ordinary,
+    )
 }
 
 fn payload_for(sid: u32) -> Vec<u8> {
@@ -142,7 +149,7 @@ async fn refused_streams_are_reset_without_disturbing_the_carrier() {
         listener.local_addr().unwrap()
     };
     for refused in [
-        Frame::open(1, "10.0.0.1", 80),
+        Frame::open(1, "10.0.0.1", 80, Purpose::Ordinary),
         open_frame(2, closed_port),
         Frame::new(FrameType::Open, 3, Bytes::from_static(b"no-port")),
     ] {

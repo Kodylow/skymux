@@ -15,7 +15,7 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          curl -s https://tranco-list.eu/top-1m.csv.zip -o /tmp/t.zip
+          curl -sL https://tranco-list.eu/top-1m.csv.zip -o /tmp/t.zip
           unzip -p /tmp/t.zip | head -1500 | cut -d, -f2 | tr -d '\r' > /tmp/all.txt || true
           python3 survey/web.py /tmp/all.txt > /tmp/sites.txt
           wc -l /tmp/sites.txt

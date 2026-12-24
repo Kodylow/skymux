@@ -11,7 +11,7 @@
     },
     "skymux-core": {
       "layer": "Tunnels",
-      "modules": ["config", "metrics", "redaction", "ws_io", "activity", "stream", "carrier", "calls", "pool"]
+      "modules": ["config", "metrics", "redaction", "ws_io", "activity", "stream", "carrier", "calls", "background", "pool"]
     },
     "skymux-relay": {
       "layer": "Tunnels",

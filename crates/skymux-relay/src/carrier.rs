@@ -12,7 +12,7 @@ use bytes::Bytes;
 use rustls::ServerConfig;
 use skymux_net::{tune_tcp_stream, HostCongestionControl};
 use skymux_proto::express::SEALED_HOST;
-use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, PROTO_MAGIC};
+use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, Purpose, PROTO_MAGIC};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -360,7 +360,7 @@ where
                     let sid = frame.stream_id;
                     let open = frame.parse_open().ok();
                     let opened = match &open {
-                        Some(open) => session.open(sid, open.limit, &config),
+                        Some(open) => session.open(sid, open.limit, open.purpose, &config),
                         None => Opened::Refused,
                     };
                     match (opened, open) {
@@ -438,7 +438,7 @@ where
                 }
                 FrameType::ExpressReq => {
                     let sid = frame.stream_id;
-                    match session.open(sid, frame.offset, &config) {
+                    match session.open(sid, frame.offset, Purpose::Ordinary, &config) {
                         Opened::New(stream) => {
                             let work = express::serve(
                                 stream,

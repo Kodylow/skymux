@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Duration;
 
 use smallvec::SmallVec;
 use tokio::sync::Notify;
@@ -20,6 +21,17 @@ pub(super) const PROBE_PIECES: usize = 6;
 const LEVELS: [u64; 4] = [16 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024];
 /// Levels that belong to pages rather than large transfers.
 pub(super) const PAGE_LEVELS: usize = 3;
+/// Where background streams wait, behind everything else.
+const BACKGROUND: usize = LEVELS.len() + 1;
+/// Background streams wait this many round trips after a page last did something, because the page
+/// may be about to ask for more.
+const HOLD_ROUNDS: u32 = 2;
+const MIN_HOLD: Duration = Duration::from_millis(300);
+const MAX_HOLD: Duration = Duration::from_secs(3);
+/// Someone who reads for an hour must not stop a backup for an hour, and servers give up on
+/// connections that are silent for long.
+const HELD_FOR: Duration = Duration::from_secs(20);
+const THEN_FREE_FOR: Duration = Duration::from_secs(5);
 /// The first bytes of a stream are sent on two carriers at once: a TLS hello, or its answer.
 pub(super) const EAGER_BYTES: u64 = 4 * 1024;
 /// Pieces of a page stay small on a fast link too. An idle connection sends only about 14 KB in
@@ -45,6 +57,17 @@ pub(super) struct Opening {
     pub(super) lanes: LaneSet,
 }
 
+/// What a stream is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// A page while it has sent little, and a large transfer after that.
+    Ordinary,
+    /// Always part of a page, however much it sends.
+    Page,
+    /// Nobody is waiting for it.
+    Background,
+}
+
 pub(super) struct OutStream {
     pub(super) id: u32,
     /// Bytes not sent yet.
@@ -59,8 +82,7 @@ pub(super) struct OutStream {
     pub(super) closed: bool,
     /// Bytes sent since the stream was last quiet.
     pub(super) recent: u64,
-    /// It never counts as a large transfer.
-    pub(super) is_page: bool,
+    pub(super) kind: Kind,
     pub(super) last_sent: Instant,
     pub(super) scheduled: bool,
     pub(super) changed: Arc<Notify>,
@@ -72,12 +94,12 @@ impl OutStream {
     }
 
     pub(super) fn level(&self) -> usize {
-        let level = LEVELS.iter().position(|limit| self.recent < *limit);
-        let last = if self.is_page {
-            PAGE_LEVELS - 1
-        } else {
-            LEVELS.len()
+        let last = match self.kind {
+            Kind::Background => return BACKGROUND,
+            Kind::Page => PAGE_LEVELS - 1,
+            Kind::Ordinary => LEVELS.len(),
         };
+        let level = LEVELS.iter().position(|limit| self.recent < *limit);
         level.map_or(last, |level| level.min(last))
     }
 }
@@ -94,7 +116,11 @@ pub(super) struct State {
     /// Items waiting for their second carrier.
     pub(super) eager: VecDeque<Key>,
     /// Streams with something to send, by how much they sent lately.
-    pub(super) ready: [VecDeque<Key>; LEVELS.len() + 1],
+    pub(super) ready: [VecDeque<Key>; BACKGROUND + 1],
+    /// When a page last opened a stream or sent something.
+    pub(super) page_at: Option<Instant>,
+    /// Since when background streams have been held back.
+    pub(super) held_since: Option<Instant>,
     pub(super) networks: Networks,
     /// Bytes waiting or not acknowledged.
     pub(super) memory: usize,
@@ -104,6 +130,27 @@ pub(super) struct State {
 }
 
 impl State {
+    /// Until when background streams wait for pages. `None` if they need not.
+    fn held_until(&mut self, now: Instant) -> Option<Instant> {
+        let rtt = self.main_link().min_rtt();
+        let hold = (rtt * HOLD_ROUNDS).clamp(MIN_HOLD, MAX_HOLD);
+        let until = self.page_at.map(|at| at + hold).filter(|at| *at > now);
+        let Some(until) = until else {
+            self.held_since = None;
+            return None;
+        };
+        let since = *self.held_since.get_or_insert(now);
+        let free_at = since + HELD_FOR;
+        if now < free_at {
+            return Some(until.min(free_at));
+        }
+        if now >= free_at + THEN_FREE_FOR {
+            self.held_since = Some(now);
+            return Some(until);
+        }
+        None
+    }
+
     /// Wakes up to `n` waiting carriers of each network, best first.
     pub(super) fn wake(&mut self, n: usize) {
         if !self.lanes.iter().any(|l| l.idle) {
@@ -226,7 +273,12 @@ impl State {
     }
 
     /// When a waiting carrier should look again though nothing woke it.
-    pub(super) fn deadline(&self, lane: u32, now: Instant) -> Option<Instant> {
+    pub(super) fn deadline(&mut self, lane: u32, now: Instant) -> Option<Instant> {
+        let held = if self.ready[BACKGROUND].is_empty() {
+            None
+        } else {
+            self.held_until(now)
+        };
         // What a late carrier holds no longer counts against the limits.
         let waiting = self.ready.iter().any(|streams| !streams.is_empty());
         let here = self.lanes.get(lane)?.network;
@@ -238,6 +290,7 @@ impl State {
         let link = &self.networks.get(here).link;
         let paced = link.next_piece_at().filter(|at| waiting && *at > now);
         [
+            held,
             paced,
             late,
             silent,
@@ -371,6 +424,9 @@ impl State {
             if self.ready[level].is_empty() {
                 continue;
             }
+            if level == BACKGROUND && self.held_until(now).is_some() {
+                continue;
+            }
             let link = &mut self.networks.get_mut(here).link;
             let limit = if level >= PAGE_LEVELS {
                 link.bulk_limit()
@@ -466,6 +522,9 @@ impl State {
             } else {
                 continue;
             };
+            if level < PAGE_LEVELS {
+                self.page_at = Some(now);
+            }
             let link = &mut self.networks.get_mut(here).link;
             link.sends_piece(HEADER_LEN + frame.payload.len(), now);
             stream.in_flight += 1;
@@ -498,7 +557,11 @@ impl State {
         };
         let part = matches!(item.frame.frame_type, FrameType::Data | FrameType::Fin);
         let early = !part || item.frame.offset < LEVELS[PAGE_LEVELS - 1];
-        self.streams.get(key).is_some_and(|s| s.is_page || early)
+        self.streams.get(key).is_some_and(|s| match s.kind {
+            Kind::Page => true,
+            Kind::Ordinary => early,
+            Kind::Background => !part,
+        })
     }
 
     /// Leaves new data to a carrier that has less on the way and is ready for more, once this one
