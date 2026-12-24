@@ -35,7 +35,7 @@ use tokio::time::Instant;
 use self::lanes::Lanes;
 use self::link::{Acked, Lane, ACK_DELAY};
 use self::networks::Networks;
-use self::schedule::{Opening, OutStream, State};
+use self::schedule::{Opening, OutStream, State, ANSWER_BYTES};
 use crate::flow::ByteQueue;
 use crate::frame::{Arrival, Frame, FrameType, Network, HEADER_LEN};
 use crate::slots::{Key, Slots};
@@ -347,6 +347,8 @@ impl Outbox {
             in_flight: 0,
             closed: false,
             recent: 0,
+            // Whoever opens a stream sends requests, and has the slower way to send.
+            repeats: if eager { 0 } else { ANSWER_BYTES },
             is_page: false,
             last_sent: Instant::now(),
             scheduled: false,
