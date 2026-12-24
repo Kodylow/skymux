@@ -11,7 +11,7 @@ use bytes::Bytes;
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
-use skymux_net::PacketSize;
+use skymux_net::{PacketSize, Radio};
 use skymux_proto::calls::CallPath;
 use skymux_proto::Network;
 use tokio::sync::{watch, Mutex, Notify, RwLock};
@@ -114,6 +114,7 @@ pub struct CarrierPool {
     /// It has done so on any network, so it won't reject the pass now.
     pub(super) was_accepted: AtomicBool,
     pub(super) activity: Arc<Activity>,
+    pub(super) radio: Arc<Radio>,
     pub(super) events: Mutex<VecDeque<DiagnosticEvent>>,
     pub(super) ab_probes: Mutex<VecDeque<AbProbeRun>>,
 }

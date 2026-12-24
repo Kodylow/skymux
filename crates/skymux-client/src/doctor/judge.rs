@@ -5,6 +5,7 @@
 use super::evidence::{Evidence, Load, NameServer, Point, Span, Track};
 use crate::recorder::measure::round;
 use serde::{Deserialize, Serialize};
+use skymux_proto::checkup::Cause;
 
 /// An ordinary page: about this many bytes, answers that have to be waited for one after another,
 /// and names that have to be looked up one after another.
@@ -33,43 +34,6 @@ const GOOD_MBPS: f64 = 25.0;
 const SLOW_START_MS: f64 = 200.0;
 /// Share of the time that something on a home's connection is busy enough to fill its queue.
 const OFTEN_BUSY: f64 = 0.4;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Cause {
-    /// Nothing on the internet answers.
-    Offline,
-    /// The network shows its own page until someone signs in.
-    SignInNeeded,
-    /// Weak, crowded or interrupted Wi-Fi between this device and the router.
-    Wifi,
-    /// Downloads or uploads fill a long queue at the router, and everything else waits in it.
-    RouterQueue,
-    /// Someone or something else on this network is using most of it.
-    OthersBusy,
-    /// An app on this device is using most of the connection.
-    BackgroundApp,
-    /// The internet connection itself has little speed.
-    SlowLine,
-    /// The internet connection loses packets beyond the router.
-    LineLoss,
-    /// A satellite or another very long way to everything.
-    FarLink,
-    /// Each connection gets only a small part of the speed.
-    ConnectionLimit,
-    /// Looking up names takes long or fails.
-    SlowNames,
-    /// IPv6 is offered but leads nowhere.
-    BrokenIpv6,
-    /// Full-size packets vanish.
-    BigPacketsLost,
-    /// The way to this one website is long or loses packets.
-    Route,
-    /// The website itself takes long to answer.
-    SlowSite,
-    /// The Boost server is too far away or doesn't answer.
-    BoostServer,
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Finding {

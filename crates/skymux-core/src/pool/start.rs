@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, Result};
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
+use skymux_net::Radio;
 use skymux_proto::session::Outbox;
 use tokio::sync::{watch, Mutex, Notify, RwLock};
 use tokio::time::Instant;
@@ -125,6 +126,7 @@ impl CarrierPool {
             accepted: AtomicBool::new(false),
             was_accepted: AtomicBool::new(false),
             activity: Arc::new(Activity::new()),
+            radio: Arc::new(Radio::default()),
             events: Mutex::new(VecDeque::with_capacity(256)),
             ab_probes: Mutex::new(VecDeque::with_capacity(32)),
         });
@@ -142,6 +144,9 @@ impl CarrierPool {
                 p.maintain_extra_carrier(idx).await;
             });
         }
+
+        let radio = pool.radio.clone();
+        tokio::spawn(async move { radio.run().await });
 
         if pool.config.sister_of.is_none() {
             let p_route = pool.clone();

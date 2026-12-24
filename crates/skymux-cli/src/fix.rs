@@ -9,8 +9,10 @@ use crate::saved::{self, SavedRelay};
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use skymux_client::doctor::{
-    examine, judge, treat, Device, Exam, Fix, Stage, Treatment, Verdict, MAX_DATA_MB, TRIAL_MB,
+    examine, judge, treat, Advise, Device, Exam, Fix, Stage, Treatment, Verdict, MAX_DATA_MB,
+    TRIAL_MB,
 };
+use skymux_client::share_checkup;
 use skymux_core::CarrierPool;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -62,6 +64,12 @@ pub(crate) async fn run_fix(args: &FixArgs) -> Result<()> {
     let before = last_checkup();
     if let Err(e) = save(&checkup) {
         eprintln!("Couldn't keep the result for next time: {e:#}");
+    }
+    let treatment = checkup.treatment.filter(|_| saved::shares());
+    if let Some(found) = treatment.and_then(|t| t.to_share(&checkup.verdict)) {
+        if let Err(e) = share_checkup(&saved::lesson_path()?, &found) {
+            eprintln!("Couldn't keep the result for your relay: {e:#}");
+        }
     }
     if args.json {
         println!("{}", serde_json::to_string_pretty(&checkup)?);
