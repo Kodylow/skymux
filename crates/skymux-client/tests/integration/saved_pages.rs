@@ -348,8 +348,11 @@ async fn another_device_cannot_slip_in_a_changed_page() {
     let other_site = offline.press("/unchecked", &url, "http://evil.example");
     assert!(other_site.await.starts_with("HTTP/1.1 403 "));
     let form = format!("url={}", percent_encode_url(&url));
-    let page = offline.press_own("/unchecked", &form);
-    assert!(page.await.contains(forged));
+    let page = offline.press_own("/unchecked", &form).await;
+    // The sender can neither leave out SkyMux's bar nor ask for a password.
+    let bar = page.find("Nobody has checked it.").unwrap();
+    assert!(bar < page.find(forged).unwrap());
+    assert!(page.contains("form-action 'none'") && !page.contains("allow-forms"));
 }
 
 #[tokio::test]
@@ -372,7 +375,7 @@ async fn other_sites_and_apps_cannot_use_the_list() {
     // On a phone every app can open the local page, so the list stays in SkyMux's own.
     assert!(!device.get("/").await.contains(&url));
     let origin = format!("http://{}", device.http);
-    for path in ["/remove", "/update"] {
+    for path in ["/remove", "/update", "/receive"] {
         let answer = device.press(path, &url, &origin).await;
         assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
     }

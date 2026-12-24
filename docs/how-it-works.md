@@ -96,9 +96,9 @@ On good Wi-Fi before you board, tap **Save for the flight** on an Express page, 
 A page you saved on one device can go to another without using the plane's Wi-Fi again: from your laptop to your phone, or to the person next to you. Press **Send** on the local page of a computer, or **Send to another device** in the phone apps, and pick AirDrop, Quick Share, a cable or anything else that moves a file. The other device opens the file in SkyMux, or adds it with **Add pages**.
 
 - **What is in the file:** the pages, their addresses and when each was saved. Not why it was saved, and never the pages that SkyMux packed by itself unless you send one of them on purpose, because those show which sites you open often. Whoever gets the file can read all of it.
-- **Changed pages:** the sender could have changed a page, so SkyMux does not trust it. When you open one, the relay loads the same page itself and sends only what differs from your copy, as short references for the rest. You see the relay's version. Without a connection, SkyMux says that nobody has checked the page, and opens it only if you ask.
+- **Changed pages:** the sender could have changed a page, so SkyMux does not trust it. When you open one, the relay loads the same page itself and sends only what differs from your copy, as short references for the rest. You see the relay's version. Without a connection, SkyMux says that nobody has checked the page, and opens it only if you ask. Forms in an unchecked page do not work.
 - **Nothing is found or offered by itself:** SkyMux does not look for devices nearby and does not answer them. It shares pages, never an internet connection, so it does not extend a Wi-Fi pass to a second device.
-- **Your own copy wins:** a page that you have already is left as it is. A file holds up to 64 MB.
+- **Your own copy wins:** a page that you have already is left as it is. A file holds up to 64 MB, and a device keeps up to 50 pages that nobody has checked yet.
 
 ### Pack before a flight
 

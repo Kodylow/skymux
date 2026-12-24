@@ -357,7 +357,8 @@ pub unsafe extern "C" fn skymux_send_pages(
     })
 }
 
-/// Keep the pages in the file `path`, which another device sent, in the folder `dir`. Returns what
+/// Keep the pages in the file `path`, which another device sent, in the folder `dir`. Removes the
+/// file, also when it holds no pages. Returns what
 /// became of them as a newly allocated JSON object (free with `skymux_free_string`), or NULL on
 /// error. Works without a running engine.
 ///
@@ -373,8 +374,11 @@ pub unsafe extern "C" fn skymux_receive_pages(
         let (Some(dir), Some(path)) = (read_arg("dir", dir), read_arg("path", path)) else {
             return std::ptr::null_mut();
         };
-        let file = std::fs::File::open(path).map(std::io::BufReader::new);
-        let received = file.and_then(|file| receive_pages(&SavedPages::new(dir), file));
+        let file = std::fs::File::open(path);
+        // Before it is read: if a file ever ends the process, it must not be there the next time.
+        let _ = std::fs::remove_file(path);
+        let received = file
+            .and_then(|file| receive_pages(&SavedPages::new(dir), std::io::BufReader::new(file)));
         json_answer("cannot add these pages", received)
     })
 }

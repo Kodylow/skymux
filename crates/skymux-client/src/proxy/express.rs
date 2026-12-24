@@ -27,7 +27,7 @@ use anyhow::Result;
 use form_page::{describe_received, receive_section, saved_list, FormPage};
 use pack_page::{later_list, pack_section, read_choices};
 use page::{escape, live_bar, local_link, notice, page_head, post_button, saved_bar, send_stored};
-use page::{KnownPieces, Output, PageWriter};
+use page::{unchecked_head, KnownPieces, Output, PageWriter};
 pub(crate) use pictures::Pictures;
 pub(crate) use receive::ExpressRoute;
 use receive::{receive_page, serve_picture};
@@ -179,10 +179,11 @@ async fn read_form(
         return Ok(None);
     };
     let mut form = request.early.clone();
-    let have = form.len().min(len);
-    form.resize(len, 0);
-    tokio::time::timeout(FORM_TIMEOUT, local.read_exact(&mut form[have..])).await??;
-    Ok(Some(form))
+    form.truncate(len);
+    // Memory for what has arrived, not for what was announced.
+    let mut rest = local.take((len - form.len()) as u64);
+    tokio::time::timeout(FORM_TIMEOUT, rest.read_to_end(&mut form)).await??;
+    Ok((form.len() == len).then_some(form))
 }
 
 impl LocalPages {
@@ -227,17 +228,19 @@ impl LocalPages {
                 _ => None,
             }
         } else {
-            let max = match path {
+            let is_listed = self.saved.as_ref().is_some_and(SavedPages::is_listed);
+            let max = if path == "/receive" && is_listed {
                 // The file, and what the browser puts around it.
-                "/receive" => MAX_FILE_BYTES + MAX_FORM_BYTES,
-                _ => MAX_FORM_BYTES,
+                MAX_FILE_BYTES + MAX_FORM_BYTES
+            } else {
+                MAX_FORM_BYTES
             };
             match (read_form(&mut local, &request, max).await?, &self.saved) {
                 (Some(form), Some(saved)) if path == "/send" && saved.is_listed() => {
                     self.send(&mut local, saved, find_url(&form)).await?
                 }
                 (Some(form), Some(saved)) if path == "/unchecked" => {
-                    self.open_unchecked(&mut local, saved, &find_url(&form), request.headers)
+                    self.open_unchecked(&mut local, saved, &find_url(&form))
                         .await?;
                     return Ok(());
                 }
@@ -320,7 +323,6 @@ impl LocalPages {
         local: &mut TcpStream,
         saved: &SavedPages,
         typed: &str,
-        headers: &[String],
     ) -> Result<()> {
         let Address::Express(url) = read_address(typed) else {
             return Ok(local.write_all(FORBIDDEN.as_bytes()).await?);
@@ -329,8 +331,10 @@ impl LocalPages {
         let Some((info, pieces)) = on_disk(saved, move |s| s.load(&key)).await? else {
             return Ok(local.write_all(FORBIDDEN.as_bytes()).await?);
         };
-        let head = page_head(header(headers, "host"));
-        send_stored(local, head, &pieces, &saved_bar(&url, &info)).await
+        // First, because the sender chose the bar's place in the page.
+        let bar = saved_bar(&url, &info);
+        let head = format!("{}<!doctype html>{bar}", unchecked_head());
+        send_stored(local, head, &pieces, "").await
     }
 
     /// Have the relay load a page that came from another device, and keep what it says. Returns

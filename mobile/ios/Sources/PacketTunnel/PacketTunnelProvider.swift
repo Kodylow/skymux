@@ -136,8 +136,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func receivePages() -> String? {
         guard let file = sharedFolder.map(SkyMuxSentPages.incoming(in:)) else { return nil }
-        // Also when it can't be read, or it would be tried again and again.
-        defer { try? FileManager.default.removeItem(at: file) }
+        // Removes the file first, so one that ends the extension isn't tried again.
         return Self.takeString(skymux_receive_pages(Self.savedPagesDir, file.path))
     }
 

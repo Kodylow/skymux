@@ -15,12 +15,36 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Most pages that someone can ask for. Those that SkyMux packs by itself have their own limit.
 const MAX_PAGES: usize = 100;
+/// Most unchecked pages from other devices, so that nobody else can use up the reader's own places.
+const MAX_UNCHECKED: usize = 50;
 /// Longest first line of a file: an address and a title.
 const MAX_INFO_BYTES: u64 = 64 * 1024;
 const MAX_TITLE_CHARS: usize = 200;
+/// How far into a page its title is looked for.
+const MAX_HEAD_BYTES: usize = 256 * 1024;
 /// Cap on an unpacked page, on disk or from the relay, so that neither can fill the memory.
 pub(crate) const MAX_PAGE_BYTES: usize = 24 * 1024 * 1024;
 const EXTENSION: &str = "page";
+
+/// What a page may take up in memory, checked while it is unpacked.
+struct Limits {
+    bytes: usize,
+    pieces: usize,
+}
+
+/// For pages that the relay sent, which has limits of its own.
+const OWN: Limits = Limits {
+    bytes: MAX_PAGE_BYTES * 2,
+    pieces: usize::MAX,
+};
+/// For pages that anyone could have written. An iPhone ends the part of the app that reads them when
+/// it takes about 50 MB. The relay cuts text into pieces of about 2 KB.
+const UNCHECKED: Limits = Limits {
+    bytes: 8 * 1024 * 1024,
+    pieces: 5000,
+};
+/// A sender could ask for a larger window, which zstd keeps in memory.
+const MAX_WINDOW_LOG: u32 = 23;
 
 /// Why a page is on this device, the strongest reason first. A page that someone asked for stays until they remove it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
@@ -145,18 +169,26 @@ impl SavedPages {
     }
 
     pub(crate) fn is_full(&self) -> bool {
-        let asked_for =
-            |pages: Vec<SavedPage>| pages.iter().filter(|p| !p.kind.is_packed()).count();
-        self.list().is_ok_and(|pages| asked_for(pages) >= MAX_PAGES)
+        let is_own = |page: &&SavedPage| !page.kind.is_packed() && !page.is_unchecked;
+        self.list()
+            .is_ok_and(|pages| pages.iter().filter(is_own).count() >= MAX_PAGES)
+    }
+
+    /// How many more pages from other devices fit.
+    pub(crate) fn room_for_unchecked(&self) -> io::Result<usize> {
+        let pages = self.list()?;
+        let unchecked = pages.iter().filter(|page| page.is_unchecked).count();
+        Ok(MAX_UNCHECKED.saturating_sub(unchecked))
     }
 
     /// `None` when the page is not saved or its file is damaged.
     pub(crate) fn load(&self, url: &str) -> Option<(SavedPage, Vec<StoredPiece>)> {
         let (info, file) = open(&self.path(url)).ok()?;
-        Some((info, unpack(file)?))
+        let limits = if info.is_unchecked { &UNCHECKED } else { &OWN };
+        Some((info, unpack(file, limits)?))
     }
 
-    /// The page as it is on disk, for [`unpack`]. `None` when it is not saved.
+    /// The page as it is on disk. `None` when it is not saved.
     pub(crate) fn load_packed(&self, url: &str) -> Option<(SavedPage, Vec<u8>)> {
         let (info, mut file) = open(&self.path(url)).ok()?;
         let mut packed = Vec::new();
@@ -171,6 +203,13 @@ impl SavedPages {
         kind: PageKind,
         pieces: &[StoredPiece],
     ) -> io::Result<()> {
+        let mut unpacked = Vec::new();
+        for piece in pieces {
+            match piece {
+                Some(content) => write_new_piece(content, &mut unpacked),
+                None => write_bar(&mut unpacked),
+            }
+        }
         self.write(
             SavedPage {
                 url: url.to_string(),
@@ -180,41 +219,45 @@ impl SavedPages {
                 is_unchecked: false,
                 bytes: 0,
             },
-            pieces,
+            &zstd::encode_all(&unpacked[..], 0)?,
         )
     }
 
-    /// Save a copy that another device sent, which it says was current at `saved_at`.
+    /// Save a copy that another device sent, which it says was current at `saved_at`. Returns
+    /// whether `packed` is a page.
     pub(crate) fn store_unchecked(
         &self,
         url: &str,
         saved_at: u64,
-        pieces: &[StoredPiece],
-    ) -> io::Result<()> {
+        packed: &[u8],
+    ) -> io::Result<bool> {
+        let pieces = unpack(packed, &UNCHECKED);
+        // The relay always leaves one place for the client's bar.
+        let has_one_bar =
+            |pieces: &Vec<_>| pieces.iter().filter(|p| Option::is_none(p)).count() == 1;
+        let Some(pieces) = pieces.filter(has_one_bar) else {
+            return Ok(false);
+        };
+        let title = title(&pieces).unwrap_or_else(|| url.to_string());
+        drop(pieces);
         self.write(
             SavedPage {
                 url: url.to_string(),
-                title: title(pieces).unwrap_or_else(|| url.to_string()),
+                title,
                 kind: PageKind::Picked,
                 saved_at: saved_at.min(now()),
                 is_unchecked: true,
                 bytes: 0,
             },
-            pieces,
-        )
+            packed,
+        )?;
+        Ok(true)
     }
 
-    fn write(&self, info: SavedPage, pieces: &[StoredPiece]) -> io::Result<()> {
-        let mut unpacked = Vec::new();
-        for piece in pieces {
-            match piece {
-                Some(content) => write_new_piece(content, &mut unpacked),
-                None => write_bar(&mut unpacked),
-            }
-        }
+    fn write(&self, info: SavedPage, packed: &[u8]) -> io::Result<()> {
         let mut content = serde_json::to_vec(&info)?;
         content.push(b'\n');
-        zstd::stream::copy_encode(&unpacked[..], &mut content, 0)?;
+        content.extend_from_slice(packed);
         self.replace(&self.path(&info.url), &content)
     }
 
@@ -238,21 +281,32 @@ impl SavedPages {
 }
 
 /// The pieces of a page as it is on disk. `None` when it is damaged or too large.
-pub(crate) fn unpack(packed: impl BufRead) -> Option<Vec<StoredPiece>> {
-    let mut unpacked = Vec::new();
-    let limit = MAX_PAGE_BYTES as u64 * 2;
+fn unpack(packed: impl BufRead, limits: &Limits) -> Option<Vec<StoredPiece>> {
     let mut page = zstd::stream::read::Decoder::with_buffer(packed).ok()?;
-    (&mut page).take(limit).read_to_end(&mut unpacked).ok()?;
+    page.window_log_max(MAX_WINDOW_LOG).ok()?;
     let mut reader = PieceReader::default();
-    reader.add(&unpacked);
-    let pieces = reader.take().ok().filter(|_| reader.is_empty())?;
-    let stored = pieces.into_iter().map(|piece| match piece {
-        Piece::New(content) => Some(Some(content)),
-        Piece::Bar => Some(None),
-        // A saved page has nothing to refer to.
-        Piece::Known(_) => None,
-    });
-    stored.collect()
+    let mut pieces = Vec::new();
+    let mut size = 0;
+    let mut part = [0; 16 * 1024];
+    loop {
+        let read = page.read(&mut part).ok()?;
+        if read == 0 {
+            return reader.is_empty().then_some(pieces);
+        }
+        size += read;
+        reader.add(&part[..read]);
+        for piece in reader.take().ok()? {
+            pieces.push(match piece {
+                Piece::New(content) => Some(content),
+                Piece::Bar => None,
+                // A saved page has nothing to refer to.
+                Piece::Known(_) => return None,
+            });
+        }
+        if size > limits.bytes || pieces.len() > limits.pieces {
+            return None;
+        }
+    }
 }
 
 /// Read what is known about the page at `path`, leaving the page itself to be read.
@@ -298,7 +352,7 @@ fn find(text: &str, tag: &str) -> Option<usize> {
 fn title(pieces: &[StoredPiece]) -> Option<String> {
     // The head comes before the bar.
     let head = pieces.iter().map_while(Option::as_deref);
-    let head = head.collect::<Vec<_>>().concat();
+    let head: Vec<u8> = head.flatten().take(MAX_HEAD_BYTES).copied().collect();
     let head = String::from_utf8_lossy(&head);
     let after = &head[find(&head, "<title")?..];
     let text = &after[after.find('>')? + 1..];

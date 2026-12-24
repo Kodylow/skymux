@@ -101,6 +101,10 @@ public final class SkyMuxCompanionViewModel {
         self.now = now
         self.sharedFolder = sharedFolder
         self.tunnel = tunnelController.status
+        // Whatever was sent before the app last closed has arrived by now.
+        if let folder = sharedFolder {
+            try? FileManager.default.removeItem(at: SkyMuxSentPages.outgoing(in: folder))
+        }
 
         tunnelController.onStatusChange = { [weak self] status in
             self?.tunnelDidChange(to: status)

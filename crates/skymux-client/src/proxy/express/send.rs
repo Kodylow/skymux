@@ -6,15 +6,15 @@
 //! then sends only the pieces that differ.
 
 use super::save::read_page_address;
-use crate::saved::{unpack, SavedPages};
+use crate::saved::SavedPages;
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Read, Write};
 
 const START: &[u8] = b"SKYMUX PAGES\n";
 /// Longest line about a page: an address and two numbers.
 const MAX_LINE_BYTES: u64 = 64 * 1024;
-/// Most that one page may take in a file. The relay sends at most half of that.
-const MAX_PACKED_BYTES: u64 = 8 * 1024 * 1024;
+/// Most that one page may take in a file. The relay sends at most 4 MB.
+const MAX_PACKED_BYTES: u64 = 5 * 1024 * 1024;
 /// Most pages read from one file, those that are left out included.
 const MAX_PAGES: usize = 200;
 /// Largest file that is read at once.
@@ -88,6 +88,7 @@ pub fn receive_pages(saved: &SavedPages, file: impl BufRead) -> io::Result<Recei
         return Err(io::Error::new(io::ErrorKind::InvalidData, problem));
     }
     let mut received = ReceivedPages::default();
+    let mut room = saved.room_for_unchecked()?;
     for _ in 0..MAX_PAGES {
         let mut line = Vec::new();
         (&mut file)
@@ -109,12 +110,11 @@ pub fn receive_pages(saved: &SavedPages, file: impl BufRead) -> io::Result<Recei
             received.had += 1;
             continue;
         }
-        match unpack(&packed[..]) {
-            Some(pieces) if is_page && !saved.is_full() => {
-                saved.store_unchecked(&page.url, page.saved_at, &pieces)?;
-                received.added += 1;
-            }
-            _ => received.left_out += 1,
+        if is_page && room > 0 && saved.store_unchecked(&page.url, page.saved_at, &packed)? {
+            received.added += 1;
+            room -= 1;
+        } else {
+            received.left_out += 1;
         }
     }
     Ok(received)
@@ -135,6 +135,7 @@ pub(super) fn file_in_form(form: &[u8]) -> Option<&[u8]> {
 mod tests {
     use super::*;
     use crate::saved::PageKind;
+    use skymux_proto::express::{write_bar, write_new_piece};
 
     fn folder(name: &str) -> SavedPages {
         let dir = format!("skymux-send-{name}-{}", std::process::id());
@@ -216,6 +217,62 @@ mod tests {
         }
         assert_eq!(theirs.list().unwrap(), []);
         std::fs::remove_dir_all(mine.dir()).unwrap();
+    }
+
+    /// A file with a page at each address, with `unpacked` in it.
+    fn forge(urls: &[String], unpacked: &[u8]) -> Vec<u8> {
+        let packed = zstd::encode_all(unpacked, 0).unwrap();
+        let mut file = START.to_vec();
+        for url in urls {
+            let page = SentPage {
+                url: url.clone(),
+                saved_at: 0,
+                bytes: packed.len() as u64,
+            };
+            file.extend(serde_json::to_vec(&page).unwrap());
+            file.push(b'\n');
+            file.extend(&packed);
+        }
+        file
+    }
+
+    #[test]
+    fn small_files_that_unpack_to_large_pages_are_left_out() {
+        let saved = folder("large");
+        let mut bar = Vec::new();
+        write_bar(&mut bar);
+        let mut large = bar.clone();
+        write_new_piece(&vec![b' '; 48 * 1024 * 1024], &mut large);
+        let mut many = bar.clone();
+        for _ in 0..1_000_000 {
+            write_new_piece(b"", &mut many);
+        }
+        let mut no_bar = Vec::new();
+        write_new_piece(b"<p>", &mut no_bar);
+        let urls = ["https://a.b/".to_string()];
+        for (unpacked, added) in [
+            (large, 0),
+            (many, 0),
+            (bar.repeat(2), 0),
+            (no_bar, 0),
+            (bar, 1),
+        ] {
+            let received = receive_pages(&saved, &forge(&urls, &unpacked)[..]).unwrap();
+            assert_eq!((received.added, received.left_out), (added, 1 - added));
+        }
+        std::fs::remove_dir_all(saved.dir()).unwrap();
+    }
+
+    #[test]
+    fn pages_from_others_leave_the_places_of_the_reader_free() {
+        let saved = folder("places");
+        let urls: Vec<_> = (0..150).map(|n| format!("https://a.b/{n}")).collect();
+        let mut bar = Vec::new();
+        write_bar(&mut bar);
+        let received = receive_pages(&saved, &forge(&urls, &bar)[..]).unwrap();
+        assert_eq!((received.added, received.left_out), (50, 100));
+        assert!(!saved.is_full());
+        std::fs::remove_dir_all(saved.dir()).unwrap();
     }
 
     #[test]

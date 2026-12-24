@@ -68,9 +68,20 @@ class SavedPagesActivity : Page() {
                 SavedPages.removePacked(this, ::arrangeJobs)
             }
         }
-        if (savedInstanceState == null) SavedPages.forgetResult()
+        if (savedInstanceState == null) {
+            SavedPages.forgetResult()
+            SavedPages.forgetSent(this)
+        }
         val file = intent.data.takeIf { intent.action == Intent.ACTION_VIEW }
-        if (file != null && savedInstanceState == null) SavedPages.receive(this, file)
+        // Any app can send a file here, so the person decides.
+        if (file != null && savedInstanceState == null) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.receive_pages)
+                .setMessage(R.string.receive_pages_text)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.receive_add) { _, _ -> SavedPages.receive(this, file) }
+                .show()
+        }
         val isShare = intent.action == Intent.ACTION_SEND
         link = when {
             savedInstanceState != null -> savedInstanceState.getString(KEY_LINK)

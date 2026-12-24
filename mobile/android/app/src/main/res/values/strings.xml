@@ -126,6 +126,8 @@
     <string name="send_all">All of them</string>
     <string name="not_sent">The pages couldn\'t be sent. Try again.</string>
     <string name="receive_pages">Add pages from another device</string>
+    <string name="receive_pages_text">SkyMux checks each page with your server before it opens. Add only files you were expecting.</string>
+    <string name="receive_add">Add</string>
     <string name="receiving">Adding pages…</string>
     <string name="not_received">That file holds no saved pages.</string>
     <string name="no_file_picker">This phone has no app for picking files.</string>

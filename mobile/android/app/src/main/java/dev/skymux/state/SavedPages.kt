@@ -114,6 +114,7 @@ internal object SavedPages : LongTask<SavedPages.State>(State.Idle) {
     /** What the engine reads at most. */
     private const val MAX_RECEIVED_BYTES = 64L * 1024 * 1024
     private const val SEND_NAME = "Saved pages.skymuxpages"
+    private const val SENT_KEPT_MS = 60 * 60 * 1000L
 
     /** The only folder that res/xml/sent_files.xml lets another app read, and only with permission. */
     private fun sendDir(app: Context) = File(app.cacheDir, "send")
@@ -205,6 +206,14 @@ internal object SavedPages : LongTask<SavedPages.State>(State.Idle) {
         }
     }
 
+    /** Deletes what was sent a while ago. Until then, the app that sends it may still be reading. */
+    fun forgetSent(context: Context) {
+        val file = File(sendDir(context.applicationContext), SEND_NAME)
+        Background.execute {
+            if (System.currentTimeMillis() - file.lastModified() > SENT_KEPT_MS) file.delete()
+        }
+    }
+
     /** Keeps the pages in the file at [uri], which another device sent. */
     fun receive(context: Context, uri: Uri) {
         if (isBusy) return
@@ -225,7 +234,9 @@ internal object SavedPages : LongTask<SavedPages.State>(State.Idle) {
     /** The engine reads files, not what another app offers. Returns whether all of it was copied. */
     private fun copyFrom(app: Context, uri: Uri, copy: File): Boolean {
         // Another app must not have SkyMux read SkyMux's own files.
-        if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority.orEmpty().startsWith(app.packageName)) return false
+        // An authority may start with a user, as in "0@dev.skymux.sent".
+        val owner = uri.authority.orEmpty().substringAfterLast('@')
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT || owner.startsWith(app.packageName)) return false
         return try {
             app.contentResolver.openInputStream(uri)?.use { from ->
                 copy.outputStream().use { to ->

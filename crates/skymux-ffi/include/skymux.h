@@ -161,7 +161,8 @@ int32_t skymux_send_pages(const char *dir, const char *url, const char *path);
 
 /**
  * Keep the pages in the file `path`, which another device sent, in the folder `dir`. A page that is
- * there already stays as it is. Opening one asks the relay for the same page first. Works whether
+ * there already stays as it is. Opening one asks the relay for the same page first. Removes the
+ * file before reading it, also when it holds no pages. Works whether
  * or not the engine runs. Returns {"added": <pages>, "had": <pages>, "left_out": <pages>} as a
  * newly allocated JSON object, or NULL when the file holds no pages or they could not be stored.
  * Free with skymux_free_string().
