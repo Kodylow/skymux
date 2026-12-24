@@ -65,6 +65,34 @@ cargo build --release -p skymux-client --example direct_proxy
 sudo python3 eval/direct_bench.py after=target/release/examples/direct_proxy
 ```
 
+## Several relays
+
+With one far relay, SkyMux makes good connections slower. With [relays in several places](../deploy/README.md#several-places), it keeps up with a direct connection, and is faster to far websites.
+
+Seconds until a page of 75 files, 2.5 MB together, has finished loading in Chrome, on simulated links. Medians of 5 or 6 runs, first visit:
+
+| Where the device's internet comes out, and the website | Without | One relay, US East | Relays in US East, West Europe, Southeast Asia |
+| --- | ---: | ---: | ---: |
+| Home Wi-Fi, West Europe: site served from nearby | 0.37 | 0.97 | 0.40 |
+| Home Wi-Fi, West Europe: site in West Europe | 0.36 | 1.63 | 0.37 |
+| Home Wi-Fi, West Europe: site in US East | 1.31 | 0.94 | 0.90 |
+| Home Wi-Fi, Southeast Asia: site served from nearby | 0.39 | 2.13 | 0.37 |
+| Home Wi-Fi, Southeast Asia: site in US East | 3.14 | 2.14 | 2.02 |
+| Home Wi-Fi, US East: site in US West | 1.11 | 1.07 | 1.08 |
+| Low satellites, UAE: site served from nearby | 1.29 | 2.21 | 1.40 |
+| Low satellites, UAE: site in US East | 3.27 | 2.27 | 2.55 |
+| High satellite, West Europe: site served from nearby | 17.7 | 9.3 | 8.0 |
+| High satellite, US West: site served from nearby | 18.9 | 9.1 | 8.8 |
+
+The second visit to a far site gains more, because the first one measured the way: from West Europe to US East 1.30 s without, 0.84 with one relay and 0.62 with three.
+
+What this does not show:
+
+- The links are simulated, with 0.5% loss on low satellites and 1% on the high one. Times between places are [Microsoft's medians for its own network](https://learn.microsoft.com/en-us/azure/networking/azure-network-latency), where a detour hardly ever helps. On the public internet it may help more often.
+- Not everything got faster. From the UAE, with the nearest of the three relays 83 ms away, first visits to the US site were 0.3 s slower than with one relay there. A 10 MB download from US East to Southeast Asia took 3.1 s with three relays, 2.2 with one and 3.2 without. The reason is not known.
+
+Measured on 24 December 2026 on a 4-core Linux cloud machine, `b1fcdfb` against `2c5c2d5`.
+
 ## Quick check
 
 `skymux-dev eval-geo` runs four requests per test on a 600 ms, 2.5 Mbps link. Its link is simpler than the one above, so use it to check that SkyMux works, not to compare download speeds.
