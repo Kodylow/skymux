@@ -100,6 +100,12 @@ final class SetupTests: XCTestCase {
         XCTAssertFalse(boost.contains { $0.contains("token") })
     }
 
+    func testReadsWhatTheCommandSaysAboutSharing() {
+        XCTAssertEqual(HelperLaunch.sharing(in: "Sharing is on. A running SkyMux follows within seconds.\n"), true)
+        XCTAssertEqual(HelperLaunch.sharing(in: "Sharing is off. Change it with `skymux share on`.\n"), false)
+        XCTAssertNil(HelperLaunch.sharing(in: ""))
+    }
+
     func testSpeedCheckClaimsOnlyWhatItMeasured() {
         let faster = SpeedCheck(without: [2100, 2000, 2200], with: [1000, 990, 1010])
         XCTAssertEqual(faster?.sentence, "Pages start 2.1× sooner with SkyMux.")

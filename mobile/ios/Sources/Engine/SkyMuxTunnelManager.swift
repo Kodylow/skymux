@@ -172,6 +172,8 @@ public enum SkyMuxProviderMessage: Hashable {
     case packList
     /// JSON for `skymux_pack_change` in skymux.h. Answered with the list as it is then.
     case changePackList(String)
+    /// Start or stop sharing which way of sending was faster. Answered with "done".
+    case shareLearning(Bool)
 
     private static let removePrefix = "remove-page "
     private static let sendPrefix = "send-pages "
@@ -188,12 +190,14 @@ public enum SkyMuxProviderMessage: Hashable {
         case .receivePages: return "receive-pages"
         case .packList: return "pack-list"
         case .changePackList(let json): return Self.changePrefix + json
+        case .shareLearning(let share): return share ? "share-on" : "share-off"
         }
     }
 
     public init?(text: String) {
         let plain: [SkyMuxProviderMessage] = [
             .status, .diagnostics, .speedCheck, .savedPages, .receivePages, .packList,
+            .shareLearning(true), .shareLearning(false),
         ]
         if let message = plain.first(where: { $0.text == text }) {
             self = message

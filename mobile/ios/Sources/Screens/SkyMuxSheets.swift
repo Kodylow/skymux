@@ -96,6 +96,7 @@ struct SkyMuxSettingsSheet: View {
     var body: some View {
         SkyMuxSheet(title: "Settings", onClose: { dismiss() }) {
             server
+            sharing
             problemReport
             if model.savedConfig != nil {
                 advanced
@@ -144,6 +145,18 @@ struct SkyMuxSettingsSheet: View {
                 Button("Remove server") { isConfirmingRemoval = true }
                     .foregroundColor(SkyColor.danger)
                     .frame(maxWidth: .infinity, minHeight: 44)
+            }
+        }
+        .modifier(SkyMuxCard())
+    }
+
+    private var sharing: some View {
+        Toggle(isOn: Binding(get: { model.sharesLearning == true }, set: { model.chooseSharing($0) })) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Help make SkyMux faster")
+                Text(SkyMuxSharing.text)
+                    .font(.subheadline)
+                    .foregroundColor(SkyColor.inkMuted)
             }
         }
         .modifier(SkyMuxCard())
@@ -266,6 +279,11 @@ private struct SkyMuxPrivacyLink: View {
             .foregroundColor(SkyColor.accent)
             .frame(minHeight: 44)
     }
+}
+
+/// Said where people are asked and beside the switch.
+enum SkyMuxSharing {
+    static let text = "While you browse with Boost, SkyMux compares two ways of sending and tells the server which was faster, and roughly how fast your network is. Never which sites you visit or where you are."
 }
 
 struct SkyMuxMessage: View {
