@@ -6,6 +6,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::lane::{Lane, Sent, FIRST_RTT, MIN_PIECE, PIECE_TIME};
+use super::room::Room;
 use super::share::{Round, Share};
 use crate::slots::Key;
 use crate::tuning::{Setting, Tuning};
@@ -24,13 +25,6 @@ pub(super) const START_PIECE: usize = 2300;
 const RTT_EPOCH: Duration = Duration::from_secs(10);
 /// Rounds over which the fastest one tells the speed of the link.
 const RATE_ROUNDS: usize = 6;
-/// The largest transfers may have only this share of their limit while a page is on its way and the
-/// last round waited in a queue. Without a queue they are in nobody's way.
-const BESIDE_PAGE: f64 = 0.7;
-/// The same near by, whether or not a queue shows. A page is over sooner there than a queue can show.
-const NEAR_BESIDE_PAGE: f64 = 0.35;
-/// Round trips that a page counts as on its way after its last piece. Most then ask for more.
-const PAGE_LASTS: u32 = 6;
 /// The least gain near by, where a queue takes little time. With less, repairs leave the link empty.
 const NEAR_GAIN: f64 = 1.25;
 /// The gain during a call, which waits in every queue we make. These steps are smaller, because each
@@ -144,8 +138,7 @@ pub(super) struct Link {
     /// See [`bulk_limit`](Self::bulk_limit). Only an acknowledgement changes it, and every piece
     /// that goes out asks for it.
     limit: usize,
-    /// When the last piece of a page went out, and of which stream.
-    page_at: Option<(Instant, Option<Key>)>,
+    room: Room,
     /// Every piece of the last round waited in a queue.
     queued: bool,
 }
@@ -221,7 +214,7 @@ impl Link {
             call: false,
             carried_at: now,
             limit: UNPROBED_WINDOW,
-            page_at: None,
+            room: Room::new(),
             queued: false,
         }
     }
@@ -685,21 +678,14 @@ impl Link {
 
     /// Notes that a piece of a page goes out.
     pub(super) fn sends_page(&mut self, stream: Option<Key>, now: Instant) {
-        self.page_at = Some((now, stream));
+        self.room.page(stream, self.answers_in(), now);
     }
 
     /// The same for `stream`, one of the largest transfers. Those make room for pages.
     pub(super) fn largest_limit(&self, stream: Option<Key>, now: Instant) -> usize {
-        let near = self.share.nearest.is_near();
-        let share = if near { NEAR_BESIDE_PAGE } else { BESIDE_PAGE };
-        let lasts = self.answers_in() * PAGE_LASTS;
-        // The start of a transfer looks like a page, but is none it has to wait for.
-        let beside = |(at, by)| now - at < lasts && by != stream;
-        if (near || self.queued) && self.page_at.is_some_and(beside) {
-            (self.limit as f64 * share) as usize
-        } else {
-            self.limit
-        }
+        let (near, trip) = (self.share.nearest.is_near(), self.answers_in());
+        let share = self.room.share(stream, trip, near, self.queued, now);
+        (self.limit as f64 * share) as usize
     }
 
     /// The same for pages. A queue that overflows costs them more than waiting here.
