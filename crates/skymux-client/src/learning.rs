@@ -11,6 +11,7 @@ use ring::digest::{digest, SHA256};
 use ring::rand::{SecureRandom, SystemRandom};
 use skymux_core::{CarrierPool, PoolConfig, Tally};
 use skymux_net::{open_signed, AuthorKey};
+use skymux_proto::checkup::Checkup;
 use skymux_proto::learning::{
     Lesson, Note, Reach, Speed, Trial, TrialResult, LESSON_PURPOSE, MAX_GAIN, MAX_LESSON_LEN,
 };
@@ -118,6 +119,45 @@ fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     options.open(path)?.write_all(contents)
 }
 
+/// Most checkups that wait for the relay. Older ones make room.
+const MAX_WAITING: usize = 5;
+
+/// Where checkups wait, one per line, until this device is connected to its relay.
+fn waiting(lesson_file: &Path) -> PathBuf {
+    lesson_file.with_file_name("checkups")
+}
+
+/// Keeps `checkup` for the relay. Call it only if this device's owner agreed to share.
+pub fn share_checkup(lesson_file: &Path, checkup: &Checkup) -> Result<()> {
+    let path = waiting(lesson_file);
+    let before = std::fs::read_to_string(&path).unwrap_or_default();
+    let new = serde_json::to_string(&Note::Checkup(*checkup))?;
+    let mut lines: Vec<&str> = before.lines().chain([new.as_str()]).collect();
+    lines.drain(..lines.len().saturating_sub(MAX_WAITING));
+    path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+    write_private(&path, lines.join("\n").as_bytes())
+        .with_context(|| format!("can't write {}", path.display()))
+}
+
+/// Forgets the checkups that wait, for when the owner no longer wants to share.
+pub fn forget_checkups(lesson_file: &Path) {
+    let _ = std::fs::remove_file(waiting(lesson_file));
+}
+
+/// The checkups that wait. They are gone from the file afterwards, so none is sent twice.
+fn take_checkups(lesson_file: &Path) -> Vec<Vec<u8>> {
+    let path = waiting(lesson_file);
+    let Ok(lines) = std::fs::read(&path) else {
+        return Vec::new();
+    };
+    if std::fs::remove_file(&path).is_err() {
+        return Vec::new();
+    }
+    let lines = lines.split(|byte| *byte == b'\n').take(MAX_WAITING);
+    let notes = lines.filter(|line| matches!(Note::parse(line), Some(Note::Checkup(_))));
+    notes.map(<[u8]>::to_vec).collect()
+}
+
 /// The lesson of one relay, in memory and on disk.
 struct Notebook {
     file: Option<PathBuf>,
@@ -214,9 +254,17 @@ pub(crate) async fn keep_improving(
         }
         network.borrow_and_update();
         let sharing = *share.borrow_and_update();
+        if let Some(file) = notebook.file.as_deref().filter(|_| !sharing) {
+            forget_checkups(file);
+        }
 
         let work = async {
             let reach = reach(&pool).await;
+            if let Some(file) = notebook.file.as_deref().filter(|_| sharing) {
+                take_checkups(file)
+                    .into_iter()
+                    .for_each(|note| pool.send_note(note));
+            }
             let best = notebook.best(reach);
             if best != in_use {
                 info!(?reach, ?best, "using better settings");
@@ -367,6 +415,28 @@ mod tests {
         notes.known.as_mut().unwrap().lesson.good_until = 0;
         assert!(notes.best(Reach::Satellite).is_empty());
         notes.take_in(&signed("new key", 1, 1000)).unwrap();
+    }
+
+    #[test]
+    fn checkups_wait_for_the_relay_and_leave_once() {
+        let dir = std::env::temp_dir().join(format!("skymux-checkups-{}", std::process::id()));
+        let lesson = dir.join("lesson");
+        for secs in 0..7 {
+            share_checkup(&lesson, &Checkup::new(None, None, f64::from(secs))).unwrap();
+        }
+        let sent = take_checkups(&lesson);
+        assert_eq!(sent.len(), MAX_WAITING);
+        let newest = Note::Checkup(Checkup::new(None, None, 6.0));
+        assert_eq!(Note::parse(sent.last().unwrap()), Some(newest));
+        assert!(take_checkups(&lesson).is_empty());
+
+        // Whatever else is in the file stays on this device.
+        std::fs::write(waiting(&lesson), "example.com\n").unwrap();
+        assert!(take_checkups(&lesson).is_empty());
+        share_checkup(&lesson, &Checkup::new(None, None, 1.0)).unwrap();
+        forget_checkups(&lesson);
+        assert!(take_checkups(&lesson).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

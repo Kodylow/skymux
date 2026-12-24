@@ -7,6 +7,7 @@
 //! compare the best settings with SkyMux's own, and if those turn out better, everyone goes back
 //! to them.
 
+use super::checkups::Checkups;
 use super::evidence::Evidence;
 use serde::{Deserialize, Serialize};
 use skymux_proto::learning::{Lesson, Note, Reach, Speed, Trial, TrialResult};
@@ -221,6 +222,8 @@ pub struct Coach {
     events: VecDeque<Event>,
     /// How many comparisons came from each kind of network.
     networks: BTreeMap<Reach, BTreeMap<Speed, u64>>,
+    #[serde(default)]
+    checkups: Checkups,
 }
 
 /// Evenly from 0 to 1, without 1.
@@ -236,7 +239,13 @@ impl Coach {
         now: u64,
         dice: Dice<'_>,
     ) -> bool {
-        let Note::Trial(result) = note;
+        let result = match note {
+            Note::Trial(result) => result,
+            Note::Checkup(checkup) => {
+                self.checkups.add(person, checkup, now);
+                return false;
+            }
+        };
         let find =
             |attempt: &Option<Attempt>| attempt.as_ref().is_some_and(|a| a.id == result.trial);
         let course = self
@@ -359,6 +368,7 @@ impl Coach {
         serde_json::json!({
             "settings": courses,
             "networks": self.networks,
+            "checkups": self.checkups.report(),
             "decisions": self.events.iter().rev().collect::<Vec<_>>(),
         })
     }

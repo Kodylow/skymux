@@ -3,7 +3,7 @@
   "crates": {
     "skymux-proto": {
       "layer": "Contracts",
-      "modules": ["api", "express", "tuning", "learning", "frame", "flow", "slots", "calls", "session"]
+      "modules": ["api", "express", "tuning", "checkup", "learning", "frame", "flow", "slots", "calls", "session"]
     },
     "skymux-net": {
       "layer": "Foundations",

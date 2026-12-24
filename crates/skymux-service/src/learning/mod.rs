@@ -4,6 +4,7 @@
 //! sent them. Who took part in a running trial is only in memory, so that nobody has more say than
 //! others. It goes when the trial ends or the relay restarts.
 
+mod checkups;
 mod coach;
 mod evidence;
 mod store;
@@ -152,11 +153,14 @@ impl Learning {
             return;
         };
         let now = Instant::now();
-        let last = state.heard.get(person);
-        if last.is_some_and(|last| now - *last < self.rules.between_results) {
-            return;
+        // Checkups have a limit of their own.
+        if matches!(note, Note::Trial(_)) {
+            let last = state.heard.get(person);
+            if last.is_some_and(|last| now - *last < self.rules.between_results) {
+                return;
+            }
+            state.heard.insert(person.to_string(), now);
         }
-        state.heard.insert(person.to_string(), now);
         let before = coach.events().count();
         let changed = coach.learn(person, note, &self.rules, now_unix_secs(), &mut roll);
         if coach.events().count() > before {

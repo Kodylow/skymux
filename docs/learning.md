@@ -29,7 +29,15 @@ One result looks like this, and has no other fields:
 
 It says which trial it was, how the two sides compared, and roughly how fast large downloads were. The trial says roughly how far away the relay is. There are no sites, pages, Wi-Fi names, addresses or places in it, and the relay refuses a result with anything else in it.
 
-The relay adds results up and doesn't store single ones. While a trial runs, it remembers who took part and the average of their last results, so that nobody has more say than others. That is only in memory, and is gone when the trial ends or the relay restarts. A result travels over the same connection as your traffic, so whoever runs the relay could tell who sent it at that moment.
+When you run `skymux fix`, a sharing device also keeps what it found, and sends it the next time it is connected to its relay:
+
+```json
+{"checkup":{"slowest":"line_loss","tried":"turn_on_boost","without":6.5,"with":3.0}}
+```
+
+That is the name of the slowest part, the fix that was tried, and the seconds a test page took without and with it, in half seconds. The names come from a fixed list. If you named a website, it isn't in there. At most five of these wait on your device, and `skymux share off` deletes them.
+
+The relay adds results up and doesn't store single ones. While a trial runs, it remembers who took part and the average of their last results, so that nobody has more say than others. That is only in memory, and is gone when the trial ends or the relay restarts. It also remembers for a month which checks it has counted from whom, in memory too, because the same finding counts once per person. A result travels over the same connection as your traffic, so whoever runs the relay could tell who sent it at that moment.
 
 ## What a few dishonest people can do
 
@@ -74,5 +82,7 @@ It learns by itself, and keeps what it learned in the database if `DATABASE_URL`
 ```sh
 curl -s -H "Authorization: Bearer $(cat relay-token)" https://relay.example.com/debug/learning
 ```
+
+Under `checkups` it lists what slowed people down, starting with the cause they still lose most time to after SkyMux tried to help. That is where work on SkyMux helps most.
 
 Set `SKYMUX_LEARNING=off` to turn it off. Changing the relay's token also changes the key it signs with, so devices ignore what it learns until they are paired again or up to 14 days have passed.

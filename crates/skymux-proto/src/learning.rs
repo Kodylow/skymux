@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::checkup::Checkup;
 use crate::tuning::Changes;
 
 /// What the signature of a [`Lesson`] is for.
@@ -120,6 +121,8 @@ pub struct TrialResult {
 #[serde(rename_all = "snake_case")]
 pub enum Note {
     Trial(TrialResult),
+    /// What a check of the connection found, and whether a fix helped.
+    Checkup(Checkup),
 }
 
 impl Note {
@@ -131,6 +134,7 @@ impl Note {
         let note = serde_json::from_slice(json).ok()?;
         match &note {
             Self::Trial(result) => (-MAX_GAIN..=MAX_GAIN).contains(&result.gain),
+            Self::Checkup(checkup) => checkup.is_possible(),
         }
         .then_some(note)
     }
@@ -139,6 +143,7 @@ impl Note {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checkup::{Cause, Fix};
 
     #[test]
     fn a_note_with_anything_else_in_it_is_refused() {
@@ -158,6 +163,22 @@ mod tests {
         ] {
             assert!(Note::parse(bad.as_bytes()).is_none(), "accepted {bad}");
         }
+    }
+
+    #[test]
+    fn a_checkup_holds_only_known_names_and_page_times() {
+        let good = r#"{"checkup":{"slowest":"line_loss","tried":"turn_on_boost","without":6.5,"with":3.0}}"#;
+        let checkup = Checkup::new(Some(Cause::LineLoss), Some((Fix::TurnOnBoost, 3.1)), 6.4);
+        assert_eq!(Note::parse(good.as_bytes()), Some(Note::Checkup(checkup)));
+        for bad in [
+            good.replace("line_loss", "example.com"),
+            good.replace("6.5", "600"),
+            good.replace("3.0", "null"),
+            good.replace("}}", r#","wifi":"Home"}}"#),
+        ] {
+            assert!(Note::parse(bad.as_bytes()).is_none(), "accepted {bad}");
+        }
+        assert_eq!(Checkup::new(None, None, 1e9).without, 20.0);
     }
 
     #[test]
