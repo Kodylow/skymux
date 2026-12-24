@@ -42,7 +42,7 @@ Some networks block port 443, or pass it through a proxy that breaks connections
 curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.sh | sudo sh -s -- --second-port
 ```
 
-Devices learn of it the next time they connect. From then on, one of their connections tries the second port, and the others follow if the usual one is blocked or keeps breaking. Upgrades keep this on until you add `--no-second-port`. [What this gains](../docs/benchmarks.md#a-second-port) is a connection on networks that block port 443, and little anywhere else.
+Devices learn of it the next time they connect. From then on, one of their connections tries the second port, and the others follow if the usual one is blocked or keeps breaking. Upgrades keep this on until you add `--no-second-port`. [What this gains](../docs/benchmarks.md#a-second-port) is pages that load where port 443 is blocked or unusable, and little anywhere else.
 
 ## Several places
 

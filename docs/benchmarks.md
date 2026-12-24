@@ -95,7 +95,7 @@ Measured on 24 December 2026 on a 4-core Linux cloud machine, `b1fcdfb` against 
 
 ## A second port
 
-[A second port](../deploy/README.md#a-second-port) decides whether SkyMux connects at all where something breaks port 443. Where port 443 works badly, it changes little.
+[A second port](../deploy/README.md#a-second-port) decides whether pages load at all where port 443 can't be used. Where port 443 works badly, it changes little.
 
 Seconds until the same page has finished loading in Chrome, on a simulated 620 ms satellite link with 0.5% loss, where only port 443 is touched. Medians of 8 runs, 5 in the last row, first visit:
 
@@ -103,7 +103,7 @@ Seconds until the same page has finished loading in Chrome, on a simulated 620 m
 | --- | ---: | ---: | ---: | ---: |
 | Connections are reset, after 20 seconds on average | never complete | 8.9 | 9.0 | 8.2 |
 | Connections go silent, after 30 seconds on average | 2 of 8 finished within 2 minutes | 8.9 | 8.7 | 8.4 |
-| Every connection ends within a second | never | 3 of 3 not connected after 100 seconds | 8.2 | not run |
+| Every connection ends within a second | never | no page loaded, 2 runs | 8.2 | not run |
 
 What this does not show:
 
