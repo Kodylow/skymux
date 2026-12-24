@@ -34,6 +34,12 @@ pub(super) struct NetworkState {
     pub(super) probes: usize,
     /// When it last carried a part of a large transfer.
     pub(super) large_at: Option<Instant>,
+    /// Counted bytes that arrived over it and that the other end was not told about yet.
+    pub(super) unreported: usize,
+    /// When to report them, and the waiting carrier that does. Each report takes another carrier
+    /// and says everything again, so a lost packet delays only one of them.
+    pub(super) report_at: Option<Instant>,
+    pub(super) reporter: Option<u32>,
 }
 
 pub(super) struct Networks([NetworkState; 2]);
@@ -45,6 +51,9 @@ impl Networks {
             padding: 0,
             probes: 0,
             large_at: None,
+            unreported: 0,
+            report_at: None,
+            reporter: None,
         }))
     }
 

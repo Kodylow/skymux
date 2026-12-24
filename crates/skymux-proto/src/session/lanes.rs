@@ -19,6 +19,8 @@ pub(super) const PIECE_TIME: Duration = Duration::from_millis(5);
 const FIRST_FLIGHT: usize = 12 * 1024;
 /// A connection that sent nothing for this long starts slowly again.
 const FLIGHT_EXPIRES: Duration = Duration::from_secs(1);
+/// How long reports say again what arrived on a carrier.
+const REPEATS: Duration = Duration::from_secs(1);
 
 /// In one block of memory, by id. There are few, and whatever goes out looks at all of them.
 #[derive(Default)]
@@ -119,13 +121,11 @@ pub(super) struct Lane {
     pub(super) piece: usize,
     /// The owner heard nothing from it for too long.
     pub(super) stalled: bool,
-    /// Counted frames that arrived here, and the bytes the other end was not told about yet.
+    /// Counted frames that arrived here, and when the last one did.
     pub(super) received: u64,
     pub(super) received_at: Instant,
-    pub(super) unreported_bytes: usize,
-    /// When to report them. Reports use the carrier they are about: if that has died, the other
-    /// end must find out anyway.
-    pub(super) report_at: Option<Instant>,
+    /// How many of them the last report counted.
+    pub(super) reported: u64,
 }
 
 impl Lane {
@@ -151,8 +151,7 @@ impl Lane {
             stalled: false,
             received: 0,
             received_at: now,
-            unreported_bytes: 0,
-            report_at: None,
+            reported: 0,
         }
     }
 
@@ -216,6 +215,12 @@ impl Lane {
         let patience = self.patience();
         self.late_at = oldest.map(|at| at + patience);
         self.silent_at = oldest.map(|at| at + 2 * patience);
+    }
+
+    /// Whether something arrived that belongs in the next report. Reports repeat what is not old,
+    /// because earlier ones may be stuck behind a lost packet.
+    pub(super) fn heard_lately(&self, now: Instant) -> bool {
+        self.received > self.reported || self.received > 0 && now - self.received_at < REPEATS
     }
 
     pub(super) fn is_silent(&self, now: Instant) -> bool {

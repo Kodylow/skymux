@@ -38,7 +38,7 @@ use self::link::Acked;
 use self::networks::Networks;
 use self::schedule::{Opening, OutStream, State};
 use crate::flow::ByteQueue;
-use crate::frame::{Arrival, Frame, FrameType, Network, HEADER_LEN};
+use crate::frame::{Arrived, Frame, FrameType, Network, HEADER_LEN};
 use crate::slots::{Key, Slots};
 
 /// Bytes a stream may keep waiting for a carrier. More would only sit in memory.
@@ -128,7 +128,7 @@ impl Outbox {
 
     /// The other end gave up on a carrier after receiving `count` frames on it.
     pub fn lane_closed(&self, lane: u32, count: u64) {
-        self.acknowledge(lane, count, None);
+        self.received(lane, count, None);
         self.lock().lose_lane(lane);
     }
 
@@ -150,7 +150,7 @@ impl Outbox {
 
     /// The other end received `count` frames on a carrier and then heard nothing for too long.
     pub fn lane_stalled(&self, lane: u32, count: u64) {
-        self.acknowledge(lane, count, None);
+        self.received(lane, count, None);
         let mut st = self.lock();
         if let Some(l) = st.lanes.get_mut(lane) {
             l.stalled = true;
@@ -242,20 +242,33 @@ impl Outbox {
         let now = Instant::now();
         l.received += 1;
         l.received_at = now;
-        l.unreported_bytes += HEADER_LEN + frame.payload.len();
-        let due = if l.unreported_bytes >= ACK_EVERY {
+        let network = l.network;
+        let state = st.networks.get_mut(network);
+        state.unreported += HEADER_LEN + frame.payload.len();
+        let due = if state.unreported >= ACK_EVERY {
             now
         } else {
-            now + st.networks.get(l.network).link.ack_delay()
+            now + state.link.ack_delay()
         };
-        if l.report_at.is_none_or(|at| due < at) {
-            l.report_at = Some(due);
-            l.wake.notify_one();
+        if state.report_at.is_none_or(|at| due < at) {
+            state.report_at = Some(due);
+            st.choose_reporter(network, now);
         }
     }
 
-    /// The other end received `count` frames on `lane` so far, the last one at `arrival`.
-    pub fn acknowledge(&self, lane: u32, count: u64, arrival: Option<Arrival>) {
+    /// The other end sent an `Ack`.
+    pub fn acknowledge(&self, frame: &Frame) {
+        let (clock, arrived) = frame.arrived();
+        for Arrived { lane, count, held } in arrived {
+            // What it says about when is worth nothing without the clock.
+            let at = clock.map(|clock| (held, clock.saturating_sub(held)));
+            self.received(lane, count, at);
+        }
+    }
+
+    /// The other end received `count` frames on `lane` so far. `at` tells how long the last one has
+    /// waited for this report, and when it arrived on the other end's clock.
+    fn received(&self, lane: u32, count: u64, at: Option<(Duration, Duration)>) {
         let now = Instant::now();
         let mut st = self.lock();
         let st = &mut *st;
@@ -282,8 +295,8 @@ impl Outbox {
         let acked = Acked {
             lane,
             sent: last,
-            rtt: (now - last.at).saturating_sub(arrival.map_or(Duration::ZERO, |a| a.held)),
-            clock: arrival.map(|a| a.clock),
+            rtt: (now - last.at).saturating_sub(at.map_or(Duration::ZERO, |(held, _)| held)),
+            clock: at.map(|(_, clock)| clock),
             oldest_at,
             bytes,
             in_flight: st.lanes.occupied(network, link, now),

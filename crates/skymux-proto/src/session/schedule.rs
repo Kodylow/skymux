@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Duration;
 
 use smallvec::SmallVec;
 use tokio::sync::Notify;
@@ -12,7 +13,7 @@ use super::lanes::{Lane, Sent};
 use super::link::{Link, FIRST_WINDOW, MIN_PIECE, START_PIECE};
 use super::networks::{other, Choice, Networks, View};
 use crate::flow::ByteQueue;
-use crate::frame::{Arrival, Frame, FrameType, Network, HEADER_LEN};
+use crate::frame::{Arrived, Frame, FrameType, Network, HEADER_LEN};
 use crate::slots::{Key, Slots};
 
 /// Pieces of padding that are enough to tell a slow link by, 24 KB in all.
@@ -213,6 +214,9 @@ impl State {
             }
         }
         gone.wake.notify_one();
+        if self.networks.get(gone.network).reporter == Some(lane) {
+            self.choose_reporter(gone.network, Instant::now());
+        }
         self.wake(2);
     }
 
@@ -230,7 +234,13 @@ impl State {
     }
 
     /// When a waiting carrier should look again though nothing woke it.
-    pub(super) fn deadline(&self, lane: u32, now: Instant) -> Option<Instant> {
+    pub(super) fn deadline(&mut self, lane: u32, now: Instant) -> Option<Instant> {
+        let this = self.lanes.get(lane)?;
+        let state = self.networks.get_mut(this.network);
+        if state.report_at.is_some() && state.reporter.is_none() && this.heard_lately(now) {
+            // All were busy when something arrived.
+            state.reporter = Some(lane);
+        }
         // What a late carrier holds no longer counts against the limits.
         let waiting = self.ready.iter().any(|streams| !streams.is_empty());
         let here = self.lanes.get(lane)?.network;
@@ -239,13 +249,14 @@ impl State {
         let others = self.lanes.iter().filter(|l| l.id != lane);
         let silent = others.filter_map(|l| l.silent_at);
         let silent = silent.filter(|at| *at > now).min();
-        let link = &self.networks.get(here).link;
+        let state = self.networks.get(here);
+        let link = &state.link;
         let paced = link.next_piece_at().filter(|at| waiting && *at > now);
         [
             paced,
             late,
             silent,
-            self.lanes.get(lane).and_then(|l| l.report_at),
+            state.report_at.filter(|_| state.reporter == Some(lane)),
         ]
         .into_iter()
         .flatten()
@@ -321,16 +332,13 @@ impl State {
         let this = self.lanes.get_mut(lane).expect("checked by the caller");
         out.extend(this.direct.drain(..));
         let (budget, here) = (this.piece, this.network);
-        if this.report_at.is_some_and(|at| at <= now) {
-            let arrival = Arrival {
-                held: now - this.received_at,
-                clock: this.received_at - self.started,
-            };
-            out.push(Frame::ack(lane, this.received).with_arrival(arrival));
-            this.unreported_bytes = 0;
-            this.report_at = None;
+        let state = self.networks.get(here);
+        let due = state.report_at.is_some_and(|at| at <= now);
+        if due && self.lanes.get(lane).is_some_and(|l| l.heard_lately(now)) {
+            out.push(self.report(here, now));
         }
-        if this.is_late(now) && self.lanes.iter().any(|l| !l.is_late(now)) {
+        let late = |l: &Lane| l.is_late(now);
+        if self.lanes.get(lane).is_some_and(late) && !self.lanes.iter().all(late) {
             // Anything put here would wait behind what is stuck already.
             return;
         }
@@ -356,6 +364,43 @@ impl State {
                 .map(|f| HEADER_LEN + f.payload.len())
                 .sum::<usize>();
         }
+        // It costs less along with something else.
+        let state = self.networks.get(here);
+        if !out.is_empty() && state.reporter == Some(lane) && state.report_at.is_some() {
+            out.push(self.report(here, now));
+        }
+    }
+
+    /// Picks the carrier that sends the next report. It has to be one that something arrived on,
+    /// because any other may have died. If all are busy, the first one that is not takes it.
+    pub(super) fn choose_reporter(&mut self, network: Network, now: Instant) {
+        let waiting = self.lanes.iter().filter(|l| l.idle && l.network == network);
+        let heard = waiting.filter(|l| l.heard_lately(now));
+        let best = heard.min_by_key(|l| (l.is_late(now), l.received == l.reported, l.in_flight));
+        self.networks.get_mut(network).reporter = best.map(|l| l.id);
+        if let Some(best) = best {
+            best.wake.notify_one();
+        }
+    }
+
+    /// Says what arrived over a network lately, including what earlier reports may have said.
+    fn report(&mut self, network: Network, now: Instant) -> Frame {
+        let state = self.networks.get_mut(network);
+        state.report_at = None;
+        state.reporter = None;
+        state.unreported = 0;
+        let lanes = self.lanes.iter_mut();
+        let lanes = lanes.filter(|l| l.network == network && l.heard_lately(now));
+        let arrived = lanes.map(|l| {
+            l.reported = l.received;
+            Arrived {
+                lane: l.id,
+                count: l.received,
+                held: now - l.received_at,
+            }
+        });
+        let clock = (now - self.started).max(Duration::from_micros(1));
+        Frame::arrivals(clock, arrived)
     }
 
     /// The most useful item to send on `lane` now, of about `max` bytes if it is new.

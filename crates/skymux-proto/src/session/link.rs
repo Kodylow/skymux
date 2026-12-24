@@ -12,6 +12,8 @@ use super::share::{Round, Share};
 /// often have 50 times less upload than download, and there it is acknowledgements that hold
 /// downloads up.
 const ACK_DELAY: (Duration, Duration) = (Duration::from_millis(25), Duration::from_millis(60));
+/// The same during a call, which has to know of a queue early.
+const CALL_ACK_DELAY: Duration = Duration::from_millis(10);
 /// Smallest piece, and the size on a slow link. A late piece holds up everything after it.
 pub(super) const MIN_PIECE: usize = 4 * 1024;
 /// Pieces of the start of a reply fill two packets, and each goes to the carrier with the least on
@@ -255,10 +257,12 @@ impl Link {
         known.copied().unwrap_or(FIRST_RTT)
     }
 
-    /// How long the other end's acknowledgements wait, and ours. A call needs to know of a queue
-    /// early.
+    /// How long the other end's acknowledgements wait, and ours.
     pub(super) fn ack_delay(&self) -> Duration {
-        let known = self.min_rtt.iter().flatten().min().filter(|_| !self.call);
+        if self.call {
+            return CALL_ACK_DELAY;
+        }
+        let known = self.min_rtt.iter().flatten().min();
         known.map_or(ACK_DELAY.0, |rtt| {
             (*rtt / 10).clamp(ACK_DELAY.0, ACK_DELAY.1)
         })

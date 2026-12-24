@@ -103,7 +103,7 @@ impl Pair {
                     to.count_received(lane, &frame);
                     match frame.frame_type {
                         FrameType::Ack => {
-                            to.acknowledge(frame.stream_id, frame.offset, frame.arrival());
+                            to.acknowledge(&frame);
                         }
                         FrameType::Data => {
                             recv.data(frame.offset, frame.payload).unwrap();
@@ -153,9 +153,7 @@ impl Pair {
                 }
                 to.count_received(lane, &frame);
                 match frame.frame_type {
-                    FrameType::Ack => {
-                        to.acknowledge(frame.stream_id, frame.offset, frame.arrival())
-                    }
+                    FrameType::Ack => to.acknowledge(&frame),
                     FrameType::LaneClosed => to.lane_closed(frame.stream_id, frame.offset),
                     FrameType::LaneStalled => to.lane_stalled(frame.stream_id, frame.offset),
                     FrameType::Open => {
@@ -446,7 +444,7 @@ async fn page_goes_before_a_download_that_fills_the_link() {
     let page = outbox.stream(2, 1 << 24, None);
     page.write(body(20_000).into()).unwrap();
     tokio::time::sleep(LINK).await;
-    outbox.acknowledge(0, sent.len() as u64, None);
+    outbox.acknowledge(&Frame::ack(0, sent.len() as u64));
     let sent = all_from(&outbox, 0).await;
     assert!(sent[..3].iter().all(|f| f.stream_id == 2));
 }
@@ -534,7 +532,7 @@ async fn padding_sent(gap: Duration) -> usize {
         }
         tokio::time::sleep(2 * LINK).await;
         for (lane, count) in counts.iter().enumerate() {
-            outbox.acknowledge(lane as u32, *count as u64, None);
+            outbox.acknowledge(&Frame::ack(lane as u32, *count as u64));
             tokio::time::sleep(gap).await;
         }
     }
@@ -620,7 +618,7 @@ async fn waiting_acknowledgements_do_not_look_like_a_slow_link() {
                     for frame in out.drain(..) {
                         to.count_received(lane, &frame);
                         if frame.frame_type == FrameType::Ack {
-                            to.acknowledge(frame.stream_id, frame.offset, frame.arrival());
+                            to.acknowledge(&frame);
                         }
                     }
                 }
@@ -652,7 +650,7 @@ async fn pieces_of_a_closed_stream_leave_no_trace() {
     page.close();
     tokio::time::sleep(Duration::from_secs(10)).await;
     all_from(&outbox, 1).await;
-    outbox.acknowledge(0, sent as u64, None);
+    outbox.acknowledge(&Frame::ack(0, sent as u64));
     assert_eq!(outbox.in_flight(0), 0);
 }
 
