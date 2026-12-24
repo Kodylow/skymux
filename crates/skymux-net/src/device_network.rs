@@ -5,6 +5,8 @@ use std::net::SocketAddr;
 
 use tokio::net::{TcpSocket, TcpStream};
 
+use crate::socket::{new_socket, PacketSize};
+
 /// One of the networks this device is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceNetwork {
@@ -17,12 +19,8 @@ pub enum DeviceNetwork {
 
 impl DeviceNetwork {
     /// Connects to `addr` over this network only. Fails if the network is gone.
-    pub async fn connect(&self, addr: SocketAddr) -> io::Result<TcpStream> {
-        let socket = if addr.is_ipv4() {
-            TcpSocket::new_v4()?
-        } else {
-            TcpSocket::new_v6()?
-        };
+    pub async fn connect(&self, addr: SocketAddr, packets: PacketSize) -> io::Result<TcpStream> {
+        let socket = new_socket(addr, packets)?;
         self.bind(&socket, addr)?;
         socket.connect(addr).await
     }
@@ -35,7 +33,7 @@ impl DeviceNetwork {
             return tokio::task::spawn_blocking(move || android::lookup(handle, &target)).await?;
         }
         // The name servers of the main network know public names just as well.
-        Ok(tokio::net::lookup_host(target).await?.collect())
+        crate::lookup(target.to_string()).await
     }
 
     fn bind(&self, socket: &TcpSocket, addr: SocketAddr) -> io::Result<()> {

@@ -3,7 +3,7 @@
 //! from the enclave to websites.
 
 use crate::dns::DnsCache;
-use crate::edge::select_allowed_addr;
+use crate::edge::check_allowed_addrs;
 use crate::origin::connect_first;
 use crate::vsock::{self, INTERNET_PORT, PAGES_PORT};
 use anyhow::{ensure, Context, Result};
@@ -96,7 +96,7 @@ async fn pause_after(error: &std::io::Error) {
 }
 
 async fn let_in(device: TcpStream, enclave_cid: u32) -> Result<()> {
-    let _ = tune_tcp_stream(&device, None);
+    let _ = tune_tcp_stream(&device);
     let connecting = VsockStream::connect(VsockAddr::new(enclave_cid, PAGES_PORT));
     let enclave = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
         .await?
@@ -149,7 +149,7 @@ async fn connect(
 ) -> Result<TcpStream> {
     ensure!(!host.is_empty(), "no host");
     let addrs = tokio::time::timeout(RESOLVE_TIMEOUT, dns.resolve(host, port)).await??;
-    select_allowed_addr(&addrs, policy)?;
+    check_allowed_addrs(&addrs, policy)?;
     let (website, _) = tokio::time::timeout(CONNECT_TIMEOUT, connect_first(&addrs)).await??;
     let _ = website.set_nodelay(true);
     Ok(website)
