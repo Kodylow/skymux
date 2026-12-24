@@ -77,8 +77,6 @@ jobs:
             env HOME="$HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_AVD_HOME="$HOME/.android/avd" \
             >emulator-setup.log 2>&1 &
           emulator=$!
-          # Android has the longest way to go, so it gets the processor first.
-          renice -n 10 -p $$ >/dev/null
           cargo build -p skymux >relay.log 2>&1 &
           relay=$!
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"

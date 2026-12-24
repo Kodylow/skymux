@@ -67,8 +67,6 @@ jobs:
           (yes || true) | "$sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" >/dev/null
           ./mobile/android/start-emulator.sh "$SYSTEM_IMAGE" >emulator-setup.log 2>&1 &
           emulator=$!
-          # Android has the longest way to go, so it gets the processor first.
-          renice -n 10 -p $$ >/dev/null
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           cd mobile/android
           gradle=(./gradlew --build-cache --parallel -Pskymux.abis=x86_64)
