@@ -74,10 +74,9 @@ On OpenWrt, `on` adds up to three of OpenWrt's own packages: `kmod-sched-cake`, 
 There are downloads for `aarch64`, which fits most routers of the last few years, `armv7l` and
 `x86_64`. Older routers that say `mips` aren't covered.
 
-### Before version 0.8.0 is out
+### Build it yourself
 
-The download comes with version 0.8.0. Until then, build it on any computer with
-[Rust](https://rustup.rs):
+You can also build it on any computer with [Rust](https://rustup.rs):
 
 ```bash
 git clone https://github.com/Kodylow/skymux
