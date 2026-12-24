@@ -20,6 +20,7 @@ mod lanes;
 mod link;
 mod networks;
 mod report;
+mod room;
 mod schedule;
 mod share;
 #[cfg(test)]

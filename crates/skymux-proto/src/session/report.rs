@@ -71,9 +71,15 @@ impl Reports {
 
     /// When `lane`, which has nothing else to do, has to send a report.
     pub(super) fn deadline(&mut self, lane: u32, lanes: &Lanes, now: Instant) -> Option<Instant> {
-        if self.due.is_some() && self.reporter.is_none() && lanes.get(lane)?.heard_lately(now) {
-            // All were busy when something arrived.
-            self.reporter = Some(lane);
+        let heard = |id| lanes.get(id).is_some_and(|l| l.heard_lately(now));
+        if self.due.is_some() && !self.reporter.is_some_and(heard) {
+            if heard(lane) {
+                // All were busy when something arrived.
+                self.reporter = Some(lane);
+            } else {
+                // It has been too long since something arrived on the one that was to send it.
+                self.choose_reporter(lanes, now);
+            }
         }
         self.due.filter(|_| self.reporter == Some(lane))
     }
