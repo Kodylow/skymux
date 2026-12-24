@@ -99,7 +99,7 @@ impl CarrierPool {
                     let rtt = pool
                         .streams
                         .main_rtt()
-                        .unwrap_or(Duration::from_millis(600));
+                        .unwrap_or(std::time::Duration::from_millis(600));
                     pool.radio.expect_answer(rtt, from_site);
                 }
                 let written: usize = batch.iter().map(|f| f.payload.len() + HEADER_LEN).sum();
