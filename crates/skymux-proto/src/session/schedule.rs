@@ -8,7 +8,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::lanes::Lanes;
-use super::link::{Lane, Link, Sent, FIRST_WINDOW, MIN_PIECE};
+use super::link::{Lane, Link, Sent, FIRST_WINDOW, MIN_PIECE, START_PIECE};
 use super::networks::{other, Choice, Networks, View};
 use crate::flow::ByteQueue;
 use crate::frame::{Arrival, Frame, FrameType, Network, HEADER_LEN};
@@ -26,6 +26,8 @@ pub(super) const EAGER_BYTES: u64 = 4 * 1024;
 /// Pieces of a page stay small on a fast link too. An idle connection sends only about 14 KB in
 /// its first round trip, so a reply arrives soonest when every carrier takes a little of it.
 const PAGE_PIECE: usize = 8 * 1024;
+/// Levels that hold the start of a reply, which is all of it for most replies.
+const START_LEVELS: usize = 2;
 
 /// Carriers that something was sent on, almost always one or two.
 type LaneSet = SmallVec<[u32; 4]>;
@@ -397,7 +399,7 @@ impl State {
                 link.round_full = true;
                 return self.second_copy(lane, now);
             }
-            if link.holds_back(now) || self.yields(lane, now) {
+            if link.holds_back(now) || self.yields(lane, now, level) {
                 return None;
             }
             let choice = self.view(here, now).choose(level >= PAGE_LEVELS, || {
@@ -455,10 +457,11 @@ impl State {
             stream.scheduled = false;
             let sid = stream.id;
             let offset = stream.queue.start();
-            let size = if level < PAGE_LEVELS && !fair {
-                PAGE_PIECE.min(max)
-            } else {
-                max
+            let size = match level {
+                _ if fair => max,
+                0..START_LEVELS => START_PIECE.min(max),
+                START_LEVELS..PAGE_LEVELS => PAGE_PIECE.min(max),
+                _ => max,
             };
             let (frame, eager) = if let Some(chunk) = stream.queue.take(size) {
                 let len = chunk.len() as u64;
@@ -519,14 +522,20 @@ impl State {
 
     /// Leaves new data to a carrier that has less on the way and is ready for more, once this one
     /// has its share. A connection may accept everything at once, and would hold up everything if
-    /// it froze. Smaller shares recover worse from lost packets.
-    fn yields(&mut self, lane: u32, now: Instant) -> bool {
+    /// it froze. Smaller shares recover worse from lost packets, so only the start of a reply is
+    /// split evenly.
+    fn yields(&mut self, lane: u32, now: Instant, level: usize) -> bool {
         let Some(this) = self.lanes.get(lane) else {
             return false;
         };
         let (mine, here) = (this.in_flight, this.network);
         let limit = self.networks.get(here).link.page_limit();
-        if mine < limit.min(4 * FIRST_WINDOW) / 4 {
+        let (share, piece) = if level < START_LEVELS {
+            (0, START_PIECE)
+        } else {
+            (limit.min(4 * FIRST_WINDOW) / 4, MIN_PIECE)
+        };
+        if mine < share {
             return false;
         }
         let others = self.lanes.iter_mut().filter(|l| {
@@ -534,7 +543,7 @@ impl State {
                 && l.network == here
                 && !l.writing
                 && !l.is_late(now)
-                && l.in_flight + MIN_PIECE <= mine
+                && l.in_flight + piece <= mine
         });
         let Some(other) = others.min_by_key(|l| l.in_flight) else {
             return false;
