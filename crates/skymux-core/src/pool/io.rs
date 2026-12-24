@@ -25,6 +25,7 @@ impl CarrierPool {
         initial_rtt: f64,
         congestion_control: String,
         send_queue: SendQueue,
+        let_in: Arc<AtomicBool>,
     ) -> Result<()>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -53,6 +54,7 @@ impl CarrierPool {
             id: idx,
             alive: AtomicBool::new(true),
             healthy: AtomicBool::new(true),
+            let_in,
             lane,
             network,
             outbox: outbox.clone(),

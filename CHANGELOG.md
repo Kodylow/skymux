@@ -71,6 +71,11 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Fixed
 
+- The first page after turning SkyMux on, changing networks or waking up arrives a round trip sooner
+  on computers with a hosted relay, about 0.6 s on a satellite. What the page sends first travels
+  with the request that opens the tunnel.
+- `skymux connect` with a token starts at once. It used to ask the relay about the token first, which
+  took about 2 s on a satellite.
 - **SkyMux connects after a sign-in page.** Some Wi-Fi gives out its own address for every site until you
   sign in. SkyMux kept that address and never connected, until you turned it off and on.
 - **Pages load on Wi-Fi that silently drops large packets.** SkyMux said it was on, but nothing loaded.

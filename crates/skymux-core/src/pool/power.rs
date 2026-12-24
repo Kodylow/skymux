@@ -57,6 +57,7 @@ impl CarrierPool {
             self.accepted.store(false, Ordering::Relaxed);
             self.pause_calls();
             self.network_epoch.send_modify(|n| *n += 1);
+            self.early.start_over();
             for c in self.all_carriers().await {
                 if c.network == Network::Main {
                     self.retire(&c).await;
