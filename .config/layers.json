@@ -35,7 +35,7 @@
     },
     "skymux-ffi": {
       "layer": "Products",
-      "modules": ["marshal", "config", "runtime", "record", "pack", "abi"]
+      "modules": ["marshal", "config", "runtime", "job", "record", "fix", "pack", "abi"]
     },
     "skymux-cli": {
       "layer": "Products",

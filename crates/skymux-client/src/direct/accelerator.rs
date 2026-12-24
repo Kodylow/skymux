@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
@@ -73,7 +73,7 @@ pub struct DirectCounters {
 pub struct DirectAccelerator {
     pub(super) resolver: Resolver,
     /// Whether `resolver` may believe a public server over this device's own.
-    pub(super) uses_public_names: bool,
+    uses_public_names: AtomicBool,
     pub(super) allow_loopback: bool,
     pub(super) network: Mutex<NetworkState>,
     pub(super) max_hedge_delay: Duration,
@@ -131,22 +131,28 @@ impl DirectAccelerator {
                 }
             })
         });
-        let mut accelerator = Self::with_resolver(MAX_HEDGE_DELAY, resolver);
-        accelerator.uses_public_names = true;
-        accelerator
+        let accel = Self::with_resolver(MAX_HEDGE_DELAY, resolver);
+        accel.use_public_names(true);
+        accel
+    }
+
+    /// Stop or start using the server of [`Self::with_name_server`]. Without one it does nothing.
+    /// Answers are kept apart, so none of the public server's are used after a stop.
+    pub fn use_public_names(&self, on: bool) {
+        self.uses_public_names.store(on, Ordering::Relaxed);
     }
 
     pub(super) fn name(&self, host: &str, port: u16) -> Name {
         Name {
             host: host.to_string(),
-            is_local: self.uses_public_names && port == 80,
+            is_local: port == 80 || !self.uses_public_names.load(Ordering::Relaxed),
         }
     }
 
     pub(super) fn with_resolver(max_hedge_delay: Duration, resolver: Resolver) -> Self {
         Self {
             resolver,
-            uses_public_names: false,
+            uses_public_names: AtomicBool::new(false),
             allow_loopback: false,
             network: Mutex::new(NetworkState::default()),
             max_hedge_delay,
