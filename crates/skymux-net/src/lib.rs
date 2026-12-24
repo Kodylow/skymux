@@ -18,7 +18,7 @@ mod wifi;
 pub use attestation::{
     AttestationError, EnclaveImage, EnclaveTrust, Measurement, MAX_ATTESTATION_BYTES,
 };
-pub use crowd::CrowdWatch;
+pub use crowd::{CrowdStream, CrowdWatch};
 pub use device_network::DeviceNetwork;
 pub use egress::{EgressPolicy, SMTP_RELAY_PORT};
 pub use http::Head;

@@ -112,7 +112,7 @@ enum State {
 pub(super) struct Share {
     pub(super) nearest: Nearest,
     /// The connections found a queue that nothing sent here explains, and compete for room in it.
-    pub(super) crowded: bool,
+    crowded: bool,
     state: State,
     pause: Duration,
     /// Since when every round waited. On a link that loses packets some do and some don't.
@@ -139,6 +139,14 @@ impl Share {
     /// Whether to look for a share of a queue that others fill.
     pub(super) fn is_open(&self, call: bool) -> bool {
         self.nearest.is_near() || self.crowded && !call
+    }
+
+    /// Whether most connections compete now. Without a crowd they must not fill the queue.
+    pub(super) fn set_crowded(&mut self, crowded: bool) {
+        self.crowded = crowded;
+        if !crowded && self.limit() == Some(NO_LIMIT) {
+            self.state = State::Alone { until: None };
+        }
     }
 
     pub(super) fn start_over(&mut self) {

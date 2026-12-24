@@ -119,7 +119,9 @@ impl Outbox {
     /// Adds a carrier. Its writer calls [`next`](Self::next) until that returns false.
     pub fn open_lane(&self, lane: u32, network: Network) {
         let now = Instant::now();
-        self.lock().lanes.insert(Lane::new(lane, network, now));
+        let mut st = self.lock();
+        st.lanes.insert(Lane::new(lane, network, now));
+        st.count_crowded(network);
     }
 
     /// Gives up on a carrier. What the other end did not acknowledge goes out on another one, and
@@ -168,17 +170,11 @@ impl Outbox {
     /// room in it. What this end sends follows once most of a network's connections do.
     pub fn lane_crowded(&self, lane: u32, crowded: bool) {
         let mut st = self.lock();
-        let Some(l) = st.lanes.get_mut(lane) else {
-            return;
-        };
-        l.crowded = crowded;
-        let network = l.network;
-        let compete = st
-            .lanes
-            .iter()
-            .filter(|l| l.network == network && l.crowded);
-        let most = compete.count() * 2 > st.lanes.count(network);
-        st.networks.get_mut(network).link.share.crowded = most;
+        if let Some(l) = st.lanes.get_mut(lane) {
+            l.crowded = crowded;
+            let network = l.network;
+            st.count_crowded(network);
+        }
     }
 
     /// Finds out how fast a network is, before anyone waits for it.

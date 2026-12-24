@@ -11,7 +11,7 @@ use crate::stream::run_target_stream;
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use rustls::ServerConfig;
-use skymux_net::{tune_tcp_stream, CrowdWatch, HostCongestionControl};
+use skymux_net::{tune_tcp_stream, CrowdStream, CrowdWatch, HostCongestionControl};
 use skymux_proto::express::SEALED_HOST;
 use skymux_proto::learning::Note;
 use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, Purpose, PROTO_MAGIC};
@@ -195,7 +195,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
         tokio::spawn(async move {
             let _conn_permit = conn_permit;
             let tune = tune_tcp_stream(&tcp);
-            let crowd = CrowdWatch::start(&tcp);
+            let (tcp, crowd) = CrowdStream::new(tcp);
             if !config.zero_knowledge {
                 debug!(%peer, cc = %tune.congestion_control, "carrier TCP accepted");
             }
@@ -213,7 +213,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
                 Ok(Ok(tls)) => {
                     handle_carrier(
                         tls,
-                        crowd,
+                        Some(crowd),
                         edge_tls,
                         config.clone(),
                         dns_cache,
@@ -278,6 +278,9 @@ where
         session.offer_calls(calls, &owner);
     }
 
+    if let Some(crowd) = &crowd {
+        crowd.start();
+    }
     let writing = outbox.clone();
     let mut writer_task = tokio::spawn(async move {
         let mut frames = Vec::new();

@@ -5,12 +5,17 @@
 //! access point, a share of the link is a share of that queue, and BBR ends up with next to
 //! nothing. Cubic fills the queue as they do.
 
+use std::io::{self, IoSlice};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
-/// Time between two looks at a connection.
-#[cfg(target_os = "linux")]
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
+
+/// Least time between two looks at a connection.
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// Looks in a row that have to agree. A queue of BBR's own making passes sooner, as does a pause of
 /// the radio.
@@ -90,67 +95,124 @@ impl Crowd {
     }
 }
 
-/// Watches a connection until dropped. Drop it no later than the connection, which can't close
-/// before.
-pub struct CrowdWatch {
-    crowded: Arc<AtomicBool>,
-    task: tokio::task::AbortHandle,
+#[derive(Default)]
+struct Shared {
+    started: AtomicBool,
+    crowded: AtomicBool,
 }
 
+/// The other side of a [`CrowdStream`].
+pub struct CrowdWatch(Arc<Shared>);
+
 impl CrowdWatch {
+    /// Has the connection look out for crowds from now on. Not before the other end has signed in,
+    /// so that strangers cause no work.
+    pub fn start(&self) {
+        self.0.started.store(true, Ordering::Relaxed);
+    }
+
     /// Whether the connection now competes with others for room in a queue.
     pub fn crowded(&self) -> bool {
-        self.crowded.load(Ordering::Relaxed)
+        self.0.crowded.load(Ordering::Relaxed)
     }
 }
 
-impl Drop for CrowdWatch {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
+/// A connection that changes to the algorithm that fits, whenever something is written to it.
+pub struct CrowdStream {
+    tcp: TcpStream,
+    shared: Arc<Shared>,
+    crowd: Crowd,
+    /// `None` once there is nothing to decide, because the system has no BBR for example.
+    next_look: Option<Instant>,
 }
 
-#[cfg(target_os = "linux")]
-impl CrowdWatch {
-    /// `None` if the connection doesn't use BBR.
-    pub fn start(stream: &tokio::net::TcpStream) -> Option<Self> {
-        use std::os::fd::AsFd;
-        let socket = socket2::Socket::from(stream.as_fd().try_clone_to_owned().ok()?);
-        if !socket.tcp_congestion().ok()?.starts_with(b"bbr\0") {
+impl CrowdStream {
+    pub fn new(tcp: TcpStream) -> (Self, CrowdWatch) {
+        let shared = Arc::<Shared>::default();
+        let stream = Self {
+            tcp,
+            shared: shared.clone(),
+            crowd: Crowd::new(),
+            next_look: Some(Instant::now()),
+        };
+        (stream, CrowdWatch(shared))
+    }
+
+    fn look_if_due(&mut self) {
+        if !self.shared.started.load(Ordering::Relaxed) {
+            return;
+        }
+        let now = Instant::now();
+        if self.next_look.is_some_and(|at| at <= now) {
+            self.next_look = self.look().map(|()| now + LOOK_EVERY);
+        }
+    }
+
+    /// `None` if looking again is no use.
+    #[cfg(target_os = "linux")]
+    fn look(&mut self) -> Option<()> {
+        let socket = socket2::SockRef::from(&self.tcp);
+        if self.crowd.last.packets == 0 && !socket.tcp_congestion().ok()?.starts_with(b"bbr\0") {
             return None;
         }
-        let crowded = Arc::new(AtomicBool::new(false));
-        let tell = crowded.clone();
-        let watch = tokio::spawn(async move {
-            let mut crowd = Crowd::new();
-            loop {
-                tokio::time::sleep(LOOK_EVERY).await;
-                let Some(look) = look(&socket) else { return };
-                let Some(other) = crowd.look(look) else {
-                    continue;
-                };
-                let name: &[u8] = match other {
-                    Algorithm::Bbr => b"bbr",
-                    Algorithm::Cubic => b"cubic",
-                };
-                if socket.set_tcp_congestion(name).is_err() {
-                    return;
-                }
-                tell.store(other == Algorithm::Cubic, Ordering::Relaxed);
-            }
-        });
-        Some(Self {
-            crowded,
-            task: watch.abort_handle(),
-        })
+        if let Some(other) = self.crowd.look(look(&socket)?) {
+            let name: &[u8] = match other {
+                Algorithm::Bbr => b"bbr",
+                Algorithm::Cubic => b"cubic",
+            };
+            socket.set_tcp_congestion(name).ok()?;
+            let crowded = other == Algorithm::Cubic;
+            self.shared.crowded.store(crowded, Ordering::Relaxed);
+        }
+        Some(())
+    }
+
+    /// Only Linux lets a program choose BBR.
+    #[cfg(not(target_os = "linux"))]
+    fn look(&mut self) -> Option<()> {
+        None
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-impl CrowdWatch {
-    /// Only Linux lets a program choose BBR.
-    pub fn start(_stream: &tokio::net::TcpStream) -> Option<Self> {
-        None
+impl AsyncRead for CrowdStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.tcp).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for CrowdStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.look_if_due();
+        Pin::new(&mut self.tcp).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        self.look_if_due();
+        Pin::new(&mut self.tcp).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.tcp.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.tcp).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.tcp).poll_shutdown(cx)
     }
 }
 
@@ -246,23 +308,33 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn reads_what_the_system_knows_and_lets_the_connection_close() {
+    async fn looks_only_once_started_and_opens_no_file() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let near = tokio::net::TcpStream::connect(listener.local_addr().unwrap());
+        let near = TcpStream::connect(listener.local_addr().unwrap());
         let (near, far) = tokio::join!(near, listener.accept());
-        let (mut near, (mut far, _)) = (near.unwrap(), far.unwrap());
+        let (near, (mut far, _)) = (near.unwrap(), far.unwrap());
+        // Has something to watch only where the system has BBR.
+        let uses_bbr = crate::tune_tcp_stream(&near).congestion_control == "bbr";
+        let (mut near, watch) = CrowdStream::new(near);
+
         near.write_all(b"hello").await.unwrap();
         far.read_exact(&mut [0; 5]).await.unwrap();
-        let known = look(&socket2::SockRef::from(&near).try_clone().unwrap()).unwrap();
+        assert_eq!(near.crowd.last.packets, 0);
+        watch.start();
+        near.write_all(b"hello").await.unwrap();
+        far.read_exact(&mut [0; 5]).await.unwrap();
+        assert_eq!(near.crowd.last.packets > 0, uses_bbr);
+        assert!(!watch.crowded());
+
+        let known = look(&socket2::SockRef::from(&near.tcp)).unwrap();
         assert!(known.packets >= 1 && known.sent_again == 0);
         assert!(known.shortest > Duration::ZERO && known.shortest <= known.round_trip * 2);
 
-        crate::tune_tcp_stream(&near);
-        // Nothing to watch where the system has no BBR.
-        let watch = CrowdWatch::start(&near);
-        drop((near, watch));
+        // Nothing else holds the connection open.
+        drop(near);
         let end = tokio::time::timeout(ms(2000), far.read(&mut [0; 1])).await;
         assert_eq!(end.unwrap().unwrap(), 0);
+        drop(watch);
     }
 }

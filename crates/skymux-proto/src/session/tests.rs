@@ -328,6 +328,31 @@ async fn a_long_queue_of_someone_else_leaves_us_a_fair_share() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_crowd_counts_only_the_connections_there_are() {
+    let near = Pair::new().near;
+    let crowded = || {
+        let mut st = near.lock();
+        st.networks.get_mut(Network::Main).link.share.is_open(false)
+    };
+    for lane in 0..3 {
+        near.open_lane(lane, Network::Main);
+        near.lane_crowded(lane, true);
+    }
+    assert!(crowded());
+    // New ones start without a crowd.
+    (3..6).for_each(|lane| near.open_lane(lane, Network::Main));
+    assert!(!crowded());
+    near.close_lane(5);
+    assert!(crowded());
+    near.lane_closed(4, 0);
+    (0..3).for_each(|lane| near.close_lane(lane));
+    assert!(!crowded());
+    near.close_lane(3);
+    near.open_lane(6, Network::Main);
+    assert!(!crowded());
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_upload_does_not_slow_a_download() {
     // Acknowledgements wait for almost half a second, but the download has the link to itself.
     let (took, wait) = download_through_router(0, 40, false, false).await;
