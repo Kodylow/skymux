@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -24,8 +24,12 @@ use crate::metrics::{AbProbeRun, DiagnosticEvent};
 use crate::redaction::scrub_endpoint_identifiers;
 use crate::stream::StreamTable;
 
-use super::addrs::KnownAddrs;
+use super::addrs::RelayAddrs;
+use super::connect::SMALL_PACKET_SLOT;
 use super::failure::LastFailure;
+
+/// How much longer the carrier with small packets must have heard from the relay than one that died.
+const PACKET_SIZE_PROOF: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(super) struct Calls {
@@ -80,7 +84,11 @@ pub struct CarrierPool {
     /// Signalled per carrier slot when its carrier goes quiet for too long.
     pub(super) stalled: Vec<Notify>,
     /// One for each network.
-    pub(super) known_addrs: [Mutex<KnownAddrs>; 2],
+    pub(super) relay_addrs: [RelayAddrs; 2],
+    /// The main network loses large packets, so new connections stay below that size.
+    pub(super) small_packets: AtomicBool,
+    /// When the watchdog last looked at the time of day, which goes on while the device sleeps.
+    pub(super) last_awake: std::sync::Mutex<SystemTime>,
     pub(super) demand: Demand,
     pub(super) extra: watch::Sender<Option<ExtraNetwork>>,
     /// Bytes the extra network has carried.
@@ -113,8 +121,9 @@ impl CarrierPool {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The relay forgot `lost`. Nobody knows what became of its streams, so they end here too.
-    pub(super) async fn start_new_session(&self, lost: [u8; 16]) {
+    /// The relay forgot `lost`, or must have by now. Nobody knows what became of its streams, so they
+    /// end here too.
+    pub(super) async fn start_new_session(&self, lost: [u8; 16], why: &str) {
         let Ok(new) = random_session() else { return };
         {
             let mut session = self
@@ -130,8 +139,7 @@ impl CarrierPool {
         }
         self.streams.reset_all();
         self.streams.outbox.repeat_call();
-        self.record_event("session_lost", None, "the relay restarted")
-            .await;
+        self.record_event("session_lost", None, why).await;
     }
 
     /// Which network the carrier in slot `idx` uses. The slots after the usual ones are for the
@@ -177,12 +185,30 @@ impl CarrierPool {
             "blackhole watchdog replacing stalled carrier"
         );
         self.blackhole_evictions.fetch_add(1, Ordering::Relaxed);
+        if self.lost_its_large_packets(c).await {
+            self.use_small_packets().await;
+        }
         self.record_event(
             "blackhole_evict",
             Some(c.id),
             "watchdog replaced stalled carrier",
         )
         .await;
+    }
+
+    /// Whether stalled `c` may have died of its packet size: none of its large packets ever arrived,
+    /// while the carrier with small ones still hears from the relay.
+    async fn lost_its_large_packets(&self, c: &Carrier) -> bool {
+        if c.network != Network::Main || c.got_large_packet() != Some(false) {
+            return false;
+        }
+        let small = self.carriers.read().await.get(&SMALL_PACKET_SLOT).cloned();
+        let Some(small) = small.filter(|small| small.id != c.id) else {
+            return false;
+        };
+        let last_heard = c.load.lock().await.last_rx;
+        let small = small.load.lock().await;
+        small.rtt_sampled && small.last_rx > last_heard + PACKET_SIZE_PROOF
     }
 
     /// Make a connected carrier available to new streams.
@@ -242,9 +268,5 @@ impl CarrierPool {
     /// Cut reconnect waits short, down to their floor.
     pub(super) fn redial_now(&self) {
         self.redial.send_modify(|n| *n += 1);
-    }
-
-    pub(super) async fn forget_relay_addrs(&self, network: Network) {
-        *self.known_addrs[network as usize].lock().await = KnownAddrs::default();
     }
 }

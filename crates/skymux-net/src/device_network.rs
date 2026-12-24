@@ -5,6 +5,8 @@ use std::net::SocketAddr;
 
 use tokio::net::{TcpSocket, TcpStream};
 
+use crate::socket::{new_socket, PacketSize};
+
 /// One of the networks this device is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceNetwork {
@@ -17,12 +19,8 @@ pub enum DeviceNetwork {
 
 impl DeviceNetwork {
     /// Connects to `addr` over this network only. Fails if the network is gone.
-    pub async fn connect(&self, addr: SocketAddr) -> io::Result<TcpStream> {
-        let socket = if addr.is_ipv4() {
-            TcpSocket::new_v4()?
-        } else {
-            TcpSocket::new_v6()?
-        };
+    pub async fn connect(&self, addr: SocketAddr, packets: PacketSize) -> io::Result<TcpStream> {
+        let socket = new_socket(addr, packets)?;
         self.bind(&socket, addr)?;
         socket.connect(addr).await
     }

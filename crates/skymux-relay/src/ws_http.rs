@@ -159,7 +159,7 @@ pub async fn run_ws_relay(
 
 impl WsRelay {
     async fn serve(&self, mut tcp: TcpStream, peer: SocketAddr) {
-        let _ = tune_tcp_stream(&tcp, self.config.mss);
+        let _ = tune_tcp_stream(&tcp);
         let Some(head) = peek_http_head(&tcp, Duration::from_secs(5)).await else {
             return;
         };

@@ -1,5 +1,41 @@
 use serde::{Deserialize, Serialize};
-use tokio::net::TcpStream;
+use std::io;
+use std::net::SocketAddr;
+use tokio::net::{TcpSocket, TcpStream};
+
+/// How large the packets of a connection may get.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PacketSize {
+    /// What this device's network allows.
+    Full,
+    /// Small enough for every network that carries IPv6. Some networks drop larger packets without
+    /// saying so, and a connection with full packets then opens but never delivers a page.
+    Small,
+}
+
+/// The largest segment that fits a 1280-byte IPv6 packet.
+const SMALL_SEGMENT: u32 = 1220;
+
+/// Connects to `addr`. macOS and iOS don't let a program choose the packet size.
+pub async fn connect(addr: SocketAddr, packets: PacketSize) -> io::Result<TcpStream> {
+    new_socket(addr, packets)?.connect(addr).await
+}
+
+pub(crate) fn new_socket(addr: SocketAddr, packets: PacketSize) -> io::Result<TcpSocket> {
+    let socket = if addr.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    // Both ends learn the size while connecting, so setting it later would do nothing.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if packets == PacketSize::Small {
+        socket2::SockRef::from(&socket).set_mss(SMALL_SEGMENT)?;
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = (packets, SMALL_SEGMENT);
+    Ok(socket)
+}
 
 /// Socket tuning report: honestly reports what the OS kernel actually accepted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -7,10 +43,9 @@ pub struct SocketTuneReport {
     pub nodelay: bool,
     pub keepalive: bool,
     pub congestion_control: String,
-    pub mss_applied: bool,
 }
 
-pub fn tune_tcp_stream(stream: &TcpStream, mss: Option<u32>) -> SocketTuneReport {
+pub fn tune_tcp_stream(stream: &TcpStream) -> SocketTuneReport {
     let nodelay = stream.set_nodelay(true).is_ok();
     let sock_ref = socket2::SockRef::from(stream);
     let keepalive = sock_ref.set_keepalive(true).is_ok();
@@ -23,20 +58,10 @@ pub fn tune_tcp_stream(stream: &TcpStream, mss: Option<u32>) -> SocketTuneReport
         let _ = sock_ref.set_send_buffer_size(2 * 1024 * 1024);
     }
 
-    let mut mss_applied = false;
-
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
         let fd = stream.as_raw_fd();
-        if let Some(m) = mss {
-            let val = m as LibcCInt;
-            unsafe {
-                let rc =
-                    setsockopt_raw(fd, IPPROTO_TCP, TCP_MAXSEG, &val as *const _ as *const _, 4);
-                mss_applied = rc == 0;
-            }
-        }
         // Keep unsent data in our own queues, where urgent frames can still overtake bulk ones.
         unsafe {
             let _ = setsockopt_raw(
@@ -53,14 +78,10 @@ pub fn tune_tcp_stream(stream: &TcpStream, mss: Option<u32>) -> SocketTuneReport
     #[cfg(not(target_os = "linux"))]
     let congestion_control = "os-default".to_string();
 
-    #[cfg(not(target_os = "linux"))]
-    let _ = mss;
-
     SocketTuneReport {
         nodelay,
         keepalive,
         congestion_control,
-        mss_applied,
     }
 }
 
@@ -128,8 +149,6 @@ type LibcCInt = i32;
 #[cfg(target_os = "linux")]
 const IPPROTO_TCP: i32 = 6;
 #[cfg(target_os = "linux")]
-const TCP_MAXSEG: i32 = 2;
-#[cfg(target_os = "linux")]
 const TCP_CONGESTION: i32 = 13;
 #[cfg(target_os = "linux")]
 const TCP_NOTSENT_LOWAT: i32 = 25;
@@ -196,6 +215,36 @@ impl SendQueue {
             (rc == 0).then(|| queued.max(0) as u64)
         }
         #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+        None
+    }
+}
+
+impl SendQueue {
+    /// Whether a packet larger than [`PacketSize::Small`] allows has arrived on this connection.
+    /// `None` where the platform does not report it.
+    pub fn got_large_packet(&self) -> Option<bool> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use std::os::fd::AsRawFd;
+            // Offset of `tcpi_rcv_mss` in the kernel's `struct tcp_info`.
+            const RCV_MSS: usize = 20;
+            let mut info = [0u8; RCV_MSS + 4];
+            let mut len = info.len() as libc::socklen_t;
+            // SAFETY: the descriptor is open for as long as `self`, and the kernel writes at most
+            // `len` bytes to a buffer of that size.
+            let rc = unsafe {
+                libc::getsockopt(
+                    self.0.as_raw_fd(),
+                    libc::IPPROTO_TCP,
+                    libc::TCP_INFO,
+                    info.as_mut_ptr().cast(),
+                    &mut len,
+                )
+            };
+            let largest = u32::from_ne_bytes(std::array::from_fn(|i| info[RCV_MSS + i]));
+            (rc == 0 && len as usize == info.len()).then_some(largest > SMALL_SEGMENT)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         None
     }
 }

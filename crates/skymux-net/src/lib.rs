@@ -21,7 +21,8 @@ pub use security::{
     constant_time_eq, normalize_peer_ip, rate_limit_key, PerIpRateLimiter, DEFAULT_MAX_TRACKED_IPS,
 };
 pub use socket::{
-    tcp_counters, tune_tcp_stream, HostCongestionControl, SendQueue, SocketTuneReport, TcpCounters,
+    connect, tcp_counters, tune_tcp_stream, HostCongestionControl, PacketSize, SendQueue,
+    SocketTuneReport, TcpCounters,
 };
 pub use tls::{
     build_client_tls_config, build_https_client_tls_config, build_https_server_tls_config,

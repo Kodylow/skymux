@@ -31,7 +31,6 @@ pub const DEFAULT_MAX_FRAMES_PER_SEC: u32 = 4096;
 pub struct RelayConfig {
     pub listen_addr: String,
     pub egress_policy: EgressPolicy,
-    pub mss: Option<u32>,
     pub dns_cache_ttl_secs: u64,
     pub dns_cache_max_entries: usize,
     pub priority_scheduling: bool,
@@ -90,7 +89,6 @@ impl Default for RelayConfig {
         Self {
             listen_addr: "0.0.0.0:8444".to_string(),
             egress_policy: EgressPolicy::default(),
-            mss: Some(1280),
             dns_cache_ttl_secs: 0,
             dns_cache_max_entries: DEFAULT_DNS_CACHE_MAX_ENTRIES,
             priority_scheduling: true,

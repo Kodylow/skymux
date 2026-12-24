@@ -71,7 +71,7 @@ impl CarrierPool {
                         if self.network_of(idx) == Network::Main {
                             self.activity.wait_online().await;
                         }
-                        self.dial_link(self.network_of(idx)).await
+                        self.dial_link(idx).await
                     };
                     tokio::select! {
                         res = dial => res,
@@ -179,7 +179,7 @@ impl CarrierPool {
                 continue;
             }
             let mut network = self.epoch_of(idx);
-            let dialing = self.dial_link(self.network_of(idx));
+            let dialing = self.dial_link(idx);
             tokio::pin!(dialing);
             let spare = tokio::select! {
                 res = &mut serving => {
