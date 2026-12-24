@@ -185,6 +185,15 @@ async fn plain_http_requests_on_one_connection_reach_their_own_hosts() {
     client.write_all(chunked.as_bytes()).await.unwrap();
     read_until(&mut client, "b /4 ").await;
     assert_eq!(accepted_b.load(Ordering::Relaxed), 2);
+
+    // One that doesn't wait for the answer before it could get another server's.
+    let mut client = proxied_client(&accel).await;
+    let both = [(port_a, "/5"), (port_b, "/6")]
+        .map(|(port, path)| format!("GET http://x.test:{port}{path} HTTP/1.1\r\n\r\n"));
+    client.write_all(both.concat().as_bytes()).await.unwrap();
+    let mut got = Vec::new();
+    assert!(client.read_to_end(&mut got).await.is_err(), "no reset");
+    assert_eq!(accepted_b.load(Ordering::Relaxed), 2);
 }
 
 #[tokio::test]

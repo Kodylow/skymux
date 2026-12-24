@@ -395,8 +395,7 @@ mod tests {
         let chosen = format!("GET http://{site}/ HTTP/1.1\r\n\r\n");
         let other = format!("GET http://localhost:{}/ HTTP/1.1\r\n\r\n", site.port());
 
-        // The second request must not follow the first one out.
-        let reply = through_proxy(&traffic, &format!("{chosen}{other}")).await;
+        let reply = through_proxy(&traffic, &chosen).await;
         assert_eq!(reply, "HTTP/1.1 204 No Content\r\n\r\n");
         let alone = through_proxy(&traffic, &other);
         if let Ok(reply) = tokio::time::timeout(Duration::from_secs(1), alone).await {
@@ -404,9 +403,10 @@ mod tests {
         }
     }
 
-    /// What a chosen site gets when an app sends `first` for it, then `later`. The site answers
-    /// `answer` in between, and keeps the connection although it was asked to close it.
-    async fn site_gets(first: &str, answer: &str, later: &str) -> String {
+    /// What a chosen site gets, and what the app gets, when it sends `first` for that site and then
+    /// `later`. The site answers `answer` in between. It keeps the connection although it was asked
+    /// to close it, and once it hears that nothing follows, it sends one more answer.
+    async fn talk_to_site(first: &str, answer: &str, later: &str) -> (String, String) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let site = listener.local_addr().unwrap();
         let direct = Arc::new(DirectAccelerator::new().allow_loopback());
@@ -434,34 +434,49 @@ mod tests {
         conn.write_all(answer.as_bytes()).await.unwrap();
         let mut reply = vec![0; answer.len()];
         app.read_exact(&mut reply).await.unwrap();
-        assert_eq!(reply, answer.as_bytes());
 
         app.write_all(later.as_bytes()).await.unwrap();
         app.shutdown().await.unwrap();
         conn.read_to_end(&mut got).await.unwrap();
-        String::from_utf8(got).unwrap()
+        // Fails if the connection is gone, as it should be when another request followed.
+        let _ = conn.write_all(b"one more").await;
+        drop(conn);
+        let _ = app.read_to_end(&mut reply).await;
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (text(got), text(reply))
     }
 
+    const KEPT: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    const UPGRADE: &str = "GET SITE/ HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n";
+
     #[tokio::test]
-    async fn a_site_that_keeps_the_connection_gets_no_request_for_another() {
+    async fn a_site_neither_gets_nor_answers_a_request_for_another() {
         let other = "GET http://other.example/account HTTP/1.1\r\nCookie: secret=1\r\n\r\n";
-        let kept = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
-        let upgrade = "GET SITE/ HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n";
         for first in [
             "GET SITE/ HTTP/1.1\r\n\r\n",
             "POST SITE/ HTTP/1.1\r\nContent-Length: 2\r\n\r\nhi",
             "POST SITE/ HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n",
-            upgrade,
+            UPGRADE,
         ] {
-            let got = site_gets(first, kept, other).await;
+            let (got, reply) = talk_to_site(first, KEPT, other).await;
             assert!(!got.contains("secret"), "{got}");
-            // The same when the app doesn't wait for the answer.
-            let got = site_gets(&format!("{first}{other}"), kept, "").await;
-            assert!(!got.contains("secret"), "{got}");
+            assert_eq!(reply, KEPT);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_app_that_only_stopped_sending_gets_the_whole_answer() {
+        // Some apps end a body with a line that they don't count.
+        for later in ["", "\r\n"] {
+            let first = "POST SITE/ HTTP/1.1\r\nContent-Length: 2\r\n\r\nhi";
+            let (got, reply) = talk_to_site(first, KEPT, later).await;
+            assert!(got.ends_with("\r\n\r\nhi"), "{got}");
+            assert_eq!(reply, format!("{KEPT}one more"));
         }
         let agreed = "HTTP/1.1 101 Switching Protocols\r\n\r\n";
-        let got = site_gets(upgrade, agreed, "more").await;
+        let (got, reply) = talk_to_site(UPGRADE, agreed, "more").await;
         assert!(got.ends_with("\r\n\r\nmore"), "{got}");
+        assert_eq!(reply, format!("{agreed}one more"));
     }
 
     async fn assert_online_with(pool: Arc<CarrierPool>) {

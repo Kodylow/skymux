@@ -3,7 +3,7 @@
 use super::accelerator::DirectAccelerator;
 use crate::app_stream::AppStream;
 use crate::proxy::http::dial;
-use crate::proxy::{read_proxy_head, HttpClient, OneRequest, PlainRequest, Route};
+use crate::proxy::{another_follows, read_proxy_head, HttpClient, OneRequest, PlainRequest, Route};
 use anyhow::Result;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -28,13 +28,22 @@ impl Route for DirectAccelerator {
         _host: &str,
         _port: u16,
     ) -> Result<()> {
-        let (local_rd, local_wr) = local.into_halves();
+        let (mut local_rd, mut local_wr) = local.into_halves();
         let (site_rd, site_wr) = conn.into_split();
         // Both sides finish on their own: an app may stop sending and still be receiving.
-        tokio::try_join!(
-            pump(early.chain(local_rd), site_wr, &self.bytes_tx),
-            pump(site_rd, local_wr, &self.bytes_rx),
-        )?;
+        let mut answered = false;
+        let ended = tokio::try_join!(
+            pump(early.chain(&mut local_rd), site_wr, &self.bytes_tx),
+            async {
+                pump(site_rd, &mut local_wr, &self.bytes_rx).await?;
+                answered = true;
+                Ok(())
+            },
+        );
+        if ended.is_err() && !answered {
+            S::reset(local_rd, local_wr);
+        }
+        ended?;
         Ok(())
     }
 
@@ -57,13 +66,23 @@ impl Route for DirectAccelerator {
                 tokio::pin!(responses);
                 let next = tokio::select! {
                     res = &mut responses => return Ok(res?),
-                    next = forward_requests(&mut client.reader, &mut site_wr, request, &self.bytes_tx) => next?,
+                    next = forward_requests(&mut client.reader, &mut site_wr, request, &self.bytes_tx) => next,
                 };
-                let Some(next) = next else {
-                    site_wr.shutdown().await?;
-                    return Ok(responses.await?);
-                };
-                next
+                match next {
+                    Ok(Some(next)) => Ok(next),
+                    Ok(None) => {
+                        site_wr.shutdown().await?;
+                        return Ok(responses.await?);
+                    }
+                    Err(e) => Err(e),
+                }
+            };
+            let next = match next {
+                Ok(next) => next,
+                Err(e) => {
+                    client.reset();
+                    return Err(e);
+                }
             };
             conn = dial(&self, &mut client, &next.host, next.port).await?;
             request = next;
@@ -93,10 +112,10 @@ async fn pump(
 }
 
 /// Send plain-HTTP requests to one server until the client finishes (`None`) or sends one that needs
-/// a connection of its own, mostly because it is for a different server. A client that waited for its response before sending that request has
-/// nothing left to receive from the old connection, so the caller can drop it. If the request
-/// was pipelined instead, this returns `None`: earlier responses still arrive, and the client
-/// retries the rest.
+/// a connection of its own, mostly because it is for a different server. A client that waited for its
+/// response before sending that request has nothing left to receive from the old connection, so the
+/// caller can drop it. If the request was pipelined instead, this fails, because the old server could
+/// answer in the new one's name. The client then repeats both.
 async fn forward_requests(
     reader: &mut BufReader<impl AsyncRead + Unpin>,
     upstream: &mut (impl AsyncWrite + Unpin),
@@ -123,7 +142,10 @@ async fn forward_requests(
         let next = PlainRequest::parse(&line, &headers)?;
         let same_server = (&next.host, next.port) == (&request.host, request.port);
         if !same_server || next.length().is_none() {
-            return Ok((!pipelined).then_some(next));
+            if pipelined {
+                return Err(another_follows().into());
+            }
+            return Ok(Some(next));
         }
         request = next;
     }

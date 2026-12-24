@@ -15,6 +15,6 @@ pub(crate) mod socks5;
 
 pub(crate) use accept::accept_loop;
 pub(crate) use head::read_proxy_head;
-pub(crate) use one_request::OneRequest;
+pub(crate) use one_request::{another_follows, OneRequest};
 pub(crate) use request::{HttpClient, PlainRequest};
 pub(crate) use route::Route;

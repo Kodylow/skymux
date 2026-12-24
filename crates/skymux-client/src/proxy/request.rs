@@ -1,6 +1,7 @@
 //! An app's connection to the HTTP proxy, and a plain `http://` request on it.
 
 use super::body::Rest;
+use crate::app_stream::AppStream;
 use anyhow::{anyhow, Result};
 use tokio::io::BufReader;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -13,6 +14,11 @@ pub(crate) struct HttpClient {
 }
 
 impl HttpClient {
+    /// Closes it with a reset, so that an answer cut short doesn't look complete.
+    pub(crate) fn reset(self) {
+        TcpStream::reset(self.reader.into_inner(), self.writer);
+    }
+
     /// The whole socket again, and the bytes read from it that nobody has used yet.
     pub(crate) fn into_parts(self) -> Result<(TcpStream, Vec<u8>)> {
         let early = self.reader.buffer().to_vec();

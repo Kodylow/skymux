@@ -51,7 +51,7 @@ async fn bytes_sent_with_the_request_head_are_not_lost() {
 }
 
 #[tokio::test]
-async fn a_site_that_keeps_the_connection_gets_no_request_for_another() {
+async fn a_site_neither_gets_nor_answers_a_request_for_another() {
     let (_tmp, pool) = start_test_pool("one-request", loopback_egress_policy()).await;
     let http_addr = free_addr().await;
     let listen = ClientListenConfig {
@@ -75,13 +75,19 @@ async fn a_site_that_keeps_the_connection_gets_no_request_for_another() {
 
     let other = b"GET http://other.example/ HTTP/1.1\r\nCookie: secret=1\r\n\r\n";
     client.write_all(other).await.unwrap();
-    let mut got = String::new();
-    tokio::time::timeout(Duration::from_secs(5), site.read_to_string(&mut got))
+    let mut got = Vec::new();
+    // The end may be a reset.
+    let _ = tokio::time::timeout(Duration::from_secs(5), site.read_to_end(&mut got))
         .await
-        .expect("the site hears that nothing follows")
-        .unwrap();
+        .expect("the site's connection ends");
+    let got = String::from_utf8(got).unwrap();
     assert!(
         got.starts_with("GET / ") && !got.contains("secret"),
         "{got}"
     );
+    let _ = site.write_all(b"one more").await;
+    drop(site);
+    let mut reply = Vec::new();
+    let _ = client.read_to_end(&mut reply).await;
+    assert_eq!(reply, b"", "the site answered for another");
 }

@@ -97,6 +97,7 @@ pub(super) async fn bridge_stream<S: AppStream>(
                     }
                     Err(_) => {
                         mux.send_rst();
+                        S::reset(l_rd, l_wr);
                         break;
                     }
                 }

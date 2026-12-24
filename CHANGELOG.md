@@ -75,9 +75,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Fixed
 
-- **A plain `http://` site can no longer get a request meant for another.** This could happen when an
-  app reused its connection to SkyMux's HTTP proxy, and the first site kept its own open although
-  SkyMux had asked it to close. The request's cookies went along. Sites on `https://` were not affected.
+- **A plain `http://` site can no longer get, or answer, a request meant for another.** This could
+  happen when an app reused its connection to SkyMux's HTTP proxy, and the first site kept its own open
+  although SkyMux had asked it to close. The request's cookies went along, and the app took what came
+  back for the other site's answer. Sites on `https://` were not affected.
 - The first page after turning SkyMux on, changing networks or waking up arrives a round trip sooner
   on computers with a hosted relay, about 0.6 s on a satellite. What the page sends first travels
   with the request that opens the tunnel.
