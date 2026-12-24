@@ -172,10 +172,11 @@ impl Questions {
         .await
     }
 
-    /// Note what became of a question. Does nothing if someone removed it meanwhile.
+    /// Note what became of a question. Does nothing if someone removed it meanwhile, or if it has
+    /// ended: a SkyMux that is just stopping can still write.
     pub(crate) async fn set(&self, id: QuestionId, state: State) -> io::Result<()> {
         self.change(move |list| {
-            if let Some(question) = list.iter_mut().find(|q| q.id == id) {
+            if let Some(question) = list.iter_mut().find(|q| q.id == id && q.state.is_open()) {
                 question.state = state;
             }
         })
