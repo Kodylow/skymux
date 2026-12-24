@@ -25,6 +25,9 @@ command-line options, the relay protocol or the C interface; a patch version won
   `SKYMUX_EXPRESS_PAGES=false` on Replit. A relay you already run keeps what it had.
 - The Chrome and Edge extension no longer guesses the next page while SkyMux adds mobile data to
   weak Wi-Fi, and neither does the browser in the Android app.
+- Pages and small requests wait less behind a large download when the relay is near (a round trip under
+  0.2 s, as on Starlink planes, home and cafe Wi-Fi). The download makes room at once instead of only
+  after a queue has shown.
 
 ### Fixed
 
@@ -32,15 +35,6 @@ command-line options, the relay protocol or the C interface; a patch version won
   of websites. It now goes by how long websites take, so the apps suggest Boost and Words first
   turns on.
 - Words first works from the first page after you turn SkyMux on.
-
-### Changed
-
-- Pages and small requests wait less behind a large download when the relay is near (a round trip under
-  0.2 s, as on Starlink planes, home and cafe Wi-Fi). The download makes room at once instead of only
-  after a queue has shown.
-
-### Fixed
-
 - The app and the relay could keep a processor busy for up to 0.3 s when a connection went quiet in the
   middle of a transfer.
 
