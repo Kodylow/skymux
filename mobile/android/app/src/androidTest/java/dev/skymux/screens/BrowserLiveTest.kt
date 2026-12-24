@@ -76,6 +76,14 @@ class BrowserLiveTest {
 
     @Test
     fun opensThePageItLoadedEarly() {
+        readAheadOnce()
+        // Again after closing the browser, with the app still running.
+        stopEngine()
+        startEngine()
+        readAheadOnce()
+    }
+
+    private fun readAheadOnce() {
         Log.i(TAG, "WebView ${WebViewCompat.getCurrentWebViewPackage(app)?.versionName}")
         assertTrue("this WebView can't read ahead", WebViewFeature.isFeatureSupported(WebViewFeature.PRERENDER_WITH_URL))
         startBrowser()
