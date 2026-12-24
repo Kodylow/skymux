@@ -254,6 +254,18 @@ impl Outbox {
         self.lock().lanes.get(lane).map_or(0, |l| l.in_flight)
     }
 
+    /// Bytes of streams kept until the other end acknowledges them.
+    pub fn memory(&self) -> usize {
+        self.lock().memory
+    }
+
+    /// Whether something went out at least `limit` ago and was not acknowledged since.
+    pub fn is_overdue(&self, limit: Duration) -> bool {
+        let st = self.lock();
+        let mut oldest = st.lanes.iter().filter_map(|l| l.sent.front());
+        oldest.any(|sent| sent.at.elapsed() >= limit)
+    }
+
     /// First messages that arrived sooner on their second carrier.
     pub fn rescued(&self) -> u64 {
         self.lock().rescued

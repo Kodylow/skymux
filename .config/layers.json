@@ -3,47 +3,204 @@
   "crates": {
     "skymux-proto": {
       "layer": "Contracts",
-      "modules": ["api", "express", "tuning", "checkup", "learning", "frame", "flow", "slots", "calls", "session"]
+      "modules": [
+        "api",
+        "express",
+        "tuning",
+        "checkup",
+        "learning",
+        "frame",
+        "flow",
+        "slots",
+        "calls",
+        "session"
+      ]
     },
     "skymux-net": {
       "layer": "Foundations",
-      "modules": ["egress", "http", "security", "signed", "lookup", "socket", "device_network", "tls", "crowd", "wifi", "radio", "pin", "attestation"]
+      "modules": [
+        "egress",
+        "http",
+        "security",
+        "signed",
+        "lookup",
+        "socket",
+        "device_network",
+        "tls",
+        "crowd",
+        "wifi",
+        "radio",
+        "pin",
+        "attestation"
+      ]
     },
     "skymux-core": {
       "layer": "Tunnels",
-      "modules": ["config", "metrics", "redaction", "ws_io", "activity", "tally", "stream", "carrier", "calls", "background", "pool"]
+      "modules": [
+        "config",
+        "metrics",
+        "redaction",
+        "ws_io",
+        "activity",
+        "tally",
+        "stream",
+        "carrier",
+        "calls",
+        "background",
+        "pool"
+      ]
     },
     "skymux-relay": {
       "layer": "Relay",
-      "modules": ["trusted_proxy", "config", "auth", "http", "app", "ws_io", "vsock", "origin", "dns", "edge", "bridge", "owner", "calls", "sisters", "session", "express", "sealed", "nitro", "detour", "stream", "carrier", "pairing", "device_token", "ws_http"]
+      "modules": [
+        "trusted_proxy",
+        "config",
+        "auth",
+        "http",
+        "app",
+        "ws_io",
+        "vsock",
+        "origin",
+        "owner",
+        "dns",
+        "edge",
+        "bridge",
+        "calls",
+        "sisters",
+        "room",
+        "session",
+        "express",
+        "sealed",
+        "nitro",
+        "detour",
+        "savings",
+        "stream",
+        "carrier",
+        "pairing",
+        "device_token",
+        "ws_http"
+      ]
     },
     "skymux-service": {
       "layer": "Features",
-      "modules": ["clock", "public_tls", "web", "db", "downloads", "reports", "learning", "billing", "passes", "service"]
+      "modules": [
+        "clock",
+        "public_tls",
+        "web",
+        "db",
+        "downloads",
+        "reports",
+        "learning",
+        "billing",
+        "passes",
+        "service"
+      ]
     },
     "skymux-client": {
       "layer": "Features",
-      "modules": ["auth", "app_stream", "names", "cache", "lan_share", "pac", "saved", "pack_list", "learning", "config", "proxy", "packing", "direct", "app_traffic", "probe", "ping", "recorder", "wifi_hop", "mode", "device_watch", "control", "engine", "doctor"]
+      "modules": [
+        "auth",
+        "app_stream",
+        "names",
+        "cache",
+        "lan_share",
+        "pac",
+        "saved",
+        "pack_list",
+        "learning",
+        "config",
+        "proxy",
+        "packing",
+        "direct",
+        "direct_sites",
+        "app_traffic",
+        "probe",
+        "ping",
+        "recorder",
+        "wifi_hop",
+        "mode",
+        "device_watch",
+        "control",
+        "engine",
+        "doctor"
+      ]
     },
     "skymux-tun": {
       "layer": "Whole device",
-      "modules": ["packet", "names", "dns", "tcp", "udp", "engine"]
+      "modules": [
+        "packet",
+        "names",
+        "dns",
+        "tcp",
+        "udp",
+        "engine"
+      ]
     },
     "skymux-home": {
       "layer": "Products",
-      "modules": ["args", "delay", "control", "network", "ping", "rate", "shaper", "state", "service", "run"]
+      "modules": [
+        "args",
+        "delay",
+        "control",
+        "network",
+        "ping",
+        "rate",
+        "shaper",
+        "state",
+        "service",
+        "run"
+      ]
     },
     "skymux-eval": {
       "layer": "Products",
-      "modules": ["lib", "children", "curl", "geo_sim", "origin_fixtures", "load", "perf", "bench", "ffi_check", "fake_enclave", "preview", "security_check", "wifi_fixture", "layers"]
+      "modules": [
+        "lib",
+        "children",
+        "curl",
+        "geo_sim",
+        "origin_fixtures",
+        "load",
+        "perf",
+        "bench",
+        "ffi_check",
+        "fake_enclave",
+        "preview",
+        "security_check",
+        "wifi_fixture",
+        "layers"
+      ]
     },
     "skymux-ffi": {
       "layer": "Products",
-      "modules": ["marshal", "config", "runtime", "job", "record", "fix", "pack", "abi"]
+      "modules": [
+        "marshal",
+        "config",
+        "runtime",
+        "job",
+        "record",
+        "fix",
+        "pack",
+        "abi"
+      ]
     },
     "skymux-cli": {
       "layer": "Products",
-      "modules": ["private_file", "secret", "args", "macos_proxy", "relay_http", "saved", "config", "listen_error", "pairing", "record", "whole_mac", "doctor", "connect", "fix"]
+      "modules": [
+        "private_file",
+        "secret",
+        "args",
+        "macos_proxy",
+        "relay_http",
+        "saved",
+        "config",
+        "listen_error",
+        "pairing",
+        "record",
+        "whole_mac",
+        "doctor",
+        "connect",
+        "fix"
+      ]
     }
   },
   "apps": {

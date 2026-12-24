@@ -3,7 +3,10 @@ use crate::detour::{self, Detours, Exit};
 use crate::dns::DnsCache;
 use crate::edge::check_allowed_addrs;
 use crate::origin::connect_first;
-use crate::session::RelayStream;
+use crate::owner::Owner;
+use crate::room::Place;
+use crate::savings::{Savings, SAVE_EVERY};
+use crate::session::{RelayStream, Session};
 use bytes::{Bytes, BytesMut};
 use skymux_net::tune_tcp_stream;
 use skymux_proto::express::SEALED_HOST;
@@ -45,17 +48,18 @@ async fn read_chunk(target: &ReadHalf<'_>, read_len: &mut usize) -> io::Result<B
 
 /// Connects a new stream to its destination and moves bytes until either end is done with it.
 pub(crate) async fn run_target_stream(
-    stream: Arc<RelayStream>,
-    host: String,
-    port: u16,
+    (session, stream): (Arc<Session>, Arc<RelayStream>),
+    (host, port): (String, u16),
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
+    owner: Owner,
+    room_for_savings: Place,
     detours: Detours,
 ) {
-    let own = connect_target(&host, port, &config, &dns_cache);
+    let own = connect_target(&host, port, &config, &dns_cache, &owner);
     let located = async {
         // The same lookup as the one in `own`, which is under way.
-        let _ = dns_cache.resolve(&host, port).await;
+        let _ = dns_cache.resolve_for(Some(&owner), &host, port).await;
     };
     let exit = match &detours {
         Detours::None => own.await.map(Exit::direct),
@@ -119,11 +123,27 @@ pub(crate) async fn run_target_stream(
     // Pump target -> carrier.
     let download = async {
         let mut read_len = MIN_READ_LEN;
+        let mut savings = Savings::new(room_for_savings);
         loop {
             // Reading only with room in the window leaves the excess with the origin, not in our
             // memory.
-            stream.send.ready().await;
-            match read_chunk(&t_rd, &mut read_len).await {
+            let ready = tokio::time::timeout(SAVE_EVERY, stream.send.ready()).await;
+            if ready.is_err() {
+                if session.is_away() && savings.make_room() {
+                    read_len = MAX_CHUNK_LEN;
+                    tokio::select! {
+                        biased;
+                        () = stream.send.ready() => {}
+                        read = read_chunk(&t_rd, &mut read_len) => savings.put(read),
+                    }
+                }
+                continue;
+            }
+            let chunk = match savings.take() {
+                Some(saved) => saved,
+                None => read_chunk(&t_rd, &mut read_len).await,
+            };
+            match chunk {
                 Ok(chunk) if chunk.is_empty() => {
                     stream.send.finish();
                     // Until then a carrier may still lose the last bytes.
@@ -157,16 +177,20 @@ async fn connect_target(
     port: u16,
     config: &RelayConfig,
     dns_cache: &DnsCache,
+    owner: &Owner,
 ) -> Option<TcpStream> {
     // The operator chose this address, so the policy for what devices may reach does not apply.
     if host == SEALED_HOST {
         let service = tokio::net::lookup_host(config.sealed_express.as_deref()?).await;
         return dial(&service.ok()?.collect::<Vec<_>>()).await;
     }
-    let addrs = tokio::time::timeout(Duration::from_secs(6), dns_cache.resolve(host, port))
-        .await
-        .ok()?
-        .ok()?;
+    let addrs = tokio::time::timeout(
+        Duration::from_secs(6),
+        dns_cache.resolve_for(Some(owner), host, port),
+    )
+    .await
+    .ok()?
+    .ok()?;
     // Enforce egress policy on every resolved address before dialing
     if check_allowed_addrs(&addrs, &config.egress_policy).is_err() {
         if !config.zero_knowledge {

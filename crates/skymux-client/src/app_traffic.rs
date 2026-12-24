@@ -2,9 +2,10 @@
 
 use crate::app_stream::AppStream;
 use crate::direct::DirectAccelerator;
+use crate::direct_sites::DirectSites;
 use crate::pac::SIGN_IN_HOSTS;
-use crate::proxy::{HttpClient, PlainRequest, Route};
-use anyhow::Result;
+use crate::proxy::{HttpClient, OneRequest, PlainRequest, Route};
+use anyhow::{anyhow, Result};
 use skymux_core::{CallFlow, CarrierPool, MuxStream};
 use skymux_net::EgressPolicy;
 use skymux_proto::calls::is_call_port;
@@ -28,12 +29,15 @@ const RELAY_RETRY_WAIT: Duration = Duration::from_millis(50);
 const RELAY_PORT: u16 = 443;
 const MAX_LEARNED: usize = 256;
 
-/// Carries app connections on a phone, where SkyMux handles every app and so must never leave them
-/// offline. What the relay can't carry, or can't carry right now, goes directly.
+/// Carries app connections. On a phone SkyMux handles every app and so must never leave them
+/// offline: what the relay can't carry, or can't carry right now, goes directly. Elsewhere only the
+/// sites that someone chose do, see [`only_chosen_go_direct`](Self::only_chosen_go_direct).
 pub struct AppTraffic {
     relay: Option<Arc<CarrierPool>>,
     direct: Arc<DirectAccelerator>,
     relay_takes_any_port: bool,
+    falls_back: bool,
+    chosen: Arc<DirectSites>,
     relay_down: AtomicBool,
     /// Hosts found to be on board after the relay could not reach them.
     learned: Mutex<HashSet<String>>,
@@ -55,6 +59,8 @@ impl AppTraffic {
             relay,
             direct,
             relay_takes_any_port: false,
+            falls_back: true,
+            chosen: Arc::new(DirectSites::none()),
             relay_down: AtomicBool::new(false),
             learned: Mutex::default(),
             calls: Mutex::default(),
@@ -63,6 +69,20 @@ impl AppTraffic {
 
     /// For a relay that allows every port. Only for tests, because relays don't say what they allow.
     pub fn relay_any_port(mut self) -> Self {
+        self.relay_takes_any_port = true;
+        self
+    }
+
+    /// Opens these sites without the relay.
+    pub fn with_direct_sites(mut self, sites: Arc<DirectSites>) -> Self {
+        self.chosen = sites;
+        self
+    }
+
+    /// Never connects directly by itself, only to the chosen sites. For computers, where a proxy
+    /// that quietly left the relay out would show sites an address that the person meant to hide.
+    pub fn only_chosen_go_direct(mut self) -> Self {
+        self.falls_back = false;
         self.relay_takes_any_port = true;
         self
     }
@@ -155,12 +175,20 @@ impl AppTraffic {
 pub(crate) enum AppConn {
     Relayed(MuxStream),
     Direct(TcpStream),
+    /// The same because the person chose this site. It ends when they change their mind.
+    Chosen(TcpStream),
 }
 
 impl Route for AppTraffic {
     type Conn = AppConn;
 
     async fn dial(self: &Arc<Self>, host: &str, port: u16) -> Result<AppConn> {
+        if self.relay.is_some() && self.chosen.contains(host) {
+            return Ok(AppConn::Chosen(self.direct.dial(host, port).await?));
+        }
+        if let Some(pool) = self.relay.as_ref().filter(|_| !self.falls_back) {
+            return Ok(AppConn::Relayed(pool.dial(host, port).await?));
+        }
         let relayed = (port == RELAY_PORT || self.relay_takes_any_port) && !self.goes_direct(host);
         if let Some(pool) = self.relay.as_ref().filter(|_| relayed) {
             let wait = if self.relay_down.load(Ordering::Relaxed) {
@@ -199,16 +227,26 @@ impl Route for AppTraffic {
                     app,
                     replied: replied.clone(),
                 };
-                let result = pool.clone().tunnel(app, early, stream, host, port).await;
-                if !replied.load(Ordering::Relaxed) {
+                let result = tokio::select! {
+                    result = pool.clone().tunnel(app, early, stream, host, port) => result,
+                    // Browsers keep connections, so without this the choice would seem to do nothing.
+                    () = self.chosen.until(host, true) => return Err(anyhow!("now goes directly")),
+                };
+                if self.falls_back && !replied.load(Ordering::Relaxed) {
                     self.check_if_on_board(host).await;
                 }
                 result
             }
             (AppConn::Direct(site), _) => {
-                let direct = self.direct.clone();
-                direct.tunnel(app, early, site, host, port).await
+                self.direct
+                    .clone()
+                    .tunnel(app, early, site, host, port)
+                    .await
             }
+            (AppConn::Chosen(site), _) => tokio::select! {
+                result = self.direct.clone().tunnel(app, early, site, host, port) => result,
+                () = self.chosen.until(host, false) => Err(anyhow!("now goes through the relay")),
+            },
             (AppConn::Relayed(_), None) => unreachable!("only a relay opens relayed connections"),
         }
     }
@@ -222,6 +260,13 @@ impl Route for AppTraffic {
         match (conn, &self.relay) {
             (AppConn::Relayed(stream), Some(pool)) => {
                 pool.clone().plain_http(client, request, stream).await
+            }
+            // The app's next request may be for a site that belongs on the relay.
+            (AppConn::Chosen(site), _) => {
+                let (host, port) = (request.host.clone(), request.port);
+                let (head, app) = OneRequest::new(client, request);
+                self.tunnel(app, head, AppConn::Chosen(site), &host, port)
+                    .await
             }
             (AppConn::Direct(site), _) => {
                 self.direct.clone().plain_http(client, request, site).await
@@ -317,9 +362,14 @@ mod tests {
         reply
     }
 
-    async fn assert_online_with_relay_at(relay: SocketAddr) {
-        let relay_addr = format!("ws://{relay}/mux");
-        let pool = CarrierPool::start_ws(PoolConfig {
+    async fn dead_relay() -> Arc<CarrierPool> {
+        let nobody = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        relay_at(nobody.local_addr().unwrap())
+    }
+
+    fn relay_at(address: SocketAddr) -> Arc<CarrierPool> {
+        let relay_addr = format!("ws://{address}/mux");
+        CarrierPool::start_ws(PoolConfig {
             relay_addr,
             server_name: "localhost".into(),
             num_carriers: 2,
@@ -333,7 +383,104 @@ mod tests {
             sister_of: None,
             relay_addr_file: None,
         })
-        .unwrap();
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn without_the_fallback_only_a_chosen_site_leaves_the_relay_out() {
+        let direct = Arc::new(DirectAccelerator::new().allow_loopback());
+        let sites = Arc::new(DirectSites::new(&["127.0.0.1"]).unwrap());
+        let traffic = AppTraffic::new(Some(dead_relay().await), direct);
+        let traffic = Arc::new(traffic.with_direct_sites(sites).only_chosen_go_direct());
+        let site = site().await;
+        let chosen = format!("GET http://{site}/ HTTP/1.1\r\n\r\n");
+        let other = format!("GET http://localhost:{}/ HTTP/1.1\r\n\r\n", site.port());
+
+        let reply = through_proxy(&traffic, &chosen).await;
+        assert_eq!(reply, "HTTP/1.1 204 No Content\r\n\r\n");
+        let alone = through_proxy(&traffic, &other);
+        if let Ok(reply) = tokio::time::timeout(Duration::from_secs(1), alone).await {
+            assert!(!reply.contains("204"), "{reply}");
+        }
+    }
+
+    /// What a chosen site gets, and what the app gets, when it sends `first` for that site and then
+    /// `later`. The site answers `answer` in between. It keeps the connection although it was asked
+    /// to close it, and once it hears that nothing follows, it sends one more answer.
+    async fn talk_to_site(first: &str, answer: &str, later: &str) -> (String, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = listener.local_addr().unwrap();
+        let direct = Arc::new(DirectAccelerator::new().allow_loopback());
+        let sites = Arc::new(DirectSites::new(&["127.0.0.1"]).unwrap());
+        let traffic = AppTraffic::new(Some(dead_relay().await), direct);
+        let traffic = Arc::new(traffic.with_direct_sites(sites).only_chosen_go_direct());
+
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut app = TcpStream::connect(proxy.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (proxy_side, _) = proxy.accept().await.unwrap();
+        tokio::spawn(handle_http(
+            proxy_side,
+            traffic,
+            None,
+            LocalPages::default(),
+        ));
+        let first = first.replace("SITE", &format!("http://{site}"));
+        app.write_all(first.as_bytes()).await.unwrap();
+        let (mut conn, _) = listener.accept().await.unwrap();
+        let mut got = vec![0; 4096];
+        let n = conn.read(&mut got).await.unwrap();
+        got.truncate(n);
+        conn.write_all(answer.as_bytes()).await.unwrap();
+        let mut reply = vec![0; answer.len()];
+        app.read_exact(&mut reply).await.unwrap();
+
+        app.write_all(later.as_bytes()).await.unwrap();
+        app.shutdown().await.unwrap();
+        conn.read_to_end(&mut got).await.unwrap();
+        // Fails if the connection is gone, as it should be when another request followed.
+        let _ = conn.write_all(b"one more").await;
+        drop(conn);
+        let _ = app.read_to_end(&mut reply).await;
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (text(got), text(reply))
+    }
+
+    const KEPT: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    const UPGRADE: &str = "GET SITE/ HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n";
+
+    #[tokio::test]
+    async fn a_site_neither_gets_nor_answers_a_request_for_another() {
+        let other = "GET http://other.example/account HTTP/1.1\r\nCookie: secret=1\r\n\r\n";
+        for first in [
+            "GET SITE/ HTTP/1.1\r\n\r\n",
+            "POST SITE/ HTTP/1.1\r\nContent-Length: 2\r\n\r\nhi",
+            "POST SITE/ HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n",
+            UPGRADE,
+        ] {
+            let (got, reply) = talk_to_site(first, KEPT, other).await;
+            assert!(!got.contains("secret"), "{got}");
+            assert_eq!(reply, KEPT);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_app_that_only_stopped_sending_gets_the_whole_answer() {
+        // Some apps end a body with a line that they don't count.
+        for later in ["", "\r\n"] {
+            let first = "POST SITE/ HTTP/1.1\r\nContent-Length: 2\r\n\r\nhi";
+            let (got, reply) = talk_to_site(first, KEPT, later).await;
+            assert!(got.ends_with("\r\n\r\nhi"), "{got}");
+            assert_eq!(reply, format!("{KEPT}one more"));
+        }
+        let agreed = "HTTP/1.1 101 Switching Protocols\r\n\r\n";
+        let (got, reply) = talk_to_site(UPGRADE, agreed, "more").await;
+        assert!(got.ends_with("\r\n\r\nmore"), "{got}");
+        assert_eq!(reply, format!("{agreed}one more"));
+    }
+
+    async fn assert_online_with(pool: Arc<CarrierPool>) {
         let direct = Arc::new(DirectAccelerator::new().allow_loopback());
         let relay_first = Arc::new(AppTraffic::new(Some(pool), direct).relay_any_port());
         let site = site().await;
@@ -349,10 +496,7 @@ mod tests {
 
     #[tokio::test]
     async fn apps_that_use_the_proxy_stay_online_without_the_relay() {
-        let nobody = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = nobody.local_addr().unwrap();
-        drop(nobody);
-        assert_online_with_relay_at(address).await;
+        assert_online_with(dead_relay().await).await;
     }
 
     /// The web server in front of a relay answers even while the relay is down.
@@ -367,7 +511,7 @@ mod tests {
                 let _ = tunnel.write_all(answer).await;
             }
         });
-        let online = assert_online_with_relay_at(address);
+        let online = assert_online_with(relay_at(address));
         tokio::time::timeout(Duration::from_secs(10), online)
             .await
             .expect("apps wait for a relay that is down");

@@ -28,12 +28,29 @@ SkyMux runs a small proxy on your device and keeps several encrypted connections
 | Other people's downloads keep the access point's queue full | A relay normally keeps little on the way, because that is best on links that lose data. In a full queue that would bring almost nothing. If answers take at least three times as long as usual for 1.5 seconds and hardly anything is lost, the relay competes for room like everyone else, until the queue is gone. This needs a relay on Linux that devices reach directly, not through another web server. |
 | The device's Wi-Fi radio naps while it waits for an answer | Just before an answer can arrive, and until it does, it sends an empty packet every 30 ms. That keeps the radio awake. The first router throws these packets away, so they never use the plane's internet. Direct Mode does this too. |
 
+### When the connection is gone for longer
+
+Satellites leave gaps, laptops sleep and Wi-Fi drops out. SkyMux and the relay keep what was open for 15 minutes. When many people are gone at once and the relay runs out of room, it lets go of some after the first minute.
+
+- **A download** continues where it stopped. Web servers give up on one in which nothing moves, some after a minute, so the relay keeps reading a little of it and saves that for you. Of 21 public download sites, 10 still had the download after 5 silent minutes, and all 21 when it was read that slowly (HTTP/1.1, from a GitHub machine, 2026-12-24). After 15 minutes it was 2 of 20 and 16 of 21. With HTTP/2, which browsers use for most sites, the browser itself limits how far ahead a site may send, so the site may still give up. The [browser extension](read-ahead.md#finish-downloads) covers those. The relay also can't do this for a website that it reaches through another relay.
+- **An upload** continues if the site is still waiting. Many servers wait only a minute. Nothing can keep them waiting longer, because there is nothing new to send them.
+- **A page or message** that waits for an answer fails after a minute, so that you or the app can try again.
+- **A connection that nobody is using**, such as one an app keeps open for notifications, stays.
+
 There are two kinds of relay connection:
 
 - **WebSocket** (`wss://`), signed in with a token. It looks like ordinary HTTPS on port 443 and works behind any web host.
 - **mTLS**, signed in with certificates you generate. It needs a server where you control the port.
 
 **A relay in several places.** Every trip goes through the relay, so a far one makes good connections slower. [Several relays](../deploy/README.md#several-places) work together. Your device measures the round trip to each and uses the nearest. It measures again when the network changes, when no relay answers, and every ten minutes while in use, because a plane changes the place where its signal comes to the ground. When a website is more than 30 ms from that relay, the relay asks the others to connect too, and the first to reach the website carries the connection.
+
+### Sites that turn the relay away
+
+Some sites refuse or test visitors who come from a data centre, which is where a relay runs. SkyMux doesn't hide that it is a relay and doesn't answer such tests for you. Instead you can open a site without the relay: in the menu of the Android browser, under "Sites without Boost" in Android's settings, or with `skymux connect --without-relay example.com`. The choice covers the site and its subdomains, in every app that SkyMux carries.
+
+That site then sees your own address, and the Wi-Fi's owner sees its name, as without SkyMux. It gets none of the relay's speed. Other sites that the page loads things from still go through the relay, so a test that another site runs may go on failing. Express pages, saved pages and the edge proxy always use the relay.
+
+SkyMux never adds a site by itself. The Mac and iPhone apps have no such list yet.
 
 ## Direct Mode
 

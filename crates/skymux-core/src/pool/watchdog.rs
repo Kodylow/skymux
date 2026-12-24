@@ -11,8 +11,12 @@ use crate::carrier::Carrier;
 use super::stall::{stall_limits, Stall};
 use super::state::CarrierPool;
 
-/// How long streams wait when there is no carrier. The relay gives up on them after as long.
-const CUT_OFF_LIMIT: Duration = Duration::from_secs(60);
+/// How long an app waits for an answer when there is no carrier. Then it hears that the connection
+/// is gone, so that it can try again or go another way.
+const ANSWER_LIMIT: Duration = Duration::from_secs(60);
+/// How long everything else waits: transfers, and connections that nobody is using. The relay gives
+/// up on them after as long.
+const CUT_OFF_LIMIT: Duration = Duration::from_secs(900);
 /// Hedged requests need two carriers that answer.
 const MIN_ANSWERING: usize = 2;
 /// Between pings on an extra network that nothing else is on.
@@ -171,18 +175,23 @@ impl CarrierPool {
         next
     }
 
-    /// End all streams after too long without any carrier. The relay does the same.
+    /// End streams after too long without any carrier.
     async fn give_up_when_cut_off(&self) {
         let connected = !self.carriers.read().await.is_empty();
         let mut since = self.cut_off_since.lock().await;
         if connected {
             *since = None;
-        } else if since.get_or_insert_with(Instant::now).elapsed() >= CUT_OFF_LIMIT {
+            return;
+        }
+        let cut_off = since.get_or_insert_with(Instant::now).elapsed();
+        if cut_off >= CUT_OFF_LIMIT {
             *since = None;
             drop(since);
             // Joining the old session would only be refused, a round trip or more later.
             self.start_new_session(self.session(), "cut off for too long")
                 .await;
+        } else if cut_off >= ANSWER_LIMIT {
+            self.streams.reset_waiting();
         }
     }
 
