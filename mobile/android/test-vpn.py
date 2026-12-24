@@ -86,6 +86,7 @@ class Screen:
             except (OSError, ValueError) as problem:
                 print(f"    the screen can't be read: {problem}")
             self.stop()
+        print(shell("logcat -d -t 400 | grep -iE 'AndroidRuntime|uiautomation|Screen|am_kill|lowmemory|sigkill' | cut -c1-240 | tail -60"))
         raise AssertionError("the screen can't be read")
 
     def stop(self):

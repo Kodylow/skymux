@@ -14,12 +14,13 @@ import org.json.JSONObject;
  * waits until nothing has moved for a second. This connects once, the way uiautomator does.
  */
 public final class Screen {
-    public static void main(String[] args) {
-        try {
-            answer();
-        } catch (Throwable problem) { // Android would kill the program without a word.
+    public static void main(String[] args) throws Exception {
+        // Android's own handler ends the program without a word.
+        Thread.setDefaultUncaughtExceptionHandler((thread, problem) -> {
             problem.printStackTrace();
-        }
+            System.exit(1);
+        });
+        answer();
         System.exit(0);
     }
 
