@@ -90,7 +90,7 @@ A normal page needs many round trips and hundreds of files, and each one crosses
 
 [Saved pages](#save-pages-for-the-flight) and [sealed Express](sealed-express.md) carry every picture inside the page instead: a saved page must work offline, and what a browser asks for would tell whoever counts bytes more about the page.
 
-Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address. Links inside an Express page open in Express too, and every page has a link to the full one. The relay must run with `--express-pages`, which is off by default.
+Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address. Links inside an Express page open in Express too, and every page has a link to the full one. The relay must offer it: the SkyMux server does, and so does a relay set up with [the install script](../deploy/README.md) on a server with 1 GB of memory. One that you start yourself needs `--express-pages`.
 
 - The relay can read the pages you open, save or [let SkyMux pack](#pack-before-a-flight) this way, and nothing else. It gets the address, your browser's name and your languages. It never gets cookies, so you see the page as if signed out.
 - An address that may hold a secret, such as a password reset link, opens directly and the relay never sees it. SkyMux recognizes these by field names and by long random text in the address, so it can miss one. Don't open private links in Express.

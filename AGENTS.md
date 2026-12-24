@@ -67,7 +67,8 @@ Also:
 
 - **Website encryption stays end to end** on the SOCKS5 and HTTP CONNECT proxies. The edge gateway,
   which can read what passes through it, stays opt-in through `--accel-listen`. Express pages, which
-  the relay can read too, stay opt-in on the relay (`--express-pages`) and for each page.
+  the relay can read too, stay opt-in for each page. The relay flag `--express-pages` is off by default; the hosted
+  server and new relays from `deploy/install.sh` set it.
 - **The relay refuses private destinations by default.** `EgressPolicy` blocks loopback, RFC 1918,
   CGNAT, link-local and metadata, IPv6 local ranges and IPv4-mapped IPv6, for tunnel opens and edge
   requests alike. Keep one definition of each security rule, in `skymux-net`.

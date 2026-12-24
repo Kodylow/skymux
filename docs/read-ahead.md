@@ -10,21 +10,26 @@ Unlike [Express pages](how-it-works.md#express-pages), the relay can't read the 
 
 It is not in the Chrome Web Store yet.
 
-1. Download this repository, or run `git clone https://github.com/Kodylow/skymux`.
+1. Download `skymux-read-ahead.zip` from the [latest release](https://github.com/Kodylow/skymux/releases/latest) and unzip it. Keep the folder: Chrome runs the extension from there.
 2. Open `chrome://extensions` (or `edge://extensions`) and turn on **Developer mode**.
-3. Choose **Load unpacked** and pick the `extension` folder.
-4. Start SkyMux with `skymux connect`. The extension waits until SkyMux is running.
+3. Choose **Load unpacked** and pick that folder.
+4. Turn on SkyMux, in the Mac app or with `skymux connect`. The extension waits until it is running.
 
 It needs Chrome or Edge 121 or newer on a computer. On Android, use [the browser in the SkyMux app](#on-android). Firefox can't show pages loaded this way.
 
-Chrome will say the extension can read your data on all websites. It needs that to find the links and the words on a page. It sends nothing anywhere: it talks only to SkyMux on your own computer, and only to ask whether SkyMux is running, and how busy and how slow the connection is. It keeps the addresses of pages you opened in memory until you close the browser, so that it doesn't load them again.
+Chrome will say the extension can read your data on all websites. It needs that to find the links and the words on a page. It sends nothing anywhere: it talks only to SkyMux on your own computer, and only to ask whether SkyMux is running, how busy and how slow the connection is, and whether it uses mobile data. It keeps the addresses of pages you opened in memory until you close the browser, so that it doesn't load them again.
 
 ## What it loads
 
 - At most 2 pages at a time, and only from the site you are on.
 - A "next page" link or the largest headline on the screen. Pointing at a link for a moment loads that one instead.
 - Only once this page has finished and the connection has gone quiet. A download or a video makes it wait.
+- Not while SkyMux [adds mobile data](two-networks.md) to weak Wi-Fi, because a wrong guess would cost some of it. Pointing at a link still works.
 - Not again on a site where 4 pages in a row went by with no right guess, until you restart the browser. Pointing at a link still works.
+
+## Open a page in Express
+
+With Boost on, the extension has a button that opens the page you are on [in Express](how-it-works.md#express-pages): the relay loads it on the ground and sends one small copy. **The relay can read that page**, so it is never done for you, and don't use it for private links. The button is there while SkyMux goes through a relay.
 
 ## Videos wait for you
 
