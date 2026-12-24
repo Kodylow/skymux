@@ -15,6 +15,17 @@ pub(crate) enum Owner {
     Session(u64),
 }
 
+impl Owner {
+    /// The same for everything one person does. Everyone with the operator's token counts as one.
+    pub(crate) fn person(&self) -> String {
+        match self {
+            Self::Pass(hash) => format!("pass:{hash}"),
+            Self::Device(id) => format!("device:{id}"),
+            Self::Session(_) => "operator".to_string(),
+        }
+    }
+}
+
 /// Connections one person can have to the sealed service: four pages, as with pages that the relay
 /// loads itself, the connection that waits for the next page, and one that is replacing it.
 const MAX_PER_OWNER: usize = 6;

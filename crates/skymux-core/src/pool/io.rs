@@ -95,8 +95,12 @@ impl CarrierPool {
                 }
                 if network == Network::Main {
                     let from_site = batch.iter().any(|f| reaches_site(f.frame_type));
-                    let round_trip = pool.streams.round_trip(network);
-                    pool.radio.expect_answer(round_trip, from_site);
+                    // Until it is known, take it for a satellite's.
+                    let rtt = pool
+                        .streams
+                        .main_rtt()
+                        .unwrap_or(Duration::from_millis(600));
+                    pool.radio.expect_answer(rtt, from_site);
                 }
                 let written: usize = batch.iter().map(|f| f.payload.len() + HEADER_LEN).sum();
                 pool.bytes_tx.fetch_add(written as u64, Ordering::Relaxed);
@@ -141,6 +145,9 @@ impl CarrierPool {
                         if let Ok(path) = CallPath::parse(&frame.payload) {
                             self.use_call_path(path).await;
                         }
+                    }
+                    FrameType::Lesson => {
+                        self.lessons.send_replace(frame.payload);
                     }
                     FrameType::SessionLost => {
                         self.start_new_session(join.session, "the relay restarted")

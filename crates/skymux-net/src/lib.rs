@@ -9,6 +9,7 @@ mod lookup;
 mod pin;
 mod radio;
 mod security;
+mod signed;
 mod socket;
 mod tls;
 mod wifi;
@@ -25,6 +26,7 @@ pub use radio::Radio;
 pub use security::{
     constant_time_eq, normalize_peer_ip, rate_limit_key, PerIpRateLimiter, DEFAULT_MAX_TRACKED_IPS,
 };
+pub use signed::{open_signed, AuthorKey, Signer};
 pub use socket::{
     connect, tcp_counters, tune_tcp_stream, HostCongestionControl, PacketSize, SendQueue,
     SocketTuneReport, TcpCounters,
