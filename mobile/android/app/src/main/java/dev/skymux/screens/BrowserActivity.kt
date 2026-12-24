@@ -72,7 +72,10 @@ class BrowserActivity : Page() {
     private val linkScript by lazy {
         ReadAhead.script(assets.open("links.js").bufferedReader().use { it.readText() })
     }
-    private val wordsScript by lazy { assets.open("words.js").bufferedReader().use { it.readText() } }
+    private val wordsScript by lazy {
+        // WebView can't be told "every https address", only "every address".
+        "if (location.protocol === 'https:') {\n${assets.open("words.js").bufferedReader().use { it.readText() }}\n}"
+    }
     private lateinit var address: EditText
     private var web: WebView? = null
     private var visible = false
@@ -290,7 +293,7 @@ class BrowserActivity : Page() {
         // In a world of its own, so the page and the script can't change each other's code.
         // From there its request also skips the site's service worker, which could answer with other words or ask twice.
         wordsFirst = if (!wanted) null else WebViewCompat.addJavaScriptOnEvent(
-            view, wordsScript, WebViewCompat.INJECTION_EVENT_DOCUMENT_START, setOf("https://*"),
+            view, wordsScript, WebViewCompat.INJECTION_EVENT_DOCUMENT_START, setOf("*"),
             WebViewCompat.getExecutionWorld(view, "skymux"),
         )
     }

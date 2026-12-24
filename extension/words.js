@@ -1,7 +1,7 @@
 // Shows what a page says while its styles and scripts are still on their way, then steps aside.
 // background.js, and BrowserActivity.kt in the Android app, turn this on only while SkyMux runs on a
-// slow connection. Everything here comes from
-// the reply the browser is receiving anyway: the site gets no extra request, and nothing is stored.
+// slow connection. Everything here comes from the reply the browser is receiving anyway: the site gets
+// no extra request, and nothing is stored.
 (() => {
   const root = document.documentElement;
   if (top !== self || !(root instanceof HTMLHtmlElement) || document.contentType !== "text/html" || document.body) return;
