@@ -25,6 +25,7 @@ public final class Screen {
     }
 
     private static void answer() throws Exception {
+        Looper.prepareMainLooper(); // Reading views needs one.
         HandlerThread thread = new HandlerThread("screen");
         thread.start();
         Object connection = Class.forName("android.app.UiAutomationConnection").getDeclaredConstructor().newInstance();
