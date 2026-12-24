@@ -115,6 +115,7 @@ impl DirectAccelerator {
             if let Some(ip) = queue.pop_front() {
                 let is_first = !raced;
                 raced = true;
+                self.sent();
                 attempts.spawn(async move {
                     let start = Instant::now();
                     let res = TcpStream::connect(SocketAddr::new(ip, port)).await;
@@ -166,6 +167,7 @@ impl DirectAccelerator {
                 return Err(anyhow!("{host}:{port} is this device; blocked"));
             }
             tune(&stream);
+            self.connected(&stream);
             {
                 let mut net = self.network();
                 if net.generation == generation {

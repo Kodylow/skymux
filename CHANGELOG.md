@@ -59,6 +59,12 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Faster
 
+- **Small requests wait less for a napping Wi-Fi radio.** To save power, a device's radio sleeps a
+  moment after the last packet, and an answer then waits at the access point for up to a tenth of a
+  second. SkyMux now keeps the radio awake while an answer is due. On a simulated fast satellite link,
+  with a radio that sleeps after 40 ms, a small request took 138 ms instead of 184, and 203 ms instead
+  of 327 in Direct Mode. The radio was on for 41% of the time instead of 31% during steady small
+  requests, so expect a little more battery use. No real phone was measured.
 - **Express pages load the pictures you can see first.** The relay sends pictures in the order it
   guesses you will see them, and what your browser asks for moves to the front. Before, small
   previews of all pictures came first, even of those in closed menus. On 23 real sites over simulated

@@ -3,9 +3,9 @@
 
 use super::measure::{in_order, millis};
 use super::targets::{PacketTarget, Plan, Targets};
+use crate::ping;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
-use socket2::{Domain, Protocol, Socket, Type};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,7 +99,7 @@ async fn run(
                     continue;
                 }
                 let seq = sent.len() as u32;
-                let packet = if is_ping { ping_request(run_id, seq) } else { stun_request(run_id, seq) };
+                let packet = if is_ping { ping::request(run_id, seq) } else { stun_request(run_id, seq) };
                 sent.push(Instant::now());
                 rtts.push(None);
                 // A send that fails because the Wi-Fi dropped is a lost packet like any other.
@@ -108,7 +108,7 @@ async fn run(
             received = socket.recv(&mut buf) => {
                 // Errors here are "unreachable" notices about earlier packets.
                 let Ok(n) = received else { continue };
-                let seq = if is_ping { ping_reply(run_id, &buf[..n]) } else { stun_reply(run_id, &buf[..n]) };
+                let seq = if is_ping { ping::reply(run_id, &buf[..n]) } else { stun_reply(run_id, &buf[..n]) };
                 if let Some(slot) = seq.and_then(|s| rtts.get_mut(s as usize)) {
                     let rtt = sent[seq.unwrap_or_default() as usize].elapsed();
                     slot.get_or_insert(millis(rtt));
@@ -156,13 +156,11 @@ async fn udp_to(host: &str, port: u16, timeout: Duration) -> io::Result<UdpSocke
     Ok(socket)
 }
 
-/// A ping socket, which Android, macOS and most Linux systems allow without special rights.
 async fn ping_to(host: &str, timeout: Duration) -> io::Result<UdpSocket> {
     let addr = resolve(host, 0, timeout).await?;
-    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::ICMPV4))?;
-    socket.set_nonblocking(true)?;
-    socket.connect(&addr.into())?;
-    UdpSocket::from_std(socket.into())
+    let socket = ping::socket()?;
+    socket.connect(addr).await?;
+    Ok(socket)
 }
 
 const STUN_COOKIE: [u8; 4] = 0x2112_A442u32.to_be_bytes();
@@ -183,37 +181,6 @@ fn stun_reply(run_id: [u8; 8], reply: &[u8]) -> Option<u32> {
         && reply.get(4..8)? == STUN_COOKIE
         && reply.get(8..16)? == run_id;
     ours.then_some(u32::from_be_bytes(reply.get(16..20)?.try_into().ok()?))
-}
-
-fn ping_request(run_id: [u8; 8], seq: u32) -> Vec<u8> {
-    let mut packet = [
-        &[8, 0, 0, 0, 0, 0][..],
-        &(seq as u16).to_be_bytes(),
-        &run_id,
-        &seq.to_be_bytes(),
-    ]
-    .concat();
-    let sum = packet
-        .chunks(2)
-        .map(|pair| u32::from(u16::from_be_bytes([pair[0], pair[1]])))
-        .sum::<u32>();
-    let folded = (sum & 0xffff) + (sum >> 16);
-    let checksum = !((folded & 0xffff) + (folded >> 16)) as u16;
-    packet[2..4].copy_from_slice(&checksum.to_be_bytes());
-    packet
-}
-
-fn ping_reply(run_id: [u8; 8], reply: &[u8]) -> Option<u32> {
-    // macOS hands over the IP header too.
-    let first = *reply.first()?;
-    let header = if first >> 4 == 4 {
-        usize::from(first & 0x0f) * 4
-    } else {
-        0
-    };
-    let icmp = reply.get(header..)?;
-    let ours = *icmp.first()? == 0 && icmp.get(8..16)? == run_id;
-    ours.then_some(u32::from_be_bytes(icmp.get(16..20)?.try_into().ok()?))
 }
 
 /// Asks for a QUIC version that doesn't exist. Every QUIC server answers with the ones it has, so

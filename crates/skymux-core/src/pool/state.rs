@@ -10,6 +10,7 @@ use anyhow::{anyhow, Result};
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
+use skymux_net::Radio;
 use skymux_proto::calls::CallPath;
 use skymux_proto::Network;
 use tokio::sync::{watch, Mutex, Notify, RwLock};
@@ -93,6 +94,7 @@ pub struct CarrierPool {
     /// The relay has answered a ping since the pool started or the network changed.
     pub(super) accepted: AtomicBool,
     pub(super) activity: Arc<Activity>,
+    pub(super) radio: Arc<Radio>,
     pub(super) events: Mutex<VecDeque<DiagnosticEvent>>,
     pub(super) ab_probes: Mutex<VecDeque<AbProbeRun>>,
 }

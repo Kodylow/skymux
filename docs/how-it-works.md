@@ -24,6 +24,7 @@ SkyMux runs a small proxy on your device and keeps several encrypted connections
 | A lost packet slows a download | Each download uses all relay connections at once, so a loss on one of them does not slow the others. |
 | A connection freezes silently | It checks each carrier every 750 ms while something is loading, and every 20 seconds when nothing is. If answers stop, what was on that carrier is sent again over the others, and a replacement is opened. Downloads and uploads continue from the last byte that arrived. |
 | A new request gets stuck | It sends the site's first encrypted message on two carriers and uses whichever answers first. |
+| The device's Wi-Fi radio naps while it waits for an answer | Just before an answer can arrive, and until it does, it sends an empty packet every 30 ms. That keeps the radio awake. The first router throws these packets away, so they never use the plane's internet. Direct Mode does this too. |
 
 There are two kinds of relay connection:
 

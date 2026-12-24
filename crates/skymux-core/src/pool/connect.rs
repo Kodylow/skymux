@@ -15,7 +15,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
-use skymux_net::{tune_tcp_stream, DeviceNetwork, SendQueue};
+use skymux_net::{tune_tcp_stream, DeviceNetwork, RadioNudge, SendQueue};
 use skymux_proto::api::SEALED_HEADER;
 use skymux_proto::Network;
 use tokio::io::BufReader;
@@ -173,6 +173,11 @@ impl CarrierPool {
             known.proven = true;
         }
         drop(known);
+        if network == Network::Main {
+            // Without it, answers may come a little later.
+            let nudge = RadioNudge::new(tcp.local_addr()?.ip(), addr.ip()).unwrap_or_default();
+            self.radio.set_network(nudge);
+        }
         let tune = tune_tcp_stream(&tcp, self.config.mss);
         let tcp = BufReader::with_capacity(SOCKET_READ_BUFFER, tcp);
         Ok((tcp, tune.congestion_control, t0))

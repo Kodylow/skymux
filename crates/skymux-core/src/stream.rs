@@ -72,6 +72,14 @@ impl StreamTable {
         self.min_rtt_ms[network as usize].store(u32::MAX, Ordering::Relaxed);
     }
 
+    /// The shortest there has been to the relay over `network`, or a satellite's until one is known.
+    pub(crate) fn round_trip(&self, network: Network) -> Duration {
+        match self.min_rtt_ms[network as usize].load(Ordering::Relaxed) {
+            u32::MAX => Duration::from_millis(600),
+            ms => Duration::from_millis(ms.into()),
+        }
+    }
+
     /// Of the slower network, because a stream waits for what is on it.
     fn min_rtt(&self) -> Duration {
         let known = self.min_rtt_ms.iter().map(|ms| ms.load(Ordering::Relaxed));

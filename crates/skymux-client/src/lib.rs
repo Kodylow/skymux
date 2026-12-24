@@ -13,10 +13,12 @@ pub mod mode;
 pub mod pac;
 mod pack_list;
 mod packing;
+mod ping;
 pub mod probe;
 mod proxy;
 pub mod recorder;
 pub mod saved;
+pub mod wifi_hop;
 
 pub use app_stream::AppStream;
 pub use app_traffic::{AppTraffic, Call};

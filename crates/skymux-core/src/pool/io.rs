@@ -17,6 +17,12 @@ use crate::stream::StreamEvent;
 
 use super::state::CarrierPool;
 
+/// Whether a website sees it, so that an answer takes longer than the relay's own.
+fn reaches_site(frame: FrameType) -> bool {
+    use FrameType::{Data, EdgeReq, ExpressReq, Fin, Open};
+    matches!(frame, Open | Data | Fin | EdgeReq | ExpressReq)
+}
+
 impl CarrierPool {
     pub(super) async fn run_carrier_io<S>(
         self: &Arc<Self>,
@@ -87,6 +93,11 @@ impl CarrierPool {
                 if write_frames(&mut wr, &batch).await.is_err() || wr.flush().await.is_err() {
                     break;
                 }
+                if network == Network::Main {
+                    let from_site = batch.iter().any(|f| reaches_site(f.frame_type));
+                    let round_trip = pool.streams.round_trip(network);
+                    pool.radio.expect_answer(round_trip, from_site);
+                }
                 let written: usize = batch.iter().map(|f| f.payload.len() + HEADER_LEN).sum();
                 pool.bytes_tx.fetch_add(written as u64, Ordering::Relaxed);
                 pool.count_use(network, written);
@@ -106,6 +117,9 @@ impl CarrierPool {
                 self.bytes_rx.fetch_add(n as u64, Ordering::Relaxed);
                 self.count_use(network, n);
                 unsettled += n;
+                if network == Network::Main {
+                    self.radio.used();
+                }
                 if unsettled >= MAX_CHUNK_LEN || !rd.has_buffered_frame() {
                     unsettled = 0;
                     c_rd.load.lock().await.last_rx = Instant::now();
