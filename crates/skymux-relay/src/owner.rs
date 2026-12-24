@@ -17,6 +17,19 @@ pub(crate) enum Owner {
     Sister,
 }
 
+impl Owner {
+    /// The same for everything one person does. Everyone with the operator's token counts as one.
+    /// `None` for a sister relay, which serves many people.
+    pub(crate) fn person(&self) -> Option<String> {
+        match self {
+            Self::Pass(hash) => Some(format!("pass:{hash}")),
+            Self::Device(id) => Some(format!("device:{id}")),
+            Self::Session(_) => Some("operator".to_string()),
+            Self::Sister => None,
+        }
+    }
+}
+
 /// Connections one person can have to the sealed service: four pages, as with pages that the relay
 /// loads itself, the connection that waits for the next page, and one that is replacing it.
 const MAX_PER_OWNER: usize = 6;

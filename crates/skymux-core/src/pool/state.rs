@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
+use bytes::Bytes;
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
@@ -101,6 +102,8 @@ pub struct CarrierPool {
     pub(super) extra_epoch: watch::Sender<u64>,
     /// Where `extra_used` turns the extra network off.
     pub(super) extra_limit: AtomicU64,
+    /// The newest one from the relay. Empty before the first.
+    pub(super) lessons: watch::Sender<Bytes>,
     pub(super) last_failure: LastFailure,
     /// The relay has answered a ping since the pool started or the network changed.
     pub(super) accepted: AtomicBool,
@@ -169,6 +172,7 @@ impl CarrierPool {
         }
         self.streams.reset_all();
         self.streams.outbox.repeat_call();
+        self.streams.outbox.repeat_tuning();
         self.record_event("session_lost", None, why).await;
     }
 

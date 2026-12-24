@@ -6,6 +6,7 @@ mod connect;
 mod extra;
 mod failure;
 mod io;
+mod learn;
 mod link;
 mod open;
 mod packets;

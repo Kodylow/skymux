@@ -13,7 +13,7 @@ mod secret;
 mod whole_mac;
 
 use anyhow::{anyhow, Context, Result};
-use args::{Cli, Cmd, RelayArgs, SealedBridgeArgs, SealedExpressArgs};
+use args::{Choice, Cli, Cmd, RelayArgs, SealedBridgeArgs, SealedExpressArgs};
 use clap::Parser;
 use config::{build_relay_config, resolve_relay_ws_listen, DEFAULT_CERT_RELAY_LISTEN};
 use macos_proxy::handle_macos_proxy;
@@ -137,10 +137,10 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
         config.trusted_proxies = TrustedProxies::from_env()?;
         let key = resolve_secret_value(None, args.sister_key_file.clone(), "sister-key")?;
         config.sister_key = key.map(|key| SisterKey::new(key, &token)).transpose()?;
-        (
-            listen,
-            run_ws_relay(prepare_express(config).await, token, Service::from_env()).await,
-        )
+        (listen, {
+            let service = Service::from_env(&token);
+            run_ws_relay(prepare_express(config).await, token, service).await
+        })
     };
     match served {
         Ok(()) => Ok(()),
@@ -211,6 +211,20 @@ async fn run(cmd: Cmd) -> Result<()> {
             } else {
                 println!("No relay was saved.");
             }
+        }
+        Cmd::Share { choice } => {
+            if let Some(choice) = choice {
+                saved::set_sharing(choice == Choice::On)?;
+            }
+            println!(
+                "Sharing is {}. {}",
+                if saved::shares() { "on" } else { "off" },
+                if choice.is_some() {
+                    "This counts from the next `skymux connect`."
+                } else {
+                    "Change it with `skymux share on` or `skymux share off`."
+                }
+            );
         }
         Cmd::Keygen { out_dir, sans } => {
             let backup = back_up_pki(&out_dir)?;
