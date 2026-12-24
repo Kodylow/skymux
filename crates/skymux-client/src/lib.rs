@@ -2,6 +2,7 @@
 
 pub mod app_stream;
 pub mod app_traffic;
+mod asking;
 pub mod auth;
 pub mod cache;
 pub mod config;
@@ -21,6 +22,7 @@ mod packing;
 mod ping;
 pub mod probe;
 mod proxy;
+mod questions;
 pub mod recorder;
 pub mod saved;
 pub mod wifi_hop;

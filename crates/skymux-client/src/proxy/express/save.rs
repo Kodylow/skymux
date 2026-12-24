@@ -5,6 +5,7 @@ use super::page::{looks_different, KnownPieces, Output, PageWriter};
 use super::receive::{receive_page, ExpressRoute};
 use crate::pack_list::Browser;
 use crate::saved::{PageKind, SavedPages, StoredPiece};
+use anyhow::Result;
 use skymux_proto::express::ExpressReply;
 use std::fmt;
 use std::sync::Arc;
@@ -14,7 +15,6 @@ use tokio::task::JoinSet;
 
 /// Time without anything new before giving up, longer than the relay takes to load a page.
 const GIVE_UP: Duration = Duration::from_secs(30);
-
 /// Saved pages to bring up to date at once. The relay works on 32 for everyone.
 const PARALLEL_UPDATES: usize = 3;
 
@@ -168,9 +168,8 @@ pub(super) async fn update_all(
     route: &ExpressRoute,
     saved: &SavedPages,
     browser: &Browser,
-) -> Result<(usize, usize), SaveError> {
-    let pages = on_disk(saved, SavedPages::list).await?;
-    let pages = pages.map_err(SaveError::Storage)?;
+) -> Result<(usize, usize)> {
+    let pages = on_disk(saved, |s| s.list()).await??;
     let all = pages.len();
     let slots = Arc::new(Semaphore::new(PARALLEL_UPDATES));
     let mut updates = JoinSet::new();

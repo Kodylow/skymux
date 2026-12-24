@@ -20,6 +20,17 @@ pub(super) fn read_choices(is_ticked: impl Fn(&str) -> bool) -> PackChoices {
     }
 }
 
+/// What someone reads after changing the choices.
+pub(super) fn saved_choices(choices: PackChoices) -> &'static str {
+    if choices.is_on {
+        "SkyMux packs whenever the connection is good and it is on."
+    } else if choices.next_pages {
+        "SkyMux loads the next pages while you read. It doesn't pack by itself."
+    } else {
+        "SkyMux loads no pages by itself. Pages it packed stay until you remove them."
+    }
+}
+
 pub(super) fn pack_section(status: &PackStatus, is_sealed: bool) -> String {
     let choices = &status.choices;
     let row = |name: &str, is_ticked: bool, label: &str, hint: &str| {

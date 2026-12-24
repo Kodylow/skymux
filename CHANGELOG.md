@@ -9,6 +9,13 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- Express can load the pages you are likely to open next while you read, so a tap opens them at once
+  instead of after a trip over the satellite. On computers, off until you turn it on, and it uses more
+  data. See [Load the next pages while you read](docs/how-it-works.md#load-the-next-pages-while-you-read).
+- Ask a question at `http://127.0.0.1:8080/ask`, and an AI model searches the web on the ground (test
+  version). Only the answer crosses the satellite, and it waits for you if the connection drops. Off
+  until whoever runs the relay gives it a key for Anthropic's API, and pays for the questions. See
+  [Answers](docs/answers.md).
 - Express can play videos as small copies that fit a link of 0.36 Mbps, where a page names its video
   file (test version). Off until whoever runs the relay gives it an encoder. See
   [Videos](docs/how-it-works.md#videos).

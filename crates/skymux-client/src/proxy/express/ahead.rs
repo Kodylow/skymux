@@ -81,6 +81,12 @@ impl NextPages {
         Turn(state.turn)
     }
 
+    /// The reader changed what may load, so stop, and forget what is here.
+    pub(super) fn clear(&self) {
+        self.turn();
+        lock(&self.0).pages.clear();
+    }
+
     /// The page at `address`, if it is here. It stays, because readers go back and forth.
     pub(super) fn get(&self, address: &str, browser: &Browser) -> Option<Arc<Vec<StoredPiece>>> {
         let mut state = lock(&self.0);

@@ -61,6 +61,9 @@ enum Cmd {
         #[arg(long)]
         allow_private: bool,
     },
+    /// Run a program on the far side of a recorded connection (Linux, as root)
+    #[cfg(target_os = "linux")]
+    Link(skymux_eval::recorded::Options),
     /// Attack a running relay and client, and check the security rules in the source
     SecurityCheck,
     /// Check that no code uses a layer above its own, and draw the layers
@@ -139,6 +142,11 @@ async fn main() -> Result<()> {
             config.egress_policy.allow_private = allow_private;
             config.egress_policy.allowed_ports = Some(vec![443]);
             run_sealed(config, Arc::new(enclave)).await
+        }
+        #[cfg(target_os = "linux")]
+        Cmd::Link(options) => {
+            let status = skymux_eval::recorded::run(options).await?;
+            std::process::exit(status.code().unwrap_or(1));
         }
         Cmd::SecurityCheck => skymux_eval::security_check::run_security_check().await,
         Cmd::Layers { out } => skymux_eval::layers::run(out.as_deref()),

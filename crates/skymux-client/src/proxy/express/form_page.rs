@@ -5,6 +5,16 @@ use super::page::{describe_age, escape, local_link, post_button};
 use super::send::ReceivedPages;
 use crate::saved::SavedPage;
 
+/// How the proxy's own pages look.
+pub(super) const STYLE: &str = include_str!("../express.css");
+
+/// What a form of ours, or the query of an address, holds under this name.
+pub(super) fn find_field(form: &[u8], field: &str) -> Option<String> {
+    url::form_urlencoded::parse(form)
+        .find(|(name, _)| name == field)
+        .map(|(_, value)| value.trim().to_string())
+}
+
 pub(super) fn open_button(href: &str, label: &str) -> String {
     let href = escape(href);
     format!("<p><a class=\"button\" href=\"{href}\">{label}</a></p>")
@@ -51,6 +61,7 @@ impl FormPage<'_> {
         // The address goes in last, so nothing in it is taken for a placeholder. Neither is
         // anything in the list, which holds titles.
         let html = include_str!("../express.html")
+            .replace("{style}", STYLE)
             .replace("{title}", self.title)
             .replace("{message}", &escape(self.message))
             .replace("{action}", &self.action)
@@ -59,16 +70,21 @@ impl FormPage<'_> {
         let (start, end) = html.split_once("{list}").unwrap_or((&html, ""));
         let start = start.replace("{url}", &escape(self.typed));
         let body = format!("{start}{}{end}", self.list);
-        // The browser names this page as the origin of its forms only under this referrer policy.
-        format!(
-            "HTTP/1.1 {}\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\n\
-             Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; \
-             base-uri 'none'; frame-ancestors 'none'\r\nReferrer-Policy: same-origin\r\n\
-             X-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            self.status,
-            body.len()
-        )
+        own_page(self.status, "", &body)
     }
+}
+
+/// `body` as a response with the rules that hold for all of the proxy's own pages. `more` holds
+/// whole header lines.
+pub(super) fn own_page(status: &str, more: &str, body: &str) -> String {
+    // The browser names this page as the origin of its forms only under this referrer policy.
+    format!(
+        "HTTP/1.1 {status}\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\n\
+         Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; \
+         base-uri 'none'; frame-ancestors 'none'\r\nReferrer-Policy: same-origin\r\n\
+         X-Content-Type-Options: nosniff\r\n{more}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
 }
 
 pub(super) fn saved_list(pages: &[SavedPage]) -> String {

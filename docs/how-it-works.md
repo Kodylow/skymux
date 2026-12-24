@@ -80,7 +80,9 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 
 **Edge mode is the exception.** An optional faster path (`--accel-listen` on the client, `--allow-edge-tls` on the relay) has the relay fetch pages itself, so the relay can read those requests and replies. It is off by default. `--allow-edge-tls` also lifts the port limit, lets the relay remember site addresses for 60 seconds, and allows logging of addresses. Use it only on a relay you run yourself.
 
-**Express pages are the other exception**: pages you open or save that way and, if you turn on packing, pages SkyMux picks by the rules you allow. See below.
+**Express pages are the other exception**: pages you open or save that way and, if you turn on packing or loading the next pages, pages SkyMux picks by the rules you allow. See below.
+
+**[Answers](answers.md) are the third exception**, off by default: the relay reads the questions you ask that way, and so does the AI company that answers them.
 
 ## Express pages
 
@@ -90,7 +92,7 @@ A normal page needs many round trips and hundreds of files, and each one crosses
 
 Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address. Links inside an Express page open in Express too, and every page has a link to the full one. The relay must run with `--express-pages`, which is off by default.
 
-- The relay can read the pages you open, save or [let SkyMux pack](#pack-before-a-flight) this way, and nothing else. It gets the address, your browser's name and your languages. It never gets cookies, so you see the page as if signed out.
+- The relay can read the pages you open, save, or let SkyMux [pack](#pack-before-a-flight) or [load while you read](#load-the-next-pages-while-you-read) this way, and nothing else. It gets the address, your browser's name and your languages. It never gets cookies, so you see the page as if signed out.
 - An address that may hold a secret, such as a password reset link, opens directly and the relay never sees it. SkyMux recognizes these by field names and by long random text in the address, so it can miss one. Don't open private links in Express.
 - If the local proxy has a password, as it does with `--lan-share`, Express pages do not open.
 - Scripts never run on your device. If a page shows little without them, the relay can run them first and send you the result. That needs a browser on the relay: see [Self-hosting](self-hosting.md#pages-that-need-scripts). Without one, such a page opens directly.
@@ -112,6 +114,17 @@ This is a test version, and off unless [the relay has an encoder](self-hosting.m
 A [test version](sealed-express.md) loads these pages inside a sealed part of a server, where not even its owner can read them.
 
 The next page of a site usually repeats much of the last one. SkyMux remembers pieces of recent Express pages for up to an hour, in memory only, and tells the relay which of them it has, as short fingerprints. The relay skips those and keeps nothing itself. This is off for [sealed Express](sealed-express.md), where a smaller page would show that someone had been on the site before.
+
+### Load the next pages while you read
+
+Over a satellite, a tap waits at least half a second for the page to come down. On a computer, SkyMux can load the pages you are likely to open next while you still read. It is off until you turn on **Load the next pages while I read** on the Express page.
+
+- **What it loads:** up to 6 pages that the one you are on links to, from the same site only, by the same rules as [packing](#pack-before-a-flight). Opening a page stops what still loads for the last one.
+- **Who sees it:** the relay can read these pages, and the site sees them loaded, whether or not you open them.
+- **What it costs:** more data, usually several times as much as the pages you read. SkyMux waits on an iPhone's hotspot, unless you allow **Use a phone's mobile data too**. Other hotspots look like Wi-Fi.
+- **What is kept:** up to 16 MB, in memory only. After five minutes a tap loads the page again. Pages load signed out, like every Express page.
+
+This is off for [sealed Express](sealed-express.md), where the sizes of those pages would say something about the one you read.
 
 ### Save pages for the flight
 

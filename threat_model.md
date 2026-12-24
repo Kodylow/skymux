@@ -323,6 +323,16 @@ website can choose which of its own pages are packed, within 12 per page and the
 size. On a phone, another app could ask for a page to be loaded later, as it could already ask for one
 to be saved; the choices, the list and the space used are shown only in the SkyMux app.
 
+On a computer, a reader can also let the client load up to 6 pages that the open one links to, while
+they read. This is off until they turn it on, and never happens with sealed Express, where the sizes
+of those pages would tell more about the open one. The relay can read them, and learns from what
+follows which of them the reader did not open at once: a page that is on the device opens without a
+request. The site sees a visit to each from the relay, without cookies, and someone who counts bytes
+on the way sees more of them. The links pass the same checks as those that packing follows, so the
+same limits hold: words can miss a link that does something, and a website can choose which of its
+own pages are loaded. The client reads the choice again before each page, and drops the pages when
+the choices change. They stay in memory, at most 16 MB, and a tap after five minutes loads anew.
+
 The client also keeps pieces of recent Express pages, in memory only and for up to an hour, and
 names them to the relay when the next page of the same site is opened. The relay stores nothing for
 this. Someone who takes over a running relay can still learn from the names which pages of that site
@@ -331,6 +341,44 @@ id of its request, so a site cannot prepare a piece that takes the place of anot
 Another app on the device could guess from the loading time that a site was visited within the hour,
 and so might a website that opens the local address in a new window. Sealed Express names no
 pieces, because the size of the answer would show a repeat visit to whoever carries it.
+
+#### Answers
+
+With `--answers-key-file` or `SKYMUX_ANSWERS_KEY`, off by default, the relay has an AI model answer
+questions (`skymux-relay`'s `ask`). Only what someone types on the local `/ask` page goes this way.
+
+- **Who reads it.** The relay and Anthropic read the question and the answer, and whoever runs
+  Anthropic's search gets the search words. Websites hear nothing from the relay or the device. The
+  relay writes neither to disk nor to its log, which counts only tokens and searches. It keeps an
+  answer in memory until the device has it, for a day at most. Anthropic keeps requests under its own
+  rules: 30 days for the default model. The device keeps its last 50 questions beside the saved pages,
+  readable only by their owner.
+- **Web pages are untrusted input to the model.** One can try to give it orders. The model has a
+  single tool, searching, and it cannot open an address, sign in, send or buy anything, and it is
+  given no secret. So a page can make an answer wrong, and no more than that. It could also make the
+  model search for words of the question, which the search company has already. A page written to
+  mislead can still win, so each answer says that it is AI and links to its sources.
+- **What comes back is text.** The device escapes all of it. Links come only from the citations of the
+  search, must be `http` or `https`, and open in Express. The relay removes characters that hide or
+  reorder text.
+- **Money.** Every question costs the relay's owner. A day has a limit for everyone, and one person
+  with a pass or a paired device gets a quarter of it. The operator's own token has no share of its
+  own, so whoever holds it can use up the day. The counts start again when the relay does. The
+  spend limit in Anthropic's console is the one that always holds.
+- **Asking twice.** The device chooses a random id for each question and repeats it after a lost
+  connection, so the relay does not pay again unless it restarted. An answer goes only to the person
+  who asked. The device sends a question only to the relay it was asked on, and gives up a day after
+  the relay got it, because the relay forgets the answer then.
+- **Other apps on a phone** can use the local page and write any `Origin`, so they can ask in the
+  person's name and at the owner's cost. At most five questions are open at once, and the relay's
+  daily limits hold. Such an app can't read or push out the person's open questions without their
+  random ids.
+- **One person** gets two of the eight places for questions being answered at once.
+- **The key** goes only to an `https` address or to this computer, and is not logged.
+- Something that looks like an email address or a card number is not sent. That is a help and not a
+  guarantee: the page says who can read a question. With a sealed Express server nothing is sent.
+
+Untested: the real API. Every test uses a stand-in.
 
 ### Elevation of Privilege / SSRF
 

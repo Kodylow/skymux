@@ -63,7 +63,7 @@ pub enum FrameType {
     /// `Ack` for a silent carrier, sent on another one: nothing arrives there any more, so the
     /// other end should not use it until it hears from it.
     LaneStalled = 17,
-    /// Asks for an Express page. See [`crate::express`].
+    /// Asks for an Express page or an answer. See [`crate::express`] and [`crate::ask`].
     ExpressReq = 18,
     /// Bytes without a meaning, sent to find out how fast the link is.
     Padding = 19,

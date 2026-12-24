@@ -10,6 +10,7 @@
 
 mod address;
 mod ahead;
+mod ask;
 mod find;
 mod form_page;
 mod links;
@@ -24,19 +25,21 @@ mod send;
 mod watch;
 
 use crate::pack_list::{pack_status, public_site, remove_packed, remove_page, Browser, PackList};
+use crate::questions::Questions;
 use crate::saved::{PageKind, SavedPage, SavedPages, StoredPiece};
 use address::{read_address, relay_address, Address};
 pub(crate) use ahead::NextPages;
 use ahead::{Reader, Turn};
 use anyhow::Result;
+use ask::QuestionPages;
 use form_page::{
-    ask_to_save, describe_received, open_button, receive_section, saved_list, search_button,
-    FormPage,
+    ask_to_save, describe_received, find_field, open_button, receive_section, saved_list,
+    search_button, FormPage,
 };
 pub(crate) use links::{story_links, take_turns};
-use pack_page::{later_list, pack_section, read_choices};
+use pack_page::{later_list, pack_section, read_choices, saved_choices};
 use page::{live_bar, local_link, notice, page_head, post_button, saved_bar, send_stored};
-use page::{unchecked_head, KnownPieces, Output, PageWriter};
+use page::{redirect, unchecked_head, KnownPieces, Output, PageWriter};
 pub(crate) use pictures::Pictures;
 pub(crate) use receive::ExpressRoute;
 use receive::{receive_page, serve_picture};
@@ -93,6 +96,8 @@ pub(super) fn is_for_us(target: &str, headers: &[String], local: SocketAddr) -> 
         "/unchecked",
         "/watch",
         "/video",
+        "/ask",
+        "/unask",
     ];
     if !ours.contains(&path) {
         return false;
@@ -124,16 +129,14 @@ fn full_page_button(url: &Url) -> String {
     open_button(url.as_str(), "Open the full page")
 }
 
-fn redirect(to: &Url) -> String {
-    format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-}
-
 /// What answers requests for the local proxy's own address.
 #[derive(Clone, Default)]
 pub(crate) struct LocalPages {
     /// The way to the relay, if SkyMux is using one.
     pub(crate) route: Option<ExpressRoute>,
     pub(crate) saved: Option<SavedPages>,
+    /// Kept where the saved pages are.
+    pub(crate) questions: Option<Questions>,
     pub(crate) recent: RecentPages,
     pub(crate) next: NextPages,
     pub(crate) pictures: Arc<Pictures>,
@@ -149,12 +152,6 @@ pub(super) struct LocalRequest<'a> {
     pub(super) headers: &'a [String],
     /// Part of the body that has been read already.
     pub(super) early: Vec<u8>,
-}
-
-fn find_field(form: &[u8], field: &str) -> Option<String> {
-    url::form_urlencoded::parse(form)
-        .find(|(name, _)| name == field)
-        .map(|(_, value)| value.trim().to_string())
 }
 
 fn find_url(form: &[u8]) -> String {
@@ -216,6 +213,20 @@ impl LocalPages {
         }
         let answer = if !matches!(dest, "" | "document") {
             None
+        } else if matches!(path, "/ask" | "/unask") {
+            let pages = self.questions.as_ref().map(|questions| QuestionPages {
+                questions,
+                has_relay: self.route.is_some(),
+                is_sealed: self.is_sealed(),
+            });
+            match pages {
+                None => None,
+                Some(pages) if request.method == "GET" => pages.show(path, query).await?,
+                Some(pages) => match read_form(&mut local, &request, MAX_FORM_BYTES).await? {
+                    Some(form) => pages.change(path, &form).await?,
+                    None => None,
+                },
+            }
         } else if request.method == "GET" {
             let typed = find_url(query.as_bytes());
             match path {
@@ -517,12 +528,8 @@ impl LocalPages {
                 let choices = read_choices(|name| find_field(form, name).is_some());
                 self.change_list(saved, browser, move |list| list.choose(choices))
                     .await?;
-                let message = if choices.is_on {
-                    "SkyMux packs whenever the connection is good and it is on."
-                } else {
-                    "SkyMux no longer packs by itself. Pages it packed stay until you remove them."
-                };
-                self.home("Choices saved", message).await
+                self.next.clear();
+                self.home("Choices saved", saved_choices(choices)).await
             }
             ("/receive", _) if saved.is_listed() => {
                 let Some(file) = file_in_form(form).map(<[u8]>::to_vec) else {
