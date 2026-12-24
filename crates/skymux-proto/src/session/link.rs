@@ -41,6 +41,8 @@ const CALL_STEP: f64 = 0.05;
 const PACE: f64 = 1.6;
 /// How much may go out at once then.
 const PACE_BURST: Duration = Duration::from_millis(25);
+/// Longest that pacing holds a piece back, and that a report may be late.
+const MAX_WAIT: Duration = Duration::from_secs(1);
 /// How much data may go out at once during a call. The rest is spread over time, because a burst
 /// makes the call wait even while the link is not full.
 const CALL_BURST: Duration = Duration::from_millis(10);
@@ -281,8 +283,10 @@ impl Link {
         let gain = if self.call { self.gain } else { PACE };
         let rate = self.rate() * gain;
         if self.paces() && rate > 0.0 {
-            let takes = Duration::from_secs_f64(bytes as f64 / rate);
-            self.carried_at = self.carried_at.max(now) + takes;
+            // The other end's clock can make the speed anything.
+            let longest = MAX_WAIT.as_secs_f64();
+            let takes = Duration::from_secs_f64((bytes as f64 / rate).min(longest));
+            self.carried_at = (self.carried_at.max(now) + takes).min(now + MAX_WAIT);
         }
     }
 
@@ -549,9 +553,11 @@ impl Link {
     }
 
     fn round_took(&self, now: Instant) -> Duration {
+        let here = now - self.round_start;
         match (self.round_there, self.newest_there) {
-            (Some(began), Some(newest)) => newest - began,
-            _ => now - self.round_start,
+            // The round looks shorter here if the report before it was late, but not by this much.
+            (Some(began), Some(newest)) => (newest - began).min(here + MAX_WAIT),
+            _ => here,
         }
     }
 
@@ -703,5 +709,39 @@ impl Link {
         }
         let share = self.bulk_limit() as f64 * self.tuning.get(Setting::PageShare);
         (share as usize).max(self.bulk_limit() + 2 * MIN_PIECE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wrong_clock_stops_nothing() {
+        let mut link = Link::new(Instant::now());
+        let mut ids = crate::slots::Slots::default();
+        let mut lane = Lane::new(0, crate::frame::Network::Main, Instant::now());
+        link.starting = false;
+        for jump in 1..=8 {
+            let now = Instant::now();
+            lane.sending(ids.insert(()), 1000, link.sending(now), now);
+            tokio::time::advance(Duration::from_millis(50)).await;
+            link.round_full = true;
+            let acked = Acked {
+                lane: 0,
+                sent: lane.sent.pop_front().unwrap(),
+                rtt: Duration::from_millis(50),
+                clock: Some(Duration::from_micros(u64::MAX / 8 * jump)),
+                oldest_at: now,
+                bytes: 1000,
+                in_flight: 0,
+                lanes: 8,
+            };
+            link.acknowledged(&acked, Instant::now());
+        }
+        let now = Instant::now();
+        (0..100_000).for_each(|_| link.sends_piece(MIN_PIECE, now));
+        assert!(link.paces());
+        assert!(link.next_piece_at() <= Some(now + MAX_WAIT));
     }
 }

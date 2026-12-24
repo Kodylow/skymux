@@ -136,7 +136,7 @@ impl Outbox {
 
     /// The other end gave up on a carrier after receiving `count` frames on it.
     pub fn lane_closed(&self, lane: u32, count: u64) {
-        self.received(lane, count, None);
+        self.lock().received(lane, count, None, Instant::now());
         self.lock().lose_lane(lane);
     }
 
@@ -158,7 +158,7 @@ impl Outbox {
 
     /// The other end received `count` frames on a carrier and then heard nothing for too long.
     pub fn lane_stalled(&self, lane: u32, count: u64) {
-        self.received(lane, count, None);
+        self.lock().received(lane, count, None, Instant::now());
         let mut st = self.lock();
         if let Some(l) = st.lanes.get_mut(lane) {
             l.stalled = true;
@@ -311,53 +311,14 @@ impl Outbox {
     /// The other end sent an `Ack`.
     pub fn acknowledge(&self, frame: &Frame) {
         let (clock, arrived) = frame.arrived();
+        let now = Instant::now();
+        // Locked once, because one report can name hundreds of carriers.
+        let mut st = self.lock();
         for Arrived { lane, count, held } in arrived {
             // What it says about when is worth nothing without the clock.
             let at = clock.map(|clock| (held, clock.saturating_sub(held)));
-            self.received(lane, count, at);
+            st.received(lane, count, at, now);
         }
-    }
-
-    /// The other end received `count` frames on `lane` so far. `at` tells how long the last one has
-    /// waited for this report, and when it arrived on the other end's clock.
-    fn received(&self, lane: u32, count: u64, at: Option<(Duration, Duration)>) {
-        let now = Instant::now();
-        let mut st = self.lock();
-        let st = &mut *st;
-        let Some(l) = st.lanes.get_mut(lane) else {
-            return;
-        };
-        let newly = count.saturating_sub(l.acked).min(l.sent.len() as u64) as usize;
-        if newly == 0 {
-            return;
-        }
-        l.acked += newly as u64;
-        let last = l.sent[newly - 1];
-        let oldest_at = l.sent[0].at;
-        l.sample_rtt(now - last.at);
-        // Taken out meanwhile, because delivering a frame changes other carriers.
-        let mut sent = std::mem::take(&mut l.sent);
-        let bytes = sent.drain(..newly).map(|s| st.deliver(s.id, lane)).sum();
-        let l = st.lanes.get_mut(lane).expect("looked up above");
-        let network = l.network;
-        l.sent = sent;
-        l.time_oldest();
-        l.delivered(bytes, now);
-        let link = &mut st.networks.get_mut(network).link;
-        let acked = Acked {
-            lane,
-            sent: last,
-            rtt: (now - last.at).saturating_sub(at.map_or(Duration::ZERO, |(held, _)| held)),
-            clock: at.map(|(_, clock)| clock),
-            oldest_at,
-            bytes,
-            in_flight: st.lanes.occupied(network, link, now),
-            lanes: st.lanes.count(network),
-        };
-        link.acknowledged(&acked, now);
-        st.probe_again(network);
-        // Large transfers may have waited for this.
-        st.wake(1);
     }
 
     /// Waits for the next frames to write on `lane` and adds them to `out`. Returns false once the
@@ -580,5 +541,46 @@ impl SendHalf {
 impl Drop for SendHalf {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+impl State {
+    /// The other end received `count` frames on `lane` so far. `at` tells how long the last one has
+    /// waited for this report, and when it arrived on the other end's clock.
+    fn received(&mut self, lane: u32, count: u64, at: Option<(Duration, Duration)>, now: Instant) {
+        let Some(l) = self.lanes.get_mut(lane) else {
+            return;
+        };
+        let newly = count.saturating_sub(l.acked).min(l.sent.len() as u64) as usize;
+        if newly == 0 {
+            return;
+        }
+        l.acked += newly as u64;
+        let last = l.sent[newly - 1];
+        let oldest_at = l.sent[0].at;
+        l.sample_rtt(now - last.at);
+        // Taken out meanwhile, because delivering a frame changes other carriers.
+        let mut sent = std::mem::take(&mut l.sent);
+        let bytes = sent.drain(..newly).map(|s| self.deliver(s.id, lane)).sum();
+        let l = self.lanes.get_mut(lane).expect("looked up above");
+        let network = l.network;
+        l.sent = sent;
+        l.time_oldest();
+        l.delivered(bytes, now);
+        let link = &mut self.networks.get_mut(network).link;
+        let acked = Acked {
+            lane,
+            sent: last,
+            rtt: (now - last.at).saturating_sub(at.map_or(Duration::ZERO, |(held, _)| held)),
+            clock: at.map(|(_, clock)| clock),
+            oldest_at,
+            bytes,
+            in_flight: self.lanes.occupied(network, link, now),
+            lanes: self.lanes.count(network),
+        };
+        link.acknowledged(&acked, now);
+        self.probe_again(network);
+        // Large transfers may have waited for this.
+        self.wake(1);
     }
 }
