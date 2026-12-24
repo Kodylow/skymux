@@ -8,7 +8,11 @@ use tokio::process::Command;
 
 /// Arguments for the supervised relay. The auth token is deliberately not among them: any
 /// local user can read a process's arguments, so it travels in the environment instead.
-pub(crate) fn build_relay_args(port: u16, allow_edge_tls: bool, express_pages: bool) -> Vec<String> {
+pub(crate) fn build_relay_args(
+    port: u16,
+    allow_edge_tls: bool,
+    express_pages: bool,
+) -> Vec<String> {
     let mut args = vec![
         "relay".to_string(),
         "--listen".to_string(),
