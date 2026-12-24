@@ -2,9 +2,10 @@
 
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
-use skymux_client::{ClientListenConfig, Engine, LearningConfig, Pace};
+use skymux_client::{share_checkup, ClientListenConfig, Engine, LearningConfig, Pace};
 use skymux_core::{CarrierPool, PoolConfig, StreamEvent};
 use skymux_net::{EgressPolicy, Signer};
+use skymux_proto::checkup::{Cause, Checkup};
 use skymux_proto::learning::{Lesson, Note, Reach, Trial, LESSON_PURPOSE};
 use skymux_proto::tuning::{Changes, Setting};
 use skymux_relay::{run_ws_relay, Admission, App, HttpRequest, HttpResponse, RelayConfig};
@@ -112,6 +113,8 @@ async fn a_device_reports_only_while_its_owner_shares() {
     config.auth_token = Some(TOKEN.to_string());
     config.allow_insecure_ws = true;
     let pool = CarrierPool::start_ws(config).unwrap();
+    let dir = std::env::temp_dir().join(format!("skymux-learning-e2e-{}", std::process::id()));
+    let lesson_file = dir.join("lesson");
     let listen = ClientListenConfig {
         socks_listen: "127.0.0.1:0".to_string(),
         http_listen: "127.0.0.1:0".to_string(),
@@ -125,6 +128,7 @@ async fn a_device_reports_only_while_its_owner_shares() {
                 longest_turn: Duration::from_secs(20),
                 rest: Duration::from_millis(5),
             },
+            file: Some(lesson_file.clone()),
             ..LearningConfig::default()
         },
         ..ClientListenConfig::default()
@@ -162,5 +166,12 @@ async fn a_device_reports_only_while_its_owner_shares() {
     engine.follow_sharing(|| true);
     let note = tokio::time::timeout(Duration::from_secs(20), noted.recv()).await;
     assert!(note.is_ok_and(|note| note.is_some()), "missed a later yes");
+
+    let checkup = Checkup::new(Some(Cause::SlowLine), None, 8.0);
+    share_checkup(&lesson_file, &checkup).unwrap();
+    let arrives = async { while noted.recv().await != Some(Note::Checkup(checkup)) {} };
+    let arrived = tokio::time::timeout(Duration::from_secs(20), arrives).await;
+    arrived.expect("the checkup never arrived");
+    std::fs::remove_dir_all(&dir).unwrap();
     browsing.abort();
 }
