@@ -15,7 +15,7 @@ use super::share::{Round, Share};
 /// How long an acknowledgement waits for company: a tenth of a round trip, between these. Planes
 /// often have 50 times less upload than download, and there it is acknowledgements that hold
 /// downloads up.
-const ACK_DELAY: (Duration, Duration) = (Duration::from_millis(6), Duration::from_millis(55));
+const ACK_DELAY: (Duration, Duration) = (Duration::from_millis(25), Duration::from_millis(60));
 /// Smallest piece, and the size on a slow link. A late piece holds up everything after it.
 pub(super) const MIN_PIECE: usize = 3 * 1024;
 /// Pieces of the start of a reply fill two packets, and each goes to the carrier with the least on
@@ -72,7 +72,7 @@ pub(super) const FIRST_WINDOW: usize = 64 * 1024;
 /// The same where no padding will tell the speed before something large goes out. That is the way
 /// from a device to the relay, which is often 10 to 100 times slower than the way back. With more,
 /// TCP takes the queue for lost packets and sends everything again.
-const UNPROBED_WINDOW: usize = 20 * 1024;
+const UNPROBED_WINDOW: usize = 16 * 1024;
 /// A link is a fast one if it carries this much in a small part of its round trip. How far apart
 /// the pieces of a burst arrive tells how fast it is at least. Large transfers may then send what
 /// such a link holds. Pages are only limited by TCP until a queue shows, because one page seldom
