@@ -103,7 +103,8 @@ backup. Now and then it tries a little more, in case the line has become faster.
 - **It never reads or stores traffic.** It looks only at byte counters and ping times.
 - **Your router has to do more work.** Every packet now passes its processor. If a fast line gets clearly
   slower with it on, the router is too slow for it.
-- **Only one at a time.** It refuses to start beside OpenWrt's SQM, and asks you to turn off hardware
+- **Only one at a time.** It refuses to start beside OpenWrt's SQM or a program that filters what
+  arrives from the internet with `tc`, and asks you to turn off hardware
   flow offloading, which sends traffic past every queue.
 - If the program crashes or is killed, the last limits stay until it starts again, 10 seconds later.
 - Use it only on a network that you run.

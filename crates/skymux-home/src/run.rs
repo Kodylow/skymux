@@ -45,7 +45,7 @@ pub fn run(options: &Options) -> Result<()> {
         None => network::internet_interface()?,
     };
     let mut last = network::traffic(&interface)?;
-    let pinger = Arc::new(Pinger::new(&options.ping).context("can't send pings")?);
+    let pinger = Arc::new(Pinger::new(&interface, &options.ping).context("can't send pings")?);
     let answers = pinger.listen();
     let mut shaper = Shaper::install(&interface)?;
     let mut state = State {

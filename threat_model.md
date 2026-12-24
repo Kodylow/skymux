@@ -386,9 +386,14 @@ that reason, and uses no code from the rest of SkyMux.
   package manager.
 - It reads byte counters and the answers to its own pings, never what people send. Nothing about the
   home's traffic is stored or sent anywhere.
-- An answer to a ping comes from outside, so it is parsed as untrusted: length, address, number and
-  echo identifier must match. Someone who can forge or delay answers, such as the internet provider,
-  can make it lower the speed to 128 kbps at worst, which they could do anyway.
+- An answer to a ping comes from outside, so it is parsed as untrusted. A false quick answer would make
+  every honest one look late, and hold the home at 128 kbps. So answers count only if they arrive on
+  the internet card, which keeps out devices in the home, and repeat a random number that was in the
+  ping. Someone on the way to the server, such as the internet provider, can still forge or delay
+  them, but could slow the home down anyway.
+- It removes only the queues and the filter that it added. It refuses to start on a card where another
+  program limits the speed or filters what arrives, because that can be a firewall.
+- With systemd it may only change the network and send pings. OpenWrt gives it all of root's rights.
 - `--interface` and `--ping` end up in the service's start line, so only the characters of a network
   card's name and plain addresses are accepted.
 - It manages only what passes through its own machine. It never redirects other devices' traffic to

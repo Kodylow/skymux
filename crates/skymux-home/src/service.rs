@@ -72,6 +72,12 @@ impl System {
                  ExecStart={command}\n\
                  Restart=always\n\
                  RestartSec=10\n\
+                 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW\n\
+                 NoNewPrivileges=yes\n\
+                 ProtectSystem=strict\n\
+                 ReadWritePaths=/run\n\
+                 ProtectHome=yes\n\
+                 RestrictAddressFamilies=AF_INET AF_NETLINK AF_UNIX\n\
                  \n\
                  [Install]\n\
                  WantedBy=multi-user.target\n"
@@ -132,10 +138,10 @@ pub fn on(options: &Options) -> Result<()> {
         }
         add_packages()?;
     }
+    // One that is already on, or about to start again after a crash, would get in the way.
+    system.stop();
     // Fails here, with a clear message, rather than later in the background.
-    if State::load().is_none() {
-        drop(shaper::Shaper::install(&interface)?);
-    }
+    drop(shaper::Shaper::install(&interface)?);
 
     install_program(system.program())?;
     let mode = if system == System::OpenWrt {
@@ -182,9 +188,7 @@ pub fn off() -> Result<()> {
         let _ = command("systemctl", &["daemon-reload"]);
     }
     // In case it was killed before it could clean up.
-    if let Ok(interface) = network::internet_interface() {
-        shaper::remove(&interface);
-    }
+    shaper::remove();
     State::clear();
     println!("SkyMux Home is off, and nothing of it is left on this machine.");
     Ok(())

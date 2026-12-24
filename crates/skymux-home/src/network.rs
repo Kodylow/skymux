@@ -39,6 +39,16 @@ pub fn exists(interface: &str) -> bool {
         .exists()
 }
 
+/// The names of all network cards.
+pub fn cards() -> Vec<String> {
+    let Ok(cards) = std::fs::read_dir("/sys/class/net") else {
+        return Vec::new();
+    };
+    cards
+        .filter_map(|card| card.ok()?.file_name().into_string().ok())
+        .collect()
+}
+
 /// The number the kernel knows it by.
 pub fn index(interface: &str) -> Result<i32> {
     read_to_string(format!("/sys/class/net/{interface}/ifindex"))
