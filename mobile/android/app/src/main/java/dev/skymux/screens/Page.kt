@@ -91,6 +91,7 @@ abstract class Page : Activity() {
     /** Remembers the choice, and follows it at once if SkyMux is on. */
     protected fun chooseSharing(share: Boolean) {
         AppPrefs(this).shareLearning = share
+        if (!share) SkyMuxBridge.waitingResults(this).delete()
         if (VpnState.current != VpnState.State.DISCONNECTED) SkyMuxBridge.shareLearning(share)
     }
 

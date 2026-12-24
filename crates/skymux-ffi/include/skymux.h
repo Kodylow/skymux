@@ -320,7 +320,8 @@ void skymux_record_stop(void);
  *   "config": {...}                   the config for skymux_start with the saved relay, to try Boost
  * }
  * If share_learning is true in that config, the result also waits beside lesson_file for the relay:
- * the name of the worst cause, the fix that was tried and both times, never the website.
+ * the name of the worst cause, the fix that was tried and both times, never the website. The file is
+ * called "checkups". Delete it when the person stops sharing, because the engine may be stopped then.
  *
  * Returns a newly allocated UTF-8 JSON string, or NULL for invalid arguments:
  * {
