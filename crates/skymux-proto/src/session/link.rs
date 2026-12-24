@@ -44,6 +44,11 @@ const DRAIN_GAIN: f64 = 0.75;
 /// one too many can be heard.
 const CALL_GAIN: (f64, f64) = (0.6, 1.0);
 const CALL_STEP: f64 = 0.05;
+/// How much faster than the link large transfers go out. Sent all at once, what the link holds for
+/// a round trip overflows short queues, and providers that enforce a speed drop it.
+const PACE: f64 = 1.6;
+/// How much may go out at once then.
+const PACE_BURST: Duration = Duration::from_millis(25);
 /// How much data may go out at once during a call. The rest is spread over time, because a burst
 /// makes the call wait even while the link is not full.
 const CALL_BURST: Duration = Duration::from_millis(10);
@@ -66,7 +71,7 @@ pub(super) const FIRST_WINDOW: usize = 64 * 1024;
 /// The same where no padding will tell the speed before something large goes out. That is the way
 /// from a device to the relay, which is often 10 to 100 times slower than the way back. With more,
 /// TCP takes the queue for lost packets and sends everything again.
-const UNPROBED_WINDOW: usize = 20 * 1024;
+const UNPROBED_WINDOW: usize = 16 * 1024;
 /// A link is a fast one if it carries this much in a small part of its round trip. How far apart
 /// the pieces of a burst arrive tells how fast it is at least. Large transfers may then send what
 /// such a link holds. Pages are only limited by TCP until a queue shows, because one page seldom
@@ -257,24 +262,22 @@ impl Link {
         self.next_piece_at().is_some_and(|at| at > now)
     }
 
-    /// When the next piece may go out. Without a call, that is always at once.
+    /// Whether large transfers are spread over time rather than sent in bursts.
+    fn paces(&self) -> bool {
+        self.call || !self.starting && self.rates.len() >= 4
+    }
+
+    /// When the next piece may go out. Without a call, only large transfers wait for that.
     pub(super) fn next_piece_at(&self) -> Option<Instant> {
-        if !self.call {
-            let paced = pace() > 0.0 && !self.starting && self.rates.len() >= 4;
-            return paced.then(|| self.carried_at - Duration::from_millis(25));
-        }
-        self.call.then(|| self.carried_at - CALL_BURST)
+        let burst = if self.call { CALL_BURST } else { PACE_BURST };
+        self.paces().then(|| self.carried_at - burst)
     }
 
     /// Notes that a new piece goes out.
     pub(super) fn sends_piece(&mut self, bytes: usize, now: Instant) {
-        let rate = self.rate()
-            * if self.call {
-                self.gain
-            } else {
-                pace().max(0.01)
-            };
-        if (self.call || pace() > 0.0) && rate > 0.0 {
+        let gain = if self.call { self.gain } else { PACE };
+        let rate = self.rate() * gain;
+        if self.paces() && rate > 0.0 {
             let takes = Duration::from_secs_f64(bytes as f64 / rate);
             self.carried_at = self.carried_at.max(now) + takes;
         }
@@ -682,14 +685,4 @@ impl Link {
         let share = (self.bulk_limit() as f64 * PAGE_SHARE) as usize;
         share.max(self.bulk_limit() + 2 * MIN_PIECE)
     }
-}
-
-fn pace() -> f64 {
-    static X: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *X.get_or_init(|| {
-        std::env::var("SKYPACE")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.0)
-    })
 }
