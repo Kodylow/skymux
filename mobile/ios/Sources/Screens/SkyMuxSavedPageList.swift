@@ -81,7 +81,7 @@ struct SkyMuxRemoveButton: View {
 }
 
 /// The system's own sheet, which has AirDrop in it.
-struct SkyMuxShareSheet: View {
+struct SkyMuxSendPagesSheet: View {
     let file: URL
 
     var body: some View {

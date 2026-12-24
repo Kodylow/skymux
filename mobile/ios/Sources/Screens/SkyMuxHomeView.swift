@@ -243,7 +243,7 @@ private struct SkyMuxSavedPagesRow: View {
             }
             .padding(.top, 12)
             .sheet(isPresented: Binding(get: { model.fileToSend != nil }, set: { if !$0 { model.fileToSend = nil } })) {
-                if let file = model.fileToSend { SkyMuxShareSheet(file: file) }
+                if let file = model.fileToSend { SkyMuxSendPagesSheet(file: file) }
             }
         } label: {
             SkyMuxRowLabel(icon: "bookmark", title: "Saved pages", subtitle: "Open without internet")
