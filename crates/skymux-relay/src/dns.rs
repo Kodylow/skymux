@@ -111,7 +111,11 @@ impl DnsCache {
         )
     }
 
-    pub(crate) fn with_resolver(ttl: Duration, max_entries: usize, resolver: Box<Resolver>) -> Self {
+    pub(crate) fn with_resolver(
+        ttl: Duration,
+        max_entries: usize,
+        resolver: Box<Resolver>,
+    ) -> Self {
         Self {
             inner: Arc::new(DnsInner {
                 ttl,
