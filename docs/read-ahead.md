@@ -24,6 +24,12 @@ Chrome will say the extension can read your data on all websites. It needs that 
 - Only once this page has finished and the connection has gone quiet. A download or a video makes it wait.
 - Not again on a site where 4 pages in a row went by with no right guess, until you restart the browser. Pointing at a link still works.
 
+## Videos wait for you
+
+Many sites start silent videos by themselves. While SkyMux is on, those wait, and nothing of them loads until you press play. A video without a picture of its own shows as an empty box with a play button. Videos with sound, and videos that start because you pressed something, work as always.
+
+Sites see a browser that doesn't allow videos to start by themselves. One that looks closely can tell that SkyMux is on. Cameras and video calls are never held back. If a site shows something wrong, turn it off for that site, or turn off **Videos wait for play**. A page that is already open changes when you load it again.
+
 ## What it leaves alone
 
 Opening some links changes something, so these are never loaded early: sign-in and sign-out, carts and payment, deleting, voting, subscribing, confirmation links, downloads, and links with a one-time code. Pages with a password or card field are skipped entirely.
@@ -52,6 +58,7 @@ It picks links by the same rules as the extension, with these differences:
 - It keeps one page ready, not two, to save memory.
 - It works only on Wi‑Fi. Phones with little memory still get the browser, but it doesn't read ahead.
 - It needs a recent Android System WebView. The menu says so if yours is too old.
+- Silent videos always wait for you there.
 - It opens only https pages. A site that insists on http opens in your usual browser.
 - When you close it, it clears history, sign-ins, cookies and stored files. If Android ends the app first, that happens the next time you open the browser.
 

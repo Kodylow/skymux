@@ -142,12 +142,12 @@ android {
     }
 }
 
-// The browser screen picks links with the same script as the desktop extension.
-val copyLinksJs = tasks.register<Copy>("copyLinksJs") {
-    from(rootProject.layout.projectDirectory.file("../../extension/links.js"))
+// The browser screen picks links and holds videos with the same scripts as the desktop extension.
+val copyBrowserJs = tasks.register<Copy>("copyBrowserJs") {
+    from(rootProject.layout.projectDirectory.dir("../../extension")) { include("links.js", "videos.js") }
     into(layout.buildDirectory.dir("generated/browser"))
 }
-tasks.named("preBuild") { dependsOn(copyLinksJs) }
+tasks.named("preBuild") { dependsOn(copyBrowserJs) }
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")

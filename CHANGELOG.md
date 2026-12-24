@@ -76,6 +76,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **The first reply of a page arrives sooner after a pause.** Its last part no longer waits on one
   connection while the others have nothing to do. On two simulated satellite links with a round trip
   of about 600 ms, a page's HTML took 0.67 s instead of 0.87 s when no packet was lost.
+- **Silent videos wait until you press play.** With SkyMux on, the browser extension and the browser in
+  the Android app no longer let sites load videos by themselves. On a first visit to 18 popular sites
+  that did, over a simulated satellite link, the first 30 seconds took 75 MB in total instead of 121.
+  Pages show their text no sooner. In the extension you can turn it off, for one site or for all.
 - **Express pages load the pictures you can see first.** The relay sends pictures in the order it
   guesses you will see them, and what your browser asks for moves to the front. Before, small
   previews of all pictures came first, even of those in closed menus. On 23 real sites over simulated

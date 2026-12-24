@@ -213,6 +213,11 @@ class BrowserActivity : Page() {
             allowContentAccess = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            // Videos load only once someone presses play.
+            val script = assets.open("videos.js").bufferedReader().use { it.readText() }
+            WebViewCompat.addDocumentStartJavaScript(view, script, setOf("*"))
+        }
         view.webViewClient = Client()
         view.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, percent: Int) = showProgress(percent)
