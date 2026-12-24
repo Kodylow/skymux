@@ -3,7 +3,7 @@ name: Popular pages (experiment)
 on:
   push:
     branches: [claude/project-thread-bx8fhf]
-    paths: ["eval/popular_pages.py", ".github/workflows/popular-pages.yml"]
+    paths: ["eval/popular_pages_edits.py", ".github/workflows/popular-pages.yml"]
 
 permissions:
   contents: read
@@ -11,10 +11,10 @@ permissions:
 jobs:
   measure:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: sudo apt-get install -y -q lbzip2 zstd
-      - run: python3 -u eval/popular_pages.py
+      - run: python3 -u eval/popular_pages_edits.py
