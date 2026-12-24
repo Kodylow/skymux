@@ -8,6 +8,7 @@ use crate::flow::{Received, RecvHalf};
 mod arrivals;
 mod background;
 mod calls;
+mod reports;
 mod two_networks;
 
 const LINK: Duration = Duration::from_millis(300);
