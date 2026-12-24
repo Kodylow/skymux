@@ -14,7 +14,7 @@ pub const CLIENT_IP: Ipv4Addr = Ipv4Addr::new(10, 90, 0, 1);
 pub const RELAY_IP: Ipv4Addr = Ipv4Addr::new(10, 90, 0, 2);
 const MTU: usize = 1500;
 
-fn check(rc: i32) -> io::Result<i32> {
+pub fn check(rc: i32) -> io::Result<i32> {
     if rc < 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -51,7 +51,7 @@ impl Namespace {
     }
 }
 
-fn interface_request(name: &str) -> libc::ifreq {
+pub fn interface_request(name: &str) -> libc::ifreq {
     // SAFETY: ifreq is plain data for which all zeroes is valid.
     let mut req: libc::ifreq = unsafe { std::mem::zeroed() };
     for (dst, src) in req.ifr_name.iter_mut().zip(name.bytes()) {
@@ -60,7 +60,7 @@ fn interface_request(name: &str) -> libc::ifreq {
     req
 }
 
-fn open_tun(name: &str) -> Result<OwnedFd> {
+pub fn open_tun(name: &str) -> Result<OwnedFd> {
     // SAFETY: the path is NUL-terminated, and the returned descriptor is owned here only.
     let fd = unsafe {
         let raw = check(libc::open(
@@ -78,7 +78,7 @@ fn open_tun(name: &str) -> Result<OwnedFd> {
     Ok(fd)
 }
 
-fn set_interface(name: &str, ip: Option<Ipv4Addr>) -> Result<()> {
+pub fn set_interface(name: &str, ip: Option<Ipv4Addr>) -> Result<()> {
     // SAFETY: each ioctl reads one ifreq, and the socket is closed on drop.
     unsafe {
         let sock = OwnedFd::from_raw_fd(check(libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0))?);
@@ -227,7 +227,7 @@ impl Link {
     }
 }
 
-fn wait_readable(fd: RawFd, until: Option<Instant>) {
+pub fn wait_readable(fd: RawFd, until: Option<Instant>) {
     let mut poll = libc::pollfd {
         fd,
         events: libc::POLLIN,
@@ -245,14 +245,14 @@ fn wait_readable(fd: RawFd, until: Option<Instant>) {
 }
 
 /// SplitMix64, so runs with the same seed drop the same packets.
-struct Rng(u64);
+pub struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Self {
+    pub fn new(seed: u64) -> Self {
         Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15))
     }
 
-    fn next_f64(&mut self) -> f64 {
+    pub fn next_f64(&mut self) -> f64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);

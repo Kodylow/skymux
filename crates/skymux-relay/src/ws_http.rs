@@ -116,7 +116,7 @@ pub async fn run_ws_relay(
     } else {
         config.dns_cache_ttl_secs
     };
-    let max_connections = config.effective_max_connections();
+    let max_connections = config.connection_limit();
     let conn_sem = Arc::new(Semaphore::new(max_connections));
     info!(
         listen = %config.listen_addr,
