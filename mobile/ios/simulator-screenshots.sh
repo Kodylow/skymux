@@ -4,7 +4,7 @@ set -euo pipefail
 # Run the real iPhone interface in the simulator and photograph every state (macOS with Xcode).
 #   ./mobile/ios/simulator-screenshots.sh [output-folder]
 # SKYMUX_SCREENSHOTS=once takes each state once, in light mode, instead of also in dark mode and with
-# the largest text. SKYMUX_SIMULATOR is a simulator that is already starting, from start-simulator.sh.
+# the largest text.
 # The VPN itself cannot run in the simulator, so each state comes from SkyMuxPreview.swift.
 
 cd "$(dirname "$0")"
@@ -27,7 +27,9 @@ plutil -replace CFBundleVersion -string 1 "$APP/Info.plist"
 
 swiftc -o "$WORK/check" check-screenshots.swift
 
-UDID="${SKYMUX_SIMULATOR:-$(./start-simulator.sh)}"
+DEVICE="$(xcrun simctl list devices available -j | plutil -extract devices json -o - - |
+  grep -oE '"name" ?: ?"iPhone [0-9]+"' | head -1 | cut -d'"' -f4)"
+UDID="$(xcrun simctl create skymux-screenshots "${DEVICE:?no iPhone simulator is installed}")"
 cleanup() {
   xcrun simctl delete "$UDID" || true
   rm -rf "$WORK"
