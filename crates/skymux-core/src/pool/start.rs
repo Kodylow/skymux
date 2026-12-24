@@ -129,10 +129,12 @@ impl CarrierPool {
             });
         }
 
-        let p_route = pool.clone();
-        tokio::spawn(async move {
-            p_route.stay_with_nearest_relay().await;
-        });
+        if pool.config.sister_of.is_none() {
+            let p_route = pool.clone();
+            tokio::spawn(async move {
+                p_route.stay_with_nearest_relay().await;
+            });
+        }
 
         let p_ka = pool.clone();
         tokio::spawn(async move {

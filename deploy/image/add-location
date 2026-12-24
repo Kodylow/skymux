@@ -1,0 +1,16 @@
+#!/bin/sh
+# Prints how to add a server in another place to this relay.
+set -eu
+
+cat <<EOF
+
+  1. Get a Linux server in the new place, and open ports 80 and 443 to the internet.
+  2. Run this on it:
+
+       curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.sh | sudo sh -s -- --join $(cat /data/address)
+
+  3. It asks for this key. Whoever has it can use your relays, so keep it private:
+
+       $(cat /data/token)
+
+EOF

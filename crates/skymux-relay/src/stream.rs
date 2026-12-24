@@ -72,7 +72,7 @@ pub(crate) async fn run_target_stream(
         Some(Exit::Direct { target, unsent }) => (target, unsent),
         Some(Exit::Sister { tunnel, answer }) => {
             stream.control(Frame::new(FrameType::OpenOk, stream.id, Bytes::new()));
-            return detour::carry(&stream, tunnel, answer).await;
+            return detour::carry(&stream, *tunnel, answer).await;
         }
         None => {
             stream.control(Frame::rst(stream.id));

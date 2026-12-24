@@ -118,6 +118,7 @@ impl Bench {
                 auth_token: None,
                 allow_insecure_ws: false,
                 relay_spki_pin_sha256: None,
+                sister_of: None,
             },
             build_client_tls_config(
                 &pki.join("ca.crt"),

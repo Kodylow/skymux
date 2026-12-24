@@ -101,9 +101,9 @@ impl CarrierPool {
             bearer.zeroize();
             req.headers_mut().insert("Authorization", hv?);
         }
-        if self.config.from_sister {
-            let yes = HeaderValue::from_static("1");
-            req.headers_mut().insert(FROM_SISTER_HEADER, yes);
+        if let Some(address) = &self.config.sister_of {
+            let address = HeaderValue::from_str(address)?;
+            req.headers_mut().insert(FROM_SISTER_HEADER, address);
         }
         let plaintext = is_plaintext_ws_url(relay);
         let target = ws_dial_target(req.uri(), plaintext)?;

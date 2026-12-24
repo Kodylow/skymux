@@ -63,6 +63,7 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
             auth_token: None,
             allow_insecure_ws: false,
             relay_spki_pin_sha256: None,
+            sister_of: None,
         },
         cli_tls,
     )

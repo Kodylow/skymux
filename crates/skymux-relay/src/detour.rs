@@ -48,7 +48,7 @@ pub(crate) enum Exit {
         unsent: Option<Received>,
     },
     Sister {
-        tunnel: MuxStream,
+        tunnel: Box<MuxStream>,
         /// The website's first bytes.
         answer: Bytes,
     },
@@ -65,7 +65,7 @@ impl Exit {
 
 /// What came of asking a sister.
 enum Asked {
-    Answered(usize, MuxStream, Bytes),
+    Answered(usize, Box<MuxStream>, Bytes),
     /// It never sent anything to the website.
     Declined,
     /// It connected, and then the connection ended.
@@ -77,7 +77,7 @@ async fn ask(sisters: &Sisters, which: usize, host: &str, port: u16, first: &Byt
         return Asked::Declined;
     };
     match tunnel.recv().await {
-        Some(StreamEvent::Data(answer)) => Asked::Answered(which, tunnel, answer),
+        Some(StreamEvent::Data(answer)) => Asked::Answered(which, Box::new(tunnel), answer),
         _ if matches!(reached.await, Ok(true)) => Asked::Broke,
         _ => Asked::Declined,
     }
@@ -283,4 +283,177 @@ fn greeting_extensions(data: &[u8]) -> Option<Vec<u16>> {
         sized(&mut extensions, 2)?;
     }
     Some(kinds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::RelayConfig;
+    use crate::session::Opened;
+    use crate::{run_ws_relay, NoApp};
+    use skymux_net::EgressPolicy;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+    use tokio::sync::mpsc;
+
+    const TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
+
+    /// A TLS 1.3 greeting with the extensions `kinds`, all empty.
+    fn greeting(kinds: &[u16]) -> Vec<u8> {
+        let extensions: Vec<u8> = kinds
+            .iter()
+            .flat_map(|kind| [(kind >> 8) as u8, *kind as u8, 0, 0])
+            .collect();
+        let mut hello = vec![3, 3];
+        hello.extend([7; 32]);
+        hello.extend([0, 0, 2, 0x13, 0x01, 1, 0]);
+        hello.extend([0, extensions.len() as u8]);
+        hello.extend(extensions);
+        let mut record = vec![
+            22,
+            3,
+            1,
+            0,
+            hello.len() as u8 + 4,
+            1,
+            0,
+            0,
+            hello.len() as u8,
+        ];
+        record.extend(hello);
+        record
+    }
+
+    #[test]
+    fn only_a_whole_greeting_without_early_data_may_be_repeated() {
+        let plain = greeting(&[0, 43, 51]);
+        assert!(is_only_greeting(&plain));
+        assert!(!is_only_greeting(&greeting(&[0, 42, 51])));
+        assert!(!is_only_greeting(&plain[..plain.len() - 1]));
+        let with_more = [plain.as_slice(), &[23, 3, 3, 0, 1, 0]].concat();
+        assert!(!is_only_greeting(&with_more));
+        assert!(!is_only_greeting(b"GET / HTTP/1.1\r\n\r\n"));
+        assert!(!is_only_greeting(b""));
+    }
+
+    /// Answers every connection with `name` and passes on what arrived first on it.
+    async fn website(
+        name: &'static str,
+    ) -> (std::net::SocketAddr, mpsc::UnboundedReceiver<Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let mut got = vec![0; 4096];
+                    let n = tcp.read(&mut got).await.unwrap_or(0);
+                    got.truncate(n);
+                    let _ = tx.send(got);
+                    let _ = tcp.write_all(name.as_bytes()).await;
+                    let _ = tcp.read(&mut [0]).await;
+                });
+            }
+        });
+        (addr, rx)
+    }
+
+    /// A stream of a device that has sent `first`, and a sister relay that reaches `port` only.
+    async fn setup(port: u16, first: Vec<u8>) -> (Arc<RelayStream>, DetourVia) {
+        let relay = {
+            let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            free.local_addr().unwrap()
+        };
+        let config = RelayConfig {
+            listen_addr: relay.to_string(),
+            egress_policy: EgressPolicy {
+                allow_loopback: true,
+                allow_private: false,
+                allowed_ports: Some(vec![port]),
+            },
+            ..RelayConfig::default()
+        };
+        tokio::spawn(run_ws_relay(config, TOKEN.into(), Arc::new(NoApp)));
+        let sisters = Sisters::start(&[format!("ws://{relay}/mux")], None, TOKEN).unwrap();
+        let connected = async {
+            while !sisters.is_connected(0).await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), connected)
+            .await
+            .expect("the sister relay never accepted a connection");
+        let config = RelayConfig::default();
+        let session = crate::session::Membership::private(&config).session.clone();
+        let Opened::New(stream) = session.open(1, 1 << 20, &config) else {
+            panic!("a new session refused a stream");
+        };
+        stream.recv.data(0, first.into()).unwrap();
+        (stream, DetourVia { sisters, session })
+    }
+
+    async fn connect_after(delay: Duration, to: std::net::SocketAddr) -> Option<TcpStream> {
+        tokio::time::sleep(delay).await;
+        TcpStream::connect(to).await.ok()
+    }
+
+    #[tokio::test]
+    async fn a_far_website_is_reached_through_the_sister_near_it() {
+        let (site, mut arrived) = website("hello").await;
+        let first = greeting(&[0]);
+        let (stream, via) = setup(site.port(), first.clone()).await;
+        let own = connect_after(Duration::from_secs(60), site);
+        let host = site.ip().to_string();
+        let exit = choose(&stream, &via, &host, site.port(), own, async {}).await;
+        match exit {
+            Some(Exit::Sister { answer, .. }) => assert_eq!(&answer[..], b"hello"),
+            _ => panic!("did not go through the sister"),
+        }
+        assert_eq!(arrived.recv().await.unwrap(), first);
+        assert_eq!(via.session.exits.get(&host), Some(Way::Sister(0)));
+    }
+
+    #[tokio::test]
+    async fn what_must_not_repeat_is_sent_from_here_and_only_once() {
+        let (site, mut arrived) = website("hello").await;
+        let (stream, via) = setup(site.port(), greeting(&[0, 42])).await;
+        let own = connect_after(Duration::from_millis(200), site);
+        let host = site.ip().to_string();
+        let exit = choose(&stream, &via, &host, site.port(), own, async {}).await;
+        let Some(Exit::Direct { mut target, unsent }) = exit else {
+            panic!("early data went through the sister");
+        };
+        let Some(Received::Data(first)) = unsent else {
+            panic!("the first bytes were lost");
+        };
+        target.write_all(&first).await.unwrap();
+        assert_eq!(arrived.recv().await.unwrap(), greeting(&[0, 42]));
+        assert!(arrived.try_recv().is_err(), "the website heard it twice");
+    }
+
+    #[tokio::test]
+    async fn a_website_that_the_sister_declines_is_reached_from_here() {
+        let (site, mut arrived) = website("hello").await;
+        // The sister may only connect to another port. Early data may go to it all the same once
+        // it is the known way.
+        for first in [greeting(&[0]), greeting(&[0, 42])] {
+            let (stream, via) = setup(1, first.clone()).await;
+            let host = site.ip().to_string();
+            via.session.exits.remember(&host, Way::Sister(0));
+            let own = connect_after(Duration::from_millis(100), site);
+            let exit = choose(&stream, &via, &host, site.port(), own, async {}).await;
+            let Some(Exit::Direct { mut target, unsent }) = exit else {
+                panic!("the website was not reached");
+            };
+            if let Some(Received::Data(first)) = unsent {
+                target.write_all(&first).await.unwrap();
+            }
+            assert_eq!(arrived.recv().await.unwrap(), first);
+            assert_eq!(
+                via.session.exits.get(&host).filter(|w| *w != Way::Direct),
+                None
+            );
+        }
+    }
 }

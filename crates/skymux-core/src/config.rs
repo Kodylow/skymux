@@ -28,10 +28,10 @@ pub struct PoolConfig {
     pub allow_insecure_ws: bool,
     #[serde(default)]
     pub relay_spki_pin_sha256: Option<String>,
-    /// This is a relay connecting to a sister relay. It stays with that one, and the sister takes
-    /// only websites close to it.
+    /// Set by a relay that connects to a sister relay: its own address, or nothing if it doesn't
+    /// know it. The pool then stays with that sister, which takes only websites close to it.
     #[serde(default)]
-    pub from_sister: bool,
+    pub sister_of: Option<String>,
 }
 
 impl Drop for PoolConfig {
@@ -56,7 +56,7 @@ impl Default for PoolConfig {
             auth_token: None,
             allow_insecure_ws: false,
             relay_spki_pin_sha256: None,
-            from_sister: false,
+            sister_of: None,
         }
     }
 }

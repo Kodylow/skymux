@@ -14,14 +14,10 @@ use skymux_proto::Network;
 use tokio::sync::Mutex;
 use tracing::info;
 
-use crate::config::is_plaintext_ws_url;
-
 use super::addrs::KnownAddrs;
 use super::link::Link;
 use super::state::CarrierPool;
 
-/// Sisters a relay may name. More would only cost measurements.
-const MAX_SISTERS: usize = 8;
 /// Round trips compared between two relays.
 const ROUNDS: usize = 3;
 /// A move ends idle connections, so it has to save at least this much and this share of a trip.
@@ -31,7 +27,7 @@ const WORTH_SHARE: f64 = 0.05;
 const LOOK_AGAIN: Duration = Duration::from_secs(600);
 /// Without any carrier for this long, another relay may still answer.
 const CUT_OFF: Duration = Duration::from_secs(4);
-/// Pause between comparisons while cut off.
+/// Pause before comparing again when that did not help.
 const CUT_OFF_PAUSE: Duration = Duration::from_secs(10);
 /// No page or transfer is under way after this long without data.
 const QUIET: Duration = Duration::from_secs(3);
@@ -52,35 +48,13 @@ struct Better {
 }
 
 impl CarrierPool {
-    /// Takes note of the relays that `from` named, if this device was set up with `from`. A sister
-    /// has no say, so the token only goes where the person's own relay sends it.
-    pub(super) fn note_sisters(&self, from: &str, named: &str) {
-        let is_pinned = self.config.relay_spki_pin_sha256.is_some();
-        if self.config.from_sister || is_pinned || from != self.config.relay_addr {
-            return;
-        }
-        let may_be_plaintext = is_plaintext_ws_url(from);
-        let sisters: Vec<Arc<str>> = named
-            .split(',')
-            .map(str::trim)
-            .filter(|s| s.starts_with("wss://") || may_be_plaintext && s.starts_with("ws://"))
-            .filter(|s| *s != from)
-            .take(MAX_SISTERS)
-            .map(Arc::from)
-            .collect();
-        self.sisters.send_if_modified(|known| {
-            let changed = *known != sisters;
-            *known = sisters;
-            changed
-        });
-    }
-
     /// Moves the pool to a nearer relay whenever there is one. Runs for as long as the pool.
     pub(super) async fn stay_with_nearest_relay(self: &Arc<Self>) {
         let mut sisters = self.sisters.subscribe();
         // The sender lives as long as `self`.
         let _ = sisters.wait_for(|s| !s.is_empty()).await;
         let mut network = self.network_epoch.subscribe();
+        let mut was_cut_off = false;
         loop {
             network.borrow_and_update();
             let next = async {
@@ -92,19 +66,21 @@ impl CarrierPool {
                 _ = network.changed() => continue,
             };
             if let Some((candidate, links)) = next {
-                self.move_to(candidate, links).await;
+                self.move_to_relay(candidate, links).await;
                 network.borrow_and_update();
             }
             tokio::select! {
                 () = async {
                     tokio::time::sleep(LOOK_AGAIN).await;
                     self.demand.wait_busy().await;
-                } => {}
+                } => was_cut_off = false,
                 () = async {
-                    tokio::time::sleep(CUT_OFF_PAUSE).await;
+                    if was_cut_off {
+                        tokio::time::sleep(CUT_OFF_PAUSE).await;
+                    }
                     self.cut_off().await;
-                } => {}
-                _ = network.changed() => {}
+                } => was_cut_off = true,
+                _ = network.changed() => was_cut_off = false,
             }
         }
     }
@@ -192,7 +168,7 @@ impl CarrierPool {
         }
     }
 
-    async fn move_to(&self, candidate: Candidate, links: Vec<Link>) {
+    async fn move_to_relay(&self, candidate: Candidate, links: Vec<Link>) {
         info!(relay = %candidate.relay, "moving to a nearer relay");
         let Candidate { relay, known, .. } = candidate;
         *self.relay.lock().unwrap_or_else(PoisonError::into_inner) = relay;

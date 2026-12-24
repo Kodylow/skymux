@@ -361,11 +361,13 @@ where
                             };
                             let detours = match (&owner, &sessions.sisters) {
                                 (Owner::Sister, _) => Detours::OnlyNearby,
-                                (_, Some(sisters)) => Detours::Through(DetourVia {
-                                    sisters: sisters.clone(),
-                                    session: session.clone(),
-                                }),
-                                (_, None) => Detours::None,
+                                (_, Some(sisters)) if sisters.count() > 0 => {
+                                    Detours::Through(DetourVia {
+                                        sisters: sisters.clone(),
+                                        session: session.clone(),
+                                    })
+                                }
+                                _ => Detours::None,
                             };
                             let work = run_target_stream(
                                 stream,

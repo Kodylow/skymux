@@ -93,7 +93,6 @@ struct WsRelay {
     dns_cache: Arc<DnsCache>,
     sessions: Arc<Sessions>,
     congestion_control: HostCongestionControl,
-    sisters_header: Option<HeaderValue>,
 }
 
 /// Run a relay for WebSocket tunnels, behind a front end that adds HTTPS, such as Caddy, Replit or
@@ -123,7 +122,11 @@ pub async fn run_ws_relay(
         "SkyMux WebSocket relay listening"
     );
     let mut sessions = Sessions::new(&config).await?;
-    sessions.sisters = Sisters::start(&config.sisters, &auth_token)?;
+    sessions.sisters = Some(Sisters::start(
+        &config.sisters,
+        config.public_address.as_deref(),
+        &auth_token,
+    )?);
     let relay = Arc::new(WsRelay {
         app,
         device_tokens: DeviceTokens::from_env(&auth_token),
@@ -138,10 +141,6 @@ pub async fn run_ws_relay(
         )),
         sessions: Arc::new(sessions),
         congestion_control: report_congestion_control(true),
-        sisters_header: match config.sisters.as_slice() {
-            [] => None,
-            sisters => Some(HeaderValue::from_str(&sisters.join(","))?),
-        },
         config: Arc::new(config),
     });
 
@@ -199,6 +198,25 @@ impl WsRelay {
         answer.write(&mut tcp, is_head).await;
     }
 
+    /// A relay with the operator's token connected, and says where it can be reached.
+    fn meet_sister(&self, address: &str) {
+        if let Some(sisters) = self
+            .sessions
+            .sisters
+            .as_ref()
+            .filter(|_| !address.is_empty())
+        {
+            if let Err(error) = sisters.add(address) {
+                warn!(%error, "can't connect back to a sister relay");
+            }
+        }
+    }
+
+    fn sister_names(&self) -> Option<HeaderValue> {
+        let names = self.sessions.sisters.as_ref()?.names()?;
+        HeaderValue::from_str(&names).ok()
+    }
+
     fn is_operator(&self, authorization: &str) -> bool {
         authorization
             .strip_prefix("Bearer ")
@@ -242,9 +260,14 @@ impl WsRelay {
                     resp.headers_mut()
                         .insert(SEALED_HEADER, HeaderValue::from_static("1"));
                 }
-                from_sister = is_operator && req.headers().contains_key(FROM_SISTER_HEADER);
+                if let Some(address) = req.headers().get(FROM_SISTER_HEADER) {
+                    from_sister = is_operator;
+                    if let (true, Ok(address)) = (is_operator, address.to_str()) {
+                        self.meet_sister(address);
+                    }
+                }
                 // A pass is only known here, so its holder has to stay.
-                if let Some(named) = self.sisters_header.clone().filter(|_| !is_guest) {
+                if let Some(named) = self.sister_names().filter(|_| !is_guest) {
                     resp.headers_mut().insert(SISTERS_HEADER, named);
                 }
                 return Ok(resp);

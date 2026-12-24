@@ -19,6 +19,7 @@ pub const SEALED_HEADER: &str = "skymux-sealed-express";
 /// token, separated by commas. A device may use whichever is nearest.
 pub const SISTERS_HEADER: &str = "skymux-sisters";
 /// A header in the request for a tunnel that says it comes from a sister relay, not from a device.
+/// Its value is the address of that sister, or empty if it does not know it.
 pub const FROM_SISTER_HEADER: &str = "skymux-from-sister";
 /// [`Health::service`] of every relay.
 pub const RELAY_SERVICE: &str = "skymux-ws-relay";
