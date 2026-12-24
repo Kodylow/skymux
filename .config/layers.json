@@ -161,6 +161,7 @@
         "origin_fixtures",
         "load",
         "perf",
+        "recorded",
         "bench",
         "ffi_check",
         "fake_enclave",
