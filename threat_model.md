@@ -346,6 +346,23 @@ that ignores SkyMux's own questions is checked only while the app asks it someth
 that recognizes calls only by the amount of sound and pictures sees too little of them. This is a promise
 about the app; it does not bind a client that someone else writes.
 
+### SkyMux Home on a router
+
+`skymux-home` runs as root on the router, because it changes the kernel's queues. It is kept small for
+that reason, and uses no code from the rest of SkyMux.
+
+- It opens no port and downloads nothing itself. `on` installs three packages with the router's own
+  package manager.
+- It reads byte counters and the answers to its own pings, never what people send. Nothing about the
+  home's traffic is stored or sent anywhere.
+- An answer to a ping comes from outside, so it is parsed as untrusted: length, address, number and
+  echo identifier must match. Someone who can forge or delay answers, such as the internet provider,
+  can make it lower the speed to 128 kbps at worst, which they could do anyway.
+- `--interface` and `--ping` end up in the service's start line, so only the characters of a network
+  card's name and plain addresses are accepted.
+- It manages only what passes through its own machine. It never redirects other devices' traffic to
+  itself.
+
 ### Denial of Service
 
 Express pages cost the relay more than tunnels do. Each has 20 seconds

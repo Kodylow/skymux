@@ -9,6 +9,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- **SkyMux Home keeps every device at home quick, from your router.** While someone uploads or
+  downloads, calls and pages on all other devices stay fast, TVs, consoles and guests' phones
+  included. It finds your line's speed by itself. It runs on routers with OpenWrt and on Linux. See
+  [Keep the whole home quick](docs/home.md).
 - **Use two networks at once.** `skymux connect --also-use en7` adds a second network, such as a phone
   on a cable, to your Wi-Fi. Their speeds add up, and a download survives losing one of them. It is off
   until you turn it on, and stops at a data limit. It needs a relay. See
