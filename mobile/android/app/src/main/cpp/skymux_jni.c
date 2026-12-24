@@ -218,6 +218,13 @@ Java_dev_skymux_engine_SkyMuxBridge_networkEvent(JNIEnv *env, jobject thiz, jint
     skymux_network_event((int32_t)event);
 }
 
+JNIEXPORT void JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_shareLearning(JNIEnv *env, jobject thiz, jboolean share) {
+    (void)env;
+    (void)thiz;
+    skymux_share_learning(share == JNI_TRUE ? 1 : 0);
+}
+
 JNIEXPORT jint JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_useExtraNetwork(JNIEnv *env, jobject thiz, jstring options_json) {
     (void)thiz;

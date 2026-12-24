@@ -120,6 +120,7 @@ impl CarrierPool {
         let (stream, _) = self
             .streams
             .open(Purpose::Ordinary, |id| Frame::express(id, request));
+        stream.asks();
         self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
         Ok(stream)
     }

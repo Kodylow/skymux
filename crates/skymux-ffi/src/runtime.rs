@@ -131,6 +131,12 @@ pub(crate) fn set_metered(is_metered: bool) {
     }
 }
 
+pub(crate) fn share_learning(share: bool) {
+    if let Some((_, engine)) = running() {
+        engine.share_learning(share);
+    }
+}
+
 pub(crate) fn stop() {
     let _lifecycle = lifecycle_lock();
     stop_running();

@@ -14,6 +14,7 @@ use super::networks::{other, Choice, Networks, View};
 use crate::flow::ByteQueue;
 use crate::frame::{Arrival, Frame, FrameType, Network, HEADER_LEN};
 use crate::slots::{Key, Slots};
+use crate::tuning::{Changes, Tuning};
 
 /// Pieces of padding that are enough to tell a slow link by, 24 KB in all.
 pub(super) const PROBE_PIECES: usize = 6;
@@ -129,6 +130,8 @@ pub(super) struct State {
     pub(super) rescued: u64,
     /// How often a call began or ended. Odd while one is on.
     pub(super) call_changes: u64,
+    /// How often the numbers of the sender changed, and what they are.
+    pub(super) tuned: (u64, Changes),
 }
 
 impl State {
@@ -192,6 +195,19 @@ impl State {
 
     pub(super) fn tell_of_call(&mut self) {
         self.control.push_back(Frame::call(self.call_changes));
+        self.wake(1);
+    }
+
+    pub(super) fn apply_tuning(&mut self) {
+        let tuning = Tuning::from(&self.tuned.1);
+        for network in [Network::Main, Network::Extra] {
+            self.networks.get_mut(network).link.set_tuning(tuning);
+        }
+    }
+
+    pub(super) fn tell_of_tuning(&mut self) {
+        let (count, changes) = &self.tuned;
+        self.control.push_back(Frame::tune(*count, changes));
         self.wake(1);
     }
 

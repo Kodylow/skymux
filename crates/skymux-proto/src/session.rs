@@ -39,6 +39,7 @@ use self::schedule::{Kind, Opening, OutStream, State};
 use crate::flow::ByteQueue;
 use crate::frame::{Arrival, Frame, FrameType, Network, Purpose, HEADER_LEN};
 use crate::slots::{Key, Slots};
+use crate::tuning::Changes;
 
 /// Bytes a stream may keep waiting for a carrier. More would only sit in memory.
 const MAX_QUEUED: usize = 256 * 1024;
@@ -71,6 +72,9 @@ pub fn is_counted(frame_type: FrameType) -> bool {
             | Padding
             | Call
             | CallPath
+            | Tune
+            | Lesson
+            | Note
     )
 }
 
@@ -101,6 +105,7 @@ impl Outbox {
                 memory: 0,
                 rescued: 0,
                 call_changes: 0,
+                tuned: Default::default(),
             }),
             max_memory,
             fair: !pages_first,
@@ -196,6 +201,36 @@ impl Outbox {
         if changes > st.call_changes {
             st.call_changes = changes;
             st.main_link().set_call(changes % 2 == 1);
+            // More may go out than before.
+            st.wake(1);
+        }
+    }
+
+    /// Works with other numbers from now on, and tells the other end to do the same.
+    pub fn tune(&self, changes: Changes) {
+        let mut st = self.lock();
+        st.tuned = (st.tuned.0 + 1, changes);
+        st.apply_tuning();
+        st.tell_of_tuning();
+    }
+
+    /// Repeats the numbers, for a relay that knows nothing of the session so far.
+    pub fn repeat_tuning(&self) {
+        let mut st = self.lock();
+        if st.tuned.0 > 0 {
+            st.tell_of_tuning();
+        }
+    }
+
+    /// The other end sent [`FrameType::Tune`]. Ignores one that is not valid.
+    pub fn tuned(&self, frame: &Frame) {
+        let Ok(changes) = serde_json::from_slice(&frame.payload) else {
+            return;
+        };
+        let mut st = self.lock();
+        if frame.offset > st.tuned.0 {
+            st.tuned = (frame.offset, changes);
+            st.apply_tuning();
             // More may go out than before.
             st.wake(1);
         }

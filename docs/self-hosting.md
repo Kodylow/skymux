@@ -80,6 +80,10 @@ curl -s -H "Authorization: Bearer $(cat relay-token)" https://relay.example.com/
 
 For Replit, follow [these steps](../replit.md#tell-your-users-apart).
 
+#### Let it learn
+
+The relay finds better settings from devices whose owners share how connections behave, and sends them to all your devices. It needs at least 20 people who share before anything changes. See [How SkyMux learns from everyday use](learning.md), or set `SKYMUX_LEARNING=off` to turn it off.
+
 ## Connect your devices
 
 **Android and Mac:** make a 6-digit code, then enter it in the app with your relay's address. It works once and lasts 5 minutes.
