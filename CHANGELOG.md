@@ -123,6 +123,12 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Faster
 
+- **Pages open sooner while something large downloads or uploads.** SkyMux now measures the link by when
+  data arrives there, sends large files at a steady pace instead of in bursts, and reports arrivals for
+  all connections at once. Over 12 simulated links, from hotel Wi-Fi to satellites, a page opened during
+  a download showed its first text about a quarter sooner, while downloads were about as fast as before.
+  On an uplink of 0.2 Mbps, small requests during an upload took 2.8 s instead of 10.7. On cafe Wi-Fi
+  they took 60 ms instead of 50. The relay and the apps need the same version.
 - **Pages no longer wait for updates and photo backups.** Transfers with iCloud, OneDrive and Apple,
   Google and Windows updates pause while a page loads, for at most 20 seconds at a time, and run at
   full speed otherwise. On a simulated satellite link, a page beside a photo backup finished in 7.8 s
