@@ -157,9 +157,10 @@ struct MainPage: View {
         } trailing: { Chevron() }
     }
 
-    private var fixDetail: String {
+    /// Only while there is news, because the page has to fit a small laptop screen.
+    private var fixDetail: String? {
         if case .checking = model.checkup { return "Checking…" }
-        return "Find the cause and try a fix"
+        return nil
     }
 
     @ViewBuilder private var boostRow: some View {
