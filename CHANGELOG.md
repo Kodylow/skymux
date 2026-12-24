@@ -5,7 +5,32 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
-## [0.8.0] - Unreleased
+## [0.9.0] - Unreleased
+
+## [0.8.0] - 2026-12-24
+
+Find out why the internet is slow, fix it, and keep it quick for the whole home. Version 0.7.0 was
+finished but never published, so everything under it is new in this release too.
+
+### Before you update
+
+- **Update your relay and all your devices together.** The way they talk has changed, so a
+  device with an older version can't connect until you update it.
+- **Rotate the relay's token, then pair your devices again.** Every device paired before 0.8.0 holds
+  the token that controls the relay. Now each device gets its own, and you can shut one out with
+  `SKYMUX_REVOKED_DEVICES`.
+- **If you ran `skymux pair-code` without `--relay`, rotate that relay's token.** Earlier versions sent
+  it to skymux.replit.app.
+- **If your relay sits behind Replit, Caddy, Cloudflare or another HTTPS front end,** set
+  `SKYMUX_TRUSTED_PROXIES`, or all its users share one limit on sign-in attempts.
+  `GET /debug/proxy` suggests the value.
+- **Commands were renamed:** `client` is now `connect`, `relay-ws` is `relay`, and `pair-code` is
+  `pair`. The old names are gone.
+- `deploy/flight-day-setup.sh` is gone. Use `deploy/install.sh` for a relay and
+  `deploy/share-from-laptop.sh` to share a laptop's connection.
+- Relays no longer connect to port 25, which is for sending mail between servers.
+- The Android download no longer installs on Chromebooks or emulators with Intel or AMD chips.
+- Building from source needs Rust 1.88 or newer, and 1.91 for the phone library.
 
 ### Added
 
@@ -123,6 +148,20 @@ command-line options, the relay protocol or the C interface; a patch version won
   on, Android told it only about its own VPN, so it had to find out from connections that stopped working.
 - On Android, turning on Boost while SkyMux was already on could leave some apps offline until SkyMux
   restarted, while it said "On with Boost".
+- **A lost name lookup costs a website 0.7 seconds instead of 5.** The relay asks again sooner.
+- One device whose name lookups get no answer can no longer hold up everyone else's on a relay.
+- A relay ran out of connections at 32 devices, and its own website stopped answering. It now has
+  room for about 500 devices. On Linux it raises its own limit on open files, and takes fewer devices
+  where the system allows fewer than 8,192.
+- On Android, SkyMux needs less of the processor when apps keep many connections open. With 800
+  open, a download took 3.5 times as much work as with none, and now takes the same.
+- An Express page could end early after a dropped connection while the server was busy, because the
+  server made room by discarding any page that nobody was reading at that moment. Now it is the oldest.
+- Turning on Boost, or changing networks, could now and then freeze everything that goes through the
+  server until SkyMux was turned off and on. The app still said "On with Boost".
+- On some older websites, the first swipe or turn of the mouse wheel on an Express page did nothing.
+- Express pages of sites whose style sheet loads Google Fonts before other style sheets could lose
+  those other styles.
 
 ### Faster
 
@@ -186,47 +225,17 @@ command-line options, the relay protocol or the C interface; a patch version won
 - A relay with a database accepts connections as soon as it starts, instead of waiting for the
   database first. All the connections a device opens at once now share one check of its pass.
 
-### Fixed
+### Known issues
 
-- **A lost name lookup costs a website 0.7 seconds instead of 5.** The relay asks again sooner.
-- One device whose name lookups get no answer can no longer hold up everyone else's on a relay.
-- A relay ran out of connections at 32 devices, and its own website stopped answering. It now has
-  room for about 500 devices. On Linux it raises its own limit on open files, and takes fewer devices
-  where the system allows fewer than 8,192.
-- On Android, SkyMux needs less of the processor when apps keep many connections open. With 800
-  open, a download took 3.5 times as much work as with none, and now takes the same.
-- An Express page could end early after a dropped connection while the server was busy, because the
-  server made room by discarding any page that nobody was reading at that moment. Now it is the oldest.
-- Turning on Boost, or changing networks, could now and then freeze everything that goes through the
-  server until SkyMux was turned off and on. The app still said "On with Boost".
-- On some older websites, the first swipe or turn of the mouse wheel on an Express page did nothing.
-- Express pages of sites whose style sheet loads Google Fonts before other style sheets could lose
-  those other styles.
+- Not yet tried on a real flight. The speed improvements were measured on simulated satellite links.
+- On Android, if SkyMux crashes it stays off until you turn it on again. Your apps stay online.
+- Apple hasn't notarized the Mac app yet, so macOS blocks its first launch. The website shows how to
+  open it.
 
-## [0.7.0] - 2026-12-23
+## 0.7.0, first published as part of 0.8.0
 
 SkyMux is now one switch in every app, works without a relay, and says On only when pages really
 load. Relays can also send small copies of pages, and pages can be saved before a flight.
-
-### Before you update
-
-- **Update your relay and all your devices together.** The way they talk has changed, so a
-  device with an older version can't connect until you update it.
-- **Rotate the relay's token, then pair your devices again.** Every device paired before 0.7.0 holds
-  the token that controls the relay. Now each device gets its own, and you can shut one out with
-  `SKYMUX_REVOKED_DEVICES`.
-- **If you ran `skymux pair-code` without `--relay`, rotate that relay's token.** Earlier versions sent
-  it to skymux.replit.app.
-- **If your relay sits behind Replit, Caddy, Cloudflare or another HTTPS front end,** set
-  `SKYMUX_TRUSTED_PROXIES`, or all its users share one limit on sign-in attempts.
-  `GET /debug/proxy` suggests the value.
-- **Commands were renamed:** `client` is now `connect`, `relay-ws` is `relay`, and `pair-code` is
-  `pair`. The old names are gone.
-- `deploy/flight-day-setup.sh` is gone. Use `deploy/install.sh` for a relay and
-  `deploy/share-from-laptop.sh` to share a laptop's connection.
-- Relays no longer connect to port 25, which is for sending mail between servers.
-- The Android download no longer installs on Chromebooks or emulators with Intel or AMD chips.
-- Building from source needs Rust 1.88 or newer, and 1.91 for the phone library.
 
 ### Added
 
@@ -359,13 +368,6 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 - Relays refuse more kinds of private addresses, close connections that send too slowly, and accept
   only full-length pass codes.
 
-### Known issues
-
-- Not yet tried on a real flight. The speed improvements were measured on simulated satellite links.
-- On Android, if SkyMux crashes it stays off until you turn it on again. Your apps stay online.
-- Apple hasn't notarized the Mac app yet, so macOS blocks its first launch. The website shows how to
-  open it.
-
 ## [0.6.8] - 2026-11-29
 
 ### Added
@@ -475,8 +477,8 @@ Tagged, but never published as a download.
 
 First release with Android downloads.
 
-[0.8.0]: https://github.com/Kodylow/skymux/compare/v0.7.0...main
-[0.7.0]: https://github.com/Kodylow/skymux/compare/v0.6.8...v0.7.0
+[0.9.0]: https://github.com/Kodylow/skymux/compare/v0.8.0...main
+[0.8.0]: https://github.com/Kodylow/skymux/compare/v0.6.8...v0.8.0
 [0.6.8]: https://github.com/Kodylow/skymux/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/Kodylow/skymux/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/Kodylow/skymux/compare/v0.6.5...v0.6.6
