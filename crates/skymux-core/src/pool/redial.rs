@@ -109,9 +109,9 @@ impl CarrierPool {
             let connected_at = Instant::now();
             let res = match link {
                 // The pool moved to another relay while this one was being dialed.
-                Ok(link) if link.relay != self.relay() => continue,
+                Ok(link) if !Arc::ptr_eq(&link.relay, &self.relay()) => continue,
                 Ok(link) => {
-                    let ports = (self.ports_of(&link.relay), link.port);
+                    let (relay, port) = (link.relay.clone(), link.port);
                     let Served {
                         result,
                         next,
@@ -119,8 +119,7 @@ impl CarrierPool {
                     } = self.serve_with_spare(idx, link).await;
                     spare = next;
                     if !network.has_changed().unwrap_or(false) {
-                        let (ports, port) = ports;
-                        ports.ended(port, connected_at.elapsed(), broke);
+                        relay.ports.ended(port, connected_at.elapsed(), broke);
                     }
                     if connected_at.elapsed() >= PROVEN_LIFETIME || spare.is_some() {
                         failures = 0;

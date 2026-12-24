@@ -323,12 +323,12 @@ mod tests {
             optimistic_open: true,
             priority_scheduling: true,
             blackhole_watchdog: true,
-            mss: None,
             auth_token: Some("a-token-for-this-test".into()),
             allow_insecure_ws: true,
             relay_spki_pin_sha256: None,
             relay_ports: Vec::new(),
             sister_of: None,
+            relay_addr_file: None,
         })
         .unwrap();
         let direct = Arc::new(DirectAccelerator::new().allow_loopback());

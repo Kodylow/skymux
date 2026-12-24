@@ -72,6 +72,9 @@ impl CarrierPool {
                 () = self.heartbeat_wake.notified() => Wake::Early,
                 () = verdict_due => Wake::Verdict,
             };
+            if self.slept() {
+                self.start_over().await;
+            }
             if matches!(wake, Wake::Heartbeat) {
                 idle = self.config.blackhole_watchdog && !idle && !self.awaiting_pong().await;
                 heartbeat.set(self.heartbeat(idle));
@@ -169,7 +172,11 @@ impl CarrierPool {
         if connected {
             *since = None;
         } else if since.get_or_insert_with(Instant::now).elapsed() >= CUT_OFF_LIMIT {
-            self.streams.reset_all();
+            *since = None;
+            drop(since);
+            // Joining the old session would only be refused, a round trip or more later.
+            self.start_new_session(self.session(), "cut off for too long")
+                .await;
         }
     }
 

@@ -18,6 +18,7 @@ use crate::stream::StreamTable;
 
 use super::extra::EXTRA_CARRIERS;
 use super::failure::LastFailure;
+use super::relay::Relay;
 use super::state::{random_session, CarrierPool};
 
 /// Most bytes kept in memory for sending, over all streams.
@@ -68,8 +69,14 @@ impl CarrierPool {
         let stalled = (0..config.num_carriers + EXTRA_CARRIERS)
             .map(|_| Notify::new())
             .collect();
+        let relay = Arc::new(match &config.relay_addr_file {
+            Some(file) => Relay::saved_in(file.clone(), &config.relay_addr),
+            None => Relay::new(&config.relay_addr),
+        });
+        relay.ports.learn(config.relay_ports.iter().copied());
         let pool = Arc::new(Self {
-            relay: std::sync::Mutex::new(config.relay_addr.as_str().into()),
+            relay: std::sync::Mutex::new(relay.clone()),
+            relays: std::sync::Mutex::new(HashMap::from([(relay.address.clone(), relay)])),
             sisters: watch::Sender::new(Vec::new()),
             prepared: std::sync::Mutex::default(),
             config,
@@ -102,9 +109,9 @@ impl CarrierPool {
             network_epoch: watch::Sender::new(0),
             heartbeat_wake: Notify::new(),
             stalled,
-            known_addrs: Default::default(),
-            ports: std::sync::Mutex::default(),
             ports_learned: Notify::new(),
+            small_packets: AtomicBool::new(false),
+            last_awake: std::sync::Mutex::new(SystemTime::now()),
             demand: Demand::new(),
             extra: watch::Sender::new(None),
             extra_used: AtomicU64::new(0),

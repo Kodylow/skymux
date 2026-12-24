@@ -35,7 +35,6 @@ pub struct RelayConfig {
     /// Every port that devices can reach this relay on.
     pub public_ports: Vec<u16>,
     pub egress_policy: EgressPolicy,
-    pub mss: Option<u32>,
     pub dns_cache_ttl_secs: u64,
     pub dns_cache_max_entries: usize,
     pub priority_scheduling: bool,
@@ -99,7 +98,6 @@ impl Default for RelayConfig {
             also_listen: Vec::new(),
             public_ports: Vec::new(),
             egress_policy: EgressPolicy::default(),
-            mss: Some(1280),
             dns_cache_ttl_secs: 0,
             dns_cache_max_entries: DEFAULT_DNS_CACHE_MAX_ENTRIES,
             priority_scheduling: true,

@@ -11,11 +11,10 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use skymux_proto::Network;
-use tokio::sync::Mutex;
 use tracing::info;
 
-use super::addrs::KnownAddrs;
 use super::link::Link;
+use super::relay::Relay;
 use super::state::CarrierPool;
 
 /// Round trips compared between two relays.
@@ -35,8 +34,7 @@ const QUIET: Duration = Duration::from_secs(3);
 const PREPARED_FOR: Duration = Duration::from_secs(5);
 
 struct Candidate {
-    relay: Arc<str>,
-    known: Mutex<KnownAddrs>,
+    relay: Arc<Relay>,
     /// `None` where it did not answer.
     trips: Vec<Option<Duration>>,
 }
@@ -100,20 +98,19 @@ impl CarrierPool {
 
     async fn find_better(&self) -> Option<Better> {
         let current = self.relay();
-        let mut relays = vec![Arc::from(self.config.relay_addr.as_str())];
-        relays.extend(self.sisters.borrow().iter().cloned());
-        relays.sort_by_key(|relay| *relay != current);
+        let mut relays = vec![self.relay_at(&self.config.relay_addr)];
+        relays.extend(self.sisters.borrow().iter().map(|s| self.relay_at(s)));
+        relays.sort_by_key(|relay| !Arc::ptr_eq(relay, &current));
         let mut candidates: Vec<Candidate> = relays
             .into_iter()
             .map(|relay| Candidate {
                 relay,
-                known: Mutex::default(),
                 trips: Vec::new(),
             })
             .collect();
         for _ in 0..ROUNDS {
             // Together, so that whatever else slows the link down slows all of them.
-            let trips = candidates.iter().map(|c| self.time_to(&c.relay, &c.known));
+            let trips = candidates.iter().map(|c| self.time_to(&c.relay));
             let trips = join_all(trips).await;
             for (candidate, trip) in candidates.iter_mut().zip(trips) {
                 candidate.trips.push(trip.ok());
@@ -140,8 +137,8 @@ impl CarrierPool {
                 self.wait_until_unused().await;
             }
             let dial = || {
-                let port = self.ports_of(&candidate.relay).usual();
-                self.dial_ws(&candidate.relay, &candidate.known, Network::Main, port)
+                let relay = &candidate.relay;
+                self.dial(relay, Network::Main, relay.ports.usual(), self.packet_size())
             };
             // One alone first. A relay blocks an address after a few refusals.
             let mut links = vec![dial().await.ok()?];
@@ -172,11 +169,8 @@ impl CarrierPool {
     }
 
     async fn move_to_relay(&self, candidate: Candidate, links: Vec<Link>) {
-        info!(relay = %candidate.relay, "moving to a nearer relay");
-        let Candidate { relay, known, .. } = candidate;
-        *self.relay.lock().unwrap_or_else(PoisonError::into_inner) = relay;
-        *self.known_addrs[Network::Main as usize].lock().await = known.into_inner();
-        self.forget_relay_addrs(Network::Extra).await;
+        info!(relay = %candidate.relay.address, "moving to a nearer relay");
+        *self.relay.lock().unwrap_or_else(PoisonError::into_inner) = candidate.relay;
         for network in [Network::Main, Network::Extra] {
             self.streams.forget_rtt(network);
         }

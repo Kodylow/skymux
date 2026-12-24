@@ -10,10 +10,12 @@ use tokio_tungstenite::MaybeTlsStream;
 
 use crate::ws_io::WsIo;
 
+use super::relay::Relay;
+
 pub(super) type Socket = BufReader<TcpStream>;
 
 pub(super) struct Link {
-    pub(super) relay: Arc<str>,
+    pub(super) relay: Arc<Relay>,
     /// The port of the relay that it goes to.
     pub(super) port: u16,
     pub(super) io: LinkIo,

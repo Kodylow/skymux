@@ -6,6 +6,7 @@ pub mod auth;
 pub mod cache;
 pub mod config;
 pub mod control;
+mod device_watch;
 pub mod direct;
 pub mod engine;
 pub mod lan_share;

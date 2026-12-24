@@ -1,6 +1,8 @@
 //! Reaction to device network and power changes.
 
 use std::sync::atomic::Ordering;
+use std::sync::PoisonError;
+use std::time::{Duration, SystemTime};
 
 use skymux_proto::Network;
 
@@ -46,9 +48,10 @@ impl CarrierPool {
     /// bound to a network that is gone only fail after long timeouts.
     pub async fn network_changed(&self, sockets_lost: bool) {
         if sockets_lost {
-            self.forget_relay_addrs(Network::Main).await;
+            self.forget_relay_addrs(Network::Main);
             self.drop_prepared();
-            self.ports_of(&self.relay()).start_over(None);
+            self.forget_ports();
+            self.small_packets.store(false, Ordering::Relaxed);
             self.last_failure.clear();
             self.streams.forget_rtt(Network::Main);
             self.accepted.store(false, Ordering::Relaxed);
@@ -65,12 +68,38 @@ impl CarrierPool {
     }
 }
 
+/// The relay drops a connection it hasn't heard from for 90 seconds, and its streams with it.
+const ASLEEP: Duration = Duration::from_secs(90);
+
+impl CarrierPool {
+    /// Whether the device slept until just now, for so long that the relay gave up on it. The clock
+    /// that timers use stops during sleep, but the time of day goes on.
+    pub(super) fn slept(&self) -> bool {
+        let now = SystemTime::now();
+        let mut last = self
+            .last_awake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let since = now.duration_since(*last).unwrap_or_default();
+        *last = now;
+        since >= ASLEEP
+    }
+
+    /// Start over after a long sleep. Trying the old connections first would cost seconds.
+    pub(super) async fn start_over(&self) {
+        self.record_event("woke", None, "replacing every carrier after a long sleep")
+            .await;
+        self.start_new_session(self.session(), "the device slept")
+            .await;
+        self.network_changed(true).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
-    use std::time::Duration;
 
     /// Accepts WebSocket carriers and counts them, holding each one open.
     async fn counting_relay() -> (String, Arc<AtomicU64>) {

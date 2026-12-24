@@ -23,7 +23,7 @@
     },
     "skymux-client": {
       "layer": "Features",
-      "modules": ["auth", "app_stream", "cache", "lan_share", "pac", "saved", "pack_list", "config", "proxy", "packing", "direct", "app_traffic", "probe", "recorder", "mode", "control", "engine"]
+      "modules": ["auth", "app_stream", "cache", "lan_share", "pac", "saved", "pack_list", "config", "proxy", "packing", "direct", "app_traffic", "probe", "recorder", "mode", "device_watch", "control", "engine"]
     },
     "skymux-tun": {
       "layer": "Whole device",

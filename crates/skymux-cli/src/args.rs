@@ -414,14 +414,6 @@ pub(crate) struct RelayArgs {
         hide_short_help = true
     )]
     pub(crate) dns_cache_ttl: u64,
-    /// Largest TCP segment to send, in bytes
-    #[arg(
-        long,
-        default_value_t = 1280,
-        help_heading = "Limits",
-        hide_short_help = true
-    )]
-    pub(crate) mss: u32,
     #[command(flatten)]
     pub(crate) limits: RelayLimitsArgs,
 }
