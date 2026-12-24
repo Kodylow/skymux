@@ -262,7 +262,7 @@ fn tcp_ports(p: &[u8]) -> Option<(u16, u16)> {
     ))
 }
 
-fn wait_readable(f: &File, timeout_ms: libc::c_int) -> bool {
+pub fn wait_readable(f: &File, timeout_ms: libc::c_int) -> bool {
     let mut pfd = libc::pollfd {
         fd: f.as_raw_fd(),
         events: libc::POLLIN,
@@ -278,47 +278,68 @@ fn check(rc: libc::c_int) -> Result<()> {
 }
 
 /// Create a namespace holding loopback and one TUN device with address `ip`/24.
-fn create_namespace(ip: Ipv4Addr) -> Result<(Namespace, File)> {
+pub fn create_namespace(ip: Ipv4Addr) -> Result<(Namespace, File)> {
     // Namespaces belong to threads, so build this one on a thread that exits afterwards.
     std::thread::spawn(move || {
         // SAFETY: affects only the calling thread, which owns no sockets yet.
         check(unsafe { libc::unshare(libc::CLONE_NEWNET) })
             .context("creating a network namespace needs root")?;
         let ns = File::open("/proc/thread-self/ns/net")?;
-        let tun = File::options()
-            .read(true)
-            .write(true)
-            .open("/dev/net/tun")
-            .context("open /dev/net/tun")?;
-        let mut req = interface("sat0");
-        req.ifr_ifru.ifru_flags = (libc::IFF_TUN | libc::IFF_NO_PI) as libc::c_short;
-        ioctl(&tun, libc::TUNSETIFF as _, &mut req)?;
-
-        // SAFETY: plain socket creation; the result is checked before use.
-        let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
-        check(fd)?;
-        // SAFETY: `fd` is a fresh descriptor that nothing else owns.
-        let ctl = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-        for (request, addr) in [
-            (libc::SIOCSIFADDR, ip),
-            (libc::SIOCSIFNETMASK, Ipv4Addr::new(255, 255, 255, 0)),
-        ] {
-            let mut req = interface("sat0");
-            req.ifr_ifru.ifru_addr = sockaddr(addr);
-            ioctl(&ctl, request as _, &mut req)?;
-        }
-        let mut req = interface("sat0");
-        req.ifr_ifru.ifru_mtu = MTU;
-        ioctl(&ctl, libc::SIOCSIFMTU as _, &mut req)?;
-        for name in ["lo", "sat0"] {
-            let mut req = interface(name);
-            req.ifr_ifru.ifru_flags = (libc::IFF_UP | libc::IFF_RUNNING) as libc::c_short;
-            ioctl(&ctl, libc::SIOCSIFFLAGS as _, &mut req)?;
-        }
+        let tun = open_tun("sat0", ip)?;
         Ok((Namespace(Arc::new(ns)), tun))
     })
     .join()
     .map_err(|_| anyhow::anyhow!("namespace setup panicked"))?
+}
+
+/// Create a TUN device with address `ip`/24 in the calling thread's namespace, and switch it and
+/// loopback on. The device goes away with the last copy of the file.
+pub fn open_tun(name: &str, ip: Ipv4Addr) -> Result<File> {
+    let tun = File::options()
+        .read(true)
+        .write(true)
+        .open("/dev/net/tun")
+        .context("open /dev/net/tun")?;
+    let mut req = interface(name);
+    req.ifr_ifru.ifru_flags = (libc::IFF_TUN | libc::IFF_NO_PI) as libc::c_short;
+    ioctl(&tun, libc::TUNSETIFF as _, &mut req)?;
+
+    // SAFETY: plain socket creation; the result is checked before use.
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    check(fd)?;
+    // SAFETY: `fd` is a fresh descriptor that nothing else owns.
+    let ctl = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    for (request, addr) in [
+        (libc::SIOCSIFADDR, ip),
+        (libc::SIOCSIFNETMASK, Ipv4Addr::new(255, 255, 255, 0)),
+    ] {
+        let mut req = interface(name);
+        req.ifr_ifru.ifru_addr = sockaddr(addr);
+        ioctl(&ctl, request as _, &mut req)?;
+    }
+    let mut req = interface(name);
+    req.ifr_ifru.ifru_mtu = MTU;
+    ioctl(&ctl, libc::SIOCSIFMTU as _, &mut req)?;
+    for name in ["lo", name] {
+        let mut req = interface(name);
+        req.ifr_ifru.ifru_flags = (libc::IFF_UP | libc::IFF_RUNNING) as libc::c_short;
+        ioctl(&ctl, libc::SIOCSIFFLAGS as _, &mut req)?;
+    }
+    Ok(tun)
+}
+
+/// Send everything without a route of its own through `gateway`, in the calling thread's namespace.
+pub fn add_default_route(gateway: Ipv4Addr) -> Result<()> {
+    // SAFETY: all-zero bytes are a valid `rtentry`.
+    let mut route: libc::rtentry = unsafe { std::mem::zeroed() };
+    route.rt_dst = sockaddr(Ipv4Addr::UNSPECIFIED);
+    route.rt_genmask = sockaddr(Ipv4Addr::UNSPECIFIED);
+    route.rt_gateway = sockaddr(gateway);
+    route.rt_flags = libc::RTF_UP | libc::RTF_GATEWAY;
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    // SAFETY: the request reads one `rtentry`, which outlives the call.
+    check(unsafe { libc::ioctl(socket.as_raw_fd(), libc::SIOCADDRT as _, &raw const route) })
+        .context("add a default route")
 }
 
 fn interface(name: &str) -> libc::ifreq {
