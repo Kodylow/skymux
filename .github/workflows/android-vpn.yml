@@ -2,7 +2,8 @@ name: Android VPN
 
 # Opens the app on an emulator, turns the VPN on and checks that apps are online through it. Pull
 # requests run it only for the app and the parts of the engine that nothing else here tests with a
-# real VPN, because it takes about five minutes. devices.yml runs it on main for every engine change.
+# real VPN, because it takes about six minutes on two machines. devices.yml runs it on main for every
+# engine change.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
