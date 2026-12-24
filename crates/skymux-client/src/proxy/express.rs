@@ -10,6 +10,7 @@
 
 mod address;
 mod find;
+mod form_page;
 mod pack_page;
 mod page;
 mod pictures;
@@ -17,16 +18,15 @@ mod receive;
 mod recent;
 mod save;
 mod sealed;
+mod send;
 
 use crate::pack_list::{pack_status, public_site, remove_packed, remove_page, Browser, PackList};
 use crate::saved::{PageKind, SavedPage, SavedPages, StoredPiece};
 use address::{read_address, relay_address, Address};
 use anyhow::Result;
-use pack_page::{later_list, megabytes, pack_section, read_choices};
-use page::{
-    describe_age, escape, live_bar, local_link, notice, page_head, post_button, saved_bar,
-    send_stored,
-};
+use form_page::{describe_received, receive_section, saved_list, FormPage};
+use pack_page::{later_list, pack_section, read_choices};
+use page::{escape, live_bar, local_link, notice, page_head, post_button, saved_bar, send_stored};
 use page::{KnownPieces, Output, PageWriter};
 pub(crate) use pictures::Pictures;
 pub(crate) use receive::ExpressRoute;
@@ -35,6 +35,8 @@ pub(crate) use recent::RecentPages;
 pub use save::{is_page_saved, SaveError};
 use save::{on_disk, refresh};
 pub(crate) use save::{read_page_address, save_page};
+use send::{file_in_form, MAX_FILE_BYTES};
+pub use send::{receive_pages, send_pages, ReceivedPages};
 use skymux_proto::express::ExpressReply;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -51,6 +53,8 @@ const GIVE_UP: Duration = Duration::from_secs(90);
 const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 /// Longest form that the local pages send: one address.
 const MAX_FORM_BYTES: usize = 16 * 1024;
+/// How long a page from another device waits for a connection to check it over.
+const CONNECT_FOR_CHECK: Duration = Duration::from_secs(3);
 /// Saved pages to bring up to date at once. The relay works on 32 for everyone.
 const PARALLEL_UPDATES: usize = 3;
 const FORM_TIMEOUT: Duration = Duration::from_secs(10);
@@ -66,8 +70,20 @@ const NO_SERVER_SAVE: &str = "Saving and updating pages needs one. Saved pages s
 pub(super) fn is_for_us(target: &str, headers: &[String], local: SocketAddr) -> bool {
     let path = target.split('?').next().unwrap_or("");
     let ours = [
-        "/", "/page", "/find", "/save", "/remove", "/update", "/later", "/forget", "/pack",
-        "/unpack", "/picture",
+        "/",
+        "/page",
+        "/find",
+        "/save",
+        "/remove",
+        "/update",
+        "/later",
+        "/forget",
+        "/pack",
+        "/unpack",
+        "/picture",
+        "/send",
+        "/receive",
+        "/unchecked",
     ];
     if !ours.contains(&path) {
         return false;
@@ -86,58 +102,6 @@ fn header<'a>(headers: &'a [String], name: &str) -> &'a str {
     pairs
         .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
         .map_or("", |(_, v)| v.trim())
-}
-
-/// One of the proxy's own pages: an address box, with a message that also explains failures.
-#[derive(Default)]
-struct FormPage<'a> {
-    status: &'a str,
-    title: &'a str,
-    message: &'a str,
-    typed: &'a str,
-    /// HTML that goes under the message.
-    action: String,
-    /// HTML that goes under the address box.
-    list: String,
-    can_save: bool,
-    /// The operator of the server cannot read pages.
-    is_sealed: bool,
-}
-
-impl FormPage<'_> {
-    fn render(&self) -> String {
-        let reader = if self.is_sealed {
-            "A sealed SkyMux server loads the page and sends a small copy of it, so whoever runs the server can't read that page. SkyMux checks that first, and loads nothing if the check fails."
-        } else {
-            "The SkyMux server loads the page and sends a small copy of it, so the server can read that page."
-        };
-        let save = if self.can_save {
-            "<button class=\"second\" formaction=\"/save\" formmethod=\"post\">Save for the flight</button>\
-             <p class=\"hint\">Saving can take up to a minute.</p>"
-        } else {
-            ""
-        };
-        // The address goes in last, so nothing in it is taken for a placeholder. Neither is
-        // anything in the list, which holds titles.
-        let html = include_str!("express.html")
-            .replace("{title}", self.title)
-            .replace("{message}", &escape(self.message))
-            .replace("{action}", &self.action)
-            .replace("{save}", save)
-            .replace("{reader}", reader);
-        let (start, end) = html.split_once("{list}").unwrap_or((&html, ""));
-        let start = start.replace("{url}", &escape(self.typed));
-        let body = format!("{start}{}{end}", self.list);
-        // The browser names this page as the origin of its forms only under this referrer policy.
-        format!(
-            "HTTP/1.1 {}\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\n\
-             Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; \
-             base-uri 'none'; frame-ancestors 'none'\r\nReferrer-Policy: same-origin\r\n\
-             X-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            self.status,
-            body.len()
-        )
-    }
 }
 
 fn browser(headers: &[String]) -> Browser {
@@ -163,43 +127,6 @@ fn search_button(typed: &str) -> String {
         &format!("https://duckduckgo.com/?q={query}"),
         "Search the web",
     )
-}
-
-fn saved_list(pages: &[SavedPage]) -> String {
-    let (packed, asked_for): (Vec<_>, Vec<_>) = pages.iter().partition(|p| p.kind.is_packed());
-    let mut list = String::new();
-    if !asked_for.is_empty() {
-        let update = post_button("/update", "", "Update all", "Update all saved pages");
-        let rows = rows(&asked_for);
-        list = format!("<h2>Saved for your flight</h2><ul>{rows}</ul>{update}");
-    }
-    if !packed.is_empty() {
-        let bytes = megabytes(packed.iter().map(|page| page.bytes).sum());
-        list.push_str(&format!(
-            "<details><summary>Packed for you: {}, {bytes}</summary><ul>{}</ul></details>",
-            packed.len(),
-            rows(&packed)
-        ));
-    }
-    list
-}
-
-fn rows(pages: &[&SavedPage]) -> String {
-    let rows = pages.iter().map(|page| {
-        let (href, title) = (local_link("/page", &page.url), escape(&page.title));
-        let (age, kb) = (describe_age(page.age()), page.bytes.div_ceil(1024));
-        let remove = post_button(
-            "/remove",
-            &page.url,
-            "Remove",
-            &format!("Remove {}", page.title),
-        );
-        format!(
-            "<li><a href=\"{}\">{title}</a><small>Saved {age}, {kb} KB</small>{remove}</li>",
-            escape(&href)
-        )
-    });
-    rows.collect()
 }
 
 fn redirect(to: &Url) -> String {
@@ -237,13 +164,17 @@ fn find_url(form: &[u8]) -> String {
     find_field(form, "url").unwrap_or_default()
 }
 
-/// Read a form that one of the proxy's own pages sent. `None` when it came from
+/// Read a form of up to `max` bytes that one of the proxy's own pages sent. `None` when it came from
 /// anywhere else: other sites may link to these pages, but not press their buttons.
-async fn read_form(local: &mut TcpStream, request: &LocalRequest<'_>) -> Result<Option<Vec<u8>>> {
+async fn read_form(
+    local: &mut TcpStream,
+    request: &LocalRequest<'_>,
+    max: usize,
+) -> Result<Option<Vec<u8>>> {
     let host = header(request.headers, "host");
     let origin = header(request.headers, "origin");
     let len = header(request.headers, "content-length").parse::<usize>();
-    let len = len.ok().filter(|len| *len <= MAX_FORM_BYTES);
+    let len = len.ok().filter(|len| *len <= max);
     let (Some(len), true) = (len, origin.strip_prefix("http://") == Some(host)) else {
         return Ok(None);
     };
@@ -296,7 +227,20 @@ impl LocalPages {
                 _ => None,
             }
         } else {
-            match (read_form(&mut local, &request).await?, &self.saved) {
+            let max = match path {
+                // The file, and what the browser puts around it.
+                "/receive" => MAX_FILE_BYTES + MAX_FORM_BYTES,
+                _ => MAX_FORM_BYTES,
+            };
+            match (read_form(&mut local, &request, max).await?, &self.saved) {
+                (Some(form), Some(saved)) if path == "/send" && saved.is_listed() => {
+                    self.send(&mut local, saved, find_url(&form)).await?
+                }
+                (Some(form), Some(saved)) if path == "/unchecked" => {
+                    self.open_unchecked(&mut local, saved, &find_url(&form), request.headers)
+                        .await?;
+                    return Ok(());
+                }
                 (Some(form), Some(saved)) => {
                     self.change(saved, path, &form, request.headers).await?
                 }
@@ -337,7 +281,103 @@ impl LocalPages {
         } else {
             String::new()
         };
-        Ok(saved_list(&pages) + &later_list(&status.later) + &pack)
+        Ok(saved_list(&pages) + &later_list(&status.later) + &pack + &receive_section())
+    }
+
+    /// Hand the browser a file with the page at `url`, or with all of them. Returns what to send
+    /// instead, if anything.
+    async fn send(
+        &self,
+        local: &mut TcpStream,
+        saved: &SavedPages,
+        url: String,
+    ) -> Result<Option<String>> {
+        let one = !url.is_empty();
+        let file = on_disk(saved, move |s| {
+            let mut file = Vec::new();
+            send_pages(s, one.then_some(&*url), &mut file).map(|()| file)
+        })
+        .await?;
+        let file = match file {
+            Ok(file) => file,
+            Err(e) => return Ok(Some(self.home("Nothing to send", &e.to_string()).await)),
+        };
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.skymux.pages\r\n\
+             Content-Disposition: attachment; filename=\"Saved pages.skymuxpages\"\r\n\
+             Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            file.len()
+        );
+        local.write_all(head.as_bytes()).await?;
+        local.write_all(&file).await?;
+        Ok(Some(String::new()))
+    }
+
+    /// Show a copy from another device to a reader who knows that nobody has checked it.
+    async fn open_unchecked(
+        &self,
+        local: &mut TcpStream,
+        saved: &SavedPages,
+        typed: &str,
+        headers: &[String],
+    ) -> Result<()> {
+        let Address::Express(url) = read_address(typed) else {
+            return Ok(local.write_all(FORBIDDEN.as_bytes()).await?);
+        };
+        let key = relay_address(&url);
+        let Some((info, pieces)) = on_disk(saved, move |s| s.load(&key)).await? else {
+            return Ok(local.write_all(FORBIDDEN.as_bytes()).await?);
+        };
+        let head = page_head(header(headers, "host"));
+        send_stored(local, head, &pieces, &saved_bar(&url, &info)).await
+    }
+
+    /// Have the relay load a page that came from another device, and keep what it says. Returns
+    /// what to show instead of the page when that fails, never the copy itself: its sender could
+    /// have changed anything in it, a warning included.
+    async fn check(
+        &self,
+        saved: &SavedPages,
+        url: &Url,
+        info: &SavedPage,
+        pieces: Vec<StoredPiece>,
+        browser: &Browser,
+    ) -> Result<(), String> {
+        let connected = async {
+            let route = self.route.as_ref()?;
+            let connected = tokio::time::timeout(CONNECT_FOR_CHECK, route.connected());
+            connected.await.ok().map(|()| route)
+        };
+        let reason = match connected.await {
+            None => "There is no connection to the SkyMux server to check it with.".to_string(),
+            Some(route) => {
+                let address = relay_address(url);
+                match refresh(route, saved, address, info.kind, browser, pieces).await {
+                    Ok(_) => return Ok(()),
+                    // The site has no such page, whatever the sender says.
+                    Err(SaveError::NoSimpleVersion) => return Err(redirect(url)),
+                    Err(e) => e.to_string(),
+                }
+            }
+        };
+        let message = format!("Whoever sent it could have changed it. {reason}");
+        let action = post_button(
+            "/unchecked",
+            url.as_str(),
+            "Open it anyway",
+            "Open the unchecked page",
+        );
+        Err(FormPage {
+            status: "200 OK",
+            title: "This page came from another device",
+            message: &message,
+            typed: url.as_str(),
+            action,
+            is_sealed: self.is_sealed(),
+            ..FormPage::default()
+        }
+        .render())
     }
 
     /// Change what SkyMux packs, and let it start on that.
@@ -471,6 +511,18 @@ impl LocalPages {
                 };
                 self.home("Choices saved", message).await
             }
+            ("/receive", _) if saved.is_listed() => {
+                let Some(file) = file_in_form(form).map(<[u8]>::to_vec) else {
+                    return Ok(None);
+                };
+                match on_disk(saved, move |s| receive_pages(s, &file[..])).await? {
+                    Ok(received) => {
+                        self.home("Pages from another device", &describe_received(received))
+                            .await
+                    }
+                    Err(e) => self.home("Pages not added", &format!("{e}.")).await,
+                }
+            }
             ("/unpack", _) if saved.is_listed() => match on_disk(saved, remove_packed).await? {
                 Ok(()) => self.home("Packed pages removed", HOME_MESSAGE).await,
                 Err(e) => self.home("Pages not removed", &e.to_string()).await,
@@ -509,8 +561,15 @@ impl LocalPages {
                 tracing::debug!(error = %e, "a visit was not counted");
             }
             let key = relay_address(&url);
-            if let Some((info, pieces)) = on_disk(saved, move |s| s.load(&key)).await? {
-                let copy = (info, pieces);
+            let mut copy = on_disk(saved, move |s| s.load(&key)).await?;
+            if let Some((info, pieces)) = copy.take_if(|(info, _)| info.is_unchecked) {
+                if let Err(answer) = self.check(saved, &url, &info, pieces, &browser).await {
+                    return Ok(Some(answer));
+                }
+                let key = relay_address(&url);
+                copy = on_disk(saved, move |s| s.load(&key)).await?;
+            }
+            if let Some(copy) = copy {
                 let head = page_head(header(headers, "host"));
                 self.open_saved(local, head, saved, &url, copy, &browser)
                     .await?;

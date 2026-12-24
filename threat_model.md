@@ -237,6 +237,18 @@ of that user can read them or open the list. On a phone, where any app can open 
 the list is served only to the SkyMux app; another app could still ask for one exact address and
 see from the answer whether it was saved.
 
+A reader can put saved pages in a file for another device. Nothing in such a file is trusted. The
+receiver takes only addresses that it could have saved itself, bounds the size and number of pages,
+and never replaces a page it has. A received copy stays marked as unchecked. Opening it makes the
+relay load the page and refer to the pieces that match, so a changed piece is replaced by the real
+one: a piece's name depends on the request's random id, which the sender cannot know. If the relay
+cannot be reached, the client shows a page of its own first, because the sender controls everything
+in the copy, a warning included. A reader can then open the copy anyway, sandboxed like every
+Express page. Links in an unchecked page are not packed. The relay learns that the reader holds a
+copy, as with an update. The file is not encrypted, and holds addresses and times of saving but not
+why a page was saved. Sending all pages leaves out those that packing chose. SkyMux does not look
+for nearby devices or answer them.
+
 Packing is off until someone turns it on. The client then asks for pages that nobody tapped: stories
 linked from saved pages and, with a second choice, front pages of sites opened often. The relay can
 read them, and learns from the requests which sites someone returns to. The count behind that choice

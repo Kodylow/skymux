@@ -201,9 +201,9 @@ pub async fn start_header_inspecting_origin() -> (SocketAddr, Arc<std::sync::Mut
     (addr, captured)
 }
 
-pub async fn http_get_raw(addr: SocketAddr, req_raw: &str) -> Vec<u8> {
+pub async fn http_get_raw(addr: SocketAddr, req_raw: impl AsRef<[u8]>) -> Vec<u8> {
     let mut s = connect(addr).await;
-    s.write_all(req_raw.as_bytes()).await.unwrap();
+    s.write_all(req_raw.as_ref()).await.unwrap();
     let mut out = Vec::new();
     s.read_to_end(&mut out).await.unwrap();
     out

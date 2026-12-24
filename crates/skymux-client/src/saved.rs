@@ -58,6 +58,9 @@ pub struct SavedPage {
     pub kind: PageKind,
     /// When the page was last known to be current, in seconds since 1970.
     pub saved_at: u64,
+    /// The copy came from another device, and the relay has not confirmed what is in it.
+    #[serde(default)]
+    pub is_unchecked: bool,
     /// Space it takes on this device.
     #[serde(skip_deserializing)]
     pub bytes: u64,
@@ -150,20 +153,15 @@ impl SavedPages {
     /// `None` when the page is not saved or its file is damaged.
     pub(crate) fn load(&self, url: &str) -> Option<(SavedPage, Vec<StoredPiece>)> {
         let (info, file) = open(&self.path(url)).ok()?;
-        let mut unpacked = Vec::new();
-        let limit = MAX_PAGE_BYTES as u64 * 2;
-        let mut page = zstd::stream::read::Decoder::with_buffer(file).ok()?;
-        (&mut page).take(limit).read_to_end(&mut unpacked).ok()?;
-        let mut reader = PieceReader::default();
-        reader.add(&unpacked);
-        let pieces = reader.take().ok().filter(|_| reader.is_empty())?;
-        let stored = pieces.into_iter().map(|piece| match piece {
-            Piece::New(content) => Some(Some(content)),
-            Piece::Bar => Some(None),
-            // A saved page has nothing to refer to.
-            Piece::Known(_) => None,
-        });
-        Some((info, stored.collect::<Option<_>>()?))
+        Some((info, unpack(file)?))
+    }
+
+    /// The page as it is on disk, for [`unpack`]. `None` when it is not saved.
+    pub(crate) fn load_packed(&self, url: &str) -> Option<(SavedPage, Vec<u8>)> {
+        let (info, mut file) = open(&self.path(url)).ok()?;
+        let mut packed = Vec::new();
+        file.read_to_end(&mut packed).ok()?;
+        Some((info, packed))
     }
 
     /// Save the page as current from now on, replacing an earlier copy.
@@ -173,13 +171,40 @@ impl SavedPages {
         kind: PageKind,
         pieces: &[StoredPiece],
     ) -> io::Result<()> {
-        let info = SavedPage {
-            url: url.to_string(),
-            title: title(pieces).unwrap_or_else(|| url.to_string()),
-            kind,
-            saved_at: now(),
-            bytes: 0,
-        };
+        self.write(
+            SavedPage {
+                url: url.to_string(),
+                title: title(pieces).unwrap_or_else(|| url.to_string()),
+                kind,
+                saved_at: now(),
+                is_unchecked: false,
+                bytes: 0,
+            },
+            pieces,
+        )
+    }
+
+    /// Save a copy that another device sent, which it says was current at `saved_at`.
+    pub(crate) fn store_unchecked(
+        &self,
+        url: &str,
+        saved_at: u64,
+        pieces: &[StoredPiece],
+    ) -> io::Result<()> {
+        self.write(
+            SavedPage {
+                url: url.to_string(),
+                title: title(pieces).unwrap_or_else(|| url.to_string()),
+                kind: PageKind::Picked,
+                saved_at: saved_at.min(now()),
+                is_unchecked: true,
+                bytes: 0,
+            },
+            pieces,
+        )
+    }
+
+    fn write(&self, info: SavedPage, pieces: &[StoredPiece]) -> io::Result<()> {
         let mut unpacked = Vec::new();
         for piece in pieces {
             match piece {
@@ -190,7 +215,7 @@ impl SavedPages {
         let mut content = serde_json::to_vec(&info)?;
         content.push(b'\n');
         zstd::stream::copy_encode(&unpacked[..], &mut content, 0)?;
-        self.replace(&self.path(url), &content)
+        self.replace(&self.path(&info.url), &content)
     }
 
     /// Replace a file in the folder whole, so that nobody ever reads half of it.
@@ -210,6 +235,24 @@ impl SavedPages {
         }
         saved
     }
+}
+
+/// The pieces of a page as it is on disk. `None` when it is damaged or too large.
+pub(crate) fn unpack(packed: impl BufRead) -> Option<Vec<StoredPiece>> {
+    let mut unpacked = Vec::new();
+    let limit = MAX_PAGE_BYTES as u64 * 2;
+    let mut page = zstd::stream::read::Decoder::with_buffer(packed).ok()?;
+    (&mut page).take(limit).read_to_end(&mut unpacked).ok()?;
+    let mut reader = PieceReader::default();
+    reader.add(&unpacked);
+    let pieces = reader.take().ok().filter(|_| reader.is_empty())?;
+    let stored = pieces.into_iter().map(|piece| match piece {
+        Piece::New(content) => Some(Some(content)),
+        Piece::Bar => Some(None),
+        // A saved page has nothing to refer to.
+        Piece::Known(_) => None,
+    });
+    stored.collect()
 }
 
 /// Read what is known about the page at `path`, leaving the page itself to be read.

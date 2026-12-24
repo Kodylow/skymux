@@ -107,6 +107,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             case .removePage(let url):
                 _ = skymux_remove_saved_page(Self.savedPagesDir, url)
                 answer = Self.savedPages()
+            case .sendPages(let url): answer = self.sendPages(url)
+            case .receivePages: answer = self.receivePages()
             case .packList: answer = Self.packList()
             case .changePackList(let json):
                 _ = skymux_pack_change(Self.savedPagesDir, json)
@@ -119,6 +121,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private static func savedPages() -> String? {
         takeString(skymux_saved_pages_json(savedPagesDir))
+    }
+
+    /// The folder that the app can open too.
+    private var sharedFolder: URL? {
+        let cfg = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+        return Self.trimmed(cfg?["app_group"]).flatMap(SkyMuxSentPages.folder(appGroup:))
+    }
+
+    private func sendPages(_ url: String?) -> String? {
+        guard let file = sharedFolder.map(SkyMuxSentPages.outgoing(in:)) else { return nil }
+        return skymux_send_pages(Self.savedPagesDir, url, file.path) == 0 ? "sent" : nil
+    }
+
+    private func receivePages() -> String? {
+        guard let file = sharedFolder.map(SkyMuxSentPages.incoming(in:)) else { return nil }
+        // Also when it can't be read, or it would be tried again and again.
+        defer { try? FileManager.default.removeItem(at: file) }
+        return Self.takeString(skymux_receive_pages(Self.savedPagesDir, file.path))
     }
 
     private static func packList() -> String? {
