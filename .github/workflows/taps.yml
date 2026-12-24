@@ -1,0 +1,31 @@
+name: Taps in web apps (experiment)
+
+on:
+  push:
+    branches: [claude/project-thread-iuwh6u]
+    paths: ["eval/taps.py"]
+
+permissions:
+  contents: read
+
+jobs:
+  time:
+    name: Taps ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: express-live
+      - run: cargo build --locked --profile quick-release --bin skymux
+      - run: |
+          sudo modprobe tcp_bbr
+          python3 -m venv env && env/bin/pip install -q pillow numpy playwright
+          sudo env MINUTES="${MINUTES:-45}" env/bin/python eval/taps.py "$PWD/target/quick-release/skymux" "$(command -v google-chrome)" ${{ matrix.part }} 4 3
