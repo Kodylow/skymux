@@ -12,11 +12,14 @@
         <input id="on" type="checkbox" role="switch" aria-describedby="about" />
       </label>
       <p id="about" role="status"></p>
-      <label class="row main">
-        <span class="title">Words first</span>
-        <input id="words" type="checkbox" role="switch" aria-describedby="about-words" />
+      <label class="row" id="words-row">
+        <span>Words first on slow Wi-Fi</span>
+        <input id="words" type="checkbox" role="switch" />
       </label>
-      <p id="about-words">On a slow connection, shows what a page says while the rest of it is still loading.</p>
+      <label class="row">
+        <span>Videos wait for play</span>
+        <input id="hold-videos" type="checkbox" role="switch" />
+      </label>
       <label class="row" id="site-row" hidden>
         <span id="site"></span>
         <input id="site-on" type="checkbox" role="switch" />

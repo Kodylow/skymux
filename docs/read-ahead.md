@@ -26,6 +26,12 @@ Chrome will say the extension can read your data on all websites. It needs that 
 - Only once this page has finished and the connection has gone quiet. A download or a video makes it wait.
 - Not again on a site where 4 pages in a row went by with no right guess, until you restart the browser. Pointing at a link still works.
 
+## Videos wait for you
+
+Many sites start silent videos by themselves. While SkyMux is on, those wait, and nothing of them loads until you press play. A video without a picture of its own shows as an empty box with a play button. Videos with sound, and videos that start because you pressed something, work as always.
+
+Sites see a browser that doesn't allow videos to start by themselves. One that looks closely can tell that SkyMux is on. Cameras and video calls are never held back. If a site shows something wrong, turn it off for that site, or turn off **Videos wait for play**. A page that is already open changes when you load it again.
+
 ## What it leaves alone
 
 Opening some links changes something, so these are never loaded early: sign-in and sign-out, carts and payment, deleting, voting, subscribing, confirmation links, downloads, and links with a one-time code. Pages with a password or card field are skipped entirely.
@@ -47,14 +53,14 @@ Websites see a visit when a page is loaded early, even if you never open it. The
 
 ## Words first
 
-A browser shows nothing of a page until the page's styles and many of its scripts have arrived. On satellite Wi-Fi that takes seconds after the text is already there. With **Words first**, the extension shows headings and paragraphs as plain text as soon as they arrive, and gives way to the real page once that can be drawn. It keeps your place.
+A browser shows nothing of a page until the page's styles and many of its scripts have arrived. On satellite Wi-Fi that takes seconds after the text is already there. With **Words first on slow Wi-Fi**, the extension shows headings and paragraphs as plain text as soon as they arrive, and gives way to the real page once that can be drawn. It keeps your place.
 
 - It works while SkyMux is on and a round trip takes 200 ms or more. On faster connections pages open as they always do.
 - The words come from the reply your browser is receiving anyway. The site gets no extra request, the relay still can't read the page, and nothing is stored.
 - Links in the plain text don't work. They do once the page is there, usually a few seconds later.
 - Some pages gain nothing: those that consist of scripts only, and those whose reply the browser doesn't hand to extensions. They open as before.
 - A page can finish later than without it, because your browser starts drawing earlier. On simulated satellite links a heavy page finished about one to three seconds later.
-- A script that expects the page to be empty while it runs could notice that it isn't. If a site misbehaves, turn it off for that site, or turn **Words first** off.
+- A script that expects the page to be empty while it runs could notice that it isn't. If a site misbehaves, turn it off for that site, or turn off **Words first on slow Wi-Fi**.
 
 The browser in the Android app doesn't have it yet.
 
@@ -67,6 +73,7 @@ It picks links by the same rules as the extension, with these differences:
 - It keeps one page ready, not two, to save memory.
 - It works only on Wi‑Fi. Phones with little memory still get the browser, but it doesn't read ahead.
 - It needs a recent Android System WebView. The menu says so if yours is too old.
+- Silent videos always wait for you there.
 - It opens only https pages. A site that insists on http opens in your usual browser.
 - When you close it, it clears history, sign-ins, cookies and stored files. If Android ends the app first, that happens the next time you open the browser.
 

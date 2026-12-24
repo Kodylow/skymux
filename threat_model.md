@@ -92,7 +92,9 @@ mode from `SKYMUX_MODE`/deployment env:
   from the control API. On slow connections it also shows a page's words before the page is
   drawn. It parses the page's own reply in a document where nothing runs or loads, asks only the
   browser's cache for it, and copies text alone, never markup, into a closed shadow root that the
-  page can remove but not read.
+  page can remove but not read. `videos.js` runs inside the page, in the extension and in the
+  Android app's browser. It can do nothing that the page couldn't do itself and has no way to reach
+  the extension, but a page can notice or undo it.
 - **Relay → origin servers** — the SSRF boundary. `EgressPolicy` must block
   loopback, RFC1918, CGNAT, link-local/metadata, IPv6 ULA/link-local, and
   IPv4-mapped-IPv6 on both tunnel opens (`run_target_stream`) and edge requests

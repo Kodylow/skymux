@@ -70,7 +70,8 @@ export async function start(pages) {
     const page = pages[pathname];
     skymux.bytes += (page?.body ?? page ?? "").length;
     if (page?.wait) await sleep(page.wait);
-    reply.writeHead(page ? 200 : 404, { "content-type": "text/html; charset=utf-8", ...page?.headers });
+    const type = pathname.endsWith(".webm") ? "video/webm" : "text/html; charset=utf-8";
+    reply.writeHead(page ? 200 : 404, { "content-type": type, ...page?.headers });
     reply.end(page?.body ?? page ?? "");
   });
   await new Promise((done) => site.listen(0, "127.0.0.1", done));
@@ -116,6 +117,13 @@ export async function start(pages) {
     early: () => requests.filter((request) => request.early).map((request) => request.path),
     open: (path) => evaluate(`void setTimeout(() => (location.href = ${JSON.stringify(SITE + path)}))`),
     click: (selector) => evaluate(`void setTimeout(() => document.querySelector(${JSON.stringify(selector)}).click())`),
+    /** A real press, unlike `click`. */
+    async press(selector) {
+      const [x, y] = await evaluate(`(({ x, y, width, height }) => [x + width / 2, y + height / 2])(document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect())`);
+      const session = await connect((target) => target.type === "page");
+      for (const type of ["mousePressed", "mouseReleased"]) await session.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      session.socket.close();
+    },
     totals: () => inWorker("chrome.storage.local.get('totals').then(({ totals }) => totals)"),
     async stop() {
       try {
