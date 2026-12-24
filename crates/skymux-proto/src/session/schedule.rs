@@ -14,6 +14,10 @@ use crate::flow::ByteQueue;
 use crate::frame::{Arrival, Frame, FrameType, Network, HEADER_LEN};
 use crate::slots::{Key, Slots};
 
+/// Bytes a stream may keep waiting for a carrier: a quarter of what may be on the way, within these
+/// limits. More would only sit in memory, and what the sender finds more urgent would wait behind it.
+const MIN_QUEUED: usize = 32 * 1024;
+pub(super) const MAX_QUEUED: usize = 256 * 1024;
 /// Pieces of padding that are enough to tell a slow link by, 24 KB in all.
 pub(super) const PROBE_PIECES: usize = 6;
 /// Streams that sent less than each of these go ahead of those that sent more.
@@ -210,6 +214,16 @@ impl State {
         }
         gone.wake.notify_one();
         self.wake(2);
+    }
+
+    /// Bytes a stream may keep waiting for a carrier.
+    pub(super) fn max_queued(&self) -> usize {
+        // How much waits decides whether a second network is worth using.
+        if self.lanes.count(Network::Extra) > 0 {
+            return MAX_QUEUED;
+        }
+        let on_way = self.networks.get(Network::Main).link.bulk_limit();
+        (on_way / 4).clamp(MIN_QUEUED, MAX_QUEUED)
     }
 
     /// Puts a stream in line if it has something to send.
