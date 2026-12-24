@@ -130,25 +130,12 @@ jobs:
           echo "signed=true" >> "$GITHUB_OUTPUT"
           echo "Android release signing configured."
 
-      # The Kotlin half needs nothing from the Rust half until both are packed, and the Rust half
-      # spends much of its time on one core. The step that packs them finds this work done.
-      # The signed APK holds only the engine for phones. The debug APK and the Google Play bundle hold
-      # the one for emulators too.
-      - name: Build libskymux_ffi.so while Gradle compiles and tests
+      # The signed APK holds only the engine for phones. The debug APK and the Google Play bundle also
+      # hold the one for emulators, which android-vpn.yml runs.
+      - name: Build libskymux_ffi.so
         env:
           SKYMUX_ABIS: ${{ (inputs.release || steps.signing.outputs.signed != 'true') && 'arm64-v8a x86_64' || 'arm64-v8a' }}
-        run: |
-          set -euo pipefail
-          (cd mobile/android && ./gradlew --build-cache --parallel testDebugUnitTest minifyReleaseWithR8 lintVitalRelease) \
-            >"$RUNNER_TEMP/gradle.log" 2>&1 &
-          gradle=$!
-          rust_status=0
-          ./mobile/android/build-android-lib.sh || rust_status=$?
-          gradle_status=0
-          wait "$gradle" || gradle_status=$?
-          cat "$RUNNER_TEMP/gradle.log"
-          [ "$rust_status" -eq 0 ] || { echo "::error::The Rust engine doesn't build for Android"; exit 1; }
-          [ "$gradle_status" -eq 0 ] || { echo "::error::The app or its unit tests failed"; exit 1; }
+        run: ./mobile/android/build-android-lib.sh
 
       # The debug APK is only a fallback for builds that can't be signed.
       - name: Run unit tests and assemble the APK
