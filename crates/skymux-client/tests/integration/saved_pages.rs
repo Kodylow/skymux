@@ -516,6 +516,58 @@ async fn a_computer_packs_the_stories_of_a_picked_page_by_itself() {
     assert_eq!(saved.list().unwrap().len(), 1);
 }
 
+/// Wait until the site has been asked for this many stories.
+async fn wait_for_stories(asked: &Mutex<Vec<String>>, count: usize) {
+    let stories = || asked.lock().unwrap().iter().filter(|p| *p != "/").count();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while stories() < count {
+        assert!(tokio::time::Instant::now() < deadline, "{}", stories());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_next_pages_load_while_someone_reads_once_they_turn_it_on() {
+    // Two load at a time, so once six are asked for, the four that the gate let through are here.
+    let (front, asked) = start_slow_paper(8, Arc::new(Semaphore::new(4))).await;
+    let (device, _pool) = Device::boosted("next-pages", true).await;
+    let saved = SavedPages::new(&device.dir);
+    device.open(&front).await;
+    let answer = device.press_own("/pack", "next_pages=on").await;
+    assert!(answer.contains("name=\"next_pages\" checked>"), "{answer}");
+    assert_eq!(*asked.lock().unwrap(), ["/"], "loaded without being asked");
+
+    device.open(&front).await;
+    wait_for_stories(&asked, 6).await;
+    let story = format!("{front}story/3");
+    let page = device.open(&story).await;
+    assert!(page.contains(&noise(5)) && page.contains(">Save for the flight</a>"));
+    let asked_for = |path: &str| asked.lock().unwrap().iter().filter(|p| *p == path).count();
+    assert_eq!(asked_for("/story/3"), 1, "loaded again on the tap");
+    assert_eq!(asked_for("/story/7") + asked_for("/login"), 0);
+    assert!(saved.list().unwrap().is_empty(), "written to disk");
+}
+
+#[tokio::test]
+async fn opening_another_page_stops_what_loads_for_the_last_one() {
+    let gate = Arc::new(Semaphore::new(0));
+    let (front, asked) = start_slow_paper(8, gate.clone()).await;
+    let (device, _pool) = Device::boosted("next-stop", true).await;
+    device.press_own("/pack", "next_pages=on").await;
+    device.open(&front).await;
+    wait_for_stories(&asked, 2).await;
+    device.press_own("/pack", "").await;
+    let story = format!("{front}story/8");
+    let (page, ()) = tokio::join!(device.open(&story), async {
+        wait_for_stories(&asked, 3).await;
+        gate.add_permits(8);
+    });
+    assert!(page.contains(&noise(5)));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let stories = asked.lock().unwrap().iter().filter(|p| *p != "/").count();
+    assert_eq!(stories, 3, "went on for a page that nobody reads any more");
+}
+
 #[tokio::test]
 async fn turning_packing_off_ends_the_round() {
     let gate = Arc::new(Semaphore::new(0));

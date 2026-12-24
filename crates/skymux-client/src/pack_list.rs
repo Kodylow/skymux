@@ -56,6 +56,9 @@ pub struct PackChoices {
     /// Remember which sites are opened often, on this device only, and pack their front pages.
     pub sites: bool,
     pub mobile_data: bool,
+    /// While someone reads an Express page, load the pages they may open next. Has nothing to do
+    /// with packing, so it works without `is_on`.
+    pub next_pages: bool,
 }
 
 impl PackChoices {

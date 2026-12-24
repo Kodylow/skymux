@@ -16,6 +16,7 @@ pub(super) fn read_choices(is_ticked: impl Fn(&str) -> bool) -> PackChoices {
         links: is_ticked("links"),
         sites: is_ticked("sites"),
         mobile_data: is_ticked("mobile_data"),
+        next_pages: is_ticked("next_pages"),
     }
 }
 
@@ -54,6 +55,18 @@ pub(super) fn pack_section(status: &PackStatus, is_sealed: bool) -> String {
             "SkyMux notices an iPhone's hotspot. Other hotspots look like Wi-Fi.",
         ),
     ];
+    // A sealed server never loads pages that nobody asked for.
+    let next = if is_sealed {
+        String::new()
+    } else {
+        let hint = "Up to 6 stories from the page you are on, so a tap opens them at once. The \
+            SkyMux server can read them, and they use more data.";
+        let label = "Load the next pages while I read";
+        format!(
+            "<h2>While you read</h2>{}",
+            row("next_pages", choices.next_pages, label, hint)
+        )
+    };
     let mut state = format!("Saved pages take {}.", megabytes(status.bytes));
     if status.choices.is_on {
         let packed = match (&status.problem, status.packed_at) {
@@ -73,9 +86,9 @@ pub(super) fn pack_section(status: &PackStatus, is_sealed: bool) -> String {
         String::new()
     };
     format!(
-        "<h2>Pack before a flight</h2>\
+        "<form action=\"/pack\" method=\"post\">{next}<h2>Pack before a flight</h2>\
          <p>On good Wi-Fi, SkyMux keeps your saved pages current and adds what you allow here.</p>\
-         <form action=\"/pack\" method=\"post\">{}<button class=\"second\">Save choices</button></form>\
+         {}<button class=\"second\">Save choices</button></form>\
          <p>{state}</p>{remove}",
         rows.concat()
     )

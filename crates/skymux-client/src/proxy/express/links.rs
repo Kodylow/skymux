@@ -1,4 +1,4 @@
-//! Finds the stories on a front page.
+//! Finds the stories that a page links to.
 
 use std::collections::HashSet;
 use url::Url;
@@ -142,7 +142,7 @@ fn links(html: &str) -> Vec<(Url, String)> {
 /// Links in an Express page to stories of the same site, in the order of the page. The relay wrote
 /// `html`, so `accept` must check each address as if someone had typed it. It returns the address
 /// to use, or `None` to pass over the link.
-pub(super) fn story_links(
+pub(crate) fn story_links(
     page: &str,
     html: &str,
     accept: impl Fn(&str) -> Option<String>,
@@ -187,7 +187,7 @@ pub(super) fn story_links(
 }
 
 /// The first of every list, then the second of every list, and so on.
-pub(super) fn take_turns(lists: Vec<Vec<String>>) -> Vec<String> {
+pub(crate) fn take_turns(lists: Vec<Vec<String>>) -> Vec<String> {
     let mut lists: Vec<_> = lists.into_iter().map(Vec::into_iter).collect();
     let mut all = Vec::new();
     loop {

@@ -3,15 +3,14 @@
 //! there was no connection. Everything here is off until someone turns it on, except for the pages
 //! they asked for one by one.
 
-mod links;
-
 use crate::config::ExpressLoader;
 use crate::lan_share::is_on_iphone_hotspot;
 use crate::pack_list::{public_site, remove_packed, Browser, PackChange, PackList};
-use crate::proxy::express::{read_page_address, save_page, ExpressRoute, SaveError};
+use crate::proxy::express::{
+    read_page_address, save_page, story_links, take_turns, ExpressRoute, SaveError,
+};
 use crate::saved::{PageKind, SavedPage, SavedPages};
 use anyhow::{anyhow, Result};
-use links::{story_links, take_turns};
 use skymux_core::CarrierPool;
 use std::collections::HashSet;
 use std::io;
