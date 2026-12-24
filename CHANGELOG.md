@@ -33,6 +33,17 @@ command-line options, the relay protocol or the C interface; a patch version won
   turns on.
 - Words first works from the first page after you turn SkyMux on.
 
+### Changed
+
+- Pages and small requests wait less behind a large download when the relay is near (a round trip under
+  0.2 s, as on Starlink planes, home and cafe Wi-Fi). The download makes room at once instead of only
+  after a queue has shown.
+
+### Fixed
+
+- The app and the relay could keep a processor busy for up to 0.3 s when a connection went quiet in the
+  middle of a transfer.
+
 ## [0.8.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Version 0.7.0 was
