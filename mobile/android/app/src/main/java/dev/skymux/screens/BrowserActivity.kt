@@ -281,7 +281,9 @@ class BrowserActivity : Page() {
         Engine.read { engine ->
             if (!visible) return@read
             canExpress = engine.canReachServer && Express.isAllowed(CredentialStore(this).relayAddress())
-            val usable = engine != null && engine.healthy > 0 && prefs.isOn && canReadAhead && isOnWifi()
+            // A guess isn't worth mobile data, also when that only helps weak Wi-Fi out.
+            val usable = engine != null && engine.healthy > 0 && !engine.addsMobileData &&
+                prefs.isOn && canReadAhead && isOnWifi()
             readAhead.tick(SystemClock.elapsedRealtime(), engine?.receivedBytes.takeIf { usable })
             main.removeCallbacks(tick)
             main.postDelayed(tick, ReadAhead.TICK_MS)

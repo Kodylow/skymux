@@ -24,6 +24,6 @@ body:
     id: version
     attributes:
       label: App and SkyMux version
-      placeholder: Android 0.8.0
+      placeholder: Android 0.9.0
     validations:
       required: true

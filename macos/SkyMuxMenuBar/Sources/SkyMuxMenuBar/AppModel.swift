@@ -349,6 +349,10 @@ final class AppModel: ObservableObject {
     /// macOS opens the airline's own page in place of this one.
     func openSignInPage() { NSWorkspace.shared.open(Internet.checkURL) }
 
+    func openExtensionPage() {
+        NSWorkspace.shared.open(URL(string: "https://github.com/Kodylow/skymux/blob/main/docs/read-ahead.md#install")!)
+    }
+
     private func networkChanged(available: Bool, route: String, isWiFi: Bool) {
         // The monitor also reports changes that do not matter, such as signal strength.
         let path = "\(available) \(route)"
