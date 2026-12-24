@@ -5,6 +5,20 @@ use super::page::{describe_age, escape, local_link, post_button};
 use super::send::ReceivedPages;
 use crate::saved::SavedPage;
 
+pub(super) fn open_button(href: &str, label: &str) -> String {
+    let href = escape(href);
+    format!("<p><a class=\"button\" href=\"{href}\">{label}</a></p>")
+}
+
+/// Goes straight to the search engine, because what someone looks for is not the relay's business.
+pub(super) fn search_button(typed: &str) -> String {
+    let query: String = url::form_urlencoded::byte_serialize(typed.as_bytes()).collect();
+    open_button(
+        &format!("https://duckduckgo.com/?q={query}"),
+        "Search the web",
+    )
+}
+
 /// One of the proxy's own pages: an address box, with a message that also explains failures.
 #[derive(Default)]
 pub(super) struct FormPage<'a> {

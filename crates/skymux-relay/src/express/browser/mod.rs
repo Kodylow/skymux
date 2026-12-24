@@ -1,17 +1,17 @@
 //! Runs a page's scripts, for pages that show nothing without them.
 //!
 //! Every page gets a headless Chromium (the `chrome-headless-shell` build) of its own, which lives a few seconds and is then killed, so
-//! nothing passes from one page or person to another. The browser has no network (see [`jail`]).
+//! nothing passes from one page or person to another. The browser has no network (see [`jail`](super::jail)).
 //! It asks this module for each thing the page wants, and the module loads it the way it loads
 //! everything else: through the egress policy, and with no cookies of the reader's.
 
 mod cdp;
-mod jail;
 #[cfg(test)]
 mod tests;
 
 use crate::config::RelayConfig;
 use crate::express::answers::{sought_word, ENOUGH_MENTIONS};
+use crate::express::jail::{new_folder, Files, Jailed, PLACES};
 use crate::express::loader::{BrowserRequest, Loader, Response};
 use anyhow::{bail, Context, Result};
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -19,14 +19,10 @@ use base64::Engine;
 use cdp::{Commands, Messages};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
-use jail::{Jailed, BROWSER_BYTES};
-use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::path::Path;
 use std::time::Duration;
-use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use tracing::{info, warn};
 use url::Url;
@@ -134,25 +130,6 @@ const FLAGS: [&str; 17] = [
     "--disable-web-security",
 ];
 
-/// Browsers that may run at once: one per 512 MB of memory, at least one, at most one per core.
-static TURNS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| {
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let by_memory = usize::try_from(memory_limit() / BROWSER_BYTES).unwrap_or(cores);
-    Arc::new(Semaphore::new(by_memory.clamp(1, cores)))
-});
-
-/// What this machine or container may use, or 0 when that is unknown.
-fn memory_limit() -> u64 {
-    let read = |path| std::fs::read_to_string(path).unwrap_or_default();
-    let machine = read("/proc/meminfo")
-        .split_whitespace()
-        .nth(1)
-        .and_then(|kb| kb.parse::<u64>().ok())
-        .map_or(0, |kb| kb * 1024);
-    let container = read("/sys/fs/cgroup/memory.max").trim().parse();
-    container.unwrap_or(machine).min(machine)
-}
-
 /// A page after its scripts have run.
 pub(super) struct Rendered {
     pub(super) html: String,
@@ -198,7 +175,7 @@ pub(super) async fn render(
     page: Response,
     loader: &Loader,
 ) -> Result<Rendered> {
-    let turn = tokio::time::timeout(QUEUE_TIME, TURNS.clone().acquire_owned());
+    let turn = tokio::time::timeout(QUEUE_TIME, PLACES.clone().acquire_owned());
     let _turn = turn.await.context("other pages are waiting")??;
     let render = async {
         let mut browser = Browser::start(program).await?;
@@ -230,7 +207,14 @@ impl Browser {
         let jailed = {
             let program = program.to_path_buf();
             tokio::task::spawn_blocking(move || {
-                Jailed::start(&program, &args, folder, their_commands, their_answers)
+                Jailed::start(
+                    &program,
+                    &args,
+                    folder,
+                    their_commands,
+                    their_answers,
+                    Files::Write,
+                )
             })
             .await??
         };
@@ -326,15 +310,6 @@ impl Browser {
             url: Url::parse(text("url")?)?,
         })
     }
-}
-
-fn new_folder() -> Result<PathBuf> {
-    let mut id = [0u8; 8];
-    if SystemRandom::new().fill(&mut id).is_err() {
-        bail!("no random numbers available");
-    }
-    let name = format!("skymux-express-{:016x}", u64::from_ne_bytes(id));
-    Ok(std::env::temp_dir().join(name))
 }
 
 /// Answers a page's requests while it loads.

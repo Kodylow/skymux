@@ -19,14 +19,17 @@ mod recent;
 mod save;
 mod sealed;
 mod send;
+mod watch;
 
 use crate::pack_list::{pack_status, public_site, remove_packed, remove_page, Browser, PackList};
 use crate::saved::{PageKind, SavedPage, SavedPages, StoredPiece};
 use address::{read_address, relay_address, Address};
 use anyhow::Result;
-use form_page::{describe_received, receive_section, saved_list, FormPage};
+use form_page::{
+    describe_received, open_button, receive_section, saved_list, search_button, FormPage,
+};
 use pack_page::{later_list, pack_section, read_choices};
-use page::{escape, live_bar, local_link, notice, page_head, post_button, saved_bar, send_stored};
+use page::{live_bar, local_link, notice, page_head, post_button, saved_bar, send_stored};
 use page::{unchecked_head, KnownPieces, Output, PageWriter};
 pub(crate) use pictures::Pictures;
 pub(crate) use receive::ExpressRoute;
@@ -46,6 +49,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 use url::Url;
+use watch::Videos;
 
 /// Time without anything new before a page that the reader waits for is given up.
 const GIVE_UP: Duration = Duration::from_secs(90);
@@ -84,6 +88,8 @@ pub(super) fn is_for_us(target: &str, headers: &[String], local: SocketAddr) -> 
         "/send",
         "/receive",
         "/unchecked",
+        "/watch",
+        "/video",
     ];
     if !ours.contains(&path) {
         return false;
@@ -111,22 +117,8 @@ fn browser(headers: &[String]) -> Browser {
     }
 }
 
-fn open_button(href: &str, label: &str) -> String {
-    let href = escape(href);
-    format!("<p><a class=\"button\" href=\"{href}\">{label}</a></p>")
-}
-
 fn full_page_button(url: &Url) -> String {
     open_button(url.as_str(), "Open the full page")
-}
-
-/// Goes straight to the search engine, because what someone looks for is not the relay's business.
-fn search_button(typed: &str) -> String {
-    let query: String = url::form_urlencoded::byte_serialize(typed.as_bytes()).collect();
-    open_button(
-        &format!("https://duckduckgo.com/?q={query}"),
-        "Search the web",
-    )
 }
 
 fn redirect(to: &Url) -> String {
@@ -141,6 +133,7 @@ pub(crate) struct LocalPages {
     pub(crate) saved: Option<SavedPages>,
     pub(crate) recent: RecentPages,
     pub(crate) pictures: Arc<Pictures>,
+    pub(crate) videos: Arc<Videos>,
     /// Told when there may be something new to load.
     pub(crate) list_changed: Arc<Notify>,
 }
@@ -210,6 +203,13 @@ impl LocalPages {
             }
             return Ok(local.write_all(FORBIDDEN.as_bytes()).await?);
         }
+        if path == "/video" {
+            let (route, videos) = (self.route.as_ref(), &self.videos);
+            if !videos.serve(&mut local, route, dest, query).await? {
+                local.write_all(FORBIDDEN.as_bytes()).await?;
+            }
+            return Ok(());
+        }
         let answer = if !matches!(dest, "" | "document") {
             None
         } else if request.method == "GET" {
@@ -219,6 +219,11 @@ impl LocalPages {
                     let opened = self.open(&mut local, &typed, request.headers).await?;
                     let Some(answer) = opened else { return Ok(()) };
                     Some(answer)
+                }
+                "/watch" => {
+                    let host = header(request.headers, "host");
+                    let (has_relay, browser) = (self.route.is_some(), browser(request.headers));
+                    self.videos.open(has_relay, &typed, host, browser)?
                 }
                 "/find" => find::go_to_answer(query),
                 "/save" if !typed.is_empty() && self.saved.is_some() => {

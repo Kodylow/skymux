@@ -359,6 +359,16 @@ pub(crate) struct RelayArgs {
         requires = "express_pages"
     )]
     pub(crate) express_browser: Option<PathBuf>,
+    /// The `ffmpeg` that shrinks videos of Express pages while they are watched (Linux only, test
+    /// version). Each viewer keeps most of a core busy
+    #[arg(
+        long,
+        env = "SKYMUX_EXPRESS_VIDEO_ENCODER",
+        help_heading = "Access",
+        value_name = "PROGRAM",
+        requires = "express_pages"
+    )]
+    pub(crate) express_video_encoder: Option<PathBuf>,
     /// UDP address to carry calls on, such as 0.0.0.0:8446. Open that port in the firewall too
     #[arg(
         long,

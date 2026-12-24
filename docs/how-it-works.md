@@ -96,8 +96,18 @@ Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address
 - Scripts never run on your device. If a page shows little without them, the relay can run them first and send you the result. That needs a browser on the relay: see [Self-hosting](self-hosting.md#pages-that-need-scripts). Without one, such a page opens directly.
 - You can search a site from its Express page, in the box under the bar. Many sites whose own box needs scripts get one too. The relay can read what you search for, as it can read the answer. Something that looks like an email address or a card number goes straight to the site instead, encrypted.
 - Other forms do nothing here, and each says so. That covers signing in, paying, and any form that asks for a password, an email address or a phone number. A page that is mainly for signing in opens directly. SkyMux recognizes these by names, so think before you type something private into a search.
-- Expect to read, not to use an app. Video and anything that needs you to sign in work only on the full page.
+- Expect to read, not to use an app. Anything that needs you to sign in works only on the full page. So does video, unless the relay has [a video encoder](#videos).
 - The relay keeps a page in memory while it is being sent and for 30 seconds after, so that a dropped connection can pick up where it stopped. It does not log the address, and writes no page to disk. A browser on the relay uses a temporary folder of its own, which is deleted with it a few seconds later.
+
+### Videos
+
+This is a test version, and off unless [the relay has an encoder](self-hosting.md#videos-in-express). Express pages then show **Play video** where the page has one. The relay loads the video, shrinks it while you watch, and sends at most about 180 kbps, which fits a link of 0.36 Mbps.
+
+- The copy is 640 pixels wide at 15 pictures a second. You can follow a talk or a news clip, but small text and fine detail can be wrong or missing. The player always has a link to the original.
+- The site gets no request until you press **Play video**. The relay then sees which video you watch, and keeps no copy.
+- It works for videos that a page names as a file, such as an MP4. YouTube, live video and most players that load in pieces work only on the full page.
+- You can't jump ahead of what has loaded.
+- Chrome, Edge, Firefox and the Android app's browser can play it. Safari needs a recent device.
 
 A [test version](sealed-express.md) loads these pages inside a sealed part of a server, where not even its owner can read them.
 

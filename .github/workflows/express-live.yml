@@ -42,6 +42,11 @@ jobs:
           echo "SHELL_PATH=$SHELL_PATH" >> "$GITHUB_ENV"
       - name: Browser tests
         run: SKYMUX_TEST_BROWSER="$SHELL_PATH" cargo test --locked -p skymux-relay --lib express
+      - name: Video tests
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ffmpeg
+          SKYMUX_TEST_VIDEO_ENCODER=/usr/bin/ffmpeg cargo test --locked -p skymux-client --test integration express_videos
       - name: Open the pages
         if: ${{ !cancelled() }}
         run: |

@@ -55,6 +55,9 @@ pub struct RelayConfig {
     /// The `chrome-headless-shell` that runs a page's scripts for Express. Without one, pages that need scripts
     /// open directly.
     pub express_browser: Option<PathBuf>,
+    /// The `ffmpeg` that makes small copies of videos for Express while they are watched. Without
+    /// one, Express pages have no videos.
+    pub express_video_encoder: Option<PathBuf>,
     /// Where the sealed Express service listens, as `host:port`. The relay passes connections on to
     /// it and cannot read them.
     pub sealed_express: Option<String>,
@@ -117,6 +120,7 @@ impl Default for RelayConfig {
             zero_knowledge: true,
             express_pages: false,
             express_browser: None,
+            express_video_encoder: None,
             sealed_express: None,
             https_only: false,
             in_enclave: false,

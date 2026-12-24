@@ -7,6 +7,12 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ## [0.9.0] - Unreleased
 
+### Added
+
+- Express can play videos as small copies that fit a link of 0.36 Mbps, where a page names its video
+  file (test version). Off until whoever runs the relay gives it an encoder. See
+  [Videos](docs/how-it-works.md#videos).
+
 ## [0.8.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Version 0.7.0 was

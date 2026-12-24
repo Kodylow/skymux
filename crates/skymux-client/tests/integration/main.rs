@@ -9,6 +9,7 @@ mod edge_cache;
 mod edge_repeat_bench;
 mod engine;
 mod express_pages;
+mod express_videos;
 mod flow_control;
 mod http_proxy_requests;
 mod lan_proxy_auth;
