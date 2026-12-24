@@ -1,3 +1,4 @@
+use crate::ask;
 use crate::auth::{Handshakes, WindowCounter};
 use crate::config::RelayConfig;
 use crate::detour::{DetourVia, Detours};
@@ -479,13 +480,13 @@ where
                     let sid = frame.stream_id;
                     match session.open(sid, frame.offset, Purpose::Ordinary, &config) {
                         Opened::New(stream) => {
-                            let work = express::serve(
-                                stream,
-                                frame.payload,
-                                origin.clone(),
-                                owner.clone(),
-                            );
-                            session.run(sid, work);
+                            let (origin, owner) = (origin.clone(), owner.clone());
+                            if let Ok(request) = serde_json::from_slice(&frame.payload) {
+                                session.run(sid, ask::serve(stream, request, origin, owner));
+                            } else {
+                                let work = express::serve(stream, frame.payload, origin, owner);
+                                session.run(sid, work);
+                            }
                         }
                         Opened::Refused => outbox.send(Frame::rst(sid)),
                         Opened::Known => {}

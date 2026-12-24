@@ -82,6 +82,8 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 
 **Express pages are the other exception**: pages you open or save that way and, if you turn on packing, pages SkyMux picks by the rules you allow. See below.
 
+**[Answers](answers.md) are the third exception**, off by default: the relay reads the questions you ask that way, and so does the AI company that answers them.
+
 ## Express pages
 
 A normal page needs many round trips and hundreds of files, and each one crosses the satellite. For an Express page the relay loads everything on the ground and sends one small document with the text and layout. The pictures follow at once, resized for a phone, in the order that the relay guesses you will see them. When your browser asks for a picture that is not here yet, that one moves to the front. Browsers don't ask for what is hidden, such as a closed menu, so those pictures go last. All of them stay in SkyMux's memory for up to an hour, never on disk.

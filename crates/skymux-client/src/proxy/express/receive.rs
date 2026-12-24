@@ -90,7 +90,7 @@ impl ExpressRoute {
     }
 
     /// Returns once the relay can be reached.
-    pub(super) async fn connected(&self) {
+    pub(crate) async fn connected(&self) {
         match self {
             Self::Relay(pool) | Self::SealedIfOffered(pool, _) => pool.connected().await,
             Self::Sealed(sealed) => sealed.connected().await,
@@ -99,13 +99,17 @@ impl ExpressRoute {
 
     /// Start a video. `None` if the pages come from a sealed server, which has no player.
     pub(super) async fn play(&self, request: &ExpressRequest) -> Result<Option<MuxStream>> {
+        self.tell_relay(serde_json::to_vec(request)?).await
+    }
+
+    /// Send the relay a request that it can read. `None` if a sealed server is in its place.
+    pub(crate) async fn tell_relay(&self, request: Vec<u8>) -> Result<Option<MuxStream>> {
         let pool = match self {
             Self::Relay(pool) => pool,
             Self::SealedIfOffered(pool, _) if !pool.offers_sealed_express().await? => pool,
             Self::Sealed(_) | Self::SealedIfOffered(..) => return Ok(None),
         };
-        let payload = serde_json::to_vec(request)?;
-        Ok(Some(pool.open_express(payload.into()).await?))
+        Ok(Some(pool.open_express(request.into()).await?))
     }
 
     /// Whether it is certain by now that the operator cannot read the next page.

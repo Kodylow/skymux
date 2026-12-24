@@ -17,7 +17,7 @@ use tokio::task::JoinSet;
 use tokio_rustls::TlsConnector;
 
 const STAGE_TIMEOUT: Duration = Duration::from_secs(8);
-const READ_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// Head start each address gets before the next one is tried alongside it (RFC 8305).
 const NEXT_ADDR_DELAY: Duration = Duration::from_millis(250);
 const MAX_ADDRS_TRIED: usize = 6;
@@ -70,6 +70,8 @@ pub(crate) struct OriginRequest {
     /// Carries `Authorization`. Some schemes (NTLM, Negotiate) authenticate the whole connection,
     /// so such a connection is never shared with another request.
     pub(crate) authenticated: bool,
+    /// Time for the whole response.
+    pub(crate) read_timeout: Duration,
 }
 
 impl OriginRequest {
@@ -292,7 +294,7 @@ async fn exchange(
         }
         Ok(read_response(stream, req.is_head, max_bytes).await?)
     };
-    let (resp, keep_alive) = tokio::time::timeout(READ_TIMEOUT, read)
+    let (resp, keep_alive) = tokio::time::timeout(req.read_timeout, read)
         .await
         .map_err(|_| anyhow!("origin read timed out"))??;
     Ok((resp, keep_alive && stream.buffer().is_empty()))
@@ -610,6 +612,7 @@ mod tests {
             is_head: false,
             replayable: true,
             authenticated: false,
+            read_timeout: READ_TIMEOUT,
         }
     }
 
