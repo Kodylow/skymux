@@ -100,9 +100,11 @@ mode from `SKYMUX_MODE`/deployment env:
   browser's cache for it, and copies text alone, never markup, into a closed shadow root that the
   page can remove but not read. `screens.js` keeps copies of a web app's screens in the memory of
   that page alone and shows them over it, in a frame without scripts or forms. A copy can be out of
-  date: it is labelled with its age, never handed to the app, and thrown away after signs that
-  something was sent, deleted or signed out. Those signs are words, mostly English, so a copy can
-  outlast an action with another name. `videos.js` runs inside the page, in the extension and in the
+  date: it is labelled with its age, never handed to the app, and thrown away in every tab of the
+  site after signs that something was sent, deleted or signed out, or when a sign-in page or password
+  field appears. Some of those signs are words, mostly English, so a copy can outlast an action with
+  another name, such as a switch of accounts without a password. A tap on a link in a copy is passed
+  on only to a link of the app with the same address and text that does nothing but open it. `videos.js` runs inside the page, in the extension and in the
   Android app's browser. It can do nothing that the page couldn't do itself and has no way to reach
   the extension, but a page can notice or undo it.
 - **Device → what the relay learns** (`skymux_proto::learning`) — a device whose owner agreed sends

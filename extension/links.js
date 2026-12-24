@@ -60,16 +60,18 @@ globalThis.SkyMuxLinks = (() => {
     return url.href;
   }
 
+  /** Whether the page says that a link does something other than open its address. */
+  const actsItself = (link) =>
+    link.hasAttribute("download") ||
+    (link.getAttribute("role") ?? "link") !== "link" ||
+    link.getAttributeNames().some((name) => /^(?:onclick|ping|data-(?:method|confirm|remote|turbo-method)|hx-|aria-haspopup)/.test(name));
+
   /** The same check for a link on the page, using what the page says about it as well. */
   function safeLink(link, pageUrl) {
     if (!link.href || typeof link.href !== "string") return null;
-    if (link.hasAttribute("download") || (link.target && link.target !== "_self")) return null;
+    if (actsItself(link) || (link.target && link.target !== "_self")) return null;
     if (/\b(?:nofollow|external)\b/i.test(link.rel)) return null;
-    if (link.getAttribute("role") && link.getAttribute("role") !== "link") return null;
     if (link.closest("form, [contenteditable]")) return null;
-    for (const name of link.getAttributeNames()) {
-      if (/^(?:onclick|ping|data-(?:method|confirm|remote|turbo-method)|hx-|aria-haspopup)/.test(name)) return null;
-    }
     const label = `${link.getAttribute("aria-label") ?? ""} ${link.title}`.trim() || link.textContent.slice(0, 200);
     if (isAction(label)) return null;
     return safeUrl(link.href, pageUrl);
@@ -111,11 +113,9 @@ globalThis.SkyMuxLinks = (() => {
     return [...best].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([url]) => url);
   }
 
-  /** Pages that take a password or a card number are left alone. Many sites hide a sign-in form in every page. */
-  const isPrivate = (document, onScreen = false) =>
-    [...document.querySelectorAll('input[type=password], input[autocomplete^="cc-"], input[autocomplete="one-time-code"]')].some(
-      (field) => !onScreen || field.checkVisibility(),
-    );
+  const PRIVATE_FIELD = 'input[type=password], input[autocomplete^="cc-"], input[autocomplete="one-time-code"]';
+  /** Pages that take a password or a card number are left alone. */
+  const isPrivate = (document) => document.querySelector(PRIVATE_FIELD) !== null;
 
   const SENSITIVE =
     /^(?:log(?:in|on|out)|sign(?:in|on|up|out)|register|auth|oauth2?|sso|passwords?|2fa|mfa|cart|basket|checkout|pay|payments?|billing|invoices?|orders?|purchases?|buy|receipts?|bookings?|reservations?|transfers?|bank(?:ing)?|warenkorb|kasse|zahlung|panier|paiement|carrito|pago|carrello|carrinho)$/;
@@ -127,5 +127,5 @@ globalThis.SkyMuxLinks = (() => {
     return text === null || ACTION_PHRASES.test(text) || words(text).some((word) => SENSITIVE.test(word));
   }
 
-  return { safeUrl, safeLink, likelyNext, isAction, isPrivate, isSensitive };
+  return { PRIVATE_FIELD, actsItself, safeUrl, safeLink, likelyNext, isAction, isPrivate, isSensitive };
 })();

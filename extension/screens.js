@@ -6,7 +6,7 @@
 // when it is closed or loaded again. The site gets no request because of them, except for a style sheet
 // or picture that the browser did not keep.
 (() => {
-  const { isPrivate, isAction, isSensitive } = globalThis.SkyMuxLinks;
+  const { PRIVATE_FIELD, actsItself, isAction, isSensitive } = globalThis.SkyMuxLinks;
   if (top !== self || document.contentType !== "text/html" || !globalThis.navigation) return;
 
   const KEPT_SCREENS = 20;
@@ -20,6 +20,7 @@
   const DIFFERENT_MS = 2_500; // Longer than a satellite round trip, or waiting looks like the end.
   const GIVE_UP_MS = 15_000;
   const ACCEPTED_MS = 30_000; // An app may show a message as sent before the site has it.
+  const TYPING_MS = 1_000; // Someone typing into a copy goes on for a moment when it is gone.
   const NOT_OPENED_MS = 6_000; // The address didn't change, so the link did something else.
   const FEWEST_NEWS = 3; // With less than this to show, a copy is only an empty frame.
 
@@ -32,6 +33,8 @@
   let isCopied = false;
   let touchedAt = -Infinity; // When the person last did more than read and open links.
   let copyTimer = 0;
+  let typedAt = -Infinity; // The last key pressed in a copy, or right after one.
+  let isAsking = false; // For a password or a card number.
 
   // ---- Copying ----
 
@@ -52,6 +55,29 @@
   }
 
   const shadowOf = (element) => chrome.dom.openOrClosedShadowRoot(element);
+
+  /** Whether a field for a password or card number is on the screen. Many sites hide one in every page. */
+  function asksForSecret(root = document) {
+    if ([...root.querySelectorAll(PRIVATE_FIELD)].some((field) => field.checkVisibility())) return true;
+    return [...root.querySelectorAll("*")].some((element) => {
+      const inside = element.localName.includes("-") && shadowOf(element);
+      return inside && asksForSecret(inside);
+    });
+  }
+
+  const absolute = (url) => (URL.canParse(url, document.baseURI) ? new URL(url, document.baseURI).href : url);
+
+  /** A copy is shown under another address, where a relative one would lead elsewhere. */
+  function fixAddresses(element, twin) {
+    for (const name of ["href", "src", "xlink:href"]) {
+      const value = twin.getAttribute(name);
+      if (value && !value.startsWith("#")) twin.setAttribute(name, absolute(value));
+    }
+    if (element.localName === "a" && element.getAttribute("href")?.startsWith("#")) twin.setAttribute("href", absolute(element.getAttribute("href")));
+    if (element.localName === "img" && element.currentSrc) twin.src = element.currentSrc;
+    twin.removeAttribute("srcset");
+    if (twin.getAttribute("style")?.includes("url(")) twin.style.cssText = twin.style.cssText.replace(/url\("(?!#)([^"]*)"\)/g, (_, url) => `url("${absolute(url)}")`);
+  }
 
   const styleTexts = new WeakMap();
   /** The rules of a style sheet as text that works anywhere, or null if the browser won't show them. */
@@ -85,6 +111,7 @@
   const shelf = document.implementation.createHTMLDocument("");
   const scrollers = new Set();
 
+  /** A copy of `live`, or null if nothing of it belongs into one. */
   function copyTree(live, scrolls, pixels) {
     const copy = shelf.importNode(live, true);
     const from = [live, ...live.querySelectorAll("*")];
@@ -92,7 +119,10 @@
     const drop = [];
     from.forEach((element, i) => {
       const twin = to[i];
-      if (element.localName === "input" && /^(?:password|hidden)$/.test(element.type)) drop.push(twin); // Not on the screen.
+      fixAddresses(element, twin);
+      if (element.matches(PRIVATE_FIELD) || element.type === "hidden") drop.push(twin);
+      if (/^(?:input|textarea)$/.test(element.localName)) twin.readOnly = true;
+      if (twin.hasAttribute("contenteditable")) twin.setAttribute("contenteditable", "false");
       if (scrollers.has(element)) scrolls.set(element, { twin, to: [element.scrollLeft, element.scrollTop] });
       if (/^(?:script|noscript|style|link|meta|template|base)$/.test(element.localName)) drop.push(twin);
       else if (/^(?:iframe|frame|object|embed|video|audio)$/.test(element.localName)) {
@@ -106,18 +136,19 @@
       if (inside) twin.skymuxShadow = { ...copyShadow(inside, scrolls, pixels), styles: stylesOf(inside) };
     });
     for (const twin of drop) twin.remove();
-    return copy;
+    return drop.includes(copy) ? null : copy;
   }
 
   function copyShadow(root, scrolls, pixels) {
     // A shadow root can't be copied itself, only what is in it.
-    return { parts: [...root.childNodes].map((node) => (node.nodeType === Node.ELEMENT_NODE ? copyTree(node, scrolls, pixels) : shelf.importNode(node))) };
+    const copy = (node) => (node.nodeType === Node.ELEMENT_NODE ? copyTree(node, scrolls, pixels) : shelf.importNode(node));
+    return { parts: [...root.childNodes].map(copy).filter(Boolean) };
   }
 
   function copyScreen() {
     const url = location.href;
     if (shown || document.hidden || !document.body || isSensitive(url)) return;
-    if (isPrivate(document, true)) return screens.clear(); // Someone is signing in or paying.
+    if (checkForSecret()) return;
     if (document.getElementsByTagName("*").length > MOST_NODES) return;
     const texts = textsOf(document.body);
     // An app that is still waiting shows less than it did last time.
@@ -145,6 +176,7 @@
     copyTimer = setTimeout(() => {
       const now = performance.now();
       if (isCopied) return;
+      checkForSecret();
       // Right after a tap the old screen may still be there, under the new address.
       if (now - movedAt < DIFFERENT_MS || now - touchedAt < ACCEPTED_MS) return copySoon();
       if (now - changedAt < QUIET_MS && now - Math.max(copiedAt, movedAt) < NEVER_QUIET_MS) return copySoon();
@@ -253,7 +285,7 @@
       if (isBack) frame.contentWindow.scrollTo(...screen.page);
       for (const [live, { twin, to }] of screen.scrolls) {
         // A new visit starts at the top, except in the menu that holds the link.
-        const isMenu = menuLink && live.contains(menuLink) && [...twin.querySelectorAll("a")].some((link) => link.getAttribute("href") === menuLink.getAttribute("href"));
+        const isMenu = menuLink && live.contains(menuLink) && [...twin.querySelectorAll("a")].some((link) => link.getAttribute("href") === menuLink.href);
         const part = parts[originals.indexOf(twin)];
         if (isBack) part.scrollTo(...to);
         else if (isMenu) part.scrollTo(live.scrollLeft, live.scrollTop);
@@ -266,7 +298,9 @@
     if (styled.length) Promise.race([Promise.all(styled), new Promise((done) => setTimeout(done, 400))]).then(reveal);
     else reveal();
     page.addEventListener("click", clickInCopy, true);
-    page.addEventListener("keydown", keyInCopy, true);
+    page.addEventListener("auxclick", (event) => event.preventDefault(), true);
+    page.addEventListener("mousedown", (event) => event.target.closest?.(CONTROLS) && event.preventDefault(), true);
+    for (const type of KEYS) page.addEventListener(type, keyInCopy, true);
     wait();
 
     function wait() {
@@ -308,37 +342,59 @@
     if (wanted) liveLink(wanted)?.click();
   }
 
-  const liveLink = (url) => [...document.links].find((link) => link.href === url);
+  const CONTROLS = "button, input, select, textarea, [role=button], [contenteditable]";
+  const KEYS = ["keydown", "keypress", "keyup"];
+  const nameOf = (link) => (link.textContent.trim() || link.getAttribute("aria-label") || link.title || "").replace(/\s+/g, " ").slice(0, 200);
 
-  /** Whether a link only opens another screen. Many that act are links to "#". */
-  const opensScreen = (link) =>
-    link.origin === location.origin && link.href !== location.href && !link.href.endsWith("#") && !isSensitive(link.href) && !isAction(link.textContent.slice(0, 200));
+  const namesAction = (element) => isAction(nameOf(element)) || isAction(element.getAttribute("aria-label") ?? "");
+
+  /** Whether a link only opens an address. Many that do something else are links to "#". */
+  const leadsAway = (link) =>
+    typeof link.href === "string" &&
+    /^https?:/.test(link.href) &&
+    !/^#(?![!/])/.test(link.getAttribute("href")) &&
+    !link.href.endsWith("#") &&
+    !actsItself(link) &&
+    !namesAction(link);
+
+  const opensScreen = (link) => leadsAway(link) && link.origin === location.origin && link.href !== location.href && !isSensitive(link.href);
+
+  /** The app's own link for one in a copy. Several can share an address, and one of them may delete. */
+  const liveLink = ({ href, name }) => [...document.links].find((link) => link.href === href && nameOf(link) === name && opensScreen(link));
 
   function clickInCopy(event) {
     event.preventDefault();
     const link = event.composedPath().find((part) => part.localName === "a" && part.href);
-    if (link && opensScreen(link)) {
-      const { href } = link;
-      shown.wanted = href;
-      if (liveLink(href)) {
+    const wanted = link && nameOf(link) && opensScreen(link) && { href: link.href, name: nameOf(link) };
+    if (wanted) {
+      shown.wanted = wanted;
+      if (liveLink(wanted)) {
         hide();
-        open(href, { from: location.href });
+        open(wanted.href, { from: location.href });
       } else shown.label.textContent = "Opens as soon as this screen is up to date…";
-    } else if (event.target.closest?.("a, button, input, select, textarea, [role=button], [role=link], [contenteditable]")) {
+    } else if (event.target.closest?.(`a, [role=link], ${CONTROLS}`)) {
       shown.label.textContent = "Still updating. Try again in a moment.";
     }
   }
 
   function keyInCopy(event) {
-    if (event.key !== "Escape" || !shown) return;
-    shown.wanted = null;
-    hide();
+    if (event.key === "Escape" && event.type === "keydown" && shown) {
+      shown.wanted = null;
+      return hide();
+    }
+    if (event.ctrlKey || event.metaKey) return;
+    typedAt = performance.now();
+    const scrolls = /^(?:Arrow|Page|Home$|End$|Tab$)/.test(event.key) || (event.key === " " && !event.target.closest?.(CONTROLS));
+    const follows = event.key === "Enter" && event.target.closest?.("a");
+    if (!scrolls && !follows) event.preventDefault();
+    event.stopImmediatePropagation();
   }
 
   // ---- What the person does ----
 
   /** Shows the copy of `url` unless the app is quicker. `from` is the address that has to change first. */
   function open(url, { from, menuLink, isBack } = {}) {
+    if (checkForSecret()) return;
     const screen = screens.get(url);
     if (!screen || Date.now() - screen.at > KEPT_MS || shown?.url === url) return;
     // The menu around every screen says nothing about whether this one has arrived.
@@ -355,35 +411,37 @@
     (event) => {
       if (!event.isTrusted) return;
       const path = event.composedPath();
-      const link = path.find((part) => (part.localName === "a" && part.href) || part.getAttribute?.("role") === "link");
+      const link = path.find((part) => part.localName === "a" || part.getAttribute?.("role") === "link");
       const button = path.find((part) => part.matches?.("button, input, select, textarea, [role=button], [role=menuitem], [onclick]"));
-      const page = !button && link?.href && !isSensitive(link.href);
-      const label = (button ?? link)?.getAttribute("aria-label") || (button ?? link)?.textContent.slice(0, 200) || "";
+      const pressed = button ?? link;
       // Sent, saved, deleted, signed out: whatever was copied may be wrong now.
-      if (!page && isAction(label)) return forget();
-      if (!link || button) return touch();
+      if (pressed && namesAction(pressed)) return forget();
+      // Some apps open a screen from an element that only says it is a link.
+      const isLink = link && !button && (link.hasAttribute("href") ? leadsAway(link) : link.getAttribute("role") === "link");
+      if (!isLink) return touch();
       const plain = event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
-      if (plain && page && link.origin === location.origin && link.target !== "_blank" && link.href !== location.href)
-        open(link.href, { from: location.href, menuLink: link });
+      if (plain && link.hasAttribute("href") && opensScreen(link) && link.target !== "_blank") open(link.href, { from: location.href, menuLink: link });
     },
     true,
   );
-  addEventListener("submit", forget, true);
-  addEventListener("input", touch, true);
+  addEventListener("submit", () => forget(), true);
+  addEventListener("input", (event) => (event.composedPath()[0].matches?.(PRIVATE_FIELD) ? forget() : touch()), true);
   addEventListener("drop", touch, true);
-  addEventListener(
-    "keydown",
-    (event) => {
-      if (shown) {
-        keyInCopy(event);
-        if (!event.ctrlKey && !event.metaKey) event.stopImmediatePropagation(), event.preventDefault();
-        return;
-      }
-      // Web apps have shortcuts for sending, deleting and moving things.
-      if (event.isTrusted && (event.key.length === 1 || /^(?:Delete|Backspace)$/.test(event.key))) touch();
-    },
-    true,
-  );
+  for (const type of KEYS) {
+    addEventListener(
+      type,
+      (event) => {
+        if (!event.isTrusted) return;
+        // Or a shortcut would act on a screen that nobody sees, or that has only just come up.
+        if (shown || (performance.now() - typedAt < TYPING_MS && !event.ctrlKey && !event.metaKey)) return keyInCopy(event);
+        // Web apps have shortcuts for sending, deleting and moving things.
+        const follows = event.key === "Enter" && event.composedPath().some((part) => part.localName === "a");
+        if (type === "keydown" && !follows && (event.key.length === 1 || /^(?:Delete|Backspace|Enter)$/.test(event.key))) touch();
+      },
+      true,
+    );
+  }
+  addEventListener("pointerdown", () => (typedAt = -Infinity), true);
 
   /** Nothing is copied until the site has surely accepted this, and the old copy of this screen is wrong. */
   function touch() {
@@ -391,9 +449,29 @@
     screens.delete(location.href);
   }
 
-  function forget() {
+  /** Throws every copy away, also in other tabs of the site unless one of them said so. */
+  function forget({ everywhere = true } = {}) {
     screens.clear();
     touch();
+    if (shown) {
+      shown.wanted = null;
+      hide();
+    }
+    if (everywhere) chrome.runtime.sendMessage({ forget: true }).catch(() => {});
+  }
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message.forget) forget({ everywhere: false });
+  });
+  // While this page was put away, someone may have signed out.
+  addEventListener("pageshow", ({ persisted }) => persisted && forget({ everywhere: false }));
+
+  /** Someone who signs in may be another person than before. */
+  function checkForSecret() {
+    const before = isAsking;
+    isAsking = isSensitive(location.href) || asksForSecret();
+    if (isAsking && !before) forget();
+    else if (isAsking) screens.clear();
+    return isAsking;
   }
 
   addEventListener(
@@ -420,12 +498,13 @@
     address = location.href;
     movedAt = performance.now();
     for (const element of scrollers) if (!element.isConnected) scrollers.delete(element);
+    checkForSecret();
     changed();
     open(address, { isBack: navigationType === "traverse" });
   });
 
   new MutationObserver((changes) => {
     if (changes.some(({ target }) => target !== document.documentElement) || !shown) changed();
-  }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+  }).observe(document, { childList: true, subtree: true, characterData: true });
   copySoon();
 })();

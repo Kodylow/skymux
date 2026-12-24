@@ -80,8 +80,8 @@ Mail, chat, forums and office tools load every screen from their servers again, 
 
 - A line at the bottom says how old the copy is. You can read and scroll it, and links in it work. Buttons and keyboard shortcuts wait for the real screen. Press Esc to put the copy away.
 - The app never gets old data. The copy lies on top of the page and nothing in it runs. The app asks the site for exactly what it always asks for.
-- After you press a button, type or drop something, the copy of that screen is deleted and no screen is copied for 30 seconds, because an app may show a message as sent before the site has it. After you send a form, or press something named like "Send", "Delete" or "Sign out", all copies of that site in this tab are deleted. The names are mostly English.
-- Pages with a password or card field are never copied, nor are addresses for signing in, carts, orders, payments and banking.
+- After you press a button or a shortcut, type or drop something, the copy of that screen is deleted and no screen is copied for 30 seconds, because an app may show a message as sent before the site has it. After you send a form, or press something named like "Send", "Delete" or "Sign out", all copies of that site are deleted, in its other tabs too. The names are mostly English.
+- Pages with a password or card field are never copied, nor are addresses for signing in, carts, orders, payments and banking. Coming across one deletes all copies of that site, because the next person to sign in may be someone else.
 - Copies stay in the memory of the tab, at most 20 for up to 30 minutes. They are never stored or sent, and go when you close or reload the page.
 - It works while SkyMux is on and a round trip takes 200 ms or more, in apps that change screens without a full page load.
 - The browser may ask again for a picture or style sheet of the copy that it didn't keep.

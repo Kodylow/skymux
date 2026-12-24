@@ -106,7 +106,7 @@ function updateScripts() {
     const videos = { ...everywhere, id: "videos", js: ["videos.js"], allFrames: true, world: "MAIN" };
     await keepScript(videos, holdVideos && skymux !== null);
     const slow = skymux?.avg_rtt_ms >= SLOW_MS;
-    const screens = { ...everywhere, id: "screens", js: ["links.js", "screens.js"], runAt: "document_idle" };
+    const screens = { ...everywhere, id: "screens", js: ["links.js", "screens.js"] };
     await keepScript(screens, savedScreens && slow);
     const words = { ...everywhere, id: "words", js: ["words.js"] };
     await keepScript(words, wordsFirst && slow);
@@ -265,6 +265,16 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   if (!page) return;
   if (message.ahead === "started") count({ loaded: 1 });
   if (message.ahead === "loaded") Object.assign(page, { size: message.bytes, loadedAt: now() });
+});
+
+// Someone signed out, in or changed something on a site. Its other tabs may hold copies from before.
+chrome.runtime.onMessage.addListener(async (message, sender) => {
+  if (!message.forget || !sender.tab) return;
+  // Accounts often have an address of their own. Forgetting too much does no harm.
+  const family = siteOf(sender.url).split(":")[0].split(".").slice(-2).join(".");
+  for (const { id } of await chrome.tabs.query({ url: `https://*.${family}/*` })) {
+    if (id !== sender.tab.id) chrome.tabs.sendMessage(id, { forget: true }).catch(() => {});
+  }
 });
 
 // Turning it off stops what is loading, not only what would come next.
