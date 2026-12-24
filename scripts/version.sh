@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # The SkyMux version lives in one place: `[workspace.package] version` in Cargo.toml.
 #
-#   scripts/version.sh                     print it, e.g. 0.7.0
-#   scripts/version.sh --android-code      print the Android versionCode for it, e.g. 700
-#   scripts/version.sh --check-tag v0.7.0  fail unless the tag and the changelog match it
-#   scripts/version.sh --set 0.7.1         change it (Cargo.toml and Cargo.lock)
+#   scripts/version.sh                     print it, e.g. 0.8.0
+#   scripts/version.sh --android-code      print the Android versionCode for it, e.g. 800
+#   scripts/version.sh --check-tag v0.8.0  fail unless the tag and the changelog match it
+#   scripts/version.sh --set 0.8.1         change it (Cargo.toml and Cargo.lock)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
