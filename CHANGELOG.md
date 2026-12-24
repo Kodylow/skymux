@@ -22,6 +22,9 @@ command-line options, the relay protocol or the C interface; a patch version won
 - Pages and small requests wait less behind a large download when the relay is near (a round trip under
   0.2 s, as on Starlink planes, home and cafe Wi-Fi). The download makes room at once instead of only
   after a queue has shown.
+- The first photo or file you send on a plane with a high satellite arrives sooner. SkyMux finds out how
+  fast the way up is while nothing else is going on, instead of during the upload. That sends 42 KB once
+  after starting, or 84 KB if a lost packet spoils it, and only where a round trip takes 0.2 s or more.
 
 ### Fixed
 

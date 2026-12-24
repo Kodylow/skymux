@@ -21,6 +21,10 @@ const CUT_OFF_LIMIT: Duration = Duration::from_secs(900);
 const MIN_ANSWERING: usize = 2;
 /// Between pings on an extra network that nothing else is on.
 const EXTRA_HEARTBEAT: Duration = Duration::from_secs(20);
+/// Nobody waits for anything after this long.
+const QUIET: Duration = Duration::from_secs(3);
+/// With a longer round trip, an upload takes too long to find out how fast it may go.
+const FAR_MS: f64 = 200.0;
 
 impl CarrierPool {
     /// Wait for the next heartbeat, or first for the moment to see whether it can wait longer.
@@ -54,6 +58,24 @@ impl CarrierPool {
             || c.load.lock().await.last_ping.elapsed() >= EXTRA_HEARTBEAT
     }
 
+    /// Whether to find out now how fast the way to the relay is, so that the first large upload
+    /// knows. That takes 42 KB, or twice that if a lost packet spoils it.
+    async fn should_probe(&self) -> bool {
+        if !self.activity.is_quiet_for(QUIET) || self.streams.count().0 > 0 {
+            return false;
+        }
+        for c in self.all_carriers().await {
+            if c.network == Network::Main && c.is_alive() {
+                let load = c.load.lock().await;
+                // Equipment on a plane may answer the connection's handshake. Pings go all the way.
+                if load.rtt_sampled {
+                    return load.ewma_rtt_ms >= FAR_MS;
+                }
+            }
+        }
+        false
+    }
+
     pub(super) async fn keepalive_and_watchdog_loop(&self) {
         enum Wake {
             Heartbeat,
@@ -63,6 +85,7 @@ impl CarrierPool {
         let mut seq: u64 = 0;
         let mut next_verdict: Option<Instant> = None;
         let mut idle = false;
+        let mut probed = false;
         let mut heartbeat = Box::pin(self.heartbeat(idle));
         loop {
             let verdict_due = async {
@@ -77,6 +100,10 @@ impl CarrierPool {
                 () = verdict_due => Wake::Verdict,
             };
             self.start_over_if_slept().await;
+            if !probed && self.should_probe().await {
+                probed = true;
+                self.streams.outbox.probe(Network::Main);
+            }
             if matches!(wake, Wake::Heartbeat) {
                 idle = self.config.blackhole_watchdog && !idle && !self.awaiting_pong().await;
                 heartbeat.set(self.heartbeat(idle));
