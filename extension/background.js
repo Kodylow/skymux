@@ -4,7 +4,7 @@
 // Also decides when videos.js keeps videos from starting by themselves.
 //
 // Site names and addresses are kept in memory only (storage.session). What reaches the disk is the
-// four switches and today's totals.
+// five switches and today's totals.
 
 import { finishDownloads } from "./downloads.js";
 
@@ -19,7 +19,7 @@ const PAGE_LIMIT_BYTES = 8 * 1024 * 1024;
 const WRONG_GUESSES_ALLOWED = 4; // Pages in a row on one site where the guess was not opened.
 const REMEMBERED_PAGES = 300;
 
-const SLOW_MS = 200; // Round trip from which words are worth showing before the rest of a page.
+const SLOW_MS = 200; // Round trip from which it is worth showing something before the real page is there.
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const now = () => Date.now();
@@ -68,7 +68,7 @@ function changeSession(change) {
 }
 
 async function settings() {
-  const saved = await chrome.storage.local.get({ on: true, wordsFirst: true, holdVideos: true, offSites: [], totals: null });
+  const saved = await chrome.storage.local.get({ on: true, wordsFirst: true, savedScreens: true, holdVideos: true, offSites: [], totals: null });
   const day = new Date().toDateString();
   if (saved.totals?.day !== day) saved.totals = { day, loaded: 0, opened: 0, bytes: 0 };
   return saved;
@@ -95,7 +95,7 @@ async function keepScript(script, wanted) {
 /** Chooses what runs on the pages opened from now on, while SkyMux is on. */
 function updateScripts() {
   return oneAtATime(async () => {
-    const { wordsFirst, holdVideos, offSites } = await settings();
+    const { wordsFirst, savedScreens, holdVideos, offSites } = await settings();
     const skymux = await status();
     const everywhere = {
       matches: ["https://*/*"],
@@ -105,8 +105,11 @@ function updateScripts() {
     };
     const videos = { ...everywhere, id: "videos", js: ["videos.js"], allFrames: true, world: "MAIN" };
     await keepScript(videos, holdVideos && skymux !== null);
+    const slow = skymux?.avg_rtt_ms >= SLOW_MS;
+    const screens = { ...everywhere, id: "screens", js: ["links.js", "screens.js"], runAt: "document_idle" };
+    await keepScript(screens, savedScreens && slow);
     const words = { ...everywhere, id: "words", js: ["words.js"] };
-    await keepScript(words, wordsFirst && skymux?.avg_rtt_ms >= SLOW_MS);
+    await keepScript(words, wordsFirst && slow);
   });
 }
 updateScripts();
@@ -267,7 +270,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 // Turning it off stops what is loading, not only what would come next.
 chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area !== "local") return;
-  if (changes.wordsFirst || changes.holdVideos || changes.offSites) updateScripts();
+  if (changes.wordsFirst || changes.savedScreens || changes.holdVideos || changes.offSites) updateScripts();
   if (!(changes.on || changes.offSites)) return;
   for (const port of ports) {
     if (await allowed(siteOf(port.sender.url))) continue;

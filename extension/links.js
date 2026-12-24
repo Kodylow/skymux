@@ -111,9 +111,21 @@ globalThis.SkyMuxLinks = (() => {
     return [...best].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([url]) => url);
   }
 
-  /** Pages that take a password or a card number are left alone. */
-  const isPrivate = (document) =>
-    document.querySelector('input[type=password], input[autocomplete^="cc-"], input[autocomplete="one-time-code"]') !== null;
+  /** Pages that take a password or a card number are left alone. Many sites hide a sign-in form in every page. */
+  const isPrivate = (document, onScreen = false) =>
+    [...document.querySelectorAll('input[type=password], input[autocomplete^="cc-"], input[autocomplete="one-time-code"]')].some(
+      (field) => !onScreen || field.checkVisibility(),
+    );
 
-  return { safeUrl, safeLink, likelyNext, isPrivate };
+  const SENSITIVE =
+    /^(?:log(?:in|on|out)|sign(?:in|on|up|out)|register|auth|oauth2?|sso|passwords?|2fa|mfa|cart|basket|checkout|pay|payments?|billing|invoices?|orders?|purchases?|buy|receipts?|bookings?|reservations?|transfers?|bank(?:ing)?|warenkorb|kasse|zahlung|panier|paiement|carrito|pago|carrello|carrinho)$/;
+
+  /** Addresses for signing in, buying and money, where an old copy could mislead. */
+  function isSensitive(href) {
+    const url = new URL(href);
+    const text = decode(url.pathname + url.search + url.hash);
+    return text === null || ACTION_PHRASES.test(text) || words(text).some((word) => SENSITIVE.test(word));
+  }
+
+  return { safeUrl, safeLink, likelyNext, isAction, isPrivate, isSensitive };
 })();

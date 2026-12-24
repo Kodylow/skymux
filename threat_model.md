@@ -98,7 +98,11 @@ mode from `SKYMUX_MODE`/deployment env:
   from the control API. On slow connections it also shows a page's words before the page is
   drawn. It parses the page's own reply in a document where nothing runs or loads, asks only the
   browser's cache for it, and copies text alone, never markup, into a closed shadow root that the
-  page can remove but not read. `videos.js` runs inside the page, in the extension and in the
+  page can remove but not read. `screens.js` keeps copies of a web app's screens in the memory of
+  that page alone and shows them over it, in a frame without scripts or forms. A copy can be out of
+  date: it is labelled with its age, never handed to the app, and thrown away after signs that
+  something was sent, deleted or signed out. Those signs are words, mostly English, so a copy can
+  outlast an action with another name. `videos.js` runs inside the page, in the extension and in the
   Android app's browser. It can do nothing that the page couldn't do itself and has no way to reach
   the extension, but a page can notice or undo it.
 - **Device → what the relay learns** (`skymux_proto::learning`) — a device whose owner agreed sends
