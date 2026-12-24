@@ -14,6 +14,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: curl -s https://ipinfo.io/region || true
-      - run: python3 survey/sites.py 1500
-      - run: cat /proc/sys/net/ipv4/tcp_available_congestion_control
+      - run: |
+          curl -s https://tranco-list.eu/top-1m.csv.zip -o /tmp/t.zip
+          unzip -p /tmp/t.zip | head -1500 | cut -d, -f2 | tr -d '\r' > /tmp/all.txt || true
+          python3 survey/web.py /tmp/all.txt > /tmp/sites.txt
+          wc -l /tmp/sites.txt
+          xvfb-run -a node survey/chrome.js /tmp/sites.txt
