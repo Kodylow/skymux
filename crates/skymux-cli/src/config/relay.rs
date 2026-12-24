@@ -12,7 +12,6 @@ pub(crate) fn build_relay_config(args: &RelayArgs, listen_addr: String) -> Relay
             allow_private: args.allow_private,
             allowed_ports: blind.then(|| vec![443]),
         },
-        mss: Some(args.mss),
         dns_cache_ttl_secs: if blind { 0 } else { args.dns_cache_ttl },
         dns_cache_max_entries: args.limits.dns_cache_max_entries,
         priority_scheduling: true,

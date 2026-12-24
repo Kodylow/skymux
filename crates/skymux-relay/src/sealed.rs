@@ -59,7 +59,7 @@ impl Accept for TcpListener {
 
     async fn accept(&self) -> io::Result<TcpStream> {
         let (tcp, _) = self.accept().await?;
-        let _ = tune_tcp_stream(&tcp, None);
+        let _ = tune_tcp_stream(&tcp);
         Ok(tcp)
     }
 }

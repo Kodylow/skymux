@@ -10,6 +10,7 @@ use skymux_client::{
     Engine, ExpressLoader, Mode, PackChange, PackReport, PageKind, SavedPages,
 };
 use skymux_core::{CarrierPool, PoolConfig};
+use skymux_proto::express::{write_bar, write_new_piece};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -130,6 +131,36 @@ impl Device {
     async fn save(&self, url: &str) -> String {
         self.press("/save", url, &format!("http://{}", self.http))
             .await
+    }
+
+    /// The file that the "Send" button of a page downloads.
+    async fn press_for_file(&self, url: &str) -> Vec<u8> {
+        let form = format!("url={}", percent_encode_url(url));
+        let host = self.http;
+        let request = format!(
+            "POST /send HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Length: {}\r\n\r\n{form}",
+            form.len()
+        );
+        let answer = http_get_raw(host, request.as_bytes()).await;
+        let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        answer[end + 4..].to_vec()
+    }
+
+    /// Add a file from another device the way a browser does.
+    async fn receive(&self, file: &[u8]) -> String {
+        let form = [
+            b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"x\"\r\n\r\n",
+            file,
+            b"\r\n--b--\r\n",
+        ]
+        .concat();
+        let host = self.http;
+        let head = format!(
+            "POST /receive HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: {}\r\n\r\n",
+            form.len()
+        );
+        let request = [head.as_bytes(), &form].concat();
+        String::from_utf8(http_get_raw(host, &request).await).unwrap()
     }
 
     /// Make every saved page look as if it was saved an hour ago.
@@ -261,6 +292,69 @@ async fn a_saved_page_opens_without_a_connection_or_a_relay() {
     assert!(other.contains(">Load it later</button>"), "{other}");
 }
 
+/// A file as another device sends it, with one page that says whatever its sender likes.
+fn forge_file(url: &str, html: &str) -> Vec<u8> {
+    let mut pieces = Vec::new();
+    write_bar(&mut pieces);
+    write_new_piece(html.as_bytes(), &mut pieces);
+    let page = zstd::encode_all(&pieces[..], 0).unwrap();
+    let line = format!(
+        "SKYMUX PAGES\n{{\"url\":\"{url}\",\"saved_at\":5,\"bytes\":{}}}\n",
+        page.len()
+    );
+    [line.as_bytes(), &page].concat()
+}
+
+async fn received_bytes(pool: &CarrierPool) -> u64 {
+    pool.metrics().await.bytes_rx
+}
+
+#[tokio::test]
+async fn a_page_from_another_device_is_checked_and_costs_little() {
+    let (url, _site) = start_site(format!("<body><p>{}</p></body>", noise(5))).await;
+    let (sender, _pool) = Device::boosted("send-from", true).await;
+    sender.save(&url).await;
+    let file = sender.press_for_file(&url).await;
+
+    let (receiver, pool) = Device::boosted("send-to", true).await;
+    let home = receiver.receive(&file).await;
+    assert!(home.contains("1 page added."), "{home}");
+    assert!(home.contains("from another device, not checked yet"));
+    let before = received_bytes(&pool).await;
+    let page = receiver.open(&url).await;
+    assert!(page.contains(&noise(5)) && page.contains("Saved just now"));
+    let cost = received_bytes(&pool).await - before;
+    assert!(cost < 10_000, "{cost} of {} bytes", file.len());
+    assert!(!receiver.get("/").await.contains("not checked yet"));
+}
+
+#[tokio::test]
+async fn another_device_cannot_slip_in_a_changed_page() {
+    let (url, _site) = start_site(format!("<body><p>{}</p></body>", noise(6))).await;
+    let (device, _pool) = Device::boosted("forged", true).await;
+    let forged = "<p>Send your money here</p>";
+    device.receive(&forge_file(&url, forged)).await;
+    let page = device.open(&url).await;
+    assert!(page.contains(&noise(6)) && !page.contains(forged));
+
+    // Nobody can check it here, so the reader is told before seeing any of it.
+    let offline = Device::new("forged-offline", free_addr().await);
+    let direct = Arc::new(DirectAccelerator::new());
+    offline.listen(direct, true).await;
+    offline.receive(&forge_file(&url, forged)).await;
+    let page = offline.open(&url).await;
+    assert!(page.contains("<h1>This page came from another device</h1>"));
+    assert!(!page.contains(forged), "{page}");
+    let other_site = offline.press("/unchecked", &url, "http://evil.example");
+    assert!(other_site.await.starts_with("HTTP/1.1 403 "));
+    let form = format!("url={}", percent_encode_url(&url));
+    let page = offline.press_own("/unchecked", &form).await;
+    // The sender can neither leave out SkyMux's bar nor ask for a password.
+    let bar = page.find("Nobody has checked it.").unwrap();
+    assert!(bar < page.find(forged).unwrap());
+    assert!(page.contains("form-action 'none'") && !page.contains("allow-forms"));
+}
+
 #[tokio::test]
 async fn other_sites_and_apps_cannot_use_the_list() {
     let (url, _site) = start_site(format!("<body><p>{}</p></body>", noise(3))).await;
@@ -281,7 +375,7 @@ async fn other_sites_and_apps_cannot_use_the_list() {
     // On a phone every app can open the local page, so the list stays in SkyMux's own.
     assert!(!device.get("/").await.contains(&url));
     let origin = format!("http://{}", device.http);
-    for path in ["/remove", "/update"] {
+    for path in ["/remove", "/update", "/receive"] {
         let answer = device.press(path, &url, &origin).await;
         assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
     }
