@@ -1,4 +1,4 @@
-use super::supervisor::build_relay_args;
+use super::supervisor::{build_relay_args, is_off};
 use super::*;
 use crate::{free_port, wait_port};
 use std::net::IpAddr;
@@ -172,6 +172,14 @@ fn relay_args_stay_blind_and_require_opt_in_for_edge() {
     assert!(opt_in_args.contains(&"--allow-edge-tls".to_string()));
     assert!(!opt_in_args.contains(&"--express-pages".to_string()));
     assert!(build_relay_args(8080, false, true).contains(&"--express-pages".to_string()));
+}
+
+#[test]
+fn express_is_off_for_every_word_that_the_relay_takes_as_no() {
+    for word in ["", "0", "n", "no", "f", "False", " off "] {
+        assert!(is_off(word), "{word:?}");
+    }
+    assert!(!is_off("true"));
 }
 
 #[tokio::test]

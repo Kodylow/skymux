@@ -27,6 +27,12 @@ pub(crate) fn build_relay_args(
     args
 }
 
+/// The words that `skymux relay` takes as "no" in the same variable.
+pub(crate) fn is_off(value: &str) -> bool {
+    let value = value.trim().to_ascii_lowercase();
+    matches!(&*value, "" | "0" | "n" | "no" | "f" | "false" | "off")
+}
+
 pub async fn run_replit_supervisor(port: u16, mode_override: Option<String>) -> Result<()> {
     let mode_env = mode_override.or_else(|| std::env::var("SKYMUX_MODE").ok());
     let is_deployment = std::env::var("REPLIT_DEPLOYMENT")
@@ -59,18 +65,14 @@ pub async fn run_replit_supervisor(port: u16, mode_override: Option<String>) -> 
                 .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
                 .unwrap_or(false);
             // On unless it is turned off, because people choose Express one page at a time.
-            let express_pages = std::env::var("SKYMUX_EXPRESS_PAGES")
-                .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
-                .unwrap_or(true);
+            let express_pages = std::env::var("SKYMUX_EXPRESS_PAGES").map_or(true, |v| !is_off(&v));
             let args = build_relay_args(port, allow_edge_tls, express_pages);
+            println!("SkyMux WebSocket relay listening on 0.0.0.0:{port}");
+            if express_pages {
+                println!("It can read the pages that people open in Express, and no others");
+            }
             if allow_edge_tls {
-                println!(
-                    "SkyMux WebSocket relay listening on 0.0.0.0:{port} (Edge TLS opt-in enabled)"
-                );
-            } else {
-                println!(
-                    "SkyMux WebSocket relay listening on 0.0.0.0:{port} (zero-knowledge mode)"
-                );
+                println!("Edge TLS is on: it can read requests that come that way");
             }
             let status = Command::new(&exe)
                 .args(&args)

@@ -46,7 +46,7 @@ async function show(site, running) {
 /** Express needs a server, and a proxy that asks for no password. */
 function offerExpress(page, skymux) {
   const { http_port: port, proxy_auth_enabled: locked } = skymux?.lan_share ?? {};
-  if (!page || skymux?.mode !== "relay" || !(skymux.healthy_carriers > 0) || !port || locked) return;
+  if (!page || skymux?.mode !== "relay" || !(skymux.healthy_carriers > 0) || !Number.isInteger(port) || locked) return;
   $("express").hidden = false;
   $("open-express").addEventListener("click", async () => {
     await chrome.tabs.update(page.id, { url: `http://127.0.0.1:${port}/page?url=${encodeURIComponent(page.url)}` });
