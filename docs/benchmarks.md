@@ -22,7 +22,7 @@ The saving is about one satellite round trip per new connection.
 
 What this does not show:
 
-- It is a simulator. Nothing here was measured on a plane, and the loss rate is an assumption.
+- It is a simulator. Nothing here was measured on a plane, and the loss rate is an assumption. [Recordings from planes](#real-websites-over-recorded-connections) lost far less.
 - SkyMux does not make downloads faster in general. The relay was ahead on a clean link and behind on one that loses packets.
 - A download is lost if its connection freezes. In all three tries it stopped with an error about 7 seconds later. New requests carried on.
 - Browsers often keep connections open or start spare ones, so they gain less than this test, which opens a new connection each time.
@@ -38,6 +38,45 @@ sudo ./target/release/skymux-bench satellite 3 results.json
 ```
 
 The first line it prints shows the machine's buffer limits. Compare runs only where those match. These used 212992, the usual Linux value.
+
+## Real websites over recorded connections
+
+On recordings of connections that people measured on real planes, first text appears about 1.8 times sooner with SkyMux on high satellites, and about 4.8 times sooner with Express. On good Wi-Fi, 4G and trains, SkyMux makes little difference.
+
+Chrome opened 24 public websites on GitHub's machines, over [recordings of real connections](../eval/recordings/README.md) played back on Linux. Each site was opened without SkyMux, with it and as an Express page over the same moment of the same recording. "Sooner" is the average ratio (geometric mean) over all pairs, with its 95% range. The seconds are medians.
+
+| Recorded connection | Pairs | First text without | SkyMux | Express | SkyMux sooner | Express sooner |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| High satellites on planes, 14 recordings | 80 | 6.2 s | 3.6 s | 1.2 s | 1.8× (1.6 to 2.0) | 4.8× (4.0 to 5.7) |
+| Starlink on planes, 3 recordings | 26 | 0.9 s | 0.7 s | 0.5 s | 1.35× (1.3 to 1.4) | 1.5× (1.1 to 1.6) |
+| Starlink in a car, 2 recordings | 11 | 1.6 s | 0.6 s | 0.5 s | 1.6× (1.2 to 2.1) | 2.6× (2.5 to 2.7) |
+| Restaurant Wi-Fi, 4G and fast trains, 7 recordings | 96 | 0.8 s | 0.7 s | 0.5 s | 1.1× (1.0 to 1.2) | 1.8× (1.5 to 2.3) |
+| 4G in a car, 2 recordings | 34 | 1.1 s | 1.0 s | 0.6 s | 1.0× (1.0 to 1.1) | 1.8× (1.8 to 1.9) |
+
+On the high satellites the whole page finished 1.9 times sooner with SkyMux, and 1.6 to 1.8 times sooner in the 48 pairs where the site asked for about the same number of files both times. Ads that start later or not at all explain the rest.
+
+Large transfers over the same recordings, without a browser. "Without" is a server with Cubic, the most common congestion control, or BBR:
+
+| Recorded connection | Download, against Cubic | Against BBR | Upload, against Cubic |
+| --- | ---: | ---: | ---: |
+| High satellites whose planes answer for websites, 12 recordings | 1.0× | 1.0× | 0.9× |
+| High satellites without that, 2 recordings | 1.4× | 1.2× | 1.3× |
+| Starlink on planes, 3 recordings | 6× | 1.0× | 2.7× on one, unfinished without on two |
+
+What the recordings say about earlier numbers on this page:
+
+- **Planes with high satellites rarely lose packets.** 207 of 228 moments lost no ping at all. The steady 1% in most tests here is harsher than that, and makes connections without SkyMux look slower than they are, above all for downloads.
+- **Equipment on most of these planes already speeds up downloads.** On four of five networks it answers a website's handshake itself, within about 5 ms. So SkyMux gains nothing on a large download there, and uploads of about 8 seconds take 9% longer. Pages still gain, because encryption and requests cross the satellite.
+
+What this does not show:
+
+- A replay is not a flight. Nothing here was measured on a plane with SkyMux.
+- On high satellites the recorded speed stays constant for the length of a page. Queues are assumed everywhere, and round trips on Wi-Fi, 4G and trains are too.
+- The replay is harder on Cubic than the Starlink flights were: 10 to 17 Mbps against 17 to 53 for most downloads in the air. So the real gain there is below 6×. The upload speed is assumed, 30 Mbps, and an upload that took over 45 seconds counts as unfinished.
+- The relay stood right next to the link's end on the ground. A relay further away takes more of the gain on quick connections.
+- On the slowest train recording SkyMux may be slower: first text 0.84× as soon, with a 95% range of 0.69 to 1.01 in 16 pairs.
+
+Measured on 24 December 2026 at `2e6cc6f`. `skymux-dev link` plays the recordings back.
 
 ## Direct Mode
 

@@ -9,6 +9,7 @@ pub mod load;
 pub mod origin_fixtures;
 pub mod perf;
 pub mod preview;
+pub mod recorded;
 pub mod security_check;
 pub mod wifi_fixture;
 
