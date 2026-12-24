@@ -18,6 +18,8 @@ use crate::frame::{DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN};
 const MIN_RECV_WINDOW: u32 = 256 * 1024;
 /// The largest window a receiver grows to: 600 ms at about 110 Mbps.
 pub const MAX_RECV_WINDOW: u32 = 8 * 1024 * 1024;
+/// How much larger than one round trip's data a window is.
+const WINDOW_GAIN: f64 = 4.0;
 /// How many of the latest round trips a [`WindowTuner`] looks back over.
 const TUNER_ROUNDS: usize = 5;
 /// Bytes per round trip at which a window fully covers a repair: 12 Mbps at 600 ms. On slower
@@ -273,11 +275,11 @@ struct Round {
     paused: bool,
 }
 
-/// Sizes a receive window to twice what the link delivered in its best recent round trip.
+/// Sizes a receive window to `WINDOW_GAIN` times what the link delivered in its best recent round
+/// trip.
 ///
-/// Twice is enough to keep a smooth link full. More than that only queues in the modem, where it
-/// delays every other stream. While most of the window arrives every round trip there is no such
-/// queue, so the window grows faster to find the link's limit.
+/// Twice would keep a smooth link full, but a transfer that speeds up would outgrow it. The window
+/// only bounds memory: the sender itself keeps queues in the modem short.
 ///
 /// A lost packet holds back everything behind it for at least a round trip. The window then grows by
 /// up to double, to keep the link busy during the repair, and the best recent round is what counts,
@@ -325,11 +327,6 @@ impl WindowTuner {
             return;
         }
         let per_rtt = self.round_bytes as f64 * min_rtt.as_secs_f64() / elapsed.as_secs_f64();
-        let gain = if per_rtt > f64::from(self.target) * 0.75 {
-            4.0
-        } else {
-            2.0
-        };
         self.recent[self.next] = Round {
             per_rtt,
             // Shorter pauses are other streams taking their turn.
@@ -344,7 +341,7 @@ impl WindowTuner {
         };
         // Shrink gradually, because the first rounds of a transfer say little about the link. Start
         // at once, though: on a slow link the first window holds seconds of data.
-        self.target = ((best * gain * (1.0 + repair)) as u32)
+        self.target = ((best * WINDOW_GAIN * (1.0 + repair)) as u32)
             .max(self.target / 4 * 3)
             .clamp(MIN_RECV_WINDOW, MAX_RECV_WINDOW);
         self.round_start = Some(now);
@@ -462,19 +459,19 @@ mod tests {
     }
 
     #[test]
-    fn tuner_settles_at_twice_the_link() {
-        // 2.5, 4.5, 20 and 50 Mbps over 600 ms.
-        for per_rtt in [187_500, 337_500, 1_500_000, 3_750_000] {
+    fn tuner_settles_at_four_times_the_link() {
+        // 2.5, 4.5 and 20 Mbps over 600 ms.
+        for per_rtt in [187_500, 337_500, 1_500_000] {
             let target = settled_target(per_rtt);
-            assert!(target.abs_diff(per_rtt * 2) < 1000, "{per_rtt}: {target}");
+            assert!(target.abs_diff(per_rtt * 4) < 1000, "{per_rtt}: {target}");
         }
     }
 
     #[test]
     fn repairing_lost_packets_widens_the_window() {
-        // 20 Mbps gets the whole allowance, and 2.5 Mbps only a fifth of it.
-        assert!(lossy_target(1_500_000).abs_diff(6_000_000) < 1000);
-        assert!(lossy_target(187_500).abs_diff(453_125) < 1000);
+        // 12 Mbps gets the whole allowance, and 2.5 Mbps only a fifth of it.
+        assert!(lossy_target(900_000).abs_diff(7_200_000) < 1000);
+        assert!(lossy_target(187_500).abs_diff(906_250) < 1000);
     }
 
     #[test]
@@ -486,7 +483,7 @@ mod tests {
         for _ in 0..4 {
             smooth_round(&mut tuner, &mut now, 187_500);
         }
-        assert!(tuner.target().abs_diff(375_000) < 1000);
+        assert!(tuner.target().abs_diff(750_000) < 1000);
     }
 
     #[test]
@@ -499,7 +496,7 @@ mod tests {
                 smooth_round(&mut tuner, &mut now, link);
             }
         }
-        assert!(tuner.target().abs_diff(400_000) < 1000);
+        assert!(tuner.target().abs_diff(800_000) < 1000);
     }
 
     #[test]

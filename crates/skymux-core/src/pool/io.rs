@@ -133,9 +133,7 @@ impl CarrierPool {
                 outbox.count_received(lane, &frame);
 
                 match frame.frame_type {
-                    FrameType::Ack => {
-                        outbox.acknowledge(frame.stream_id, frame.offset, frame.arrival())
-                    }
+                    FrameType::Ack => outbox.acknowledge(&frame),
                     FrameType::LaneClosed => outbox.lane_closed(frame.stream_id, frame.offset),
                     FrameType::LaneStalled => outbox.lane_stalled(frame.stream_id, frame.offset),
                     FrameType::WindowUpdate => {
