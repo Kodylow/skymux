@@ -3,15 +3,16 @@
 
     eval/express_live.py path/to/skymux path/to/chrome-headless-shell report-folder [page...]
 
-Runs a relay and a client on this machine and opens each page once, one at a time. The report folder
-gets a table with the relay's reasons, the pages and pictures of them. Where a page has a search, it
-is used once. A site's answer to a data center can differ from its answer to a person at home.
+Runs four relays, each with a client, on this machine and opens each page once. Every relay loads one
+page at a time, so what it says belongs to that page. The report folder gets a table with the relays'
+reasons, the pages and pictures of them. Where a page has a search, it is used once. A site's answer to a data center can differ from its answer to a person at home.
 """
 
 import html
 import html.parser
 import os
 import pathlib
+import queue
 import re
 import subprocess
 import sys
@@ -21,6 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
 PAGES = """
 https://en.wikipedia.org/wiki/Airplane
@@ -85,6 +87,7 @@ REFUSAL = re.compile(
 # Enough for a few sentences. Shorter pages than this are mostly refusals or empty shells.
 READABLE_CHARACTERS = 400
 SEARCH_FOR = "airplane"
+LANES = 4
 
 
 class Text(html.parser.HTMLParser):
@@ -118,8 +121,6 @@ BROWSE = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect
 def start(skymux, folder, port, browser):
     """A relay and a client. Returns the client's address, both processes and the relay's log."""
     keys = folder / "pki"
-    if not keys.exists():
-        subprocess.run([skymux, "keygen", "--out-dir", keys], check=True, capture_output=True)
 
     def run(name, *args):
         log = open(folder / f"{name}-{port}.log", "w")
@@ -246,27 +247,25 @@ def take_picture(browser, file):
         subprocess.run([*command, file.resolve().as_uri()], capture_output=True, timeout=60, env=environment)
 
 
-def main():
-    if len(sys.argv) < 4:
-        sys.exit(__doc__)
-    skymux, browser = (str(pathlib.Path(p).resolve()) for p in sys.argv[1:3])
-    report = pathlib.Path(sys.argv[3])
-    report.mkdir(parents=True, exist_ok=True)
-    pages = sys.argv[4:] or PAGES
-    client, processes, log = start(skymux, pathlib.Path(tempfile.mkdtemp()), 18440, browser)
-    rows, verdicts, seen = [], Counter(), len(log.read_text())
+def open_pages(skymux, browser, folder, port, waiting, rows, report):
+    """Takes pages from `waiting` until none is left, and puts what came of each into `rows`."""
+    client, processes, log = start(skymux, folder, port, browser)
+    seen = len(log.read_text())
     try:
-        for page in pages:
+        while True:
+            try:
+                page = waiting.get_nowait()
+            except queue.Empty:
+                break
             status, seconds, body = load(page_address(client, page))
             verdict, detail = judge(status, body)
-            verdicts[verdict] += 1
             why, seen = reasons(log, seen)
             searched = search(client, body) if status == 200 else ""
             if searched and "shows results" not in searched:
                 searched += f" ({reasons(log, seen)[0]})"
-            rows.append([page, verdict, f"{seconds:.1f} s", detail, searched, why])
+            rows[page] = [page, verdict, f"{seconds:.1f} s", detail, searched, why]
             seen = len(log.read_text())
-            print(" | ".join(rows[-1]), flush=True)
+            print(" | ".join(rows[page]), flush=True)
             if status == 200:
                 name = re.sub(r"\W+", "-", page.split("//")[1])[:60].strip("-")
                 file = report / f"{name}.html"
@@ -275,6 +274,27 @@ def main():
     finally:
         for process in processes:
             process.terminate()
+
+
+def main():
+    if len(sys.argv) < 4:
+        sys.exit(__doc__)
+    skymux, browser = (str(pathlib.Path(p).resolve()) for p in sys.argv[1:3])
+    report = pathlib.Path(sys.argv[3])
+    report.mkdir(parents=True, exist_ok=True)
+    pages = sys.argv[4:] or PAGES
+    lanes = min(LANES, len(pages))
+    folder = pathlib.Path(tempfile.mkdtemp())
+    subprocess.run([skymux, "keygen", "--out-dir", folder / "pki"], check=True, capture_output=True)
+    waiting, rows = queue.SimpleQueue(), {}
+    for page in pages:
+        waiting.put(page)
+    with ThreadPoolExecutor(lanes) as pool:
+        ports = [18440 + 10 * lane for lane in range(lanes)]
+        for lane in [pool.submit(open_pages, skymux, browser, folder, port, waiting, rows, report) for port in ports]:
+            lane.result()
+    rows = [rows[page] for page in pages]
+    verdicts = Counter(row[1] for row in rows)
     total = f"Of {len(pages)} pages: " + ", ".join(f"{n} {v}" for v, n in verdicts.most_common()) + "."
     print(total)
     table = ["| Page | Result | Time | What came | Search | What the relay said |", "| --- " * 6 + "|"]
