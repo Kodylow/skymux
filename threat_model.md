@@ -89,7 +89,9 @@ mode from `SKYMUX_MODE`/deployment env:
 - **Web page → read-ahead extension** — every page can choose its links, so a page can make
   the browser load another page of the same site, which it could already do itself. The
   extension takes nothing else from a page, never runs its code, and reads only the byte
-  counter from the control API.
+  counter from the control API. `videos.js` runs inside the page, in the extension and in the
+  Android app's browser. It can do nothing that the page couldn't do itself and has no way to reach
+  the extension, but a page can notice or undo it.
 - **Relay → origin servers** — the SSRF boundary. `EgressPolicy` must block
   loopback, RFC1918, CGNAT, link-local/metadata, IPv6 ULA/link-local, and
   IPv4-mapped-IPv6 on both tunnel opens (`run_target_stream`) and edge requests
