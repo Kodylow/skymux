@@ -121,7 +121,7 @@ def sh(command):
 
 
 # down Mbps, up Mbps, round trip, loss, longest queue in seconds
-LINKS = {"geo": (6, 3, .6, .01, .6), "leo": (85, 20, .06, .01, .1), "cafe": (20, 5, .04, .005, .3), "busy": (.36, .36, .75, .01, .75)}
+LINKS = {"ka": (42, 8, .62, .01, .62), "home": (200, 20, .015, 0, .2), "geo": (6, 3, .6, .01, .6), "leo": (85, 20, .06, .01, .1), "cafe": (20, 5, .04, .005, .3), "busy": (.36, .36, .75, .01, .75)}
 ADS = " ".join(f"*{h}*" for h in "doubleclick.net googlesyndication.com googletagmanager.com google-analytics.com googletagservices.com adservice.google amazon-adsystem.com adnxs.com criteo. taboola.com outbrain.com scorecardresearch.com chartbeat. quantserve.com facebook.net hotjar.com segment. optimizely.com pubmatic.com rubiconproject.com openx.net casalemedia.com moatads.com onetrust.com cookielaw.org permutive. newrelic.com nr-data.net sentry.io branch.io braze.com tiqcdn.com demdex.net omtrdc.net adobedtm.com privacy-mgmt.com sourcepoint. piano.io tinypass.com adsafeprotected.com 3lift.com indexww.com sharethrough.com liadm.com bluekai.com krxd.net mparticle.com".split())
 CASES = {
     "as it is": {}, "no loss": {"loss": 0}, "no delay": {"delay": .01}, "no speed limit": {"rate": 500}, "perfect link": {"loss": 0, "delay": .01, "rate": 500},
