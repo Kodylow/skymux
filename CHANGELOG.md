@@ -59,6 +59,9 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Faster
 
+- **The first reply of a page arrives sooner after a pause.** Its last part no longer waits on one
+  connection while the others have nothing to do. On two simulated satellite links with a round trip
+  of about 600 ms, a page's HTML took 0.67 s instead of 0.87 s when no packet was lost.
 - **Express pages load the pictures you can see first.** The relay sends pictures in the order it
   guesses you will see them, and what your browser asks for moves to the front. Before, small
   previews of all pictures came first, even of those in closed menus. On 23 real sites over simulated
