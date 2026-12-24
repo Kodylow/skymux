@@ -228,6 +228,32 @@ struct MessageView<Actions: View>: View {
     }
 }
 
+/// A page below the main one. Escape goes back.
+struct SubPage<Content: View>: View {
+    let title: String
+    let back: () -> Void
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 4) {
+                Button(action: back) {
+                    Image(systemName: "chevron.left")
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("Back")
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            }
+            .padding(.leading, -8)
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct LabeledField: View {
     let label: String
     let prompt: String

@@ -27,7 +27,7 @@ typecheck() {
 }
 
 echo "==> Type-check the app against the iOS SDK"
-typecheck -parse-as-library Sources/{Engine,State,Screens}/*.swift
+typecheck -parse-as-library -I FFIModule -I NameServers Sources/{Engine,State,Screens}/*.swift
 
 echo "==> Type-check the tunnel extension against the iOS SDK"
 typecheck -parse-as-library -application-extension -I FFIModule \

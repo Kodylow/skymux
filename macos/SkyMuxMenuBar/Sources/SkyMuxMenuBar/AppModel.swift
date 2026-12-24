@@ -3,7 +3,7 @@ import Network
 import ServiceManagement
 import SkyMuxKit
 
-enum Page: Equatable { case welcome, main, getBoost, passCode, ownServer, details, settings }
+enum Page: Equatable { case welcome, main, fix, getBoost, passCode, ownServer, details, settings }
 
 enum Notice: Equatable {
     case boostUnavailable, passEnded, waitingForPayment, boostReady, settingsRestored
@@ -39,6 +39,13 @@ enum Notice: Equatable {
 
 enum SpeedCheckState: Equatable { case idle, needsSkyMux, checking, done(SpeedCheck), failed }
 
+enum CheckupState: Equatable {
+    /// `step` is what the check says it is doing.
+    case idle, checking(step: String), failed
+    /// `before` is how many seconds the test page took in the check before this one.
+    case done(Checkup, before: Double?)
+}
+
 /// Carries out what `Session` decides, and holds what the screens show.
 @MainActor
 final class AppModel: ObservableObject {
@@ -47,6 +54,11 @@ final class AppModel: ObservableObject {
     @Published var page: Page = .main { didSet { setupProblem = nil } }
     @Published var notice: Notice?
     @Published private(set) var speedCheck: SpeedCheckState = .idle
+
+    @Published private(set) var checkup: CheckupState = .idle
+    /// Counts checks, so that one that was stopped can't answer for the next.
+    private var checkupNumber = 0
+    private var lastCheckup: (page: Double, at: Date)?
 
     /// The server that said it offers Express pages.
     @Published private var expressServer: String?
@@ -74,6 +86,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var loginNeedsApproval = false
     @Published var managesNetworkSettings: Bool {
         didSet { defaults.set(managesNetworkSettings, forKey: Key.managesNetworkSettings) }
+    }
+
+    /// Without Boost, look websites up at Cloudflare. Used the next time SkyMux starts.
+    @Published var fastNames: Bool {
+        didSet { defaults.set(fastNames, forKey: Key.fastNames) }
     }
 
     /// Whether to say so when the Mac joins plane Wi-Fi.
@@ -111,6 +128,7 @@ final class AppModel: ObservableObject {
         static let lastFlightOffer = "lastFlightOffer"
         static let hasWorked = "hasWorked"
         static let managesNetworkSettings = "managesNetworkSettings"
+        static let fastNames = "fastNames"
         static let welcomed = "welcomed"
         static let askedToShare = "askedToShare"
     }
@@ -124,6 +142,7 @@ final class AppModel: ObservableObject {
         self.service = service
         self.defaults = defaults
         managesNetworkSettings = defaults.object(forKey: Key.managesNetworkSettings) as? Bool ?? true
+        fastNames = defaults.bool(forKey: Key.fastNames)
         offersOnFlights = defaults.object(forKey: Key.offersOnFlights) as? Bool ?? true
         boostServer = Self.decode(defaults.data(forKey: Key.server))
         previousServer = Self.decode(defaults.data(forKey: Key.previousServer))
@@ -183,6 +202,7 @@ final class AppModel: ObservableObject {
 
     /// Finishes when the Mac's own settings are back and the helper has stopped.
     func shutDown() async {
+        helper.stopCheckUp()
         send { session, _ in session.turnOff() }
         await effects?.value
     }
@@ -242,7 +262,7 @@ final class AppModel: ObservableObject {
             guard session.isActive, session.boost == boost else { return }
             let server = boost ? boostServer : nil
             let secret = server.flatMap { secrets.read($0.secret) }
-            guard await helper.start(server: server?.url, secret: secret) else {
+            guard await helper.start(server: server?.url, secret: secret, fastNames: fastNames) else {
                 send { session, _ in session.helperMissing() }
                 return
             }
@@ -674,6 +694,60 @@ final class AppModel: ObservableObject {
         speedCheck = result.map(SpeedCheckState.done) ?? .failed
     }
 
+    // MARK: Finding what is slow
+
+    func findCause() async {
+        if case .checking = checkup { return }
+        checkup = .checking(step: "Starting…")
+        checkupNumber += 1
+        let number = checkupNumber
+        let secret = boostServer.flatMap { secrets.read($0.secret) }
+        let server = secret == nil ? nil : boostServer?.url
+        let found = await helper.checkUp(server: server, secret: secret) { [weak self] step in
+            guard let self, self.checkupNumber == number else { return }
+            self.checkup = .checking(step: step)
+        }
+        guard checkupNumber == number else { return }
+        guard let found else {
+            checkupNumber += 1
+            checkup = .failed
+            return
+        }
+        // An older one was probably on another network.
+        let before = lastCheckup.flatMap { Date().timeIntervalSince($0.at) < 2 * 3600 ? $0.page : nil }
+        // A step that is still on its way must not hide the result.
+        checkupNumber += 1
+        checkup = .done(found, before: before)
+        if let page = found.pageWithout { lastCheckup = (page, Date()) }
+    }
+
+    func stopFindingCause() {
+        checkup = .idle
+        checkupNumber += 1
+        helper.stopCheckUp()
+    }
+
+    /// What helped and isn't on yet.
+    var offeredFix: Checkup.Fix? {
+        guard case .done(let found, _) = checkup, found.isBetter, let fix = found.tried else { return nil }
+        guard session.isActive else { return fix }
+        switch fix {
+        case .turnOnBoost: return session.boost ? nil : fix
+        case .fastNames: return fastNames && !session.boost ? nil : fix
+        case .turnOn: return nil
+        case .turnOffBoost: return session.boost ? fix : nil
+        }
+    }
+
+    func keep(_ fix: Checkup.Fix) {
+        page = .main
+        if fix == .turnOnBoost { return turnOnBoost() }
+        if fix == .fastNames { fastNames = true }
+        // With Boost the server looks websites up, so this works only without it.
+        wantsBoost = false
+        turnOn(boost: false)
+    }
+
     // MARK: Open at login
 
     func setOpensAtLogin(_ on: Bool) {
@@ -734,5 +808,6 @@ extension AppModel {
     func previewLastTrip(_ trip: Trip) { lastTrip = trip }
     func previewSavedPages() { hasSavedPages = true }
     func previewExpress() { expressServer = boostServer?.url }
+    func previewCheckup(_ result: CheckupState) { checkup = result }
     func previewSpeedCheck(_ result: SpeedCheckState) { speedCheck = result }
 }

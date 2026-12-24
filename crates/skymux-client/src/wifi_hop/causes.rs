@@ -7,9 +7,6 @@ use serde::{Deserialize, Serialize};
 /// A good Wi-Fi hop answers this fast. Only what goes beyond it is a cost.
 const GOOD_MEDIAN_MS: f64 = 3.0;
 const GOOD_P95_MS: f64 = 8.0;
-/// Below this the radios slow down and send most things twice.
-const WEAK_DBM: i32 = -70;
-const LAST_SLOW_BAND_MHZ: u32 = 2500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,17 +48,12 @@ pub struct Observed<'a> {
 /// The likely causes, dearest first. The caller decides which are worth mentioning.
 pub fn causes(seen: &Observed) -> Vec<WifiCause> {
     let mut found = Vec::new();
-    let weak = seen.radio.signal_dbm.is_some_and(|dbm| dbm < WEAK_DBM);
-    let slow_band = seen
-        .radio
-        .frequency_mhz
-        .is_some_and(|mhz| mhz < LAST_SLOW_BAND_MHZ);
     if let Some(quiet) = seen.quiet {
         let kind = if quiet.regular_every_ms.is_some() {
             WifiCauseKind::WifiPauses
-        } else if weak {
+        } else if seen.radio.is_weak() == Some(true) {
             WifiCauseKind::WeakSignal
-        } else if slow_band {
+        } else if seen.radio.is_slow_band() == Some(true) {
             WifiCauseKind::SlowBand
         } else {
             WifiCauseKind::CrowdedChannel

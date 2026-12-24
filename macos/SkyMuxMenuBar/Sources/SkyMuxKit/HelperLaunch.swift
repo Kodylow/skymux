@@ -58,13 +58,29 @@ public enum HelperLaunch {
 
     /// `server` is nil without Boost. The secret goes in the environment, never here,
     /// because other apps can read a process's arguments.
-    public static func arguments(server: String?, ports: HelperPorts) -> [String] {
-        let mode = server.map { ["connect", "--relay", $0, "--carriers", "\(boostConnections)"] } ?? ["connect", "--direct"]
+    public static func arguments(server: String?, ports: HelperPorts, fastNames: Bool = false) -> [String] {
+        let mode = server.map { ["connect", "--relay", $0, "--carriers", "\(boostConnections)"] }
+            ?? ["connect", fastNames ? "--fast-names" : "--direct"]
         return mode + [
             "--socks-listen", "127.0.0.1:\(ports.socks)",
             "--http-listen", "127.0.0.1:\(ports.http)",
             "--control-listen", "127.0.0.1:\(ports.control)",
         ]
+    }
+
+    /// The signal in dBm and the frequency tell a weak signal from crowded Wi-Fi.
+    public static func fixArguments(server: String?, signal: Int? = nil, megahertz: Int? = nil) -> [String] {
+        var arguments = ["fix", "--json"]
+        if let signal { arguments.append("--signal-dbm=\(signal)") }
+        if let megahertz { arguments.append("--frequency-mhz=\(megahertz)") }
+        return arguments + (server.map { ["--relay", $0] } ?? [])
+    }
+
+    /// The last step that `skymux fix` announced in `output`, such as "Downloading…".
+    public static func step(in output: String) -> String? {
+        output.split(whereSeparator: \.isNewline)
+            .last { $0.hasPrefix("  ") && $0.hasSuffix("…") }
+            .map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "Wi-Fi", with: wifi) }
     }
 
     /// What `skymux share` says about sharing, or nil if it says neither.

@@ -47,6 +47,9 @@ object SkyMuxBridge {
     /** Where the engine keeps what the server found to work best. Android leaves it out of backups. */
     fun lessonFile(context: Context): String = File(context.noBackupFilesDir, "lesson").path
 
+    /** Where the engine keeps what checks found until it reaches the server. */
+    fun waitingResults(context: Context): File = File(context.noBackupFilesDir, "checkups")
+
     /**
      * Saves the page at [url] for the flight, or loads what changed in it. Returns one of the
      * `SKYMUX_SAVE_*` values in skymux.h, where 0 is success. Needs Boost on. Blocks for seconds
