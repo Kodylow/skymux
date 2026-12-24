@@ -26,6 +26,7 @@ extern "C" {
  *   "socks_listen": "127.0.0.1:1080",
  *   "http_listen": "127.0.0.1:8080",
  *   "accel_listen": "127.0.0.1:8081",
+ *   "direct_sites": ["example.com"],   optional, see skymux_set_direct_sites()
  *   "saved_pages_dir": "/path/to/a/private/folder",
  *   "lesson_file": "/path/to/a/private/file",
  *   "share_learning": false
@@ -262,6 +263,20 @@ void skymux_network_event(int32_t event);
  * Returns 0 on success, non-zero on error.
  */
 int32_t skymux_use_extra_network(const char *options_json);
+
+/**
+ * Replace the sites that the running engine opens without the relay, such as ones that turn away
+ * visitors from data centres. Each entry also covers its subdomains. These sites see this device's
+ * own address, and so does the Wi-Fi's owner see their names, as without SkyMux. Call this only for
+ * sites that the person chose, and tell them so.
+ *
+ * sites_json: UTF-8 JSON array of names or addresses, such as ["example.com"]. [] empties the list.
+ * skymux_start() takes the same array as "direct_sites".
+ *
+ * Open connections of sites that changed sides end, so that apps connect again the new way.
+ * Returns 0 on success. On an error, including when the engine is stopped, the old list stays.
+ */
+int32_t skymux_set_direct_sites(const char *sites_json);
 
 /**
  * Tell the running engine whether data costs money on the current network (non-zero when it does).

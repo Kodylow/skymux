@@ -87,6 +87,7 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
                         args.server_name.clone(),
                         address.clone(),
                         None,
+                        args.relay_ports.clone(),
                     ),
                     tls,
                 )?;
@@ -135,6 +136,7 @@ pub(crate) fn pool_config(
     server_name: String,
     relay_addr: String,
     auth_token: Option<String>,
+    relay_ports: Vec<u16>,
 ) -> PoolConfig {
     PoolConfig {
         relay_addr,
@@ -147,6 +149,7 @@ pub(crate) fn pool_config(
         // `require_private` already limits plain ws:// to this computer.
         allow_insecure_ws: true,
         relay_spki_pin_sha256: None,
+        relay_ports,
         sister_of: None,
         relay_addr_file: saved::relay_addr_file(),
     }
@@ -263,6 +266,7 @@ async fn run_token_relay(
         args.server_name.clone(),
         url.ws_url(),
         Some(token.clone()),
+        args.relay_ports.clone(),
     ))?;
     let mut engine = Engine::start(pool.clone(), listen).await?;
     engine.watch_device();
@@ -324,6 +328,12 @@ async fn announce_relay(
 async fn announce_on(args: &ConnectArgs, pool: &CarrierPool, at: &str) -> Infallible {
     let delay = pool.avg_rtt_ms().await;
     println!("SkyMux is on, through {at} ({delay:.0} ms delay).");
+    if !args.without_relay.is_empty() {
+        println!("Without the relay, so they see this device's own address:");
+        for site in &args.without_relay {
+            println!("  {site} and every site whose name ends in .{site}");
+        }
+    }
     let whole_mac = turn_on_whole_mac(args);
     print_usage(args, whole_mac.is_some());
     report_outages(pool, at).await

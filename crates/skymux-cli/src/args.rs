@@ -7,6 +7,10 @@ use skymux_relay::{
 };
 use std::path::{Path, PathBuf};
 
+mod ports;
+
+pub(crate) use ports::PortArgs;
+
 macro_rules! everyday_commands {
     () => {
         "Use SkyMux
@@ -204,6 +208,16 @@ pub(crate) struct ConnectArgs {
     /// Relay address, such as https://relay.example.com (host:port with certificates)
     #[arg(long)]
     pub(crate) relay: Option<String>,
+    /// Other ports the relay can be reached on, separated by commas. A relay with a token names
+    /// them itself
+    #[arg(
+        long,
+        value_name = "PORTS",
+        value_delimiter = ',',
+        requires = "relay",
+        hide_short_help = true
+    )]
+    pub(crate) relay_ports: Vec<u16>,
     #[command(flatten)]
     pub(crate) token: TokenArgs,
     /// Remember --relay and its token for next time (codes and links are always remembered)
@@ -225,6 +239,10 @@ pub(crate) struct ConnectArgs {
     /// Most data to use on the second network, in megabytes, until SkyMux is started again
     #[arg(long, value_name = "MB", default_value_t = 500, requires = "also_use")]
     pub(crate) also_use_limit: u64,
+    /// Open this site without the relay, for one that turns visitors through a relay away. It then
+    /// sees this device's own address. Repeat it for more sites
+    #[arg(long, value_name = "SITE", conflicts_with = "direct", value_parser = skymux_client::site_of)]
+    pub(crate) without_relay: Vec<String>,
     /// Address for the SOCKS5 proxy
     #[arg(long, default_value = "127.0.0.1:1080")]
     pub(crate) socks_listen: String,
@@ -309,6 +327,8 @@ pub(crate) struct RelayArgs {
     /// Address to listen on (default: port $PORT or 8080 with a token, 8444 with certificates)
     #[arg(long, env = "SKYMUX_LISTEN")]
     pub(crate) listen: Option<String>,
+    #[command(flatten)]
+    pub(crate) ports: PortArgs,
     #[command(flatten)]
     pub(crate) token: TokenArgs,
     #[command(flatten)]

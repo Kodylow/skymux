@@ -1,8 +1,7 @@
 //! Several relays that share a token: a device uses the nearest, and goes back when that one dies.
 
-use crate::common::{free_addr, loopback_egress_policy, serve, start_test_origin};
+use crate::common::{free_addr, loopback_egress_policy, serve, start_test_origin, test_tls};
 use skymux_core::{CarrierPool, PoolConfig, StreamEvent};
-use skymux_net::{build_client_tls_config, build_server_tls_config, generate_mtls_pki};
 use skymux_relay::{run_ws_relay, NoApp, RelayConfig, SisterKey};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -72,15 +71,7 @@ async fn assert_loads(pool: &CarrierPool, origin: SocketAddr) {
 
 #[tokio::test]
 async fn a_device_uses_the_nearest_relay_and_returns_when_it_dies() {
-    let pki = std::env::temp_dir().join(format!("skymux-nearest-relay-{}", std::process::id()));
-    generate_mtls_pki(&pki, &["127.0.0.1".to_string()]).unwrap();
-    let file = |name: &str| pki.join(name);
-    let client_tls =
-        build_client_tls_config(&file("ca.crt"), &file("client.crt"), &file("client.key")).unwrap();
-    let server_tls =
-        build_server_tls_config(&file("ca.crt"), &file("relay.crt"), &file("relay.key")).unwrap();
-    std::fs::remove_dir_all(&pki).unwrap();
-    let acceptor = TlsAcceptor::from(server_tls);
+    let (client_tls, acceptor) = test_tls("nearest-relay");
     let (origin, _) = start_test_origin().await;
 
     let listeners = [

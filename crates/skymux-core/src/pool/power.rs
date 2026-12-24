@@ -50,6 +50,8 @@ impl CarrierPool {
         if sockets_lost {
             self.home.addrs(Network::Main).forget();
             self.relay().addrs(Network::Main).forget();
+            self.home.ports.forget_records();
+            self.relay().ports.forget_records();
             self.drop_prepared();
             self.small_packets.store(false, Ordering::Relaxed);
             self.last_failure.clear();

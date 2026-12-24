@@ -60,7 +60,7 @@ async fn carrier_enforces_per_carrier_edge_concurrency_limit() {
     let edge_tls = build_edge_tls_config(None).unwrap();
 
     let carrier_task = tokio::spawn(async move {
-        let _ = handle_carrier(server_io, edge_tls, cfg, dns, Arc::default(), None).await;
+        let _ = handle_carrier(server_io, None, edge_tls, cfg, dns, Arc::default(), None).await;
     });
 
     client_io.write_all(PROTO_MAGIC).await.unwrap();
@@ -162,6 +162,7 @@ async fn edge_workers_respect_end_to_end_deadline_and_reclaim_on_carrier_disconn
                 config: deadline_cfg,
                 dns_cache: dns.clone(),
                 upstream: edge_tls.clone(),
+                owner: None,
             },
             hi_tx,
         ),
@@ -193,6 +194,7 @@ async fn edge_workers_respect_end_to_end_deadline_and_reclaim_on_carrier_disconn
         let (mut client_io, server_io) = tokio::io::duplex(2 * 1024 * 1024);
         let carrier_task = tokio::spawn(handle_carrier(
             server_io,
+            None,
             edge_tls.clone(),
             cfg.clone(),
             dns.clone(),
@@ -259,7 +261,7 @@ async fn zero_knowledge_default_blocks_edge_requests() {
     let edge_tls = build_edge_tls_config(None).unwrap();
 
     let carrier_task = tokio::spawn(async move {
-        let _ = handle_carrier(server_io, edge_tls, cfg, dns, Arc::default(), None).await;
+        let _ = handle_carrier(server_io, None, edge_tls, cfg, dns, Arc::default(), None).await;
     });
 
     client_io.write_all(PROTO_MAGIC).await.unwrap();
@@ -319,6 +321,7 @@ async fn carrier_evicts_idle_connection_and_reclaims_stream_tasks() {
 
     let carrier_task = tokio::spawn(handle_carrier(
         server_io,
+        None,
         edge_tls,
         cfg,
         dns,
@@ -381,6 +384,7 @@ async fn carrier_evicts_ping_flood_and_slows_frame_flood() {
 
     let carrier_task = tokio::spawn(handle_carrier(
         server_io,
+        None,
         edge_tls.clone(),
         cfg,
         dns.clone(),
@@ -413,6 +417,7 @@ async fn carrier_evicts_ping_flood_and_slows_frame_flood() {
     });
     let carrier_task2 = tokio::spawn(handle_carrier(
         server_io2,
+        None,
         edge_tls,
         cfg2,
         dns,
@@ -453,6 +458,7 @@ async fn carrier_evicts_stalled_non_reading_client_under_backpressure() {
 
     let carrier_task = tokio::spawn(handle_carrier(
         server_io,
+        None,
         edge_tls,
         cfg,
         dns,
@@ -517,6 +523,7 @@ async fn carrier_evicts_stalled_stream_when_origin_stops_reading() {
 
     let carrier_task = tokio::spawn(handle_carrier(
         server_io,
+        None,
         edge_tls,
         cfg,
         dns,
@@ -612,6 +619,7 @@ async fn saturating_small_frame_upload_still_gets_timely_pongs() {
     let dns = Arc::new(DnsCache::new(0, 16));
     let carrier = tokio::spawn(handle_carrier(
         server,
+        None,
         edge_tls,
         Arc::new(RelayConfig::default()),
         dns,
@@ -661,6 +669,7 @@ async fn client_on_another_version_is_told_the_relays_version() {
     let (mut client_io, server_io) = tokio::io::duplex(64 * 1024);
     let relay = tokio::spawn(handle_carrier(
         server_io,
+        None,
         build_edge_tls_config(None).unwrap(),
         Arc::new(RelayConfig::default()),
         Arc::new(DnsCache::new(0, 16)),
@@ -680,6 +689,7 @@ async fn data_for_an_unknown_stream_is_refused_once() {
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
     let relay = tokio::spawn(handle_carrier(
         server_io,
+        None,
         build_edge_tls_config(None).unwrap(),
         Arc::new(RelayConfig::default()),
         Arc::new(DnsCache::new(0, 16)),

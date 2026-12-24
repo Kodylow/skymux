@@ -82,6 +82,8 @@ pub struct CarrierPool {
     /// Carriers that stalled and were replaced, kept while their streams may still recover.
     pub(super) draining: Mutex<Vec<Arc<Carrier>>>,
     /// Signalled when carriers become usable, stall or are given up on.
+    /// Signalled when there is another port to try.
+    pub(super) ports_learned: Notify,
     pub(super) carriers_changed: Notify,
     /// Bumped to cut reconnect waits short.
     pub(super) redial: watch::Sender<u64>,
@@ -276,7 +278,6 @@ impl CarrierPool {
 
     /// Take `carrier` out of use but leave what is on it a chance to arrive.
     pub(super) async fn drain(&self, carrier: Arc<Carrier>) {
-        self.record_eviction(&carrier).await;
         self.draining.lock().await.push(carrier.clone());
         self.carriers.write().await.remove(&carrier.id);
     }

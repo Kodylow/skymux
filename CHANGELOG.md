@@ -9,6 +9,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- **Open a site without the relay.** Some sites turn away visitors who come through a server. On
+  Android, choose "Open … without Boost" in the browser's menu, or "Sites without Boost" in Settings,
+  which covers every app. On a computer, start with `skymux connect --without-relay example.com`.
+  The site then sees your own address, as it does without SkyMux.
 - **Find out why the internet is slow.** `skymux fix` names the part to blame, such as the Wi-Fi, the
   router's queue, the provider or a backup running in the background. It says what you can do, tries
   what SkyMux can do and opens a test page with and without it. Add a website, as in
@@ -29,6 +33,9 @@ command-line options, the relay protocol or the C interface; a patch version won
   travel, also in the middle of a flight. A website far away is reached through the relay close to it.
   `sudo docker exec skymux-relay add-location` prints what to run on the new server. See
   [Several places](deploy/README.md#several-places).
+- **Give your relay a second port** with `--second-port`, for networks where port 443 is blocked or
+  broken. One connection tries it, and the others follow if theirs doesn't work. See
+  [A second port](deploy/README.md#a-second-port).
 - **Use two networks at once.** `skymux connect --also-use en7` adds a second network, such as a phone
   on a cable, to your Wi-Fi. Their speeds add up, and a download survives losing one of them. It is off
   until you turn it on, and stops at a data limit. It needs a relay. See
@@ -86,6 +93,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Fixed
 
+- **A plain `http://` site can no longer get, or answer, a request meant for another.** This could
+  happen when an app reused its connection to SkyMux's HTTP proxy, and the first site kept its own open
+  although SkyMux had asked it to close. The request's cookies went along, and the app took what came
+  back for the other site's answer. Sites on `https://` were not affected.
 - The first page after turning SkyMux on, changing networks or waking up arrives a round trip sooner
   on computers with a hosted relay, about 0.6 s on a satellite. What the page sends first travels
   with the request that opens the tunnel.
@@ -146,6 +157,11 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **Pages keep their share of busy Wi-Fi.** When someone else on the same home, hotel or cafe Wi-Fi
   was downloading, SkyMux held back too much. On simulated home and hotel links, pages now finish in
   a quarter to 60% of the time they took before. Satellite links work as before.
+- **SkyMux no longer starves on crowded Wi-Fi.** When other people's downloads kept the access point's
+  queue full, and some of them sat far away from it, pages could take longer with SkyMux than without.
+  Your own relay now competes for its share of such a queue, and goes back to normal when the queue
+  is gone. On a simulated fast satellite link behind such an access point, a heavy page took 9 s
+  instead of 40. On satellites with a delay of 600 ms this rarely helps yet.
 - **Small requests wait less for a napping Wi-Fi radio.** To save power, a device's radio sleeps a
   moment after the last packet, and an answer then waits at the access point for up to a tenth of a
   second. SkyMux now keeps the radio awake while an answer is due. On a simulated fast satellite link,
@@ -159,6 +175,7 @@ command-line options, the relay protocol or the C interface; a patch version won
 ### Fixed
 
 - **A lost name lookup costs a website 0.7 seconds instead of 5.** The relay asks again sooner.
+- One device whose name lookups get no answer can no longer hold up everyone else's on a relay.
 - A relay ran out of connections at 32 devices, and its own website stopped answering. It now has
   room for about 500 devices. On Linux it raises its own limit on open files, and takes fewer devices
   where the system allows fewer than 8,192.
