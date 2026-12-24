@@ -131,6 +131,12 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **Pages keep their share of busy Wi-Fi.** When someone else on the same home, hotel or cafe Wi-Fi
   was downloading, SkyMux held back too much. On simulated home and hotel links, pages now finish in
   a quarter to 60% of the time they took before. Satellite links work as before.
+- **Small requests wait less for a napping Wi-Fi radio.** To save power, a device's radio sleeps a
+  moment after the last packet, and an answer then waits at the access point for up to a tenth of a
+  second. SkyMux now keeps the radio awake while an answer is due. On a simulated fast satellite link,
+  with a radio that sleeps after 40 ms, a small request took 138 ms instead of 184, and 203 ms instead
+  of 327 in Direct Mode. The radio was on for 41% of the time instead of 31% during steady small
+  requests, so expect a little more battery use. No real phone was measured.
 - The `skymux` command is a smaller download: 5.5 MB instead of 9 MB on Linux, at the same speed.
 - A relay with a database accepts connections as soon as it starts, instead of waiting for the
   database first. All the connections a device opens at once now share one check of its pass.

@@ -18,8 +18,9 @@ pub use judge::{judge, Cause, Finding, Verdict};
 pub use treat::{treat, Treatment};
 pub use trial::{compare, Trial, TRIAL_MB};
 
+use crate::ping;
 use crate::recorder::measure::{in_order, millis};
-use crate::recorder::packets::{ping_reply, ping_request, random, resolve};
+use crate::recorder::packets::{random, resolve};
 use crate::recorder::{ports, Direction, PacketTarget, Targets};
 use sampler::{Sampler, Target};
 use skymux_net::parse_server_name;
@@ -293,13 +294,13 @@ async fn ping_once(host: Ipv4Addr, size: usize) -> io::Result<()> {
     let socket = UdpSocket::from_std(socket.into())?;
     let run_id = random::<8>();
     // Zeroes don't change the checksum.
-    let mut packet = ping_request(run_id, 0);
+    let mut packet = ping::request(run_id, 0);
     packet.resize(size + 8, 0);
     socket.send(&packet).await?;
     let mut buf = [0u8; 2048];
     loop {
         let n = socket.recv(&mut buf).await?;
-        if ping_reply(run_id, &buf[..n]).is_some() {
+        if ping::reply(run_id, &buf[..n]).is_some() {
             return Ok(());
         }
     }
