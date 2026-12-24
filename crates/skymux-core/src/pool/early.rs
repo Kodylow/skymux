@@ -12,8 +12,8 @@ pub(super) struct EarlyBytes(Mutex<Known>);
 #[derive(Default)]
 struct Known {
     outcome: Option<Outcome>,
-    /// Counts the networks, because a try can outlast the one it began on.
-    network: u64,
+    /// Goes up with every new start, because a try can outlast the one it belongs to.
+    round: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,16 +31,17 @@ impl EarlyBytes {
         self.lock().outcome != Some(Outcome::Lost)
     }
 
-    pub(super) fn network_changed(&self) {
+    /// The device is on another network or uses another relay.
+    pub(super) fn start_over(&self) {
         let mut known = self.lock();
         known.outcome = None;
-        known.network += 1;
+        known.round += 1;
     }
 
     /// Call this before the request leaves.
     pub(super) fn try_out(self: &Arc<Self>) -> EarlyTry {
         EarlyTry {
-            network: self.lock().network,
+            round: self.lock().round,
             bytes: self.clone(),
             arrived: false,
         }
@@ -51,14 +52,14 @@ impl EarlyBytes {
 /// set, because a try can also end by being given up on.
 pub(super) struct EarlyTry {
     bytes: Arc<EarlyBytes>,
-    network: u64,
+    round: u64,
     pub(super) arrived: bool,
 }
 
 impl Drop for EarlyTry {
     fn drop(&mut self) {
         let mut known = self.bytes.lock();
-        if known.network != self.network {
+        if known.round != self.round {
             return;
         }
         if self.arrived {
@@ -85,7 +86,7 @@ mod tests {
         drop(early.try_out());
         assert!(early.are_welcome());
 
-        early.network_changed();
+        early.start_over();
         drop(slow);
         assert!(early.are_welcome(), "that try was on the old network");
         drop(early.try_out());

@@ -1,5 +1,6 @@
 use crate::auth::{Handshakes, WindowCounter};
 use crate::config::RelayConfig;
+use crate::detour::{DetourVia, Detours};
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::{edge_error_frame, run_edge_request, OriginFetcher};
 use crate::express;
@@ -336,8 +337,10 @@ where
                 FrameType::Tune => outbox.tuned(&frame),
                 FrameType::Note => {
                     let note = Note::parse(&frame.payload);
-                    if let (Some(app), Some(note)) = (&sessions.app, note) {
-                        app.learn(&owner.person(), note);
+                    if let (Some(app), Some(person), Some(note)) =
+                        (&sessions.app, owner.person(), note)
+                    {
+                        app.learn(&person, note);
                     }
                 }
                 FrameType::Call => outbox.call_changed(frame.offset),
@@ -366,12 +369,23 @@ where
                             } else {
                                 None
                             };
+                            let detours = match (&owner, &sessions.sisters) {
+                                (Owner::Sister, _) => Detours::OnlyNearby,
+                                (_, Some(sisters)) if sisters.count() > 0 => {
+                                    Detours::Through(DetourVia {
+                                        sisters: sisters.clone(),
+                                        session: session.clone(),
+                                    })
+                                }
+                                _ => Detours::None,
+                            };
                             let work = run_target_stream(
                                 stream,
                                 open.host,
                                 open.port,
                                 config.clone(),
                                 dns_cache.clone(),
+                                detours,
                             );
                             session.run(sid, async move {
                                 let _slot = slot;

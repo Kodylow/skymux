@@ -16,7 +16,7 @@ use crate::activity::{Activity, Demand};
 use crate::config::{is_ws_url, validate_ws_transport_security, PoolConfig};
 use crate::stream::StreamTable;
 
-use super::addrs::RelayAddrs;
+use super::addrs::{Relay, RelayAddrs};
 use super::extra::EXTRA_CARRIERS;
 use super::failure::LastFailure;
 use super::state::{random_session, CarrierPool};
@@ -75,7 +75,12 @@ impl CarrierPool {
         };
         // A relay with certificates has no way to offer it.
         let offered = (!is_ws_url(&config.relay_addr)).then_some(false);
+        let home = Relay::new(&config.relay_addr, main_addrs);
         let pool = Arc::new(Self {
+            relay: std::sync::Mutex::new(home.clone()),
+            home,
+            sisters: watch::Sender::new(Vec::new()),
+            prepared: std::sync::Mutex::default(),
             config,
             tls_config,
             server_name,
@@ -106,7 +111,6 @@ impl CarrierPool {
             network_epoch: watch::Sender::new(0),
             heartbeat_wake: Notify::new(),
             stalled,
-            relay_addrs: [main_addrs, RelayAddrs::default()],
             small_packets: AtomicBool::new(false),
             last_awake: std::sync::Mutex::new(SystemTime::now()),
             demand: Demand::new(),
@@ -135,6 +139,13 @@ impl CarrierPool {
             let (p, idx) = (pool.clone(), pool.config.num_carriers + idx);
             tokio::spawn(async move {
                 p.maintain_extra_carrier(idx).await;
+            });
+        }
+
+        if pool.config.sister_of.is_none() {
+            let p_route = pool.clone();
+            tokio::spawn(async move {
+                p_route.stay_with_nearest_relay().await;
             });
         }
 

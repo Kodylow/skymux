@@ -30,6 +30,8 @@ There are two kinds of relay connection:
 - **WebSocket** (`wss://`), signed in with a token. It looks like ordinary HTTPS on port 443 and works behind any web host.
 - **mTLS**, signed in with certificates you generate. It needs a server where you control the port.
 
+**A relay in several places.** Every trip goes through the relay, so a far one makes good connections slower. [Several relays](../deploy/README.md#several-places) work together. Your device measures the round trip to each and uses the nearest. It measures again when the network changes, when no relay answers, and every ten minutes while in use, because a plane changes the place where its signal comes to the ground. When a website is more than 30 ms from that relay, the relay asks the others to connect too, and the first to reach the website carries the connection.
+
 ## Direct Mode
 
 Direct Mode uses no relay. It remembers site addresses and refreshes them in the background. If a connection takes too long to open, it starts another and uses the first to succeed. That helps when Wi-Fi drops packets. Another connection to a site you just used opens about one round trip sooner, but first visits are not faster when nothing is lost. It does not make downloads faster, cannot remove the satellite's delay and cannot rescue a page that stalls halfway. [Measured results](benchmarks.md#direct-mode).
@@ -52,6 +54,7 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 ## What the relay can see
 
 - Website encryption runs from your browser to the site. The relay passes the encrypted data along and does not decrypt it.
+- With relays in several places, the ones that are asked to reach a site see its name too. All of them share their keys, so run all of them yourself.
 - The relay does see each site's name and port, the timing and the amount of data. With default settings it does not log them.
 - By default it connects only to port 443 on public addresses. It refuses private networks, loopback and cloud metadata addresses.
 
@@ -115,6 +118,8 @@ Packed pages have their own limit of 100 pages and about 50 MB. When it is reach
 ## Read ahead
 
 An optional [extension for Chrome and Edge](read-ahead.md), and the browser inside the Android app, load the page you are likely to open next while you read. The browser loads it through SkyMux with its encryption intact, so the relay learns the same as for any visit: the site's name and the amount of data.
+
+On a slow connection the extension also shows a page's headings and paragraphs before its styles and scripts have arrived. It takes them from the reply the browser is receiving anyway, so nobody learns anything more.
 
 ## What is stored on your device
 

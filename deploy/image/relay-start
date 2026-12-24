@@ -25,13 +25,27 @@ case $address in
 *[!A-Za-z0-9.:-]*) fail "\"$address\" isn't an IP address or domain name." ;;
 esac
 
+secret() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
+
 # The token every pairing is derived from. A token passed in is only used on the first start.
 if [ ! -s /data/token ]; then
-    token=${SKYMUX_AUTH_TOKEN:-$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')}
+    token=${SKYMUX_AUTH_TOKEN:-$(secret)}
     printf '%s\n' "$token" >/data/token.new
     mv /data/token.new /data/token
 fi
 unset SKYMUX_AUTH_TOKEN
+
+# What relays in several places know each other by. Devices never get it.
+if [ ! -s /data/sister-key ]; then
+    printf '%s\n' "$(secret)" >/data/sister-key.new
+    mv /data/sister-key.new /data/sister-key
+fi
+
+# Written by join. One other relay is enough, because it names the rest.
+if [ -s /data/sister ]; then
+    SKYMUX_SISTERS=$(cat /data/sister)
+    export SKYMUX_SISTERS
+fi
 
 # Let's Encrypt gives IP addresses only its six-day certificates, which must be asked for by name.
 ip_tls='tls {
@@ -53,7 +67,8 @@ ulimit -Sn "$(ulimit -Hn)"
 
 # Caddy is the only client the relay sees, so it must take each device's address from Caddy.
 SKYMUX_TRUSTED_PROXIES=127.0.0.1 \
-    skymux relay --listen 127.0.0.1:8000 --auth-token-file /data/token &
+    skymux relay --listen 127.0.0.1:8000 --auth-token-file /data/token \
+    --sister-key-file /data/sister-key &
 relay=$!
 
 # A client that connects to an IP address doesn't name it, so default_sni picks the certificate.

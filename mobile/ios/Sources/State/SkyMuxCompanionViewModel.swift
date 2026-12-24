@@ -36,6 +36,8 @@ public final class SkyMuxCompanionViewModel {
     @Published public private(set) var sentPagesMessage: String?
     /// `nil` until the running tunnel extension has answered.
     @Published public private(set) var packList: SkyMuxPackList?
+    /// `nil` until this person has chosen.
+    @Published public private(set) var sharesLearning: Bool?
     @Published private var lastTrip: SkyMuxTrip?
 
     /// Shown before iOS asks for VPN permission, so the system prompt is not a surprise.
@@ -433,6 +435,25 @@ public final class SkyMuxCompanionViewModel {
         }
     }
 
+    // MARK: - Sharing what works
+
+    /// Asked once, when Boost works, because without Boost there is nothing to compare.
+    public var asksToShare: Bool {
+        state == .boost && sharesLearning == nil
+    }
+
+    public func chooseSharing(_ share: Bool) {
+        store.setSharesLearning(share)
+        sharesLearning = share
+        passOnSharing()
+    }
+
+    /// The extension reads the choice when it starts, so tell it about one made since then.
+    private func passOnSharing() {
+        guard isEngineRunning, let share = sharesLearning else { return }
+        tunnelController.send(.shareLearning(share)) { _ in }
+    }
+
     /// One line about the last time SkyMux was on, while it is off.
     public var lastTripSummary: String? {
         state == .off ? lastTrip?.summary(now: now()) : nil
@@ -452,6 +473,7 @@ public final class SkyMuxCompanionViewModel {
         mode = store.connectionMode()
         previousServer = store.previousServer()
         lastTrip = store.lastTrip()
+        sharesLearning = store.sharesLearning()
         do {
             savedConfig = try store.loadConfig()
         } catch {
@@ -576,6 +598,7 @@ public final class SkyMuxCompanionViewModel {
             if !restartAfterStop {
                 isStarting = false
             }
+            passOnSharing()
         case .disconnected, .invalid:
             resetEngine()
             savedPages = []

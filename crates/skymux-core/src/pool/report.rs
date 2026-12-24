@@ -81,7 +81,7 @@ impl CarrierPool {
         snaps.sort_by_key(|s| s.id);
         let (active_streams, unanswered_streams) = self.streams.count();
         PoolMetrics {
-            relay_addr: self.config.relay_addr.clone(),
+            relay_addr: self.relay().name.to_string(),
             target_carriers: self.config.num_carriers,
             live_carriers: live,
             healthy_carriers: healthy,

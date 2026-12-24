@@ -32,6 +32,8 @@ use tracing::{info, warn};
 
 /// Direct Mode opens a socket for every connection. Through a relay they share a few.
 const MAX_DIRECT_CONNS: usize = 512;
+/// How soon a running SkyMux notices that its owner started or stopped sharing.
+const SHARING_CHECK: Duration = Duration::from_secs(2);
 
 /// A running SkyMux. Dropping it closes every listener; connections already open carry on until
 /// they end or the runtime stops.
@@ -242,6 +244,19 @@ impl Engine {
     pub fn share_learning(&self, share: bool) {
         self.shares_learning
             .send_if_modified(|now| std::mem::replace(now, share) != share);
+    }
+
+    /// Ask `shares` every few seconds and do as it says. For computers, where the choice is made
+    /// in another program while this one runs.
+    pub fn follow_sharing(&mut self, shares: impl Fn() -> bool + Send + 'static) {
+        let shares_learning = self.shares_learning.clone();
+        self.servers.spawn(async move {
+            loop {
+                tokio::time::sleep(SHARING_CHECK).await;
+                let share = shares();
+                shares_learning.send_if_modified(|now| std::mem::replace(now, share) != share);
+            }
+        });
     }
 
     pub async fn device_event(&self, event: DeviceEvent) {

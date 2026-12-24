@@ -13,6 +13,12 @@
 # To also let the relay carry calls from Android phones, add --calls and open UDP port 8446 to the
 # internet. Later runs keep that choice until you add --no-calls.
 #
+# To add a server in another place to a relay you already have, run this there:
+#
+#   sudo docker exec skymux-relay add-location
+#
+# It prints the command for the new server, which uses --join. Later runs keep the two together.
+#
 # Run it again at any time to upgrade or to pair another device. Pairings are kept.
 # From a copy of the repository, `sudo deploy/install.sh --build` builds the image instead of
 # downloading it.
@@ -91,6 +97,27 @@ choose_address() {
     esac
 }
 
+ask_for_key() {
+    KEY=${SKYMUX_JOIN_KEY:-}
+    [ -z "$KEY" ] || return 0
+    # Standard input may be this script.
+    { : </dev/tty; } 2>/dev/null || fail "Run this in a terminal, because it asks for the key of $JOIN."
+    printf 'Key of the relay at %s: ' "$JOIN" >/dev/tty
+    stty -echo </dev/tty
+    trap 'stty echo </dev/tty; exit 1' INT TERM
+    IFS= read -r KEY </dev/tty || true
+    stty echo </dev/tty
+    trap - INT TERM
+    printf '\n' >/dev/tty
+}
+
+# The key goes into the volume and nowhere else, so `docker inspect` doesn't show it.
+join() {
+    printf '%s\n' "$KEY" | docker run --rm -i -v "$NAME:/data" --cap-drop ALL \
+        --security-opt no-new-privileges:true --entrypoint join "$IMAGE" "$JOIN" || exit 1
+    KEY=
+}
+
 # Prints only what went wrong.
 start() {
     # The browser for Express pages needs a place for its files, and room beside the relay.
@@ -148,9 +175,17 @@ main() {
     ADDRESS=
     EXPRESS=keep
     CALLS=keep
+    JOIN=
     build=
-    for arg; do
+    while [ $# -gt 0 ]; do
+        arg=$1
+        shift
         case $arg in
+        --join)
+            [ $# -gt 0 ] || fail "Add the address of the relay to join after --join."
+            JOIN=${1#https://} JOIN=${JOIN%/}
+            shift
+            ;;
         --build) build=1 ;;
         --express) EXPRESS=1 ;;
         --no-express) EXPRESS= ;;
@@ -161,6 +196,7 @@ main() {
         esac
     done
     [ "$(uname -s)" = Linux ] || fail "Run this on the Linux server that will be your relay."
+    [ -z "$JOIN" ] || ask_for_key
     need_docker
 
     # An earlier run that was cut off can leave only the set-aside container.
@@ -183,7 +219,9 @@ main() {
         docker pull -q "$IMAGE" >/dev/null || fail "Can't download $IMAGE."
     fi
 
-    if [ "$(docker container inspect -f '{{.Image}}' "$NAME" 2>/dev/null)" = "$(docker image inspect -f '{{.Id}}' "$IMAGE")" ] &&
+    [ -z "$JOIN" ] || join
+    if [ -z "$JOIN" ] &&
+        [ "$(docker container inspect -f '{{.Image}}' "$NAME" 2>/dev/null)" = "$(docker image inspect -f '{{.Id}}' "$IMAGE")" ] &&
         [ "$(label dev.skymux.address)" = "$ADDRESS" ] && [ "$(label dev.skymux.bbr)" = "$BBR" ] &&
         [ "$(label dev.skymux.calls)" = "$CALLS" ] &&
         docker exec "$NAME" healthy >/dev/null 2>&1; then
@@ -223,6 +261,10 @@ The relay from before this run has been put back."
         say "Express works, except for pages that need scripts. They need Linux 6.2 or later."
     fi
     [ -z "$CALLS" ] || say "For calls, open UDP port 8446 in your cloud provider's firewall."
+    if [ -n "$JOIN" ]; then
+        say "This relay now works together with the one at $JOIN. Devices paired with either use both."
+        return
+    fi
     docker exec "$NAME" pair
     say "  To pair another device: sudo docker exec $NAME pair"
 }

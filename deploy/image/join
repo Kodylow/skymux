@@ -1,0 +1,38 @@
+#!/bin/sh
+# join ADDRESS: makes this relay work together with the one at ADDRESS. Reads that relay's key from
+# standard input. Runs before the relay starts.
+set -eu
+
+fail() {
+    echo "$*" >&2
+    exit 1
+}
+
+other=${1:?}
+case $other in
+*[!A-Za-z0-9.:-]*) fail "\"$other\" isn't an IP address or domain name." ;;
+*:*:*) other="[$other]" ;;
+esac
+IFS= read -r keys || [ -n "$keys" ] || fail "No key was given."
+token=${keys%%:*} key=${keys#*:}
+case $keys in
+*:*:* | *[!A-Za-z0-9._~+/=:-]*) fail "That isn't a key. Copy the whole line that add-location printed." ;;
+?*:?*) ;;
+*) fail "That isn't a key. Copy the whole line that add-location printed." ;;
+esac
+# With /data/sister, this relay's token and devices came from another place, so it may take new ones.
+if [ -s /data/token ] && [ ! -s /data/sister ] && [ "$(cat /data/token)" != "$token" ]; then
+    fail "This server already has a relay of its own, with its own paired devices. To replace it, remove it first:
+  sudo docker rm -f skymux-relay && sudo docker volume rm skymux-relay"
+fi
+# Only the owner's key opens this page. It goes through standard input, out of sight of `ps`.
+printf 'header = "Authorization: Bearer %s"\n' "$token" |
+    curl -fsS -m 15 -o /dev/null -K - "https://$other/debug/proxy" ||
+    fail "The relay at $other didn't accept that key, or can't be reached from here."
+
+umask 077
+printf '%s\n' "$token" >/data/token.new
+printf '%s\n' "$key" >/data/sister-key.new
+mv /data/token.new /data/token
+mv /data/sister-key.new /data/sister-key
+printf 'wss://%s/mux\n' "$other" >/data/sister

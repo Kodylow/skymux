@@ -19,6 +19,12 @@ pub const SEALED_HEADER: &str = "skymux-sealed-express";
 /// A header in the same answer, and in a refusal: the relay got the first bytes of the tunnel from
 /// [`tunnel_authorization`]. Without it the device opens another tunnel and sends none.
 pub const EARLY_HEADER: &str = "skymux-early";
+/// A header in the same answer, for paired devices: the addresses of relays that accept the same
+/// token, separated by commas. A device may use whichever is nearest.
+pub const SISTERS_HEADER: &str = "skymux-sisters";
+/// A header in the request for a tunnel that says it comes from a sister relay, not from a device.
+/// Its value is the address of that sister, or empty if it does not know it.
+pub const FROM_SISTER_HEADER: &str = "skymux-from-sister";
 /// [`Health::service`] of every relay.
 pub const RELAY_SERVICE: &str = "skymux-ws-relay";
 
