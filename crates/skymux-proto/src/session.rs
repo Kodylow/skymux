@@ -99,6 +99,7 @@ impl Outbox {
                 lost: VecDeque::new(),
                 eager: VecDeque::new(),
                 ready: Default::default(),
+                site_next: false,
                 page_at: None,
                 held_since: None,
                 networks: Networks::new(started),

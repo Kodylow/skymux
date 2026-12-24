@@ -119,6 +119,7 @@ pub(super) struct State {
     pub(super) eager: VecDeque<Key>,
     /// Streams with something to send, by how much they sent lately.
     pub(super) ready: [VecDeque<Key>; BACKGROUND + 1],
+    pub(super) site_next: bool,
     /// When a page last opened a stream or sent something.
     pub(super) page_at: Option<Instant>,
     /// Since when background streams have been held back.
@@ -437,7 +438,7 @@ impl State {
             }
         }
         let here = self.lanes.get(lane)?.network;
-        for level in 0..self.ready.len() {
+        for level in self.order(here, now) {
             if level == PAGE_LEVELS {
                 if let Some(id) = self.second_copy(lane, now) {
                     return Some(id);
@@ -507,6 +508,33 @@ impl State {
         self.wake_on(here, 1);
         let frame = Frame::new(FrameType::Padding, 0, vec![0; MIN_PIECE]);
         Some(self.add(frame, None, false))
+    }
+
+    /// The levels, most urgent first.
+    fn order(&mut self, here: Network, now: Instant) -> [usize; BACKGROUND + 1] {
+        static FROM: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+            let from = std::env::var("SKYMUX_TURNS").ok();
+            from.and_then(|from| from.parse().ok()).unwrap_or(PAGE_LEVELS)
+        });
+        let from = *FROM;
+        let mut order = std::array::from_fn(|level| level);
+        let waits = |level: &VecDeque<Key>| !level.is_empty();
+        if !waits(&self.ready[PAGE_LEVELS])
+            || !self.ready[from..PAGE_LEVELS].iter().any(waits)
+            || self.lanes.count(Network::Extra) > 0
+        {
+            return order;
+        }
+        let link = &self.networks.get(here).link;
+        let room = self.lanes.occupied(here, link, now) < link.bulk_limit();
+        if link.in_call() || link.holds_back(now) || !room {
+            return order;
+        }
+        self.site_next = !self.site_next;
+        if self.site_next {
+            order[from..=PAGE_LEVELS].rotate_right(1);
+        }
+        order
     }
 
     pub(super) fn new_piece(
