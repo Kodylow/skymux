@@ -13,8 +13,8 @@ use crate::tuning::{Setting, Tuning};
 /// often have 50 times less upload than download, and there it is acknowledgements that hold
 /// downloads up.
 const ACK_DELAY: (Duration, Duration) = (Duration::from_millis(6), Duration::from_millis(55));
-/// The same during a call, which has to know of a queue early.
-const CALL_ACK_DELAY: Duration = Duration::from_millis(10);
+/// The same during a call. Quicker ones slow a download beside it and gain the call nothing.
+const CALL_ACK_DELAY: Duration = Duration::from_millis(25);
 /// Pieces of the start of a reply fill two packets, and each goes to the carrier with the least on
 /// the way. BBR lets an idle connection send one packet at a time, 20 ms apart at a round trip of
 /// 600 ms, however much it accepts at once.
