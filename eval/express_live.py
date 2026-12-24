@@ -88,7 +88,7 @@ REFUSAL = re.compile(
 # Enough for a few sentences. Shorter pages than this are mostly refusals or empty shells.
 READABLE_CHARACTERS = 400
 SEARCH_FOR = "airplane"
-LANES = 3  # More than this starves pages with much script on a GitHub machine.
+LANES = 1
 
 
 class Text(html.parser.HTMLParser):
