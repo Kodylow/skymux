@@ -149,3 +149,17 @@ async fn dial(addrs: &[SocketAddr]) -> Option<TcpStream> {
     let _ = tune_tcp_stream(&target);
     Some(target)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_dead_address_does_not_hide_the_next_one() {
+        let site = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let works = site.local_addr().unwrap();
+        // Port 0 always fails.
+        let target = dial(&["127.0.0.1:0".parse().unwrap(), works]).await;
+        assert_eq!(target.unwrap().peer_addr().unwrap(), works);
+    }
+}

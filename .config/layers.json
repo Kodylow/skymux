@@ -7,7 +7,7 @@
     },
     "skymux-net": {
       "layer": "Foundations",
-      "modules": ["egress", "http", "security", "device_network", "socket", "tls", "pin", "attestation"]
+      "modules": ["egress", "http", "security", "lookup", "socket", "device_network", "tls", "pin", "attestation"]
     },
     "skymux-core": {
       "layer": "Tunnels",

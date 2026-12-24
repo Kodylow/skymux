@@ -5,6 +5,7 @@ mod attestation;
 mod device_network;
 mod egress;
 mod http;
+mod lookup;
 mod pin;
 mod security;
 mod socket;
@@ -16,6 +17,7 @@ pub use attestation::{
 pub use device_network::DeviceNetwork;
 pub use egress::{EgressPolicy, SMTP_RELAY_PORT};
 pub use http::Head;
+pub use lookup::lookup;
 pub use pin::{build_wss_pinned_tls_config, parse_spki_pin_sha256};
 pub use security::{
     constant_time_eq, normalize_peer_ip, rate_limit_key, PerIpRateLimiter, DEFAULT_MAX_TRACKED_IPS,

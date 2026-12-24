@@ -220,14 +220,17 @@ impl SendQueue {
 }
 
 impl SendQueue {
-    /// Whether a packet larger than [`PacketSize::Small`] allows has arrived on this connection.
-    /// `None` where the platform does not report it.
+    /// Whether a packet as large as this connection allows has arrived on it. `None` where the
+    /// platform does not report it.
     pub fn got_large_packet(&self) -> Option<bool> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
             use std::os::fd::AsRawFd;
-            // Offset of `tcpi_rcv_mss` in the kernel's `struct tcp_info`.
+            // Offsets of `tcpi_snd_mss` and `tcpi_rcv_mss` in the kernel's `struct tcp_info`.
+            const SND_MSS: usize = 16;
             const RCV_MSS: usize = 20;
+            /// The two ends may use different header options.
+            const OPTIONS: u32 = 40;
             let mut info = [0u8; RCV_MSS + 4];
             let mut len = info.len() as libc::socklen_t;
             // SAFETY: the descriptor is open for as long as `self`, and the kernel writes at most
@@ -241,8 +244,11 @@ impl SendQueue {
                     &mut len,
                 )
             };
-            let largest = u32::from_ne_bytes(std::array::from_fn(|i| info[RCV_MSS + i]));
-            (rc == 0 && len as usize == info.len()).then_some(largest > SMALL_SEGMENT)
+            let at = |at: usize| u32::from_ne_bytes(std::array::from_fn(|i| info[at + i]));
+            // The largest segment we may send follows from what the other end announced, and so
+            // does the largest it sends.
+            let is_full = at(RCV_MSS) + OPTIONS >= at(SND_MSS);
+            (rc == 0 && len as usize == info.len()).then_some(is_full)
         }
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         None
@@ -301,5 +307,22 @@ pub fn tcp_counters(stream: &TcpStream) -> Option<TcpCounters> {
     {
         let _ = stream;
         None
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_other_end_keeps_to_small_packets() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        for (packets, is_small) in [(PacketSize::Small, true), (PacketSize::Full, false)] {
+            let _client = connect(addr, packets).await.unwrap();
+            let (server, _) = listener.accept().await.unwrap();
+            let largest = socket2::SockRef::from(&server).mss().unwrap();
+            assert_eq!(largest <= 1220, is_small, "{largest}");
+        }
     }
 }

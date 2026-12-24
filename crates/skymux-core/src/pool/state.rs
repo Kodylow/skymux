@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -25,11 +25,7 @@ use crate::redaction::scrub_endpoint_identifiers;
 use crate::stream::StreamTable;
 
 use super::addrs::RelayAddrs;
-use super::connect::SMALL_PACKET_SLOT;
 use super::failure::LastFailure;
-
-/// How much longer the carrier with small packets must have heard from the relay than one that died.
-const PACKET_SIZE_PROOF: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(super) struct Calls {
@@ -100,6 +96,8 @@ pub struct CarrierPool {
     pub(super) last_failure: LastFailure,
     /// The relay has answered a ping since the pool started or the network changed.
     pub(super) accepted: AtomicBool,
+    /// It has done so on any network, so it won't reject the pass now.
+    pub(super) was_accepted: AtomicBool,
     pub(super) activity: Arc<Activity>,
     pub(super) events: Mutex<VecDeque<DiagnosticEvent>>,
     pub(super) ab_probes: Mutex<VecDeque<AbProbeRun>>,
@@ -185,30 +183,12 @@ impl CarrierPool {
             "blackhole watchdog replacing stalled carrier"
         );
         self.blackhole_evictions.fetch_add(1, Ordering::Relaxed);
-        if self.lost_its_large_packets(c).await {
-            self.use_small_packets().await;
-        }
         self.record_event(
             "blackhole_evict",
             Some(c.id),
             "watchdog replaced stalled carrier",
         )
         .await;
-    }
-
-    /// Whether stalled `c` may have died of its packet size: none of its large packets ever arrived,
-    /// while the carrier with small ones still hears from the relay.
-    async fn lost_its_large_packets(&self, c: &Carrier) -> bool {
-        if c.network != Network::Main || c.got_large_packet() != Some(false) {
-            return false;
-        }
-        let small = self.carriers.read().await.get(&SMALL_PACKET_SLOT).cloned();
-        let Some(small) = small.filter(|small| small.id != c.id) else {
-            return false;
-        };
-        let last_heard = c.load.lock().await.last_rx;
-        let small = small.load.lock().await;
-        small.rtt_sampled && small.last_rx > last_heard + PACKET_SIZE_PROOF
     }
 
     /// Make a connected carrier available to new streams.
@@ -260,6 +240,7 @@ impl CarrierPool {
 
     /// The relay answered a ping, so it is reachable and accepts this device.
     pub(super) fn relay_answered(&self) {
+        self.was_accepted.store(true, Ordering::Relaxed);
         if self.last_failure.clear() || !self.accepted.swap(true, Ordering::Relaxed) {
             self.redial_now();
         }
