@@ -3,7 +3,7 @@
 use crate::private_file::write_private_file;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use skymux_client::{LearningConfig, SavedPages};
+use skymux_client::{forget_checkups, LearningConfig, SavedPages};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -47,6 +47,7 @@ pub(crate) fn set_sharing(share: bool) -> Result<()> {
         return write_private_file(&path, b"")
             .with_context(|| format!("can't write {}", path.display()));
     }
+    forget_checkups(&lesson_path()?);
     match std::fs::remove_file(&path) {
         Err(e) if e.kind() != ErrorKind::NotFound => {
             Err(e).with_context(|| format!("can't remove {}", path.display()))
@@ -55,10 +56,15 @@ pub(crate) fn set_sharing(share: bool) -> Result<()> {
     }
 }
 
+/// What the relay has learned is kept here.
+pub(crate) fn lesson_path() -> Result<PathBuf> {
+    Ok(folder()?.join("lesson"))
+}
+
 /// What the relay has learned, and whether to help it learn more.
 pub(crate) fn learning() -> LearningConfig {
     LearningConfig {
-        file: folder().ok().map(|folder| folder.join("lesson")),
+        file: lesson_path().ok(),
         share: shares(),
         ..LearningConfig::default()
     }

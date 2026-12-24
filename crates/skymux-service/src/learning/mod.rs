@@ -4,6 +4,7 @@
 //! sent them. Who took part in a running trial is only in memory, so that nobody has more say than
 //! others. It goes when the trial ends or the relay restarts.
 
+mod checkups;
 mod coach;
 mod evidence;
 mod store;
@@ -112,6 +113,9 @@ impl Learning {
                 let now = Instant::now();
                 let recent = |at: &Instant| now - *at < self.rules.between_results;
                 state.heard.retain(|_, at| recent(at));
+                if let Some(coach) = &mut state.coach {
+                    coach.forget_old(now_unix_secs());
+                }
                 let rested = |at| now - at >= self.rules.between_lessons;
                 if state.untold && state.told.is_none_or(rested) {
                     self.teach(&mut state);
@@ -152,13 +156,20 @@ impl Learning {
             return;
         };
         let now = Instant::now();
+        let result = match note {
+            Note::Trial(result) => result,
+            Note::Checkup(checkup) => {
+                state.unsaved |= coach.add_checkup(person, checkup, now_unix_secs());
+                return;
+            }
+        };
         let last = state.heard.get(person);
         if last.is_some_and(|last| now - *last < self.rules.between_results) {
             return;
         }
         state.heard.insert(person.to_string(), now);
         let before = coach.events().count();
-        let changed = coach.learn(person, note, &self.rules, now_unix_secs(), &mut roll);
+        let changed = coach.learn(person, result, &self.rules, now_unix_secs(), &mut roll);
         if coach.events().count() > before {
             if let Some(event) = coach.events().last() {
                 info!(reach = ?event.reach, decision = ?event.decision, new = ?event.new, gain = event.gain, comparisons = event.comparisons, "learned something");

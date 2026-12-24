@@ -4,7 +4,7 @@
 //! setting. Results scatter as much as in `field_trial`, where the connections are real.
 
 use clap::Parser;
-use skymux_proto::learning::{Note, Reach, Speed, TrialResult};
+use skymux_proto::learning::{Reach, Speed, TrialResult};
 use skymux_proto::tuning::{Changes, Setting};
 use skymux_service::learning::{Coach, Decision, Rules};
 
@@ -131,7 +131,7 @@ fn run(opts: &Options, people: usize, seed: u64, out: &mut Outcome) {
                 speed: Speed::Unknown,
             };
             let name = person.to_string();
-            if coach.learn(&name, &Note::Trial(result), &rules, i, &mut || dice.roll()) {
+            if coach.learn(&name, &result, &rules, i, &mut || dice.roll()) {
                 lesson = coach.lesson(&rules, i, 0);
             }
             // Only the last few hundred events are kept, so look at each as it comes.

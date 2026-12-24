@@ -1,12 +1,13 @@
 //! Turns on the fix that fits the verdict, on this device's own ports, and measures pages with it.
 
-use super::{compare, Exam, Fix, Trial, Verdict};
+use super::{compare, Advise, Exam, Fix, Trial, Verdict};
 use crate::config::ClientListenConfig;
 use crate::direct::DirectAccelerator;
 use crate::engine::Engine;
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use skymux_core::CarrierPool;
+use skymux_proto::checkup::Checkup;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,6 +20,17 @@ pub struct Treatment {
     /// `None` if SkyMux has no fix for what was found, or it couldn't start.
     pub tried: Option<Fix>,
     pub page: Trial,
+}
+
+impl Treatment {
+    /// What people who agreed to share tell their relay. `None` if the check couldn't tell.
+    pub fn to_share(&self, verdict: &Verdict) -> Option<Checkup> {
+        let slowest = verdict.findings.first().map(|f| f.cause);
+        let fixed = self.tried.zip(self.page.with);
+        verdict
+            .is_complete()
+            .then(|| Checkup::new(slowest, fixed, self.page.without))
+    }
 }
 
 /// Try what fits `verdict`. `boost` connects to the person's server and is only called if Boost may

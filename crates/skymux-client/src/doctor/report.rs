@@ -1,9 +1,10 @@
 //! The result of one check with its words, as the apps and `skymux fix --json` get it.
 
-use super::advice::Fix;
-use super::judge::{Cause, Verdict};
+use super::advice::Advise;
+use super::judge::Verdict;
 use super::treat::Treatment;
 use serde::Serialize;
+use skymux_proto::checkup::{Cause, Fix};
 
 #[derive(Debug, Serialize)]
 pub struct Report {

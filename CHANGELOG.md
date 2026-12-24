@@ -37,9 +37,10 @@ command-line options, the relay protocol or the C interface; a patch version won
   data, and shows the space it uses. The server can read the pages it loads. On an iPhone it packs
   while SkyMux is on.
 - **SkyMux gets faster as people use it.** Devices whose owners agree compare two ways of sending while
-  they browse, and what works best goes out to everyone. The Android, iPhone and Mac apps ask
-  once, and `skymux share on` does the same in a terminal. It shares how the two compared and roughly how fast the network is, never sites, pages or places. See
-  [How SkyMux learns from everyday use](docs/learning.md).
+  they browse, and what works best goes out to everyone. The Android, iPhone and Mac apps ask once, and
+  `skymux share on` does the same in a terminal. It shares how the two compared and roughly how fast
+  the network is, never sites, pages or places. What `skymux fix` finds slow, and whether a fix helped,
+  counts too. See [How SkyMux learns from everyday use](docs/learning.md).
 - **Send saved pages to a device nearby.** Pass pages from your laptop to your phone, or to the person
   next to you, with AirDrop, Quick Share or a cable, without using the plane's Wi-Fi again. SkyMux
   checks each page with the server when it is opened, so nobody can slip in a changed one.

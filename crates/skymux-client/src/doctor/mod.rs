@@ -12,11 +12,12 @@ mod sampler;
 mod treat;
 mod trial;
 
-pub use advice::{Advice, Fix};
+pub use advice::{Advice, Advise};
 pub use device::Device;
 pub use evidence::*;
-pub use judge::{judge, Cause, Finding, Verdict};
+pub use judge::{judge, Finding, Verdict};
 pub use report::{Part, Report};
+pub use skymux_proto::checkup::{Cause, Fix};
 pub use treat::{treat, Treatment};
 pub use trial::{compare, Trial, TRIAL_MB};
 
