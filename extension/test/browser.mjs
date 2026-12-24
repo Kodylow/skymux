@@ -2,7 +2,7 @@
 // Playwright can't be used here: it turns off loading pages ahead.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, createPublicKey } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { tmpdir } from "node:os";
@@ -61,13 +61,14 @@ export async function start(pages) {
   const publicKey = createPublicKey(readFileSync(cert)).export({ type: "spki", format: "der" });
   const trusted = createHash("sha256").update(publicKey).digest("base64");
 
-  /** Every request the site got: { path, early }. */
+  /** Every request the site got: { path, early, range }. */
   const requests = [];
   const site = https.createServer({ key: readFileSync(key), cert: readFileSync(cert) }, async (request, reply) => {
     const { pathname } = new URL(request.url, SITE);
     const early = (request.headers["sec-purpose"] ?? "").includes("prerender");
-    if (pathname !== "/favicon.ico") requests.push({ path: request.url, early });
+    if (pathname !== "/favicon.ico") requests.push({ path: request.url, early, range: request.headers.range });
     const page = pages[pathname];
+    if (page?.serve) return page.serve(request, reply);
     skymux.bytes += (page?.body ?? page ?? "").length;
     if (page?.wait) await sleep(page.wait);
     const type = pathname.endsWith(".webm") ? "video/webm" : "text/html; charset=utf-8";
@@ -87,6 +88,9 @@ export async function start(pages) {
   // A port of its own for each browser lets the tests run side by side.
   const rules = `MAP news.test:443 127.0.0.1:${site.address().port},MAP 127.0.0.1:19840 127.0.0.1:${status.address().port}`;
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/_proxy$/i.test(name)));
+  const preferences = { download: { default_directory: dir, prompt_for_download: false } };
+  mkdirSync(join(dir, "profile", "Default"), { recursive: true });
+  writeFileSync(join(dir, "profile", "Default", "Preferences"), JSON.stringify(preferences));
   const chrome = spawn(chromePath(), ["--headless=new", "--no-sandbox", "--no-first-run", "--window-size=1000,800",
     `--ignore-certificate-errors-spki-list=${trusted}`, `--host-resolver-rules=${rules}`,
     `--user-data-dir=${join(dir, "profile")}`, `--load-extension=${FOLDER}`, "--remote-debugging-port=0", "about:blank"],
@@ -110,7 +114,8 @@ export async function start(pages) {
     return result?.value;
   }
   const inWorker = (expression) => evaluate(expression, (target) => target.url === `${ID}/background.js`);
-  await until(() => inWorker("1").catch(() => 0), "the extension", 30_000);
+  // The worker answers a moment before it has its `chrome` interfaces.
+  await until(() => inWorker("Boolean(globalThis.chrome?.storage)").catch(() => false), "the extension", 30_000);
 
   return {
     requests, skymux, evaluate, inWorker, connect,

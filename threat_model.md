@@ -456,7 +456,15 @@ not tunnels, to others.
 
 Request sizes, connection counts and the total time to send a request are bounded.
 Unauthenticated callers still share the relay's connection cap with signed-in users.
-When a device disappears, its streams stay open for 60 seconds so that it can continue them.
+When a device disappears, its streams stay open for 15 minutes so that it can continue them. After the
+first minute the relay keeps at most 4,096 streams, or a quarter of the files it may open if that is
+less, and 256 MiB of their data, over all devices. A person gets at most a quarter of both. Everyone
+with the operator's token counts as one person, and a sister relay has no limit of its own. A device
+that doesn't fit loses its streams. Its room is free again within five seconds of its return.
+While a device can't be reached, the relay keeps reading a little of each download, so that the
+website doesn't give up. That data stays in memory, encrypted as the website sent it. It counts
+towards the same 256 MiB, with at most 40 MiB for each stream. Four people can still use up everything.
+Others then lose what they had open after a minute, or when the website gives up.
 Each session keeps at most about 64 MiB of unacknowledged data and the same number of streams per
 carrier as while connected.
 

@@ -73,8 +73,8 @@ impl CarrierPool {
 
 /// The relay drops a connection it hasn't heard from for 90 seconds.
 const CONNECTIONS_LAST: Duration = Duration::from_secs(90);
-/// It keeps the streams for a minute more.
-const SESSION_LASTS: Duration = Duration::from_secs(150);
+/// It keeps the streams for a quarter of an hour more.
+const SESSION_LASTS: Duration = Duration::from_secs(990);
 
 impl CarrierPool {
     /// Replace every carrier if the device slept until just now, for so long that the relay gave up
@@ -177,7 +177,7 @@ mod tests {
         .await;
         let session = pool.session();
         let _before = pool.open_stream("a.example", 443).await.unwrap();
-        *pool.last_awake.lock().unwrap() -= Duration::from_secs(600);
+        *pool.last_awake.lock().unwrap() -= SESSION_LASTS;
 
         let _after = pool.open_stream("b.example", 443).await.unwrap();
         // The relay has forgotten the first stream by then, so only the second goes on.
