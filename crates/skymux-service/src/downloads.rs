@@ -20,8 +20,8 @@ use tokio::time::{timeout, Instant};
 use tokio_rustls::TlsConnector;
 use tracing::warn;
 
-/// The release that the website offers.
-const RELEASE: &str = "/Kodylow/skymux/releases/download/v0.6.8";
+/// The newest release. Its apps have these same names every time.
+const RELEASE: &str = "https://github.com/Kodylow/skymux/releases/latest/download";
 const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 const MAX_REDIRECTS: usize = 3;
@@ -35,22 +35,15 @@ static SLOTS: Semaphore = Semaphore::const_new(64);
 static ANDROID: LazyLock<Arc<Download>> = LazyLock::new(|| {
     Download::new(
         "skymux-android.apk",
-        "skymux-v0.6.8-android-release.apk",
         "application/vnd.android.package-archive",
     )
 });
-static MAC: LazyLock<Arc<Download>> = LazyLock::new(|| {
-    Download::new(
-        "skymux-macos-arm64.zip",
-        "skymux-v0.6.8-macos-arm64.zip",
-        "application/zip",
-    )
-});
+static MAC: LazyLock<Arc<Download>> =
+    LazyLock::new(|| Download::new("skymux-macos-arm64.zip", "application/zip"));
 
 struct Download {
-    /// Name on this site and on the visitor's device.
+    /// Name on this site, on the visitor's device and in the release.
     name: &'static str,
-    release_file: &'static str,
     content_type: &'static str,
     copy: Mutex<LocalCopy>,
 }
@@ -82,21 +75,16 @@ impl File {
 }
 
 impl Download {
-    fn new(
-        name: &'static str,
-        release_file: &'static str,
-        content_type: &'static str,
-    ) -> Arc<Self> {
+    fn new(name: &'static str, content_type: &'static str) -> Arc<Self> {
         Arc::new(Self {
             name,
-            release_file,
             content_type,
             copy: Mutex::default(),
         })
     }
 
     fn github_url(&self) -> String {
-        format!("https://github.com{RELEASE}/{}", self.release_file)
+        format!("{RELEASE}/{}", self.name)
     }
 
     /// The file, fetched once however many people ask at the same time.
@@ -337,7 +325,7 @@ mod tests {
                 .collect(),
             body: Vec::new(),
         };
-        let download = Download::new(NAME, "x.apk", "application/octet-stream");
+        let download = Download::new(NAME, "application/octet-stream");
         file_response(&request, &download, file)
     }
 
@@ -420,7 +408,7 @@ mod tests {
 
     #[tokio::test]
     async fn visitors_go_to_github_while_there_is_no_copy() {
-        let download = Download::new(NAME, "x.apk", "application/octet-stream");
+        let download = Download::new(NAME, "application/octet-stream");
         download.copy.lock().await.failed_at = Some(Instant::now());
         assert!(download.load().await.is_none());
 

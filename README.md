@@ -8,15 +8,17 @@ SkyMux is open source and runs on Android, macOS and Linux. The iOS app is sourc
 
 ## Does it work?
 
-We opened 24 public websites over recordings of real connections, with and without SkyMux:
+We opened 24 public websites over recordings of real connections, most of them measured on planes. This is how long a page took to show its first text, as the median:
 
-| | First text without | With Boost | With Express |
-| --- | ---: | ---: | ---: |
-| Planes with high satellites | 6.2 s | 3.6 s | 1.2 s |
-| Planes with Starlink | 0.9 s | 0.7 s | 0.5 s |
-| Restaurant Wi-Fi, 4G and trains | 0.8 s | 0.7 s | 0.5 s |
+| | Planes with high satellites | Planes with Starlink |
+| --- | ---: | ---: |
+| Without SkyMux | 4.9 s | 0.65 s |
+| SkyMux, no server, with [the Chrome extension](docs/read-ahead.md) | 3.7 s | 0.64 s |
+| With Boost | 3.6 s | 0.47 s |
+| With Boost and the Chrome extension | 2.2 s | 0.47 s |
+| Opened in Express | 1.2 s | 0.32 s |
 
-These are medians over recordings, not from a plane with SkyMux on it. SkyMux does not raise the speed of your Wi-Fi: on most planes with high satellites a large download takes as long as before, and a large upload takes about 9% longer through a relay. [How we test, and how to repeat it](docs/benchmarks.md).
+These connections were played back. Nobody has measured SkyMux on a plane yet. SkyMux does not raise the speed of your Wi-Fi: on most planes with high satellites a large download takes as long as before, and a large upload takes about 9% longer with Boost. [How we test, and how to repeat it](docs/benchmarks.md#the-whole-product-over-recorded-connections).
 
 ## Get started
 

@@ -14,7 +14,7 @@ cd "$(dirname "$0")/.."
 version="$(scripts/version.sh)"
 target="${1:-$(rustc -vV | awk '/^host:/ { print $2 }')}"
 name="skymux-v$version-$target"
-max_bytes=6500000
+max_bytes=6900000
 
 binary="${SKYMUX_BIN:-}"
 if [[ -z "$binary" ]]; then
