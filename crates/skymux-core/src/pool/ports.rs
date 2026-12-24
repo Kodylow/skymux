@@ -109,16 +109,14 @@ impl Ports {
         st.known.len() > before
     }
 
-    /// Forgets how the ports did, because the device is on another network. `usual` worked best
-    /// there the last time.
-    pub(super) fn start_over(&self, usual: Option<u16>) {
+    /// Forgets how the ports did, because the device is on another network.
+    pub(super) fn forget_records(&self) {
         let mut st = self.lock();
         for port in &mut st.known {
             port.record = Record::default();
         }
         st.slots.clear();
-        let own = st.known[0].number;
-        st.usual = usual.filter(|p| st.record(*p).is_some()).unwrap_or(own);
+        st.usual = st.known[0].number;
     }
 
     /// Every port of the relay, the one in its address first.
@@ -311,13 +309,14 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_new_network_starts_with_what_worked_there() {
+    async fn another_network_starts_from_nothing() {
         let ports = connected();
-        ports.start_over(Some(8444));
-        assert_eq!([1, SCOUT].map(|idx| ports.pick(idx)), [8444, 443]);
-        ports.start_over(Some(9));
-        assert_eq!(ports.usual(), 443);
-        ports.start_over(None);
-        assert_eq!(ports.usual(), 443);
+        for _ in 0..15 {
+            ports.ended(443, 20 * SECOND, true);
+        }
+        ports.ended(8444, 60 * SECOND, false);
+        assert_eq!(ports.usual(), 8444);
+        ports.forget_records();
+        assert_eq!([1, SCOUT].map(|idx| ports.pick(idx)), [443, 8444]);
     }
 }

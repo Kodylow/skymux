@@ -156,7 +156,7 @@ impl CarrierPool {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for relay in relays.values() {
-            relay.ports.start_over(None);
+            relay.ports.forget_records();
         }
     }
 
