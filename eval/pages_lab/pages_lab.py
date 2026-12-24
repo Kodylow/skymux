@@ -7,7 +7,7 @@ CLONE_NEWNET = 0x40000000
 CLIENT, RELAY = "10.9.0.1", "10.9.0.2"
 # down Mbps, up Mbps, round trip ms, loss %, queue ms
 LINKS = dict(fast=(900, 900, 1, 0, 200), geo=(6, 6, 600, 1, 600), rough=(2, 2, 760, 6, 760), busy=(.36, .36, 750, 1, 750),
-             leo=(85, 85, 60, 1, 60), cafe=(20, 5, 40, .5, 300), home=(200, 20, 15, 0, 200))
+             ka=(42, 10, 620, 1, 400), leo=(85, 85, 60, 1, 60), cafe=(20, 5, 40, .5, 300), home=(200, 20, 15, 0, 200))
 
 def tunnel(name, address, peer):
     control = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -84,7 +84,7 @@ def main():
     skymux, chrome, node = sys.argv[1:4]
     part, parts = int(sys.argv[4]), int(sys.argv[5])
     plan = json.loads(pathlib.Path(sys.argv[6]).read_text())
-    builds = dict(plan.get("builds", {}), skymux=skymux)
+    builds = dict(plan.get("builds", {}), skymux=skymux, base=skymux + "-base")
     folder = pathlib.Path(tempfile.mkdtemp()); keys = folder / "pki"
     subprocess.run([skymux, "keygen", "--out-dir", keys], check=True, capture_output=True)
     link = Link()
@@ -114,7 +114,7 @@ def main():
             processes.append(subprocess.Popen(relay, stdout=log, stderr=log, env=dict(os.environ, **s.get("env", {})))); time.sleep(1)
             client = [exe, "connect", "--relay", f"{RELAY}:8444", "--server-name", "localhost", "--ca-cert", keys / "ca.crt", "--cert", keys / "client.crt", "--key", keys / "client.key"]
             processes.append(subprocess.Popen(client, preexec_fn=link.inside, stdout=log, stderr=log, env=dict(os.environ, RUST_LOG="error", **s.get("env", {}))))
-            time.sleep(8 if s["link"] in ("geo", "rough", "busy") else 3)
+            time.sleep(8 if s["link"] in ("geo", "rough", "busy", "ka") else 3)
             proxy = "127.0.0.1:8080"
         before = dict(link.carried); extra = dict(secs=plan.get("secs", 35), **s.get("extra", {}))
         try:

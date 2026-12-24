@@ -43,9 +43,9 @@ const LINK="(()=>{const h=location.host,s=[...document.querySelectorAll('a[href]
  const val=async e=>{const r=await P.send('Runtime.evaluate',{expression:e,returnByValue:true});return r&&r.result&&r.result.value};
  for(const step of steps.split(',')){
   let to=url;
-  if(step=='next'){to=await val(LINK);if(!to){console.log(JSON.stringify({step,skip:'no link'}));break}}
+  if(step=='next'&&X.early){to=await val(LINK);if(!to){console.log(JSON.stringify({step,skip:'no link'}));break}}else if(step=='next'){to=await val(LINK);if(!to){console.log(JSON.stringify({step,skip:'no link'}));break}}
   if(step=='again'){await P.stop();P=await start()}
-  if(step!='first'){await sl(X.pause||3000)}
+  if(step!='first'&&!X.early){await sl(X.pause||3000)}
   P.R=[];P.by={};P.nav=null;P.nobf=null;P.kind='';
   const t0=Date.now(),end=t0+secs*1000;
   if(step=='back')P.send('Runtime.evaluate',{expression:'history.back()'});else P.send('Page.navigate',{url:to},100);
@@ -53,6 +53,7 @@ const LINK="(()=>{const h=location.host,s=[...document.querySelectorAll('a[href]
   while(Date.now()<end){await sl(100);const c=!cpu&&await P.send('Performance.getMetrics');const r=await val(E);if(!r||r.url=='about:blank')continue;
    if(step=='back'&&P.kind=='BackForwardCacheRestore'){m=r;m.restored=Date.now()-t0;break}
    if(r.o<t0-50)continue;m=r;if(m.fcp&&!cpu&&c&&c.metrics){cpu={};for(const k of c.metrics)if(/^(Script|Layout|RecalcStyle|Task)Duration$/.test(k.name))cpu[k.name]=+k.value.toFixed(3)}
+   if(X.early&&step=='first'&&m.fcp&&m.di){done=done||Date.now();if(Date.now()-done>X.early&&await val(LINK))break;continue}
    if(m.load>0&&m.fcp){done=done||Date.now();if(Date.now()-done>1500)break}}
   const q=x=>x===undefined||P.nav===null?undefined:Math.round((x-P.nav)*1000);
   const R=P.R.filter(r=>!r.u.startsWith('data:')&&!r.u.startsWith('blob:')).map(r=>{const o={...r,ts:q(r.ts),end:q(r.end)};if(r.t)o.t=[q(r.t[0]),...r.t.slice(1)];delete o.id;for(const k in o)if(o[k]===''||o[k]===undefined||o[k]===0&&!['ts','st'].includes(k))delete o[k];return o});

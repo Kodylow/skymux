@@ -23,11 +23,19 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           cache-key: test
-      - run: cargo build --locked --profile quick-release --bin skymux
+      - run: |
+          cargo build --locked --profile quick-release --bin skymux
+          cp target/quick-release/skymux skymux
+          git fetch -q --depth 1 origin "$(cat eval/pages_lab/base)"
+          git checkout -q "$(cat eval/pages_lab/base)" -- crates .config
+          cargo build --locked --profile quick-release --bin skymux
+          cp target/quick-release/skymux skymux-base
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build
-          path: target/quick-release/skymux
+          path: |
+            skymux
+            skymux-base
           retention-days: 1
   time:
     name: Part ${{ matrix.part }}
@@ -47,7 +55,7 @@ jobs:
         with:
           name: build
       - run: |
-          chmod +x skymux
+          chmod +x skymux skymux-base
           sudo modprobe tcp_bbr
           google-chrome --version
           NODE="$(ls -d /opt/hostedtoolcache/node/2[24]*/x64/bin/node | tail -1)"
