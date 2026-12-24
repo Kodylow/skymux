@@ -13,10 +13,25 @@ const MIN_STORY_WORDS: usize = 5;
 const MIN_STORY_DIGITS: usize = 3;
 /// With fewer such addresses than this, the site names its stories in some other way.
 const MIN_STORIES: usize = 3;
-/// An address with one of these may do something when it is opened, which nobody asked for.
-const ACTIONS: [&str; 14] = [
+/// Opening an address with one of these words may do something that nobody asked for. Holds the words
+/// in `extension/links.js`, and a few more.
+const ACTION_WORDS: &str = "
+    logout logoff signout signoff login logon signin signup register auth oauth oauth2 sso session
+    cart basket checkout buy purchase pay payment donate booking reserve order
+    add remove delete destroy cancel edit update create new save submit post send reply answer poll
+    confirm verify activate deactivate enable disable approve reject accept decline
+    subscribe unsubscribe optin optout newsletter follow unfollow vote upvote downvote like unlike
+    hide flag report share invite join leave
+    download export print install switch toggle set reset revoke redirect out goto random
+    admin account settings preferences password api ajax rpc graphql webhook
+    abmelden ausloggen warenkorb kasse loeschen deconnexion panier supprimer salir carrito eliminar
+    sair carrinho excluir esci carrello elimina uitloggen winkelwagen verwijderen logga utloggning";
+/// These count inside longer words too, and when spread over several, as in `log-out`.
+const ACTIONS: [&str; 16] = [
     "unsubscribe",
+    "optin",
     "optout",
+    "login",
     "logout",
     "signout",
     "logoff",
@@ -30,8 +45,10 @@ const ACTIONS: [&str; 14] = [
     "vote",
     "addtocart",
 ];
-/// A part of an address with more words than this is a headline, such as `senate-to-vote-on-aid`.
-const MAX_ACTION_WORDS: usize = 3;
+/// Names of values that tell a site what to do, or that work only once.
+const ACTION_KEYS: &str = "
+    action act do op cmd command method _method task token _token nonce _wpnonce sig signature key
+    code state ticket sid sessionid add-to-cart replytocom";
 /// How the relay writes a link in an Express page.
 const HREF: &str = "href=\"/page?url=";
 
@@ -49,18 +66,36 @@ fn is_same_site(a: &Url, b: &Url) -> bool {
     is_part(a, b) || is_part(b, a)
 }
 
+/// Whether a part of an address names something to do.
+fn names_action(part: &str) -> bool {
+    let part = part.to_lowercase();
+    let words = part.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    let is_action = |word: &str| ACTION_WORDS.split_whitespace().any(|action| action == word);
+    if words.len() >= MIN_STORY_WORDS {
+        // A headline, such as `senate-to-vote-on-aid`.
+        return is_action(words[0]) && is_action(words[1]);
+    }
+    let joined = words.concat();
+    words.into_iter().any(is_action) || ACTIONS.iter().any(|action| joined.contains(action))
+}
+
 /// Whether opening `url` may do more than show a page, going by its words.
 fn is_action(url: &Url) -> bool {
-    let names_action = |part: &str| {
-        let words = part.split(|c: char| !c.is_ascii_alphanumeric());
-        let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
-        let joined = words.concat().to_ascii_lowercase();
-        words.len() <= MAX_ACTION_WORDS && ACTIONS.iter().any(|action| joined.contains(action))
+    // A site reads `%6Cike` as `like`. An `&` or a `+` in a path is only a character.
+    let path = url.path().replace('&', "%26").replace('+', "%2B");
+    let path = url::form_urlencoded::parse(path.as_bytes())
+        .flat_map(|(name, value)| [name, value])
+        .collect::<Vec<_>>()
+        .join("/");
+    let is_key = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        name.starts_with("csrf") || ACTION_KEYS.split_whitespace().any(|key| key == name)
     };
-    url.path().split('/').any(names_action)
+    path.split('/').any(names_action)
         || url
             .query_pairs()
-            .any(|(name, value)| names_action(&name) || names_action(&value))
+            .any(|(name, value)| is_key(&name) || names_action(&name) || names_action(&value))
 }
 
 fn words(part: &str) -> usize {
@@ -297,6 +332,15 @@ mod tests {
             "/confirm-your-email",
             "/item?id=5&action=delete",
             "/a?do=vote",
+            "/like/12345",
+            "/%6Cike/12345",
+            "/topic%2Freport/12345",
+            "/poll/answer?choice=2",
+            "/newsletter/optin/12345",
+            "/api/12345/flag",
+            "/share?id=12345&do=post",
+            "/topic?id=12345&_wpnonce=1a2b",
+            "/a=b/buy/1",
         ] {
             assert!(is_action(path), "{path}");
         }
@@ -304,8 +348,21 @@ mod tests {
             "/a?id=1",
             "/2026/12/23/senate-to-vote-on-storm-aid",
             "/how-to-remove-candle-wax.html",
+            "/news/articles/c4gpz1ee2k9o",
+            "/en/new-york-braces-for-snow/a-71123456",
         ] {
             assert!(!is_action(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_words_of_the_extension_count_here_too() {
+        let script = include_str!("../../../../../extension/links.js");
+        let (_, words) = script.split_once("new Set(\n    `").unwrap();
+        let (words, _) = words.split_once('`').unwrap();
+        assert!(words.split_whitespace().count() > 100);
+        for word in words.split_whitespace() {
+            assert!(names_action(word), "{word}");
         }
     }
 

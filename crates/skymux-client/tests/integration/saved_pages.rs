@@ -9,7 +9,8 @@ use skymux_client::{
     change_pack_list, is_page_saved, pack_once, pack_status, wants_packing, ClientListenConfig,
     Engine, ExpressLoader, Mode, PackChange, PackReport, PageKind, SavedPages,
 };
-use skymux_core::{CarrierPool, PoolConfig};
+use skymux_core::{CarrierPool, ExtraNetwork, PoolConfig};
+use skymux_net::DeviceNetwork;
 use skymux_proto::express::{write_bar, write_new_piece};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -550,6 +551,27 @@ async fn the_next_pages_load_while_someone_reads_once_they_turn_it_on() {
     device.press_own("/pack", "").await;
     device.open(&story).await;
     assert_eq!(asked_for("/story/3"), 2, "kept after it was turned off");
+}
+
+#[tokio::test]
+async fn mobile_data_beside_the_wifi_is_not_spent_on_the_next_pages() {
+    let (front, asked) = start_slow_paper(8, Arc::new(Semaphore::new(8))).await;
+    let (device, pool) = Device::boosted("next-mobile", true).await;
+    pool.set_extra_network(Some(ExtraNetwork {
+        network: DeviceNetwork::Interface("none0".to_string()),
+        allowance: 100_000_000,
+    }))
+    .await;
+    device.press_own("/pack", "next_pages=on").await;
+    device.open(&front).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(*asked.lock().unwrap(), ["/"]);
+
+    device
+        .press_own("/pack", "next_pages=on&mobile_data=on")
+        .await;
+    device.open(&front).await;
+    wait_for_stories(&asked, 6).await;
 }
 
 #[tokio::test]

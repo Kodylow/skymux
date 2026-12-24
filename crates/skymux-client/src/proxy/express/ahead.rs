@@ -115,16 +115,20 @@ impl NextPages {
         let mut state = lock(&self.0);
         if state.turn == turn.0 {
             let pages = Arc::downgrade(&self.0);
-            state.loading.spawn(load(pages, reader, address, page));
+            state
+                .loading
+                .spawn(load(pages, turn, reader, address, page));
         }
     }
 }
 
 /// Whether the reader still wants this. They can turn it off, or walk away from the Wi-Fi.
-async fn is_wanted(saved: &SavedPages) -> bool {
-    let choices = on_disk(saved, |saved| {
+async fn is_wanted(reader: &Reader) -> bool {
+    let adds_mobile_data = reader.route.uses_extra_network();
+    let choices = on_disk(&reader.saved, move |saved| {
         let choices = PackList::read(saved).choices;
-        choices.next_pages && (choices.mobile_data || !is_on_iphone_hotspot())
+        let costs = || adds_mobile_data || is_on_iphone_hotspot();
+        choices.next_pages && (choices.mobile_data || !costs())
     });
     choices.await.unwrap_or(false)
 }
@@ -146,8 +150,14 @@ async fn find_next(saved: &SavedPages, address: String, page: Vec<StoredPiece>) 
     next.await.unwrap_or_default()
 }
 
-async fn load(pages: Weak<Mutex<State>>, reader: Reader, address: String, page: Vec<StoredPiece>) {
-    if !is_wanted(&reader.saved).await {
+async fn load(
+    pages: Weak<Mutex<State>>,
+    turn: Turn,
+    reader: Reader,
+    address: String,
+    page: Vec<StoredPiece>,
+) {
+    if !is_wanted(&reader).await {
         return;
     }
     let next = find_next(&reader.saved, address, page).await;
@@ -164,7 +174,7 @@ async fn load(pages: Weak<Mutex<State>>, reader: Reader, address: String, page: 
             let _slot = slot;
             let is_here = |pages: &NextPages| pages.get(&address, &reader.browser).is_some();
             if pages.upgrade().map(NextPages).is_none_or(|p| is_here(&p))
-                || !is_wanted(&reader.saved).await
+                || !is_wanted(&reader).await
             {
                 return;
             }
@@ -186,7 +196,11 @@ async fn load(pages: Weak<Mutex<State>>, reader: Reader, address: String, page: 
                     pieces: Arc::new(pieces),
                     loaded: Instant::now(),
                 };
-                keep(&mut lock(&state).pages, page);
+                let mut state = lock(&state);
+                // Ending this task doesn't stop it here, past its last wait.
+                if state.turn == turn.0 {
+                    keep(&mut state.pages, page);
+                }
             }
         });
     }

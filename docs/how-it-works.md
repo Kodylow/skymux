@@ -122,7 +122,7 @@ Over a satellite, a tap waits at least half a second for the page to come down. 
 - **What it loads:** up to 6 pages that the one you are on links to, from the same site only, by the same rules as [packing](#pack-before-a-flight). Opening a page stops what still loads for the last one.
 - **Who sees it:** the relay can read these pages, and the site sees them loaded, whether or not you open them.
 - **What it brings:** on recordings of real plane Wi-Fi, 47 of 84 stories picked from the front pages of 15 news sites opened at once after ten seconds of reading. The others took about 1.2 seconds, as before.
-- **What it costs:** more data: 1.4 MB instead of 0.6 MB for a front page and one story in that test. SkyMux waits on an iPhone's hotspot, unless you allow **Use a phone's mobile data too**. Other hotspots look like Wi-Fi.
+- **What it costs:** more data: 1.4 MB instead of 0.6 MB for a front page and one story in that test. SkyMux waits on an iPhone's hotspot, and while it adds mobile data to weak Wi-Fi, unless you allow **Use a phone's mobile data too**. Other hotspots look like Wi-Fi.
 - **What is kept:** up to 16 MB, in memory only. After five minutes a tap loads the page again. Pages load signed out, like every Express page.
 
 This is off for [sealed Express](sealed-express.md), where the sizes of those pages would say something about the one you read.

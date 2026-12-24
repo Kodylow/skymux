@@ -331,10 +331,11 @@ to be saved; the choices, the list and the space used are shown only in the SkyM
 
 On a computer, a reader can also let the client load up to 6 pages that the open one links to, while
 they read. This is off until they turn it on, and never happens with sealed Express, where the sizes
-of those pages would tell more about the open one. The relay can read them, and learns from what
-follows which of them the reader did not open at once: a page that is on the device opens without a
-request. The site sees a visit to each from the relay, without cookies, and someone who counts bytes
-on the way sees more of them. The links pass the same checks as those that packing follows, so the
+of those pages would tell more about the open one. The relay can read them.
+The site sees a visit to each from the relay, without cookies. A page that is on the device opens
+without a request, but the links of that page load next, and from this the relay and the site can
+tell that the reader opened it. Without this feature they would see the opening itself. Someone who
+counts bytes on the way sees more of them. The links pass the same checks as those that packing follows, so the
 same limits hold: words can miss a link that does something, and a website can choose which of its
 own pages are loaded. The client reads the choice again before each page, and drops the pages when
 the choices change. They stay in memory, at most 16 MB, and a tap after five minutes loads anew.
