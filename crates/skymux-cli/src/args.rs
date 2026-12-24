@@ -349,7 +349,16 @@ pub(crate) struct RelayArgs {
         value_name = "ADDRESS"
     )]
     pub(crate) public_address: Option<String>,
-    /// Relays elsewhere that have the same token, separated by commas. Devices use the nearest one,
+    /// Read the key for relays in several places from a file. All of them have the same key and the
+    /// same token. Create it as you create a token, and never give it to a device
+    #[arg(
+        long,
+        env = "SKYMUX_SISTER_KEY_FILE",
+        help_heading = "Access",
+        conflicts_with = "ca_cert"
+    )]
+    pub(crate) sister_key_file: Option<PathBuf>,
+    /// Relays elsewhere that have the same key, separated by commas. Devices use the nearest one,
     /// and websites far from this relay are reached through the one close to them
     #[arg(
         long,
@@ -357,7 +366,7 @@ pub(crate) struct RelayArgs {
         help_heading = "Access",
         value_name = "ADDRESSES",
         value_delimiter = ',',
-        conflicts_with = "ca_cert"
+        requires = "sister_key_file"
     )]
     pub(crate) sisters: Vec<String>,
     /// Address of a sealed Express service, which loads pages that this relay can't read (test

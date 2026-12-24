@@ -30,7 +30,7 @@ There are two kinds of relay connection:
 - **WebSocket** (`wss://`), signed in with a token. It looks like ordinary HTTPS on port 443 and works behind any web host.
 - **mTLS**, signed in with certificates you generate. It needs a server where you control the port.
 
-**A relay in several places.** Every trip goes through the relay, so a far one makes good connections slower. [Several relays](../deploy/README.md#several-places) with the same key work together. Your device measures the round trip to each and uses the nearest. It measures again when the network changes, when no relay answers, and every ten minutes while in use, because a plane changes the place where its signal comes to the ground. When a website is more than 30 ms from that relay, the relay asks the others to connect too, and the first to reach the website carries the connection.
+**A relay in several places.** Every trip goes through the relay, so a far one makes good connections slower. [Several relays](../deploy/README.md#several-places) work together. Your device measures the round trip to each and uses the nearest. It measures again when the network changes, when no relay answers, and every ten minutes while in use, because a plane changes the place where its signal comes to the ground. When a website is more than 30 ms from that relay, the relay asks the others to connect too, and the first to reach the website carries the connection.
 
 ## Direct Mode
 
@@ -54,7 +54,7 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 ## What the relay can see
 
 - Website encryption runs from your browser to the site. The relay passes the encrypted data along and does not decrypt it.
-- With relays in several places, the ones that are asked to reach a site see its name too. All of them hold the same key, so run all of them yourself.
+- With relays in several places, the ones that are asked to reach a site see its name too. All of them share their keys, so run all of them yourself.
 - The relay does see each site's name and port, the timing and the amount of data. With default settings it does not log them.
 - By default it connects only to port 443 on public addresses. It refuses private networks, loopback and cloud metadata addresses.
 

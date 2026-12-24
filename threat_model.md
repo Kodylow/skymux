@@ -145,17 +145,30 @@ that network and never uses it unasked. It counts what it carries and stops at t
 On Android this is off by default. Once a person turns it on, the app asks each Wi-Fi network it joins
 while SkyMux is on the same questions as flight detection does, to keep mobile data off on planes.
 
-With `--sisters`, off by default, relays in several places work together. All hold the operator
-token, so they are one trust domain: whoever controls one controls all.
+With `--sister-key-file`, relays in several places work together. The setup command makes that key
+on every server, but without a second relay it opens nothing new. All relays hold the operator
+token and the sister key, so they are one trust domain: whoever controls one controls all.
 
-- A relay passes the token only to `wss://` addresses that its operator set, or that came from
-  someone who already holds the token. Sisters name each other, up to eight.
-- A device takes the list only from the relay it was set up with, over TLS, and sends its credential
-  to the relays on it. That relay could pass the credential on by itself anyway. A device that pins
-  a certificate ignores the list, and guests with a pass don't get it.
+- Only the sister key lets a relay name others, and through them move devices to another server. It
+  is random, must differ from the operator token, and never goes to a device, because older paired
+  devices and command-line clients hold that token. The relay logs each new sister and who named it.
+- A relay passes the sister key only to `wss://` addresses that its operator set or that another
+  holder of the key named. Loopback and private addresses are refused unless the relay may reach
+  them anyway. Sisters name each other, up to eight.
+- A device takes the list only from the relay it was set up with, over TLS, asks that relay again at
+  each comparison, and sends its credential to the relays on the list. That relay could pass the
+  credential on by itself anyway. A device that pins a certificate ignores the list, and guests
+  with a pass don't get it.
+- A removed relay is shut out by a new sister key (`new-key`), which every remaining relay gets by
+  joining again. Until then the others keep offering the key to its old address, whoever has it now.
+  `SKYMUX_REVOKED_DEVICES` and a new operator token count only on the relays that got them.
+- What a sister sends waits in this relay until the device takes it. All tunnels of one session
+  together get at most 64 MiB for that, on top of its other data. Without room, a website is
+  reached from here.
 - For a website more than 30 ms away, the relay names the site to all of its sisters. The TLS
   greeting goes out twice only if it is complete and holds no early data, so nothing that a website
-  acts on is ever repeated. Every sister applies its own `EgressPolicy`, and declines sites that are
+  acts on is ever repeated. Anything else goes from here after a sister was asked only if the sister
+  says that it sent nothing. When the connection to it is lost, the stream ends. Every sister applies its own `EgressPolicy`, and declines sites that are
   far from it, so a request never travels on to a third relay.
 - Which sister was fastest for a site is remembered for ten minutes within one session, never across
   devices. Otherwise timing would tell one person what another opened.

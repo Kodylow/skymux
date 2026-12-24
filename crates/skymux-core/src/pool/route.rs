@@ -29,6 +29,8 @@ const LOOK_AGAIN: Duration = Duration::from_secs(600);
 const CUT_OFF: Duration = Duration::from_secs(4);
 /// Pause before comparing again when that did not help.
 const CUT_OFF_PAUSE: Duration = Duration::from_secs(10);
+/// Longest wait for the home relay's list. Opening a tunnel takes about 2.5 s over a satellite.
+const ASK_HOME: Duration = Duration::from_secs(6);
 /// No page or transfer is under way after this long without data.
 const QUIET: Duration = Duration::from_secs(3);
 /// Relays drop a new tunnel that stays silent for 10 s.
@@ -43,7 +45,7 @@ struct Candidate {
 
 struct Better {
     candidate: Candidate,
-    /// The relay in use does not answer, so nothing on it is worth waiting for.
+    /// The relay in use does not answer or was removed, so nothing on it is worth waiting for.
     urgent: bool,
 }
 
@@ -57,6 +59,7 @@ impl CarrierPool {
         let mut was_cut_off = false;
         loop {
             network.borrow_and_update();
+            sisters.borrow_and_update();
             let next = async {
                 let better = self.find_better().await?;
                 self.prepare(better).await
@@ -81,6 +84,7 @@ impl CarrierPool {
                     self.cut_off().await;
                 } => was_cut_off = true,
                 _ = network.changed() => was_cut_off = false,
+                _ = sisters.changed() => was_cut_off = false,
             }
         }
     }
@@ -100,8 +104,19 @@ impl CarrierPool {
 
     async fn find_better(&self) -> Option<Better> {
         let current = self.relay();
-        let mut relays = vec![Arc::from(self.config.relay_addr.as_str())];
+        let home: Arc<str> = self.config.relay_addr.as_str().into();
+        if current != home {
+            // Only the home relay says which others there are, so ask it again.
+            let known = Mutex::default();
+            let dial = self.dial_ws(&home, &known, Network::Main);
+            let _ = tokio::time::timeout(ASK_HOME, dial).await;
+        }
+        let mut relays = vec![home];
         relays.extend(self.sisters.borrow().iter().cloned());
+        let is_removed = !relays.contains(&current);
+        if is_removed {
+            relays.push(current.clone());
+        }
         relays.sort_by_key(|relay| *relay != current);
         let mut candidates: Vec<Candidate> = relays
             .into_iter()
@@ -120,7 +135,7 @@ impl CarrierPool {
             }
         }
         let current = candidates.remove(0);
-        let urgent = current.trips.iter().all(Option::is_none);
+        let urgent = is_removed || current.trips.iter().all(Option::is_none);
         let best = candidates
             .into_iter()
             .filter(|c| c.trips.iter().flatten().count() * 2 > ROUNDS)

@@ -125,9 +125,11 @@ impl CarrierPool {
         if answer.headers().contains_key(SEALED_HEADER) {
             self.offers_sealed_express.send_replace(true);
         }
-        if let Some(sisters) = answer.headers().get(SISTERS_HEADER) {
-            self.note_sisters(relay, sisters.to_str().unwrap_or_default());
-        }
+        let sisters = answer.headers().get(SISTERS_HEADER);
+        self.note_sisters(
+            relay,
+            sisters.and_then(|s| s.to_str().ok()).unwrap_or_default(),
+        );
         Ok(Link {
             relay: relay.into(),
             io: LinkIo::Ws(Box::new(WsIo::new(ws))),

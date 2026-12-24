@@ -200,6 +200,11 @@ impl CarrierPool {
                         }
                     }
                     FrameType::Rst => {
+                        if frame.is_refusal() {
+                            if let Some(stream) = self.streams.get(frame.stream_id) {
+                                stream.set_opened(false);
+                            }
+                        }
                         self.streams.reset(frame.stream_id);
                         let waiting = c_rd.edge_requests.lock().await.remove(&frame.stream_id);
                         if let Some(waiting) = waiting {

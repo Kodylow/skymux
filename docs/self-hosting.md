@@ -169,7 +169,8 @@ Run `skymux relay --help` for every option.
 | `--express-pages` | off | [Loads Express pages](how-it-works.md#express-pages). The relay can read those pages, and only those. Also `SKYMUX_EXPRESS_PAGES=true` |
 | `--express-browser` | none | [Runs the scripts of pages that need them](#pages-that-need-scripts). Also `SKYMUX_EXPRESS_BROWSER` |
 | `--calls-listen` | none | UDP address to [carry calls](calls.md) on, such as `0.0.0.0:8446`. Open that port in the firewall. Also `SKYMUX_CALLS_LISTEN` |
-| `--sisters` | none | Addresses of [relays in other places](../deploy/README.md#several-places) that have the same token, such as `wss://eu.example.com/mux`. One is enough, because it names the others. This relay's own address goes in `--public-address`. Also `SKYMUX_SISTERS` |
+| `--sister-key-file` | none | File with a key that relays in several places share, made like the token. Never give it to a device. Also `SKYMUX_SISTER_KEY_FILE` |
+| `--sisters` | none | Addresses of [relays in other places](../deploy/README.md#several-places) that have the same token and the same key, such as `wss://eu.example.com/mux`. Needs `--sister-key-file`. One is enough, because it names the others. This relay's own address goes in `--public-address`. Also `SKYMUX_SISTERS` |
 | `--sealed-express` | none | Address of a [sealed Express service](sealed-express.md), whose pages the relay can't read. Test version |
 | `--allow-private` | off | Lets clients reach the server's private network. Leave it off |
 

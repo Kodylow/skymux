@@ -75,7 +75,11 @@ pub(crate) async fn run_target_stream(
             return detour::carry(&stream, *tunnel, answer).await;
         }
         None => {
-            stream.control(Frame::rst(stream.id));
+            // Whoever sent it here may try another way only if that is safe.
+            stream.control(match detours {
+                Detours::OnlyNearby => Frame::refusal(stream.id),
+                _ => Frame::rst(stream.id),
+            });
             return;
         }
     };

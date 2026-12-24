@@ -37,8 +37,9 @@ impl CarrierPool {
         Ok(stream)
     }
 
-    /// The same without waiting for the destination. The receiver learns whether the relay reached
-    /// it.
+    /// The same without waiting for the destination. The receiver learns `true` once the relay reached
+    /// it, `false` if the relay says that it sent nothing there, and nothing if the stream ends in
+    /// another way.
     pub async fn start_stream(
         &self,
         host: &str,

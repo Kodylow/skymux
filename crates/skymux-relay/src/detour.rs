@@ -15,12 +15,13 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use skymux_core::{MuxStream, StreamEvent};
 use skymux_proto::flow::Received;
-use skymux_proto::Frame;
+use skymux_proto::{Frame, DEFAULT_STREAM_WINDOW};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
+use tokio::sync::OwnedSemaphorePermit;
 
 /// A website that takes longer than this to connect to is far away.
 const FAR: Duration = Duration::from_millis(30);
@@ -48,7 +49,7 @@ pub(crate) enum Exit {
         unsent: Option<Received>,
     },
     Sister {
-        tunnel: Box<MuxStream>,
+        tunnel: Box<Tunnel>,
         /// The website's first bytes.
         answer: Bytes,
     },
@@ -65,21 +66,49 @@ impl Exit {
 
 /// What came of asking a sister.
 enum Asked {
-    Answered(usize, Box<MuxStream>, Bytes),
-    /// It never sent anything to the website.
+    Answered(usize, Box<Tunnel>, Bytes),
+    /// It says that it never sent anything to the website, or was never asked.
     Declined,
-    /// It connected, and then the connection ended.
+    /// The connection ended, and what was sent may have arrived.
     Broke,
 }
 
-async fn ask(sisters: &Sisters, which: usize, host: &str, port: u16, first: &Bytes) -> Asked {
-    let Some((mut tunnel, reached)) = sisters.open(which, host, port, first).await else {
+/// A stream to a sister, and the room it takes up in its device's session. A device that stops
+/// reading would otherwise make this relay hold a full window for each of its streams.
+pub(crate) struct Tunnel {
+    stream: MuxStream,
+    room: OwnedSemaphorePermit,
+}
+
+impl Tunnel {
+    async fn recv(&mut self) -> Option<StreamEvent> {
+        let has = self.room.num_permits() as u32;
+        let more = self.stream.wanted_window().saturating_sub(has);
+        if more > 0 {
+            let all = self.room.semaphore().clone();
+            if let Ok(room) = all.try_acquire_many_owned(more) {
+                self.room.merge(room);
+                self.stream.limit_window(has + more);
+            }
+        }
+        self.stream.recv().await
+    }
+}
+
+async fn ask(via: &DetourVia, which: usize, host: &str, port: u16, first: &Bytes) -> Asked {
+    let room = via.session.detour_room.clone();
+    let Ok(room) = room.try_acquire_many_owned(DEFAULT_STREAM_WINDOW) else {
         return Asked::Declined;
     };
-    match tunnel.recv().await {
-        Some(StreamEvent::Data(answer)) => Asked::Answered(which, Box::new(tunnel), answer),
-        _ if matches!(reached.await, Ok(true)) => Asked::Broke,
-        _ => Asked::Declined,
+    let Some((mut stream, reached)) = via.sisters.open(which, host, port, first).await else {
+        return Asked::Declined;
+    };
+    match stream.recv().await {
+        Some(StreamEvent::Data(answer)) => {
+            Asked::Answered(which, Box::new(Tunnel { stream, room }), answer)
+        }
+        _ if matches!(reached.await, Ok(false)) => Asked::Declined,
+        _ => Asked::Broke,
     }
 }
 
@@ -95,7 +124,8 @@ pub(crate) async fn choose(
 ) -> Option<Exit> {
     let DetourVia { sisters, session } = via;
     tokio::pin!(own);
-    let known = session.exits.get(host);
+    let site = format!("{host}:{port}");
+    let known = session.exits.get(&site);
     let asked: Vec<usize> = match known {
         Some(Way::Direct) => return own.await.map(Exit::direct),
         Some(Way::Sister(which)) => vec![which],
@@ -127,7 +157,7 @@ pub(crate) async fn choose(
 
     let mut asking: FuturesUnordered<_> = asked
         .into_iter()
-        .map(|which| ask(sisters, which, host, port, &first))
+        .map(|which| ask(via, which, host, port, &first))
         .collect();
     let answered_here = async {
         let mut target = own.as_mut().await?;
@@ -148,22 +178,22 @@ pub(crate) async fn choose(
             }
             Some(asked) = asking.next() => match asked {
                 Asked::Answered(which, tunnel, answer) => {
-                    session.exits.remember(host, Way::Sister(which));
+                    session.exits.remember(&site, Way::Sister(which));
                     return Some(Exit::Sister { tunnel, answer });
                 }
                 // Whatever was sent may have been acted on, so it must not go out again.
                 Asked::Broke if !may_repeat => {
-                    session.exits.forget(host);
+                    session.exits.forget(&site);
                     return None;
                 }
-                Asked::Broke | Asked::Declined => session.exits.forget(host),
+                Asked::Broke | Asked::Declined => session.exits.forget(&site),
             },
         }
         // What must not be repeated waits until the sister has declined it.
         if may_repeat || asking.is_empty() {
             if let Some(target) = here.take() {
                 if may_repeat {
-                    session.exits.remember(host, Way::Direct);
+                    session.exits.remember(&site, Way::Direct);
                 }
                 let unsent = (!may_repeat).then(|| Received::Data(first.clone()));
                 return Some(Exit::Direct { target, unsent });
@@ -176,11 +206,11 @@ pub(crate) async fn choose(
 }
 
 /// Moves bytes between a device and the sister that is connected to its website.
-pub(crate) async fn carry(stream: &RelayStream, mut tunnel: MuxStream, answer: Bytes) {
+pub(crate) async fn carry(stream: &RelayStream, mut tunnel: Tunnel, answer: Bytes) {
     if stream.send.write(answer).is_err() {
         return;
     }
-    let room = tunnel.send_room();
+    let room = tunnel.stream.send_room();
     let mut is_sending = true;
     loop {
         tokio::select! {
@@ -211,13 +241,13 @@ pub(crate) async fn carry(stream: &RelayStream, mut tunnel: MuxStream, answer: B
                 stream.recv.next().await
             }, if is_sending => match event {
                 Some(Received::Data(data)) => {
-                    if tunnel.send_data(&data).await.is_err() {
+                    if tunnel.stream.send_data(&data).await.is_err() {
                         is_sending = false;
                     }
                     stream.open_window();
                 }
                 Some(Received::Fin) => {
-                    tunnel.send_fin();
+                    tunnel.stream.send_fin();
                     is_sending = false;
                 }
                 Some(Received::Rst) | None => is_sending = false,
@@ -288,7 +318,7 @@ fn greeting_extensions(data: &[u8]) -> Option<Vec<u16>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::RelayConfig;
+    use crate::config::{RelayConfig, SisterKey};
     use crate::session::Opened;
     use crate::{run_ws_relay, NoApp};
     use skymux_net::EgressPolicy;
@@ -297,6 +327,7 @@ mod tests {
     use tokio::sync::mpsc;
 
     const TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
+    const KEY: &str = "7d1a9c3e5b8f2046a1c4e7092b6d8f35";
 
     /// A TLS 1.3 greeting with the extensions `kinds`, all empty.
     fn greeting(kinds: &[u16]) -> Vec<u8> {
@@ -365,6 +396,7 @@ mod tests {
             let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
             free.local_addr().unwrap()
         };
+        let key = SisterKey::new(KEY.into(), TOKEN).unwrap();
         let config = RelayConfig {
             listen_addr: relay.to_string(),
             egress_policy: EgressPolicy {
@@ -372,10 +404,15 @@ mod tests {
                 allow_private: false,
                 allowed_ports: Some(vec![port]),
             },
+            sister_key: Some(key.clone()),
             ..RelayConfig::default()
         };
-        tokio::spawn(run_ws_relay(config, TOKEN.into(), Arc::new(NoApp)));
-        let sisters = Sisters::start(&[format!("ws://{relay}/mux")], None, TOKEN).unwrap();
+        tokio::spawn(run_ws_relay(config.clone(), TOKEN.into(), Arc::new(NoApp)));
+        let config = RelayConfig {
+            sisters: vec![format!("ws://{relay}/mux")],
+            ..config
+        };
+        let sisters = Sisters::start(&config, &key).unwrap();
         let connected = async {
             while !sisters.is_connected(0).await {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -404,14 +441,14 @@ mod tests {
         let first = greeting(&[0]);
         let (stream, via) = setup(site.port(), first.clone()).await;
         let own = connect_after(Duration::from_secs(60), site);
-        let host = site.ip().to_string();
+        let (host, name) = (site.ip().to_string(), site.to_string());
         let exit = choose(&stream, &via, &host, site.port(), own, async {}).await;
         match exit {
             Some(Exit::Sister { answer, .. }) => assert_eq!(&answer[..], b"hello"),
             _ => panic!("did not go through the sister"),
         }
         assert_eq!(arrived.recv().await.unwrap(), first);
-        assert_eq!(via.session.exits.get(&host), Some(Way::Sister(0)));
+        assert_eq!(via.session.exits.get(&name), Some(Way::Sister(0)));
     }
 
     #[tokio::test]
@@ -433,14 +470,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn without_room_for_what_a_sister_sends_a_website_is_reached_from_here() {
+        let (site, _arrived) = website("hello").await;
+        let (stream, via) = setup(site.port(), greeting(&[0])).await;
+        let all = via.session.detour_room.available_permits() as u32;
+        let _taken = via.session.detour_room.try_acquire_many(all).unwrap();
+        let own = connect_after(Duration::from_millis(100), site);
+        let host = site.ip().to_string();
+        let exit = choose(&stream, &via, &host, site.port(), own, async {}).await;
+        assert!(matches!(exit, Some(Exit::Direct { .. })));
+    }
+
+    #[tokio::test]
     async fn a_website_that_the_sister_declines_is_reached_from_here() {
         let (site, mut arrived) = website("hello").await;
         // The sister may only connect to another port. Early data may go to it all the same once
         // it is the known way.
         for first in [greeting(&[0]), greeting(&[0, 42])] {
             let (stream, via) = setup(1, first.clone()).await;
-            let host = site.ip().to_string();
-            via.session.exits.remember(&host, Way::Sister(0));
+            let (host, name) = (site.ip().to_string(), site.to_string());
+            via.session.exits.remember(&name, Way::Sister(0));
             let own = connect_after(Duration::from_millis(100), site);
             let exit = choose(&stream, &via, &host, site.port(), own, async {}).await;
             let Some(Exit::Direct { mut target, unsent }) = exit else {
@@ -451,7 +500,7 @@ mod tests {
             }
             assert_eq!(arrived.recv().await.unwrap(), first);
             assert_eq!(
-                via.session.exits.get(&host).filter(|w| *w != Way::Direct),
+                via.session.exits.get(&name).filter(|w| *w != Way::Direct),
                 None
             );
         }

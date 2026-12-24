@@ -15,6 +15,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 
 /// Most bytes kept for one session, so a client that never acknowledges anything cannot fill the
@@ -88,6 +89,8 @@ pub(crate) struct Session {
     calls: Mutex<Option<OpenPath>>,
     /// Which way its websites were reached. Never shared between devices: it says where someone was.
     pub(crate) exits: KnownExits,
+    /// Bytes that may still come from sisters before the device has taken what came before.
+    pub(crate) detour_room: Arc<Semaphore>,
 }
 
 impl Session {
@@ -100,6 +103,7 @@ impl Session {
             probed: Default::default(),
             calls: Mutex::default(),
             exits: KnownExits::default(),
+            detour_room: Arc::new(Semaphore::new(MAX_MEMORY)),
         })
     }
 
