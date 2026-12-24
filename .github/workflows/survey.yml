@@ -1,0 +1,22 @@
+name: Relay survey
+# Temporary, removed before this branch is merged.
+on:
+  push:
+    branches: [claude/project-thread-r1glkj]
+    paths: ["survey/**", ".github/workflows/survey.yml"]
+permissions:
+  contents: read
+jobs:
+  survey:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          curl -sL https://tranco-list.eu/top-1m.csv.zip -o /tmp/t.zip
+          unzip -p /tmp/t.zip | head -1500 | cut -d, -f2 | tr -d '\r' > /tmp/all.txt || true
+          python3 survey/web.py /tmp/all.txt > /tmp/sites.txt
+          wc -l /tmp/sites.txt
+          xvfb-run -a node survey/chrome.js /tmp/sites.txt
