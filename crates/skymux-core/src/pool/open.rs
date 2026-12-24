@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
-use skymux_proto::{Frame, FrameType};
+use skymux_proto::{Frame, FrameType, Purpose};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
+use crate::background::purpose_of;
 use crate::carrier::Carrier;
 use crate::stream::{MuxStream, StreamEvent};
 
@@ -22,7 +23,7 @@ impl CarrierPool {
     /// Opens a connection to `host` through the relay. It keeps working for as long as any carrier
     /// does.
     pub async fn open_stream(&self, host: &str, port: u16) -> Result<MuxStream> {
-        let (mut stream, reached) = self.start_stream(host, port).await?;
+        let (mut stream, reached) = self.start_stream(host, port, purpose_of(host)).await?;
         if !self.config.optimistic_open {
             match tokio::time::timeout(Duration::from_secs(10), reached).await {
                 Ok(Ok(true)) => {}
@@ -44,6 +45,7 @@ impl CarrierPool {
         &self,
         host: &str,
         port: u16,
+        purpose: Purpose,
     ) -> Result<(MuxStream, oneshot::Receiver<bool>)> {
         // Before the stream exists, because starting over can end the ones there are.
         self.start_over_if_slept().await;
@@ -52,7 +54,9 @@ impl CarrierPool {
             // They all are, and now someone is waiting.
             self.redial_now();
         }
-        let opened = self.streams.open(|id| Frame::open(id, host, port));
+        let opened = self
+            .streams
+            .open(purpose, |id| Frame::open(id, host, port, purpose));
         self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
         Ok(opened)
     }
@@ -133,7 +137,9 @@ impl CarrierPool {
     pub async fn open_express(&self, request: Bytes) -> Result<MuxStream> {
         self.start_over_if_slept().await;
         self.wait_for_carrier().await?;
-        let (stream, _) = self.streams.open(|id| Frame::express(id, request));
+        let (stream, _) = self
+            .streams
+            .open(Purpose::Ordinary, |id| Frame::express(id, request));
         stream.asks();
         self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
         Ok(stream)

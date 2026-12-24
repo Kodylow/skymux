@@ -8,7 +8,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use skymux_proto::flow::{Received, RecvHalf, WindowTuner};
 use skymux_proto::session::{Outbox, SendHalf};
-use skymux_proto::{Frame, Network, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN};
+use skymux_proto::{Frame, Network, Purpose, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN};
 use tokio::sync::oneshot;
 
 use crate::tally::{Asking, Counter, Tally};
@@ -103,6 +103,7 @@ impl StreamTable {
     /// the relay reached the destination, or nothing if the stream ends in another way.
     pub(crate) fn open(
         self: &Arc<Self>,
+        purpose: Purpose,
         request: impl FnOnce(u32) -> Frame,
     ) -> (MuxStream, oneshot::Receiver<bool>) {
         let id = self.next_id();
@@ -110,7 +111,9 @@ impl StreamTable {
         let window = DEFAULT_STREAM_WINDOW.into();
         let stream = Arc::new(Stream {
             recv: RecvHalf::new(window),
-            send: self.outbox.stream(id, window, Some(request(id))),
+            send: self
+                .outbox
+                .stream_for(purpose, id, window, Some(request(id))),
             opened: Mutex::new(Some(opened)),
             asking: Mutex::new(Asking::No),
         });
@@ -282,7 +285,11 @@ mod tests {
     #[tokio::test]
     async fn only_a_refusal_says_that_nothing_was_sent() {
         let table = Arc::new(StreamTable::new(Outbox::new(1 << 20, false)));
-        let open = || table.open(|id| Frame::open(id, "site", 443));
+        let open = || {
+            table.open(Purpose::Ordinary, |id| {
+                Frame::open(id, "site", 443, Purpose::Ordinary)
+            })
+        };
 
         let (stream, reached) = open();
         table.get(stream.stream_id()).unwrap().set_opened(false);
