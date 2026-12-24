@@ -7,6 +7,7 @@ mod evidence;
 mod judge;
 mod load;
 mod names;
+mod report;
 mod sampler;
 mod treat;
 mod trial;
@@ -15,6 +16,7 @@ pub use advice::{Advice, Fix};
 pub use device::Device;
 pub use evidence::*;
 pub use judge::{judge, Cause, Finding, Verdict};
+pub use report::{Part, Report};
 pub use treat::{treat, Treatment};
 pub use trial::{compare, Trial, TRIAL_MB};
 

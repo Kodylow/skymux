@@ -5,9 +5,7 @@ use crate::job::Job;
 use anyhow::{anyhow, Context};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use skymux_client::doctor::{
-    examine, judge, treat, Counters, Device, Exam, Finding, Fix, Stage, Treatment, Verdict,
-};
+use skymux_client::doctor::{examine, judge, treat, Counters, Device, Exam, Report, Stage};
 use skymux_core::CarrierPool;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -61,15 +59,18 @@ pub(crate) fn run(options: &str) -> anyhow::Result<Value> {
         Some(Route::WebSocket(pool) | Route::Mtls(pool, _)) => host_and_port(&pool.relay_addr),
         _ => None,
     };
-    Ok(check(exam, pool).unwrap_or_else(|code| json!({ "error": code })))
+    match check(exam, pool) {
+        Ok(report) => Ok(serde_json::to_value(report)?),
+        Err(code) => Ok(json!({ "error": code })),
+    }
 }
 
-fn check(exam: Exam, route: Option<Route>) -> Result<Value, &'static str> {
+fn check(exam: Exam, route: Option<Route>) -> Result<Report, &'static str> {
     *TRAFFIC.lock().unwrap_or_else(PoisonError::into_inner) = None;
     JOB.run(async {
         let verdict = judge(&examine(&exam, |stage| JOB.at(stage as i32)).await);
         if verdict.is_blocked() {
-            return answer(&verdict, None);
+            return Report::new(&verdict, None);
         }
         JOB.at(TRYING);
         let boost = match route {
@@ -77,7 +78,7 @@ fn check(exam: Exam, route: Option<Route>) -> Result<Value, &'static str> {
             Some(route) => Some(move || connect(route)),
         };
         let treatment = treat(&exam, &verdict, boost).await;
-        answer(&verdict, Some(treatment))
+        Report::new(&verdict, Some(treatment))
     })
 }
 
@@ -107,37 +108,10 @@ fn host_and_port(relay: &str) -> Option<(String, u16)> {
     (!host.is_empty()).then(|| (host.to_string(), port))
 }
 
-fn answer(verdict: &Verdict, treatment: Option<Treatment>) -> Value {
-    let finding = |f: &Finding| {
-        let advice = f.cause.advice();
-        json!({
-            "cause": f.cause,
-            "page_seconds": f.page_seconds,
-            "title": advice.title,
-            "explanation": advice.explanation,
-            "you": advice.you,
-        })
-    };
-    json!({
-        "findings": verdict.findings.iter().map(finding).collect::<Vec<_>>(),
-        "is_complete": verdict.is_complete(),
-        "download_mbps": verdict.download_mbps,
-        "upload_mbps": verdict.upload_mbps,
-        "wifi_ms": verdict.wifi_ms,
-        "internet_ms": verdict.internet_ms,
-        "busy_ms": verdict.busy_ms,
-        "tried": treatment.and_then(|t| t.tried),
-        "boost_may_help": verdict.wants_boost() && treatment.is_some_and(|t| t.tried != Some(Fix::TurnOnBoost)),
-        "page_without": treatment.map(|t| t.page.without),
-        "page_with": treatment.and_then(|t| t.page.with),
-        "is_better": treatment.is_some_and(|t| t.page.is_better()),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skymux_client::doctor::{Cause, Trial};
+    use skymux_client::doctor::{Cause, Finding, Fix, Treatment, Trial, Verdict};
     use skymux_client::recorder::Targets;
 
     #[test]
@@ -181,7 +155,7 @@ mod tests {
                 with: Some(1.0),
             },
         };
-        let answer = answer(&verdict, Some(treatment));
+        let answer = serde_json::to_value(Report::new(&verdict, Some(treatment))).unwrap();
         assert_eq!(answer["findings"][0]["cause"], "slow_names");
         assert_eq!(answer["findings"][0]["title"], "Looking up websites");
         assert_eq!(answer["tried"], "fast_names");
@@ -210,7 +184,7 @@ mod tests {
             std::thread::yield_now();
         }
         stop();
-        assert_eq!(running.join().unwrap(), Err("stopped"));
+        assert_eq!(running.join().unwrap().err(), Some("stopped"));
         assert_eq!(step(), 0);
     }
 }
