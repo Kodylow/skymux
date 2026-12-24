@@ -212,6 +212,8 @@ downloads are not faster there.
 
 ### Fixed
 
+- In rare cases a page or connection never got its first data and hung, when the relay answered faster
+  than the device had noted what it asked for. This needed a busy device and a relay close by.
 - **A plain `http://` site can no longer get, or answer, a request meant for another.** This could
   happen when an app reused its connection to SkyMux's HTTP proxy, and the first site kept its own open
   although SkyMux had asked it to close. The request's cookies went along, and the app took what came
