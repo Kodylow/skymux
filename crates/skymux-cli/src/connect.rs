@@ -328,6 +328,12 @@ async fn announce_relay(
 async fn announce_on(args: &ConnectArgs, pool: &CarrierPool, at: &str) -> Infallible {
     let delay = pool.avg_rtt_ms().await;
     println!("SkyMux is on, through {at} ({delay:.0} ms delay).");
+    if !args.without_relay.is_empty() {
+        println!("Without the relay, so they see this device's own address:");
+        for site in &args.without_relay {
+            println!("  {site} and every site whose name ends in .{site}");
+        }
+    }
     let whole_mac = turn_on_whole_mac(args);
     print_usage(args, whole_mac.is_some());
     report_outages(pool, at).await

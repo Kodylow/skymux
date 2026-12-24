@@ -1,5 +1,6 @@
 //! Relay Mode's route: each connection is a stream over the carriers.
 
+use super::one_request::OneRequest;
 use super::request::{HttpClient, PlainRequest};
 use super::route::Route;
 use crate::app_stream::AppStream;
@@ -31,18 +32,14 @@ impl Route for CarrierPool {
         bridge_stream(local, conn, first).await
     }
 
-    /// Everything after this request goes to the same server, but the app may send its next one
-    /// for another host on this connection. Asking the server to close keeps requests apart.
     async fn plain_http(
         self: Arc<Self>,
         client: HttpClient,
         request: PlainRequest,
         conn: MuxStream,
     ) -> Result<()> {
-        let mut first = request.head(true).into_bytes();
-        let (local, early) = client.into_parts()?;
-        first.extend_from_slice(&early);
-        bridge_stream(local, conn, Some(first)).await
+        let (head, local) = OneRequest::new(client, request);
+        bridge_stream(local, conn, Some(head)).await
     }
 }
 
@@ -100,6 +97,7 @@ pub(super) async fn bridge_stream<S: AppStream>(
                     }
                     Err(_) => {
                         mux.send_rst();
+                        S::reset(l_rd, l_wr);
                         break;
                     }
                 }

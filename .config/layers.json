@@ -15,7 +15,7 @@
     },
     "skymux-relay": {
       "layer": "Relay",
-      "modules": ["trusted_proxy", "config", "auth", "http", "app", "ws_io", "vsock", "origin", "dns", "edge", "bridge", "owner", "calls", "sisters", "room", "session", "express", "sealed", "nitro", "detour", "savings", "stream", "carrier", "pairing", "device_token", "ws_http"]
+      "modules": ["trusted_proxy", "config", "auth", "http", "app", "ws_io", "vsock", "origin", "owner", "dns", "edge", "bridge", "calls", "sisters", "room", "session", "express", "sealed", "nitro", "detour", "savings", "stream", "carrier", "pairing", "device_token", "ws_http"]
     },
     "skymux-service": {
       "layer": "Features",
@@ -23,7 +23,7 @@
     },
     "skymux-client": {
       "layer": "Features",
-      "modules": ["auth", "app_stream", "names", "cache", "lan_share", "pac", "saved", "pack_list", "learning", "config", "proxy", "packing", "direct", "app_traffic", "probe", "ping", "recorder", "wifi_hop", "mode", "device_watch", "control", "engine", "doctor"]
+      "modules": ["auth", "app_stream", "names", "cache", "lan_share", "pac", "saved", "pack_list", "learning", "config", "proxy", "packing", "direct", "direct_sites", "app_traffic", "probe", "ping", "recorder", "wifi_hop", "mode", "device_watch", "control", "engine", "doctor"]
     },
     "skymux-tun": {
       "layer": "Whole device",

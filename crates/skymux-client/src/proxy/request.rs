@@ -1,5 +1,7 @@
 //! An app's connection to the HTTP proxy, and a plain `http://` request on it.
 
+use super::body::Rest;
+use crate::app_stream::AppStream;
 use anyhow::{anyhow, Result};
 use tokio::io::BufReader;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -12,6 +14,11 @@ pub(crate) struct HttpClient {
 }
 
 impl HttpClient {
+    /// Closes it with a reset, so that an answer cut short doesn't look complete.
+    pub(crate) fn reset(self) {
+        TcpStream::reset(self.reader.into_inner(), self.writer);
+    }
+
     /// The whole socket again, and the bytes read from it that nobody has used yet.
     pub(crate) fn into_parts(self) -> Result<(TcpStream, Vec<u8>)> {
         let early = self.reader.buffer().to_vec();
@@ -19,21 +26,15 @@ impl HttpClient {
     }
 }
 
-pub(crate) enum Body {
-    Length(u64),
-    /// Chunked or upgraded: not worth parsing, so the connection carries nothing after it.
-    UntilClose,
-}
-
 /// A plain-HTTP proxy request (`GET http://host/path`), to be rewritten for the server itself.
 pub(crate) struct PlainRequest {
     pub(crate) host: String,
     pub(crate) port: u16,
-    pub(crate) body: Body,
+    pub(super) body: Rest,
     /// The request line and the headers to pass on, without `Connection`.
     head: String,
     connection: String,
-    upgrade: bool,
+    pub(super) upgrade: bool,
 }
 
 impl PlainRequest {
@@ -69,7 +70,7 @@ impl PlainRequest {
         let mut request = Self {
             host: host.to_ascii_lowercase(),
             port,
-            body: Body::Length(0),
+            body: Rest::Length(0),
             head: format!("{method} {slash}{path} {version}\r\n"),
             connection: String::new(),
             upgrade: false,
@@ -83,26 +84,36 @@ impl PlainRequest {
                     request.connection.push_str(h);
                     continue;
                 }
-                "transfer-encoding" => request.body = Body::UntilClose,
+                "transfer-encoding" => {
+                    let last = value.rsplit(',').next().unwrap_or_default();
+                    if !last.trim().eq_ignore_ascii_case("chunked") {
+                        return Err(anyhow!("nothing says where the request's body ends"));
+                    }
+                    request.body = Rest::CHUNKED;
+                }
                 "upgrade" => request.upgrade = true,
                 "content-length" => {
-                    if let Body::Length(_) = request.body {
-                        request.body = Body::Length(value.trim().parse()?);
+                    if let Rest::Length(_) = request.body {
+                        request.body = Rest::Length(value.trim().parse()?);
                     }
                 }
                 _ => {}
             }
             request.head.push_str(h);
         }
-        if request.upgrade {
-            request.body = Body::UntilClose;
-        }
         Ok(request)
+    }
+
+    /// The length of its body, if others may follow on the same connection to the server.
+    pub(crate) fn length(&self) -> Option<u64> {
+        match self.body {
+            Rest::Length(length) if !self.upgrade => Some(length),
+            _ => None,
+        }
     }
 
     /// The head to send to the server. `last` asks it to close the connection after answering.
     pub(crate) fn head(&self, last: bool) -> String {
-        let last = last || matches!(self.body, Body::UntilClose);
         let connection = if last && !self.upgrade {
             "Connection: close\r\n"
         } else {
@@ -174,6 +185,8 @@ mod tests {
         assert_eq!((request.host.as_str(), request.port), ("a.test", 80));
         assert!(request.head(true).contains("Connection: Upgrade\r\n"));
         assert!(parse("GET /ws HTTP/1.1\r\n", &[]).is_err());
+        let unclear = ["Host: a.test", "Transfer-Encoding: gzip"];
+        assert!(parse("POST / HTTP/1.1\r\n", &unclear).is_err());
         assert!(parse("GET ftp://a.test/ HTTP/1.1\r\n", &["Host: a.test"]).is_err());
     }
 }

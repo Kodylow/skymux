@@ -7,6 +7,7 @@ use crate::config::{is_loopback_ip, ClientListenConfig};
 use crate::control::{run_control_server, ControlServerState};
 use crate::device_watch::DeviceWatch;
 use crate::direct::DirectAccelerator;
+use crate::direct_sites::DirectSites;
 use crate::learning::keep_improving;
 use crate::mode::{Diagnostics, Mode, Proxies, Status};
 use crate::pack_list::Browser;
@@ -40,6 +41,7 @@ const SHARING_CHECK: Duration = Duration::from_secs(2);
 pub struct Engine {
     mode: Mode,
     traffic: Arc<AppTraffic>,
+    direct_sites: Arc<DirectSites>,
     proxies: Proxies,
     probe_policy: Arc<EgressPolicy>,
     probe_timeout: Duration,
@@ -91,12 +93,15 @@ impl Engine {
             "skymux is listening"
         );
 
-        let traffic = Arc::new(match &mode {
-            Mode::Relay(pool) => {
-                AppTraffic::new(Some(pool.clone()), Arc::new(DirectAccelerator::new()))
-            }
-            Mode::Direct(accel) => AppTraffic::new(None, accel.clone()),
-        });
+        let direct_sites = Arc::new(DirectSites::new(&cfg.direct_sites)?);
+        let (relay, direct) = match &mode {
+            Mode::Relay(pool) => (Some(pool.clone()), Arc::new(DirectAccelerator::new())),
+            Mode::Direct(accel) => (None, accel.clone()),
+        };
+        let through = || {
+            AppTraffic::new(relay.clone(), direct.clone()).with_direct_sites(direct_sites.clone())
+        };
+        let traffic = Arc::new(through());
         let probe_policy = Arc::new(cfg.probe_egress_policy);
         let mut servers = JoinSet::new();
         let express_route = match &mode {
@@ -123,11 +128,12 @@ impl Engine {
                 let share = shares_learning.subscribe();
                 servers.spawn(keep_improving(pool.clone(), cfg.learning, share));
                 let slots = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
-                spawn_socks(&mut servers, pool, socks, &slots, &auth);
+                let relay_only = Arc::new(through().only_chosen_go_direct());
+                spawn_socks(&mut servers, &relay_only, socks, &slots, &auth);
                 if cfg.http_falls_back {
                     spawn_http(&mut servers, &traffic, http, &slots, &auth, &pages);
                 } else {
-                    spawn_http(&mut servers, pool, http, &slots, &auth, &pages);
+                    spawn_http(&mut servers, &relay_only, http, &slots, &auth, &pages);
                 }
                 if let Some((listener, _)) = accel {
                     let cache = Arc::new(EdgeCache::new(4096));
@@ -172,6 +178,7 @@ impl Engine {
         Ok(Self {
             mode,
             traffic,
+            direct_sites,
             proxies,
             probe_policy,
             probe_timeout: cfg.probe_timeout,
@@ -190,6 +197,12 @@ impl Engine {
     /// Carries connections that reach SkyMux as packets instead of through its proxies.
     pub fn app_traffic(&self) -> &Arc<AppTraffic> {
         &self.traffic
+    }
+
+    /// Replaces the sites that skip the relay. Their open connections end, so that apps connect
+    /// again the new way.
+    pub fn set_direct_sites(&self, sites: &[String]) -> Result<()> {
+        self.direct_sites.set(sites)
     }
 
     pub async fn status(&self) -> Status {

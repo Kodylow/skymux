@@ -19,6 +19,7 @@ import dev.skymux.engine.SkyMuxBridge
 import dev.skymux.engine.VpnState
 import dev.skymux.state.AppPrefs
 import dev.skymux.state.CredentialStore
+import dev.skymux.state.DirectSites
 import dev.skymux.state.SkyMuxServer
 
 /** What every SkyMux screen shares: drawing behind the system bars, and a title with a back button. */
@@ -112,6 +113,19 @@ abstract class Page : Activity() {
             .setPositiveButton(action) { _, _ -> onConfirm() }
             .show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(getColor(R.color.sky_danger))
+    }
+
+    /** Tells the person what a site sees without Boost, and leaves it to them. */
+    protected fun askToSkipBoost(site: String, onChosen: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.direct_ask, site))
+            .setMessage(getString(R.string.direct_ask_text, site))
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.direct_accept) { _, _ ->
+                DirectSites(this).add(site)
+                onChosen()
+            }
+            .show()
     }
 
     protected fun turnOnBoostLabel(): Int =

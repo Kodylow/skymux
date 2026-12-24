@@ -67,6 +67,7 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientLi
             http_listen,
             accel_listen,
             control_listen: Some(shared(&args.control_listen)),
+            direct_sites: args.without_relay.clone(),
             saved_pages: saved::pages(),
             learning: saved::learning(),
             express_loader,
