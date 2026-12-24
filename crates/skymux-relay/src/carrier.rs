@@ -385,6 +385,7 @@ where
                                 open.port,
                                 config.clone(),
                                 dns_cache.clone(),
+                                owner.clone(),
                                 detours,
                             );
                             session.run(sid, async move {

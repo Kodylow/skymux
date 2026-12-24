@@ -137,6 +137,7 @@ command-line options, the relay protocol or the C interface; a patch version won
 ### Fixed
 
 - **A lost name lookup costs a website 0.7 seconds instead of 5.** The relay asks again sooner.
+- One device whose name lookups get no answer can no longer hold up everyone else's on a relay.
 - A relay ran out of connections at 32 devices, and its own website stopped answering. It now has
   room for about 500 devices. On Linux it raises its own limit on open files, and takes fewer devices
   where the system allows fewer than 8,192.
