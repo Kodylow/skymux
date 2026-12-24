@@ -128,8 +128,12 @@ impl CarrierPool {
                             self.use_call_path(path).await;
                         }
                     }
+                    FrameType::Lesson => {
+                        self.lessons.send_replace(frame.payload);
+                    }
                     FrameType::SessionLost => {
-                        self.start_new_session(join.session).await;
+                        self.start_new_session(join.session, "the relay restarted")
+                            .await;
                         return Err(anyhow!("the relay restarted"));
                     }
                     FrameType::WrongVersion => {
@@ -143,7 +147,10 @@ impl CarrierPool {
                         ));
                     }
                     FrameType::Pong => {
-                        self.session_known.store(true, Ordering::Relaxed);
+                        // An answer from before a long sleep says nothing about the new session.
+                        if join.session == self.session() {
+                            self.session_known.store(true, Ordering::Relaxed);
+                        }
                         // Calls take the main network, so only an answer there says it works.
                         if network == Network::Main {
                             self.resume_calls().await;
@@ -199,6 +206,11 @@ impl CarrierPool {
                         }
                     }
                     FrameType::Rst => {
+                        if frame.is_refusal() {
+                            if let Some(stream) = self.streams.get(frame.stream_id) {
+                                stream.set_opened(false);
+                            }
+                        }
                         self.streams.reset(frame.stream_id);
                         let waiting = c_rd.edge_requests.lock().await.remove(&frame.stream_id);
                         if let Some(waiting) = waiting {

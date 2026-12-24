@@ -1,5 +1,6 @@
 use crate::auth::{Handshakes, WindowCounter};
 use crate::config::RelayConfig;
+use crate::detour::{DetourVia, Detours};
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::{edge_error_frame, run_edge_request, OriginFetcher};
 use crate::express;
@@ -12,7 +13,8 @@ use bytes::Bytes;
 use rustls::ServerConfig;
 use skymux_net::{tune_tcp_stream, HostCongestionControl};
 use skymux_proto::express::SEALED_HOST;
-use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, PROTO_MAGIC};
+use skymux_proto::learning::Note;
+use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, Purpose, PROTO_MAGIC};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -157,10 +159,10 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
         dns_ttl,
         config.effective_dns_cache_max_entries(),
     ));
-    let max_connections = config.effective_max_connections();
+    let max_connections = config.connection_limit();
     let conn_sem = Arc::new(Semaphore::new(max_connections));
     let handshakes = Arc::new(Handshakes::default());
-    let sessions = Arc::new(Sessions::new(&config).await?);
+    let sessions = Arc::new(Sessions::new(&config, None).await?);
     let config = Arc::new(config);
 
     info!(
@@ -192,9 +194,9 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
 
         tokio::spawn(async move {
             let _conn_permit = conn_permit;
-            let tune = tune_tcp_stream(&tcp, config.mss);
+            let tune = tune_tcp_stream(&tcp);
             if !config.zero_knowledge {
-                debug!(%peer, cc = %tune.congestion_control, mss = tune.mss_applied, "carrier TCP accepted");
+                debug!(%peer, cc = %tune.congestion_control, "carrier TCP accepted");
             }
             let accepted = tokio::select! {
                 accepted = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)) => accepted,
@@ -332,6 +334,15 @@ where
                 }
                 FrameType::LaneClosed => outbox.lane_closed(frame.stream_id, frame.offset),
                 FrameType::LaneStalled => outbox.lane_stalled(frame.stream_id, frame.offset),
+                FrameType::Tune => outbox.tuned(&frame),
+                FrameType::Note => {
+                    let note = Note::parse(&frame.payload);
+                    if let (Some(app), Some(person), Some(note)) =
+                        (&sessions.app, owner.person(), note)
+                    {
+                        app.learn(&person, note);
+                    }
+                }
                 FrameType::Call => outbox.call_changed(frame.offset),
                 FrameType::WindowUpdate => {
                     if let Some(stream) = session.get(frame.stream_id) {
@@ -342,7 +353,7 @@ where
                     let sid = frame.stream_id;
                     let open = frame.parse_open().ok();
                     let opened = match &open {
-                        Some(open) => session.open(sid, open.limit, &config),
+                        Some(open) => session.open(sid, open.limit, open.purpose, &config),
                         None => Opened::Refused,
                     };
                     match (opened, open) {
@@ -358,12 +369,23 @@ where
                             } else {
                                 None
                             };
+                            let detours = match (&owner, &sessions.sisters) {
+                                (Owner::Sister, _) => Detours::OnlyNearby,
+                                (_, Some(sisters)) if sisters.count() > 0 => {
+                                    Detours::Through(DetourVia {
+                                        sisters: sisters.clone(),
+                                        session: session.clone(),
+                                    })
+                                }
+                                _ => Detours::None,
+                            };
                             let work = run_target_stream(
                                 stream,
                                 open.host,
                                 open.port,
                                 config.clone(),
                                 dns_cache.clone(),
+                                detours,
                             );
                             session.run(sid, async move {
                                 let _slot = slot;
@@ -420,7 +442,7 @@ where
                 }
                 FrameType::ExpressReq => {
                     let sid = frame.stream_id;
-                    match session.open(sid, frame.offset, &config) {
+                    match session.open(sid, frame.offset, Purpose::Ordinary, &config) {
                         Opened::New(stream) => {
                             let work = express::serve(
                                 stream,

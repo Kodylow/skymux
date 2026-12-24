@@ -8,8 +8,10 @@ use anyhow::Result;
 use bytes::Bytes;
 use skymux_proto::flow::{Received, RecvHalf, WindowTuner};
 use skymux_proto::session::{Outbox, SendHalf};
-use skymux_proto::{Frame, Network, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN};
+use skymux_proto::{Frame, Network, Purpose, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN};
 use tokio::sync::oneshot;
+
+use crate::tally::{Asking, Counter, Tally};
 
 #[derive(Debug)]
 pub enum StreamEvent {
@@ -24,8 +26,10 @@ pub enum StreamEvent {
 pub(crate) struct Stream {
     pub(crate) recv: RecvHalf,
     pub(crate) send: SendHalf,
-    /// Told whether the relay reached the destination.
+    /// Told `true` once the relay reached the destination, and `false` if it says that nothing was
+    /// sent there. Dropped when the stream ends otherwise, because then nobody knows.
     opened: Mutex<Option<oneshot::Sender<bool>>>,
+    asking: Mutex<Asking>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -47,6 +51,7 @@ pub(crate) struct StreamTable {
     pub(crate) outbox: Arc<Outbox>,
     /// The lowest round trip of any carrier of each network, which leaves out time spent in queues.
     min_rtt_ms: [AtomicU32; 2],
+    pub(crate) counter: Counter,
 }
 
 impl StreamTable {
@@ -56,6 +61,7 @@ impl StreamTable {
             next_id: AtomicU32::new(1),
             outbox,
             min_rtt_ms: [AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX)],
+            counter: Counter::default(),
         }
     }
 
@@ -72,6 +78,20 @@ impl StreamTable {
         self.min_rtt_ms[network as usize].store(u32::MAX, Ordering::Relaxed);
     }
 
+    pub(crate) fn main_rtt(&self) -> Option<Duration> {
+        let ms = self.min_rtt_ms[Network::Main as usize].load(Ordering::Relaxed);
+        (ms != u32::MAX).then(|| Duration::from_millis(ms.into()))
+    }
+
+    pub(crate) fn tally(&self) -> Option<Tally> {
+        // A stream holds `asking` while it counts, so let go of them all before reading the count.
+        let asked: Vec<_> = lock(&self.streams)
+            .values()
+            .filter_map(|s| lock(&s.asking).since())
+            .collect();
+        self.counter.read(&asked)
+    }
+
     /// Of the slower network, because a stream waits for what is on it.
     fn min_rtt(&self) -> Duration {
         let known = self.min_rtt_ms.iter().map(|ms| ms.load(Ordering::Relaxed));
@@ -80,9 +100,10 @@ impl StreamTable {
     }
 
     /// Opens a stream with the frame that `request` makes for its id. The receiver learns whether
-    /// the relay reached the destination.
+    /// the relay reached the destination, or nothing if the stream ends in another way.
     pub(crate) fn open(
         self: &Arc<Self>,
+        purpose: Purpose,
         request: impl FnOnce(u32) -> Frame,
     ) -> (MuxStream, oneshot::Receiver<bool>) {
         let id = self.next_id();
@@ -90,8 +111,11 @@ impl StreamTable {
         let window = DEFAULT_STREAM_WINDOW.into();
         let stream = Arc::new(Stream {
             recv: RecvHalf::new(window),
-            send: self.outbox.stream(id, window, Some(request(id))),
+            send: self
+                .outbox
+                .stream_for(purpose, id, window, Some(request(id))),
             opened: Mutex::new(Some(opened)),
+            asking: Mutex::new(Asking::No),
         });
         lock(&self.streams).insert(id, stream.clone());
         let stream = MuxStream {
@@ -99,6 +123,7 @@ impl StreamTable {
             stream,
             table: self.clone(),
             tuner: WindowTuner::default(),
+            max_window: u32::MAX,
             fin_sent: false,
             over: false,
         };
@@ -120,7 +145,7 @@ impl StreamTable {
     pub(crate) fn reset(&self, id: u32) {
         let stream = lock(&self.streams).remove(&id);
         if let Some(stream) = stream {
-            stream.set_opened(false);
+            lock(&stream.opened).take();
             stream.recv.reset();
             stream.send.close();
         }
@@ -140,6 +165,7 @@ pub struct MuxStream {
     stream: Arc<Stream>,
     table: Arc<StreamTable>,
     tuner: WindowTuner,
+    max_window: u32,
     fin_sent: bool,
     /// Nothing more to receive, and nothing to tell the relay.
     over: bool,
@@ -150,10 +176,31 @@ impl MuxStream {
         self.id
     }
 
+    /// How much may be on its way here, or have arrived without being received, to keep up with the
+    /// link.
+    pub fn wanted_window(&self) -> u32 {
+        self.tuner.target()
+    }
+
+    /// Keeps the window at `bytes` even if the link could fill more. A new stream has
+    /// [`DEFAULT_STREAM_WINDOW`], and no window ever shrinks.
+    pub fn limit_window(&mut self, bytes: u32) {
+        self.max_window = bytes;
+    }
+
+    /// Notes that whoever opened this waits for an answer from now on.
+    pub(crate) fn asks(&self) {
+        lock(&self.stream.asking).asks();
+    }
+
     pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<StreamEvent>> {
         // Asking for more tells the relay that the previous data was handled, so a caller that
         // stops asking pauses only this stream.
-        if let Some(limit) = self.stream.recv.update_due(self.tuner.target()) {
+        if let Some(limit) = self
+            .stream
+            .recv
+            .update_due(self.tuner.target().min(self.max_window))
+        {
             self.table.outbox.send(Frame::window_update(self.id, limit));
         }
         let event = std::task::ready!(self.stream.recv.poll_next(cx));
@@ -161,6 +208,7 @@ impl MuxStream {
             Received::Data(data) => {
                 let min_rtt = self.table.min_rtt();
                 self.tuner.consume(data.len(), min_rtt, Instant::now());
+                lock(&self.stream.asking).receives(data.len(), &self.table.counter);
                 StreamEvent::Data(data)
             }
             Received::Fin => {
@@ -169,6 +217,7 @@ impl MuxStream {
             }
             Received::Rst => {
                 self.over = true;
+                lock(&self.stream.asking).fails(&self.table.counter);
                 StreamEvent::Rst
             }
         }))
@@ -186,6 +235,7 @@ impl MuxStream {
 
     /// Sends data, waiting for room when the carriers or the relay have fallen behind.
     pub async fn send_data(&mut self, data: &[u8]) -> Result<()> {
+        self.asks();
         for chunk in data.chunks(MAX_CHUNK_LEN) {
             self.stream.send.ready().await;
             self.stream.send.write(Bytes::copy_from_slice(chunk))?;
@@ -225,5 +275,29 @@ impl Drop for MuxStream {
         // The relay keeps a stream until its destination is done or it hears this.
         self.send_rst();
         self.table.reset(self.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_a_refusal_says_that_nothing_was_sent() {
+        let table = Arc::new(StreamTable::new(Outbox::new(1 << 20, false)));
+        let open = || {
+            table.open(Purpose::Ordinary, |id| {
+                Frame::open(id, "site", 443, Purpose::Ordinary)
+            })
+        };
+
+        let (stream, reached) = open();
+        table.get(stream.stream_id()).unwrap().set_opened(false);
+        table.reset(stream.stream_id());
+        assert_eq!(reached.await, Ok(false));
+
+        let (_stream, reached) = open();
+        table.reset_all();
+        assert!(reached.await.is_err(), "a lost session says nothing");
     }
 }

@@ -163,12 +163,20 @@ public enum SkyMuxProviderMessage: Hashable {
     case savedPages
     /// Answered with the pages that are left.
     case removePage(String)
+    /// Write a saved page, or all that the person saved if there is no address, to
+    /// `SkyMuxSentPages.outgoing`. Answered with "sent" once it is there.
+    case sendPages(String?)
+    /// Add the pages in `SkyMuxSentPages.incoming`. Answered with `SkyMuxReceivedPages`.
+    case receivePages
     /// What SkyMux packs for a flight by itself.
     case packList
     /// JSON for `skymux_pack_change` in skymux.h. Answered with the list as it is then.
     case changePackList(String)
+    /// Start or stop sharing which way of sending was faster. Answered with "done".
+    case shareLearning(Bool)
 
     private static let removePrefix = "remove-page "
+    private static let sendPrefix = "send-pages "
     private static let changePrefix = "change-pack-list "
 
     public var text: String {
@@ -178,17 +186,26 @@ public enum SkyMuxProviderMessage: Hashable {
         case .speedCheck: return "speed-check"
         case .savedPages: return "saved-pages"
         case .removePage(let url): return Self.removePrefix + url
+        case .sendPages(let url): return Self.sendPrefix + (url ?? "")
+        case .receivePages: return "receive-pages"
         case .packList: return "pack-list"
         case .changePackList(let json): return Self.changePrefix + json
+        case .shareLearning(let share): return share ? "share-on" : "share-off"
         }
     }
 
     public init?(text: String) {
-        let plain: [SkyMuxProviderMessage] = [.status, .diagnostics, .speedCheck, .savedPages, .packList]
+        let plain: [SkyMuxProviderMessage] = [
+            .status, .diagnostics, .speedCheck, .savedPages, .receivePages, .packList,
+            .shareLearning(true), .shareLearning(false),
+        ]
         if let message = plain.first(where: { $0.text == text }) {
             self = message
         } else if text.hasPrefix(Self.removePrefix) {
             self = .removePage(String(text.dropFirst(Self.removePrefix.count)))
+        } else if text.hasPrefix(Self.sendPrefix) {
+            let url = String(text.dropFirst(Self.sendPrefix.count))
+            self = .sendPages(url.isEmpty ? nil : url)
         } else if text.hasPrefix(Self.changePrefix) {
             self = .changePackList(String(text.dropFirst(Self.changePrefix.count)))
         } else {

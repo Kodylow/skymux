@@ -14,7 +14,8 @@ use skymux_net::{
 };
 use skymux_proto::session::is_counted;
 use skymux_proto::{
-    read_frame, write_frame, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN, PROTO_MAGIC,
+    read_frame, write_frame, Frame, FrameType, Purpose, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN,
+    PROTO_MAGIC,
 };
 use skymux_relay::{run_relay, run_ws_relay, NoApp, RelayConfig};
 use std::net::SocketAddr;
@@ -253,7 +254,12 @@ async fn origin() -> Result<SocketAddr> {
 async fn open(wr: &mut Writer, sid: u32, origin: SocketAddr, mode: u8) -> Result<()> {
     write_frame(
         wr,
-        &Frame::open(sid, &origin.ip().to_string(), origin.port()),
+        &Frame::open(
+            sid,
+            &origin.ip().to_string(),
+            origin.port(),
+            Purpose::Ordinary,
+        ),
     )
     .await?;
     write_frame(wr, &Frame::data(sid, 0, Bytes::copy_from_slice(&[mode]))).await?;

@@ -1,8 +1,10 @@
 // Decides when a page may be loaded ahead: SkyMux is on, the connection is quiet, and guesses on
 // this site have been paying off. Also counts what it cost.
 //
+// Also decides when videos.js keeps videos from starting by themselves.
+//
 // Site names and addresses are kept in memory only (storage.session). What reaches the disk is the
-// two switches and today's totals.
+// three switches and today's totals.
 
 const STATUS_URL = "http://127.0.0.1:19840/status";
 const QUIET_MS = 1500; // Longer than a satellite round trip, or a reply on its way looks like silence.
@@ -15,20 +17,24 @@ const PAGE_LIMIT_BYTES = 8 * 1024 * 1024;
 const WRONG_GUESSES_ALLOWED = 4; // Pages in a row on one site where the guess was not opened.
 const REMEMBERED_PAGES = 300;
 
+const SLOW_MS = 200; // Round trip from which words are worth showing before the rest of a page.
+
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const now = () => Date.now();
 
-/** Bytes SkyMux has received since it started, or null while it is off. */
-async function received() {
+/** What SkyMux says about the connection, or null while it is off. */
+async function status() {
   try {
     const reply = await fetch(STATUS_URL, { cache: "no-store", signal: AbortSignal.timeout(1000) });
-    if (!reply.ok) return null;
-    const { bytes_rx, healthy_carriers } = await reply.json();
-    return healthy_carriers > 0 ? bytes_rx : null;
+    const state = reply.ok ? await reply.json() : null;
+    return state?.healthy_carriers > 0 ? state : null;
   } catch {
     return null;
   }
 }
+
+/** Bytes SkyMux has received since it started, or null while it is off. */
+const received = async () => (await status())?.bytes_rx ?? null;
 
 // One change at a time, so two messages can't overwrite each other's update.
 let queue = Promise.resolve();
@@ -60,7 +66,7 @@ function changeSession(change) {
 }
 
 async function settings() {
-  const saved = await chrome.storage.local.get({ on: true, offSites: [], totals: null });
+  const saved = await chrome.storage.local.get({ on: true, wordsFirst: true, holdVideos: true, offSites: [], totals: null });
   const day = new Date().toDateString();
   if (saved.totals?.day !== day) saved.totals = { day, loaded: 0, opened: 0, bytes: 0 };
   return saved;
@@ -76,6 +82,32 @@ function count(change) {
 
 const withoutHash = (url) => url.split("#")[0];
 const siteOf = (url) => new URL(url).host;
+
+/** Adds, updates or removes a script that has to be there before a page starts. */
+async function keepScript(script, wanted) {
+  const [registered] = await chrome.scripting.getRegisteredContentScripts({ ids: [script.id] });
+  if (wanted) await chrome.scripting[registered ? "updateContentScripts" : "registerContentScripts"]([script]);
+  else if (registered) await chrome.scripting.unregisterContentScripts({ ids: [script.id] });
+}
+
+/** Chooses what runs on the pages opened from now on, while SkyMux is on. */
+function updateScripts() {
+  return oneAtATime(async () => {
+    const { wordsFirst, holdVideos, offSites } = await settings();
+    const skymux = await status();
+    const everywhere = {
+      matches: ["https://*/*"],
+      excludeMatches: offSites.map((site) => `https://${site}/*`),
+      runAt: "document_start",
+      persistAcrossSessions: false,
+    };
+    const videos = { ...everywhere, id: "videos", js: ["videos.js"], allFrames: true, world: "MAIN" };
+    await keepScript(videos, holdVideos && skymux !== null);
+    const words = { ...everywhere, id: "words", js: ["words.js"] };
+    await keepScript(words, wordsFirst && skymux?.avg_rtt_ms >= SLOW_MS);
+  });
+}
+updateScripts();
 
 const ports = new Set();
 /** Pages loading ahead right now, oldest first. */
@@ -189,7 +221,10 @@ chrome.runtime.onConnect.addListener((port) => {
   ports.add(port);
   const { tab, url } = port.sender;
   port.onMessage.addListener(async (message) => {
-    if (message.arrived) await arrived(tab.id, withoutHash(url));
+    if (message.arrived) {
+      await arrived(tab.id, withoutHash(url));
+      updateScripts();
+    }
     if (message.guess) guess(port, message.guess);
     if (message.hover) hover(port, message.hover);
     if (message.swapsPages) {
@@ -229,7 +264,9 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 
 // Turning it off stops what is loading, not only what would come next.
 chrome.storage.onChanged.addListener(async (changes, area) => {
-  if (area !== "local" || !(changes.on || changes.offSites)) return;
+  if (area !== "local") return;
+  if (changes.wordsFirst || changes.holdVideos || changes.offSites) updateScripts();
+  if (!(changes.on || changes.offSites)) return;
   for (const port of ports) {
     if (await allowed(siteOf(port.sender.url))) continue;
     for (const page of loading) if (page.port === port) loading.delete(page);

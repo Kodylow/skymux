@@ -16,6 +16,7 @@ use crate::activity::{Activity, Demand};
 use crate::config::{validate_ws_transport_security, PoolConfig};
 use crate::stream::StreamTable;
 
+use super::addrs::{Relay, RelayAddrs};
 use super::extra::EXTRA_CARRIERS;
 use super::failure::LastFailure;
 use super::state::{random_session, CarrierPool};
@@ -68,7 +69,16 @@ impl CarrierPool {
         let stalled = (0..config.num_carriers + EXTRA_CARRIERS)
             .map(|_| Notify::new())
             .collect();
+        let main_addrs = match &config.relay_addr_file {
+            Some(file) => RelayAddrs::saved_in(file.clone(), config.relay_addr.clone()),
+            None => RelayAddrs::default(),
+        };
+        let home = Relay::new(&config.relay_addr, main_addrs);
         let pool = Arc::new(Self {
+            relay: std::sync::Mutex::new(home.clone()),
+            home,
+            sisters: watch::Sender::new(Vec::new()),
+            prepared: std::sync::Mutex::default(),
             config,
             tls_config,
             server_name,
@@ -99,14 +109,17 @@ impl CarrierPool {
             network_epoch: watch::Sender::new(0),
             heartbeat_wake: Notify::new(),
             stalled,
-            known_addrs: Default::default(),
+            small_packets: AtomicBool::new(false),
+            last_awake: std::sync::Mutex::new(SystemTime::now()),
             demand: Demand::new(),
             extra: watch::Sender::new(None),
             extra_used: AtomicU64::new(0),
             extra_epoch: watch::Sender::new(0),
             extra_limit: AtomicU64::new(0),
+            lessons: watch::Sender::default(),
             last_failure: LastFailure::default(),
             accepted: AtomicBool::new(false),
+            was_accepted: AtomicBool::new(false),
             activity: Arc::new(Activity::new()),
             events: Mutex::new(VecDeque::with_capacity(256)),
             ab_probes: Mutex::new(VecDeque::with_capacity(32)),
@@ -123,6 +136,13 @@ impl CarrierPool {
             let (p, idx) = (pool.clone(), pool.config.num_carriers + idx);
             tokio::spawn(async move {
                 p.maintain_extra_carrier(idx).await;
+            });
+        }
+
+        if pool.config.sister_of.is_none() {
+            let p_route = pool.clone();
+            tokio::spawn(async move {
+                p_route.stay_with_nearest_relay().await;
             });
         }
 

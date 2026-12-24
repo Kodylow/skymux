@@ -1,6 +1,5 @@
 //! The path for calls that the relay offers, kept in step with the network the device is on.
 
-use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::sync::PoisonError;
 
@@ -13,7 +12,7 @@ use crate::calls::{CallFlow, CallLink};
 impl CarrierPool {
     /// The relay offers to carry calls.
     pub(super) async fn use_call_path(&self, path: CallPath) {
-        let Some(relay) = self.relay_addr().await else {
+        let Some(relay) = self.relay().addrs(Network::Main).first() else {
             return;
         };
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
@@ -33,23 +32,26 @@ impl CarrierPool {
         self.calls_moved.store(true, Ordering::Relaxed);
     }
 
+    /// Forgets the path, because its relay is no longer in use.
+    pub(super) fn drop_call_path(&self) {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, link)) = calls.path.take() {
+            link.stop();
+        }
+    }
+
     /// Offers calls the path on a new network, now that the relay has been reached from there.
     pub(super) async fn resume_calls(&self) {
         if !self.calls_moved.swap(false, Ordering::Relaxed) {
             return;
         }
-        let Some(relay) = self.relay_addr().await else {
+        let Some(relay) = self.relay().addrs(Network::Main).first() else {
             return;
         };
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((path, link)) = &mut calls.path {
             link.move_to(relay, path.port);
         }
-    }
-
-    async fn relay_addr(&self) -> Option<SocketAddr> {
-        let main = &self.known_addrs[Network::Main as usize];
-        main.lock().await.addrs.first().copied()
     }
 
     /// A place for an app's UDP socket on the relay's path for calls. `None` if the relay has none

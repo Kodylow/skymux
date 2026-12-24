@@ -11,14 +11,15 @@ use crate::origin::EdgeUpstream;
 use crate::owner::Owner;
 use crate::pairing::PairingCodeStore;
 use crate::session::Sessions;
+use crate::sisters::Sisters;
 use crate::trusted_proxy::forwarded_for;
 use crate::ws_io::WsIo;
-use anyhow::Result;
+use anyhow::{bail, Result};
 use serde::Serialize;
 use skymux_net::{constant_time_eq, tune_tcp_stream, Head, HostCongestionControl};
 use skymux_proto::api::{
-    ClaimCode, ClaimRefused, Health, PairedDevice, CLAIM_CODE_PATH, HEALTH_PATH, ISSUE_CODE_PATH,
-    RELAY_SERVICE, SEALED_HEADER, TUNNEL_PATH,
+    ClaimCode, ClaimRefused, Health, PairedDevice, CLAIM_CODE_PATH, FROM_SISTER_HEADER,
+    HEALTH_PATH, ISSUE_CODE_PATH, RELAY_SERVICE, SEALED_HEADER, SISTERS_HEADER, TUNNEL_PATH,
 };
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Once};
@@ -113,13 +114,22 @@ pub async fn run_ws_relay(
     } else {
         config.dns_cache_ttl_secs
     };
-    let max_connections = config.effective_max_connections();
+    let max_connections = config.connection_limit();
     let conn_sem = Arc::new(Semaphore::new(max_connections));
     info!(
         listen = %config.listen_addr,
         zero_knowledge = config.zero_knowledge,
         "SkyMux WebSocket relay listening"
     );
+    let mut sessions = Sessions::new(&config, Some(app.clone())).await?;
+    sessions.sisters = match &config.sister_key {
+        Some(key) => Some(Sisters::start(&config, key)?),
+        None if config.sisters.is_empty() => None,
+        None => bail!("relays in other places need a key that all of them share"),
+    };
+    let sessions = Arc::new(sessions);
+    let teaching = sessions.clone();
+    tokio::spawn(async move { teaching.teach_all().await });
     let relay = Arc::new(WsRelay {
         app,
         device_tokens: DeviceTokens::from_env(&auth_token),
@@ -132,7 +142,7 @@ pub async fn run_ws_relay(
             dns_ttl,
             config.effective_dns_cache_max_entries(),
         )),
-        sessions: Arc::new(Sessions::new(&config).await?),
+        sessions,
         congestion_control: report_congestion_control(true),
         config: Arc::new(config),
     });
@@ -159,7 +169,7 @@ pub async fn run_ws_relay(
 
 impl WsRelay {
     async fn serve(&self, mut tcp: TcpStream, peer: SocketAddr) {
-        let _ = tune_tcp_stream(&tcp, self.config.mss);
+        let _ = tune_tcp_stream(&tcp);
         let Some(head) = peek_http_head(&tcp, Duration::from_secs(5)).await else {
             return;
         };
@@ -191,6 +201,26 @@ impl WsRelay {
         answer.write(&mut tcp, is_head).await;
     }
 
+    /// A relay with the sister key connected from `peer_ip`, and says where it can be reached.
+    fn meet_sister(&self, address: &str, peer_ip: IpAddr) {
+        let sisters = self.sessions.sisters.as_ref();
+        if let Some(sisters) = sisters.filter(|_| !address.is_empty()) {
+            if let Err(error) = sisters.add(address, &peer_ip.to_string()) {
+                warn!(%error, %peer_ip, "can't connect back to a sister relay");
+            }
+        }
+    }
+
+    fn is_sister(&self, token: &str) -> bool {
+        let key = self.config.sister_key.as_ref();
+        key.is_some_and(|key| constant_time_eq(token.as_bytes(), key.as_str().as_bytes()))
+    }
+
+    fn sister_names(&self) -> Option<HeaderValue> {
+        let names = self.sessions.sisters.as_ref()?.names()?;
+        HeaderValue::from_str(&names).ok()
+    }
+
     fn is_operator(&self, authorization: &str) -> bool {
         authorization
             .strip_prefix("Bearer ")
@@ -207,7 +237,8 @@ impl WsRelay {
 
     async fn serve_tunnel(&self, tcp: TcpStream, peer: SocketAddr, peer_ip: IpAddr, token: String) {
         let is_ours = self.is_ours(&format!("Bearer {token}"));
-        let (guest, refusal) = if is_ours || token.is_empty() {
+        let from_sister = self.is_sister(&token);
+        let (guest, refusal) = if is_ours || from_sister || token.is_empty() {
             (None, StatusCode::UNAUTHORIZED)
         } else {
             match self.app.admit(peer_ip, &token).await {
@@ -227,10 +258,19 @@ impl WsRelay {
                 .get("authorization")
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
-            if is_guest || self.is_ours(authorization) {
+            if is_guest || from_sister || self.is_ours(authorization) {
                 if self.config.sealed_express.is_some() {
                     resp.headers_mut()
                         .insert(SEALED_HEADER, HeaderValue::from_static("1"));
+                }
+                if from_sister {
+                    let address = req.headers().get(FROM_SISTER_HEADER);
+                    let address = address.and_then(|a| a.to_str().ok());
+                    self.meet_sister(address.unwrap_or_default(), peer_ip);
+                }
+                // A pass is only known here, so its holder has to stay.
+                if let Some(named) = self.sister_names().filter(|_| !is_guest) {
+                    resp.headers_mut().insert(SISTERS_HEADER, named);
                 }
                 return Ok(resp);
             }
@@ -260,6 +300,11 @@ impl WsRelay {
                 }
                 return;
             }
+        };
+        let device = if from_sister {
+            Some(Owner::Sister)
+        } else {
+            device
         };
         let (guest_id, ended) = guest.map(|Guest { id, ended }| (id, ended)).unzip();
         let carrier = handle_carrier(

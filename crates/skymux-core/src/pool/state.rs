@@ -7,9 +7,11 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
+use bytes::Bytes;
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
+use skymux_net::PacketSize;
 use skymux_proto::calls::CallPath;
 use skymux_proto::Network;
 use tokio::sync::{watch, Mutex, Notify, RwLock};
@@ -24,8 +26,9 @@ use crate::metrics::{AbProbeRun, DiagnosticEvent};
 use crate::redaction::scrub_endpoint_identifiers;
 use crate::stream::StreamTable;
 
-use super::addrs::KnownAddrs;
+use super::addrs::Relay;
 use super::failure::LastFailure;
+use super::link::Link;
 
 #[derive(Default)]
 pub(super) struct Calls {
@@ -38,6 +41,14 @@ pub struct CarrierPool {
     pub(super) config: PoolConfig,
     pub(super) tls_config: Option<Arc<ClientConfig>>,
     pub(super) server_name: ServerName<'static>,
+    /// The relay that this pool was set up with.
+    pub(super) home: Relay,
+    /// The relay in use: `home`, or a sister that is nearer.
+    pub(super) relay: std::sync::Mutex<Relay>,
+    /// The relays that the configured one named.
+    pub(super) sisters: watch::Sender<Vec<Arc<str>>>,
+    /// Tunnels to the relay in use that wait for a carrier.
+    pub(super) prepared: std::sync::Mutex<Vec<Link>>,
     pub(super) carriers: Arc<RwLock<HashMap<usize, Arc<Carrier>>>>,
     pub(super) rr: AtomicU64,
     pub(super) total_streams_opened: AtomicU64,
@@ -79,8 +90,10 @@ pub struct CarrierPool {
     pub(super) heartbeat_wake: Notify,
     /// Signalled per carrier slot when its carrier goes quiet for too long.
     pub(super) stalled: Vec<Notify>,
-    /// One for each network.
-    pub(super) known_addrs: [Mutex<KnownAddrs>; 2],
+    /// The main network loses large packets, so new connections stay below that size.
+    pub(super) small_packets: AtomicBool,
+    /// When the watchdog last looked at the time of day, which goes on while the device sleeps.
+    pub(super) last_awake: std::sync::Mutex<SystemTime>,
     pub(super) demand: Demand,
     pub(super) extra: watch::Sender<Option<ExtraNetwork>>,
     /// Bytes the extra network has carried.
@@ -89,9 +102,13 @@ pub struct CarrierPool {
     pub(super) extra_epoch: watch::Sender<u64>,
     /// Where `extra_used` turns the extra network off.
     pub(super) extra_limit: AtomicU64,
+    /// The newest one from the relay. Empty before the first.
+    pub(super) lessons: watch::Sender<Bytes>,
     pub(super) last_failure: LastFailure,
     /// The relay has answered a ping since the pool started or the network changed.
     pub(super) accepted: AtomicBool,
+    /// It has done so on any network, so it won't reject the pass now.
+    pub(super) was_accepted: AtomicBool,
     pub(super) activity: Arc<Activity>,
     pub(super) events: Mutex<VecDeque<DiagnosticEvent>>,
     pub(super) ab_probes: Mutex<VecDeque<AbProbeRun>>,
@@ -113,8 +130,33 @@ impl CarrierPool {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The relay forgot `lost`. Nobody knows what became of its streams, so they end here too.
-    pub(super) async fn start_new_session(&self, lost: [u8; 16]) {
+    pub(super) fn relay(&self) -> Relay {
+        self.relay
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// A tunnel that was opened ahead with packets of this size.
+    pub(super) fn take_prepared(&self, packets: PacketSize) -> Option<Link> {
+        let mut prepared = self
+            .prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let which = prepared.iter().position(|link| link.packets == packets)?;
+        Some(prepared.swap_remove(which))
+    }
+
+    pub(super) fn drop_prepared(&self) {
+        self.prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// The relay forgot `lost`, or must have by now. Nobody knows what became of its streams, so they
+    /// end here too.
+    pub(super) async fn start_new_session(&self, lost: [u8; 16], why: &str) {
         let Ok(new) = random_session() else { return };
         {
             let mut session = self
@@ -130,8 +172,8 @@ impl CarrierPool {
         }
         self.streams.reset_all();
         self.streams.outbox.repeat_call();
-        self.record_event("session_lost", None, "the relay restarted")
-            .await;
+        self.streams.outbox.repeat_tuning();
+        self.record_event("session_lost", None, why).await;
     }
 
     /// Which network the carrier in slot `idx` uses. The slots after the usual ones are for the
@@ -234,6 +276,7 @@ impl CarrierPool {
 
     /// The relay answered a ping, so it is reachable and accepts this device.
     pub(super) fn relay_answered(&self) {
+        self.was_accepted.store(true, Ordering::Relaxed);
         if self.last_failure.clear() || !self.accepted.swap(true, Ordering::Relaxed) {
             self.redial_now();
         }
@@ -242,9 +285,5 @@ impl CarrierPool {
     /// Cut reconnect waits short, down to their floor.
     pub(super) fn redial_now(&self) {
         self.redial.send_modify(|n| *n += 1);
-    }
-
-    pub(super) async fn forget_relay_addrs(&self, network: Network) {
-        *self.known_addrs[network as usize].lock().await = KnownAddrs::default();
     }
 }

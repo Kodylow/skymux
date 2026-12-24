@@ -35,10 +35,11 @@ use tokio::time::Instant;
 use self::lanes::Lanes;
 use self::link::{Acked, Lane, ACK_DELAY};
 use self::networks::Networks;
-use self::schedule::{Opening, OutStream, State, ANSWER_BYTES};
+use self::schedule::{Kind, Opening, OutStream, State};
 use crate::flow::ByteQueue;
-use crate::frame::{Arrival, Frame, FrameType, Network, HEADER_LEN};
+use crate::frame::{Arrival, Frame, FrameType, Network, Purpose, HEADER_LEN};
 use crate::slots::{Key, Slots};
+use crate::tuning::Changes;
 
 /// Bytes a stream may keep waiting for a carrier. More would only sit in memory.
 const MAX_QUEUED: usize = 256 * 1024;
@@ -71,6 +72,9 @@ pub fn is_counted(frame_type: FrameType) -> bool {
             | Padding
             | Call
             | CallPath
+            | Tune
+            | Lesson
+            | Note
     )
 }
 
@@ -95,10 +99,13 @@ impl Outbox {
                 lost: VecDeque::new(),
                 eager: VecDeque::new(),
                 ready: Default::default(),
+                page_at: None,
+                held_since: None,
                 networks: Networks::new(started),
                 memory: 0,
                 rescued: 0,
                 call_changes: 0,
+                tuned: Default::default(),
             }),
             max_memory,
             fair: !pages_first,
@@ -194,6 +201,36 @@ impl Outbox {
         if changes > st.call_changes {
             st.call_changes = changes;
             st.main_link().set_call(changes % 2 == 1);
+            // More may go out than before.
+            st.wake(1);
+        }
+    }
+
+    /// Works with other numbers from now on, and tells the other end to do the same.
+    pub fn tune(&self, changes: Changes) {
+        let mut st = self.lock();
+        st.tuned = (st.tuned.0 + 1, changes);
+        st.apply_tuning();
+        st.tell_of_tuning();
+    }
+
+    /// Repeats the numbers, for a relay that knows nothing of the session so far.
+    pub fn repeat_tuning(&self) {
+        let mut st = self.lock();
+        if st.tuned.0 > 0 {
+            st.tell_of_tuning();
+        }
+    }
+
+    /// The other end sent [`FrameType::Tune`]. Ignores one that is not valid.
+    pub fn tuned(&self, frame: &Frame) {
+        let Ok(changes) = serde_json::from_slice(&frame.payload) else {
+            return;
+        };
+        let mut st = self.lock();
+        if frame.offset > st.tuned.0 {
+            st.tuned = (frame.offset, changes);
+            st.apply_tuning();
             // More may go out than before.
             st.wake(1);
         }
@@ -330,6 +367,32 @@ impl Outbox {
 
     /// Adds a stream. `open` is sent ahead of it on every carrier it uses.
     pub fn stream(self: &Arc<Self>, id: u32, limit: u64, open: Option<Frame>) -> SendHalf {
+        self.add_stream(id, limit, open, Kind::Ordinary)
+    }
+
+    /// The same for a stream that may be one nobody waits for. Those use only what is left over, and
+    /// stop while a page loads.
+    pub fn stream_for(
+        self: &Arc<Self>,
+        purpose: Purpose,
+        id: u32,
+        limit: u64,
+        open: Option<Frame>,
+    ) -> SendHalf {
+        let kind = match purpose {
+            Purpose::Ordinary => Kind::Ordinary,
+            Purpose::Background => Kind::Background,
+        };
+        self.add_stream(id, limit, open, kind)
+    }
+
+    fn add_stream(
+        self: &Arc<Self>,
+        id: u32,
+        limit: u64,
+        open: Option<Frame>,
+        kind: Kind,
+    ) -> SendHalf {
         let mut st = self.lock();
         let changed = Arc::<Notify>::default();
         let eager = open.is_some();
@@ -347,13 +410,16 @@ impl Outbox {
             in_flight: 0,
             closed: false,
             recent: 0,
-            // Whoever opens a stream sends requests, and has the slower way to send.
-            repeats: if eager { 0 } else { ANSWER_BYTES },
-            is_page: false,
+            // Whoever opens a stream sends the requests.
+            answers: !eager && kind != Kind::Background,
+            kind,
             last_sent: Instant::now(),
             scheduled: false,
             changed: changed.clone(),
         });
+        if kind != Kind::Background {
+            st.page_at = Some(Instant::now());
+        }
         if eager {
             st.schedule(key);
         }
@@ -378,7 +444,7 @@ impl SendHalf {
     /// Says that everything on this stream is one page someone waits for, however long it is.
     pub fn mark_as_page(&self) {
         if let Some(stream) = self.outbox.lock().streams.get_mut(self.key) {
-            stream.is_page = true;
+            stream.kind = Kind::Page;
         }
     }
 

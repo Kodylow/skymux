@@ -516,6 +516,7 @@ public final class SkyMuxCredentialStore {
     static let keyPreviousServerName = "previous_server_name"
     static let keyPreviousSpkiPin = "previous_relay_spki_pin_sha256"
     static let keyLastTrip = "last_trip"
+    static let keySharesLearning = "shares_learning"
     public static let keyTunnelFailureCode = "tunnel_failure_code"
     public static let keyTunnelFailureDetail = "tunnel_failure_detail"
 
@@ -580,6 +581,16 @@ public final class SkyMuxCredentialStore {
 
     public func setEdgeEnabled(_ enabled: Bool) {
         defaults.set(enabled, forKey: Self.keyEdgeEnabled)
+    }
+
+    /// Whether SkyMux may compare ways of sending and tell the server which was faster. `nil` until
+    /// this person has chosen.
+    public func sharesLearning() -> Bool? {
+        defaults.object(forKey: Self.keySharesLearning) as? Bool
+    }
+
+    public func setSharesLearning(_ shares: Bool) {
+        defaults.set(shares, forKey: Self.keySharesLearning)
     }
 
     /// The chosen mode. Falls back to Direct Mode whenever no relay is saved.

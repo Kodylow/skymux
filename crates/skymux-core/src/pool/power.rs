@@ -1,6 +1,8 @@
 //! Reaction to device network and power changes.
 
 use std::sync::atomic::Ordering;
+use std::sync::PoisonError;
+use std::time::{Duration, SystemTime};
 
 use skymux_proto::Network;
 
@@ -46,7 +48,10 @@ impl CarrierPool {
     /// bound to a network that is gone only fail after long timeouts.
     pub async fn network_changed(&self, sockets_lost: bool) {
         if sockets_lost {
-            self.forget_relay_addrs(Network::Main).await;
+            self.home.addrs(Network::Main).forget();
+            self.relay().addrs(Network::Main).forget();
+            self.drop_prepared();
+            self.small_packets.store(false, Ordering::Relaxed);
             self.last_failure.clear();
             self.streams.forget_rtt(Network::Main);
             self.accepted.store(false, Ordering::Relaxed);
@@ -63,12 +68,43 @@ impl CarrierPool {
     }
 }
 
+/// The relay drops a connection it hasn't heard from for 90 seconds.
+const CONNECTIONS_LAST: Duration = Duration::from_secs(90);
+/// It keeps the streams for a minute more.
+const SESSION_LASTS: Duration = Duration::from_secs(150);
+
+impl CarrierPool {
+    /// Replace every carrier if the device slept until just now, for so long that the relay gave up
+    /// on them. Trying them first would cost seconds. The clock that timers use stops during sleep,
+    /// but the time of day goes on.
+    pub(super) async fn start_over_if_slept(&self) {
+        let slept = {
+            let mut last = self
+                .last_awake
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let now = SystemTime::now();
+            now.duration_since(std::mem::replace(&mut *last, now))
+                .unwrap_or_default()
+        };
+        if slept < CONNECTIONS_LAST {
+            return;
+        }
+        if slept >= SESSION_LASTS {
+            self.start_new_session(self.session(), "the device slept")
+                .await;
+        }
+        self.record_event("woke", None, "replacing every carrier after a long sleep")
+            .await;
+        self.network_changed(true).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
-    use std::time::Duration;
 
     /// Accepts WebSocket carriers and counts them, holding each one open.
     async fn counting_relay() -> (String, Arc<AtomicU64>) {
@@ -118,6 +154,32 @@ mod tests {
 
         pool.handle_device_event(DeviceEvent::NetworkChanged).await;
         assert_eq!(pool.metrics().await.live_carriers, 0);
+        wait_until("all carriers reconnect", || {
+            accepted.load(Ordering::SeqCst) == 6
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_page_opened_after_a_long_sleep_finds_new_carriers() {
+        let (relay_addr, accepted) = counting_relay().await;
+        let mut config = crate::PoolConfig::default();
+        config.relay_addr = relay_addr;
+        config.num_carriers = 3;
+        config.optimistic_open = true;
+        let pool = CarrierPool::start_ws(config).unwrap();
+        wait_until("all carriers connect", || {
+            accepted.load(Ordering::SeqCst) == 3
+        })
+        .await;
+        let session = pool.session();
+        let _before = pool.open_stream("a.example", 443).await.unwrap();
+        *pool.last_awake.lock().unwrap() -= Duration::from_secs(600);
+
+        let _after = pool.open_stream("b.example", 443).await.unwrap();
+        // The relay has forgotten the first stream by then, so only the second goes on.
+        assert_eq!(pool.streams.count().0, 1);
+        assert_ne!(pool.session(), session);
         wait_until("all carriers reconnect", || {
             accepted.load(Ordering::SeqCst) == 6
         })

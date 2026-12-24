@@ -4,6 +4,7 @@ pub mod billing;
 mod clock;
 mod db;
 mod downloads;
+pub mod learning;
 mod passes;
 mod public_tls;
 mod reports;

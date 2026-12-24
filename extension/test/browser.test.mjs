@@ -13,7 +13,27 @@ const HOME = story(
     headline("/third-story", "A third story further down", 24) +
     `<p><a id="small" href="/small-link">a small link in the text</a></p>`,
 );
+const SLOW = 2500;
+const slow = (type, body) => ({ body, wait: SLOW, headers: { "content-type": type } });
+const long = (head) =>
+  `<!doctype html><html><head><title>Long</title>${head}</head><body><nav><p>${"A menu nobody came for. ".repeat(5)}</p></nav>` +
+  `<h1>Long story</h1><p id="first">${"What the story says. ".repeat(20)}</p></body></html>`;
+const STRICT = "default-src 'none'; script-src 'self'; style-src 'self'; require-trusted-types-for 'script'";
 const PAGES = {
+  "/style": { body: long(`<link rel="stylesheet" href="/slow.css">`), headers: { vary: "Accept" } },
+  "/script": {
+    body: long(`<script src="/slow.js"></script><link rel="stylesheet" href="/slow.css">`).replaceAll(/(<\/?)p\b/g, "$1div"),
+    headers: { vary: "Cookie", "set-cookie": "seen=1" },
+  },
+  "/both": { body: long(`<link rel="stylesheet" href="/slow.css"><script src="/slow.js"></script>`), headers: { "content-security-policy": STRICT } },
+  "/frame": long(`<script src="/adds-frame.js"></script><link rel="stylesheet" href="/slow.css">`),
+  "/adds-frame.js": {
+    body: `if (document.body) document.body.append(Object.assign(document.createElement("iframe"), { src: "/framed" }));`,
+    headers: { "content-type": "text/javascript" },
+  },
+  "/framed": story("Framed"),
+  "/slow.css": slow("text/css", "#first { color: rgb(1, 2, 3) }"),
+  "/slow.js": slow("text/javascript", "document.documentElement.dataset.styles = document.styleSheets.length"),
   "/": HOME,
   "/strict": { body: HOME, headers: { "content-security-policy": "default-src 'none'; script-src 'self'" } },
   "/form": HOME + "<input type=password>",
@@ -23,6 +43,32 @@ const PAGES = {
   "/third-story": story("Third story"),
   "/small-link": { body: story("Small link"), wait: 1500 },
 };
+
+// Two frames of 16 by 16 pixels.
+const VIDEO = Buffer.from("GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAITEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggEeTbuMU6uEHFO7a1OsggH97AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjAuMTYuMTAwV0GNTGF2ZjYwLjE2LjEwMESJiECPQAAAAAAAFlSua8GuAQAAAAAAADjXgQFzxYi4r8fioXwiEpyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhB3NZQDgibCBELqBEJqBAhJUw2f8c3OgY8CAZ8iaRaOHRU5DT0RFUkSHjUxhdmY2MC4xNi4xMDBzc9ZjwItjxYi4r8fioXwiEmfIoUWjh0VOQ09ERVJEh5RMYXZjNjAuMzEuMTAyIGxpYnZweGfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDEuMDAwMDAwMDAwAB9DtnXZ54EAo72BAACA8AIAnQEqEAAQAABHCIWFiIWEiAICAnWqA/gD+gINTRgA/v1u8//jmTcwxP+Obf/xYTwOKMj/8VEAo5WBAfQAsQEAARAQABgAGFgv9AAIAAAcU7trkbuPs4EAt4r3gQHxggGf8IED", "base64");
+Object.assign(PAGES, {
+  "/clip.webm": VIDEO,
+  "/whole.webm": VIDEO,
+  "/videos": `<!doctype html><title>Videos</title>
+    <video id="tag" autoplay muted poster="/p.png" src="/clip.webm?tag" width="200" height="100"></video>
+    <video id="script" muted width="200" height="100" poster="/p.png"></video>
+    <video id="live" autoplay muted width="200" height="100"></video>
+    <video id="whole" muted width="200" height="100"></video>
+    <script>
+      const clip = document.querySelector("#script");
+      clip.src = "/clip.webm?script";
+      clip.play().catch((error) => (clip.title = error.name));
+      const canvas = document.createElement("canvas");
+      const drawing = canvas.getContext("2d");
+      setInterval(() => drawing.fillRect(0, 0, 9, 9), 50);
+      document.addEventListener("DOMContentLoaded", () => (document.querySelector("#live").srcObject = canvas.captureStream()));
+      fetch("/whole.webm").then((answer) => answer.blob()).then((blob) => {
+        const whole = document.querySelector("#whole");
+        whole.src = URL.createObjectURL(blob);
+        URL.revokeObjectURL(whole.src);
+      });
+    </script>`,
+});
 
 const options = { skip: !chromePath() && "set CHROME to a Chromium that accepts --load-extension", timeout: 60_000 };
 const test = (name, run) =>
@@ -86,6 +132,30 @@ describe("in Chromium", { concurrency: 3 }, () => {
     assert.equal(browser.early().length, settled);
   });
 
+  test("keeps silent videos from loading until they are pressed, and only while SkyMux is on", async (browser) => {
+    const clips = () => browser.requests.filter(({ path }) => path.startsWith("/clip.webm")).map(({ path }) => path);
+    const isHeld = "chrome.scripting.getRegisteredContentScripts({ ids: ['words'] }).then((scripts) => scripts.length)";
+    await until(() => browser.inWorker(isHeld), "the script to be ready");
+    await browser.open("/videos");
+    await until(() => browser.evaluate("document.querySelector('#script')?.title === 'NotAllowedError'"), "the refusal");
+    await sleep(500);
+    assert.deepEqual(clips(), []);
+    // As for a camera or a call, which arrives anyway.
+    await until(() => browser.evaluate("(({ paused, controls }) => !paused && !controls)(document.querySelector('#live'))"), "the live picture");
+
+    await browser.press("#whole");
+    await until(() => browser.evaluate("document.querySelector('#whole').played.length > 0"), "the file whose address is gone");
+    await browser.press("#script");
+    await until(() => browser.evaluate("document.querySelector('#script').played.length > 0"), "the pressed video");
+    assert.deepEqual([...new Set(clips())], ["/clip.webm?script"]);
+
+    browser.skymux.on = false;
+    await browser.open("/form");
+    await until(async () => !(await browser.inWorker(isHeld)), "the script to be gone");
+    await browser.open("/videos");
+    await until(() => clips().includes("/clip.webm?tag"), "the video that starts by itself");
+  });
+
   test("loads the link under the pointer, and leaves pages with a password box alone", async (browser) => {
     const pointAt = "document.querySelector('#small').dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))";
     await browser.open("/form");
@@ -122,5 +192,51 @@ describe("in Chromium", { concurrency: 3 }, () => {
     await until(() => browser.early().length > before, "a guess on the page that swaps itself");
     await browser.click('a[href="/third-story"]');
     await until(() => browser.inWorker("chrome.storage.session.get('swaps').then(({ swaps }) => swaps?.['news.test'])"), "the site to be noticed");
+  });
+
+  const isDone = "document.readyState === 'complete' && performance.getEntriesByName('first-contentful-paint').length > 0";
+  const firstText = "performance.getEntriesByName('first-contentful-paint')[0].startTime";
+  const wordsAreOn = (browser) => browser.inWorker("chrome.scripting.getRegisteredContentScripts({ ids: ['words'] }).then((all) => all.length)");
+
+  test("shows the words before styles and scripts on a slow connection, then the untouched page", async (browser) => {
+    await browser.open("/");
+    await until(() => wordsAreOn(browser), "words first to be on");
+    for (const path of ["/style", "/script", "/both", "/frame"]) {
+      browser.requests.length = 0;
+      await browser.open(path);
+      await until(() => browser.evaluate(`location.pathname === "${path}" && ${isDone}`), path);
+      await sleep(300);
+      const text = await browser.evaluate(firstText);
+      assert.ok(text < SLOW / 2, `${path}: first text after ${text} ms`);
+      const page = await browser.evaluate(`({
+        parts: [...document.documentElement.children].map((part) => part.localName).join(),
+        color: getComputedStyle(document.querySelector("#first")).color,
+        text: document.body.innerText.length,
+      })`);
+      assert.deepEqual({ ...page, text: page.text > 400 }, { parts: "head,body", color: "rgb(1, 2, 3)", text: true });
+      const asked = browser.requests.map((request) => request.path);
+      assert.deepEqual(asked, [...new Set(asked)], `${path} and its files asked for once`);
+      if (path === "/both") {
+        assert.equal(await browser.evaluate("document.documentElement.dataset.styles"), "1", "the script ran after the styles");
+      }
+      if (path === "/frame") assert.ok(asked.includes("/framed"), "the frame loaded");
+    }
+  });
+
+  test("leaves pages as they are on a fast connection or when turned off", async (browser) => {
+    await browser.open("/");
+    await until(() => wordsAreOn(browser), "words first to be on");
+    await browser.inWorker("chrome.storage.local.set({ wordsFirst: false })");
+    await until(async () => !(await wordsAreOn(browser)), "words first to be off");
+    await browser.open("/style");
+    await until(() => browser.evaluate(isDone), "the page");
+    assert.ok((await browser.evaluate(firstText)) >= SLOW);
+
+    browser.skymux.rtt = 30;
+    await browser.inWorker("chrome.storage.local.set({ wordsFirst: true })");
+    await sleep(500);
+    await browser.open("/");
+    await sleep(1000);
+    assert.equal(await wordsAreOn(browser), 0);
   });
 });

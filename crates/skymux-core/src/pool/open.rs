@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
-use skymux_proto::{Frame, FrameType};
-use tokio::sync::mpsc;
+use skymux_proto::{Frame, FrameType, Purpose};
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
+use crate::background::purpose_of;
 use crate::carrier::Carrier;
 use crate::stream::{MuxStream, StreamEvent};
 
@@ -22,13 +23,7 @@ impl CarrierPool {
     /// Opens a connection to `host` through the relay. It keeps working for as long as any carrier
     /// does.
     pub async fn open_stream(&self, host: &str, port: u16) -> Result<MuxStream> {
-        let best = self.wait_for_carrier().await?;
-        if self.is_stalled(&best).await {
-            // They all are, and now someone is waiting.
-            self.redial_now();
-        }
-        let (mut stream, reached) = self.streams.open(|id| Frame::open(id, host, port));
-        self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
+        let (mut stream, reached) = self.start_stream(host, port, purpose_of(host)).await?;
         if !self.config.optimistic_open {
             match tokio::time::timeout(Duration::from_secs(10), reached).await {
                 Ok(Ok(true)) => {}
@@ -41,6 +36,29 @@ impl CarrierPool {
             }
         }
         Ok(stream)
+    }
+
+    /// The same without waiting for the destination. The receiver learns `true` once the relay reached
+    /// it, `false` if the relay says that it sent nothing there, and nothing if the stream ends in
+    /// another way.
+    pub async fn start_stream(
+        &self,
+        host: &str,
+        port: u16,
+        purpose: Purpose,
+    ) -> Result<(MuxStream, oneshot::Receiver<bool>)> {
+        // Before the stream exists, because starting over can end the ones there are.
+        self.start_over_if_slept().await;
+        let best = self.wait_for_carrier().await?;
+        if self.is_stalled(&best).await {
+            // They all are, and now someone is waiting.
+            self.redial_now();
+        }
+        let opened = self
+            .streams
+            .open(purpose, |id| Frame::open(id, host, port, purpose));
+        self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
+        Ok(opened)
     }
 
     /// Whether the relay has a sealed service for Express pages. The relay says so as it accepts a
@@ -60,6 +78,14 @@ impl CarrierPool {
         let mut offered = self.offers_sealed_express.subscribe();
         // The sender lives as long as `self`.
         let _ = offered.wait_for(|offered| *offered).await;
+    }
+
+    /// Whether anything can be sent now.
+    pub async fn has_carrier(&self) -> bool {
+        match self.pick_carrier(None).await {
+            Some(best) => !self.is_stalled(&best).await,
+            None => false,
+        }
     }
 
     /// Returns once there is a healthy carrier, without hurrying anything along.
@@ -109,8 +135,12 @@ impl CarrierPool {
     /// Ask the relay for an Express page. The answer arrives as `Data` and `Fin`. See
     /// [`skymux_proto::express`].
     pub async fn open_express(&self, request: Bytes) -> Result<MuxStream> {
+        self.start_over_if_slept().await;
         self.wait_for_carrier().await?;
-        let (stream, _) = self.streams.open(|id| Frame::express(id, request));
+        let (stream, _) = self
+            .streams
+            .open(Purpose::Ordinary, |id| Frame::express(id, request));
+        stream.asks();
         self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
         Ok(stream)
     }

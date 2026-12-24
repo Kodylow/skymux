@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use skymux_net::DeviceNetwork;
@@ -20,7 +22,6 @@ pub struct PoolConfig {
     pub optimistic_open: bool,
     pub priority_scheduling: bool,
     pub blackhole_watchdog: bool,
-    pub mss: Option<u32>,
     #[serde(default)]
     pub auth_token: Option<String>,
     /// Explicitly allow sending a bearer auth token over plaintext `ws://` (local testing only).
@@ -28,6 +29,13 @@ pub struct PoolConfig {
     pub allow_insecure_ws: bool,
     #[serde(default)]
     pub relay_spki_pin_sha256: Option<String>,
+    /// Set by a relay that connects to a sister relay: its own address, or nothing if it doesn't
+    /// know it. The pool then stays with that sister, which takes only websites close to it.
+    #[serde(default)]
+    pub sister_of: Option<String>,
+    /// Where to keep the address the relay was last reached at, for a start without a name lookup.
+    #[serde(default)]
+    pub relay_addr_file: Option<PathBuf>,
 }
 
 impl Drop for PoolConfig {
@@ -48,10 +56,11 @@ impl Default for PoolConfig {
             optimistic_open: false,
             priority_scheduling: false,
             blackhole_watchdog: false,
-            mss: Some(1280),
             auth_token: None,
             allow_insecure_ws: false,
             relay_spki_pin_sha256: None,
+            sister_of: None,
+            relay_addr_file: None,
         }
     }
 }

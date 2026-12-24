@@ -28,7 +28,9 @@ li small{grid-column:1}
 .choice small{display:block;font-weight:400}
 li span{overflow-wrap:anywhere}
 summary{padding:.75rem 0;font-weight:600;cursor:pointer}
-li form{grid-area:1/2/3/3;margin:0}
+li>form,li div{grid-area:1/2/3/3;margin:0}
+li div{display:flex;gap:.5rem}
+li div form{margin:0}
 li button{margin:0;width:auto}
 small{color:var(--muted);font-size:.9375rem}
 </style>
