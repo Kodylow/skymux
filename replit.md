@@ -13,6 +13,8 @@ The demo sends traffic over a simulated 600 ms satellite link and freezes a conn
 3. Open `https://your-app.replit.app/health`. The reply contains `"ok":true`.
 4. [Connect your devices](docs/self-hosting.md#connect-your-devices) using that address.
 
+People can open pages [in Express](docs/how-it-works.md#express-pages) through this relay, one page at a time, and the relay can read those pages. To leave that out, set `SKYMUX_EXPRESS_PAGES` to `false` in **Tools > Secrets**.
+
 To run a relay in the workspace instead, also set `SKYMUX_MODE` to `relay-ws`.
 
 To publish the privacy policy at `/privacy`, set `SKYMUX_SUPPORT_EMAIL` in **Tools > Secrets** to a contact address. Until then the page returns 404 and the website does not link to it. The address also appears on the pricing page, with a promise to refund a Flight Pass within 7 days.

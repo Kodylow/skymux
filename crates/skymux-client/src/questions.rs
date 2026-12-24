@@ -8,7 +8,7 @@ use skymux_proto::ask::{Answer, KEPT_FOR};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use tokio::sync::watch;
 
 const FILE: &str = "questions.json";
@@ -25,6 +25,9 @@ const OTHER_RELAY: &str = "You asked this on another SkyMux server. Ask again to
 
 /// Protects the file from two changes at once in this process.
 static CHANGING: Mutex<()> = Mutex::new(());
+/// News about the file. Also shared by the whole process: when SkyMux is turned off and on, the part
+/// that is stopping can still store an answer, and the new one has to hear of it.
+static CHANGES: LazyLock<watch::Sender<u64>> = LazyLock::new(watch::Sender::default);
 
 pub(crate) type QuestionId = [u8; 16];
 
@@ -78,13 +81,12 @@ fn make_room(list: &mut Vec<Question>) {
     }
 }
 
-/// The file, and news about it.
+/// The file.
 #[derive(Clone)]
 pub(crate) struct Questions {
     saved: SavedPages,
     /// The relay that this device uses now.
     relay: Arc<str>,
-    changes: Arc<watch::Sender<u64>>,
 }
 
 impl Questions {
@@ -92,7 +94,6 @@ impl Questions {
         Self {
             saved,
             relay: relay.into(),
-            changes: Arc::default(),
         }
     }
 
@@ -102,8 +103,8 @@ impl Questions {
     }
 
     /// Hears of every change from now on.
-    pub(crate) fn changes(&self) -> watch::Receiver<u64> {
-        self.changes.subscribe()
+    pub(crate) fn changes() -> watch::Receiver<u64> {
+        CHANGES.subscribe()
     }
 
     fn path(&self) -> PathBuf {
@@ -134,17 +135,17 @@ impl Questions {
         &self,
         change: impl FnOnce(&mut Vec<Question>) -> T + Send + 'static,
     ) -> io::Result<T> {
-        let changed = self.on_disk(|questions| {
+        self.on_disk(|questions| {
             let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
             let mut list = questions.read();
             let result = change(&mut list);
             let file = serde_json::to_vec(&list)?;
             questions.saved.replace(&questions.path(), &file)?;
+            // Here, because this still runs when whoever waits for it is gone.
+            CHANGES.send_modify(|n| *n = n.wrapping_add(1));
             Ok(result)
-        });
-        let result = changed.await?;
-        self.changes.send_modify(|n| *n = n.wrapping_add(1));
-        Ok(result)
+        })
+        .await
     }
 
     /// Returns `None` if too many questions wait for an answer already.

@@ -90,7 +90,7 @@ A normal page needs many round trips and hundreds of files, and each one crosses
 
 [Saved pages](#save-pages-for-the-flight) and [sealed Express](sealed-express.md) carry every picture inside the page instead: a saved page must work offline, and what a browser asks for would tell whoever counts bytes more about the page.
 
-Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address. Links inside an Express page open in Express too, and every page has a link to the full one. The relay must run with `--express-pages`, which is off by default.
+Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address. Links inside an Express page open in Express too, and every page has a link to the full one. The relay must offer it: the SkyMux server does, and so does a relay set up with [the install script](../deploy/README.md) on a server with 1 GB of memory. One that you start yourself needs `--express-pages`.
 
 - The relay can read the pages you open, save, or let SkyMux [pack](#pack-before-a-flight) or [load while you read](#load-the-next-pages-while-you-read) this way, and nothing else. It gets the address, your browser's name and your languages. It never gets cookies, so you see the page as if signed out.
 - An address that may hold a secret, such as a password reset link, opens directly and the relay never sees it. SkyMux recognizes these by field names and by long random text in the address, so it can miss one. Don't open private links in Express.
@@ -121,7 +121,8 @@ Over a satellite, a tap waits at least half a second for the page to come down. 
 
 - **What it loads:** up to 6 pages that the one you are on links to, from the same site only, by the same rules as [packing](#pack-before-a-flight). Opening a page stops what still loads for the last one.
 - **Who sees it:** the relay can read these pages, and the site sees them loaded, whether or not you open them.
-- **What it costs:** more data, usually several times as much as the pages you read. SkyMux waits on an iPhone's hotspot, unless you allow **Use a phone's mobile data too**. Other hotspots look like Wi-Fi.
+- **What it brings:** on recordings of real plane Wi-Fi, 47 of 84 stories picked from the front pages of 15 news sites opened at once after ten seconds of reading. The others took about 1.2 seconds, as before.
+- **What it costs:** more data: 1.4 MB instead of 0.6 MB for a front page and one story in that test. SkyMux waits on an iPhone's hotspot, unless you allow **Use a phone's mobile data too**. Other hotspots look like Wi-Fi.
 - **What is kept:** up to 16 MB, in memory only. After five minutes a tap loads the page again. Pages load signed out, like every Express page.
 
 This is off for [sealed Express](sealed-express.md), where the sizes of those pages would say something about the one you read.

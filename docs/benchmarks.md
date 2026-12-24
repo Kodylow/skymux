@@ -39,6 +39,33 @@ sudo ./target/release/skymux-bench satellite 3 results.json
 
 The first line it prints shows the machine's buffer limits. Compare runs only where those match. These used 212992, the usual Linux value.
 
+## The whole product over recorded connections
+
+This compares what a person gets at each step, in a browser that is already in use. On planes with high satellites, first text appears about 1.4 times sooner with SkyMux alone or with Boost, 2.2 times with Boost and [the Chrome extension](read-ahead.md), and 3.8 times in [Express](how-it-works.md#express-pages).
+
+Chrome opened 24 public websites on GitHub's machines, over [recordings of real connections](../eval/recordings/README.md) played back on Linux. It had shown one small page of another site before. Each site was opened in all five ways over the same moment of the same recording, in random order. "Sooner" is the average ratio (geometric mean) to the page without SkyMux, with its 95% range. The seconds are medians.
+
+| First text | High satellites on planes: 14 recordings, 134 comparisons | | Starlink on planes: 3 recordings, 14 comparisons | |
+| --- | ---: | ---: | ---: | ---: |
+| Without SkyMux | 4.9 s | | 0.65 s | |
+| SkyMux without a relay, with the extension | 3.7 s | 1.4× (1.3 to 1.4) | 0.64 s | 0.9× (0.8 to 1.1) |
+| Boost | 3.6 s | 1.4× (1.4 to 1.5) | 0.47 s | 1.5× (1.3 to 1.7) |
+| Boost with the extension | 2.2 s | 2.2× (2.0 to 2.4) | 0.47 s | 1.4× (1.3 to 1.6) |
+| Express | 1.2 s | 3.8× (3.5 to 4.2) | 0.32 s | 2.0× (1.7 to 2.3) |
+
+- **On the ground** (Starlink in a car, restaurant Wi-Fi, 4G and a fast train, 20 comparisons) Boost showed text 1.2 times sooner and Express 1.6 times. SkyMux without a relay changed nothing.
+- **The whole page** finished 1.8 times sooner with Boost on high satellites, and 1.6 times where the site asked for about the same number of files both times. The extension did not change that. Without a relay it was 1.4 and 1.2 times.
+- **The next page:** after 20 seconds of reading, the test opened the link that the extension would guess. On 17 pages over high satellites the extension with Boost had it ready. Its text showed after 0.06 seconds instead of 1.4. This holds only if the guess is right, and the extension found something to guess on 8 of the 24 sites.
+
+What this does not show:
+
+- A replay is not a flight, and the other limits [below](#real-websites-over-recorded-connections) hold here too.
+- Express was slower than the page without SkyMux in 8 of the 134 comparisons. Some sites, such as Delta's, turn out to need their full page, which then opens after the relay has tried.
+- One site, apnews.com, often refused GitHub's machines. Seven comparisons with a refused page are left out.
+- The Android app's browser has no Words first, so it does not get the extension's gain in first text.
+
+Measured on 24 December 2026 at `a597782`, before the Express page work was shared out between people. The older test below started a new browser for each page, which makes the wait without SkyMux longer.
+
 ## Real websites over recorded connections
 
 On recordings of connections that people measured on real planes, first text appears about 1.8 times sooner with SkyMux on high satellites, and about 4.8 times sooner with Express. On good Wi-Fi, 4G and trains, SkyMux makes little difference.

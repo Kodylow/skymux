@@ -453,7 +453,7 @@ impl State {
             let limit = match level {
                 0..PAGE_LEVELS => link.page_limit(),
                 PAGE_LEVELS => link.bulk_limit(),
-                _ => link.largest_limit(now),
+                _ => link.largest_limit(self.ready[level].front().copied(), now),
             };
             if self.lanes.occupied(here, link, now) >= limit {
                 // Making room for a page says nothing about the link.
@@ -485,7 +485,8 @@ impl State {
                 if level >= PAGE_LEVELS {
                     self.networks.get_mut(here).large_at = Some(now);
                 } else {
-                    self.networks.get_mut(here).link.sends_page(now);
+                    let stream = self.items.get(id).and_then(|item| item.stream);
+                    self.networks.get_mut(here).link.sends_page(stream, now);
                 }
                 return Some(id);
             }

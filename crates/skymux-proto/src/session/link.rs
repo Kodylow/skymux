@@ -6,7 +6,9 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::lane::{Lane, Sent, FIRST_RTT, MIN_PIECE, PIECE_TIME};
+use super::room::Room;
 use super::share::{Round, Share};
+use crate::slots::Key;
 use crate::tuning::{Setting, Tuning};
 
 /// How long an acknowledgement waits for company: a tenth of a round trip, between these. Planes
@@ -23,14 +25,7 @@ pub(super) const START_PIECE: usize = 2300;
 const RTT_EPOCH: Duration = Duration::from_secs(10);
 /// Rounds over which the fastest one tells the speed of the link.
 const RATE_ROUNDS: usize = 6;
-/// The largest transfers may have only this share of their limit while a page is on its way and the
-/// last round waited in a queue. Without a queue they are in nobody's way.
-const BESIDE_PAGE: f64 = 0.7;
-/// A page counts as on its way for this many round trips after its last piece. Most pages ask for
-/// more as soon as something arrives.
-const PAGE_LASTS: u32 = 6;
-/// The least gain near by, where a longer queue takes hardly any time. With less, connections that
-/// repair a loss leave the link empty.
+/// The least gain near by, where a queue takes little time. With less, repairs leave the link empty.
 const NEAR_GAIN: f64 = 1.25;
 /// The gain during a call, which waits in every queue we make. These steps are smaller, because each
 /// one too many can be heard. It has to exceed 1, or a transfer never gets faster than it was.
@@ -50,15 +45,13 @@ const CALL_BURST: Duration = Duration::from_millis(10);
 pub(super) const MIN_WINDOW: usize = 32 * 1024;
 /// The same during a call.
 const CALL_MIN_WINDOW: usize = 8 * 1024;
-/// The same near by. At 1 Mbps it takes 0.13 s to arrive, and pages wait
-/// behind it.
+/// The same near by. At 1 Mbps it takes 0.13 s to arrive, and pages wait behind it.
 const MIN_NEAR_WINDOW: usize = 16 * 1024;
 /// The same once enough full rounds have told how slow the link is. At 0.25 Mbps, `MIN_WINDOW` is a
 /// second of queue that everything else waits in. Not where many packets get lost: rounds with
 /// losses look slower than the link is, and less on the way would make the next one slower still.
 const MIN_SLOW_WINDOW: usize = 12 * 1024;
-/// What may be on the way while nothing is known about the link. At 0.36 Mbps it already takes
-/// 1.5 s to arrive.
+/// What may be on the way while nothing is known about the link: 1.5 s of data at 0.36 Mbps.
 pub(super) const FIRST_WINDOW: usize = 64 * 1024;
 /// The same where no padding will tell the speed before something large goes out. That is the way
 /// from a device to the relay, which is often 10 to 100 times slower than the way back. With more,
@@ -145,8 +138,7 @@ pub(super) struct Link {
     /// See [`bulk_limit`](Self::bulk_limit). Only an acknowledgement changes it, and every piece
     /// that goes out asks for it.
     limit: usize,
-    /// When the last piece of a page went out.
-    page_at: Option<Instant>,
+    room: Room,
     /// Every piece of the last round waited in a queue.
     queued: bool,
 }
@@ -222,7 +214,7 @@ impl Link {
             call: false,
             carried_at: now,
             limit: UNPROBED_WINDOW,
-            page_at: None,
+            room: Room::new(),
             queued: false,
         }
     }
@@ -685,18 +677,15 @@ impl Link {
     }
 
     /// Notes that a piece of a page goes out.
-    pub(super) fn sends_page(&mut self, now: Instant) {
-        self.page_at = Some(now);
+    pub(super) fn sends_page(&mut self, stream: Option<Key>, now: Instant) {
+        self.room.page(stream, self.answers_in(), now);
     }
 
-    /// The same for the largest transfers, which make room for pages.
-    pub(super) fn largest_limit(&self, now: Instant) -> usize {
-        let lasts = self.answers_in() * PAGE_LASTS;
-        if self.queued && self.page_at.is_some_and(|at| now - at < lasts) {
-            (self.limit as f64 * BESIDE_PAGE) as usize
-        } else {
-            self.limit
-        }
+    /// The same for `stream`, one of the largest transfers. Those make room for pages.
+    pub(super) fn largest_limit(&self, stream: Option<Key>, now: Instant) -> usize {
+        let (near, trip) = (self.share.nearest.is_near(), self.answers_in());
+        let share = self.room.share(stream, trip, near, self.queued, now);
+        (self.limit as f64 * share) as usize
     }
 
     /// The same for pages. A queue that overflows costs them more than waiting here.
