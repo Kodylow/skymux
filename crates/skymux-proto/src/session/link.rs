@@ -16,6 +16,10 @@ use super::share::{Round, Share};
 pub(super) const ACK_DELAY: Duration = Duration::from_millis(25);
 /// Smallest piece, and the size on a slow link. A late piece holds up everything after it.
 pub(super) const MIN_PIECE: usize = 4 * 1024;
+/// Pieces of the start of a reply fill two packets, and each goes to the carrier with the least on
+/// the way. BBR lets an idle connection send one packet at a time, 20 ms apart at a round trip of
+/// 600 ms, however much it accepts at once.
+pub(super) const START_PIECE: usize = 2600;
 /// Pieces a carrier's round trip is cut into.
 const PIECES_PER_ROUND: u32 = 8;
 /// Pieces that take less time than this only cost work.
@@ -283,7 +287,7 @@ impl Link {
             }
             Some(known) if known.began > burst => None,
             // A tiny frame takes less time on a slow connection than a piece does.
-            _ if acked.bytes < MIN_PIECE => None,
+            _ if acked.bytes < START_PIECE => None,
             newest => {
                 *newest = Some(Burst {
                     began: burst,
