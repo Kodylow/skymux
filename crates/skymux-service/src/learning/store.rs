@@ -74,3 +74,27 @@ impl Store {
         .await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run with `SKYMUX_TEST_DATABASE_URL` pointing at an empty throwaway database.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL"]
+    async fn postgres_keeps_what_was_learned() {
+        let url = std::env::var("SKYMUX_TEST_DATABASE_URL").expect("SKYMUX_TEST_DATABASE_URL");
+        let store = Store::new(Some(url.clone()));
+        assert!(store.load().await.unwrap().is_none());
+        store.save(&Coach::default()).await.unwrap();
+
+        let mut coach = Coach::default();
+        coach.plan(&mut || 0.5);
+        store.save(&coach).await.unwrap();
+        let loaded = Store::new(Some(url)).load().await.unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(loaded).unwrap(),
+            serde_json::to_value(coach).unwrap()
+        );
+    }
+}

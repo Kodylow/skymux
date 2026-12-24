@@ -58,7 +58,10 @@ impl Default for Rules {
 }
 
 /// Changes that did well in the lab. They get their turn first.
-const SEEDS: [(Reach, &[(Setting, f64)]); 0] = [];
+const SEEDS: [(Reach, &[(Setting, f64)]); 1] = [
+    // 40 ms, 1% loss, 5 and 20 Mbps: pages about 12% sooner in three runs of `field_trial`.
+    (Reach::Near, &[(Setting::PageShare, 2.0)]),
+];
 /// Every so many trials, change several settings at once: the best set may be out of reach in
 /// single steps.
 const LEAP_EVERY: u32 = 4;
