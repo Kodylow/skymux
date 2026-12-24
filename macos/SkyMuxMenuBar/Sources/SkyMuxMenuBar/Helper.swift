@@ -9,6 +9,7 @@ final class Helper {
     private static let savedPidKey = "helperPid"
 
     private var process: Process?
+    private var checkup: Process?
     private var guardian: Process?
     /// Closing this end, on purpose or because the app died, makes the guardian restore
     /// the Mac's settings. It is held only to stay open.
@@ -35,7 +36,7 @@ final class Helper {
     }
 
     /// Returns false when the helper is missing or could not be launched.
-    func start(server: String?, secret: String?) async -> Bool {
+    func start(server: String?, secret: String?, fastNames: Bool) async -> Bool {
         await stop()
         guard let executable = Self.executable else {
             lastError = "The skymux command was not found inside the app."
@@ -45,11 +46,8 @@ final class Helper {
 
         let process = Process()
         process.executableURL = executable
-        process.arguments = HelperLaunch.arguments(server: server, ports: ports)
-        if let secret {
-            process.environment = ProcessInfo.processInfo.environment
-                .merging(["SKYMUX_AUTH_TOKEN": secret]) { $1 }
-        }
+        process.arguments = HelperLaunch.arguments(server: server, ports: ports, fastNames: fastNames)
+        process.environment = Self.environment(secret: secret)
         process.standardOutput = FileHandle.nullDevice
         let errors = Pipe()
         process.standardError = errors
@@ -79,6 +77,12 @@ final class Helper {
         UserDefaults.standard.set(Int(process.processIdentifier), forKey: Self.savedPidKey)
         startGuardian(executable, stopping: process.processIdentifier)
         return true
+    }
+
+    private static func environment(secret: String?) -> [String: String] {
+        var environment = ProcessInfo.processInfo.environment
+        if let secret { environment["SKYMUX_AUTH_TOKEN"] = secret }
+        return environment
     }
 
     func stop() async {
@@ -160,6 +164,43 @@ final class Helper {
     func shareLearning(_ on: Bool) async {
         if let error = await run(["share", on ? "on" : "off"]).error { lastError = error }
     }
+
+    // MARK: Finding what is slow
+
+    /// Takes half a minute or more. Nil when it failed or was stopped.
+    func checkUp(
+        server: String?, secret: String?, onStep: @escaping @MainActor @Sendable (String) -> Void
+    ) async -> Checkup? {
+        // One that was stopped a moment ago may still be ending.
+        while checkup != nil { try? await Task.sleep(nanoseconds: 50_000_000) }
+        guard let executable = Self.executable else { return nil }
+        let process = Process()
+        let output = Pipe(), steps = Pipe()
+        process.executableURL = executable
+        process.arguments = HelperLaunch.fixArguments(server: server)
+        process.environment = Self.environment(secret: secret)
+        process.standardOutput = output
+        process.standardError = steps
+        steps.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil }
+            guard let step = HelperLaunch.step(in: String(decoding: data, as: UTF8.self)) else { return }
+            Task { @MainActor in onStep(step) }
+        }
+        guard (try? process.run()) != nil else { return nil }
+        checkup = process
+        let answer: Data = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                continuation.resume(returning: data)
+            }
+        }
+        checkup = nil
+        return Checkup(json: answer)
+    }
+
+    func stopCheckUp() { checkup?.terminate() }
 
     // MARK: Guardian
 

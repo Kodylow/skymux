@@ -9,6 +9,7 @@ struct RootView: View {
             switch model.page {
             case .welcome: WelcomePage(model: model)
             case .main: MainPage(model: model)
+            case .fix: FixPage(model: model)
             case .getBoost: GetBoostPage(model: model)
             case .passCode: PassCodePage(model: model)
             case .ownServer: OwnServerPage(model: model)
@@ -140,6 +141,7 @@ struct MainPage: View {
 
     private var rows: some View {
         VStack(spacing: 0) {
+            fixRow
             if !offersBoost { boostRow }
             if model.offersExpress { expressRow }
             if model.offersSavedPages { savedPagesRow }
@@ -147,6 +149,17 @@ struct MainPage: View {
             RowButton(icon: "list.bullet", title: "Details", action: { model.page = .details }) { Chevron() }
         }
         .padding(.horizontal, -8)
+    }
+
+    private var fixRow: some View {
+        RowButton(icon: "stethoscope", title: "Fix slow internet", detail: fixDetail) {
+            model.page = .fix
+        } trailing: { Chevron() }
+    }
+
+    private var fixDetail: String {
+        if case .checking = model.checkup { return "Checking…" }
+        return "Find the cause and try a fix"
     }
 
     @ViewBuilder private var boostRow: some View {
@@ -232,32 +245,6 @@ struct MainPage: View {
 }
 
 // MARK: - Boost
-
-/// A page below the main one. Escape goes back.
-struct SubPage<Content: View>: View {
-    let title: String
-    let back: () -> Void
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 4) {
-                Button(action: back) {
-                    Image(systemName: "chevron.left")
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.cancelAction)
-                .accessibilityLabel("Back")
-                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
-            }
-            .padding(.leading, -8)
-            content
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
 
 struct GetBoostPage: View {
     @ObservedObject var model: AppModel
@@ -428,6 +415,10 @@ struct SettingsPage: View {
             if let server = model.boostServer { boost(server) }
             DisclosureGroup("Advanced") {
                 VStack(alignment: .leading, spacing: 8) {
+                    Toggle("Faster website lookup", isOn: $model.fastNames)
+                    Text("\(fastNamesText) Applies the next time you turn SkyMux on.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Toggle("Use SkyMux for this Mac's traffic", isOn: $model.managesNetworkSettings)
                     if !model.managesNetworkSettings {
                         Text("Set each app's proxy yourself. SOCKS5 127.0.0.1:\(port(model.helper.ports.socks)), HTTP 127.0.0.1:\(port(model.helper.ports.http)). Applies the next time you turn SkyMux on.")

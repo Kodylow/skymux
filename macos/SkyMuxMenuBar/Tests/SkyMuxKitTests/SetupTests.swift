@@ -100,6 +100,32 @@ final class SetupTests: XCTestCase {
         XCTAssertFalse(boost.contains { $0.contains("token") })
     }
 
+    func testCheckupArgumentsAndSteps() {
+        XCTAssertEqual(HelperLaunch.fixArguments(server: nil), ["fix", "--json"])
+        XCTAssertEqual(HelperLaunch.fixArguments(server: "wss://r.example/mux").last, "wss://r.example/mux")
+        let output = "Checking your connection. It takes a while.\n  Reaching the internet…\n  Timing the Wi-Fi…\nCouldn't"
+        XCTAssertEqual(HelperLaunch.step(in: output), "Timing the \(wifi)…")
+        XCTAssertNil(HelperLaunch.step(in: "Error: no"))
+        let fast = HelperLaunch.arguments(server: nil, ports: HelperPorts(), fastNames: true)
+        XCTAssertEqual(Array(fast.prefix(2)), ["connect", "--fast-names"])
+    }
+
+    func testCheckupSaysOnlyWhatItMeasured() throws {
+        let json = #"""
+        {"findings":[{"cause":"wifi","page_seconds":2.5,"title":"Weak Wi-Fi","explanation":"a","you":"b"}],
+         "is_complete":true,"download_mbps":80.5,"upload_mbps":null,"wifi_ms":3.1,"internet_ms":20.4,
+         "busy_ms":null,"tried":"turn_on_boost","boost_may_help":false,"page_without":4.2,"page_with":2.0,"is_better":true}
+        """#
+        let found = try XCTUnwrap(Checkup(json: Data(json.utf8)))
+        XCTAssertEqual(found.findings.first?.title, "Weak \(wifi)")
+        XCTAssertEqual(found.tried, .turnOnBoost)
+        XCTAssertNil(found.uploadMbps)
+        XCTAssertNil(found.summary)
+        XCTAssertEqual(found.verdict, "Pages start 2.1× sooner with SkyMux.")
+        XCTAssertNil(Checkup(json: Data(#"{"error":"stopped"}"#.utf8)))
+        XCTAssertNil(Checkup(json: Data()))
+    }
+
     func testReadsWhatTheCommandSaysAboutSharing() {
         XCTAssertEqual(HelperLaunch.sharing(in: "Sharing is on. A running SkyMux follows within seconds.\n"), true)
         XCTAssertEqual(HelperLaunch.sharing(in: "Sharing is off. Change it with `skymux share on`.\n"), false)
