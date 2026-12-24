@@ -98,7 +98,8 @@ mode from `SKYMUX_MODE`/deployment env:
   from the control API. On slow connections it also shows a page's words before the page is
   drawn. It parses the page's own reply in a document where nothing runs or loads, asks only the
   browser's cache for it, and copies text alone, never markup, into a closed shadow root that the
-  page can remove but not read. `screens.js` keeps copies of a web app's screens in the memory of
+  page can remove but not read. In the Android app's browser it runs in an isolated world with no way to
+  reach the app, and the site's content security policy binds it. `screens.js` keeps copies of a web app's screens in the memory of
   that page alone and shows them over it, in a frame without scripts or forms. A copy can be out of
   date: it is labelled with its age, never handed to the app, and thrown away in every tab of the
   site after signs that something was sent, deleted or signed out, or when a sign-in page or password

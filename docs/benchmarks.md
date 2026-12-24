@@ -62,7 +62,7 @@ What this does not show:
 - A replay is not a flight, and the other limits [below](#real-websites-over-recorded-connections) hold here too.
 - Express was slower than the page without SkyMux in 8 of the 134 comparisons. Some sites, such as Delta's, turn out to need their full page, which then opens after the relay has tried.
 - One site, apnews.com, often refused GitHub's machines. Seven comparisons with a refused page are left out.
-- The Android app's browser has no Words first, so it does not get the extension's gain in first text.
+- The Android app's browser was not part of it. It now has [Words first](read-ahead.md#words-first) too. On an emulator with WebView 149, over a link with 600 ms of delay and no other limit, five public pages showed text after 0.86 seconds instead of 1.47 (medians of 20 pairs, 1.7 times sooner, `BrowserLiveTest`, 24 December 2026). No phone and no plane recording was tried.
 
 Measured on 24 December 2026 at `a597782`, before the Express page work was shared out between people. The older test below started a new browser for each page, which makes the wait without SkyMux longer.
 
