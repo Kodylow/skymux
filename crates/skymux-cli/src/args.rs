@@ -349,6 +349,17 @@ pub(crate) struct RelayArgs {
         value_name = "ADDRESS"
     )]
     pub(crate) public_address: Option<String>,
+    /// Relays elsewhere that have the same token, separated by commas. Devices use the nearest one,
+    /// and websites far from this relay are reached through the one close to them
+    #[arg(
+        long,
+        env = "SKYMUX_SISTERS",
+        help_heading = "Access",
+        value_name = "ADDRESSES",
+        value_delimiter = ',',
+        conflicts_with = "ca_cert"
+    )]
+    pub(crate) sisters: Vec<String>,
     /// Address of a sealed Express service, which loads pages that this relay can't read (test
     /// version)
     #[arg(

@@ -7,6 +7,7 @@ mod bridge;
 mod calls;
 mod carrier;
 mod config;
+mod detour;
 mod device_token;
 mod dns;
 mod edge;
@@ -19,6 +20,7 @@ mod owner;
 mod pairing;
 mod sealed;
 mod session;
+mod sisters;
 mod stream;
 mod trusted_proxy;
 #[cfg(target_os = "linux")]

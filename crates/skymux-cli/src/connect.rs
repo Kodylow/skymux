@@ -127,6 +127,7 @@ fn pool_config(args: &ConnectArgs, relay_addr: String, auth_token: Option<String
         // `require_private` already limits plain ws:// to this computer.
         allow_insecure_ws: true,
         relay_spki_pin_sha256: None,
+        from_sister: false,
     }
 }
 

@@ -16,22 +16,23 @@ use anyhow::{anyhow, Context, Result};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use skymux_net::{tune_tcp_stream, DeviceNetwork, SendQueue};
-use skymux_proto::api::SEALED_HEADER;
+use skymux_proto::api::{FROM_SISTER_HEADER, SEALED_HEADER, SISTERS_HEADER};
 use skymux_proto::Network;
 use tokio::io::BufReader;
 use tokio::net::TcpStream;
+use tokio::sync::Mutex;
 use tokio::time::Instant;
-use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, Uri};
-use tokio_tungstenite::MaybeTlsStream;
 use zeroize::Zeroize;
 
 use crate::config::{is_plaintext_ws_url, is_ws_url, validate_ws_transport_security};
 
 use crate::ws_io::WsIo;
 
+use super::addrs::KnownAddrs;
+use super::link::{Link, LinkIo, Socket};
 use super::state::CarrierPool;
 
 /// Read-ahead between the socket and the decoder above it. Without it, tungstenite makes one system
@@ -47,26 +48,13 @@ const REPEAT_STAGGER: Duration = Duration::from_secs(2);
 const MAX_ADDRESSES: usize = 4;
 const MAX_TCP_ATTEMPTS: usize = 6;
 
-type Socket = BufReader<TcpStream>;
-
-/// A connected transport that is not carrying frames yet.
-pub(super) struct Link {
-    io: LinkIo,
-    rtt_ms: f64,
-    congestion_control: String,
-    send_queue: SendQueue,
-}
-
-enum LinkIo {
-    Tls(Box<TlsStream<Socket>>),
-    Ws(Box<WsIo<MaybeTlsStream<Socket>>>),
-}
-
 impl CarrierPool {
     pub(super) async fn dial_link(&self, network: Network) -> Result<Link> {
         self.count_dial(network);
         if is_ws_url(&self.config.relay_addr) {
-            self.dial_ws(network).await
+            let relay = self.relay();
+            let known = &self.known_addrs[network as usize];
+            self.dial_ws(&relay, known, network).await
         } else {
             self.dial_mtls(network).await
         }
@@ -77,7 +65,10 @@ impl CarrierPool {
             .tls_config
             .clone()
             .ok_or_else(|| anyhow!("missing mTLS client config"))?;
-        let (tcp, congestion_control, t0) = self.dial_tcp(&self.config.relay_addr, network).await?;
+        let known = &self.known_addrs[network as usize];
+        let (tcp, congestion_control, t0) = self
+            .dial_tcp(&self.config.relay_addr, known, network)
+            .await?;
         let send_queue = SendQueue::of(tcp.get_ref())?;
         let tls = tokio::time::timeout(
             HANDSHAKE_TIMEOUT,
@@ -86,6 +77,7 @@ impl CarrierPool {
         .await
         .context("TLS handshake timed out")??;
         Ok(Link {
+            relay: self.relay(),
             io: LinkIo::Tls(Box::new(tls)),
             // TCP and TLS 1.3 take one round trip each.
             rtt_ms: rtt_estimate(t0, 2),
@@ -94,21 +86,31 @@ impl CarrierPool {
         })
     }
 
-    async fn dial_ws(&self, network: Network) -> Result<Link> {
+    /// Opens a tunnel to `relay`, whose addresses are kept in `known`.
+    pub(super) async fn dial_ws(
+        &self,
+        relay: &str,
+        known: &Mutex<KnownAddrs>,
+        network: Network,
+    ) -> Result<Link> {
         validate_ws_transport_security(&self.config)?;
-        let mut req = self.config.relay_addr.as_str().into_client_request()?;
+        let mut req = relay.into_client_request()?;
         if let Some(ref token) = self.config.auth_token {
             let mut bearer = format!("Bearer {token}");
             let hv = HeaderValue::from_str(&bearer);
             bearer.zeroize();
             req.headers_mut().insert("Authorization", hv?);
         }
-        let plaintext = is_plaintext_ws_url(&self.config.relay_addr);
+        if self.config.from_sister {
+            let yes = HeaderValue::from_static("1");
+            req.headers_mut().insert(FROM_SISTER_HEADER, yes);
+        }
+        let plaintext = is_plaintext_ws_url(relay);
         let target = ws_dial_target(req.uri(), plaintext)?;
         // Dialing the socket here, not through `connect_async`, is what turns Nagle off.
         // With Nagle on, a small frame waits for the previous one to be acknowledged,
         // so an OPEN followed by a ClientHello costs one extra round trip per page.
-        let (tcp, _, t0) = self.dial_tcp(&target, network).await?;
+        let (tcp, _, t0) = self.dial_tcp(&target, known, network).await?;
         let send_queue = SendQueue::of(tcp.get_ref())?;
         let connector = self
             .tls_config
@@ -123,7 +125,11 @@ impl CarrierPool {
         if answer.headers().contains_key(SEALED_HEADER) {
             self.offers_sealed_express.send_replace(true);
         }
+        if let Some(sisters) = answer.headers().get(SISTERS_HEADER) {
+            self.note_sisters(relay, sisters.to_str().unwrap_or_default());
+        }
         Ok(Link {
+            relay: relay.into(),
             io: LinkIo::Ws(Box::new(WsIo::new(ws))),
             // TCP, TLS 1.3 and the HTTP upgrade take one round trip each.
             rtt_ms: rtt_estimate(t0, if plaintext { 2 } else { 3 }),
@@ -132,9 +138,31 @@ impl CarrierPool {
         })
     }
 
+    /// How long one round trip to `relay` takes. Times the TLS handshake, which only the relay itself
+    /// can answer. The satellite modem on a plane may answer TCP in its place.
+    pub(super) async fn time_to(&self, relay: &str, known: &Mutex<KnownAddrs>) -> Result<Duration> {
+        let uri: Uri = relay.parse()?;
+        let plaintext = is_plaintext_ws_url(relay);
+        let target = ws_dial_target(&uri, plaintext)?;
+        let (tcp, _, t0) = self.dial_tcp(&target, known, Network::Main).await?;
+        let Some(tls_config) = self.tls_config.clone().filter(|_| !plaintext) else {
+            return Ok(t0.elapsed());
+        };
+        let name = skymux_net::parse_server_name(uri.host().unwrap_or_default())?;
+        let t0 = Instant::now();
+        let handshake = TlsConnector::from(tls_config).connect(name, tcp);
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await??;
+        Ok(t0.elapsed())
+    }
+
     /// Connect to `target` (`host:port`), returning the tuned socket, its congestion
     /// control, and when dialing began (name lookup excluded).
-    async fn dial_tcp(&self, target: &str, network: Network) -> Result<(Socket, String, Instant)> {
+    async fn dial_tcp(
+        &self,
+        target: &str,
+        known: &Mutex<KnownAddrs>,
+        network: Network,
+    ) -> Result<(Socket, String, Instant)> {
         let device_network = match network {
             Network::Main => None,
             Network::Extra => {
@@ -143,7 +171,7 @@ impl CarrierPool {
             }
         };
         let through = device_network.as_ref();
-        let (addrs, proven) = self.relay_addrs(target, network, through).await?;
+        let (addrs, proven) = relay_addrs(target, known, through).await?;
         let t0 = Instant::now();
         let raced = tokio::time::timeout(
             TCP_TIMEOUT,
@@ -160,14 +188,14 @@ impl CarrierPool {
             Ok(Ok(won)) => won,
             failed => {
                 // The relay may have moved: look its name up again next time.
-                self.forget_relay_addrs(network).await;
+                *known.lock().await = KnownAddrs::default();
                 return Err(match failed {
                     Ok(Err(e)) => anyhow!(e).context("relay connect failed"),
                     _ => anyhow!("relay connect timed out"),
                 });
             }
         };
-        let mut known = self.known_addrs[network as usize].lock().await;
+        let mut known = known.lock().await;
         if let Some(pos) = known.addrs.iter().position(|a| *a == addr) {
             known.addrs[..=pos].rotate_right(1);
             known.proven = true;
@@ -178,34 +206,6 @@ impl CarrierPool {
         Ok((tcp, tune.congestion_control, t0))
     }
 
-    /// Relay addresses, best first. Holding the lock across the lookup means carriers
-    /// that start together share one DNS round trip.
-    async fn relay_addrs(
-        &self,
-        target: &str,
-        network: Network,
-        through: Option<&DeviceNetwork>,
-    ) -> Result<(Vec<SocketAddr>, bool)> {
-        let mut known = self.known_addrs[network as usize].lock().await;
-        if known.addrs.is_empty() {
-            let lookup = async {
-                match through {
-                    Some(network) => network.lookup(target).await,
-                    None => Ok(tokio::net::lookup_host(target).await?.collect()),
-                }
-            };
-            let found = tokio::time::timeout(LOOKUP_TIMEOUT, lookup)
-                .await
-                .context("relay name lookup timed out")??;
-            known.addrs = interleave_families(found.into_iter());
-            known.proven = false;
-        }
-        if known.addrs.is_empty() {
-            return Err(anyhow!("relay name has no addresses"));
-        }
-        Ok((known.addrs.clone(), known.proven))
-    }
-
     /// Carry frames over `link` until it dies.
     pub(super) async fn serve_link(self: &Arc<Self>, idx: usize, link: Link) -> Result<()> {
         let Link {
@@ -213,6 +213,7 @@ impl CarrierPool {
             rtt_ms,
             congestion_control,
             send_queue,
+            ..
         } = link;
         match io {
             LinkIo::Tls(tls) => {
@@ -225,6 +226,33 @@ impl CarrierPool {
             }
         }
     }
+}
+
+/// Relay addresses, best first. Holding the lock across the lookup means carriers
+/// that start together share one DNS round trip.
+async fn relay_addrs(
+    target: &str,
+    known: &Mutex<KnownAddrs>,
+    through: Option<&DeviceNetwork>,
+) -> Result<(Vec<SocketAddr>, bool)> {
+    let mut known = known.lock().await;
+    if known.addrs.is_empty() {
+        let lookup = async {
+            match through {
+                Some(network) => network.lookup(target).await,
+                None => Ok(tokio::net::lookup_host(target).await?.collect()),
+            }
+        };
+        let found = tokio::time::timeout(LOOKUP_TIMEOUT, lookup)
+            .await
+            .context("relay name lookup timed out")??;
+        known.addrs = interleave_families(found.into_iter());
+        known.proven = false;
+    }
+    if known.addrs.is_empty() {
+        return Err(anyhow!("relay name has no addresses"));
+    }
+    Ok((known.addrs.clone(), known.proven))
 }
 
 fn rtt_estimate(t0: Instant, round_trips: u32) -> f64 {

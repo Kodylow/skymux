@@ -122,7 +122,7 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
             .clone()
             .unwrap_or_else(|| DEFAULT_CERT_RELAY_LISTEN.to_string());
         let tls = build_server_tls_config(certs.ca_cert, certs.cert, certs.key)?;
-        let config = build_relay_config(args, listen.clone());
+        let config = build_relay_config(args, listen.clone())?;
         (listen, run_relay(prepare_express(config).await, tls).await)
     } else {
         let token = args.token.resolve()?.ok_or_else(|| {
@@ -132,7 +132,7 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
             )
         })?;
         let listen = resolve_relay_ws_listen(args.listen.clone(), std::env::var("PORT"))?;
-        let mut config = build_relay_config(args, listen.clone());
+        let mut config = build_relay_config(args, listen.clone())?;
         config.trusted_proxies = TrustedProxies::from_env()?;
         (
             listen,

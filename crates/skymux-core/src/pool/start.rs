@@ -69,6 +69,9 @@ impl CarrierPool {
             .map(|_| Notify::new())
             .collect();
         let pool = Arc::new(Self {
+            relay: std::sync::Mutex::new(config.relay_addr.as_str().into()),
+            sisters: watch::Sender::new(Vec::new()),
+            prepared: std::sync::Mutex::default(),
             config,
             tls_config,
             server_name,
@@ -125,6 +128,11 @@ impl CarrierPool {
                 p.maintain_extra_carrier(idx).await;
             });
         }
+
+        let p_route = pool.clone();
+        tokio::spawn(async move {
+            p_route.stay_with_nearest_relay().await;
+        });
 
         let p_ka = pool.clone();
         tokio::spawn(async move {

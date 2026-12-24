@@ -11,14 +11,15 @@ use crate::origin::EdgeUpstream;
 use crate::owner::Owner;
 use crate::pairing::PairingCodeStore;
 use crate::session::Sessions;
+use crate::sisters::Sisters;
 use crate::trusted_proxy::forwarded_for;
 use crate::ws_io::WsIo;
 use anyhow::Result;
 use serde::Serialize;
 use skymux_net::{constant_time_eq, tune_tcp_stream, Head, HostCongestionControl};
 use skymux_proto::api::{
-    ClaimCode, ClaimRefused, Health, PairedDevice, CLAIM_CODE_PATH, HEALTH_PATH, ISSUE_CODE_PATH,
-    RELAY_SERVICE, SEALED_HEADER, TUNNEL_PATH,
+    ClaimCode, ClaimRefused, Health, PairedDevice, CLAIM_CODE_PATH, FROM_SISTER_HEADER,
+    HEALTH_PATH, ISSUE_CODE_PATH, RELAY_SERVICE, SEALED_HEADER, SISTERS_HEADER, TUNNEL_PATH,
 };
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Once};
@@ -92,6 +93,7 @@ struct WsRelay {
     dns_cache: Arc<DnsCache>,
     sessions: Arc<Sessions>,
     congestion_control: HostCongestionControl,
+    sisters_header: Option<HeaderValue>,
 }
 
 /// Run a relay for WebSocket tunnels, behind a front end that adds HTTPS, such as Caddy, Replit or
@@ -120,6 +122,8 @@ pub async fn run_ws_relay(
         zero_knowledge = config.zero_knowledge,
         "SkyMux WebSocket relay listening"
     );
+    let mut sessions = Sessions::new(&config).await?;
+    sessions.sisters = Sisters::start(&config.sisters, &auth_token)?;
     let relay = Arc::new(WsRelay {
         app,
         device_tokens: DeviceTokens::from_env(&auth_token),
@@ -132,8 +136,12 @@ pub async fn run_ws_relay(
             dns_ttl,
             config.effective_dns_cache_max_entries(),
         )),
-        sessions: Arc::new(Sessions::new(&config).await?),
+        sessions: Arc::new(sessions),
         congestion_control: report_congestion_control(true),
+        sisters_header: match config.sisters.as_slice() {
+            [] => None,
+            sisters => Some(HeaderValue::from_str(&sisters.join(","))?),
+        },
         config: Arc::new(config),
     });
 
@@ -218,6 +226,8 @@ impl WsRelay {
         };
         let device = self.device_tokens.device_id(&token);
         let device = device.map(|id| Owner::Device(id.to_string()));
+        let mut from_sister = false;
+        let is_operator = self.is_operator(&format!("Bearer {token}"));
         drop(token);
         let is_guest = guest.is_some();
         #[allow(clippy::result_large_err)]
@@ -231,6 +241,11 @@ impl WsRelay {
                 if self.config.sealed_express.is_some() {
                     resp.headers_mut()
                         .insert(SEALED_HEADER, HeaderValue::from_static("1"));
+                }
+                from_sister = is_operator && req.headers().contains_key(FROM_SISTER_HEADER);
+                // A pass is only known here, so its holder has to stay.
+                if let Some(named) = self.sisters_header.clone().filter(|_| !is_guest) {
+                    resp.headers_mut().insert(SISTERS_HEADER, named);
                 }
                 return Ok(resp);
             }
@@ -260,6 +275,11 @@ impl WsRelay {
                 }
                 return;
             }
+        };
+        let device = if from_sister {
+            Some(Owner::Sister)
+        } else {
+            device
         };
         let (guest_id, ended) = guest.map(|Guest { id, ended }| (id, ended)).unzip();
         let carrier = handle_carrier(

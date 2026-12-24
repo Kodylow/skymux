@@ -239,6 +239,7 @@ impl FfiConfig {
             auth_token: self.auth_token.take(),
             allow_insecure_ws: self.allow_insecure_ws,
             relay_spki_pin_sha256: self.relay_spki_pin_sha256.take(),
+            from_sister: false,
         };
 
         let route = if is_ws {

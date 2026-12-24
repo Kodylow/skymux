@@ -47,6 +47,7 @@ impl CarrierPool {
     pub async fn network_changed(&self, sockets_lost: bool) {
         if sockets_lost {
             self.forget_relay_addrs(Network::Main).await;
+            self.drop_prepared();
             self.last_failure.clear();
             self.streams.forget_rtt(Network::Main);
             self.accepted.store(false, Ordering::Relaxed);

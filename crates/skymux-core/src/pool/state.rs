@@ -26,6 +26,7 @@ use crate::stream::StreamTable;
 
 use super::addrs::KnownAddrs;
 use super::failure::LastFailure;
+use super::link::Link;
 
 #[derive(Default)]
 pub(super) struct Calls {
@@ -38,6 +39,12 @@ pub struct CarrierPool {
     pub(super) config: PoolConfig,
     pub(super) tls_config: Option<Arc<ClientConfig>>,
     pub(super) server_name: ServerName<'static>,
+    /// The relay in use: the configured one, or a sister that is nearer.
+    pub(super) relay: std::sync::Mutex<Arc<str>>,
+    /// The relays that the configured one named.
+    pub(super) sisters: watch::Sender<Vec<Arc<str>>>,
+    /// Tunnels to the relay in use that wait for a carrier.
+    pub(super) prepared: std::sync::Mutex<Vec<Link>>,
     pub(super) carriers: Arc<RwLock<HashMap<usize, Arc<Carrier>>>>,
     pub(super) rr: AtomicU64,
     pub(super) total_streams_opened: AtomicU64,
@@ -113,8 +120,26 @@ impl CarrierPool {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The relay forgot `lost`. Nobody knows what became of its streams, so they end here too.
-    pub(super) async fn start_new_session(&self, lost: [u8; 16]) {
+    pub(super) fn relay(&self) -> Arc<str> {
+        self.relay
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(super) fn take_prepared(&self) -> Option<Link> {
+        self.prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop()
+    }
+
+    pub(super) fn drop_prepared(&self) {
+        while self.take_prepared().is_some() {}
+    }
+
+    /// The relay in use has no session `lost`. Nobody knows what became of its streams, so they end here too.
+    pub(super) async fn start_new_session(&self, lost: [u8; 16], why: &str) {
         let Ok(new) = random_session() else { return };
         {
             let mut session = self
@@ -130,8 +155,7 @@ impl CarrierPool {
         }
         self.streams.reset_all();
         self.streams.outbox.repeat_call();
-        self.record_event("session_lost", None, "the relay restarted")
-            .await;
+        self.record_event("session_lost", None, why).await;
     }
 
     /// Which network the carrier in slot `idx` uses. The slots after the usual ones are for the

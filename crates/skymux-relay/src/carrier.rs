@@ -1,5 +1,6 @@
 use crate::auth::{Handshakes, WindowCounter};
 use crate::config::RelayConfig;
+use crate::detour::{DetourVia, Detours};
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::{edge_error_frame, run_edge_request, OriginFetcher};
 use crate::express;
@@ -358,12 +359,21 @@ where
                             } else {
                                 None
                             };
+                            let detours = match (&owner, &sessions.sisters) {
+                                (Owner::Sister, _) => Detours::OnlyNearby,
+                                (_, Some(sisters)) => Detours::Through(DetourVia {
+                                    sisters: sisters.clone(),
+                                    session: session.clone(),
+                                }),
+                                (_, None) => Detours::None,
+                            };
                             let work = run_target_stream(
                                 stream,
                                 open.host,
                                 open.port,
                                 config.clone(),
                                 dns_cache.clone(),
+                                detours,
                             );
                             session.run(sid, async move {
                                 let _slot = slot;

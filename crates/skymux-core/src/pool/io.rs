@@ -129,7 +129,8 @@ impl CarrierPool {
                         }
                     }
                     FrameType::SessionLost => {
-                        self.start_new_session(join.session).await;
+                        self.start_new_session(join.session, "the relay restarted")
+                            .await;
                         return Err(anyhow!("the relay restarted"));
                     }
                     FrameType::WrongVersion => {

@@ -6,6 +6,7 @@
 use crate::calls::{CallServer, OpenPath};
 use crate::config::RelayConfig;
 use crate::owner::{Owner, SealedStreams};
+use crate::sisters::{KnownExits, Sisters};
 use skymux_proto::flow::RecvHalf;
 use skymux_proto::session::{Outbox, SendHalf};
 use skymux_proto::{Frame, Join, Network, DEFAULT_STREAM_WINDOW};
@@ -85,6 +86,8 @@ pub(crate) struct Session {
     probed: [AtomicBool; 2],
     /// Where its calls go, once it was offered.
     calls: Mutex<Option<OpenPath>>,
+    /// Which way its websites were reached. Never shared between devices: it says where someone was.
+    pub(crate) exits: KnownExits,
 }
 
 impl Session {
@@ -96,6 +99,7 @@ impl Session {
             streams: Mutex::default(),
             probed: Default::default(),
             calls: Mutex::default(),
+            exits: KnownExits::default(),
         })
     }
 
@@ -192,6 +196,7 @@ pub(crate) struct Sessions {
     by_id: Mutex<HashMap<[u8; 16], Arc<Session>>>,
     pub(crate) sealed: SealedStreams,
     pub(crate) calls: Option<Arc<CallServer>>,
+    pub(crate) sisters: Option<Arc<Sisters>>,
 }
 
 impl Sessions {

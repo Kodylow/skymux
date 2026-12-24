@@ -15,6 +15,11 @@ pub const TUNNEL_PATH: &str = "/mux";
 /// A header in the relay's answer when a tunnel opens: it has a sealed service for Express pages.
 /// See [`crate::express::SEALED_HOST`].
 pub const SEALED_HEADER: &str = "skymux-sealed-express";
+/// A header in the same answer, for paired devices: the addresses of relays that accept the same
+/// token, separated by commas. A device may use whichever is nearest.
+pub const SISTERS_HEADER: &str = "skymux-sisters";
+/// A header in the request for a tunnel that says it comes from a sister relay, not from a device.
+pub const FROM_SISTER_HEADER: &str = "skymux-from-sister";
 /// [`Health::service`] of every relay.
 pub const RELAY_SERVICE: &str = "skymux-ws-relay";
 

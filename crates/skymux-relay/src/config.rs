@@ -59,6 +59,9 @@ pub struct RelayConfig {
     /// This program runs inside an enclave, so it listens for and connects to everything through
     /// the bridge on the server around it, and `listen_addr` does not count.
     pub in_enclave: bool,
+    /// Addresses of relays that share this one's token, as `wss://` URLs. Devices use whichever is
+    /// nearest, and this relay reaches websites far from it through a sister close to them.
+    pub sisters: Vec<String>,
     /// UDP address that calls of devices arrive on. `None` leaves calls to the network.
     pub calls_listen: Option<String>,
     /// This server's public name or address, which calls must not reach.
@@ -106,6 +109,7 @@ impl Default for RelayConfig {
             sealed_express: None,
             https_only: false,
             in_enclave: false,
+            sisters: Vec::new(),
             calls_listen: None,
             public_address: None,
             auth_failure_threshold: DEFAULT_AUTH_FAILURE_THRESHOLD,

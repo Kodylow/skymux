@@ -13,6 +13,8 @@ pub(crate) enum Owner {
     /// A session of someone with the operator's own token or certificate, who can open as many
     /// sessions as they like. So a limit does not hold them back.
     Session(u64),
+    /// A sister relay, on behalf of its devices.
+    Sister,
 }
 
 /// Connections one person can have to the sealed service: four pages, as with pages that the relay
