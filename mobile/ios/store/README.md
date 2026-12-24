@@ -36,7 +36,7 @@ The iPhone app sells nothing, has no pass codes and connects only to the person'
 
 ## App privacy answers
 
-- **Do you or your partners collect data from this app?** No. With Boost off, nothing reaches us. With Boost on, traffic goes to a server the person runs. Problem reports go through the iPhone's share sheet to whoever the person picks. If the person agrees to help make SkyMux faster, that same server also learns which way of sending was faster, roughly how fast the network is, and what a check found slow.
+- **Do you or your partners collect data from this app?** No. With Boost off, nothing reaches us. With Boost on, traffic goes to a server the person runs. Problem reports go through the iPhone's share sheet to whoever the person picks. If the person agrees to help make SkyMux faster, that same server also learns which way of sending was faster and roughly how fast the network is.
 - Change this answer if the app ever connects to a relay run by SkyMux. It would then collect browsing history, handled in memory, and from people who agreed to help, performance data that is not linked to them.
 - `Resources/PrivacyInfo.xcprivacy` gives the same answer. `build-app.sh check` also compares its list of sensitive system calls with what the finished app really uses.
 

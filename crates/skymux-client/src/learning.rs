@@ -174,8 +174,14 @@ impl Notebook {
             &SHA256,
             format!("{}\0{token}", config.relay_addr).as_bytes(),
         );
-        let relay = id.as_ref().try_into().expect("SHA-256 has 32 bytes");
+        let relay: [u8; 32] = id.as_ref().try_into().expect("SHA-256 has 32 bytes");
         let saved = file.as_ref().and_then(|file| std::fs::read(file).ok());
+        // What waits for another relay is none of this one's business.
+        if let (Some(file), Some(saved)) = (&file, &saved) {
+            if !saved.starts_with(&relay) {
+                forget_checkups(file);
+            }
+        }
         let known = saved
             .as_deref()
             .and_then(|saved| saved.strip_prefix(&relay))
@@ -452,7 +458,12 @@ mod tests {
         assert!(again.best(Reach::Near).is_empty());
         assert_eq!(again.trial(Reach::Far).unwrap().id, 1);
         assert!(again.trial(Reach::Near).is_none());
+        let checkup = Checkup::new(None, None, 1.0);
+        share_checkup(&dir.join("lesson"), &checkup).unwrap();
+        Notebook::open(file.clone(), &relay("a"));
+        assert!(waiting(&dir.join("lesson")).exists());
         assert!(Notebook::open(file, &relay("b")).known.is_none());
+        assert!(!waiting(&dir.join("lesson")).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

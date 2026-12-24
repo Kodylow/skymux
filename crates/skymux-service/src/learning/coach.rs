@@ -10,7 +10,8 @@
 use super::checkups::Checkups;
 use super::evidence::Evidence;
 use serde::{Deserialize, Serialize};
-use skymux_proto::learning::{Lesson, Note, Reach, Speed, Trial, TrialResult};
+use skymux_proto::checkup::Checkup;
+use skymux_proto::learning::{Lesson, Reach, Speed, Trial, TrialResult};
 use skymux_proto::tuning::{Changes, Setting};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::Duration;
@@ -234,18 +235,11 @@ impl Coach {
     pub fn learn(
         &mut self,
         person: &str,
-        note: &Note,
+        result: &TrialResult,
         rules: &Rules,
         now: u64,
         dice: Dice<'_>,
     ) -> bool {
-        let result = match note {
-            Note::Trial(result) => result,
-            Note::Checkup(checkup) => {
-                self.checkups.add(person, checkup, now);
-                return false;
-            }
-        };
         let find =
             |attempt: &Option<Attempt>| attempt.as_ref().is_some_and(|a| a.id == result.trial);
         let course = self
@@ -287,6 +281,16 @@ impl Coach {
         }
         self.plan(dice);
         true
+    }
+
+    /// Returns whether it counts.
+    pub(super) fn add_checkup(&mut self, person: &str, checkup: &Checkup, now: u64) -> bool {
+        self.checkups.add(person, checkup, now)
+    }
+
+    /// Forgets who took part in checks once that no longer matters.
+    pub(super) fn forget_old(&mut self, now: u64) {
+        self.checkups.forget_old(now);
     }
 
     /// Makes sure that something is on trial at every distance.

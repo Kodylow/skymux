@@ -25,8 +25,8 @@ fn run(coach: &mut Coach, dice: Dice<'_>, gain: f64, pick: impl Fn(&Lesson) -> T
         let person = person / rules.per_say;
         let gain = gain + (dice() - 0.5) * 0.8;
         let speed = Speed::Unknown;
-        let note = Note::Trial(TrialResult { trial, gain, speed });
-        coach.learn(&person.to_string(), &note, &rules, NOW, dice);
+        let result = TrialResult { trial, gain, speed };
+        coach.learn(&person.to_string(), &result, &rules, NOW, dice);
         if coach.events().count() > before {
             return coach.events().last().unwrap().clone();
         }
@@ -91,8 +91,8 @@ fn is_kept(seed: u64, gain: f64, liars: u32, lie: f64) -> bool {
                 let honest = gain + (dice() - 0.5) * 0.8;
                 let gain = if person < liars { lie } else { honest };
                 let speed = Speed::Unknown;
-                let note = Note::Trial(TrialResult { trial, gain, speed });
-                coach.learn(&person.to_string(), &note, &rules, NOW, &mut dice);
+                let result = TrialResult { trial, gain, speed };
+                coach.learn(&person.to_string(), &result, &rules, NOW, &mut dice);
                 if let Some(event) = coach.events().last() {
                     assert!(event.people >= rules.people, "round {round}");
                     return event.decision == Decision::Kept;
@@ -120,8 +120,8 @@ fn one_person_has_one_say_until_others_had_theirs() {
     let trial = trying(&coach.lesson(&rules, NOW, 1000)).id;
     let mut send = |person: usize| {
         let (gain, speed) = (-1.0, Speed::Unknown);
-        let note = Note::Trial(TrialResult { trial, gain, speed });
-        coach.learn(&person.to_string(), &note, &rules, NOW, &mut dice);
+        let result = TrialResult { trial, gain, speed };
+        coach.learn(&person.to_string(), &result, &rules, NOW, &mut dice);
         coach.events().count()
     };
     for _ in 0..1000 {
@@ -149,12 +149,12 @@ fn it_starts_small_and_survives_being_stored() {
     let trial = trying(&first).id;
     let mut told = 0;
     for person in 0..rules.first_comparisons {
-        let note = Note::Trial(TrialResult {
+        let result = TrialResult {
             trial,
             gain: 0.03,
             speed: Speed::Unknown,
-        });
-        told += u32::from(coach.learn(&person.to_string(), &note, &rules, NOW, &mut dice));
+        };
+        told += u32::from(coach.learn(&person.to_string(), &result, &rules, NOW, &mut dice));
     }
     assert_eq!(told, 1, "devices hear that more of them may join");
 

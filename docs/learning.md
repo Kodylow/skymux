@@ -35,9 +35,9 @@ When you run `skymux fix`, a sharing device also keeps what it found, and sends 
 {"checkup":{"slowest":"line_loss","tried":"turn_on_boost","without":6.5,"with":3.0}}
 ```
 
-That is the name of the slowest part, the fix that was tried, and the seconds a test page took without and with it, in half seconds. The names come from a fixed list. If you named a website, it isn't in there. At most five of these wait on your device, and `skymux share off` deletes them.
+That is the name of the slowest part, the fix that was tried, and the seconds a test page took without and with it, in half seconds. The names come from a fixed list. If you named a website, it isn't in there. At most five of these wait on your device, and `skymux share off` or changing to another relay deletes them.
 
-The relay adds results up and doesn't store single ones. While a trial runs, it remembers who took part and the average of their last results, so that nobody has more say than others. That is only in memory, and is gone when the trial ends or the relay restarts. It also remembers for a month which checks it has counted from whom, in memory too, because the same finding counts once per person. A result travels over the same connection as your traffic, so whoever runs the relay could tell who sent it at that moment.
+The relay adds results up and doesn't store single ones. While a trial runs, it remembers who took part and the average of their last results, so that nobody has more say than others. That is only in memory, and is gone when the trial ends or the relay restarts. It also remembers for a month which checks it has counted from whom, in memory too, because the same finding counts once per person, and at most three a day. A result travels over the same connection as your traffic, so whoever runs the relay could tell who sent it at that moment.
 
 ## What a few dishonest people can do
 

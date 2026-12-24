@@ -7,6 +7,9 @@ use std::collections::{BTreeMap, HashMap};
 
 /// The same finding of the same person counts again after this long, in seconds.
 const COUNTS_AGAIN: u64 = 30 * 24 * 60 * 60;
+/// Findings of one person that count in a day.
+const A_DAY: usize = 3;
+const DAY: u64 = 24 * 60 * 60;
 /// A page has to open in less than this part of the time before a fix counts as helping. The app
 /// tells people the same.
 const HELPED: f64 = 0.8;
@@ -28,20 +31,22 @@ struct Sum {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct Checkups {
     sums: Vec<Sum>,
-    /// When each person's finding last counted. Never stored.
+    /// What counted from each person, and when. Never stored.
     #[serde(skip)]
-    heard: HashMap<(String, Finding), u64>,
+    heard: HashMap<String, Vec<(Finding, u64)>>,
 }
 
 impl Checkups {
-    pub(super) fn add(&mut self, person: &str, checkup: &Checkup, now: u64) {
-        self.heard.retain(|_, at| now < *at + COUNTS_AGAIN);
+    /// Returns whether it counts.
+    pub(super) fn add(&mut self, person: &str, checkup: &Checkup, now: u64) -> bool {
         let finding = (checkup.slowest, checkup.tried);
-        let key = (person.to_string(), finding);
-        if self.heard.contains_key(&key) {
-            return;
+        let heard = self.heard.entry(person.to_string()).or_default();
+        heard.retain(|(_, at)| now < at + COUNTS_AGAIN);
+        let today = heard.iter().filter(|(_, at)| now < at + DAY).count();
+        if today >= A_DAY || heard.iter().any(|(old, _)| *old == finding) {
+            return false;
         }
-        self.heard.insert(key, now);
+        heard.push((finding, now));
         let at = self
             .sums
             .iter()
@@ -64,6 +69,13 @@ impl Checkups {
         sum.helped += u32::from(with < checkup.without * HELPED);
         sum.without += checkup.without;
         sum.with += with;
+        true
+    }
+
+    /// Forgets people whose findings may all count again.
+    pub(super) fn forget_old(&mut self, now: u64) {
+        self.heard
+            .retain(|_, heard| heard.iter().any(|(_, at)| now < at + COUNTS_AGAIN));
     }
 
     /// Worst first: the cause that people still lose most time to, whatever SkyMux tried.
@@ -152,5 +164,24 @@ mod tests {
             checkups.add("someone", &fine, now);
         }
         assert_eq!(checkups.report()[0]["checks"], 2);
+        checkups.forget_old(COUNTS_AGAIN + 1);
+        assert_eq!(checkups.heard.len(), 1);
+        checkups.forget_old(COUNTS_AGAIN * 2);
+        assert!(checkups.heard.is_empty());
+    }
+
+    #[test]
+    fn one_person_has_a_few_findings_a_day() {
+        let mut checkups = Checkups::default();
+        let causes = [
+            Cause::Wifi,
+            Cause::SlowLine,
+            Cause::LineLoss,
+            Cause::FarLink,
+        ];
+        let counted =
+            causes.map(|c| checkups.add("someone", &Checkup::new(Some(c), None, 20.0), 0));
+        assert_eq!(counted, [true, true, true, false]);
+        assert!(checkups.add("someone", &Checkup::new(None, None, 1.0), DAY));
     }
 }
