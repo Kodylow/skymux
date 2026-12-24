@@ -7,14 +7,37 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use skymux_proto::Network;
 use tokio::time::Instant;
 use tracing::debug;
 
 /// How long an address where something else answered is avoided.
 const AVOID_FOR: Duration = Duration::from_secs(60);
+
+/// One relay, and what is known about reaching it.
+#[derive(Clone)]
+pub(super) struct Relay {
+    /// As configured, or as the configured relay named it.
+    pub(super) name: Arc<str>,
+    /// One for each network.
+    addrs: [Arc<RelayAddrs>; 2],
+}
+
+impl Relay {
+    pub(super) fn new(name: &str, main: RelayAddrs) -> Self {
+        Self {
+            name: name.into(),
+            addrs: [main.into(), Arc::default()],
+        }
+    }
+
+    pub(super) fn addrs(&self, network: Network) -> &RelayAddrs {
+        &self.addrs[network as usize]
+    }
+}
 
 /// The relay's addresses on one network, remembered between dials.
 #[derive(Default)]

@@ -30,7 +30,8 @@ impl CarrierPool {
             self.extra_limit.store(limit, Ordering::Relaxed);
         }
         let state = if extra.is_some() { "on" } else { "off" };
-        self.relay_addrs[Network::Extra as usize].forget();
+        self.home.addrs(Network::Extra).forget();
+        self.relay().addrs(Network::Extra).forget();
         self.streams.forget_rtt(Network::Extra);
         self.extra
             .send_replace(extra.filter(|extra| extra.allowance > 0));

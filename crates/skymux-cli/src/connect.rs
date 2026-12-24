@@ -128,6 +128,7 @@ fn pool_config(args: &ConnectArgs, relay_addr: String, auth_token: Option<String
         // `require_private` already limits plain ws:// to this computer.
         allow_insecure_ws: true,
         relay_spki_pin_sha256: None,
+        sister_of: None,
         relay_addr_file: saved::relay_addr_file(),
     }
 }
@@ -315,9 +316,19 @@ async fn announce_on(args: &ConnectArgs, pool: &CarrierPool, at: &str) -> Infall
 /// Says when the relay stops answering, and when it is back.
 async fn report_outages(pool: &CarrierPool, at: &str) -> Infallible {
     let mut reported = None;
+    let mut at = at.to_string();
+    let mut relay = pool.metrics().await.relay_addr;
     loop {
         tokio::time::sleep(WATCH).await;
         let now = pool.metrics().await;
+        if now.relay_addr != relay && now.healthy_carriers > 0 {
+            at = RelayUrl::parse(&now.relay_addr).map_or(at, |url| url.authority());
+            println!(
+                "Now through {at}, which is nearer ({:.0} ms delay).",
+                now.avg_rtt_ms
+            );
+            relay = now.relay_addr;
+        }
         let failure = match now.last_failure {
             Some(failure) if now.healthy_carriers == 0 => Some(failure.reason),
             // Between losing the last connection and the first failed try, nothing is certain.
@@ -330,7 +341,7 @@ async fn report_outages(pool: &CarrierPool, at: &str) -> Infallible {
         reported = failure;
         match failure {
             None => println!("Back on, through {at}."),
-            Some(ConnectFailureReason::PassRejected) => println!("{}", rejected(at)),
+            Some(ConnectFailureReason::PassRejected) => println!("{}", rejected(&at)),
             Some(ConnectFailureReason::RelayUnreachable) => {
                 println!("Can't reach {at}. Still trying…");
             }
