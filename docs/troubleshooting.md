@@ -1,5 +1,15 @@
 # Troubleshooting
 
+## Websites are slow
+
+Turn SkyMux and other VPNs off, then run `skymux fix`. Add the address of a website if only that one is slow. It takes about half a minute, longer on a slow connection, and up to 60 MB of data.
+
+It names the slowest part first and says what you can do about it. Then it turns on the SkyMux feature that fits, opens a test page three times with and without it, and shows both times. Nothing stays on afterwards. To try Boost, first [connect a relay](self-hosting.md) with `skymux connect`.
+
+Change one thing, such as your place in the room, and run it again within two hours to see both results.
+
+[How often it is right, and what it can't tell yet](benchmarks.md#finding-the-cause-of-slow-internet).
+
 ## Nothing loads
 
 1. Turn SkyMux off and open any website. If the airline's sign-in page appears, sign in first, then turn SkyMux on.

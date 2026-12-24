@@ -447,5 +447,15 @@ carrier as while connected.
 - Direct Mode never connects to this device. It does follow a site name to a private address on
   ports 80 and 443, because airline sign-in pages live there, so a website can point its own name
   at a web server on the local network.
+- `skymux fix` talks to the network as it is: it pings Cloudflare, Google and the router, moves test
+  data to and from Cloudflare, and looks up 16 well-known websites and connects to them. Whoever
+  runs the network can see that a check ran. When this device's own lookup is slow, Cloudflare is
+  also asked for the website the person named and for their relay, unless the name is local. The result stays in a file that only the person can read.
+- `skymux connect --fast-names` sends lookups to Cloudflare over plain UDP. Cloudflare and the network
+  can read them, and a hostile network can forge the answers, as it can with its own name server.
+  HTTPS still protects the pages, and connections to port 80 keep using the network's own name
+  server. So do names in the hosts file, names without a dot, local endings such as `nas.local`, and
+  the names that common routers answer to, such as `fritz.box`. Other names skip the network's
+  filters, and a company's internal names under a public ending go to Cloudflare.
 - `--lan-share` credentials cross the cabin Wi-Fi in clear text (HTTP Basic, SOCKS5).
 - Any app on the same device can use the loopback proxy ports.

@@ -124,7 +124,7 @@ async fn run(
     Ok(rtts)
 }
 
-fn random<const N: usize>() -> [u8; N] {
+pub(crate) fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
     // Only tells our packets from others', so zeroes would still work.
     let _ = SystemRandom::new().fill(&mut bytes);
@@ -132,7 +132,7 @@ fn random<const N: usize>() -> [u8; N] {
 }
 
 /// Looks `host` up, preferring IPv4 because that is what cabin networks carry.
-pub(super) async fn resolve(host: &str, port: u16, timeout: Duration) -> io::Result<SocketAddr> {
+pub(crate) async fn resolve(host: &str, port: u16, timeout: Duration) -> io::Result<SocketAddr> {
     let found: Vec<_> = tokio::time::timeout(timeout, lookup_host((host, port)))
         .await??
         .collect();
@@ -167,7 +167,7 @@ async fn ping_to(host: &str, timeout: Duration) -> io::Result<UdpSocket> {
 
 const STUN_COOKIE: [u8; 4] = 0x2112_A442u32.to_be_bytes();
 
-fn stun_request(run_id: [u8; 8], seq: u32) -> Vec<u8> {
+pub(crate) fn stun_request(run_id: [u8; 8], seq: u32) -> Vec<u8> {
     [
         &[0x00, 0x01, 0, 0][..],
         &STUN_COOKIE,
@@ -178,14 +178,14 @@ fn stun_request(run_id: [u8; 8], seq: u32) -> Vec<u8> {
 }
 
 /// The number of the packet that `reply` answers. The rest of it, our public address, is ignored.
-fn stun_reply(run_id: [u8; 8], reply: &[u8]) -> Option<u32> {
+pub(crate) fn stun_reply(run_id: [u8; 8], reply: &[u8]) -> Option<u32> {
     let ours = reply.get(..2)? == [0x01, 0x01]
         && reply.get(4..8)? == STUN_COOKIE
         && reply.get(8..16)? == run_id;
     ours.then_some(u32::from_be_bytes(reply.get(16..20)?.try_into().ok()?))
 }
 
-fn ping_request(run_id: [u8; 8], seq: u32) -> Vec<u8> {
+pub(crate) fn ping_request(run_id: [u8; 8], seq: u32) -> Vec<u8> {
     let mut packet = [
         &[8, 0, 0, 0, 0, 0][..],
         &(seq as u16).to_be_bytes(),
@@ -203,7 +203,7 @@ fn ping_request(run_id: [u8; 8], seq: u32) -> Vec<u8> {
     packet
 }
 
-fn ping_reply(run_id: [u8; 8], reply: &[u8]) -> Option<u32> {
+pub(crate) fn ping_reply(run_id: [u8; 8], reply: &[u8]) -> Option<u32> {
     // macOS hands over the IP header too.
     let first = *reply.first()?;
     let header = if first >> 4 == 4 {
