@@ -13,6 +13,12 @@ command-line options, the relay protocol or the C interface; a patch version won
   downloads, calls and pages on all other devices stay fast, TVs, consoles and guests' phones
   included. It finds your line's speed by itself. It runs on routers with OpenWrt and on Linux. See
   [Keep the whole home quick](docs/home.md).
+- **Find out why the internet is slow.** `skymux fix` names the part to blame, such as the Wi-Fi, the
+  router's queue, the provider or a backup running in the background. It says what you can do, tries
+  what SkyMux can do and opens a test page with and without it. Add a website, as in
+  `skymux fix example.com`, to check that one too. See
+  [Troubleshooting](docs/troubleshooting.md#websites-are-slow).
+- `skymux connect --fast-names` looks websites up at Cloudflare, for networks that are slow at it.
 - **Put your relay in several places.** Devices use the nearest one, and change by themselves when you
   travel, also in the middle of a flight. A website far away is reached through the relay close to it.
   `sudo docker exec skymux-relay add-location` prints what to run on the new server. See
@@ -120,7 +126,7 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **Pages keep their share of busy Wi-Fi.** When someone else on the same home, hotel or cafe Wi-Fi
   was downloading, SkyMux held back too much. On simulated home and hotel links, pages now finish in
   a quarter to 60% of the time they took before. Satellite links work as before.
-- The `skymux` command is a smaller download: 5.5 MB instead of 9 MB on Linux, at the same speed.
+- The `skymux` command is a smaller download: 6.3 MB instead of 9 MB on Linux, at the same speed.
 - A relay with a database accepts connections as soon as it starts, instead of waiting for the
   database first. All the connections a device opens at once now share one check of its pass.
 

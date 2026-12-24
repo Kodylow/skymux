@@ -15,8 +15,8 @@ const ECHO: u8 = 8;
 const TIMESTAMP: u8 = 13;
 const TIMESTAMP_REPLY: u8 = 14;
 const DAY_MS: i64 = 86_400_000;
-/// Seconds after which an answer is of no use.
-const LONGEST_ANSWER: f64 = 10.0;
+/// Pings to remember the time of, enough for more than ten seconds.
+const ASKED: usize = 256;
 /// Every how many pings to ask a server for the time that hasn't told it so far.
 const ASK_AGAIN: u32 = 40;
 /// Unanswered pings after which a server no longer counts as telling the time.
@@ -33,6 +33,8 @@ pub struct Pinger {
     socket: Socket,
     secret: Secret,
     servers: Vec<Server>,
+    /// When the latest pings asked for the time, in the milliseconds that were in them.
+    asked: [AtomicU32; ASKED],
 }
 
 /// What an answer must repeat. Random, so that nobody who can't see the pings can answer them.
@@ -74,6 +76,7 @@ impl Pinger {
             socket,
             secret: Secret::random()?,
             servers: servers.iter().map(server).collect(),
+            asked: [const { AtomicU32::new(u32::MAX) }; ASKED],
         })
     }
 
@@ -94,7 +97,11 @@ impl Pinger {
         let to = SocketAddrV4::new(s.address, 0).into();
         // A ping that can't be sent is as lost as any other.
         if tells_time || ask {
-            let _ = self.socket.send_to(&time_request(self.secret, seq), &to);
+            let now = ms_of_day();
+            self.asked[usize::from(seq) % ASKED].store(now, Ordering::Relaxed);
+            let _ = self
+                .socket
+                .send_to(&time_request(self.secret, seq, now), &to);
         }
         if !tells_time {
             let _ = self.socket.send_to(&echo_request(self.secret, seq), &to);
@@ -124,7 +131,9 @@ impl Pinger {
         let packet = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), n) };
         let from = *from.as_socket_ipv4()?.ip();
         let server = self.servers.iter().position(|s| s.address == from)?;
-        let (seq, stamps) = read_answer(self.secret, packet, ms_of_day())?;
+        let (seq, stamps) = read_answer(self.secret, packet, ms_of_day(), |seq| {
+            self.asked[usize::from(seq) % ASKED].load(Ordering::Relaxed)
+        })?;
         let s = &self.servers[server];
         s.unanswered.store(0, Ordering::Relaxed);
         if stamps.is_some() {
@@ -151,8 +160,8 @@ fn echo_request(secret: Secret, seq: u16) -> [u8; 16] {
     request(ECHO, secret, seq, &secret.echo)
 }
 
-fn time_request(secret: Secret, seq: u16) -> [u8; 20] {
-    request(TIMESTAMP, secret, seq, &ms_of_day().to_be_bytes())
+fn time_request(secret: Secret, seq: u16, now: u32) -> [u8; 20] {
+    request(TIMESTAMP, secret, seq, &now.to_be_bytes())
 }
 
 fn request<const N: usize>(kind: u8, secret: Secret, seq: u16, data: &[u8]) -> [u8; N] {
@@ -176,7 +185,12 @@ fn checksum(packet: &[u8]) -> u16 {
 }
 
 /// The number of the ping that `packet` answers, if it is one of ours, and the times it tells.
-fn read_answer(secret: Secret, packet: &[u8], now: u32) -> Option<(u16, Option<Stamps>)> {
+fn read_answer(
+    secret: Secret,
+    packet: &[u8],
+    now: u32,
+    asked: impl Fn(u16) -> u32,
+) -> Option<(u16, Option<Stamps>)> {
     let header = usize::from(packet.first()? & 0x0f) * 4;
     let icmp = packet.get(header..)?;
     if icmp.get(4..6)? != secret.id {
@@ -188,8 +202,8 @@ fn read_answer(secret: Secret, packet: &[u8], now: u32) -> Option<(u16, Option<S
         TIMESTAMP_REPLY => {
             let time = |at: usize| Some(u32::from_be_bytes(icmp.get(at..at + 4)?.try_into().ok()?));
             let (sent, arrived, answered) = (time(8)?, time(12)?, time(16)?);
-            // It must repeat when we asked, and that was a moment ago.
-            if !(0.0..LONGEST_ANSWER).contains(&apart(sent, now)) {
+            // It must repeat when we asked.
+            if sent != asked(seq) {
                 return None;
             }
             // The top bit marks a clock that doesn't count from midnight.
@@ -226,7 +240,7 @@ mod tests {
         let mut packet = vec![0x45; 20];
         packet.extend([0, 0, 0, 0, 0x12, 0x34, 0, 7]);
         packet.extend(b"whatever");
-        assert_eq!(read_answer(SECRET, &packet, 0), Some((7, None)));
+        assert_eq!(read_answer(SECRET, &packet, 0, |_| 0), Some((7, None)));
         for guess in [
             Secret {
                 id: [0x12, 0x35],
@@ -237,13 +251,13 @@ mod tests {
                 ..SECRET
             },
         ] {
-            assert_eq!(read_answer(guess, &packet, 0), None);
+            assert_eq!(read_answer(guess, &packet, 0, |_| 0), None);
         }
         for length in 0..packet.len() {
-            assert_eq!(read_answer(SECRET, &packet[..length], 0), None);
+            assert_eq!(read_answer(SECRET, &packet[..length], 0, |_| 0), None);
         }
         packet[20] = 3;
-        assert_eq!(read_answer(SECRET, &packet, 0), None);
+        assert_eq!(read_answer(SECRET, &packet, 0, |_| 0), None);
     }
 
     #[test]
@@ -253,26 +267,31 @@ mod tests {
         for time in [86_399_990u32, 5, 6] {
             packet.extend(time.to_be_bytes());
         }
-        let (_, stamps) = read_answer(SECRET, &packet, 26).unwrap();
+        let (_, stamps) = read_answer(SECRET, &packet, 26, |_| 86_399_990).unwrap();
         let expected = Stamps {
             up: 0.015,
             down: 0.020,
         };
         assert_eq!(stamps, Some(expected));
         // An answer to a question we never asked at that time.
-        assert_eq!(read_answer(SECRET, &packet, 60_000), None);
-        assert_eq!(read_answer(SECRET, &packet, 86_399_000), None);
+        assert_eq!(read_answer(SECRET, &packet, 26, |_| 86_399_991), None);
         for length in 0..packet.len() {
-            assert_eq!(read_answer(SECRET, &packet[..length], 26), None);
+            assert_eq!(
+                read_answer(SECRET, &packet[..length], 26, |_| 86_399_990),
+                None
+            );
         }
         packet[32] = 0x80;
-        assert_eq!(read_answer(SECRET, &packet, 26), Some((7, None)));
+        assert_eq!(
+            read_answer(SECRET, &packet, 26, |_| 86_399_990),
+            Some((7, None))
+        );
     }
 
     #[test]
     fn requests_carry_a_valid_checksum() {
         // A packet with a right checksum sums up to zero.
         assert_eq!(checksum(&echo_request(SECRET, 0xfffe)), 0);
-        assert_eq!(checksum(&time_request(SECRET, 9)), 0);
+        assert_eq!(checksum(&time_request(SECRET, 9, 12_345)), 0);
     }
 }

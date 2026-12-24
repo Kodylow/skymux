@@ -23,7 +23,7 @@
     },
     "skymux-client": {
       "layer": "Features",
-      "modules": ["auth", "app_stream", "cache", "lan_share", "pac", "saved", "pack_list", "learning", "config", "proxy", "packing", "direct", "app_traffic", "probe", "recorder", "mode", "device_watch", "control", "engine"]
+      "modules": ["auth", "app_stream", "names", "cache", "lan_share", "pac", "saved", "pack_list", "learning", "config", "proxy", "packing", "direct", "app_traffic", "probe", "recorder", "mode", "device_watch", "control", "engine", "doctor"]
     },
     "skymux-tun": {
       "layer": "Whole device",
@@ -43,7 +43,7 @@
     },
     "skymux-cli": {
       "layer": "Products",
-      "modules": ["private_file", "secret", "args", "macos_proxy", "relay_http", "saved", "config", "listen_error", "pairing", "record", "whole_mac", "doctor", "connect"]
+      "modules": ["private_file", "secret", "args", "macos_proxy", "relay_http", "saved", "config", "listen_error", "pairing", "record", "whole_mac", "doctor", "connect", "fix"]
     }
   },
   "apps": {
