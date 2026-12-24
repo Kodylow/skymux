@@ -206,7 +206,7 @@ jobs:
             | awk '/^$/ || /^ *- / || /^#/ { if (text != "") print text; text = $0; if ($0 == "") print ""; next }
                    { sub(/^ +/, ""); text = text == "" ? $0 : text " " $0 }
                    END { if (text != "") print text }' \
-            | sed -E "s#\]\((docs/|[A-Z]+\.md)#]($FILES/\1#g" >> notes.md
+            | sed -E "s#\]\(((docs|deploy)/|[A-Z]+\.md)#]($FILES/\1#g" >> notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
