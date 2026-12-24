@@ -328,7 +328,7 @@ mod tests {
             allow_insecure_ws: true,
             relay_spki_pin_sha256: None,
             relay_ports: Vec::new(),
-            from_sister: false,
+            sister_of: None,
         })
         .unwrap();
         let direct = Arc::new(DirectAccelerator::new().allow_loopback());

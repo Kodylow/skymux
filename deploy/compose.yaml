@@ -19,6 +19,10 @@
 #
 # To also carry calls from Android phones, open UDP port 8446 to the internet, add
 # SKYMUX_CALLS_LISTEN: "0.0.0.0:8446" to the environment, and add "8446:8446/udp" to the ports.
+# To work together with a relay in another place, run its add-location, then run this once before
+# the first start. It waits for the key that add-location printed:
+#
+#   docker compose run --rm -T --entrypoint join relay OTHER_ADDRESS
 name: skymux-relay
 services:
   relay:

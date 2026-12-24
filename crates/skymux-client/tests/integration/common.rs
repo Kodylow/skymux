@@ -328,7 +328,7 @@ pub async fn start_test_pool_with_relay(
             allow_insecure_ws: false,
             relay_spki_pin_sha256: None,
             relay_ports: Vec::new(),
-            from_sister: false,
+            sister_of: None,
         },
         cli_tls,
     )

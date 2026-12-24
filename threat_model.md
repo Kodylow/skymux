@@ -145,6 +145,21 @@ that network and never uses it unasked. It counts what it carries and stops at t
 On Android this is off by default. Once a person turns it on, the app asks each Wi-Fi network it joins
 while SkyMux is on the same questions as flight detection does, to keep mobile data off on planes.
 
+With `--sisters`, off by default, relays in several places work together. All hold the operator
+token, so they are one trust domain: whoever controls one controls all.
+
+- A relay passes the token only to `wss://` addresses that its operator set, or that came from
+  someone who already holds the token. Sisters name each other, up to eight.
+- A device takes the list only from the relay it was set up with, over TLS, and sends its credential
+  to the relays on it. That relay could pass the credential on by itself anyway. A device that pins
+  a certificate ignores the list, and guests with a pass don't get it.
+- For a website more than 30 ms away, the relay names the site to all of its sisters. The TLS
+  greeting goes out twice only if it is complete and holds no early data, so nothing that a website
+  acts on is ever repeated. Every sister applies its own `EgressPolicy`, and declines sites that are
+  far from it, so a request never travels on to a third relay.
+- Which sister was fastest for a site is remembered for ten minutes within one session, never across
+  devices. Otherwise timing would tell one person what another opened.
+
 With `--express-pages`, also off by default, the relay loads pages that a person opens or saves
 in Express, or that they let the client pack, and can read those pages. The client sends the address, `User-Agent`
 and `Accept-Language`, never cookies or the part after `#`, and withholds addresses that
