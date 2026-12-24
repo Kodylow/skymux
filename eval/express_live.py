@@ -3,7 +3,7 @@
 
     eval/express_live.py path/to/skymux path/to/chrome-headless-shell report-folder [page...]
 
-Runs four relays, each with a client, on this machine and opens each page once. Every relay loads one
+Runs three relays, each with a client, on this machine and opens each page once. Every relay loads one
 page at a time, so what it says belongs to that page. The report folder gets a table with the relays'
 reasons, the pages and pictures of them. Where a page has a search, it is used once.
 A site's answer to a data center can differ from its answer to a person at home.
@@ -88,7 +88,7 @@ REFUSAL = re.compile(
 # Enough for a few sentences. Shorter pages than this are mostly refusals or empty shells.
 READABLE_CHARACTERS = 400
 SEARCH_FOR = "airplane"
-LANES = 4
+LANES = 3  # More than this starves pages with much script on a GitHub machine.
 
 
 class Text(html.parser.HTMLParser):
