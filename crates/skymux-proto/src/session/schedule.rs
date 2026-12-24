@@ -19,11 +19,15 @@ use crate::tuning::{Changes, Tuning};
 /// Pieces of padding that are enough to tell a slow link by, 24 KB in all.
 pub(super) const PROBE_PIECES: usize = 6;
 /// Streams that sent less than each of these go ahead of those that sent more.
-const LEVELS: [u64; 4] = [16 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024];
+static LEVELS: std::sync::LazyLock<[u64; 4]> = std::sync::LazyLock::new(|| {
+    let kb = std::env::var("SKYMUX_PAGE_KB").ok();
+    let page = kb.and_then(|kb| kb.parse::<u64>().ok()).unwrap_or(256) * 1024;
+    [16 * 1024, 64 * 1024, page, 4 * page]
+});
 /// Levels that belong to pages rather than large transfers.
 pub(super) const PAGE_LEVELS: usize = 3;
 /// Where background streams wait, behind everything else.
-const BACKGROUND: usize = LEVELS.len() + 1;
+const BACKGROUND: usize = 5;
 /// Background streams wait this many round trips after a page last did something, because the page
 /// may be about to ask for more.
 const HOLD_ROUNDS: u32 = 2;
