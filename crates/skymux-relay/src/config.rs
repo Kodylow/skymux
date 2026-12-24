@@ -9,7 +9,8 @@ use std::time::Duration;
 pub const DEFAULT_MAX_EDGE_RESPONSE_BYTES: usize = MAX_FRAME_LEN;
 pub const DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER: usize = 64;
 pub const DEFAULT_DNS_CACHE_MAX_ENTRIES: usize = 1024;
-pub const DEFAULT_MAX_CONNECTIONS: usize = 256;
+/// Room for 512 devices with 8 connections each. An idle device costs about half a megabyte.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 4096;
 pub const MAX_ALLOWED_EDGE_RESPONSE_BYTES: usize = MAX_FRAME_LEN;
 pub const MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER: usize = 1024;
 pub const MAX_ALLOWED_DNS_CACHE_ENTRIES: usize = 65_536;
@@ -132,6 +133,22 @@ impl Default for RelayConfig {
 }
 
 impl RelayConfig {
+    /// How many connections from devices to take at once. Each needs an open file, and so does every
+    /// website they open, so strangers who connect and stay silent must not get more than half of those
+    /// the system allows. Many systems start programs with 1,024, so this raises the limit first.
+    pub(crate) fn connection_limit(&self) -> usize {
+        let wanted = self.effective_max_connections();
+        let allowed = open_file_limit().map_or(wanted, |files| most_connections(wanted, files));
+        if allowed < wanted {
+            tracing::warn!(
+                allowed,
+                wanted,
+                "the limit on open files leaves room for fewer connections"
+            );
+        }
+        allowed
+    }
+
     pub fn effective_max_connections(&self) -> usize {
         self.max_connections.clamp(1, MAX_ALLOWED_CONNECTIONS)
     }
@@ -242,9 +259,42 @@ pub fn validate_auth_token(token: &str) -> Result<()> {
     Ok(())
 }
 
+fn most_connections(wanted: usize, open_files: u64) -> usize {
+    let half = usize::try_from(open_files / 2).unwrap_or(usize::MAX);
+    wanted.min(half.max(1))
+}
+
+/// Raises the limit on open files as far as the system lets this program. `None` if there is none,
+/// or if it is unknown.
+#[cfg(target_os = "linux")]
+fn open_file_limit() -> Option<u64> {
+    use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+    let maximum = getrlimit(Resource::Nofile).maximum;
+    let raised = Rlimit {
+        current: maximum,
+        maximum,
+    };
+    if let Err(e) = setrlimit(Resource::Nofile, raised) {
+        tracing::warn!(error = %e, "could not raise the limit on open files");
+    }
+    getrlimit(Resource::Nofile).current
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_file_limit() -> Option<u64> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devices_get_at_most_half_of_the_open_files() {
+        assert_eq!(most_connections(4096, 1024), 512);
+        assert_eq!(most_connections(4096, 20_000), 4096);
+        assert_eq!(most_connections(4096, 0), 1);
+    }
 
     const STRONG_TEST_TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
 

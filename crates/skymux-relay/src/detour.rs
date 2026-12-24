@@ -322,6 +322,7 @@ mod tests {
     use crate::session::Opened;
     use crate::{run_ws_relay, NoApp};
     use skymux_net::EgressPolicy;
+    use skymux_proto::Purpose;
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
     use tokio::sync::mpsc;
@@ -423,7 +424,7 @@ mod tests {
             .expect("the sister relay never accepted a connection");
         let config = RelayConfig::default();
         let session = crate::session::Membership::private(&config).session.clone();
-        let Opened::New(stream) = session.open(1, 1 << 20, &config) else {
+        let Opened::New(stream) = session.open(1, 1 << 20, Purpose::Ordinary, &config) else {
             panic!("a new session refused a stream");
         };
         stream.recv.data(0, first.into()).unwrap();

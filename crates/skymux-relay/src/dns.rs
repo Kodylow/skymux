@@ -5,11 +5,13 @@ use futures_util::future::{BoxFuture, FutureExt, Shared};
 use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::{pem::PemObject, CertificateDer};
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::net::lookup_host;
+use tokio::sync::Semaphore;
 
 /// Origin-side TLS trust, plus the idle connections that edge requests reuse.
 pub(crate) fn build_edge_tls_config(extra_ca: Option<&PathBuf>) -> Result<Arc<EdgeUpstream>> {
@@ -29,6 +31,12 @@ pub(crate) fn build_edge_tls_config(extra_ca: Option<&PathBuf>) -> Result<Arc<Ed
             .with_no_client_auth();
     Ok(Arc::new(EdgeUpstream::new(Arc::new(cfg))))
 }
+
+/// Nearly every lookup that gets an answer has it by now: 99% of 1,273 popular sites, asked from a
+/// data centre for the first time, took under 0.64 seconds.
+const LOST_AFTER: Duration = Duration::from_millis(700);
+/// Lost packets are rare. When more names than this are late, asking again only adds to the load.
+const MAX_SECOND_QUESTIONS: usize = 64;
 
 type SharedLookup = Shared<BoxFuture<'static, std::result::Result<Arc<[IpAddr]>, Arc<str>>>>;
 type Resolver = dyn Fn(String) -> BoxFuture<'static, std::io::Result<Vec<IpAddr>>> + Send + Sync;
@@ -63,16 +71,63 @@ pub(crate) struct DnsCache {
     inner: Arc<DnsInner>,
 }
 
+/// Asks again if there is no answer after `late`, and takes the first. The system waits 5 seconds
+/// for a lost packet.
+///
+/// A question to a name server that never answers holds one of the system's few threads for as long,
+/// so only `spare` second ones run at once. They keep their place until they end, even if nobody
+/// waits for them any more.
+async fn asked_twice<T, F>(
+    late: Duration,
+    spare: Arc<Semaphore>,
+    ask: impl Fn() -> F,
+) -> std::io::Result<T>
+where
+    T: Send + 'static,
+    F: Future<Output = std::io::Result<T>> + Send + 'static,
+{
+    let first = ask();
+    tokio::pin!(first);
+    if let Ok(answer) = tokio::time::timeout(late, &mut first).await {
+        return answer;
+    }
+    let Ok(place) = spare.try_acquire_owned() else {
+        return first.await;
+    };
+    let second = ask();
+    let second = tokio::spawn(async move {
+        let answer = second.await;
+        drop(place);
+        answer
+    });
+    let second = async { second.await.map_err(std::io::Error::other)? };
+    tokio::pin!(second);
+    tokio::select! {
+        answer = &mut first => match answer {
+            Err(_) => second.await,
+            ok => ok,
+        },
+        answer = &mut second => match answer {
+            Err(_) => first.await,
+            ok => ok,
+        },
+    }
+}
+
 impl DnsCache {
     pub(crate) fn new(ttl_secs: u64, max_entries: usize) -> Self {
+        let spare = Arc::new(Semaphore::new(MAX_SECOND_QUESTIONS));
         Self::with_resolver(
             Duration::from_secs(ttl_secs),
             max_entries,
-            Box::new(|host| {
-                async move {
-                    let addrs = lookup_host((host.as_str(), 0)).await?;
-                    Ok(addrs.map(|a| a.ip()).collect())
-                }
+            Box::new(move |host| {
+                asked_twice(LOST_AFTER, spare.clone(), move || {
+                    let host = host.clone();
+                    async move {
+                        let addrs = lookup_host((host.as_str(), 0)).await?;
+                        Ok(addrs.map(|a| a.ip()).collect())
+                    }
+                })
                 .boxed()
             }),
         )
@@ -234,6 +289,42 @@ mod tests {
             !state.entries.contains_key("a.example"),
             "oldest entry should be evicted"
         );
+    }
+
+    /// The first answer takes 5 seconds, later ones none. Returns how long the lookup took.
+    async fn first_question_lost(spare: &Arc<Semaphore>) -> Duration {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let started = tokio::time::Instant::now();
+        let answer = asked_twice(LOST_AFTER, spare.clone(), move || {
+            let is_first = asked.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if is_first {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                Ok(7)
+            }
+        });
+        assert_eq!(answer.await.unwrap(), 7);
+        started.elapsed()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_question_is_asked_again() {
+        let spare = Arc::new(Semaphore::new(1));
+        assert_eq!(first_question_lost(&spare).await, LOST_AFTER);
+        assert_eq!(spare.available_permits(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_name_servers_get_few_second_questions() {
+        let spare = Arc::new(Semaphore::new(1));
+        let silent = asked_twice(LOST_AFTER, spare.clone(), || async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Ok(())
+        });
+        // Whoever asked has left, but the system is still busy with the question.
+        assert!(tokio::time::timeout(LOST_AFTER * 2, silent).await.is_err());
+        assert_eq!(first_question_lost(&spare).await, Duration::from_secs(5));
     }
 
     #[tokio::test]

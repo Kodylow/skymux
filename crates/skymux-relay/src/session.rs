@@ -11,7 +11,7 @@ use crate::sisters::{KnownExits, Sisters};
 use bytes::Bytes;
 use skymux_proto::flow::RecvHalf;
 use skymux_proto::session::{Outbox, SendHalf};
-use skymux_proto::{Frame, FrameType, Join, Network, DEFAULT_STREAM_WINDOW};
+use skymux_proto::{Frame, FrameType, Join, Network, Purpose, DEFAULT_STREAM_WINDOW};
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -164,7 +164,13 @@ impl Session {
         self.lock().has_ended(sid)
     }
 
-    pub(crate) fn open(&self, sid: u32, limit: u64, config: &RelayConfig) -> Opened {
+    pub(crate) fn open(
+        &self,
+        sid: u32,
+        limit: u64,
+        purpose: Purpose,
+        config: &RelayConfig,
+    ) -> Opened {
         let mut streams = self.lock();
         if streams.live.contains_key(&sid) || streams.has_ended(sid) {
             return Opened::Known;
@@ -176,7 +182,7 @@ impl Session {
         }
         let stream = Arc::new(RelayStream {
             id: sid,
-            send: self.outbox.stream(sid, limit, None),
+            send: self.outbox.stream_for(purpose, sid, limit, None),
             recv: RecvHalf::new(DEFAULT_STREAM_WINDOW.into()),
             outbox: self.outbox.clone(),
         });

@@ -114,7 +114,8 @@ export async function start(pages) {
     return result?.value;
   }
   const inWorker = (expression) => evaluate(expression, (target) => target.url === `${ID}/background.js`);
-  await until(() => inWorker("1").catch(() => 0), "the extension", 30_000);
+  // The worker answers a moment before it has its `chrome` interfaces.
+  await until(() => inWorker("Boolean(globalThis.chrome?.storage)").catch(() => false), "the extension", 30_000);
 
   return {
     requests, skymux, evaluate, inWorker, connect,
