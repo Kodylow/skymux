@@ -110,6 +110,22 @@ async fn a_name_goes_to_the_relay_without_being_looked_up_here() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_looked_up_before_the_engine_restarts_still_works() {
+    let site = serve(Site::Reply(b"hello".to_vec())).await;
+    let mut phone = Phone::direct();
+    let placeholder = phone.look_up_first("127.1");
+    let site = SocketAddrV4::new(placeholder, site.port());
+    let app = phone.connect(site);
+    app.send(b"GET").await;
+    assert_eq!(app.read_to_end().await.unwrap(), b"hello");
+    phone.restart_engine(Some(relay_pool().await));
+    // The app does not ask again.
+    let app = phone.connect(site);
+    app.send(b"GET").await;
+    assert_eq!(app.read_to_end().await.unwrap(), b"hello");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn apps_keep_working_when_the_relay_cannot_be_reached() {
     let site = serve(Site::Reply(b"hello".to_vec())).await;
     let mut phone = Phone::with_relay(unreachable_relay());

@@ -606,7 +606,7 @@ async fn saturating_small_frame_upload_still_gets_timely_pongs() {
     let client = client.await.unwrap();
     let (server, _) = listener.accept().await.unwrap();
     for sock in [&client, &server] {
-        skymux_net::tune_tcp_stream(sock, None);
+        skymux_net::tune_tcp_stream(sock);
     }
     let edge_tls = build_edge_tls_config(None).unwrap();
     let dns = Arc::new(DnsCache::new(0, 16));

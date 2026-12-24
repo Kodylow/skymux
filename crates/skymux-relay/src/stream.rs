@@ -1,16 +1,15 @@
 use crate::config::RelayConfig;
 use crate::dns::DnsCache;
-use crate::edge::check_addrs;
+use crate::edge::check_allowed_addrs;
 use crate::origin::connect_first;
 use crate::session::RelayStream;
-use anyhow::Result;
 use bytes::{Bytes, BytesMut};
 use skymux_net::tune_tcp_stream;
 use skymux_proto::express::SEALED_HOST;
 use skymux_proto::flow::Received;
 use skymux_proto::{Frame, FrameType, MAX_CHUNK_LEN};
-use std::future::Future;
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -124,55 +123,43 @@ async fn connect_target(
 ) -> Option<TcpStream> {
     // The operator chose this address, so the policy for what devices may reach does not apply.
     if host == SEALED_HOST {
-        let addr = config.sealed_express.as_deref()?;
-        return dial(async { Ok(TcpStream::connect(addr).await?) }).await;
+        let service = tokio::net::lookup_host(config.sealed_express.as_deref()?).await;
+        return dial(&service.ok()?.collect::<Vec<_>>()).await;
     }
     let addrs = tokio::time::timeout(Duration::from_secs(6), dns_cache.resolve(host, port))
         .await
         .ok()?
         .ok()?;
-    if check_addrs(&addrs, &config.egress_policy).is_err() {
+    // Enforce egress policy on every resolved address before dialing
+    if check_allowed_addrs(&addrs, &config.egress_policy).is_err() {
         if !config.zero_knowledge {
             warn!(%host, port, "destination blocked by egress policy");
         }
         return None;
     }
-    dial(async { Ok(connect_first(&addrs).await?.0) }).await
+    dial(&addrs).await
 }
 
-async fn dial(connecting: impl Future<Output = Result<TcpStream>>) -> Option<TcpStream> {
-    let target = tokio::time::timeout(Duration::from_secs(8), connecting)
+/// Connects to whichever of `addrs` answers first, with a head start for the earlier ones.
+async fn dial(addrs: &[SocketAddr]) -> Option<TcpStream> {
+    let (target, _) = tokio::time::timeout(Duration::from_secs(8), connect_first(addrs))
         .await
         .ok()?
         .ok()?;
-    let _ = tune_tcp_stream(&target, None);
+    let _ = tune_tcp_stream(&target);
     Some(target)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::FutureExt;
-    use skymux_net::EgressPolicy;
-    use std::net::IpAddr;
-    use tokio::net::TcpListener;
 
     #[tokio::test]
-    async fn a_website_opens_although_its_first_address_is_dead() {
-        let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let answer = ["127.0.0.2", "127.0.0.1"].map(|ip| ip.parse::<IpAddr>().unwrap());
-        let resolver = move |_| async move { Ok(answer.to_vec()) }.boxed();
-        let dns = DnsCache::with_resolver(Duration::ZERO, 8, Box::new(resolver));
-        let config = RelayConfig {
-            egress_policy: EgressPolicy {
-                allow_loopback: true,
-                allowed_ports: None,
-                ..EgressPolicy::default()
-            },
-            ..RelayConfig::default()
-        };
-        let port = site.local_addr().unwrap().port();
-        let connected = connect_target("site.example", port, &config, &dns).await;
-        assert!(connected.is_some());
+    async fn a_dead_address_does_not_hide_the_next_one() {
+        let site = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let works = site.local_addr().unwrap();
+        // Port 0 always fails.
+        let target = dial(&["127.0.0.1:0".parse().unwrap(), works]).await;
+        assert_eq!(target.unwrap().peer_addr().unwrap(), works);
     }
 }
