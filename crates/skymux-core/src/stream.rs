@@ -26,7 +26,8 @@ pub enum StreamEvent {
 pub(crate) struct Stream {
     pub(crate) recv: RecvHalf,
     pub(crate) send: SendHalf,
-    /// Told whether the relay reached the destination.
+    /// Told `true` once the relay reached the destination, and `false` if it says that nothing was
+    /// sent there. Dropped when the stream ends otherwise, because then nobody knows.
     opened: Mutex<Option<oneshot::Sender<bool>>>,
     asking: Mutex<Asking>,
 }
@@ -99,7 +100,7 @@ impl StreamTable {
     }
 
     /// Opens a stream with the frame that `request` makes for its id. The receiver learns whether
-    /// the relay reached the destination.
+    /// the relay reached the destination, or nothing if the stream ends in another way.
     pub(crate) fn open(
         self: &Arc<Self>,
         purpose: Purpose,
@@ -122,6 +123,7 @@ impl StreamTable {
             stream,
             table: self.clone(),
             tuner: WindowTuner::default(),
+            max_window: u32::MAX,
             fin_sent: false,
             over: false,
         };
@@ -143,7 +145,7 @@ impl StreamTable {
     pub(crate) fn reset(&self, id: u32) {
         let stream = lock(&self.streams).remove(&id);
         if let Some(stream) = stream {
-            stream.set_opened(false);
+            lock(&stream.opened).take();
             stream.recv.reset();
             stream.send.close();
         }
@@ -163,6 +165,7 @@ pub struct MuxStream {
     stream: Arc<Stream>,
     table: Arc<StreamTable>,
     tuner: WindowTuner,
+    max_window: u32,
     fin_sent: bool,
     /// Nothing more to receive, and nothing to tell the relay.
     over: bool,
@@ -173,6 +176,18 @@ impl MuxStream {
         self.id
     }
 
+    /// How much may be on its way here, or have arrived without being received, to keep up with the
+    /// link.
+    pub fn wanted_window(&self) -> u32 {
+        self.tuner.target()
+    }
+
+    /// Keeps the window at `bytes` even if the link could fill more. A new stream has
+    /// [`DEFAULT_STREAM_WINDOW`], and no window ever shrinks.
+    pub fn limit_window(&mut self, bytes: u32) {
+        self.max_window = bytes;
+    }
+
     /// Notes that whoever opened this waits for an answer from now on.
     pub(crate) fn asks(&self) {
         lock(&self.stream.asking).asks();
@@ -181,7 +196,11 @@ impl MuxStream {
     pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<StreamEvent>> {
         // Asking for more tells the relay that the previous data was handled, so a caller that
         // stops asking pauses only this stream.
-        if let Some(limit) = self.stream.recv.update_due(self.tuner.target()) {
+        if let Some(limit) = self
+            .stream
+            .recv
+            .update_due(self.tuner.target().min(self.max_window))
+        {
             self.table.outbox.send(Frame::window_update(self.id, limit));
         }
         let event = std::task::ready!(self.stream.recv.poll_next(cx));
@@ -256,5 +275,29 @@ impl Drop for MuxStream {
         // The relay keeps a stream until its destination is done or it hears this.
         self.send_rst();
         self.table.reset(self.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_a_refusal_says_that_nothing_was_sent() {
+        let table = Arc::new(StreamTable::new(Outbox::new(1 << 20, false)));
+        let open = || {
+            table.open(Purpose::Ordinary, |id| {
+                Frame::open(id, "site", 443, Purpose::Ordinary)
+            })
+        };
+
+        let (stream, reached) = open();
+        table.get(stream.stream_id()).unwrap().set_opened(false);
+        table.reset(stream.stream_id());
+        assert_eq!(reached.await, Ok(false));
+
+        let (_stream, reached) = open();
+        table.reset_all();
+        assert!(reached.await.is_err(), "a lost session says nothing");
     }
 }

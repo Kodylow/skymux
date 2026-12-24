@@ -18,8 +18,9 @@ use clap::Parser;
 use config::{build_relay_config, resolve_relay_ws_listen, DEFAULT_CERT_RELAY_LISTEN};
 use macos_proxy::handle_macos_proxy;
 use pairing::run_pair;
+use secret::resolve_secret_value;
 use skymux_net::{build_server_tls_config, generate_mtls_pki};
-use skymux_relay::{prepare_express, run_relay, run_ws_relay, TrustedProxies};
+use skymux_relay::{prepare_express, run_relay, run_ws_relay, SisterKey, TrustedProxies};
 use skymux_service::Service;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -122,7 +123,7 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
             .clone()
             .unwrap_or_else(|| DEFAULT_CERT_RELAY_LISTEN.to_string());
         let tls = build_server_tls_config(certs.ca_cert, certs.cert, certs.key)?;
-        let config = build_relay_config(args, listen.clone());
+        let config = build_relay_config(args, listen.clone())?;
         (listen, run_relay(prepare_express(config).await, tls).await)
     } else {
         let token = args.token.resolve()?.ok_or_else(|| {
@@ -132,8 +133,10 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
             )
         })?;
         let listen = resolve_relay_ws_listen(args.listen.clone(), std::env::var("PORT"))?;
-        let mut config = build_relay_config(args, listen.clone());
+        let mut config = build_relay_config(args, listen.clone())?;
         config.trusted_proxies = TrustedProxies::from_env()?;
+        let key = resolve_secret_value(None, args.sister_key_file.clone(), "sister-key")?;
+        config.sister_key = key.map(|key| SisterKey::new(key, &token)).transpose()?;
         (listen, {
             let service = Service::from_env(&token);
             run_ws_relay(prepare_express(config).await, token, service).await
@@ -217,7 +220,7 @@ async fn run(cmd: Cmd) -> Result<()> {
                 "Sharing is {}. {}",
                 if saved::shares() { "on" } else { "off" },
                 if choice.is_some() {
-                    "This counts from the next `skymux connect`."
+                    "A running SkyMux follows within seconds."
                 } else {
                     "Change it with `skymux share on` or `skymux share off`."
                 }

@@ -29,6 +29,8 @@ const QUIET_READ_CHUNK: usize = 16 * 1024;
 const MIN_SHARED_PAYLOAD: usize = 4 * 1024;
 /// Frames that [`write_frames`] sends without allocating.
 const USUAL_BATCH: usize = 8;
+/// What a reset carries when nothing of the stream was passed on.
+const REFUSAL: &[u8] = b"refused";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -206,6 +208,15 @@ impl Frame {
 
     pub fn rst(stream_id: u32) -> Self {
         Self::new(FrameType::Rst, stream_id, Bytes::new())
+    }
+
+    /// Ends a stream and promises that nothing on it ever left for its destination.
+    pub fn refusal(stream_id: u32) -> Self {
+        Self::new(FrameType::Rst, stream_id, Bytes::from_static(REFUSAL))
+    }
+
+    pub fn is_refusal(&self) -> bool {
+        self.frame_type == FrameType::Rst && self.payload == REFUSAL
     }
 
     pub fn join(join: Join) -> Self {

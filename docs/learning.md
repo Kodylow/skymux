@@ -2,13 +2,13 @@
 
 Nobody knows in advance which settings are fastest on every kind of network. So SkyMux finds out while people use it. Devices whose owners agreed try small changes, the relay adds up the results, and what works best goes out to every device. Nobody has to steer it.
 
-Sharing is off until you say yes. The Android app asks once, when Boost first works, and has a switch in Settings under **Help**. On a computer:
+Sharing is off until you say yes. The Android, iPhone and Mac apps ask once, when Boost first works, and have a switch in Settings. On a computer without the app:
 
 ```sh
-skymux share on      # or off; it counts from the next `skymux connect`
+skymux share on      # or off; a running SkyMux follows within seconds
 ```
 
-Better settings reach your device either way. The iPhone app doesn't ask yet, so it never shares. The Mac app has no switch yet, but follows what you chose with the command.
+Better settings reach your device either way. The Mac app and the command share one choice.
 
 ## What happens
 

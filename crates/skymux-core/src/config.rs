@@ -29,6 +29,10 @@ pub struct PoolConfig {
     pub allow_insecure_ws: bool,
     #[serde(default)]
     pub relay_spki_pin_sha256: Option<String>,
+    /// Set by a relay that connects to a sister relay: its own address, or nothing if it doesn't
+    /// know it. The pool then stays with that sister, which takes only websites close to it.
+    #[serde(default)]
+    pub sister_of: Option<String>,
     /// Where to keep the address the relay was last reached at, for a start without a name lookup.
     #[serde(default)]
     pub relay_addr_file: Option<PathBuf>,
@@ -55,6 +59,7 @@ impl Default for PoolConfig {
             auth_token: None,
             allow_insecure_ws: false,
             relay_spki_pin_sha256: None,
+            sister_of: None,
             relay_addr_file: None,
         }
     }

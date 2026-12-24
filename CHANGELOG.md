@@ -9,6 +9,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- **Put your relay in several places.** Devices use the nearest one, and change by themselves when you
+  travel, also in the middle of a flight. A website far away is reached through the relay close to it.
+  `sudo docker exec skymux-relay add-location` prints what to run on the new server. See
+  [Several places](deploy/README.md#several-places).
 - **Use two networks at once.** `skymux connect --also-use en7` adds a second network, such as a phone
   on a cable, to your Wi-Fi. Their speeds add up, and a download survives losing one of them. It is off
   until you turn it on, and stops at a data limit. It needs a relay. See
@@ -22,9 +26,8 @@ command-line options, the relay protocol or the C interface; a patch version won
   data, and shows the space it uses. The server can read the pages it loads. On an iPhone it packs
   while SkyMux is on.
 - **SkyMux gets faster as people use it.** Devices whose owners agree compare two ways of sending while
-  they browse, and what works best goes out to everyone. The Android app asks once, and
-  `skymux share on` does the same on a computer. It shares
-  how the two compared and roughly how fast the network is, never sites, pages or places. See
+  they browse, and what works best goes out to everyone. The Android, iPhone and Mac apps ask
+  once, and `skymux share on` does the same in a terminal. It shares how the two compared and roughly how fast the network is, never sites, pages or places. See
   [How SkyMux learns from everyday use](docs/learning.md).
 - **Send saved pages to a device nearby.** Pass pages from your laptop to your phone, or to the person
   next to you, with AirDrop, Quick Share or a cable, without using the plane's Wi-Fi again. SkyMux
