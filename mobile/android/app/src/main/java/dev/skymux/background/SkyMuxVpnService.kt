@@ -26,6 +26,7 @@ import dev.skymux.state.AppPrefs
 import dev.skymux.state.CredentialStore
 import dev.skymux.state.EngineConfig
 import dev.skymux.state.LastTrip
+import dev.skymux.state.RealNetwork
 import dev.skymux.state.TripMeter
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -163,6 +164,8 @@ class SkyMuxVpnService : VpnService() {
                 put("mode", "direct")
                 put("socks_listen", "127.0.0.1:1080")
                 put("http_listen", "127.0.0.1:8080")
+                val service = this@SkyMuxVpnService
+                put("fast_names", AppPrefs(service).fastNames && !RealNetwork.hasPrivateDns(service))
                 put("saved_pages_dir", SkyMuxBridge.savedPagesDir(this@SkyMuxVpnService))
             }
         } else {

@@ -1,5 +1,7 @@
 use rustls::ClientConfig;
 use serde::Deserialize;
+use skymux_client::direct::DirectAccelerator;
+use skymux_client::doctor::PUBLIC_NAME_SERVER;
 use skymux_client::{ClientListenConfig, LearningConfig, SavedPages};
 use skymux_core::{ExtraNetwork, PoolConfig};
 use skymux_net::{build_client_tls_config, parse_spki_pin_sha256, DeviceNetwork};
@@ -43,6 +45,9 @@ pub(crate) struct FfiConfig {
     pub(crate) control_listen: Option<String>,
     #[serde(default)]
     pub(crate) control_auth_token: Option<String>,
+    /// Without a relay, look websites up at a public name server.
+    #[serde(default)]
+    pub(crate) fast_names: bool,
     #[serde(default)]
     pub(crate) saved_pages_dir: Option<PathBuf>,
     #[serde(default)]
@@ -110,7 +115,7 @@ pub(crate) fn parse_extra_network(json: &str) -> anyhow::Result<ExtraNetwork> {
 }
 
 pub(crate) enum Route {
-    Direct,
+    Direct(DirectAccelerator),
     /// A relay reached over `ws://` or `wss://`, with a token.
     WebSocket(PoolConfig),
     /// A relay that both sides trust by certificate.
@@ -213,7 +218,11 @@ impl FfiConfig {
         };
         if self.is_direct() {
             return Ok(StartPlan {
-                route: Route::Direct,
+                route: Route::Direct(if self.fast_names {
+                    DirectAccelerator::with_name_server(PUBLIC_NAME_SERVER)
+                } else {
+                    DirectAccelerator::new()
+                }),
                 listen,
             });
         }

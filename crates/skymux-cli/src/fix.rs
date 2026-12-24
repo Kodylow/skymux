@@ -143,12 +143,7 @@ fn print_trial(checkup: &Checkup) {
     println!();
     let (Some(with), Some(fix)) = (page.with, tried) else {
         println!("The test page opens in {} s.", page.without);
-        let wants_boost = checkup
-            .verdict
-            .findings
-            .iter()
-            .any(|f| f.cause.advice().fix == Some(Fix::TurnOnBoost));
-        if wants_boost {
+        if checkup.verdict.wants_boost() {
             println!("Boost may help here. Connect a server to try it: skymux connect --help");
         }
         return;

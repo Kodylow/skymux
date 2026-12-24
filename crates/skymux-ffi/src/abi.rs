@@ -1,3 +1,4 @@
+use crate::fix;
 use crate::marshal::{
     ascii_json, c_str_to_str, ffi_guard, free_c_string, into_raw_c_string, last_error_c_string,
     set_last_error,
@@ -524,6 +525,55 @@ pub extern "C" fn skymux_record_stop() {
     ffi_guard("skymux_record_stop", (), record::stop);
 }
 
+/// Find out why the internet is slow here, and try the fix that fits. Blocks for up to a minute,
+/// needs no running engine, and uses up to 60 MB. The keys of `options_json` and of the answer are
+/// described in skymux.h.
+///
+/// Returns a newly allocated UTF-8 JSON string (free with `skymux_free_string`), or NULL for
+/// invalid arguments.
+///
+/// # Safety
+/// `options_json` must be NULL or a valid, NUL-terminated UTF-8 C string readable for the duration
+/// of this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_fix(options_json: *const c_char) -> *mut c_char {
+    ffi_guard("skymux_fix", std::ptr::null_mut(), || {
+        if options_json.is_null() {
+            set_last_error("options_json pointer was NULL");
+            return std::ptr::null_mut();
+        }
+        let answer = c_str_to_str(options_json)
+            .map_err(anyhow::Error::from)
+            .and_then(fix::run);
+        match answer {
+            Ok(answer) => into_raw_c_string(ascii_json(&answer.to_string())),
+            Err(e) => {
+                set_last_error(format!("{e:#}"));
+                std::ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Which step of 1 to 5 `skymux_fix` is at, or 0 when it isn't running.
+#[no_mangle]
+pub extern "C" fn skymux_fix_step() -> i32 {
+    fix::step()
+}
+
+/// Stop `skymux_fix`.
+#[no_mangle]
+pub extern "C" fn skymux_fix_stop() {
+    ffi_guard("skymux_fix_stop", (), fix::stop);
+}
+
+/// Tell `skymux_fix` how many bytes this device has received and sent in all, as the system counts
+/// them. Call it several times a second while that runs, on systems that hide the counters from us.
+#[no_mangle]
+pub extern "C" fn skymux_fix_traffic(received: u64, sent: u64) {
+    ffi_guard("skymux_fix_traffic", (), || fix::traffic(received, sent));
+}
+
 /// Stop the embedded SkyMux daemon and close all carriers.
 #[no_mangle]
 pub extern "C" fn skymux_stop() {
@@ -531,7 +581,7 @@ pub extern "C" fn skymux_stop() {
 }
 
 /// Free a string returned by `skymux_status_json`, `skymux_diagnostics_json`,
-/// `skymux_run_ab_probe`, `skymux_saved_pages_json`, `skymux_receive_pages`, `skymux_pack_json`, `skymux_pack`, `skymux_record_wifi`, or `skymux_last_error`.
+/// `skymux_run_ab_probe`, `skymux_saved_pages_json`, `skymux_receive_pages`, `skymux_pack_json`, `skymux_pack`, `skymux_record_wifi`, `skymux_fix`, or `skymux_last_error`.
 ///
 /// # Safety
 /// `ptr` must be NULL or a pointer previously returned by this library

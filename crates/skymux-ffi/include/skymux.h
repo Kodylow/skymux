@@ -26,10 +26,14 @@ extern "C" {
  *   "socks_listen": "127.0.0.1:1080",
  *   "http_listen": "127.0.0.1:8080",
  *   "accel_listen": "127.0.0.1:8081",
+ *   "fast_names": false,
  *   "saved_pages_dir": "/path/to/a/private/folder",
  *   "lesson_file": "/path/to/a/private/file",
  *   "share_learning": false
  * }
+ *
+ * fast_names looks websites up at Cloudflare when there is no relay. Cloudflare learns which sites
+ * are opened.
  *
  * saved_pages_dir is optional. With it, http://<http_listen>/page?url=... opens a page saved there
  * at once, with or without a relay or a connection.
@@ -299,6 +303,49 @@ int32_t skymux_record_step(void);
 void skymux_record_stop(void);
 
 /**
+ * Find out why the internet is slow here, name the part to blame and try the fix that fits. Blocks
+ * for up to a minute, so call it on a background thread. Works while the engine is stopped, and uses
+ * up to 60 MB of data.
+ *
+ * options_json: UTF-8 JSON object. Every key is optional:
+ * {
+ *   "router": "192.168.1.1",          the network's router, IPv4 only
+ *   "name_servers": ["192.168.1.1"],  the network's own
+ *   "website": "example.com",         one website to check too
+ *   "config": {...}                   the config for skymux_start with the saved relay, to try Boost
+ * }
+ *
+ * Returns a newly allocated UTF-8 JSON string, or NULL for invalid arguments:
+ * {
+ *   "findings": [{"cause": "wifi", "page_seconds": 2.5, "title": "...", "explanation": "...",
+ *                 "you": "..."}],     worst first; "you" is what only the person can do
+ *   "is_complete": true,              false when the network blocks part of the check
+ *   "download_mbps": 80.1, "upload_mbps": 9.5, "wifi_ms": 3.1, "internet_ms": 20.4,
+ *   "busy_ms": 310.0,                 each may be null
+ *   "tried": "turn_on_boost",         or "fast_names", "turn_on" or null
+ *   "boost_may_help": false,          Boost fits, but couldn't be tried
+ *   "page_without": 4.2,              seconds, null when no page was opened
+ *   "page_with": 1.1,                 null when nothing was tried
+ *   "is_better": true
+ * }
+ * or {"error": "<code>"} with stopped, busy or failed. Free with skymux_free_string().
+ */
+char *skymux_fix(const char *options_json);
+
+/** Which step of 1 to 5 skymux_fix() is at (reach, wait, download, upload, try), or 0. */
+int32_t skymux_fix_step(void);
+
+/** Stop skymux_fix(). */
+void skymux_fix_stop(void);
+
+/**
+ * Tell skymux_fix() how many bytes this device has received and sent in all, as the system counts
+ * them. Call it several times a second while that runs. Without it, a busy app isn't noticed on
+ * phones.
+ */
+void skymux_fix_traffic(uint64_t received, uint64_t sent);
+
+/**
  * Stop the embedded SkyMux daemon and release all carrier connections.
  */
 void skymux_stop(void);
@@ -306,7 +353,7 @@ void skymux_stop(void);
 /**
  * Free a string returned by skymux_status_json(), skymux_diagnostics_json(),
  * skymux_run_ab_probe(), skymux_saved_pages_json(), skymux_receive_pages(), skymux_pack_json(), skymux_pack(),
- * skymux_record_wifi(), or
+ * skymux_record_wifi(), skymux_fix(), or
  * skymux_last_error().
  */
 void skymux_free_string(char *ptr);

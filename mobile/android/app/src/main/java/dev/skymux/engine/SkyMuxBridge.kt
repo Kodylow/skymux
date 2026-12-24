@@ -86,4 +86,12 @@ object SkyMuxBridge {
     external fun recordWifi(dir: String, contextJson: String): String?
     external fun recordStep(): Int
     external fun stopRecording()
+
+    /** Blocks for up to a minute. Options and answer are described at `skymux_fix` in skymux.h. */
+    external fun fix(optionsJson: String): String?
+    external fun fixStep(): Int
+    external fun stopFixing()
+
+    /** All bytes this phone has moved so far, so that [fix] notices apps that load in the background. */
+    external fun fixTraffic(received: Long, sent: Long)
 }

@@ -1,6 +1,6 @@
 //! Turns on the fix that fits the verdict, on this device's own ports, and measures pages with it.
 
-use super::{compare, Cause, Exam, Fix, Trial, Verdict};
+use super::{compare, Exam, Fix, Trial, Verdict};
 use crate::config::ClientListenConfig;
 use crate::direct::DirectAccelerator;
 use crate::engine::Engine;
@@ -47,15 +47,13 @@ pub async fn treat(
 
 /// Boost also looks names up elsewhere and picks IPv4 or IPv6 itself, so it covers the other fixes.
 fn choose(verdict: &Verdict, has_boost: bool) -> Option<Fix> {
-    let causes = || verdict.findings.iter().map(|f| f.cause);
-    let can_boost = has_boost && causes().all(|c| c != Cause::BoostServer);
-    let wanted: Vec<Fix> = causes().filter_map(|c| c.advice().fix).collect();
-    if can_boost && wanted.contains(&Fix::TurnOnBoost) {
+    if has_boost && verdict.wants_boost() {
         return Some(Fix::TurnOnBoost);
     }
     // Pages without any fix show what turning Boost off does.
     let is_local = |fix: &Fix| matches!(fix, Fix::FastNames | Fix::TurnOn);
-    wanted.into_iter().find(is_local)
+    let mut fixes = verdict.findings.iter().filter_map(|f| f.cause.advice().fix);
+    fixes.find(is_local)
 }
 
 async fn start(
@@ -93,7 +91,7 @@ async fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doctor::Finding;
+    use crate::doctor::{Cause, Finding};
 
     #[test]
     fn the_fix_fits_what_was_found_and_what_there_is() {
@@ -114,7 +112,6 @@ mod tests {
         assert_eq!(chosen(&[SlowNames, LineLoss], true), Some(Fix::TurnOnBoost));
         assert_eq!(chosen(&[LineLoss, SlowNames], false), Some(Fix::FastNames));
         assert_eq!(chosen(&[LineLoss], false), None);
-        // Turning on the server that is itself to blame would make it worse.
         assert_eq!(chosen(&[BoostServer, LineLoss], true), None);
         assert_eq!(chosen(&[BrokenIpv6], false), Some(Fix::TurnOn));
     }

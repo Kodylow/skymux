@@ -14,6 +14,11 @@ command-line options, the relay protocol or the C interface; a patch version won
   what SkyMux can do and opens a test page with and without it. Add a website, as in
   `skymux fix example.com`, to check that one too. See
   [Troubleshooting](docs/troubleshooting.md#websites-are-slow).
+- **Fix slow internet on Android.** The new first row on the home screen runs the same check. It shows
+  the cause, what you can do, and how fast a page opens with and without the fix, which you can then
+  turn on with one tap. Check again after changing something to see whether it helped.
+- **Faster website lookup on Android**, in Settings. Without Boost, SkyMux then asks Cloudflare for
+  website addresses, for networks that are slow at it. It is off by default.
 - `skymux connect --fast-names` looks websites up at Cloudflare, for networks that are slow at it.
 - **Put your relay in several places.** Devices use the nearest one, and change by themselves when you
   travel, also in the middle of a flight. A website far away is reached through the relay close to it.

@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <TextView
+        android:id="@+id/intro"
+        style="@style/Text.Body.Muted"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:accessibilityLiveRegion="polite"
+        android:text="@string/fix_intro" />
+
+    <LinearLayout
+        android:id="@+id/progress"
+        style="@style/Card"
+        android:layout_marginTop="16dp"
+        android:divider="@null"
+        android:padding="16dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/step"
+            style="@style/Text.Title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite" />
+
+        <ProgressBar
+            android:id="@+id/step_bar"
+            style="@android:style/Widget.Material.ProgressBar.Horizontal"
+            android:layout_width="match_parent"
+            android:layout_height="10dp"
+            android:layout_marginTop="16dp"
+            android:importantForAccessibility="no"
+            android:progressDrawable="@drawable/bar"
+            android:progressTint="@color/sky_accent" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/result"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/causes"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
+            android:orientation="vertical" />
+
+        <LinearLayout
+            android:id="@+id/pages"
+            style="@style/Card"
+            android:divider="@null"
+            android:padding="16dp"
+            android:layout_marginBottom="24dp">
+
+            <TextView
+                android:id="@+id/verdict"
+                style="@style/Text.Title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityHeading="true" />
+
+            <dev.skymux.screens.ValueView
+                android:id="@+id/without"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp" />
+
+            <ProgressBar
+                android:id="@+id/without_bar"
+                style="@android:style/Widget.Material.ProgressBar.Horizontal"
+                android:layout_width="match_parent"
+                android:layout_height="10dp"
+                android:importantForAccessibility="no"
+                android:max="1000"
+                android:progressDrawable="@drawable/bar"
+                android:progressTint="@color/sky_control_line" />
+
+            <dev.skymux.screens.ValueView
+                android:id="@+id/with"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp" />
+
+            <ProgressBar
+                android:id="@+id/with_bar"
+                style="@android:style/Widget.Material.ProgressBar.Horizontal"
+                android:layout_width="match_parent"
+                android:layout_height="10dp"
+                android:importantForAccessibility="no"
+                android:max="1000"
+                android:progressDrawable="@drawable/bar"
+                android:progressTint="@color/sky_accent" />
+
+            <TextView
+                android:id="@+id/note"
+                style="@style/Text.Small"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/numbers"
+            style="@style/Card" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/action_note"
+        style="@style/Text.Small"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp"
+        android:visibility="gone" />
+
+    <Button
+        android:id="@+id/action"
+        style="@style/Button.Main"
+        android:layout_marginTop="16dp"
+        android:visibility="gone" />
+
+    <Button
+        android:id="@+id/run"
+        style="@style/Button.Main"
+        android:layout_marginTop="16dp"
+        android:text="@string/fix_start" />
+</merge>

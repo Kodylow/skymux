@@ -1,6 +1,6 @@
 //! Plain words for each cause, what SkyMux can do about it, and the one thing only a person can do.
 
-use super::judge::Cause;
+use super::judge::{Cause, Verdict};
 use serde::{Deserialize, Serialize};
 
 /// Something SkyMux can change by itself.
@@ -26,6 +26,16 @@ pub struct Advice {
     pub fix: Option<Fix>,
     /// The one thing only the person can do.
     pub you: &'static str,
+}
+
+impl Verdict {
+    /// Whether Boost fits what was found.
+    pub fn wants_boost(&self) -> bool {
+        let causes = || self.findings.iter().map(|f| f.cause);
+        // Turning on the server that is itself to blame would make it worse.
+        causes().all(|c| c != Cause::BoostServer)
+            && causes().any(|c| c.advice().fix == Some(Fix::TurnOnBoost))
+    }
 }
 
 impl Cause {
