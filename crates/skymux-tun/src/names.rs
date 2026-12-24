@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// 198.18.0.0/15 is reserved for network testing, so no real site uses it.
 const FIRST: u32 = u32::from_be_bytes([198, 18, 0, 0]);
@@ -15,8 +15,33 @@ const OFFSET: u32 = 256;
 /// a flight, and enough to outlast any app's own DNS cache.
 const MAX_NAMES: usize = 32 * 1024;
 
+/// Which placeholder stands for which name. Android and apps remember the answer to a lookup when the
+/// engine restarts, so give the next interface a clone of the same list. Otherwise their
+/// connections would fail, or go to another site.
+#[derive(Clone, Default)]
+pub struct Names(Arc<Mutex<Table>>);
+
+impl Names {
+    /// Forget every name, once nothing can use the placeholders any more.
+    pub fn clear(&self) {
+        *self.lock() = Table::default();
+    }
+
+    pub(crate) fn placeholder(&self, name: &str) -> Ipv4Addr {
+        self.lock().placeholder(name)
+    }
+
+    pub(crate) fn destination(&self, addr: Ipv4Addr) -> Destination {
+        self.lock().destination(addr)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Table> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 #[derive(Default)]
-pub(crate) struct Names {
+struct Table {
     slots: Vec<Arc<str>>,
     next: usize,
     by_name: HashMap<Arc<str>, usize>,
@@ -25,12 +50,12 @@ pub(crate) struct Names {
 pub(crate) enum Destination {
     Name(Arc<str>),
     Address(Ipv4Addr),
-    /// A placeholder that stands for nothing, for example from before a restart.
+    /// A placeholder that stands for nothing, for example from before SkyMux was turned off.
     Unknown,
 }
 
-impl Names {
-    pub(crate) fn placeholder(&mut self, name: &str) -> Ipv4Addr {
+impl Table {
+    fn placeholder(&mut self, name: &str) -> Ipv4Addr {
         let slot = match self.by_name.get(name) {
             Some(slot) => *slot,
             None => self.assign(name.into()),
@@ -51,7 +76,7 @@ impl Names {
         slot
     }
 
-    pub(crate) fn destination(&self, addr: Ipv4Addr) -> Destination {
+    fn destination(&self, addr: Ipv4Addr) -> Destination {
         let Some(offset) = u32::from(addr)
             .checked_sub(FIRST)
             .filter(|o| *o < RANGE_LEN)
@@ -78,7 +103,7 @@ mod tests {
 
     #[test]
     fn a_reused_placeholder_no_longer_leads_to_the_old_name() {
-        let mut names = Names::default();
+        let names = Names::default();
         let first = names.placeholder("a.example");
         assert_eq!(names.placeholder("a.example"), first);
         for i in 0..MAX_NAMES {

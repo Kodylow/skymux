@@ -23,4 +23,4 @@ mod tcp;
 mod udp;
 
 pub use engine::{Tun, TunConfig};
-pub use names::DNS_SERVER;
+pub use names::{Names, DNS_SERVER};

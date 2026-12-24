@@ -2,9 +2,9 @@ use crate::config::{parse_extra_network, parse_start_plan, parse_tun_options, Ro
 use skymux_client::direct::DirectAccelerator;
 use skymux_client::{Engine, Mode, SaveError};
 use skymux_core::{CarrierPool, DeviceEvent};
-use skymux_tun::{Tun, TunConfig};
+use skymux_tun::{Names, Tun, TunConfig};
 use std::os::fd::OwnedFd;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::runtime::{Handle, Runtime};
 
@@ -16,6 +16,9 @@ struct Running {
 }
 
 static STATE: Mutex<Option<Running>> = Mutex::new(None);
+
+/// Outlives the engine, because Android keeps its answers to lookups when only the engine restarts.
+static NAMES: LazyLock<Names> = LazyLock::new(Names::default);
 
 /// Serializes `start` and `stop` so status calls never wait on an engine that is starting.
 static LIFECYCLE: Mutex<()> = Mutex::new(());
@@ -83,6 +86,7 @@ pub(crate) fn attach_tun(fd: OwnedFd, options: &str) -> anyhow::Result<()> {
     let config = TunConfig {
         mtu: options.mtu,
         dns_servers: options.dns_servers,
+        names: NAMES.clone(),
     };
     let _runtime = running.rt.enter();
     running.tun = Some(Tun::start(fd, config, traffic)?);
@@ -130,6 +134,7 @@ pub(crate) fn set_metered(is_metered: bool) {
 pub(crate) fn stop() {
     let _lifecycle = lifecycle_lock();
     stop_running();
+    NAMES.clear();
 }
 
 fn stop_running() {
