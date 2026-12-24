@@ -78,7 +78,7 @@ fn run(streams: u32, lanes: u32, backlog: usize) -> (f64, f64) {
         }
         if unacknowledged.len() > backlog * sent.len() {
             for (lane, count) in unacknowledged.drain(..sent.len()) {
-                outbox.acknowledge(&Frame::ack(lane, count));
+                outbox.acknowledge(lane, count, None);
             }
         }
     }

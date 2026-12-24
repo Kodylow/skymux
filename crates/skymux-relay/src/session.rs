@@ -458,9 +458,7 @@ mod tests {
         assert!(!session.is_away(), "it just went out");
         tokio::time::advance(config.away_after).await;
         assert!(session.is_away());
-        session
-            .outbox
-            .acknowledge(&Frame::ack(1, frames.len() as u64));
+        session.outbox.acknowledge(1, frames.len() as u64, None);
         assert!(!session.is_away());
         drop(member);
         assert!(session.is_away(), "no connection is left");

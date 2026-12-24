@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 /// How much more the first experiment sends. Kept small, because it lengthens a queue of our own.
-const FIRST_STEP: f64 = 1.1;
+const FIRST_STEP: f64 = 1.5;
 /// The same once it is clear that the link is shared.
 const STEP: f64 = 2.0;
 /// How much of the extra has to arrive. With half of the link, doubling what is on the way brings

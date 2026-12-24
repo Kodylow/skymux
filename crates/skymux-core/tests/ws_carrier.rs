@@ -4,8 +4,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use skymux_core::{CarrierPool, PoolConfig, StreamEvent};
 use skymux_net::{build_client_tls_config, build_server_tls_config, generate_mtls_pki};
-use skymux_proto::session::is_counted;
-use skymux_proto::{Frame, FrameReader, FrameType};
+use skymux_proto::{FrameReader, FrameType};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
@@ -28,17 +27,7 @@ where
         pipe_rx.read_exact(&mut magic).await.unwrap();
         assert_eq!(&magic, skymux_proto::PROTO_MAGIC);
         let mut frames = FrameReader::new(pipe_rx);
-        let mut lane = 0;
-        let mut received = 0;
         while let Ok(frame) = frames.read_frame().await {
-            if frame.frame_type == FrameType::Join {
-                lane = frame.parse_join().unwrap().lane;
-            }
-            if is_counted(frame.frame_type) {
-                received += 1;
-                let ack = Frame::ack(lane, received).encode();
-                ws_tx.send(Message::Binary(ack.to_vec())).await.unwrap();
-            }
             if !matches!(frame.frame_type, FrameType::Data | FrameType::Fin) {
                 continue;
             }

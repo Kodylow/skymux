@@ -6,8 +6,6 @@ use super::*;
 use crate::flow::{Received, RecvHalf};
 
 mod arrivals;
-mod background;
-mod calls;
 mod two_networks;
 
 const LINK: Duration = Duration::from_millis(300);
@@ -16,14 +14,14 @@ const NEAR: Duration = Duration::from_millis(20);
 
 /// One queue that everybody's data waits in, like the one in a Wi-Fi router.
 struct Router {
-    rate: Mutex<f64>,
+    rate: f64,
     free_at: Mutex<Instant>,
 }
 
 impl Router {
     fn new(rate: f64) -> Arc<Self> {
         Arc::new(Self {
-            rate: Mutex::new(rate),
+            rate,
             free_at: Mutex::new(Instant::now()),
         })
     }
@@ -31,7 +29,7 @@ impl Router {
     /// When data that arrives now has left it.
     fn pass(&self, bytes: usize) -> Instant {
         let mut free_at = self.free_at.lock().unwrap();
-        let took = Duration::from_secs_f64(bytes as f64 / *self.rate.lock().unwrap());
+        let took = Duration::from_secs_f64(bytes as f64 / self.rate);
         *free_at = (*free_at).max(Instant::now()) + took;
         *free_at
     }
@@ -105,7 +103,7 @@ impl Pair {
                     to.count_received(lane, &frame);
                     match frame.frame_type {
                         FrameType::Ack => {
-                            to.acknowledge(&frame);
+                            to.acknowledge(frame.stream_id, frame.offset, frame.arrival());
                         }
                         FrameType::Data => {
                             recv.data(frame.offset, frame.payload).unwrap();
@@ -155,7 +153,9 @@ impl Pair {
                 }
                 to.count_received(lane, &frame);
                 match frame.frame_type {
-                    FrameType::Ack => to.acknowledge(&frame),
+                    FrameType::Ack => {
+                        to.acknowledge(frame.stream_id, frame.offset, frame.arrival())
+                    }
                     FrameType::LaneClosed => to.lane_closed(frame.stream_id, frame.offset),
                     FrameType::LaneStalled => to.lane_stalled(frame.stream_id, frame.offset),
                     FrameType::Open => {
@@ -361,34 +361,6 @@ async fn an_upload_does_not_slow_a_download() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_upload_on_a_slow_link_builds_no_long_queue() {
-    // 0.25 Mbps, which nobody told the sender. Every carrier soon waits in the same queue, and that
-    // must not look like carriers that stopped working.
-    let router = Router::new(31_250.0);
-    let back = Router::new(1_000_000.0);
-    let pair = Pair::new();
-    for lane in 0..8 {
-        pair.near_lane(lane, &router, &back);
-    }
-    let send = pair.near.stream(1, 1 << 24, None);
-    let sent = body(300_000);
-    let mut longest = Duration::ZERO;
-    let transfer = async { tokio::join!(pair.receive(), write(&send, &sent)).0 };
-    tokio::pin!(transfer);
-    let got = loop {
-        tokio::select! {
-            got = &mut transfer => break got,
-            () = tokio::time::sleep(Duration::from_millis(10)) => longest = longest.max(router.wait()),
-        }
-    };
-    assert!(got == sent);
-    // Most of this is the experiment that looks for other people's downloads.
-    assert!(longest < Duration::from_millis(2500), "{longest:?}");
-    let copies = *pair.copies.lock().unwrap();
-    assert!(copies < sent.len() * 11 / 10, "{copies} bytes sent");
-}
-
-#[tokio::test(start_paused = true)]
 async fn our_own_download_builds_no_queue() {
     let (took, wait) = download_through_router(0, 0, false, false).await;
     assert!(took < Duration::from_secs(9), "{took:?}");
@@ -396,10 +368,35 @@ async fn our_own_download_builds_no_queue() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_busy_way_back_slows_a_download_during_a_call() {
+    let (fast, _) = download_through_router(0, 40, false, false).await;
+    let (took, wait) = download_through_router(0, 40, true, false).await;
+    assert!(took > fast.mul_f64(1.3), "{took:?} {fast:?}");
+    assert!(wait < Duration::from_millis(20), "{wait:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_download_stays_out_of_the_way_of_a_call() {
+    let (took, wait) = download_through_router(0, 0, true, false).await;
+    assert!(took < Duration::from_secs(14), "{took:?}");
+    assert!(wait < Duration::from_millis(20), "{wait:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_newest_word_about_a_call_counts() {
+    let outbox = Outbox::new(1 << 24, true);
+    // The call ended, but that overtook the news that it began.
+    outbox.call_changed(2);
+    outbox.call_changed(1);
+    assert!(!outbox.in_call());
+    outbox.call_changed(3);
+    assert!(outbox.in_call());
+}
+
+#[tokio::test(start_paused = true)]
 async fn page_overtakes_a_download() {
     let outbox = Outbox::new(1 << 24, true);
     outbox.open_lane(0, Network::Main);
-    outbox.probe(Network::Main);
     let download = outbox.stream(1, 1 << 24, None);
     download.write(body(200_000).into()).unwrap();
     let mut out = Vec::new();
@@ -458,7 +455,6 @@ async fn all_from(outbox: &Outbox, lane: u32) -> Vec<Frame> {
 async fn page_goes_before_a_download_that_fills_the_link() {
     let outbox = Outbox::new(1 << 24, true);
     outbox.open_lane(0, Network::Main);
-    outbox.probe(Network::Main);
     let download = outbox.stream(1, 1 << 24, None);
     download.write(body(1 << 20).into()).unwrap();
     let sent = all_from(&outbox, 0).await;
@@ -468,7 +464,7 @@ async fn page_goes_before_a_download_that_fills_the_link() {
     let page = outbox.stream(2, 1 << 24, None);
     page.write(body(20_000).into()).unwrap();
     tokio::time::sleep(LINK).await;
-    outbox.acknowledge(&Frame::ack(0, sent.len() as u64));
+    outbox.acknowledge(0, sent.len() as u64, None);
     let sent = all_from(&outbox, 0).await;
     assert!(sent[..3].iter().all(|f| f.stream_id == 2));
 }
@@ -477,7 +473,6 @@ async fn page_goes_before_a_download_that_fills_the_link() {
 async fn connections_that_accept_everything_still_share_a_page() {
     let outbox = Outbox::new(1 << 24, true);
     (0..8).for_each(|lane| outbox.open_lane(lane, Network::Main));
-    outbox.probe(Network::Main);
     let page = outbox.stream(1, 1 << 24, None);
     page.write(body(200_000).into()).unwrap();
     let mut writers = Vec::new();
@@ -525,13 +520,13 @@ async fn start_of_a_reply_is_split_evenly_between_idle_connections() {
 #[tokio::test(start_paused = true)]
 async fn padding_is_sent_only_while_nobody_waits() {
     let outbox = Outbox::new(1 << 24, true);
-    (0..8).for_each(|lane| outbox.open_lane(lane, Network::Main));
+    (0..4).for_each(|lane| outbox.open_lane(lane, Network::Main));
     let page = outbox.stream(1, 1 << 24, None);
     outbox.probe(Network::Main);
     assert!(all_from(&outbox, 0).await.is_empty());
     drop(page);
     let mut padding = 0;
-    for lane in 0..8 {
+    for lane in 0..4 {
         let sent = all_from(&outbox, lane).await;
         assert!(sent.iter().all(|f| f.frame_type == FrameType::Padding));
         padding += sent.len();
@@ -556,7 +551,7 @@ async fn padding_sent(gap: Duration) -> usize {
         }
         tokio::time::sleep(2 * LINK).await;
         for (lane, count) in counts.iter().enumerate() {
-            outbox.acknowledge(&Frame::ack(lane as u32, *count as u64));
+            outbox.acknowledge(lane as u32, *count as u64, None);
             tokio::time::sleep(gap).await;
         }
     }
@@ -576,7 +571,7 @@ async fn small_replies_go_out_one_after_the_other() {
     let streams: Vec<_> = (1..=3)
         .map(|id| {
             let send = outbox.stream(id, 1 << 24, None);
-            send.write(body(5_000).into()).unwrap();
+            send.write(body(15_000).into()).unwrap();
             send
         })
         .collect();
@@ -642,7 +637,7 @@ async fn waiting_acknowledgements_do_not_look_like_a_slow_link() {
                     for frame in out.drain(..) {
                         to.count_received(lane, &frame);
                         if frame.frame_type == FrameType::Ack {
-                            to.acknowledge(&frame);
+                            to.acknowledge(frame.stream_id, frame.offset, frame.arrival());
                         }
                     }
                 }
@@ -674,7 +669,7 @@ async fn pieces_of_a_closed_stream_leave_no_trace() {
     page.close();
     tokio::time::sleep(Duration::from_secs(10)).await;
     all_from(&outbox, 1).await;
-    outbox.acknowledge(&Frame::ack(0, sent as u64));
+    outbox.acknowledge(0, sent as u64, None);
     assert_eq!(outbox.in_flight(0), 0);
 }
 
@@ -701,4 +696,51 @@ fn rows_stay_small() {
     use super::schedule::{Item, OutStream};
     assert!(size_of::<Item>() <= 96, "{}", size_of::<Item>());
     assert!(size_of::<OutStream>() <= 176, "{}", size_of::<OutStream>());
+}
+
+/// What `outbox` sends next on lane 1, or `None` if it has nothing for now.
+async fn next_stream(outbox: &Outbox) -> Option<u32> {
+    let mut out = Vec::new();
+    let next = tokio::time::timeout(Duration::from_millis(1), outbox.next(1, &mut out));
+    next.await.ok()?;
+    out.iter()
+        .find(|f| f.frame_type == FrameType::Data)
+        .map(|f| f.stream_id)
+}
+
+#[tokio::test(start_paused = true)]
+async fn background_streams_wait_while_a_page_loads_but_not_forever() {
+    let outbox = Outbox::new(1 << 24, true);
+    outbox.open_lane(1, Network::Main);
+    let backup = outbox.stream_for(Purpose::Background, 1, 1 << 24, None);
+    backup.write(vec![0; 64 * 1024].into()).unwrap();
+    assert_eq!(next_stream(&outbox).await, Some(1), "nothing else to do");
+
+    let page = outbox.stream(2, 1 << 24, None);
+    let started = Instant::now();
+    let mut resumed = None;
+    while resumed.is_none() && started.elapsed() < Duration::from_secs(60) {
+        page.write(vec![0; 100].into()).unwrap();
+        for _ in 0..3 {
+            match next_stream(&outbox).await {
+                Some(1) => resumed = Some(started.elapsed()),
+                _ => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    }
+    let resumed = resumed.expect("a backup gets a turn");
+    assert!(resumed >= Duration::from_secs(19), "{resumed:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_carrier_notices_that_the_page_is_done() {
+    let outbox = Outbox::new(1 << 24, true);
+    outbox.open_lane(1, Network::Main);
+    let _page = outbox.stream(2, 1 << 24, None);
+    let backup = outbox.stream_for(Purpose::Background, 1, 1 << 24, None);
+    backup.write(vec![0; 1000].into()).unwrap();
+    let mut out = Vec::new();
+    let waited = tokio::time::timeout(Duration::from_secs(5), outbox.next(1, &mut out)).await;
+    assert_eq!(waited, Ok(true));
+    assert_eq!(out[0].stream_id, 1);
 }

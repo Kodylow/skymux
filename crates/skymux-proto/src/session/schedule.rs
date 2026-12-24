@@ -8,19 +8,18 @@ use smallvec::SmallVec;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use super::lane::{Lane, Sent, MIN_PIECE};
 use super::lanes::Lanes;
-use super::link::{Link, FIRST_WINDOW, START_PIECE};
+use super::link::{Lane, Link, Sent, FIRST_WINDOW, MIN_PIECE, START_PIECE};
 use super::networks::{other, Choice, Networks, View};
 use crate::flow::ByteQueue;
-use crate::frame::{Frame, FrameType, Network, HEADER_LEN};
+use crate::frame::{Arrival, Frame, FrameType, Network, HEADER_LEN};
 use crate::slots::{Key, Slots};
 use crate::tuning::{Changes, Tuning};
 
-/// Pieces of padding that are enough to tell a slow link by, 42 KB in all.
-pub(super) const PROBE_PIECES: usize = 14;
+/// Pieces of padding that are enough to tell a slow link by, 24 KB in all.
+pub(super) const PROBE_PIECES: usize = 6;
 /// Streams that sent less than each of these go ahead of those that sent more.
-const LEVELS: [u64; 4] = [5 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024];
+const LEVELS: [u64; 4] = [16 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024];
 /// Levels that belong to pages rather than large transfers.
 pub(super) const PAGE_LEVELS: usize = 3;
 /// Where background streams wait, behind everything else.
@@ -109,6 +108,8 @@ impl OutStream {
 }
 
 pub(super) struct State {
+    /// Zero on the clock that acknowledgements tell the other end.
+    pub(super) started: Instant,
     pub(super) lanes: Lanes,
     pub(super) streams: Slots<OutStream>,
     pub(super) items: Slots<Item>,
@@ -119,7 +120,6 @@ pub(super) struct State {
     pub(super) eager: VecDeque<Key>,
     /// Streams with something to send, by how much they sent lately.
     pub(super) ready: [VecDeque<Key>; BACKGROUND + 1],
-    pub(super) site_next: bool,
     /// When a page last opened a stream or sent something.
     pub(super) page_at: Option<Instant>,
     /// Since when background streams have been held back.
@@ -214,7 +214,6 @@ impl State {
     pub(super) fn start_probe(&mut self, network: Network) {
         let state = self.networks.get_mut(network);
         state.probes -= 1;
-        state.link.probed();
         state.padding = PROBE_PIECES;
         self.wake_on(network, PROBE_PIECES);
     }
@@ -275,8 +274,6 @@ impl State {
             }
         }
         gone.wake.notify_one();
-        let reports = &mut self.networks.get_mut(gone.network).reports;
-        reports.lose_lane(lane, &self.lanes, Instant::now());
         self.count_crowded(gone.network);
         self.wake(2);
     }
@@ -313,8 +310,6 @@ impl State {
         // What a late carrier holds no longer counts against the limits.
         let waiting = self.ready.iter().any(|streams| !streams.is_empty());
         let here = self.lanes.get(lane)?.network;
-        let reports = &mut self.networks.get_mut(here).reports;
-        let report = reports.deadline(lane, &self.lanes, now);
         let late = self.lanes.iter().filter(|l| waiting || l.network != here);
         let late = late.filter_map(|l| l.late_at).filter(|at| *at > now).min();
         let others = self.lanes.iter().filter(|l| l.id != lane);
@@ -322,8 +317,16 @@ impl State {
         let silent = silent.filter(|at| *at > now).min();
         let link = &self.networks.get(here).link;
         let paced = link.next_piece_at().filter(|at| waiting && *at > now);
-        let times = [held, paced, late, silent, report];
-        times.into_iter().flatten().min()
+        [
+            held,
+            paced,
+            late,
+            silent,
+            self.lanes.get(lane).and_then(|l| l.report_at),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Records that a counted frame goes out on `lane`, and adds it to `out`.
@@ -344,7 +347,7 @@ impl State {
         let bytes = HEADER_LEN + frame.payload.len();
         let l = self.lanes.get_mut(lane).expect("the caller's carrier");
         let link = &mut self.networks.get_mut(l.network).link;
-        l.sending(id, bytes, link.sending(now), now);
+        l.sending(id, bytes, link, now);
         out.push(frame);
     }
 
@@ -395,10 +398,16 @@ impl State {
         let this = self.lanes.get_mut(lane).expect("checked by the caller");
         out.extend(this.direct.drain(..));
         let (budget, here) = (this.piece, this.network);
-        let reports = &mut self.networks.get_mut(here).reports;
-        out.extend(reports.due(lane, &mut self.lanes, now));
-        let late = |l: &Lane| l.is_late(now);
-        if self.lanes.get(lane).is_some_and(late) && !self.lanes.iter().all(late) {
+        if this.report_at.is_some_and(|at| at <= now) {
+            let arrival = Arrival {
+                held: now - this.received_at,
+                clock: this.received_at - self.started,
+            };
+            out.push(Frame::ack(lane, this.received).with_arrival(arrival));
+            this.unreported_bytes = 0;
+            this.report_at = None;
+        }
+        if this.is_late(now) && self.lanes.iter().any(|l| !l.is_late(now)) {
             // Anything put here would wait behind what is stuck already.
             return;
         }
@@ -424,10 +433,6 @@ impl State {
                 .map(|f| HEADER_LEN + f.payload.len())
                 .sum::<usize>();
         }
-        if !out.is_empty() {
-            let reports = &mut self.networks.get_mut(here).reports;
-            out.extend(reports.early(lane, &mut self.lanes, now));
-        }
     }
 
     /// The most useful item to send on `lane` now, of about `max` bytes if it is new.
@@ -438,7 +443,7 @@ impl State {
             }
         }
         let here = self.lanes.get(lane)?.network;
-        for level in self.order(here, now) {
+        for level in 0..self.ready.len() {
             if level == PAGE_LEVELS {
                 if let Some(id) = self.second_copy(lane, now) {
                     return Some(id);
@@ -451,21 +456,16 @@ impl State {
                 continue;
             }
             let link = &mut self.networks.get_mut(here).link;
-            let limit = match level {
-                0..PAGE_LEVELS => link.page_limit(),
-                PAGE_LEVELS => link.bulk_limit(),
-                _ => link.largest_limit(now),
+            let limit = if level >= PAGE_LEVELS {
+                link.bulk_limit()
+            } else {
+                link.page_limit()
             };
             if self.lanes.occupied(here, link, now) >= limit {
-                // Making room for a page says nothing about the link.
-                link.round_full |= limit >= link.bulk_limit();
-                return self.second_copy(lane, now);
-            }
-            if !link.in_call() && level >= PAGE_LEVELS && link.holds_back(now) {
                 link.round_full = true;
                 return self.second_copy(lane, now);
             }
-            if link.holds_back(now) && link.in_call() || self.yields(lane, now, level) {
+            if link.holds_back(now) || self.yields(lane, now, level) {
                 return None;
             }
             let choice = self.view(here, now).choose(level >= PAGE_LEVELS, || {
@@ -485,8 +485,6 @@ impl State {
             if let Some(id) = self.new_piece(here, level, now, fair, max) {
                 if level >= PAGE_LEVELS {
                     self.networks.get_mut(here).large_at = Some(now);
-                } else {
-                    self.networks.get_mut(here).link.sends_page(now);
                 }
                 return Some(id);
             }
@@ -508,33 +506,6 @@ impl State {
         self.wake_on(here, 1);
         let frame = Frame::new(FrameType::Padding, 0, vec![0; MIN_PIECE]);
         Some(self.add(frame, None, false))
-    }
-
-    /// The levels, most urgent first.
-    fn order(&mut self, here: Network, now: Instant) -> [usize; BACKGROUND + 1] {
-        static FROM: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
-            let from = std::env::var("SKYMUX_TURNS").ok();
-            from.and_then(|from| from.parse().ok()).unwrap_or(PAGE_LEVELS)
-        });
-        let from = *FROM;
-        let mut order = std::array::from_fn(|level| level);
-        let waits = |level: &VecDeque<Key>| !level.is_empty();
-        if !waits(&self.ready[PAGE_LEVELS])
-            || !self.ready[from..PAGE_LEVELS].iter().any(waits)
-            || self.lanes.count(Network::Extra) > 0
-        {
-            return order;
-        }
-        let link = &self.networks.get(here).link;
-        let room = self.lanes.occupied(here, link, now) < link.bulk_limit();
-        if link.in_call() || link.holds_back(now) || !room {
-            return order;
-        }
-        self.site_next = !self.site_next;
-        if self.site_next {
-            order[from..=PAGE_LEVELS].rotate_right(1);
-        }
-        order
     }
 
     pub(super) fn new_piece(
@@ -635,7 +606,7 @@ impl State {
         let (share, piece) = if level < START_LEVELS {
             (0, START_PIECE)
         } else {
-            ((limit / 8 * 3).min(FIRST_WINDOW), MIN_PIECE)
+            (limit.min(4 * FIRST_WINDOW) / 4, MIN_PIECE)
         };
         if mine < share {
             return false;
@@ -708,18 +679,9 @@ impl State {
         }
         let quiet = [Network::Main, Network::Extra].map(|n| self.view(n, now).has_gone_quiet());
         let here = self.lanes.get(lane)?.network;
-        // While nothing overtakes a silent carrier, the whole link may be slow, and copies would
-        // make it slower. Then one goes out at a time, to find out.
-        let nothing_else = self
-            .lanes
-            .iter()
-            .all(|l| l.in_flight == 0 || l.network != here || l.is_silent(now));
         let is_silent = |l: &Lane| {
             let elsewhere = l.network != here && urgent;
-            let link = &self.networks.get(l.network).link;
-            let gives_up = nothing_else || l.network != here || link.is_stuck(l, now);
-            l.is_silent(now) && gives_up
-                || (elsewhere || quiet[l.network as usize]) && l.is_late(now)
+            l.is_silent(now) || (elsewhere || quiet[l.network as usize]) && l.is_late(now)
         };
         let silent = |l: &u32| self.lanes.get(*l).is_none_or(is_silent);
         let sent = self.lanes.iter().filter(|l| is_silent(l));

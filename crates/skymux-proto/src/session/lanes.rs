@@ -2,8 +2,7 @@
 
 use tokio::time::Instant;
 
-use super::lane::Lane;
-use super::link::Link;
+use super::link::{Lane, Link};
 use crate::frame::Network;
 
 /// In one block of memory, by id. There are few, and whatever goes out looks at all of them.
@@ -40,17 +39,15 @@ impl Lanes {
         self.iter().filter(|l| l.network == network).count()
     }
 
-    /// Bytes on the way over a network, except where they no longer occupy its `link`: on stuck
+    /// Bytes on the way over a network, except where they no longer occupy its `link`: on late
     /// carriers, and behind a lost packet.
     pub(super) fn occupied(&self, network: Network, link: &Link, now: Instant) -> usize {
-        let lanes = self.iter().filter(|l| l.network == network && !l.stalled);
+        let lanes = self.iter().filter(|l| l.network == network);
+        let lanes = lanes.filter(|l| !l.is_late(now));
         let (on_way, held_up) = lanes.fold((0, 0), |(on_way, held_up), l| {
-            let stuck = link.is_stuck(l, now);
-            let held = if stuck { l.in_flight } else { link.held_up(l) };
-            (on_way + l.in_flight, held_up + held)
+            (on_way + l.in_flight, held_up + link.held_up(l))
         });
-        // Some of it may be on the link after all. Without this bound, a long queue makes room for
-        // more, which makes it longer still.
+        // Some of it may be on the link after all.
         on_way - held_up.min(link.bulk_limit())
     }
 
