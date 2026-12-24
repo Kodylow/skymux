@@ -110,7 +110,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 - **A lost name lookup costs a website 0.7 seconds instead of 5.** The relay asks again sooner.
 - A relay ran out of connections at 32 devices, and its own website stopped answering. It now has
-  room for about 500 devices, and raises its limit on open files by itself on Linux.
+  room for about 500 devices. On Linux it raises its own limit on open files, and takes fewer devices
+  where the system allows fewer than 8,192.
 - On Android, SkyMux needs less of the processor when apps keep many connections open. With 800
   open, a download took 3.5 times as much work as with none, and now takes the same.
 - An Express page could end early after a dropped connection while the server was busy, because the
