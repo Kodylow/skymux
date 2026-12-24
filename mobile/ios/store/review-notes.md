@@ -14,7 +14,7 @@ Paste the text below into App Store Connect, under App Review Information. Repla
 >
 > **To test:**
 > 1. Open SkyMux and turn on the switch. Read the explanation, continue, and allow the VPN configuration.
-> 2. Open Safari and load any site. Return to SkyMux and run the speed check.
+> 2. Open Safari and load any site. Return to SkyMux, tap Fix slow internet and run the speed check.
 > 3. To test Boost, copy the setup bundle below. In SkyMux, open Settings, tap "Connect your server", then paste it.
 > 4. To test Express, tap "Open a page in Express" on the main screen and enter an address.
 >

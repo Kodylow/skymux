@@ -10,7 +10,8 @@ struct SkyMuxApp: App {
             SkyMuxHomeView(
                 model: model,
                 isShowingSettings: Self.starts(in: .settings),
-                isShowingPacking: Self.starts(in: .packing)
+                isShowingPacking: Self.starts(in: .packing),
+                isShowingFix: Self.starts(in: .fix) || Self.starts(in: .fixed)
             )
                 .onOpenURL { model.open($0) }
                 .onChange(of: scenePhase) { phase in
@@ -23,7 +24,7 @@ struct SkyMuxApp: App {
     }
 
     private enum Sheet: String {
-        case settings, packing
+        case settings, packing, fix, fixed
     }
 
     /// Only for screenshots.
@@ -41,6 +42,10 @@ struct SkyMuxApp: App {
             return preview
         }
         #endif
+        #if canImport(SkyMuxFFI)
+        return .makeDefault(causeFinder: SkyMuxCauseFinder())
+        #else
         return .makeDefault()
+        #endif
     }
 }

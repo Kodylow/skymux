@@ -1,0 +1,5 @@
+module SkyMuxNameServers {
+    header "name_servers.h"
+    link "resolv"
+    export *
+}

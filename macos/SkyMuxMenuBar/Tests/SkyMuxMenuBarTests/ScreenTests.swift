@@ -86,6 +86,23 @@ final class ScreenTests: XCTestCase {
             screens.append((page == .settings ? "settings-previous-server" : "get-boost-previous-server", switched))
         }
 
+        screens.append(("fix", model(.off, .fix)))
+        let checking = model(.off, .fix)
+        checking.previewCheckup(.checking(step: "Downloading…"))
+        screens.append(("fix-checking", checking))
+        let slowNames = model(.off, .fix)
+        slowNames.previewCheckup(.done(try checkup(causes: 1, tried: "fast_names", with: 0.6), before: nil))
+        XCTAssertEqual(slowNames.offeredFix, .fastNames)
+        screens.append(("fix-names", slowNames))
+        let busy = model(.on, .fix, boost: own, status: status)
+        busy.previewCheckup(.done(try checkup(causes: 2, tried: "turn_on_boost", with: 1.2), before: 5.6))
+        XCTAssertEqual(busy.offeredFix, .turnOnBoost)
+        screens.append(("fix-boost", busy))
+        let fine = model(.off, .fix)
+        fine.previewCheckup(.done(try checkup(causes: 0, tried: nil, with: nil), before: 2.8))
+        XCTAssertNil(fine.offeredFix)
+        screens.append(("fix-fine", fine))
+
         for (name, model) in screens {
             for appearance in [NSAppearance.Name.aqua, .darkAqua] {
                 let image = try draw(RootView(model: model), appearance)
@@ -94,6 +111,20 @@ final class ScreenTests: XCTestCase {
                 try save(image, "\(name)-\(appearance == .aqua ? "light" : "dark")")
             }
         }
+    }
+
+    private func checkup(causes: Int, tried: String?, with: Double?) throws -> Checkup {
+        let part = [
+            "title": "Your router's queue",
+            "explanation": "When something downloads or uploads, everything else waits in a long line.",
+            "you": "Turn on SQM or Smart Queues in the router's settings. eero, UniFi and GL.iNet have it.",
+        ]
+        let json: [String: Any] = [
+            "findings": Array(repeating: part, count: causes), "is_complete": true, "boost_may_help": false,
+            "tried": tried as Any? ?? NSNull(), "page_without": 2.8, "page_with": with as Any? ?? NSNull(), "is_better": with != nil,
+            "wifi_ms": 3.2, "internet_ms": 21.4, "busy_ms": 612, "download_mbps": 84.2, "upload_mbps": 9.1,
+        ]
+        return try XCTUnwrap(Checkup(json: JSONSerialization.data(withJSONObject: json)))
     }
 
     func testMenuBarMarksAreTemplatesAndAllDiffer() throws {
