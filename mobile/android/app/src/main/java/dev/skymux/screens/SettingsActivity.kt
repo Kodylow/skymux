@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -14,9 +15,11 @@ import android.text.format.DateUtils
 import android.text.format.Formatter
 import android.text.style.RelativeSizeSpan
 import android.view.View
+import android.widget.EditText
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
+import android.widget.Toast
 import dev.skymux.BuildConfig
 import dev.skymux.R
 import dev.skymux.background.FlightAssist
@@ -24,6 +27,7 @@ import dev.skymux.flight.FlightMemory
 import dev.skymux.flight.FlightMode
 import dev.skymux.state.AppPrefs
 import dev.skymux.state.CredentialStore
+import dev.skymux.state.DirectSites
 import dev.skymux.state.MobileDataPlan
 import dev.skymux.state.savedServerName
 import java.time.ZoneId
@@ -40,6 +44,7 @@ class SettingsActivity : Page() {
         super.onCreate(savedInstanceState)
         setPage(R.layout.activity_settings, R.string.settings)
         onTap(R.id.boost_row) { open(BoostActivity::class.java) }
+        onTap(R.id.direct_row) { showDirectSites() }
         onTap(R.id.report_row) { open(ReportActivity::class.java) }
         onTap(R.id.privacy) { openWeb(PRIVACY_URL) }
         onTap(R.id.notifications_allow) { allowNotifications() }
@@ -69,6 +74,7 @@ class SettingsActivity : Page() {
     override fun onStart() {
         super.onStart()
         showBoost()
+        showDirectRow()
         showMobileData()
         showNotificationNotice()
     }
@@ -82,6 +88,54 @@ class SettingsActivity : Page() {
             store.hasRelay() -> listOfNotNull(savedServerName(this), AppPrefs(this).passTimeLeft(this)).joinToString(" · ")
             else -> getString(R.string.boost_for_slow)
         }
+    }
+
+    private fun showDirectRow() {
+        val row = findViewById<RowView>(R.id.direct_row)
+        row.show(CredentialStore(this).hasRelay())
+        row.summary = DirectSites(this).all.joinToString(", ").ifEmpty { getString(R.string.direct_sites_text) }
+    }
+
+    private fun showDirectSites() {
+        val sites = DirectSites(this).all
+        if (sites.isEmpty()) return addDirectSite()
+        AlertDialog.Builder(this)
+            .setTitle(R.string.direct_sites)
+            .setItems(sites.toTypedArray()) { _, chosen -> removeDirectSite(sites[chosen]) }
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.direct_add) { _, _ -> addDirectSite() }
+            .show()
+    }
+
+    private fun addDirectSite() {
+        val name = EditText(this).apply {
+            setHint(R.string.direct_hint)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.direct_add)
+            .setView(name)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.direct_add) { _, _ ->
+                val site = DirectSites.siteOf(name.text.toString())
+                if (site == null) {
+                    Toast.makeText(this, R.string.direct_not_a_site, Toast.LENGTH_LONG).show()
+                } else {
+                    askToSkipBoost(site) { showDirectRow() }
+                }
+            }
+            .show()
+    }
+
+    private fun removeDirectSite(site: String) {
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.direct_remove, site))
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.direct_remove_accept) { _, _ ->
+                DirectSites(this).remove(site)
+                showDirectRow()
+            }
+            .show()
     }
 
     /** Only a server can put two networks together, so without one there is nothing to choose. */

@@ -225,6 +225,10 @@ pub(crate) struct ConnectArgs {
     /// Most data to use on the second network, in megabytes, until SkyMux is started again
     #[arg(long, value_name = "MB", default_value_t = 500, requires = "also_use")]
     pub(crate) also_use_limit: u64,
+    /// Open this site without the relay, for one that turns visitors through a relay away. It then
+    /// sees this device's own address. Repeat it for more sites
+    #[arg(long, value_name = "SITE", conflicts_with = "direct", value_parser = skymux_client::site_of)]
+    pub(crate) without_relay: Vec<String>,
     /// Address for the SOCKS5 proxy
     #[arg(long, default_value = "127.0.0.1:1080")]
     pub(crate) socks_listen: String,

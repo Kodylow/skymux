@@ -9,6 +9,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- **Open a site without the relay.** Some sites turn away visitors who come through a server. On
+  Android, choose "Open … without Boost" in the browser's menu, or "Sites without Boost" in Settings,
+  which covers every app. On a computer, start with `skymux connect --without-relay example.com`.
+  The site then sees your own address, as it does without SkyMux.
 - **Find out why the internet is slow.** `skymux fix` names the part to blame, such as the Wi-Fi, the
   router's queue, the provider or a backup running in the background. It says what you can do, tries
   what SkyMux can do and opens a test page with and without it. Add a website, as in

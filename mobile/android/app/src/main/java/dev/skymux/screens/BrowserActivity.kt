@@ -52,6 +52,7 @@ import dev.skymux.engine.VpnState
 import dev.skymux.engine.canReachServer
 import dev.skymux.flight.FlightDetector
 import dev.skymux.state.CredentialStore
+import dev.skymux.state.DirectSites
 import dev.skymux.state.Engine
 import dev.skymux.state.Express
 import dev.skymux.state.ReadAhead
@@ -450,10 +451,8 @@ class BrowserActivity : Page() {
             menu.add(R.string.read_ahead_unsupported).isEnabled = false
         }
         if (url != null) {
-            add(R.string.reload) {
-                expectsPage = true
-                web?.reload()
-            }
+            add(R.string.reload) { reload() }
+            DirectSites.siteOf(url)?.let { addDirectChoice(menu, it) }
             if (canExpress) {
                 add(R.string.express_share) { share(url, ExpressActivity::class.java) }
                 add(R.string.save_share) { share(url, SavedPagesActivity::class.java) }
@@ -462,6 +461,28 @@ class BrowserActivity : Page() {
             add(R.string.open_in_browser) { openWeb(url) }
         }
         popup.show()
+    }
+
+    /** Some sites turn away visitors who come through a server. */
+    private fun addDirectChoice(menu: Menu, host: String) {
+        if (!CredentialStore(this).hasRelay()) return
+        val sites = DirectSites(this)
+        val chosen = sites.covering(host)
+        val item = menu.add(getString(R.string.direct_open, chosen ?: host)).setCheckable(true).setChecked(chosen != null)
+        item.setOnMenuItemClickListener {
+            if (chosen == null) {
+                askToSkipBoost(host) { reload() }
+            } else {
+                sites.remove(chosen)
+                reload()
+            }
+            true
+        }
+    }
+
+    private fun reload() {
+        expectsPage = true
+        web?.reload()
     }
 
     private fun readAheadSummary(): String {

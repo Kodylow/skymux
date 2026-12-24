@@ -1,6 +1,6 @@
 use rustls::ClientConfig;
 use serde::Deserialize;
-use skymux_client::{ClientListenConfig, LearningConfig, SavedPages};
+use skymux_client::{site_of, ClientListenConfig, LearningConfig, SavedPages};
 use skymux_core::{ExtraNetwork, PoolConfig};
 use skymux_net::{build_client_tls_config, parse_spki_pin_sha256, DeviceNetwork};
 use std::net::{IpAddr, SocketAddr};
@@ -43,6 +43,8 @@ pub(crate) struct FfiConfig {
     pub(crate) control_listen: Option<String>,
     #[serde(default)]
     pub(crate) control_auth_token: Option<String>,
+    #[serde(default)]
+    pub(crate) direct_sites: Vec<String>,
     #[serde(default)]
     pub(crate) saved_pages_dir: Option<PathBuf>,
     #[serde(default)]
@@ -198,6 +200,11 @@ impl FfiConfig {
             accel_listen: self.accel_listen.take(),
             control_listen: self.control_listen.take(),
             http_falls_back: true,
+            // One wrong entry must not leave a phone without SkyMux. Its site stays on the relay.
+            direct_sites: std::mem::take(&mut self.direct_sites)
+                .into_iter()
+                .filter(|site| site_of(site).is_ok())
+                .collect(),
             saved_pages: self.saved_pages(),
             learning: LearningConfig {
                 file: self.lesson_file.take(),

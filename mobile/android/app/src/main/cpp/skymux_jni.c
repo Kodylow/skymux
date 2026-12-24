@@ -236,6 +236,17 @@ Java_dev_skymux_engine_SkyMuxBridge_useExtraNetwork(JNIEnv *env, jobject thiz, j
     return (jint)rc;
 }
 
+JNIEXPORT jint JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_setDirectSites(JNIEnv *env, jobject thiz, jstring sites_json) {
+    (void)thiz;
+    if (!sites_json) return -1;
+    const char *sites = (*env)->GetStringUTFChars(env, sites_json, NULL);
+    if (!sites) return -1;
+    int32_t rc = skymux_set_direct_sites(sites);
+    (*env)->ReleaseStringUTFChars(env, sites_json, sites);
+    return (jint)rc;
+}
+
 JNIEXPORT void JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_stop(JNIEnv *env, jobject thiz) {
     (void)env;

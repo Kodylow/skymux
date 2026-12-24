@@ -35,6 +35,9 @@ object SkyMuxBridge {
      */
     external fun useExtraNetwork(optionsJson: String?): Int
 
+    /** Replaces the sites that skip the server, as a JSON array of names. Returns 0 on success. */
+    external fun setDirectSites(sitesJson: String): Int
+
     /** Starts or stops trying settings and sharing how they did, in the running engine. */
     external fun shareLearning(share: Boolean)
 

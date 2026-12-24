@@ -8,6 +8,7 @@ pub mod config;
 pub mod control;
 mod device_watch;
 pub mod direct;
+pub mod direct_sites;
 pub mod doctor;
 pub mod engine;
 pub mod lan_share;
@@ -31,6 +32,7 @@ pub use config::{
     DEFAULT_CONTROL_RATE_LIMIT_WINDOW, DEFAULT_MAX_CONCURRENT_PROBES, DEFAULT_PROBE_TIMEOUT,
     DEFAULT_PROBE_URL, MAX_PROBE_REDIRECTS, MAX_PROBE_RESPONSE_BYTES, MAX_PROBE_ROUNDS,
 };
+pub use direct_sites::{site_of, DirectSites};
 pub use engine::Engine;
 pub use lan_share::detect_lan_ipv4_candidates;
 pub use learning::{LearningConfig, Pace};

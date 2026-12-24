@@ -125,6 +125,12 @@ pub(crate) fn pack_list_changed() {
     }
 }
 
+pub(crate) fn set_direct_sites(sites: &str) -> anyhow::Result<()> {
+    let sites: Vec<String> = serde_json::from_str(sites)?;
+    let (_, engine) = running().ok_or_else(|| anyhow::anyhow!("SkyMux is not running"))?;
+    engine.set_direct_sites(&sites)
+}
+
 pub(crate) fn set_metered(is_metered: bool) {
     if let Some((_, engine)) = running() {
         engine.set_metered(is_metered);
