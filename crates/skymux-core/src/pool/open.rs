@@ -22,6 +22,8 @@ impl CarrierPool {
     /// Opens a connection to `host` through the relay. It keeps working for as long as any carrier
     /// does.
     pub async fn open_stream(&self, host: &str, port: u16) -> Result<MuxStream> {
+        // Before the stream exists, because starting over can end the ones there are.
+        self.start_over_if_slept().await;
         let best = self.wait_for_carrier().await?;
         if self.is_stalled(&best).await {
             // They all are, and now someone is waiting.
@@ -109,6 +111,7 @@ impl CarrierPool {
     /// Ask the relay for an Express page. The answer arrives as `Data` and `Fin`. See
     /// [`skymux_proto::express`].
     pub async fn open_express(&self, request: Bytes) -> Result<MuxStream> {
+        self.start_over_if_slept().await;
         self.wait_for_carrier().await?;
         let (stream, _) = self.streams.open(|id| Frame::express(id, request));
         stream.asks();

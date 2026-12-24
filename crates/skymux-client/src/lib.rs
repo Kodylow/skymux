@@ -6,6 +6,7 @@ pub mod auth;
 pub mod cache;
 pub mod config;
 pub mod control;
+mod device_watch;
 pub mod direct;
 pub mod engine;
 pub mod lan_share;
@@ -40,7 +41,7 @@ pub use probe::{
     resolve_and_validate_probe_target_with_deadline, run_ab_probe, run_ab_probe_with_policy,
     run_ab_probe_with_policy_and_deadline, validate_egress_addrs, ParsedProbeUrl, ProbeError,
 };
-pub use proxy::express::{is_page_saved, SaveError};
+pub use proxy::express::{is_page_saved, receive_pages, send_pages, ReceivedPages, SaveError};
 pub use saved::{PageKind, SavedPage, SavedPages};
 pub use skymux_core::CallFlow;
 pub use skymux_proto::calls::is_call_server_port;

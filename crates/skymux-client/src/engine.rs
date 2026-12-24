@@ -5,6 +5,7 @@ use crate::auth::ProxyAuth;
 use crate::cache::EdgeCache;
 use crate::config::{is_loopback_ip, ClientListenConfig};
 use crate::control::{run_control_server, ControlServerState};
+use crate::device_watch::DeviceWatch;
 use crate::direct::DirectAccelerator;
 use crate::learning::keep_improving;
 use crate::mode::{Diagnostics, Mode, Proxies, Status};
@@ -244,10 +245,19 @@ impl Engine {
     }
 
     pub async fn device_event(&self, event: DeviceEvent) {
-        if event == DeviceEvent::NetworkChanged {
-            self.traffic.network_changed();
-        }
-        self.mode.device_event(event).await;
+        tell_device_event(&self.traffic, &self.mode, event).await;
+    }
+
+    /// Notice by itself when this device changes network or wakes up. For computers, where nobody
+    /// calls [`device_event`](Self::device_event).
+    pub fn watch_device(&mut self) {
+        let (traffic, mode) = (self.traffic.clone(), self.mode.clone());
+        self.servers.spawn(async move {
+            let mut device = DeviceWatch::new();
+            loop {
+                tell_device_event(&traffic, &mode, device.next().await).await;
+            }
+        });
     }
 
     /// Use a second network of this device beside the main one, or stop with `None`.
@@ -271,6 +281,13 @@ impl Engine {
             _ => anyhow!("SkyMux stopped"),
         }
     }
+}
+
+async fn tell_device_event(traffic: &AppTraffic, mode: &Mode, event: DeviceEvent) {
+    if event == DeviceEvent::NetworkChanged {
+        traffic.network_changed();
+    }
+    mode.device_event(event).await;
 }
 
 fn packer(pages: &LocalPages, is_metered: &watch::Sender<Option<bool>>) -> Option<Packer> {

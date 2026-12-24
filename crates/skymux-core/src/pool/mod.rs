@@ -8,6 +8,7 @@ mod failure;
 mod io;
 mod learn;
 mod open;
+mod packets;
 mod power;
 mod redial;
 mod report;

@@ -132,7 +132,8 @@ impl CarrierPool {
                         self.lessons.send_replace(frame.payload);
                     }
                     FrameType::SessionLost => {
-                        self.start_new_session(join.session).await;
+                        self.start_new_session(join.session, "the relay restarted")
+                            .await;
                         return Err(anyhow!("the relay restarted"));
                     }
                     FrameType::WrongVersion => {
@@ -146,7 +147,10 @@ impl CarrierPool {
                         ));
                     }
                     FrameType::Pong => {
-                        self.session_known.store(true, Ordering::Relaxed);
+                        // An answer from before a long sleep says nothing about the new session.
+                        if join.session == self.session() {
+                            self.session_known.store(true, Ordering::Relaxed);
+                        }
                         // Calls take the main network, so only an answer there says it works.
                         if network == Network::Main {
                             self.resume_calls().await;

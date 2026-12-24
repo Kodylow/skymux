@@ -93,6 +93,11 @@ impl Carrier {
         Some(written.saturating_sub(queued))
     }
 
+    /// See [`SendQueue::got_large_packet`].
+    pub(crate) fn got_large_packet(&self) -> Option<bool> {
+        self.lock_send_queue().as_ref()?.got_large_packet()
+    }
+
     pub async fn mark_dead(&self) {
         self.alive.store(false, Ordering::Relaxed);
         self.healthy.store(false, Ordering::Relaxed);

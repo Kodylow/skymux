@@ -1,5 +1,8 @@
 #if canImport(SwiftUI)
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Saved pages that open with a tap, and ask before they are removed.
 struct SkyMuxSavedPageList: View {
@@ -11,6 +14,11 @@ struct SkyMuxSavedPageList: View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(pages) { page in
                 SkyMuxSavedPageLine(page: page) { pageToRemove = page }
+                    .contextMenu {
+                        Button { model.sendPages(page) } label: {
+                            Label("Send to another device", systemImage: "square.and.arrow.up")
+                        }
+                    }
             }
         }
         .confirmationDialog(
@@ -41,6 +49,11 @@ private struct SkyMuxSavedPageLine: View {
                     Text("\(page.site) · \(page.savedAt, style: .relative) ago")
                         .font(.subheadline)
                         .foregroundColor(SkyColor.inkMuted)
+                    if page.isUnchecked {
+                        Text("From another device, not checked yet")
+                            .font(.subheadline)
+                            .foregroundColor(SkyColor.inkMuted)
+                    }
                 }
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -65,5 +78,30 @@ struct SkyMuxRemoveButton: View {
         .foregroundColor(SkyColor.inkMuted)
         .accessibilityLabel("Remove \(name)")
     }
+}
+
+/// The system's own sheet, which has AirDrop in it.
+struct SkyMuxSendPagesSheet: View {
+    let file: URL
+
+    var body: some View {
+        #if canImport(UIKit)
+        Sheet(file: file)
+        #else
+        Text(file.lastPathComponent)
+        #endif
+    }
+
+    #if canImport(UIKit)
+    private struct Sheet: UIViewControllerRepresentable {
+        let file: URL
+
+        func makeUIViewController(context: Context) -> UIActivityViewController {
+            UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        }
+
+        func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+    }
+    #endif
 }
 #endif
