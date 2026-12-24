@@ -26,7 +26,6 @@ use crate::stream::StreamTable;
 
 use super::addrs::KnownAddrs;
 use super::connect::port_of;
-use super::extra::EXTRA_CARRIERS;
 use super::failure::LastFailure;
 use super::link::Link;
 use super::ports::Ports;
@@ -93,8 +92,6 @@ pub struct CarrierPool {
     pub(super) known_addrs: [Mutex<KnownAddrs>; 2],
     /// Of every relay this pool has used.
     pub(super) ports: std::sync::Mutex<HashMap<Arc<str>, Arc<Ports>>>,
-    /// Connections open beyond the usual ones on the main network.
-    pub(super) more: watch::Sender<usize>,
     /// Signalled when there is another port to try.
     pub(super) ports_learned: Notify,
     pub(super) demand: Demand,
@@ -184,13 +181,12 @@ impl CarrierPool {
     }
 
     /// Which network the carrier in slot `idx` uses. The slots after the usual ones are for the
-    /// extra network, and those after them for more connections on the main one.
+    /// extra network.
     pub(super) fn network_of(&self, idx: usize) -> Network {
-        let usual = self.config.num_carriers;
-        if (usual + 1..=usual + EXTRA_CARRIERS).contains(&idx) {
-            Network::Extra
-        } else {
+        if idx <= self.config.num_carriers {
             Network::Main
+        } else {
+            Network::Extra
         }
     }
 

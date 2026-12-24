@@ -73,7 +73,7 @@ impl StreamTable {
     }
 
     /// Of the slower network, because a stream waits for what is on it.
-    pub(crate) fn min_rtt(&self) -> Duration {
+    fn min_rtt(&self) -> Duration {
         let known = self.min_rtt_ms.iter().map(|ms| ms.load(Ordering::Relaxed));
         let slowest = known.filter(|ms| *ms != u32::MAX).max();
         Duration::from_millis(slowest.unwrap_or(600).into())

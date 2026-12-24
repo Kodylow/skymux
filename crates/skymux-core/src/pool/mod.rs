@@ -7,7 +7,6 @@ mod extra;
 mod failure;
 mod io;
 mod link;
-mod more;
 mod open;
 mod ports;
 mod power;

@@ -286,7 +286,7 @@ mod tests {
     async fn a_port_that_breaks_connections_loses_its_place() {
         let ports = connected();
         ports.ended(8444, 60 * SECOND, false);
-        for _ in 0..14 {
+        for _ in 0..15 {
             ports.ended(443, 20 * SECOND, true);
         }
         assert_eq!(ports.usual(), 8444);
