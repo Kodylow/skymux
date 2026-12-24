@@ -200,6 +200,79 @@ impl SendQueue {
     }
 }
 
+/// How much a connection may receive before the program reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiveBuffer {
+    Bytes(usize),
+    /// The kernel grows it with the connection's speed.
+    Automatic,
+}
+
+/// Returns false, and leaves the connection as it was, where the kernel can't switch back to
+/// [`ReceiveBuffer::Automatic`]. Linux can since 5.16.
+pub fn set_receive_buffer(stream: &TcpStream, wanted: ReceiveBuffer) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let set_lock = |locked: bool| {
+            let value = if locked { SOCK_RCVBUF_LOCK } else { 0 };
+            // SAFETY: the descriptor is open while `stream` is borrowed, and the option reads one int.
+            let rc = unsafe {
+                libc::setsockopt(
+                    stream.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    SO_BUF_LOCK,
+                    (&raw const value).cast(),
+                    std::mem::size_of_val(&value) as libc::socklen_t,
+                )
+            };
+            rc == 0
+        };
+        match wanted {
+            ReceiveBuffer::Automatic => set_lock(false),
+            ReceiveBuffer::Bytes(size) => {
+                // The kernel quietly caps the size at its own limit, 208 KiB unless changed. Let it
+                // decide then, because a fast link would need more.
+                let socket = socket2::SockRef::from(stream);
+                let set = set_lock(true)
+                    && socket.set_recv_buffer_size(size).is_ok()
+                    && socket.recv_buffer_size().is_ok_and(|got| got >= size)
+                    && unclamp(stream);
+                set || set_lock(false)
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (stream, wanted);
+        false
+    }
+}
+
+/// The kernel remembers the largest window its first buffer allowed. Without this, a larger buffer
+/// changes nothing.
+#[cfg(target_os = "linux")]
+fn unclamp(stream: &TcpStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let most: libc::c_int = 1 << 30;
+    // SAFETY: the descriptor is open while `stream` is borrowed, and the option reads one int.
+    let rc = unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            libc::TCP_WINDOW_CLAMP,
+            (&raw const most).cast(),
+            std::mem::size_of_val(&most) as libc::socklen_t,
+        )
+    };
+    rc == 0
+}
+
+#[cfg(target_os = "linux")]
+const SO_BUF_LOCK: libc::c_int = 72;
+#[cfg(target_os = "linux")]
+const SOCK_RCVBUF_LOCK: libc::c_int = 2;
+
 /// What the kernel has counted on one TCP connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TcpCounters {
@@ -212,31 +285,56 @@ pub struct TcpCounters {
     pub segments_after_gap: u32,
 }
 
+/// The start of the kernel's `struct tcp_info`, which only ever grows at the end, and how much of it
+/// this kernel filled in.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn tcp_info(stream: &TcpStream) -> Option<([u8; 256], usize)> {
+    use std::os::fd::AsRawFd;
+    let mut info = [0u8; 256];
+    let mut len = info.len() as libc::socklen_t;
+    // SAFETY: the descriptor is open while `stream` is borrowed, and the kernel writes at most `len`
+    // bytes to a buffer of that size.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            libc::TCP_INFO,
+            info.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    (rc == 0).then_some((info, len as usize))
+}
+
+/// The shortest round trip the kernel saw on a connection. `None` where the platform does not report
+/// it.
+pub fn min_round_trip(stream: &TcpStream) -> Option<std::time::Duration> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        const MIN_RTT: usize = 148;
+        let (info, len) = tcp_info(stream)?;
+        let micros = u32::from_ne_bytes(std::array::from_fn(|i| info[MIN_RTT + i]));
+        (len >= MIN_RTT + 4 && micros != u32::MAX)
+            .then(|| std::time::Duration::from_micros(micros.into()))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = stream;
+        None
+    }
+}
+
 /// `None` where the platform does not report them.
 pub fn tcp_counters(stream: &TcpStream) -> Option<TcpCounters> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        use std::os::fd::AsRawFd;
-        // Offsets in the kernel's `struct tcp_info`, which only ever grows at the end.
         const DATA_SEGS_IN: usize = 152;
         const BYTES_SENT: usize = 200;
         const BYTES_RETRANS: usize = 208;
         const RCV_OOOPACK: usize = 224;
-        let mut info = [0u8; 256];
-        let mut len = info.len() as libc::socklen_t;
-        // SAFETY: the descriptor is open while `stream` is borrowed, and the kernel writes at
-        // most `len` bytes to a buffer of that size.
-        let rc = unsafe {
-            libc::getsockopt(
-                stream.as_raw_fd(),
-                libc::IPPROTO_TCP,
-                libc::TCP_INFO,
-                info.as_mut_ptr().cast(),
-                &mut len,
-            )
-        };
+        let (info, len) = tcp_info(stream)?;
         // Kernels before 5.4 return less.
-        if rc != 0 || (len as usize) < RCV_OOOPACK + 4 {
+        if len < RCV_OOOPACK + 4 {
             return None;
         }
         let u32_at = |at: usize| u32::from_ne_bytes(std::array::from_fn(|i| info[at + i]));

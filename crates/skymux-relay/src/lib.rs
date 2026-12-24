@@ -17,6 +17,7 @@ mod nitro;
 mod origin;
 mod owner;
 mod pairing;
+mod read_ahead;
 mod sealed;
 mod session;
 mod stream;

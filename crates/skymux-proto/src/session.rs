@@ -40,8 +40,9 @@ use crate::flow::ByteQueue;
 use crate::frame::{Arrival, Frame, FrameType, Network, HEADER_LEN};
 use crate::slots::{Key, Slots};
 
-/// Bytes a stream may keep waiting for a carrier. More would only sit in memory.
-const MAX_QUEUED: usize = 256 * 1024;
+/// Bytes a stream may keep waiting for a carrier. More would only sit in memory, and keep what the
+/// sender finds more urgent waiting behind them.
+const MAX_QUEUED: usize = 64 * 1024;
 /// Received bytes that are acknowledged without waiting.
 const ACK_EVERY: usize = 64 * 1024;
 /// A stream that was quiet for this long starts over as a new one, because a connection that
