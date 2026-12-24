@@ -21,6 +21,8 @@ def one(rec, site, run, system):
     rtt = sorted(r["rtt_ms"])[len(r["rtt_ms"]) // 2] / 1000
     warm = min(40, 3 + 8 * rtt + 2.2 * r.get("split_open_ms", 0) / 1000)
     at = random.Random(f"{rec}{site}{run}").uniform(0, r["seconds"])
+    if opt == "early": at -= 30; warm += 30
+    at %= r["seconds"]
     if sky:
         relay = subprocess.Popen([BIN / exe, "relay", "--listen", f"0.0.0.0:{port}", "--ca-cert", KEYS / "ca.crt", "--cert", KEYS / "relay.crt", "--key", KEYS / "relay.key", "--express-pages", "--express-browser", SHELL], stdout=open(f"{log}.r", "w"), stderr=subprocess.STDOUT)
     from urllib.parse import quote
