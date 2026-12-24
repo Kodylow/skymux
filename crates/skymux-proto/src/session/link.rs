@@ -52,7 +52,8 @@ const CALL_MIN_WINDOW: usize = 2 * MIN_PIECE;
 /// behind it.
 const MIN_NEAR_WINDOW: usize = 16 * 1024;
 /// The same once enough full rounds have told how slow the link is. At 0.25 Mbps, `MIN_WINDOW` is a
-/// second of queue that everything else waits in.
+/// second of queue that everything else waits in. Not where many packets get lost: rounds with
+/// losses look slower than the link is, and less on the way would make the next one slower still.
 const MIN_SLOW_WINDOW: usize = 3 * MIN_PIECE;
 /// What may be on the way while nothing is known about the link. At 0.36 Mbps it already takes
 /// 1.5 s to arrive.
@@ -281,7 +282,7 @@ impl Link {
             CALL_MIN_WINDOW
         } else if self.min_rtt() < NEARBY {
             MIN_NEAR_WINDOW
-        } else if unprobed || self.rates.len() >= RATE_ROUNDS / 2 {
+        } else if unprobed || self.rates.len() >= RATE_ROUNDS / 2 && self.loss < LOSES_A_LOT / 2.0 {
             MIN_SLOW_WINDOW
         } else {
             MIN_WINDOW
@@ -461,7 +462,9 @@ impl Link {
         } else if queued {
             return self.count_queued(acked);
         } else if !self.measured {
-            self.window = self.window.saturating_add(acked.bytes);
+            // Quickly up to what a probed link starts with, and then like TCP.
+            let times = if self.window < FIRST_WINDOW { 2 } else { 1 };
+            self.window = self.window.saturating_add(times * acked.bytes);
             // Not a fast link, but it carries at least what it just did.
             let told = spread.filter(|(bytes, _)| *bytes >= SLOW_PROOF).and(rate);
             if let Some(rate) = told {
@@ -479,6 +482,8 @@ impl Link {
         // With so little on the way, any queue belongs to someone else.
         let ours = if self.measured && self.min_rtt() < NEARBY {
             PROOF.max(self.window / 2)
+        } else if !self.measured {
+            PROOF.min(self.window / 2)
         } else {
             PROOF
         };
