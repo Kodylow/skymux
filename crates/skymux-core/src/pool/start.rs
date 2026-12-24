@@ -17,7 +17,7 @@ use crate::activity::{Activity, Demand};
 use crate::config::{is_ws_url, validate_ws_transport_security, PoolConfig};
 use crate::stream::StreamTable;
 
-use super::addrs::{Relay, RelayAddrs};
+use super::addrs::Relay;
 use super::extra::EXTRA_CARRIERS;
 use super::failure::LastFailure;
 use super::state::{random_session, CarrierPool};
@@ -70,13 +70,13 @@ impl CarrierPool {
         let stalled = (0..config.num_carriers + EXTRA_CARRIERS)
             .map(|_| Notify::new())
             .collect();
-        let main_addrs = match &config.relay_addr_file {
-            Some(file) => RelayAddrs::saved_in(file.clone(), config.relay_addr.clone()),
-            None => RelayAddrs::default(),
+        let home = match &config.relay_addr_file {
+            Some(file) => Relay::saved_in(file, &config.relay_addr),
+            None => Relay::new(&config.relay_addr),
         };
+        home.ports.learn(config.relay_ports.iter().copied());
         // A relay with certificates has no way to offer it.
         let offered = (!is_ws_url(&config.relay_addr)).then_some(false);
-        let home = Relay::new(&config.relay_addr, main_addrs);
         let pool = Arc::new(Self {
             relay: std::sync::Mutex::new(home.clone()),
             home,
@@ -107,6 +107,7 @@ impl CarrierPool {
             calls_moved: AtomicBool::new(false),
             cut_off_since: Mutex::default(),
             draining: Mutex::default(),
+            ports_learned: Notify::new(),
             carriers_changed: Notify::new(),
             redial: watch::Sender::new(0),
             network_epoch: watch::Sender::new(0),

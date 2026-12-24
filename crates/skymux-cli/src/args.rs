@@ -7,6 +7,10 @@ use skymux_relay::{
 };
 use std::path::{Path, PathBuf};
 
+mod ports;
+
+pub(crate) use ports::PortArgs;
+
 macro_rules! everyday_commands {
     () => {
         "Use SkyMux
@@ -204,6 +208,16 @@ pub(crate) struct ConnectArgs {
     /// Relay address, such as https://relay.example.com (host:port with certificates)
     #[arg(long)]
     pub(crate) relay: Option<String>,
+    /// Other ports the relay can be reached on, separated by commas. A relay with a token names
+    /// them itself
+    #[arg(
+        long,
+        value_name = "PORTS",
+        value_delimiter = ',',
+        requires = "relay",
+        hide_short_help = true
+    )]
+    pub(crate) relay_ports: Vec<u16>,
     #[command(flatten)]
     pub(crate) token: TokenArgs,
     /// Remember --relay and its token for next time (codes and links are always remembered)
@@ -309,6 +323,8 @@ pub(crate) struct RelayArgs {
     /// Address to listen on (default: port $PORT or 8080 with a token, 8444 with certificates)
     #[arg(long, env = "SKYMUX_LISTEN")]
     pub(crate) listen: Option<String>,
+    #[command(flatten)]
+    pub(crate) ports: PortArgs,
     #[command(flatten)]
     pub(crate) token: TokenArgs,
     #[command(flatten)]

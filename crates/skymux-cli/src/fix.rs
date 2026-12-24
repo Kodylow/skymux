@@ -98,7 +98,13 @@ fn connect(relay: &SavedRelay) -> Result<Arc<CarrierPool>> {
     let url = RelayUrl::parse(&relay.relay)?;
     url.require_private()?;
     let token = Some(relay.auth_token.clone());
-    let config = pool_config(CARRIERS, "localhost".to_string(), url.ws_url(), token);
+    let config = pool_config(
+        CARRIERS,
+        "localhost".to_string(),
+        url.ws_url(),
+        token,
+        Vec::new(),
+    );
     CarrierPool::start_ws(config)
 }
 

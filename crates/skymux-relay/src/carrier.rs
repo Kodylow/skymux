@@ -8,8 +8,9 @@ use crate::origin::EdgeUpstream;
 use crate::owner::Owner;
 use crate::session::{Membership, Opened, Sessions};
 use crate::stream::run_target_stream;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use bytes::Bytes;
+use futures_util::future::{select_all, try_join_all};
 use rustls::ServerConfig;
 use skymux_net::{tune_tcp_stream, CrowdStream, CrowdWatch, HostCongestionControl};
 use skymux_proto::express::SEALED_HOST;
@@ -53,11 +54,23 @@ pub(crate) fn report_congestion_control(behind_proxy: bool) -> HostCongestionCon
     cc
 }
 
+/// Opens every address in the settings, or none if one is taken.
+pub(crate) async fn listen(config: &RelayConfig) -> Result<Vec<TcpListener>> {
+    let addrs = std::iter::once(&config.listen_addr).chain(&config.also_listen);
+    try_join_all(addrs.map(|addr| async move {
+        TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("cannot listen on {addr}"))
+    }))
+    .await
+}
+
 /// Accept the next connection, riding out transient failures. Running out of file descriptors
 /// must delay new carriers, not end the relay and every carrier already on it.
-pub(crate) async fn accept_carrier(listener: &TcpListener) -> (TcpStream, SocketAddr) {
+pub(crate) async fn accept_carrier(listeners: &[TcpListener]) -> (TcpStream, SocketAddr) {
     loop {
-        match listener.accept().await {
+        let (accepted, ..) = select_all(listeners.iter().map(|l| Box::pin(l.accept()))).await;
+        match accepted {
             Ok(conn) => return conn,
             Err(e) => {
                 warn!(error = %e, "accept failed; retrying");
@@ -143,7 +156,7 @@ async fn say_goodbye<S>(
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Result<()> {
-    let listener = TcpListener::bind(&config.listen_addr).await?;
+    let listeners = listen(&config).await?;
     let acceptor = TlsAcceptor::from(tls_config);
     let edge_tls = build_edge_tls_config(if config.zero_knowledge {
         None
@@ -173,7 +186,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
     report_congestion_control(false);
 
     loop {
-        let (tcp, peer) = accept_carrier(&listener).await;
+        let (tcp, peer) = accept_carrier(&listeners).await;
         let Ok(conn_permit) = conn_sem.clone().try_acquire_owned() else {
             if !config.zero_knowledge {
                 warn!(

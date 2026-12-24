@@ -24,6 +24,9 @@ command-line options, the relay protocol or the C interface; a patch version won
   travel, also in the middle of a flight. A website far away is reached through the relay close to it.
   `sudo docker exec skymux-relay add-location` prints what to run on the new server. See
   [Several places](deploy/README.md#several-places).
+- **Give your relay a second port** with `--second-port`, for networks where port 443 is blocked or
+  broken. One connection tries it, and the others follow if theirs doesn't work. See
+  [A second port](deploy/README.md#a-second-port).
 - **Use two networks at once.** `skymux connect --also-use en7` adds a second network, such as a phone
   on a cable, to your Wi-Fi. Their speeds add up, and a download survives losing one of them. It is off
   until you turn it on, and stops at a data limit. It needs a relay. See

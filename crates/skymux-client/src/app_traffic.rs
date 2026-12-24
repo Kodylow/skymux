@@ -329,6 +329,7 @@ mod tests {
             auth_token: Some("a-token-for-this-test".into()),
             allow_insecure_ws: true,
             relay_spki_pin_sha256: None,
+            relay_ports: Vec::new(),
             sister_of: None,
             relay_addr_file: None,
         })
