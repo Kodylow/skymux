@@ -546,6 +546,10 @@ async fn the_next_pages_load_while_someone_reads_once_they_turn_it_on() {
     assert_eq!(asked_for("/story/3"), 1, "loaded again on the tap");
     assert_eq!(asked_for("/story/7") + asked_for("/login"), 0);
     assert!(saved.list().unwrap().is_empty(), "written to disk");
+
+    device.press_own("/pack", "").await;
+    device.open(&story).await;
+    assert_eq!(asked_for("/story/3"), 2, "kept after it was turned off");
 }
 
 #[tokio::test]
@@ -556,7 +560,6 @@ async fn opening_another_page_stops_what_loads_for_the_last_one() {
     device.press_own("/pack", "next_pages=on").await;
     device.open(&front).await;
     wait_for_stories(&asked, 2).await;
-    device.press_own("/pack", "").await;
     let story = format!("{front}story/8");
     let (page, ()) = tokio::join!(device.open(&story), async {
         wait_for_stories(&asked, 3).await;
