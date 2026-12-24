@@ -2,7 +2,7 @@
 //! works on them while the connection is gone.
 
 use crate::proxy::express::ExpressRoute;
-use crate::questions::{Question, QuestionId, Questions, State};
+use crate::questions::{QuestionId, Questions, State};
 use crate::saved::now;
 use bytes::Buf;
 use skymux_core::StreamEvent;
@@ -24,14 +24,18 @@ const TOO_OLD: &str = "This SkyMux server is too old to answer questions.";
 const SEALED: &str = "This SkyMux server is sealed, and can't answer questions yet.";
 const DAMAGED: &str = "The answer arrived damaged. Ask again.";
 
-/// One try to get the reply to a question. `None` if the connection broke first.
-async fn fetch(route: &ExpressRoute, questions: &Questions, question: &Question) -> Option<State> {
+/// One try to get the reply to a question. `None` if the connection broke first, or if the question
+/// is not open any more.
+async fn fetch(route: &ExpressRoute, questions: &Questions, id: QuestionId) -> Option<State> {
+    route.connected().await;
+    // Looked up only now: the device may have slept for days, and the question can be too old.
+    let open = questions.open().await.ok()?;
+    let question = open.into_iter().find(|q| q.id == id)?;
     let request = AskRequest {
-        ask_id: question.id,
-        question: question.text.clone(),
+        ask_id: id,
+        question: question.text,
         forget: false,
     };
-    route.connected().await;
     let request = serde_json::to_vec(&request).ok()?;
     let Some(mut stream) = route.tell_relay(request).await.ok()? else {
         return Some(State::Failed(SEALED.to_string()));
@@ -44,7 +48,7 @@ async fn fetch(route: &ExpressRoute, questions: &Questions, question: &Question)
                 if kind.is_none() {
                     kind = Some(chunk.get_u8());
                     if kind == Some(ASKED) && question.state == State::Waiting {
-                        questions.set(question.id, State::Sent(now())).await.ok()?;
+                        questions.set(id, State::Sent(now())).await.ok()?;
                     }
                 }
                 if reply.len() + chunk.len() > MAX_REPLY_BYTES {
@@ -83,16 +87,16 @@ async fn forget(route: &ExpressRoute, id: QuestionId) {
     }
 }
 
-async fn get_answer(route: ExpressRoute, questions: Questions, question: Question) {
+async fn get_answer(route: ExpressRoute, questions: Questions, id: QuestionId) {
     let mut wait = FIRST_RETRY;
     let state = loop {
-        if let Some(state) = fetch(&route, &questions, &question).await {
+        if let Some(state) = fetch(&route, &questions, id).await {
             break state;
         }
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(LAST_RETRY);
     };
-    if let Err(e) = questions.set(question.id, state).await {
+    if let Err(e) = questions.set(id, state).await {
         tracing::debug!(error = %e, "an answer could not be stored");
     }
 }
@@ -118,7 +122,7 @@ pub(crate) async fn keep_asking(questions: Questions, route: ExpressRoute) {
                 });
                 for question in open {
                     asking.entry(question.id).or_insert_with(|| {
-                        tasks.spawn(get_answer(route.clone(), questions.clone(), question))
+                        tasks.spawn(get_answer(route.clone(), questions.clone(), question.id))
                     });
                 }
             }
