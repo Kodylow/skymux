@@ -328,14 +328,17 @@ async fn a_public_name_server_has_no_say_about_connections_without_https() {
         let answer = answer.lock().unwrap().clone();
         Box::pin(async move { Ok(answer) })
     });
-    let mut accel = DirectAccelerator::with_resolver(MAX_HEDGE_DELAY, resolver);
-    accel.uses_public_names = true;
-    let accel = Arc::new(accel);
+    let accel = Arc::new(DirectAccelerator::with_resolver(MAX_HEDGE_DELAY, resolver));
+    accel.use_public_names(true);
     // The answer for one port must not be reused for the other.
     for port in [443, 80, 443, 80] {
         accel.resolve("a.test", port).await.unwrap();
     }
     assert_eq!(*asked.lock().unwrap(), [false, true]);
+    // Nor may it outlive the permission to use that server.
+    accel.use_public_names(false);
+    accel.resolve("b.test", 443).await.unwrap();
+    assert_eq!(*asked.lock().unwrap(), [false, true, true]);
 }
 
 #[tokio::test]

@@ -101,6 +101,15 @@
     <LinearLayout style="@style/Card">
 
         <dev.skymux.screens.RowView
+            android:id="@+id/fix_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:icon="@drawable/ic_wifi_alert"
+            android:title="@string/fix"
+            android:summary="@string/fix_summary"
+            app:opensScreen="true" />
+
+        <dev.skymux.screens.RowView
             android:id="@+id/boost_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

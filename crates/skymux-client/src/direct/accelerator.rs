@@ -3,15 +3,17 @@
 use crate::names::{look_up_here, FastNames};
 use serde::Serialize;
 use skymux_core::{DiagnosticBundle, PoolMetrics};
+use skymux_net::{Radio, RadioNudge};
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
+use tokio::task::AbortHandle;
 
 /// Longest wait before racing another attempt; the kernel would resend a lost SYN after 1 s.
 pub(super) const MAX_HEDGE_DELAY: Duration = Duration::from_millis(400);
@@ -49,6 +51,8 @@ pub(super) struct NetworkState {
     pub(super) spares: HashMap<(String, u16), Spare>,
     pub(super) connect_ewma: Option<Duration>,
     pub(super) prefer_v4_until: Option<Instant>,
+    /// The radio has been told whether this network is Wi-Fi.
+    radio_told: bool,
 }
 
 /// What only Direct Mode counts.
@@ -69,7 +73,7 @@ pub struct DirectCounters {
 pub struct DirectAccelerator {
     pub(super) resolver: Resolver,
     /// Whether `resolver` may believe a public server over this device's own.
-    pub(super) uses_public_names: bool,
+    uses_public_names: AtomicBool,
     pub(super) allow_loopback: bool,
     pub(super) network: Mutex<NetworkState>,
     pub(super) max_hedge_delay: Duration,
@@ -81,6 +85,16 @@ pub struct DirectAccelerator {
     pub(super) failed_dials: AtomicU64,
     pub(super) bytes_tx: AtomicU64,
     pub(super) bytes_rx: AtomicU64,
+    pub(super) radio: Arc<Radio>,
+    radio_task: OnceLock<AbortHandle>,
+}
+
+impl Drop for DirectAccelerator {
+    fn drop(&mut self) {
+        if let Some(task) = self.radio_task.get() {
+            task.abort();
+        }
+    }
 }
 
 impl Default for DirectAccelerator {
@@ -117,23 +131,28 @@ impl DirectAccelerator {
                 }
             })
         });
-        Self {
-            uses_public_names: true,
-            ..Self::with_resolver(MAX_HEDGE_DELAY, resolver)
-        }
+        let accel = Self::with_resolver(MAX_HEDGE_DELAY, resolver);
+        accel.use_public_names(true);
+        accel
+    }
+
+    /// Stop or start using the server of [`Self::with_name_server`]. Without one it does nothing.
+    /// Answers are kept apart, so none of the public server's are used after a stop.
+    pub fn use_public_names(&self, on: bool) {
+        self.uses_public_names.store(on, Ordering::Relaxed);
     }
 
     pub(super) fn name(&self, host: &str, port: u16) -> Name {
         Name {
             host: host.to_string(),
-            is_local: self.uses_public_names && port == 80,
+            is_local: port == 80 || !self.uses_public_names.load(Ordering::Relaxed),
         }
     }
 
     pub(super) fn with_resolver(max_hedge_delay: Duration, resolver: Resolver) -> Self {
         Self {
             resolver,
-            uses_public_names: false,
+            uses_public_names: AtomicBool::new(false),
             allow_loopback: false,
             network: Mutex::new(NetworkState::default()),
             max_hedge_delay,
@@ -145,6 +164,8 @@ impl DirectAccelerator {
             failed_dials: AtomicU64::new(0),
             bytes_tx: AtomicU64::new(0),
             bytes_rx: AtomicU64::new(0),
+            radio: Arc::default(),
+            radio_task: OnceLock::new(),
         }
     }
 
@@ -160,6 +181,30 @@ impl DirectAccelerator {
         self.network.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Something was sent to a site, so have the radio on when the answer comes.
+    pub(super) fn sent(&self) {
+        // Sites differ in distance, and the nearest ones answer before the average.
+        let round_trip = self.network().connect_ewma.unwrap_or_default() * 3 / 4;
+        self.radio.expect_answer(round_trip, true);
+    }
+
+    /// A connection works, which shows whether this network is Wi-Fi.
+    pub(super) fn connected(&self, stream: &TcpStream) {
+        if std::mem::replace(&mut self.network().radio_told, true) {
+            return;
+        }
+        let ends = stream
+            .local_addr()
+            .and_then(|l| Ok((l, stream.peer_addr()?)));
+        // Without it, answers may come a little later.
+        let nudge = ends.and_then(|(local, peer)| RadioNudge::new(local.ip(), peer.ip()));
+        self.radio.set_network(nudge.unwrap_or_default());
+        self.radio_task.get_or_init(|| {
+            let radio = self.radio.clone();
+            tokio::spawn(async move { radio.run().await }).abort_handle()
+        });
+    }
+
     /// Forget everything learned from the previous network: DNS answers, lookups in progress,
     /// spare connections, timings and the IPv4 preference. Call it when the device changes
     /// network. Never blocks on I/O and is safe from any thread. Open connections are left alone.
@@ -169,6 +214,7 @@ impl DirectAccelerator {
             generation: net.generation + 1,
             ..NetworkState::default()
         };
+        self.radio.set_network(None);
     }
 
     /// The network itself counts as one healthy connection; nothing here applies to carriers.
@@ -183,6 +229,7 @@ impl DirectAccelerator {
             total_streams_opened: self.streams_opened.load(Ordering::Relaxed),
             bytes_tx: self.bytes_tx.load(Ordering::Relaxed),
             bytes_rx: self.bytes_rx.load(Ordering::Relaxed),
+            radio_nudges: self.radio.nudges(),
             ..PoolMetrics::default()
         }
     }

@@ -1,21 +1,8 @@
 //! Plain words for each cause, what SkyMux can do about it, and the one thing only a person can do.
 
-use super::judge::Cause;
-use serde::{Deserialize, Serialize};
-
-/// Something SkyMux can change by itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Fix {
-    /// Look names up at a fast public server.
-    FastNames,
-    /// Send traffic over several connections through a server.
-    TurnOnBoost,
-    /// Go straight to websites instead of through a server.
-    TurnOffBoost,
-    /// Try IPv4 and IPv6 side by side. SkyMux always does this while it is on.
-    TurnOn,
-}
+use super::judge::Verdict;
+use serde::Serialize;
+use skymux_proto::checkup::{Cause, Fix};
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Advice {
@@ -28,8 +15,23 @@ pub struct Advice {
     pub you: &'static str,
 }
 
-impl Cause {
-    pub fn advice(self) -> Advice {
+impl Verdict {
+    /// Whether Boost fits what was found.
+    pub fn wants_boost(&self) -> bool {
+        let causes = || self.findings.iter().map(|f| f.cause);
+        // Turning on the server that is itself to blame would make it worse.
+        causes().all(|c| c != Cause::BoostServer)
+            && causes().any(|c| c.advice().fix == Some(Fix::TurnOnBoost))
+    }
+}
+
+/// What to tell people about a cause.
+pub trait Advise {
+    fn advice(self) -> Advice;
+}
+
+impl Advise for Cause {
+    fn advice(self) -> Advice {
         let (title, explanation, fix, you) = match self {
             Self::Offline => (
                 "No internet",

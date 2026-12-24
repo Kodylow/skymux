@@ -35,6 +35,9 @@ object SkyMuxBridge {
      */
     external fun useExtraNetwork(optionsJson: String?): Int
 
+    /** Starts or stops asking Cloudflare for website addresses without Boost. Off after every [start]. */
+    external fun useFastNames(on: Boolean)
+
     /** Starts or stops trying settings and sharing how they did, in the running engine. */
     external fun shareLearning(share: Boolean)
 
@@ -86,4 +89,12 @@ object SkyMuxBridge {
     external fun recordWifi(dir: String, contextJson: String): String?
     external fun recordStep(): Int
     external fun stopRecording()
+
+    /** Blocks for up to a minute. Options and answer are described at `skymux_fix` in skymux.h. */
+    external fun fix(optionsJson: String): String?
+    external fun fixStep(): Int
+    external fun stopFixing()
+
+    /** All bytes this phone has moved so far, so that [fix] notices apps that load in the background. */
+    external fun fixTraffic(received: Long, sent: Long)
 }

@@ -491,6 +491,11 @@ pub(crate) struct DoctorArgs {
 pub(crate) struct FixArgs {
     /// A website that is slow, such as example.com
     pub(crate) website: Option<String>,
+    /// Try Boost with this relay instead of the saved one
+    #[arg(long)]
+    pub(crate) relay: Option<String>,
+    #[command(flatten)]
+    pub(crate) token: TokenArgs,
     /// Only look for the cause, and try nothing
     #[arg(long)]
     pub(crate) check_only: bool,
@@ -548,7 +553,8 @@ pub(crate) enum Cmd {
     ///
     /// While you browse, SkyMux then takes turns between two ways of sending, and tells the relay
     /// which one opened pages sooner. It shares how fast your network is and how far the relay is,
-    /// in broad steps, but no sites, pages or places. Off until you turn it on. With no argument,
+    /// in broad steps, and what `skymux fix` found slow and whether a fix helped, but no sites, pages
+    /// or places. Off until you turn it on. With no argument,
     /// says what you chose.
     Share {
         /// Whether to share from now on
