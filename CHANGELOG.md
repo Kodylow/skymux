@@ -78,6 +78,11 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **A plain `http://` site can no longer get a request meant for another.** This could happen when an
   app reused its connection to SkyMux's HTTP proxy, and the first site kept its own open although
   SkyMux had asked it to close. The request's cookies went along. Sites on `https://` were not affected.
+- The first page after turning SkyMux on, changing networks or waking up arrives a round trip sooner
+  on computers with a hosted relay, about 0.6 s on a satellite. What the page sends first travels
+  with the request that opens the tunnel.
+- `skymux connect` with a token starts at once. It used to ask the relay about the token first, which
+  took about 2 s on a satellite.
 - **SkyMux connects after a sign-in page.** Some Wi-Fi gives out its own address for every site until you
   sign in. SkyMux kept that address and never connected, until you turned it off and on.
 - **Pages load on Wi-Fi that silently drops large packets.** SkyMux said it was on, but nothing loaded.
