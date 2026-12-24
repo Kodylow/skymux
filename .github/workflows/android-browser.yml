@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - "extension/links.js"
+      - "extension/words.js"
       - "mobile/android/app/build.gradle.kts"
       - "mobile/android/app/src/androidTest/**"
       - "mobile/android/app/src/main/java/dev/skymux/screens/BrowserActivity.kt"
@@ -29,7 +30,7 @@ env:
 
 jobs:
   android-browser:
-    name: Read ahead on an emulator
+    name: Browser on an emulator
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

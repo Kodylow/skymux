@@ -77,7 +77,7 @@ A browser shows nothing of a page until the page's styles and many of its script
 - A page can finish later than without it, because your browser starts drawing earlier. On simulated satellite links a heavy page finished about one to three seconds later.
 - A script that expects the page to be empty while it runs could notice that it isn't. If a site misbehaves, turn it off for that site, or turn off **Words first on slow Wi-Fi**.
 
-The browser in the Android app doesn't have it yet.
+The browser in the Android app has it too, with a switch in its menu. It needs a recent Android System WebView. There the script has to keep to the site's own rules, so it stays off on sites that don't let scripts write to their pages. A site that forbids its pages to load anything from itself can get one report, of about a kilobyte, that something was blocked.
 
 ## Saved screens
 
@@ -94,7 +94,7 @@ Mail, chat, forums and office tools load every screen from their servers again, 
 
 ## On Android
 
-Chrome on Android takes no extensions, so the SkyMux app has a small browser of its own. Turn on SkyMux, tap **Browse** on the home screen and open a page. The menu has the switch and today's numbers: pages loaded early, pages you opened, and data used.
+Chrome on Android takes no extensions, so the SkyMux app has a small browser of its own. Turn on SkyMux, tap **Browse** on the home screen and open a page. The menu has the switches and today's numbers: pages loaded early, pages you opened, and data used.
 
 It picks links by the same rules as the extension, with these differences:
 

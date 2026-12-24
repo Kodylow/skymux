@@ -43,6 +43,7 @@ import androidx.webkit.PrerenderException
 import androidx.webkit.PrerenderOperationCallback
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import dev.skymux.BuildConfig
@@ -71,6 +72,7 @@ class BrowserActivity : Page() {
     private val linkScript by lazy {
         ReadAhead.script(assets.open("links.js").bufferedReader().use { it.readText() })
     }
+    private val wordsScript by lazy { assets.open("words.js").bufferedReader().use { it.readText() } }
     private lateinit var address: EditText
     private var web: WebView? = null
     private var visible = false
@@ -88,6 +90,10 @@ class BrowserActivity : Page() {
     private var pickedFiles: ValueCallback<Array<Uri>>? = null
     private var loading: CancellationSignal? = null
     private var aheadUrl: String? = null
+    private var delayMs = 0.0
+
+    /** Shows the words of every page first, while it is there. */
+    private var wordsFirst: ScriptHandler? = null
 
     private val readAhead = ReadAhead(object : ReadAhead.Browser {
         override fun findLinks() {
@@ -275,11 +281,28 @@ class BrowserActivity : Page() {
         view.loadUrl(url)
     }
 
+    /** Chooses for the pages opened from now on. */
+    private fun arrangeWords() {
+        val view = web ?: return
+        val wanted = canShowWords && prefs.wordsFirst && proxied == true && delayMs >= slowMs
+        if (wanted == (wordsFirst != null)) return
+        wordsFirst?.remove()
+        // In a world of its own, so the page and the script can't change each other's code.
+        wordsFirst = if (!wanted) null else WebViewCompat.addJavaScriptOnEvent(
+            view, wordsScript, WebViewCompat.INJECTION_EVENT_DOCUMENT_START, setOf("https://*"),
+            WebViewCompat.getExecutionWorld(view, "skymux"),
+        )
+    }
+
+    private val canShowWords by lazy { WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD) }
+
     private fun tick() {
         main.removeCallbacks(tick)
         useSkyMux(VpnState.isOn)
         Engine.read { engine ->
             if (!visible) return@read
+            delayMs = engine?.takeIf { it.healthy > 0 }?.delayMs ?: 0.0
+            arrangeWords()
             canExpress = engine.canReachServer && Express.isAllowed(CredentialStore(this).relayAddress())
             // A guess isn't worth mobile data, also when that only helps weak Wi-Fi out.
             val usable = engine != null && engine.healthy > 0 && !engine.addsMobileData &&
@@ -452,6 +475,12 @@ class BrowserActivity : Page() {
         } else {
             menu.add(R.string.read_ahead_unsupported).isEnabled = false
         }
+        if (canShowWords) {
+            add(R.string.words_first) {
+                prefs.wordsFirst = !prefs.wordsFirst
+                arrangeWords()
+            }.setCheckable(true).isChecked = prefs.wordsFirst
+        }
         if (url != null) {
             add(R.string.reload) { reload() }
             DirectSites.siteOf(url)?.let { addDirectChoice(menu, it) }
@@ -516,11 +545,14 @@ class BrowserActivity : Page() {
         Intent(this, screen).setAction(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url),
     )
 
-    private companion object {
-        const val TAG = "SkyMux"
-        const val PICK_FILES = 1
-        const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
-        val APP_SCHEMES = setOf("mailto", "tel", "sms", "geo", "market")
-        val PAGE_SCHEMES = setOf("about", "blob", "data")
+    companion object {
+        /** Round trip from which words are worth showing before the rest of a page, as in background.js. */
+        internal var slowMs = 200.0
+
+        private const val TAG = "SkyMux"
+        private const val PICK_FILES = 1
+        private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        private val APP_SCHEMES = setOf("mailto", "tel", "sms", "geo", "market")
+        private val PAGE_SCHEMES = setOf("about", "blob", "data")
     }
 }
