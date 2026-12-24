@@ -113,3 +113,17 @@ fn relay_limits_respect_env_vars_and_flag_override() {
     std::env::set_var("SKYMUX_MAX_CONNECTIONS", "0");
     assert!(Cli::try_parse_from(["skymux", "relay"]).is_err());
 }
+
+#[test]
+fn a_relay_answers_no_questions_without_a_key() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let config = |line: &[&str]| match Cli::try_parse_from(line).unwrap().cmd {
+        Cmd::Relay(args) => crate::read_answers_config(&args),
+        _ => panic!("unexpected command"),
+    };
+    let off = config(&["skymux", "relay", "--answers-model", "m"]);
+    assert!(off.unwrap().is_none());
+    let on = config(&["skymux", "relay", "--answers-key", "sk-test"]).unwrap();
+    let on = on.unwrap();
+    assert_eq!((&*on.model, on.per_day), ("claude-opus-5-6", 30));
+}

@@ -178,6 +178,9 @@ Run `skymux relay --help` for every option.
 | `--also-listen` | none | More addresses to listen on, such as `0.0.0.0:8443`, for networks that block or break the usual port. Also `SKYMUX_ALSO_LISTEN` |
 | `--public-ports` | none | Every port that devices can reach this relay on, such as `443,8443`. The relay names them to devices that connect with a token over HTTPS. Devices on plain `ws://` ignore them. With certificates or plain `ws://`, give `connect` `--relay-ports` instead. Also `SKYMUX_PUBLIC_PORTS` |
 | `--sisters` | none | Addresses of [relays in other places](../deploy/README.md#several-places) that have the same token and the same key, such as `wss://eu.example.com/mux`. Needs `--sister-key-file`. One is enough, because it names the others. This relay's own address goes in `--public-address`. Also `SKYMUX_SISTERS` |
+| `--answers-key-file` | none | File with a key for Anthropic's API, so that [an AI model answers questions](answers.md). You pay for each one. Also `SKYMUX_ANSWERS_KEY_FILE`, or the key itself in `SKYMUX_ANSWERS_KEY`. Test version |
+| `--answers-model` | `claude-opus-5-6` | [The model that answers](answers.md#what-it-costs). Also `SKYMUX_ANSWERS_MODEL` |
+| `--answers-per-day` | 30 | Most questions in a day, for everyone together. Also `SKYMUX_ANSWERS_PER_DAY` |
 | `--sealed-express` | none | Address of a [sealed Express service](sealed-express.md), whose pages the relay can't read. Test version |
 | `--allow-private` | off | Lets clients reach the server's private network. Leave it off |
 

@@ -1,6 +1,6 @@
 use crate::config::RelayConfig;
 use crate::dns::DnsCache;
-use crate::origin::{EdgeUpstream, OriginRequest, Way};
+use crate::origin::{EdgeUpstream, OriginRequest, Way, READ_TIMEOUT};
 use crate::owner::Owner;
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
@@ -113,7 +113,7 @@ fn parse_edge_url(url: &str) -> Result<(bool, String, u16, String)> {
     Ok((https, host, port, path))
 }
 
-fn build_edge_http_request(req: &EdgeRequest) -> Result<OriginRequest> {
+pub(crate) fn build_edge_http_request(req: &EdgeRequest) -> Result<OriginRequest> {
     if req.method.len() > 32 || !is_http_token(&req.method) {
         return Err(anyhow!("invalid HTTP method in edge request"));
     }
@@ -183,6 +183,7 @@ fn build_edge_http_request(req: &EdgeRequest) -> Result<OriginRequest> {
             .headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("authorization")),
+        read_timeout: READ_TIMEOUT,
     })
 }
 

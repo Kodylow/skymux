@@ -332,6 +332,37 @@ Another app on the device could guess from the loading time that a site was visi
 and so might a website that opens the local address in a new window. Sealed Express names no
 pieces, because the size of the answer would show a repeat visit to whoever carries it.
 
+#### Answers
+
+With `--answers-key-file` or `SKYMUX_ANSWERS_KEY`, off by default, the relay has an AI model answer
+questions (`skymux-relay`'s `ask`). Only what someone types on the local `/ask` page goes this way.
+
+- **Who reads it.** The relay and Anthropic read the question and the answer, and whoever runs
+  Anthropic's search gets the search words. Websites hear nothing from the relay or the device. The
+  relay writes neither to disk nor to its log, which counts only tokens and searches. It keeps an
+  answer in memory until the device has it, for a day at most. Anthropic keeps requests under its own
+  rules: 30 days for the default model. The device keeps its last 50 questions beside the saved pages,
+  readable only by their owner.
+- **Web pages are untrusted input to the model.** One can try to give it orders. The model has a
+  single tool, searching, and it cannot open an address, sign in, send or buy anything, and it is
+  given no secret. So a page can make an answer wrong, and no more than that. It could also make the
+  model search for words of the question, which the search company has already. A page written to
+  mislead can still win, so each answer says that it is AI and links to its sources.
+- **What comes back is text.** The device escapes all of it. Links come only from the citations of the
+  search, must be `http` or `https`, and open in Express. The relay removes characters that hide or
+  reorder text.
+- **Money.** Every question costs the relay's owner. A day has a limit for everyone, and one person
+  with a pass or a paired device gets a quarter of it. The operator's own token has no share of its
+  own, so whoever holds it can use up the day. The counts start again when the relay does. The
+  spend limit in Anthropic's console is the one that always holds.
+- **Asking twice.** The device chooses a random id for each question and repeats it after a lost
+  connection, so the relay does not pay again. An answer goes only to the person who asked.
+- **The key** goes only to an `https` address or to this computer, and is not logged.
+- Something that looks like an email address or a card number is not sent. That is a help and not a
+  guarantee: the page says who can read a question. With a sealed Express server nothing is sent.
+
+Untested: the real API. Every test uses a stand-in.
+
 ### Elevation of Privilege / SSRF
 
 Every caller-influenced outbound connection from the relay, and every diagnostics
