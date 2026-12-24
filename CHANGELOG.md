@@ -18,6 +18,8 @@ command-line options, the relay protocol or the C interface; a patch version won
   the cause, what you can do, and how fast a page opens with and without the fix, which you can then
   turn on with one tap. Check again after changing something to see whether it helped.
 - **Fix slow internet on the Mac.** The menu bar app runs the same check and offers to keep what helped.
+- **Fix slow internet on iPhone.** The new first row on the home screen runs the same check. It also offers
+  to turn Boost on when that helped, and says how to set a faster lookup for the Wi-Fi you are on.
 - **Faster website lookup on Android and Mac**, in Settings. Without Boost, SkyMux then asks Cloudflare for
   website addresses, for networks that are slow at it. It is off by default.
 - `skymux connect --fast-names` looks websites up at Cloudflare, for networks that are slow at it.

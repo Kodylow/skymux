@@ -10,6 +10,7 @@ enum SkyMuxPreview {
         case server, serverError = "server-error", settings
         case savedPages = "saved-pages", packing, lastTrip = "last-trip"
         case shareQuestion = "share-question"
+        case fix, fixed
     }
 
     /// Read `-SkyMuxPreview <scene>`.
@@ -31,7 +32,7 @@ enum SkyMuxPreview {
             previousTokenStore: PreviewTokenStore(),
             pkiDirURL: FileManager.default.temporaryDirectory
         )
-        let usesServer = [.boost, .boostAway, .reconnecting, .failed, .settings, .savedPages, .packing, .shareQuestion].contains(scene)
+        let usesServer = [.boost, .boostAway, .reconnecting, .failed, .settings, .savedPages, .packing, .shareQuestion, .fixed].contains(scene)
         if scene != .shareQuestion { store.setSharesLearning(false) }
         if scene == .settings {
             _ = try? store.saveWsPairing(
@@ -57,12 +58,16 @@ enum SkyMuxPreview {
             tunnelController: tunnel,
             networkCheck: network,
             checkExpress: { _, completion in completion(true) },
+            causeFinder: PreviewCauseFinder(),
             now: { clock }
         )
 
         switch scene {
-        case .off, .settings, .lastTrip:
+        case .off, .settings, .lastTrip, .fix:
             break
+        case .fixed:
+            model.setBoost(false)
+            model.findCause()
         case .permission:
             model.setOn(true)
         case .declined:
@@ -125,6 +130,25 @@ private final class PreviewNetwork: SkyMuxNetworkChecking {
     func loadPageThroughSkyMux(completion: @escaping (Bool) -> Void) {
         completion(pageLoads)
     }
+}
+
+private final class PreviewCauseFinder: SkyMuxCauseFinding {
+    func find(
+        config: [String: Any]?,
+        onStep: @escaping (Int) -> Void,
+        completion: @escaping (SkyMuxCheckupAnswer) -> Void
+    ) {
+        completion(SkyMuxCheckupAnswer(json: Data("""
+        {"findings":[{"cause":"queue","page_seconds":3.1,"title":"Your router's queue",
+        "explanation":"Downloads and uploads fill a long queue, and websites wait in it.",
+        "you":"Turn on Smart Queue or SQM in the router's settings, if it has them."}],
+        "is_complete":true,"download_mbps":24.6,"upload_mbps":4.8,"wifi_ms":3.2,"internet_ms":24.0,
+        "busy_ms":610.0,"tried":"turn_on_boost","boost_may_help":false,"page_without":4.2,
+        "page_with":1.4,"is_better":true}
+        """.utf8)))
+    }
+
+    func stop() {}
 }
 
 private final class PreviewTunnel: SkyMuxTunnelControlling {

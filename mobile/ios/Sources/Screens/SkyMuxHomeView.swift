@@ -8,13 +8,17 @@ public struct SkyMuxHomeView: View {
     @Environment(\.openURL) private var openURL
     @State private var isShowingSettings: Bool
     @State private var isShowingPacking: Bool
+    @State private var isShowingFix: Bool
+    @State private var afterFix: SkyMuxFixSheet.Next?
 
     public init(
-        model: SkyMuxCompanionViewModel, isShowingSettings: Bool = false, isShowingPacking: Bool = false
+        model: SkyMuxCompanionViewModel, isShowingSettings: Bool = false, isShowingPacking: Bool = false,
+        isShowingFix: Bool = false
     ) {
         self.model = model
         _isShowingSettings = State(initialValue: isShowingSettings)
         _isShowingPacking = State(initialValue: isShowingPacking)
+        _isShowingFix = State(initialValue: isShowingFix)
     }
 
     public var body: some View {
@@ -36,6 +40,9 @@ public struct SkyMuxHomeView: View {
                 VStack(spacing: 12) {
                     if model.asksToShare {
                         shareQuestion
+                    }
+                    if let checkup = model.checkup {
+                        fixRow(checkup)
                     }
                     if model.state != .slow {
                         boostRow
@@ -206,6 +213,37 @@ public struct SkyMuxHomeView: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .modifier(SkyMuxCard())
+    }
+
+    private func fixRow(_ checkup: SkyMuxCheckupModel) -> some View {
+        Button {
+            isShowingFix = true
+        } label: {
+            SkyMuxRow(
+                icon: "stethoscope", title: "Fix slow internet", subtitle: "Find the cause and try a fix"
+            ) {
+                Image(systemName: "chevron.right")
+                    .foregroundColor(SkyColor.inkMuted)
+                    .accessibilityHidden(true)
+            }
+        }
+        .buttonStyle(.plain)
+        // The home screen shows its own sheets for what comes next, so it waits until this one is gone.
+        .sheet(isPresented: $isShowingFix, onDismiss: continueAfterFix) {
+            SkyMuxFixSheet(model: model, checkup: checkup) { next in
+                afterFix = next
+                isShowingFix = false
+            }
+        }
+    }
+
+    private func continueAfterFix() {
+        switch afterFix {
+        case .keep(let fix)?: model.keep(fix)
+        case .getBoost?: model.isConnectingServer = true
+        case nil: break
+        }
+        afterFix = nil
     }
 
     private var expressRow: some View {
