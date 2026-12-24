@@ -501,13 +501,13 @@ async fn start_of_a_reply_is_split_evenly_between_idle_connections() {
 #[tokio::test(start_paused = true)]
 async fn padding_is_sent_only_while_nobody_waits() {
     let outbox = Outbox::new(1 << 24, true);
-    (0..4).for_each(|lane| outbox.open_lane(lane, Network::Main));
+    (0..8).for_each(|lane| outbox.open_lane(lane, Network::Main));
     let page = outbox.stream(1, 1 << 24, None);
     outbox.probe(Network::Main);
     assert!(all_from(&outbox, 0).await.is_empty());
     drop(page);
     let mut padding = 0;
-    for lane in 0..4 {
+    for lane in 0..8 {
         let sent = all_from(&outbox, lane).await;
         assert!(sent.iter().all(|f| f.frame_type == FrameType::Padding));
         padding += sent.len();
@@ -552,7 +552,7 @@ async fn small_replies_go_out_one_after_the_other() {
     let streams: Vec<_> = (1..=3)
         .map(|id| {
             let send = outbox.stream(id, 1 << 24, None);
-            send.write(body(15_000).into()).unwrap();
+            send.write(body(5_000).into()).unwrap();
             send
         })
         .collect();

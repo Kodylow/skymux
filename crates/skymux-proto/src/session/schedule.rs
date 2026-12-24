@@ -16,10 +16,10 @@ use crate::flow::ByteQueue;
 use crate::frame::{Arrived, Frame, FrameType, Network, HEADER_LEN};
 use crate::slots::{Key, Slots};
 
-/// Pieces of padding that are enough to tell a slow link by, 24 KB in all.
-pub(super) const PROBE_PIECES: usize = 6;
+/// Pieces of padding that are enough to tell a slow link by, 42 KB in all.
+pub(super) const PROBE_PIECES: usize = 14;
 /// Streams that sent less than each of these go ahead of those that sent more.
-const LEVELS: [u64; 4] = [16 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024];
+const LEVELS: [u64; 4] = [5 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024];
 /// Levels that belong to pages rather than large transfers.
 pub(super) const PAGE_LEVELS: usize = 3;
 /// The first bytes of a stream are sent on two carriers at once: a TLS hello, or its answer.
@@ -421,13 +421,14 @@ impl State {
                 continue;
             }
             let link = &mut self.networks.get_mut(here).link;
-            let limit = if level >= PAGE_LEVELS {
-                link.bulk_limit()
-            } else {
-                link.page_limit()
+            let limit = match level {
+                0..PAGE_LEVELS => link.page_limit(),
+                PAGE_LEVELS => link.bulk_limit(),
+                _ => link.largest_limit(now),
             };
             if self.lanes.occupied(here, link, now) >= limit {
-                link.round_full = true;
+                // Making room for a page says nothing about the link.
+                link.round_full |= limit >= link.bulk_limit();
                 return self.second_copy(lane, now);
             }
             if !link.in_call() && level >= PAGE_LEVELS && link.holds_back(now) {
@@ -454,6 +455,8 @@ impl State {
             if let Some(id) = self.new_piece(here, level, now, fair, max) {
                 if level >= PAGE_LEVELS {
                     self.networks.get_mut(here).large_at = Some(now);
+                } else {
+                    self.networks.get_mut(here).link.sends_page(now);
                 }
                 return Some(id);
             }
@@ -568,7 +571,7 @@ impl State {
         let (share, piece) = if level < START_LEVELS {
             (0, START_PIECE)
         } else {
-            (limit.min(4 * FIRST_WINDOW) / 4, MIN_PIECE)
+            ((limit / 8 * 3).min(FIRST_WINDOW), MIN_PIECE)
         };
         if mine < share {
             return false;
