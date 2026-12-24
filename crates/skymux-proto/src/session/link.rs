@@ -267,9 +267,10 @@ impl Link {
         known.copied().unwrap_or(FIRST_RTT)
     }
 
-    /// How long the other end's acknowledgements wait, and ours.
+    /// How long the other end's acknowledgements wait, and ours. A call needs to know of a queue
+    /// early.
     pub(super) fn ack_delay(&self) -> Duration {
-        let known = self.min_rtt.iter().flatten().min();
+        let known = self.min_rtt.iter().flatten().min().filter(|_| !self.call);
         known.map_or(ACK_DELAY.0, |rtt| {
             (*rtt / 10).clamp(ACK_DELAY.0, ACK_DELAY.1)
         })
