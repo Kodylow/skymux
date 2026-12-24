@@ -186,7 +186,7 @@ sudo apt install ffmpeg
 skymux relay --express-pages --express-video-encoder /usr/bin/ffmpeg
 ```
 
-Each viewer keeps about 0.7 of a core busy and takes 180 MB of memory while a video plays. At most one plays per core, and two per person. The relay loads each video at full size, which counts toward your server's incoming traffic. It needs Linux 6.2 or later, and checks ffmpeg when it starts. You re-encode other people's videos for your viewers, so check that you may.
+Each viewer keeps about 0.7 of a core busy and takes 180 MB of memory while a video plays. Each person can play one at a time. On a server with 4 cores and 2 GB of memory, up to 3 people can watch at once, because videos and pages that need scripts share one place per core and per 512 MB, and videos leave one free. So it needs at least 2 cores and 1 GB. The relay loads each video at full size, which counts toward your server's incoming traffic. It needs Linux 6.2 or later, and checks ffmpeg when it starts. You re-encode other people's videos for your viewers, so check that you may.
 
 ### Pages that need scripts
 

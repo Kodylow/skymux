@@ -9,7 +9,7 @@ use skymux_net::EgressPolicy;
 use std::collections::HashMap;
 use std::io::{PipeReader, PipeWriter, Read};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{RwLock, RwLockReadGuard};
@@ -457,11 +457,14 @@ def tries(what):
     return 'done'
 def in_memory():
     os.write(os.memfd_create('x'), b'1')
+def shared():
+    import mmap
+    mmap.mmap(-1, 4096)
 import signal
 signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-os.write(4, ' '.join([tries(lambda: open('f', 'w')), tries(in_memory)]).encode())";
+os.write(4, ' '.join([tries(lambda: open('f', 'w')), tries(in_memory), tries(shared)]).encode())";
     let (_jailed, _folder, mut answers, _commands) = in_jail(script, "", Files::ReadOnly);
     let mut answer = String::new();
     answers.read_to_string(&mut answer).unwrap();
-    assert_eq!(answer, "refused refused");
+    assert_eq!(answer, "refused refused refused");
 }

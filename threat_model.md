@@ -335,7 +335,8 @@ The result is cleaned like any other page, so it cannot run anything on the read
 
 With `--express-video-encoder`, off by default, `ffmpeg` reads videos that strangers made
 (`express/player.rs`). Assume a file can take it over. It runs in the same jail, and there it may
-write no file at all, on disk or in memory. It gets the video over one pipe, in parts that the relay
+write no file and share no memory, so nothing it takes escapes the measurement of its own
+memory. A person has one copy at a time, and one place always stays free for pages. It gets the video over one pipe, in parts that the relay
 loads through `EgressPolicy` with no cookies, and answers over another. What a file gains by taking
 it over is to choose the bytes of the video that its own viewer sees, which the device passes on
 only as `video/webm`. A copy ends with its viewer, after a pause of 10 minutes, or after 4 hours.

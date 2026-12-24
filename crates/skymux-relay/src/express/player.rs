@@ -4,7 +4,7 @@
 //! runs in the [`jail`](super::jail) because it reads a stranger's file. What comes out goes straight
 //! to the reader. Nothing is stored, and the relay makes no more than a little ahead of the reader.
 
-use super::jail::{self, Files, Jailed};
+use super::jail::{self, Files, Jailed, PLACES};
 use super::loader::{Loader, Response};
 use super::reply::{send_reply, too_busy};
 use crate::config::RelayConfig;
@@ -18,10 +18,11 @@ use skymux_proto::MAX_CHUNK_LEN;
 use std::io::{PipeReader, PipeWriter};
 use std::os::fd::OwnedFd;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::pipe;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tracing::{debug, info, warn};
 use url::Url;
 
@@ -34,9 +35,10 @@ const STALL_TIME: Duration = Duration::from_secs(30);
 const PAUSE_TIME: Duration = Duration::from_secs(10 * 60);
 const MAX_PLAY_TIME: Duration = Duration::from_secs(4 * 60 * 60);
 const CHECK_TIME: Duration = Duration::from_secs(10);
-/// Copies one person can have in progress. A second one lets the next video start while the last
-/// one ends.
-const MAX_PER_OWNER: usize = 2;
+/// How long a video waits for a place.
+const QUEUE_TIME: Duration = Duration::from_secs(4);
+/// A site that sends less at once could make the relay ask for a file byte by byte.
+const MIN_PART_BYTES: usize = 64 * 1024;
 /// How WebM starts.
 const WEBM_START: [u8; 4] = [0x1a, 0x45, 0xdf, 0xa3];
 
@@ -80,11 +82,16 @@ const OUTPUT: [&str; 34] = [
 ];
 
 /// Reads a site's file. It can open nothing but its pipes.
-const INPUT: [&str; 10] = [
+const INPUT: [&str; 14] = [
     "-protocol_whitelist",
     "pipe",
     "-format_whitelist",
     "mov,matroska",
+    // What websites use. The rest are decoders that few have tested against hostile files.
+    "-codec_whitelist",
+    "h264,hevc,vp8,vp9,libvpx,libvpx-vp9,av1,libdav1d,aac,mp3,mp3float,opus,libopus,vorbis",
+    "-threads",
+    "2",
     // No faster than this once there is a little in hand, so that a video that is closed early does
     // not cost the relay all of it.
     "-readrate",
@@ -109,34 +116,60 @@ const TEST_INPUT: [&str; 10] = [
     "0.4",
 ];
 
-/// The people who are watching.
-static WATCHING: Mutex<Vec<Owner>> = Mutex::new(Vec::new());
+/// The copies that are being made, with the person who watches and a way to end each.
+static WATCHING: Mutex<Vec<(Owner, Arc<Notify>)>> = Mutex::new(Vec::new());
 
-fn watching() -> MutexGuard<'static, Vec<Owner>> {
+/// Copies at once. One place always stays free for the browsers of pages, which need it for seconds
+/// and not for hours.
+static COPIES: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(jail::places() - 1)));
+
+fn watching() -> MutexGuard<'static, Vec<(Owner, Arc<Notify>)>> {
     WATCHING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A place among those who are watching, given back when dropped.
-struct Seat(Owner);
+struct Seat {
+    /// Told when the same person starts another video.
+    replaced: Arc<Notify>,
+    _permits: [OwnedSemaphorePermit; 2],
+}
 
 impl Seat {
-    fn take(owner: &Owner) -> Option<Self> {
-        let mut watching = watching();
-        let own = watching.iter().filter(|other| *other == owner).count();
-        if own >= MAX_PER_OWNER || watching.len() >= jail::places() {
-            return None;
+    /// Ends the video that `owner` was watching, and waits a moment for a place.
+    async fn take(owner: &Owner) -> Option<Self> {
+        let replaced = Arc::<Notify>::default();
+        {
+            let mut watching = watching();
+            let before = watching.iter().position(|(other, _)| other == owner);
+            if let Some(before) = before {
+                watching.swap_remove(before).1.notify_one();
+            }
+            watching.push((owner.clone(), replaced.clone()));
         }
-        watching.push(owner.clone());
-        Some(Self(owner.clone()))
+        let permits = async {
+            let copy = COPIES.clone().acquire_owned().await.ok()?;
+            Some([copy, PLACES.clone().acquire_owned().await.ok()?])
+        };
+        let permits = tokio::time::timeout(QUEUE_TIME, permits).await;
+        let Some(permits) = permits.ok().flatten() else {
+            leave(&replaced);
+            return None;
+        };
+        Some(Self {
+            replaced,
+            _permits: permits,
+        })
     }
+}
+
+fn leave(seat: &Arc<Notify>) {
+    watching().retain(|(_, other)| !Arc::ptr_eq(other, seat));
 }
 
 impl Drop for Seat {
     fn drop(&mut self) {
-        let mut watching = watching();
-        if let Some(at) = watching.iter().position(|owner| *owner == self.0) {
-            watching.swap_remove(at);
-        }
+        leave(&self.replaced);
     }
 }
 
@@ -178,6 +211,7 @@ pub(super) async fn prepare(mut config: RelayConfig) -> RelayConfig {
         return config;
     };
     let check = async {
+        ensure!(jail::places() > 1, "it needs two cores and 1 GB of memory");
         let mut encoder = start(program, &TEST_INPUT).await?;
         let mut video = Vec::new();
         encoder.output.read_to_end(&mut video).await?;
@@ -189,7 +223,7 @@ pub(super) async fn prepare(mut config: RelayConfig) -> RelayConfig {
         Ok(()) => info!("Express can play videos"),
         Err(e) => {
             warn!(
-                "Express cannot play videos: {e:#}. It needs an ffmpeg 6.1 or later with \
+                "Express cannot play videos: {e:#}. ffmpeg has to be 6.1 or later, with \
                  libsvtav1 and libopus"
             );
             config.express_video_encoder = None;
@@ -230,7 +264,8 @@ fn read_part(resp: Response, at: usize) -> Option<Part> {
         _ => return None,
     };
     let body = resp.body;
-    (!body.is_empty()).then_some(Part { body, total })
+    let is_enough = body.len() >= MIN_PART_BYTES || at + body.len() == total;
+    (is_enough && !body.is_empty()).then_some(Part { body, total })
 }
 
 /// Hand the file to `input`, starting with `part`.
@@ -283,7 +318,7 @@ pub(super) async fn play(
     let Some(program) = origin.config.express_video_encoder.clone() else {
         return reply(ExpressReply::TurnedOff).await;
     };
-    let Some(_seat) = Seat::take(&owner) else {
+    let Some(seat) = Seat::take(&owner).await else {
         return reply(too_busy()).await;
     };
     let Ok(url) = Url::parse(&request.url) else {
@@ -315,6 +350,7 @@ pub(super) async fn play(
     };
     tokio::select! {
         played = play => played,
+        () = seat.replaced.notified() => bail!("the same person watches something else"),
         () = out.closed() => bail!("nobody is watching"),
         () = tokio::time::sleep(MAX_PLAY_TIME) => bail!("the video is too long"),
     }

@@ -27,7 +27,9 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+use tokio::sync::Semaphore;
 
 /// What a browser needs to read besides its own folder. Missing ones are skipped.
 const READABLE: [&str; 6] = [
@@ -164,7 +166,11 @@ const MAX_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_DISK_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_NEW_FILES: u64 = 20_000;
 
-/// Programs of one kind that may run at once: one per 512 MB of memory, at least one, at most one
+/// The programs that may run at once, of all kinds together.
+pub(super) static PLACES: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(places())));
+
+/// How many programs may run at once: one per 512 MB of memory, at least one, at most one
 /// per core.
 pub(super) fn places() -> usize {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -249,7 +255,7 @@ impl Jailed {
                 },
             ])?;
         let rules = file_rules(&program, &folder.0, files)?;
-        let filters = system_call_filters()?;
+        let filters = system_call_filters(files)?;
         // Where the machine allows less already, raising it would be refused.
         let limits = LIMITS.map(|(resource, most)| {
             // This covers files in memory too, which would show in no measurement.
@@ -468,7 +474,7 @@ fn numbers(call: i64) -> impl Iterator<Item = i64> {
     std::iter::once(call).chain(alias)
 }
 
-fn system_call_filters() -> Result<[BpfProgram; 2]> {
+fn system_call_filters(files: Files) -> Result<[BpfProgram; 2]> {
     let on_argument = |argument, op, value| -> Result<SeccompRule> {
         let condition = SeccompCondition::new(argument, SeccompCmpArgLen::Dword, op, value)?;
         Ok(SeccompRule::new(vec![condition])?)
@@ -536,6 +542,14 @@ fn system_call_filters() -> Result<[BpfProgram; 2]> {
     // Calls that programs with 32-bit pointers make under numbers of their own, `ptrace` among them.
     if cfg!(target_arch = "x86_64") {
         refused.extend((0x4000_0000 + 512..0x4000_0000 + 548).map(|n| (n, vec![])));
+    }
+    if files == Files::ReadOnly {
+        // Memory that programs share. One can hold it without it showing as its own, and here
+        // nothing measures the machine's.
+        let shared = libc::MAP_SHARED | libc::MAP_ANONYMOUS;
+        let shared = u64::from(shared.cast_unsigned());
+        let rule = on_argument(3, SeccompCmpOp::MaskedEq(shared), shared)?;
+        refused.extend(numbers(libc::SYS_mmap).map(|n| (n, vec![rule.clone()])));
     }
     // Its flags are out of a filter's reach. Reported as missing, so that callers use `clone`.
     let missing = numbers(libc::SYS_clone3).map(|n| (n, vec![])).collect();
