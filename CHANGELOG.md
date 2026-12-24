@@ -10,6 +10,11 @@ command-line options, the relay protocol or the C interface; a patch version won
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and
 0.8.0 were finished but never published, so everything that is new since 0.6.8 is in this release.
 
+On recordings of real plane Wi-Fi with high satellites, a typical web page showed its first text after
+3.6 seconds with Boost instead of 4.9, after 2.2 with Boost and the Chrome extension, and after 1.2 when
+opened in Express. The recordings were played back; nobody has measured SkyMux on a plane yet. Large
+downloads are not faster there.
+
 ### Before you update
 
 - **Update your relay and all your devices together.** The way they talk has changed, so a
@@ -132,9 +137,10 @@ Find out why the internet is slow, fix it, and keep it quick for the whole home.
 
 ### Changed
 
-- The SkyMux server and relays from `deploy/install.sh` offer Express without a setting. You still choose each page, and
-  the relay can read only those. Turn it off with `--no-express` in `deploy/install.sh`, or
-  `SKYMUX_EXPRESS_PAGES=false` on Replit. A relay you already run keeps what it had.
+- The SkyMux server and relays from `deploy/install.sh` offer Express without a setting. You still
+  choose each page, and the relay can read only those. Turn it off with `--no-express` in
+  `deploy/install.sh`, or `SKYMUX_EXPRESS_PAGES=false` on Replit. A relay you already run keeps what
+  it had.
 - The Chrome and Edge extension no longer guesses the next page while SkyMux adds mobile data to
   weak Wi-Fi, and neither does the browser in the Android app.
 
@@ -196,12 +202,13 @@ Find out why the internet is slow, fix it, and keep it quick for the whole home.
   with a radio that sleeps after 40 ms, a small request took 138 ms instead of 184, and 203 ms instead
   of 327 in Direct Mode. The radio was on for 41% of the time instead of 31% during steady small
   requests, so expect a little more battery use. No real phone was measured.
-- The `skymux` command is a smaller download: 6.3 MB instead of 9 MB on Linux, at the same speed.
+- The `skymux` command is a smaller download: 6.6 MB instead of 9 MB on Linux, at the same speed.
 - A relay with a database accepts connections as soon as it starts, instead of waiting for the
   database first. All the connections a device opens at once now share one check of its pass.
 - Pages and small requests wait less behind a large download when the relay is near (a round trip under
   0.2 s, as on Starlink planes, home and cafe Wi-Fi). The download makes room at once instead of only
-  after a queue has shown.
+  after a queue has shown. On simulated and recorded links, first text came 13% sooner and downloads
+  were as fast as before.
 
 ### Fixed
 
