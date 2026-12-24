@@ -257,6 +257,14 @@ impl CarrierPool {
         .await;
     }
 
+    /// Stop sending large packets on this network, because it loses them.
+    pub(super) async fn use_small_packets(&self) {
+        if !self.small_packets.swap(true, Ordering::Relaxed) {
+            self.record_event("small_packets", None, "this network loses large packets")
+                .await;
+        }
+    }
+
     /// Whether stalled `c` may have died of its packet size: none of its large packets ever arrived,
     /// while the carrier with small ones still hears from the relay.
     async fn lost_its_large_packets(&self, c: &Carrier) -> bool {

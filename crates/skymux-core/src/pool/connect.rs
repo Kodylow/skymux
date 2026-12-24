@@ -308,14 +308,6 @@ impl CarrierPool {
         })
     }
 
-    /// Stop sending large packets on this network, because it loses them.
-    pub(super) async fn use_small_packets(&self) {
-        if !self.small_packets.swap(true, Ordering::Relaxed) {
-            self.record_event("small_packets", None, "this network loses large packets")
-                .await;
-        }
-    }
-
     /// Carry frames over `link` until it dies.
     pub(super) async fn serve_link(self: &Arc<Self>, idx: usize, link: Link) -> Result<()> {
         let Link {
