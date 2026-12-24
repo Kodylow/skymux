@@ -148,3 +148,31 @@ async fn dial(connecting: impl Future<Output = Result<TcpStream>>) -> Option<Tcp
     let _ = tune_tcp_stream(&target, None);
     Some(target)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::FutureExt;
+    use skymux_net::EgressPolicy;
+    use std::net::IpAddr;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn a_website_opens_although_its_first_address_is_dead() {
+        let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let answer = ["127.0.0.2", "127.0.0.1"].map(|ip| ip.parse::<IpAddr>().unwrap());
+        let resolver = move |_| async move { Ok(answer.to_vec()) }.boxed();
+        let dns = DnsCache::with_resolver(Duration::ZERO, 8, Box::new(resolver));
+        let config = RelayConfig {
+            egress_policy: EgressPolicy {
+                allow_loopback: true,
+                allowed_ports: None,
+                ..EgressPolicy::default()
+            },
+            ..RelayConfig::default()
+        };
+        let port = site.local_addr().unwrap().port();
+        let connected = connect_target("site.example", port, &config, &dns).await;
+        assert!(connected.is_some());
+    }
+}

@@ -287,6 +287,10 @@ impl Phone {
 
     pub fn connect(&mut self, to: SocketAddrV4) -> App {
         self.next_port += 1;
+        self.connect_from(self.next_port, to)
+    }
+
+    pub fn connect_from(&mut self, port: u16, to: SocketAddrV4) -> App {
         let handle = {
             let mut kernel = self.kernel.lock().unwrap();
             let kernel = &mut *kernel;
@@ -294,7 +298,7 @@ impl Phone {
             let mut socket = Socket::new(buffer(), buffer());
             let remote = (IpAddress::Ipv4(*to.ip()), to.port());
             socket
-                .connect(kernel.interface.context(), remote, self.next_port)
+                .connect(kernel.interface.context(), remote, port)
                 .unwrap();
             kernel.sockets.add(socket)
         };

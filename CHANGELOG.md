@@ -59,6 +59,10 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Faster
 
+- **Pages no longer wait for updates and photo backups.** Transfers with iCloud, OneDrive and Apple,
+  Google and Windows updates pause while a page loads, for at most 20 seconds at a time, and run at
+  full speed otherwise. On a simulated satellite link, a page beside a photo backup finished in 7.8 s
+  instead of 9.4, about as fast as with no backup at all.
 - **Express pages load the pictures you can see first.** The relay sends pictures in the order it
   guesses you will see them, and what your browser asks for moves to the front. Before, small
   previews of all pictures came first, even of those in closed menus. On 23 real sites over simulated
@@ -87,6 +91,12 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Fixed
 
+- **A lost name lookup costs a website 0.7 seconds instead of 5.** The relay asks again sooner.
+- Websites with several addresses open even if the first address is dead.
+- A relay ran out of connections at 32 devices, and its own website stopped answering. It now has
+  room for about 500 devices, and raises its limit on open files by itself on Linux.
+- On Android, SkyMux needs less of the processor when apps keep many connections open. With 800
+  open, a download took 3.5 times as much work as with none, and now takes the same.
 - An Express page could end early after a dropped connection while the server was busy, because the
   server made room by discarding any page that nobody was reading at that moment. Now it is the oldest.
 - Turning on Boost, or changing networks, could now and then freeze everything that goes through the
