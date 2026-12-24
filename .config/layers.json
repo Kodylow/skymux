@@ -29,6 +29,10 @@
       "layer": "Whole device",
       "modules": ["packet", "names", "dns", "tcp", "udp", "engine"]
     },
+    "skymux-home": {
+      "layer": "Products",
+      "modules": ["args", "delay", "control", "network", "ping", "rate", "shaper", "state", "service", "run"]
+    },
     "skymux-eval": {
       "layer": "Products",
       "modules": ["lib", "children", "curl", "geo_sim", "origin_fixtures", "load", "perf", "bench", "ffi_check", "fake_enclave", "preview", "security_check", "wifi_fixture", "layers"]

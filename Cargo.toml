@@ -9,6 +9,7 @@ members = [
     "crates/skymux-client",
     "crates/skymux-tun",
     "crates/skymux-eval",
+    "crates/skymux-home",
     "crates/skymux-cli",
     "crates/skymux-ffi",
 ]

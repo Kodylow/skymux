@@ -19,6 +19,8 @@ on top.
   forwards UDP. Only the phone library uses it.
 - `crates/skymux-ffi`: the C interface the mobile apps call. Its header is `include/skymux.h`.
 - `crates/skymux-cli`: the `skymux` command.
+- `crates/skymux-home`: `skymux-home`, a separate small program for a home's router. It keeps calls and
+  pages quick for every device while someone uploads or downloads. It shares no code with the rest.
 - `crates/skymux-eval`: the satellite simulator, benchmarks and security checks, run with `skymux-dev`.
   Not published.
 - `mobile/android`, `mobile/ios`, `macos/SkyMuxMenuBar`: the native apps.
