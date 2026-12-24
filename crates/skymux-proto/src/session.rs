@@ -32,8 +32,9 @@ use bytes::Bytes;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+use self::lanes::Lane;
 use self::lanes::Lanes;
-use self::link::{Acked, Lane};
+use self::link::Acked;
 use self::networks::Networks;
 use self::schedule::{Opening, OutStream, State};
 use crate::flow::ByteQueue;

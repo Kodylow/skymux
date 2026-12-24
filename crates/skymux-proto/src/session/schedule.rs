@@ -8,7 +8,8 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::lanes::Lanes;
-use super::link::{Lane, Link, Sent, FIRST_WINDOW, MIN_PIECE, START_PIECE};
+use super::lanes::{Lane, Sent};
+use super::link::{Link, FIRST_WINDOW, MIN_PIECE, START_PIECE};
 use super::networks::{other, Choice, Networks, View};
 use crate::flow::ByteQueue;
 use crate::frame::{Arrival, Frame, FrameType, Network, HEADER_LEN};
