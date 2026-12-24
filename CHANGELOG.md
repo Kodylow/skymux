@@ -21,6 +21,9 @@ command-line options, the relay protocol or the C interface; a patch version won
   of sites you open often. It is off by default, waits for Wi-Fi on phones unless you allow mobile
   data, and shows the space it uses. The server can read the pages it loads. On an iPhone it packs
   while SkyMux is on.
+- **Send saved pages to a device nearby.** Pass pages from your laptop to your phone, or to the person
+  next to you, with AirDrop, Quick Share or a cable, without using the plane's Wi-Fi again. SkyMux
+  checks each page with the server when it is opened, so nobody can slip in a changed one.
 - When an Express page can't load, "Load it later" fetches it as soon as there is a connection.
 - Switch back to the Boost server you used before, on Android and Mac, without a new code.
 - After a trip, Android and Mac show how long SkyMux was on and how many stuck connections it
@@ -65,6 +68,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 - A site whose first address is down opens through its next one.
 - On Android, SkyMux now notices at once when the phone moves between Wi-Fi and mobile data. While it was
   on, Android told it only about its own VPN, so it had to find out from connections that stopped working.
+- On Android, turning on Boost while SkyMux was already on could leave some apps offline until SkyMux
+  restarted, while it said "On with Boost".
 
 ### Faster
 
