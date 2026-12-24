@@ -16,7 +16,7 @@ use crate::trusted_proxy::forwarded_for;
 use crate::ws_io::WsIo;
 use anyhow::{bail, Result};
 use serde::Serialize;
-use skymux_net::{constant_time_eq, tune_tcp_stream, Head, HostCongestionControl};
+use skymux_net::{constant_time_eq, tune_tcp_stream, CrowdWatch, Head, HostCongestionControl};
 use skymux_proto::api::{
     parse_tunnel_authorization, ClaimCode, ClaimRefused, Health, PairedDevice, CLAIM_CODE_PATH,
     EARLY_HEADER, FROM_SISTER_HEADER, HEALTH_PATH, ISSUE_CODE_PATH, RELAY_SERVICE, SEALED_HEADER,
@@ -247,6 +247,7 @@ impl WsRelay {
         token: String,
         early: Vec<u8>,
     ) {
+        let crowd = CrowdWatch::start(&tcp);
         let is_ours = self.is_ours(&format!("Bearer {token}"));
         let from_sister = self.is_sister(&token);
         let (guest, refusal) = if is_ours || from_sister || token.is_empty() {
@@ -325,6 +326,7 @@ impl WsRelay {
         let (guest_id, ended) = guest.map(|Guest { id, ended }| (id, ended)).unzip();
         let carrier = handle_carrier(
             WsIo::new(ws, early, self.config.max_pings_per_sec),
+            crowd,
             self.edge_tls.clone(),
             self.config.clone(),
             self.dns_cache.clone(),

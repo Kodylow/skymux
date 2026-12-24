@@ -11,7 +11,7 @@ use crate::stream::run_target_stream;
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use rustls::ServerConfig;
-use skymux_net::{tune_tcp_stream, HostCongestionControl};
+use skymux_net::{tune_tcp_stream, CrowdWatch, HostCongestionControl};
 use skymux_proto::express::SEALED_HOST;
 use skymux_proto::learning::Note;
 use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, Purpose, PROTO_MAGIC};
@@ -195,6 +195,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
         tokio::spawn(async move {
             let _conn_permit = conn_permit;
             let tune = tune_tcp_stream(&tcp);
+            let crowd = CrowdWatch::start(&tcp);
             if !config.zero_knowledge {
                 debug!(%peer, cc = %tune.congestion_control, "carrier TCP accepted");
             }
@@ -210,7 +211,16 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
             drop(handshake);
             let ended = match accepted {
                 Ok(Ok(tls)) => {
-                    handle_carrier(tls, edge_tls, config.clone(), dns_cache, sessions, None).await
+                    handle_carrier(
+                        tls,
+                        crowd,
+                        edge_tls,
+                        config.clone(),
+                        dns_cache,
+                        sessions,
+                        None,
+                    )
+                    .await
                 }
                 Ok(Err(e)) => Err(anyhow!("mTLS handshake rejected: {e}")),
                 Err(_) => Err(anyhow!("mTLS handshake timed out")),
@@ -227,6 +237,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
 /// `pass_hash` tells who is at the other end, if they came with a pass.
 pub(crate) async fn handle_carrier<S>(
     stream: S,
+    crowd: Option<CrowdWatch>,
     edge_tls: Arc<EdgeUpstream>,
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
@@ -270,6 +281,7 @@ where
     let writing = outbox.clone();
     let mut writer_task = tokio::spawn(async move {
         let mut frames = Vec::new();
+        let mut crowded = false;
         while writing.next(lane, &mut frames).await {
             let write_batch = async {
                 write_frames(&mut wr, &frames).await?;
@@ -288,6 +300,11 @@ where
             }
             // An idle carrier must not keep payloads that have arrived.
             frames.clear();
+            let now = crowd.as_ref().is_some_and(CrowdWatch::crowded);
+            if now != crowded {
+                crowded = now;
+                writing.lane_crowded(lane, now);
+            }
         }
     });
 

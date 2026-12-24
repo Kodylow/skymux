@@ -2,6 +2,7 @@
 //! certificate pinning, checking sealed servers, socket tuning and reading HTTP headers.
 
 mod attestation;
+mod crowd;
 mod device_network;
 mod egress;
 mod http;
@@ -17,6 +18,7 @@ mod wifi;
 pub use attestation::{
     AttestationError, EnclaveImage, EnclaveTrust, Measurement, MAX_ATTESTATION_BYTES,
 };
+pub use crowd::CrowdWatch;
 pub use device_network::DeviceNetwork;
 pub use egress::{EgressPolicy, SMTP_RELAY_PORT};
 pub use http::Head;

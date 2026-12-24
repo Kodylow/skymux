@@ -38,6 +38,7 @@ async fn carrier_with_unread_origin(origin_bytes: usize) -> (tokio::io::DuplexSt
     let (mut client_io, server_io) = tokio::io::duplex(256 * 1024);
     tokio::spawn(handle_carrier(
         server_io,
+        None,
         build_edge_tls_config(None).unwrap(),
         config,
         Arc::new(DnsCache::new(0, 16)),

@@ -164,6 +164,23 @@ impl Outbox {
         }
     }
 
+    /// Whether the connection of a carrier found a queue that others keep full, and now competes for
+    /// room in it. What this end sends follows once most of a network's connections do.
+    pub fn lane_crowded(&self, lane: u32, crowded: bool) {
+        let mut st = self.lock();
+        let Some(l) = st.lanes.get_mut(lane) else {
+            return;
+        };
+        l.crowded = crowded;
+        let network = l.network;
+        let compete = st
+            .lanes
+            .iter()
+            .filter(|l| l.network == network && l.crowded);
+        let most = compete.count() * 2 > st.lanes.count(network);
+        st.networks.get_mut(network).link.share.crowded = most;
+    }
+
     /// Finds out how fast a network is, before anyone waits for it.
     pub fn probe(&self, network: Network) {
         let mut st = self.lock();
