@@ -1,8 +1,10 @@
 // Decides when a page may be loaded ahead: SkyMux is on, the connection is quiet, and guesses on
 // this site have been paying off. Also counts what it cost.
 //
+// Also decides when videos.js keeps videos from starting by themselves.
+//
 // Site names and addresses are kept in memory only (storage.session). What reaches the disk is the
-// two switches and today's totals.
+// three switches and today's totals.
 
 const STATUS_URL = "http://127.0.0.1:19840/status";
 const QUIET_MS = 1500; // Longer than a satellite round trip, or a reply on its way looks like silence.
@@ -60,7 +62,7 @@ function changeSession(change) {
 }
 
 async function settings() {
-  const saved = await chrome.storage.local.get({ on: true, offSites: [], totals: null });
+  const saved = await chrome.storage.local.get({ on: true, holdVideos: true, offSites: [], totals: null });
   const day = new Date().toDateString();
   if (saved.totals?.day !== day) saved.totals = { day, loaded: 0, opened: 0, bytes: 0 };
   return saved;
@@ -76,6 +78,28 @@ function count(change) {
 
 const withoutHash = (url) => url.split("#")[0];
 const siteOf = (url) => new URL(url).host;
+
+/** Holds videos on the pages opened from now on, while SkyMux is on. */
+function updateVideos() {
+  return oneAtATime(async () => {
+    const { holdVideos, offSites } = await settings();
+    const wanted = holdVideos && (await received()) !== null;
+    const script = {
+      id: "videos",
+      js: ["videos.js"],
+      matches: ["https://*/*"],
+      excludeMatches: offSites.map((site) => `https://${site}/*`),
+      allFrames: true,
+      runAt: "document_start",
+      world: "MAIN",
+      persistAcrossSessions: false,
+    };
+    const [registered] = await chrome.scripting.getRegisteredContentScripts({ ids: ["videos"] });
+    if (wanted) await chrome.scripting[registered ? "updateContentScripts" : "registerContentScripts"]([script]);
+    else if (registered) await chrome.scripting.unregisterContentScripts({ ids: ["videos"] });
+  });
+}
+updateVideos();
 
 const ports = new Set();
 /** Pages loading ahead right now, oldest first. */
@@ -189,7 +213,10 @@ chrome.runtime.onConnect.addListener((port) => {
   ports.add(port);
   const { tab, url } = port.sender;
   port.onMessage.addListener(async (message) => {
-    if (message.arrived) await arrived(tab.id, withoutHash(url));
+    if (message.arrived) {
+      await arrived(tab.id, withoutHash(url));
+      updateVideos();
+    }
     if (message.guess) guess(port, message.guess);
     if (message.hover) hover(port, message.hover);
     if (message.swapsPages) {
@@ -229,7 +256,9 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 
 // Turning it off stops what is loading, not only what would come next.
 chrome.storage.onChanged.addListener(async (changes, area) => {
-  if (area !== "local" || !(changes.on || changes.offSites)) return;
+  if (area !== "local") return;
+  if (changes.holdVideos || changes.offSites) updateVideos();
+  if (!(changes.on || changes.offSites)) return;
   for (const port of ports) {
     if (await allowed(siteOf(port.sender.url))) continue;
     for (const page of loading) if (page.port === port) loading.delete(page);

@@ -89,7 +89,9 @@ mode from `SKYMUX_MODE`/deployment env:
 - **Web page → read-ahead extension** — every page can choose its links, so a page can make
   the browser load another page of the same site, which it could already do itself. The
   extension takes nothing else from a page, never runs its code, and reads only the byte
-  counter from the control API.
+  counter from the control API. `videos.js` runs inside the page, in the extension and in the
+  Android app's browser. It can do nothing that the page couldn't do itself and has no way to reach
+  the extension, but a page can notice or undo it.
 - **Device → what the relay learns** (`skymux_proto::learning`) — a device whose owner agreed sends
   how two sets of settings compared. Notes have a fixed form, a size limit and bounded numbers, and
   one that doesn't fit is dropped. The relay judges people, not results: four results make one say, a
