@@ -103,13 +103,13 @@ Seconds until the same page has finished loading in Chrome, on a simulated 620 m
 | --- | ---: | ---: | ---: | ---: |
 | Connections are reset, after 20 seconds on average | never complete | 8.9 | 9.0 | 8.2 |
 | Connections go silent, after 30 seconds on average | 2 of 8 finished within 2 minutes | 8.9 | 8.7 | 8.4 |
-| Every connection ends within a second | never | never connects | 8.4 | not run |
+| Every connection ends within a second | never | 3 of 3 not connected after 100 seconds | 8.2 | not run |
 
 What this does not show:
 
 - The links are simulated. That a plane's proxy breaks port 443 and leaves other ports alone comes from [one passenger's measurements](https://github.com/Th0rgal/satmux). How often it breaks connections is a guess.
 - It does not help on Wi-Fi that lets only port 443 out, or that blocks everything until you sign in.
-- It makes nothing faster elsewhere. On seven other simulated networks, from home Wi-Fi to satellites, and with the second port blocked, pages and downloads took as long as before, within the noise of 6 runs.
+- It makes nothing faster elsewhere. On seven other simulated networks, from home Wi-Fi to satellites and one that blocks the second port, pages finished between 3% sooner and 4% later than without it, which is about the noise of 6 runs.
 
 Measured on 24 December 2026 on a 4-core Linux cloud machine.
 
