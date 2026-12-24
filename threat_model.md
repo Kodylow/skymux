@@ -68,6 +68,12 @@ mode from `SKYMUX_MODE`/deployment env:
   upgrade requires the operator token, a device token, or an active pass. Without
   one a caller reaches the public pages, billing routes, `POST /pair/claim` and
   `POST /debug/report`.
+- **A tunnel's first bytes** — up to 4 KB travel in the `Authorization` header of the WebSocket
+  upgrade, after the token. They hold site names and the start of the browser's own encrypted
+  connection. The relay uses them only after it accepts the token. A front proxy sees no more than it
+  sees inside the tunnel, and that header is one that web servers leave out of their logs. This is not
+  TLS early data, which stays off, so an outsider cannot replay it. A front proxy that repeats an
+  upgrade joins the same session twice, and sessions ignore bytes they already have.
 - **Front proxy → token relay** — TLS normally ends at a proxy, so every socket comes
   from one address. The relay believes `X-Forwarded-For` only from proxies listed in
   `SKYMUX_TRUSTED_PROXIES` (addresses, CIDR ranges, or `private`), and takes the

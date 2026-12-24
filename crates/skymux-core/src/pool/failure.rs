@@ -1,5 +1,6 @@
 //! Why the pool is not connected, in terms an app can act on.
 
+use std::error::Error;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -59,7 +60,7 @@ pub(super) fn is_rejection(error: &anyhow::Error) -> bool {
 
 fn classify(error: &anyhow::Error) -> ConnectFailureReason {
     for cause in error.chain() {
-        if let Some(e) = cause.downcast_ref::<tungstenite::Error>() {
+        if let Some(e) = find::<tungstenite::Error>(cause) {
             match e {
                 tungstenite::Error::Http(resp) if matches!(resp.status().as_u16(), 401..=403) => {
                     return ConnectFailureReason::PassRejected;
@@ -71,18 +72,22 @@ fn classify(error: &anyhow::Error) -> ConnectFailureReason {
                 _ => {}
             }
         }
-        let tls = cause.downcast_ref::<rustls::Error>().or_else(|| {
-            // rustls errors travel inside io::Error, which hides them from `chain`.
-            cause
-                .downcast_ref::<std::io::Error>()?
-                .get_ref()?
-                .downcast_ref()
-        });
-        if let Some(e) = tls {
+        if let Some(e) = find::<rustls::Error>(cause) {
             return classify_tls(e);
         }
     }
     ConnectFailureReason::RelayUnreachable
+}
+
+/// `cause` as an `E`, also from inside an `io::Error`, which hides what it carries from `chain`.
+pub(super) fn find<'a, E: Error + 'static>(cause: &'a (dyn Error + 'static)) -> Option<&'a E> {
+    let inside = || {
+        cause
+            .downcast_ref::<std::io::Error>()?
+            .get_ref()?
+            .downcast_ref()
+    };
+    cause.downcast_ref().or_else(inside)
 }
 
 fn classify_tls(error: &rustls::Error) -> ConnectFailureReason {
@@ -124,6 +129,9 @@ mod tests {
         use ConnectFailureReason::*;
         assert_eq!(classify(&http(401)), PassRejected);
         assert_eq!(classify(&http(502)), RelayUnreachable);
+        // From a carrier that was already in use when the answer came.
+        let late = http(401).downcast::<tungstenite::Error>().unwrap();
+        assert_eq!(classify(&io::Error::other(late).into()), PassRejected);
         assert_eq!(
             classify(&anyhow!("relay connect timed out")),
             RelayUnreachable

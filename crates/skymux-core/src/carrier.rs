@@ -47,6 +47,9 @@ pub struct Carrier {
     pub id: usize,
     pub(crate) alive: AtomicBool,
     pub(crate) healthy: AtomicBool,
+    /// The relay has let this device in, as far as the transport can tell. Pages may use the carrier
+    /// before.
+    pub(crate) let_in: Arc<AtomicBool>,
     /// Its name within the session.
     pub(crate) lane: u32,
     pub(crate) network: Network,
@@ -68,6 +71,10 @@ impl Carrier {
 
     pub fn is_healthy(&self) -> bool {
         self.alive.load(Ordering::Relaxed) && self.healthy.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn is_let_in(&self) -> bool {
+        self.let_in.load(Ordering::Relaxed)
     }
 
     /// Sends a frame that belongs to this carrier rather than to the session.
@@ -116,7 +123,7 @@ impl Carrier {
         CarrierSnapshot {
             id: self.id,
             alive: self.is_alive(),
-            healthy: self.is_healthy(),
+            healthy: self.is_healthy() && self.is_let_in(),
             ewma_rtt_ms: (st.ewma_rtt_ms * 10.0).round() / 10.0,
             in_flight_bytes: self.outbox.in_flight(self.lane),
             congestion_control: st.congestion_control.clone(),

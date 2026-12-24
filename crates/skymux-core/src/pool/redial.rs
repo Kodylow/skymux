@@ -112,14 +112,18 @@ impl CarrierPool {
                 // The pool moved to another relay while this one was being dialed.
                 Ok(link) if link.relay.name != self.relay().name => continue,
                 Ok(link) => {
-                    let (relay, port) = (link.relay.clone(), link.port);
+                    let (relay, port, let_in) =
+                        (link.relay.clone(), link.port, link.let_in.clone());
                     let Served {
                         result,
                         next,
                         broke,
                     } = self.serve_with_spare(idx, link).await;
                     spare = next;
-                    if !network.has_changed().unwrap_or(false) {
+                    if !let_in.load(Ordering::Relaxed) {
+                        // Something on the way may only have disliked the longer request.
+                        relay.ports.learned_nothing(port);
+                    } else if !network.has_changed().unwrap_or(false) {
                         relay.ports.ended(port, connected_at.elapsed(), broke);
                     }
                     if connected_at.elapsed() >= PROVEN_LIFETIME || spare.is_some() {
@@ -141,6 +145,8 @@ impl CarrierPool {
                     if self.last_failure.is_rejected() {
                         // Waiting pages fail now instead of at their deadline.
                         self.carriers_changed.notify_waiters();
+                        self.start_new_session(self.session(), "the relay rejected the pass")
+                            .await;
                     }
                 }
                 self.record_event("carrier_disconnect", Some(idx), format!("{e}"))
@@ -225,20 +231,20 @@ impl CarrierPool {
                 spare = &mut dialing => spare,
             };
             match spare {
-                Ok(spare) if self.is_stalled(&carrier).await => {
-                    self.record_eviction(&carrier).await;
-                    self.drain(carrier).await;
-                    return Served::broke(Ok(()), Some(spare));
-                }
-                Ok(spare) if another_port => {
-                    self.drain(carrier).await;
-                    return Served {
-                        result: Ok(()),
-                        next: Some(spare),
-                        broke: false,
-                    };
-                }
-                Ok(_) => {
+                Ok(spare) => {
+                    if self.is_stalled(&carrier).await {
+                        self.record_eviction(&carrier).await;
+                        self.drain(carrier).await;
+                        return Served::broke(Ok(()), Some(spare));
+                    }
+                    if another_port {
+                        self.drain(carrier).await;
+                        return Served {
+                            result: Ok(()),
+                            next: Some(spare),
+                            broke: false,
+                        };
+                    }
                     failures = 0;
                     quiet_until = Instant::now() + FALSE_ALARM_COOLDOWN;
                 }

@@ -20,6 +20,8 @@ pub(super) const SCOUT: usize = 2;
 /// How long the scout stays away from a port that failed. It doubles with every failure in a row.
 const RETRY: Duration = Duration::from_secs(30);
 const RETRY_CAP: Duration = Duration::from_secs(600);
+/// No dial takes this long.
+const DIALED: Duration = Duration::from_secs(40);
 /// A port gets this much time without trouble for free, so that one bad second says little.
 const BENEFIT: Duration = Duration::from_secs(120);
 /// A connection that lasted this long was no failure.
@@ -43,6 +45,7 @@ struct Record {
     /// Failed dials and broken carriers.
     trouble: f64,
     served: Duration,
+    /// When it was last dialed, unless nothing came of that.
     tried_at: Option<Instant>,
 }
 
@@ -149,10 +152,11 @@ impl Ports {
                 .filter(|p| p.record.may_be_tried(now))
                 .min_by(|a, b| a.record.rate().total_cmp(&b.record.rate()))
                 .map_or(usual, |p| p.number)
-        } else if has_opened(usual) {
+        } else if has_opened(usual) || !st.is_being_tried(usual, now) {
             usual
         } else {
-            // Go where a connection has worked, before the dial to the usual port gives up.
+            // Go where a connection has worked, before the dial to the usual port gives up. When
+            // that dial is over, the usual port gets its next chance.
             let open = st.known.iter().find(|p| has_opened(p.number));
             open.map_or(usual, |p| p.number)
         };
@@ -175,6 +179,13 @@ impl Ports {
         self.lock().add(number, Duration::ZERO, true);
     }
 
+    /// A dial ended in a way that says nothing about the port.
+    pub(super) fn learned_nothing(&self, number: u16) {
+        if let Some(record) = self.lock().record_mut(number) {
+            record.tried_at = None;
+        }
+    }
+
     /// A carrier ended after `served`. It `broke` unless the device or this pool ended it.
     pub(super) fn ended(&self, number: u16, served: Duration, broke: bool) {
         self.lock().add(number, served, broke);
@@ -190,6 +201,12 @@ impl State {
     fn record_mut(&mut self, number: u16) -> Option<&mut Record> {
         let port = self.known.iter_mut().find(|p| p.number == number)?;
         Some(&mut port.record)
+    }
+
+    /// Whether a dial to a port that has not opened yet may still be under way.
+    fn is_being_tried(&self, number: u16, now: Instant) -> bool {
+        let tried_at = self.record(number).and_then(|r| r.tried_at);
+        tried_at.is_some_and(|at| now < at + DIALED)
     }
 
     fn add(&mut self, number: u16, served: Duration, broke: bool) {
@@ -282,6 +299,21 @@ mod tests {
         ports.failed(443);
         assert_eq!(ports.usual(), 8444);
         assert_eq!(ports.pick(1), 8444);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_usual_port_gets_another_chance_after_a_dial_without_an_answer() {
+        let ports = Ports::new(443);
+        ports.learn([8444]);
+        assert_eq!([1, 2].map(|idx| ports.pick(idx)), [443, 8444]);
+        ports.opened(8444);
+        assert_eq!(ports.pick(3), 8444);
+        ports.learned_nothing(443);
+        assert_eq!(ports.pick(3), 443);
+        // Someone may have given up on that dial without saying so.
+        assert_eq!(ports.pick(4), 8444);
+        tokio::time::advance(DIALED).await;
+        assert_eq!(ports.pick(4), 443);
     }
 
     #[tokio::test(start_paused = true)]

@@ -1,6 +1,8 @@
 //! End-to-end checks of what a paired device may do, over real sockets.
 
 use crate::common::{free_addr, serve};
+use skymux_proto::api::{tunnel_authorization, EARLY_HEADER};
+use skymux_proto::{Frame, PROTO_MAGIC};
 use skymux_relay::{run_ws_relay, NoApp, RelayConfig, SisterKey, TrustedProxies};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -231,6 +233,40 @@ async fn long_headers_are_read_whole_and_endless_ones_are_dropped() {
     let answered = relay.send(health(10_000)).await;
     assert!(answered.starts_with("HTTP/1.1 200"), "got: {answered}");
     assert_eq!(relay.send(health(40_000)).await, "");
+}
+
+#[tokio::test]
+async fn a_tunnels_first_bytes_are_used_only_with_a_good_token() {
+    let relay = Relay::start().await;
+    // The relay repeats what a ping carries.
+    let mut early = PROTO_MAGIC.to_vec();
+    early.extend_from_slice(&Frame::ping(0x5ee_1ab1e, 7).encode());
+    for (token, is_answered) in [(OPERATOR_TOKEN, true), ("wrong-token", false)] {
+        let authorization = tunnel_authorization(token, &early);
+        let mut socket = TcpStream::connect(relay.addr).await.unwrap();
+        let request = format!(
+            "GET /mux HTTP/1.1\r\nHost: relay\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+             Authorization: {authorization}\r\n\r\n"
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut got = Vec::new();
+        let pong = 0x5ee_1ab1e_u64.to_be_bytes();
+        let answered = async {
+            let mut buf = [0; 4096];
+            while !got.windows(8).any(|w| w == pong) {
+                match socket.read(&mut buf).await {
+                    Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+                    _ => return false,
+                }
+            }
+            true
+        };
+        let answered = tokio::time::timeout(Duration::from_secs(5), answered);
+        assert_eq!(answered.await, Ok(is_answered), "{token}");
+        let head = String::from_utf8_lossy(&got);
+        assert!(head.contains(EARLY_HEADER), "{head}");
+    }
 }
 
 /// Older devices hold the operator's token, so it must not be enough to name a relay, to which all

@@ -90,27 +90,23 @@ impl CarrierPool {
     /// Returns once there has been no carrier for a while.
     async fn cut_off(&self) {
         loop {
-            while !self.carriers.read().await.is_empty() {
+            while self.is_let_in().await {
                 tokio::time::sleep(CUT_OFF).await;
             }
             tokio::time::sleep(CUT_OFF).await;
-            if self.carriers.read().await.is_empty() {
+            if !self.is_let_in().await {
                 return;
             }
         }
     }
 
-    async fn find_better(&self) -> Option<Better> {
+    async fn find_better(self: &Arc<Self>) -> Option<Better> {
         let current = self.relay();
         let home = self.home.clone();
         if current.name != home.name {
             // Only the home relay says which others there are, so ask it again.
-            let dial = self.dial(
-                &home,
-                Network::Main,
-                home.ports.usual(),
-                self.packet_size(0),
-            );
+            let port = home.ports.usual();
+            let dial = self.dial(&home, Network::Main, port, self.packet_size(0), false);
             let _ = tokio::time::timeout(ASK_HOME, dial).await;
         }
         let mut relays = vec![home];
@@ -151,7 +147,7 @@ impl CarrierPool {
 
     /// Opens the new tunnels first, so that the move takes no time and a relay that refuses this
     /// device is never moved to.
-    async fn prepare(&self, better: Better) -> Option<(Candidate, Vec<Link>)> {
+    async fn prepare(self: &Arc<Self>, better: Better) -> Option<(Candidate, Vec<Link>)> {
         let Better { candidate, urgent } = better;
         loop {
             if !urgent {
@@ -160,7 +156,7 @@ impl CarrierPool {
             let relay = &candidate.relay;
             let dial = |idx| {
                 let port = relay.ports.usual();
-                self.dial(relay, Network::Main, port, self.packet_size(idx))
+                self.dial(relay, Network::Main, port, self.packet_size(idx), false)
             };
             // One alone first. A relay blocks an address after a few refusals.
             let mut links = vec![dial(1).await.ok()?];
@@ -196,6 +192,7 @@ impl CarrierPool {
         for network in [Network::Main, Network::Extra] {
             self.streams.forget_rtt(network);
         }
+        self.early.start_over();
         self.drop_call_path();
         self.last_failure.clear();
         self.start_new_session(self.session(), "moved to another relay")
