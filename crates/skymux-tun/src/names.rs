@@ -22,9 +22,12 @@ const MAX_NAMES: usize = 32 * 1024;
 pub struct Names(Arc<Mutex<Table>>);
 
 impl Names {
-    /// Forget every name, once nothing can use the placeholders any more.
+    /// Forget every name. New ones get other placeholders for as long as possible, so an app that
+    /// still remembers an old one fails to connect instead of reaching another site.
     pub fn clear(&self) {
-        *self.lock() = Table::default();
+        let mut table = self.lock();
+        table.by_name.clear();
+        table.slots.fill("".into());
     }
 
     pub(crate) fn placeholder(&self, name: &str) -> Ipv4Addr {
@@ -86,6 +89,8 @@ impl Table {
         offset
             .checked_sub(OFFSET)
             .and_then(|slot| self.slots.get(slot as usize))
+            // Cleared, or a lookup of nothing.
+            .filter(|name| !name.is_empty())
             .map_or(Destination::Unknown, |name| Destination::Name(name.clone()))
     }
 }
@@ -115,6 +120,17 @@ mod tests {
         );
         let again = names.placeholder("a.example");
         assert_eq!(name_at(&names, again).as_deref(), Some("a.example"));
+    }
+
+    #[test]
+    fn a_cleared_placeholder_stands_for_nothing() {
+        let names = Names::default();
+        let old = names.placeholder("a.example");
+        names.clear();
+        let new = names.placeholder("b.example");
+        assert_eq!(name_at(&names, old), None);
+        assert_eq!(name_at(&names, new).as_deref(), Some("b.example"));
+        assert_ne!(names.placeholder("a.example"), old);
     }
 
     #[test]

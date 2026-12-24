@@ -54,8 +54,9 @@ class SkyMuxVpnService : VpnService() {
 
     @Synchronized
     private fun keepOpen(next: ParcelFileDescriptor?) {
-        openInterface?.close()
+        val last = openInterface
         openInterface = next
+        last?.close()
     }
 
     /**
@@ -242,6 +243,8 @@ class SkyMuxVpnService : VpnService() {
             SkyMuxBridge.attachTun(established.detachFd(), tunOptions())
         } catch (t: Throwable) {
             Log.e(TAG, "Could not hand the VPN interface to the engine", t)
+            // Does nothing if the engine has it already.
+            established.close()
             failAndStop("Native engine error: ${t.message ?: t.javaClass.simpleName}")
             return
         }
