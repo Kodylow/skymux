@@ -18,7 +18,8 @@ pub struct ExtraNetwork {
 pub struct PoolConfig {
     pub relay_addr: String,
     pub server_name: String,
-    /// Other ports the relay can be reached on. It names them itself, so this only saves finding out.
+    /// Other ports the relay can be reached on. Over TLS it names them itself,
+    /// so this only saves finding out. Over plain `ws://` only these count.
     #[serde(default)]
     pub relay_ports: Vec<u16>,
     pub num_carriers: usize,

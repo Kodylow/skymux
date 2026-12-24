@@ -1,6 +1,6 @@
 //! A relay on several ports: a device tries another one by itself, and gets by with either.
 
-use crate::common::{free_addr, loopback_egress_policy, serve, start_test_origin};
+use crate::common::{free_addr, loopback_egress_policy, serve, start_test_origin, test_tls};
 use skymux_core::{CarrierPool, PoolConfig, StreamEvent};
 use skymux_relay::{run_ws_relay, NoApp, RelayConfig};
 use std::net::SocketAddr;
@@ -9,11 +9,13 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
+use tokio_rustls::rustls::ClientConfig;
+use tokio_rustls::TlsAcceptor;
 
 const TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
 const CARRIERS: usize = 4;
 
-/// One of the relay's ports. It breaks every connection when dropped.
+/// One of the relay's ports, with HTTPS in front. It breaks every connection when dropped.
 struct Port {
     number: u16,
     open: watch::Receiver<usize>,
@@ -21,16 +23,21 @@ struct Port {
 }
 
 impl Port {
-    async fn to(relay: SocketAddr) -> Self {
+    async fn to(relay: SocketAddr, acceptor: &TlsAcceptor) -> Self {
+        let acceptor = acceptor.clone();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let number = listener.local_addr().unwrap().port();
         let (count, open) = watch::channel(0);
         let mut forwarding = JoinSet::new();
         forwarding.spawn(async move {
             let mut connections = JoinSet::new();
-            while let Ok((mut device, _)) = listener.accept().await {
+            while let Ok((device, _)) = listener.accept().await {
                 let count = count.clone();
+                let acceptor = acceptor.clone();
                 connections.spawn(async move {
+                    let Ok(mut device) = acceptor.accept(device).await else {
+                        return;
+                    };
                     let mut relay = TcpStream::connect(relay).await.unwrap();
                     count.send_modify(|n| *n += 1);
                     let _ = tokio::io::copy_bidirectional(&mut device, &mut relay).await;
@@ -67,16 +74,15 @@ async fn start_relay(public_ports: Vec<u16>, listen: SocketAddr) {
     serve(run_ws_relay(config, TOKEN.into(), Arc::new(NoApp))).await;
 }
 
-fn start_pool(port: u16, relay_ports: Vec<u16>) -> Arc<CarrierPool> {
+fn start_pool(port: u16, relay_ports: Vec<u16>, tls: Arc<ClientConfig>) -> Arc<CarrierPool> {
     let mut config = PoolConfig::default();
-    config.relay_addr = format!("ws://127.0.0.1:{port}/mux");
+    config.relay_addr = format!("wss://127.0.0.1:{port}/mux");
     config.relay_ports = relay_ports;
     config.num_carriers = CARRIERS;
     config.optimistic_open = true;
     config.blackhole_watchdog = true;
-    config.allow_insecure_ws = true;
     config.auth_token = Some(TOKEN.to_string());
-    CarrierPool::start_ws(config).unwrap()
+    CarrierPool::start(config, tls).unwrap()
 }
 
 async fn assert_loads(pool: &CarrierPool, origin: SocketAddr) {
@@ -99,9 +105,13 @@ async fn assert_loads(pool: &CarrierPool, origin: SocketAddr) {
 async fn one_connection_moves_to_a_port_that_the_relay_names() {
     let (origin, _) = start_test_origin().await;
     let relay = free_addr().await;
-    let (usual, other) = (Port::to(relay).await, Port::to(relay).await);
+    let (tls, acceptor) = test_tls("named-port");
+    let (usual, other) = (
+        Port::to(relay, &acceptor).await,
+        Port::to(relay, &acceptor).await,
+    );
     start_relay(vec![usual.number, other.number], relay).await;
-    let pool = start_pool(usual.number, Vec::new());
+    let pool = start_pool(usual.number, Vec::new(), tls);
 
     other.wait_for(1).await;
     usual.wait_for(CARRIERS - 1).await;
@@ -116,10 +126,11 @@ async fn one_connection_moves_to_a_port_that_the_relay_names() {
 async fn a_network_that_blocks_the_usual_port_costs_nothing_but_that_port() {
     let (origin, _) = start_test_origin().await;
     let relay = free_addr().await;
-    let open = Port::to(relay).await;
+    let (tls, acceptor) = test_tls("blocked-port");
+    let open = Port::to(relay, &acceptor).await;
     let blocked = free_addr().await.port();
     start_relay(vec![blocked, open.number], relay).await;
-    let pool = start_pool(blocked, vec![open.number]);
+    let pool = start_pool(blocked, vec![open.number], tls);
 
     open.wait_for(CARRIERS).await;
     assert_loads(&pool, origin).await;

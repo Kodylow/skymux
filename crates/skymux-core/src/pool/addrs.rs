@@ -15,6 +15,7 @@ use tokio::time::Instant;
 use tracing::debug;
 
 use super::ports::{port_of, Ports};
+use crate::config::is_plaintext_ws_url;
 
 /// How long an address where something else answered is avoided.
 const AVOID_FOR: Duration = Duration::from_secs(60);
@@ -49,9 +50,7 @@ impl Relay {
         if saved.next() == Some(name) {
             let last_good = saved.next().and_then(|addr| addr.parse().ok());
             relay.addrs[Network::Main as usize] = RelayAddrs::starting_from(last_good).into();
-            relay
-                .ports
-                .learn(saved.filter_map(|port| port.parse().ok()));
+            relay.learn(saved.filter_map(|port| port.parse().ok()));
         }
         relay.file = Some(file.into());
         relay
@@ -64,13 +63,19 @@ impl Relay {
         }
     }
 
-    /// The relay can be reached on these ports too. Returns whether that is news.
+    /// The relay says that it can be reached on these ports too. Returns whether that is news.
     pub(super) fn learn_ports(&self, ports: impl IntoIterator<Item = u16>) -> bool {
-        let is_news = self.ports.learn(ports);
+        let is_news = self.learn(ports);
         if is_news {
             self.save();
         }
         is_news
+    }
+
+    /// Without TLS nothing proves who answers on another port. At the near end of a tunnel that
+    /// would be some other program on this device, and it would get the token.
+    fn learn(&self, ports: impl IntoIterator<Item = u16>) -> bool {
+        !is_plaintext_ws_url(&self.name) && self.ports.learn(ports)
     }
 
     fn save(&self) {
@@ -267,6 +272,19 @@ mod tests {
         assert_eq!(saved("b.example:443"), (None, vec![443]));
         std::fs::write(&file, "a.example:443 nonsense more").unwrap();
         assert_eq!(saved("a.example:443"), (None, vec![443]));
+        std::fs::write(&file, "ws://127.0.0.1:9000/mux 127.0.0.1:9000 9000 8443").unwrap();
+        let at = addr("127.0.0.1:9000");
+        assert_eq!(saved("ws://127.0.0.1:9000/mux"), (Some(at), vec![9000]));
         let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_relay_names_other_ports_only_over_tls() {
+        let plain = Relay::new("ws://127.0.0.1:9000/mux");
+        assert!(!plain.learn_ports([9000, 8443]));
+        assert_eq!(plain.ports.all(), [9000]);
+        let secure = Relay::new("wss://relay.example/mux");
+        assert!(secure.learn_ports([443, 8443]));
+        assert_eq!(secure.ports.all(), [443, 8443]);
     }
 }

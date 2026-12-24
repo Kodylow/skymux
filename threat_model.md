@@ -111,7 +111,8 @@ mode from `SKYMUX_MODE`/deployment env:
   can make a device slower, but not run code on it or send its traffic elsewhere.
 - **Relay → device, other ports** — a relay can name up to four ports of its own. The device tries
   them only at the relay's address, with the same certificate check, so the list can't send it
-  elsewhere.
+  elsewhere. Over plain `ws://` nothing proves who answers, so there the device ignores the list and
+  uses only ports given with `--relay-ports`.
 - **Relay → origin servers** — the SSRF boundary. `EgressPolicy` must block
   loopback, RFC1918, CGNAT, link-local/metadata, IPv6 ULA/link-local, and
   IPv4-mapped-IPv6 on both tunnel opens (`run_target_stream`) and edge requests
