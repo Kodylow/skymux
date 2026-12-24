@@ -33,7 +33,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use self::lanes::Lanes;
-use self::link::{Acked, Lane, ACK_DELAY};
+use self::link::{Acked, Lane};
 use self::networks::Networks;
 use self::schedule::{Opening, OutStream, State};
 use crate::flow::ByteQueue;
@@ -230,6 +230,7 @@ impl Outbox {
     /// Notes that a frame arrived on `lane`, and counts it if it is one that [`is_counted`].
     pub fn count_received(&self, lane: u32, frame: &Frame) {
         let mut st = self.lock();
+        let st = &mut *st;
         let Some(l) = st.lanes.get_mut(lane) else {
             return;
         };
@@ -244,7 +245,7 @@ impl Outbox {
         let due = if l.unreported_bytes >= ACK_EVERY {
             now
         } else {
-            now + ACK_DELAY
+            now + st.networks.get(l.network).link.ack_delay()
         };
         if l.report_at.is_none_or(|at| due < at) {
             l.report_at = Some(due);

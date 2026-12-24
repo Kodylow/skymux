@@ -313,6 +313,34 @@ async fn an_upload_does_not_slow_a_download() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_upload_on_a_slow_link_builds_no_long_queue() {
+    // 0.25 Mbps, which nobody told the sender. Every carrier soon waits in the same queue, and that
+    // must not look like carriers that stopped working.
+    let router = Router::new(31_250.0);
+    let back = Router::new(1_000_000.0);
+    let pair = Pair::new();
+    for lane in 0..8 {
+        pair.near_lane(lane, &router, &back);
+    }
+    let send = pair.near.stream(1, 1 << 24, None);
+    let sent = body(300_000);
+    let mut longest = Duration::ZERO;
+    let transfer = async { tokio::join!(pair.receive(), write(&send, &sent)).0 };
+    tokio::pin!(transfer);
+    let got = loop {
+        tokio::select! {
+            got = &mut transfer => break got,
+            () = tokio::time::sleep(Duration::from_millis(10)) => longest = longest.max(router.wait()),
+        }
+    };
+    assert!(got == sent);
+    // Most of this is the experiment that looks for other people's downloads.
+    assert!(longest < Duration::from_millis(2500), "{longest:?}");
+    let copies = *pair.copies.lock().unwrap();
+    assert!(copies < sent.len() * 11 / 10, "{copies} bytes sent");
+}
+
+#[tokio::test(start_paused = true)]
 async fn our_own_download_builds_no_queue() {
     let (took, wait) = download_through_router(0, 0, false).await;
     assert!(took < Duration::from_secs(9), "{took:?}");
@@ -349,6 +377,7 @@ async fn the_newest_word_about_a_call_counts() {
 async fn page_overtakes_a_download() {
     let outbox = Outbox::new(1 << 24, true);
     outbox.open_lane(0, Network::Main);
+    outbox.probe(Network::Main);
     let download = outbox.stream(1, 1 << 24, None);
     download.write(body(200_000).into()).unwrap();
     let mut out = Vec::new();
@@ -407,6 +436,7 @@ async fn all_from(outbox: &Outbox, lane: u32) -> Vec<Frame> {
 async fn page_goes_before_a_download_that_fills_the_link() {
     let outbox = Outbox::new(1 << 24, true);
     outbox.open_lane(0, Network::Main);
+    outbox.probe(Network::Main);
     let download = outbox.stream(1, 1 << 24, None);
     download.write(body(1 << 20).into()).unwrap();
     let sent = all_from(&outbox, 0).await;
@@ -425,6 +455,7 @@ async fn page_goes_before_a_download_that_fills_the_link() {
 async fn connections_that_accept_everything_still_share_a_page() {
     let outbox = Outbox::new(1 << 24, true);
     (0..8).for_each(|lane| outbox.open_lane(lane, Network::Main));
+    outbox.probe(Network::Main);
     let page = outbox.stream(1, 1 << 24, None);
     page.write(body(200_000).into()).unwrap();
     let mut writers = Vec::new();

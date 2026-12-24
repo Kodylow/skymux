@@ -39,15 +39,17 @@ impl Lanes {
         self.iter().filter(|l| l.network == network).count()
     }
 
-    /// Bytes on the way over a network, except where they no longer occupy its `link`: on late
+    /// Bytes on the way over a network, except where they no longer occupy its `link`: on stuck
     /// carriers, and behind a lost packet.
     pub(super) fn occupied(&self, network: Network, link: &Link, now: Instant) -> usize {
-        let lanes = self.iter().filter(|l| l.network == network);
-        let lanes = lanes.filter(|l| !l.is_late(now));
+        let lanes = self.iter().filter(|l| l.network == network && !l.stalled);
         let (on_way, held_up) = lanes.fold((0, 0), |(on_way, held_up), l| {
-            (on_way + l.in_flight, held_up + link.held_up(l))
+            let stuck = link.is_stuck(l, now);
+            let held = if stuck { l.in_flight } else { link.held_up(l) };
+            (on_way + l.in_flight, held_up + held)
         });
-        // Some of it may be on the link after all.
+        // Some of it may be on the link after all. Without this bound, a long queue makes room for
+        // more, which makes it longer still.
         on_way - held_up.min(link.bulk_limit())
     }
 

@@ -12,8 +12,10 @@ use crate::slots::Key;
 
 use super::share::{Round, Share};
 
-/// How long an acknowledgement waits for company.
-pub(super) const ACK_DELAY: Duration = Duration::from_millis(25);
+/// How long an acknowledgement waits for company: a tenth of a round trip, between these. Planes
+/// often have 50 times less upload than download, and there it is acknowledgements that hold
+/// downloads up.
+const ACK_DELAY: (Duration, Duration) = (Duration::from_millis(25), Duration::from_millis(60));
 /// Smallest piece, and the size on a slow link. A late piece holds up everything after it.
 pub(super) const MIN_PIECE: usize = 4 * 1024;
 /// Pieces a carrier's round trip is cut into.
@@ -49,14 +51,23 @@ const CALL_MIN_WINDOW: usize = 2 * MIN_PIECE;
 /// The same below a round trip of `NEARBY`. At 1 Mbps it takes 0.13 s to arrive, and pages wait
 /// behind it.
 const MIN_NEAR_WINDOW: usize = 16 * 1024;
+/// The same once enough full rounds have told how slow the link is. At 0.25 Mbps, `MIN_WINDOW` is a
+/// second of queue that everything else waits in.
+const MIN_SLOW_WINDOW: usize = 3 * MIN_PIECE;
 /// What may be on the way while nothing is known about the link. At 0.36 Mbps it already takes
 /// 1.5 s to arrive.
 pub(super) const FIRST_WINDOW: usize = 64 * 1024;
+/// The same where no padding will tell the speed before something large goes out. That is the way
+/// from a device to the relay, which is often 10 to 100 times slower than the way back. With more,
+/// TCP takes the queue for lost packets and sends everything again.
+const UNPROBED_WINDOW: usize = 16 * 1024;
 /// A link is a fast one if it carries this much in a small part of its round trip. How far apart
 /// the pieces of a burst arrive tells how fast it is at least. Large transfers may then send what
 /// such a link holds. Pages are only limited by TCP until a queue shows, because one page seldom
 /// fills a link for long.
 const PROOF: usize = 16 * 1024;
+/// Enough to tell how fast a slow link is at least.
+const SLOW_PROOF: usize = 3 * MIN_PIECE;
 /// How long sent bytes count as one burst.
 const BURST_TIME: Duration = Duration::from_millis(100);
 /// A queue shows when this many acknowledgements in a row took longer, on this many carriers. One
@@ -182,7 +193,7 @@ impl Link {
             started: now,
             epoch_start: now,
             draining: false,
-            window: FIRST_WINDOW,
+            window: UNPROBED_WINDOW,
             measured: false,
             proven: false,
             starting: true,
@@ -203,7 +214,15 @@ impl Link {
             share: Share::new(),
             call: false,
             carried_at: now,
-            limit: FIRST_WINDOW,
+            limit: UNPROBED_WINDOW,
+        }
+    }
+
+    /// Padding is about to tell how fast the link is.
+    pub(super) fn probed(&mut self) {
+        if self.starting && !self.measured {
+            self.window = self.window.max(FIRST_WINDOW);
+            self.limit = self.work_out_limit();
         }
     }
 
@@ -243,11 +262,27 @@ impl Link {
         known.copied().unwrap_or(FIRST_RTT)
     }
 
+    /// How long the other end's acknowledgements wait, and ours.
+    pub(super) fn ack_delay(&self) -> Duration {
+        let known = self.min_rtt.iter().flatten().min();
+        known.map_or(ACK_DELAY.0, |rtt| {
+            (*rtt / 10).clamp(ACK_DELAY.0, ACK_DELAY.1)
+        })
+    }
+
+    /// How long after a piece goes out its acknowledgement is here, without a queue.
+    fn answers_in(&self) -> Duration {
+        self.min_rtt() + self.ack_delay()
+    }
+
     fn least(&self) -> usize {
+        let unprobed = self.starting && !self.measured;
         if self.call {
             CALL_MIN_WINDOW
         } else if self.min_rtt() < NEARBY {
             MIN_NEAR_WINDOW
+        } else if unprobed || self.rates.len() >= RATE_ROUNDS / 2 {
+            MIN_SLOW_WINDOW
         } else {
             MIN_WINDOW
         }
@@ -337,7 +372,7 @@ impl Link {
             }
         }
         self.round_bytes += acked.bytes;
-        if now - self.round_start >= self.min_rtt().max(ACK_DELAY) {
+        if now - self.round_start >= self.min_rtt().max(self.ack_delay()) {
             self.end_round(now);
         }
     }
@@ -363,6 +398,14 @@ impl Link {
     /// Whether something sent later has arrived already.
     fn is_overtaken(&self, sent_at: Instant) -> bool {
         sent_at + OVERTAKEN < self.newest
+    }
+
+    /// Whether a carrier holds what is on it up, while the link carries on. Without the second half
+    /// it may just wait in a long queue like everything else, and making room for more would
+    /// lengthen that queue until every carrier looks late.
+    pub(super) fn is_stuck(&self, lane: &Lane, now: Instant) -> bool {
+        let passed = |sent: &Sent| self.is_overtaken(sent.at);
+        lane.stalled || lane.is_late(now) && lane.sent.front().is_some_and(passed)
     }
 
     /// Repairing a loss takes at least a round trip more. Anything shorter was held back by its
@@ -409,7 +452,7 @@ impl Link {
             // Two pieces may come together by chance, so they count only until there is more.
             let enough = spread.is_some_and(|(bytes, _)| bytes >= PROOF);
             if enough || !self.proven {
-                let holds = (rate * (min + ACK_DELAY).as_secs_f64()) as usize;
+                let holds = (rate * self.answers_in().as_secs_f64()) as usize;
                 let replaces = enough && self.measured && !self.proven;
                 self.window = holds.max(if replaces { FIRST_WINDOW } else { self.window });
                 self.proven = enough;
@@ -419,6 +462,12 @@ impl Link {
             return self.count_queued(acked);
         } else if !self.measured {
             self.window = self.window.saturating_add(acked.bytes);
+            // Not a fast link, but it carries at least what it just did.
+            let told = spread.filter(|(bytes, _)| *bytes >= SLOW_PROOF).and(rate);
+            if let Some(rate) = told {
+                let holds = rate * self.answers_in().as_secs_f64();
+                self.window = self.window.max((holds as usize).min(FIRST_WINDOW));
+            }
         }
         self.queued_acks = 0;
         self.queued_lanes.clear();
@@ -525,7 +574,7 @@ impl Link {
             return self.rate().max(1.0);
         }
         self.rate()
-            .max(self.window as f64 / (self.min_rtt() + ACK_DELAY).as_secs_f64())
+            .max(self.window as f64 / self.answers_in().as_secs_f64())
     }
 
     fn average_rate(&self) -> f64 {
@@ -551,7 +600,7 @@ impl Link {
             return limit.max(self.least());
         }
         let gain = if self.draining { DRAIN_GAIN } else { self.gain };
-        let fits = self.rate() * (self.min_rtt() + ACK_DELAY).as_secs_f64();
+        let fits = self.rate() * self.answers_in().as_secs_f64();
         let limit = ((fits * gain) as usize).max(self.least());
         if self.starting || self.rates.len() < 2 {
             limit.max(self.window)
@@ -568,7 +617,8 @@ impl Link {
         if self.starting && self.measured {
             return usize::MAX;
         }
-        (self.bulk_limit() as f64 * PAGE_SHARE) as usize
+        let share = (self.bulk_limit() as f64 * PAGE_SHARE) as usize;
+        share.max(self.bulk_limit() + 2 * MIN_PIECE)
     }
 }
 

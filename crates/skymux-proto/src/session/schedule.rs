@@ -149,6 +149,7 @@ impl State {
     pub(super) fn start_probe(&mut self, network: Network) {
         let state = self.networks.get_mut(network);
         state.probes -= 1;
+        state.link.probed();
         state.padding = PROBE_PIECES;
         self.wake_on(network, PROBE_PIECES);
     }
@@ -581,9 +582,18 @@ impl State {
         }
         let quiet = [Network::Main, Network::Extra].map(|n| self.view(n, now).has_gone_quiet());
         let here = self.lanes.get(lane)?.network;
+        // While nothing overtakes a silent carrier, the whole link may be slow, and copies would
+        // make it slower. Then one goes out at a time, to find out.
+        let nothing_else = self
+            .lanes
+            .iter()
+            .all(|l| l.in_flight == 0 || l.network != here || l.is_silent(now));
         let is_silent = |l: &Lane| {
             let elsewhere = l.network != here && urgent;
-            l.is_silent(now) || (elsewhere || quiet[l.network as usize]) && l.is_late(now)
+            let link = &self.networks.get(l.network).link;
+            let gives_up = nothing_else || l.network != here || link.is_stuck(l, now);
+            l.is_silent(now) && gives_up
+                || (elsewhere || quiet[l.network as usize]) && l.is_late(now)
         };
         let silent = |l: &u32| self.lanes.get(*l).is_none_or(is_silent);
         let sent = self.lanes.iter().filter(|l| is_silent(l));
