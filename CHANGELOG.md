@@ -43,6 +43,9 @@ command-line options, the relay protocol or the C interface; a patch version won
   can read what you search for. Sign-in, payment and contact forms still work only on the full page.
 - That search box also works on sites that build their own with scripts, such as GitHub, MDN and the
   BBC, and the answer waits for its results.
+- Express can play videos as small copies that fit a link of 0.36 Mbps, where a page names its video
+  file (test version). Off until whoever runs the relay gives it an encoder. See
+  [Videos](docs/how-it-works.md#videos).
 - Express opens sites whose program is one very large file, such as Bluesky.
 - On iPhone, save Express pages for the flight, open them without internet, switch back to an earlier
   server, and see a line about the last trip.

@@ -4,6 +4,8 @@ use super::described::Described;
 use super::forms::{Forms, OpenForm};
 use super::pieces::BAR_MARK;
 use super::sources::{attribute, image_source, is_tracker, pick_srcset, web_url};
+use super::text_length::{find, text_length, TextLength};
+use super::videos::{self, Videos};
 use encoding_rs::Encoding;
 use lol_html::html_content::{ContentType, Element, TextType};
 use lol_html::{doc_comments, element, text, HtmlRewriter, MemorySettings, Settings};
@@ -48,6 +50,8 @@ pub(super) struct Page {
     pub(super) parts: Parts,
     forms: Forms,
     address: Url,
+    /// The video that the page is about, if no link in it plays one.
+    video: Option<Url>,
 }
 
 #[derive(Default)]
@@ -118,7 +122,8 @@ impl Page {
     }
 
     /// Call this on a page whose scripts have run, with the page as it was before.
-    pub(super) fn keep_search_of(&mut self, earlier: &mut Self) {
+    pub(super) fn keep_described(&mut self, earlier: &mut Self) {
+        self.video = self.video.take().or(earlier.video.take());
         self.forms.take_described(&mut earlier.forms);
     }
 
@@ -134,6 +139,11 @@ impl Page {
     /// Turn on the page's searches. What this adds is not part of the page's own text.
     pub(super) fn finish_forms(&mut self) {
         self.html = self.forms.finish(&self.html, &self.address);
+        let bar = find(&self.html, BAR_MARK.as_bytes());
+        if let (Some(url), Some(at)) = (&self.video, bar) {
+            let at = at + BAR_MARK.len();
+            self.html.splice(at..at, videos::link(url).into_bytes());
+        }
     }
 
     /// How much there is to read.
@@ -162,47 +172,6 @@ fn replace_ignoring_case(text: &str, from: &str, to: &str) -> String {
         done = at + from.len();
     }
     out + &text[done..]
-}
-
-fn find(html: &[u8], tag: &[u8]) -> Option<usize> {
-    html.windows(tag.len())
-        .position(|w| w.eq_ignore_ascii_case(tag))
-}
-
-/// Characters in a page's body, leaving out spaces.
-#[derive(Debug, Default, PartialEq)]
-pub(super) struct TextLength {
-    pub(super) all: usize,
-    /// Outside links and buttons.
-    pub(super) prose: usize,
-}
-
-fn text_length(html: &[u8]) -> TextLength {
-    let mut rest = &html[find(html, b"<body").unwrap_or(0)..];
-    let mut length = TextLength::default();
-    let mut in_link = false;
-    while !rest.is_empty() {
-        let text = rest.iter().position(|b| *b == b'<').unwrap_or(rest.len());
-        // Count characters, not the extra bytes that non-Latin scripts take in UTF-8.
-        let visible = |b: &&u8| !b.is_ascii_whitespace() && (**b & 0xc0) != 0x80;
-        let seen = rest[..text].iter().filter(visible).count();
-        length.all += seen;
-        length.prose += if in_link { 0 } else { seen };
-        rest = &rest[text..];
-        let end = rest.iter().position(|b| *b == b'>');
-        let tag = &rest[..end.unwrap_or(rest.len())];
-        let name = tag
-            .split(|b| b.is_ascii_whitespace())
-            .next()
-            .unwrap_or_default();
-        match name.to_ascii_lowercase().as_slice() {
-            b"<a" | b"<button" => in_link = true,
-            b"</a" | b"</button" => in_link = false,
-            _ => {}
-        }
-        rest = end.map_or(&[], |end| &rest[end + 1..]);
-    }
-    length
 }
 
 /// The page as UTF-8, whatever encoding it came in.
@@ -359,8 +328,13 @@ fn rewrite_link(el: &mut Element, base: &Url) {
     }
 }
 
-/// `None` when the page cannot be read.
-pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option<Page> {
+/// `None` when the page cannot be read. With `has_player`, links play its videos.
+pub(super) fn simplify(
+    body: &[u8],
+    content_type: &str,
+    address: &Url,
+    has_player: bool,
+) -> Option<Page> {
     let source = decode(body, content_type);
     let source = replace_ignoring_case(&source, "<noscript", &format!("<{NOSCRIPT}"));
     let source = replace_ignoring_case(&source, "</noscript", &format!("</{NOSCRIPT}"));
@@ -369,6 +343,7 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
     let picture = RefCell::new(None);
     let parts = RefCell::new(Parts::default());
     let forms = RefCell::new(Forms::new(&source));
+    let videos = RefCell::new(Videos::default());
     let open_form = OpenForm::default();
     // Whether the open script describes the page.
     let in_data = Cell::new(false);
@@ -418,8 +393,29 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
                     }
                     Ok(())
                 }),
+                element!("video", |el| {
+                    if has_player {
+                        videos.borrow_mut().replace(el, &base.borrow());
+                    } else {
+                        el.remove();
+                    }
+                    Ok(())
+                }),
+                element!("video source", |el| {
+                    videos.borrow_mut().add_source(el, &base.borrow());
+                    Ok(())
+                }),
+                // Only for browsers that cannot play videos.
+                text!("video", |t| {
+                    t.remove();
+                    Ok(())
+                }),
+                element!("video *", |el| {
+                    el.remove();
+                    Ok(())
+                }),
                 element!(
-                    "script, iframe, object, embed, video, audio, source, template, base, meta[http-equiv], meta[charset]",
+                    "script, iframe, object, embed, audio, source, template, base, meta[http-equiv], meta[charset]",
                     |el| {
                         el.remove();
                         Ok(())
@@ -534,12 +530,15 @@ pub(super) fn simplify(body: &[u8], content_type: &str, address: &Url) -> Option
     rewriter.end().ok()?;
     let parts = parts.into_inner();
     let mut forms = forms.into_inner();
+    let described = videos.into_inner().described(forms.data(), address);
+    let video = described.filter(|_| has_player);
     forms.read_data();
     Some(Page {
         html,
         parts,
         forms,
         address: address.clone(),
+        video,
     })
 }
 
@@ -549,7 +548,7 @@ mod tests {
 
     fn page(html: &str) -> (String, Parts) {
         let base = Url::parse("https://news.example/a/b?c=1&d=2").unwrap();
-        let page = simplify(html.as_bytes(), "text/html", &base).unwrap();
+        let page = simplify(html.as_bytes(), "text/html", &base, true).unwrap();
         (String::from_utf8(page.html).unwrap(), page.parts)
     }
 
@@ -689,7 +688,7 @@ mod tests {
     fn pages_that_are_empty_without_scripts_are_noticed() {
         let base = Url::parse("https://app.example/").unwrap();
         let needs = |html: &str| {
-            let page = simplify(html.as_bytes(), "text/html", &base).unwrap();
+            let page = simplify(html.as_bytes(), "text/html", &base, true).unwrap();
             page.needs_scripts()
         };
         let long = "word ".repeat(100);
@@ -708,7 +707,7 @@ mod tests {
     #[test]
     fn a_stylesheet_cannot_close_its_element() {
         let base = Url::parse("https://a.example/").unwrap();
-        let mut page = simplify(b"<head></head><body>x</body>", "", &base).unwrap();
+        let mut page = simplify(b"<head></head><body>x</body>", "", &base, true).unwrap();
         page.add_css("p{content:\"</style><script>\"}");
         let html = String::from_utf8(page.html).unwrap();
         assert_eq!(html.matches("</style").count(), 1);
@@ -723,7 +722,7 @@ mod tests {
         let attributes: String = (0..n).map(|i| format!("on{i:x} ")).collect();
         for html in [nested, format!("<p {attributes}>x</p>")] {
             let started = Instant::now();
-            assert!(simplify(html.as_bytes(), "text/html", &base).is_none());
+            assert!(simplify(html.as_bytes(), "text/html", &base, true).is_none());
             assert!(started.elapsed() < CPU_BUDGET * 5);
         }
     }

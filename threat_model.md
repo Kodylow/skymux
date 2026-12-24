@@ -302,7 +302,7 @@ opt-in.
 With `--express-browser`, off by default, the relay also runs the scripts of Express pages, in a
 headless Chromium started for one page and killed after it. Assume a page can take that browser
 over. Chromium's own sandbox is off, because it needs privileges a relay should not have, so the
-boundary is the jail in `express/browser/jail.rs`, which the kernel enforces on every process of
+boundary is the jail in `express/jail.rs`, which the kernel enforces on every process of
 the browser:
 
 - seccomp refuses every socket but a connected pair of streams, and so any network or local
@@ -332,6 +332,18 @@ can read all of the folder it is installed in; the relay refuses one that holds 
 home folder, but cannot know of keys kept elsewhere in it. A hostile page can also send requests of
 its choice to public sites from the relay's address. No reader's cookies or sign-in go with them.
 The result is cleaned like any other page, so it cannot run anything on the reader's device.
+
+With `--express-video-encoder`, off by default, `ffmpeg` reads videos that strangers made
+(`express/player.rs`). Assume a file can take it over. It runs in the same jail, and there it may
+write no file at all, on disk or in memory. It gets the video over one pipe, in parts that the relay
+loads through `EgressPolicy` with no cookies, and answers over another. What a file gains by taking
+it over is to choose the bytes of the video that its own viewer sees, which the device passes on
+only as `video/webm`. A copy ends with its viewer, after a pause of 10 minutes, or after 4 hours.
+
+A video link in an Express page goes to `/watch` on the device, which skips the check for secrets in
+the address: the relay wrote the link, so it knows the address. Another website can link there too,
+and learns nothing from it. The site hears of a viewer only once **Play video** is pressed, because
+the video needs a ticket that only the player page holds. The relay then learns what is watched.
 
 ### Calls over UDP
 

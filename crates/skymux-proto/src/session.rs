@@ -453,6 +453,11 @@ impl SendHalf {
         self.wait_until(|s| s.queue.len() <= left).await;
     }
 
+    /// Waits until the stream is over, at either end.
+    pub async fn closed(&self) {
+        self.wait_until(|s| s.closed).await;
+    }
+
     /// Adds bytes to the stream. Call [`ready`](Self::ready) first.
     pub fn write(&self, bytes: Bytes) -> Result<()> {
         let mut st = self.outbox.lock();

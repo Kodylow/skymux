@@ -46,20 +46,8 @@ pub(super) async fn build(
     let known = Arc::new(Known::new(&req));
     let previews = !req.is_for_later;
     let url = Url::parse(&req.url).map_err(|_| failed("That address is not valid."))?;
-    let headers = [
-        ("User-Agent", req.user_agent),
-        ("Accept-Language", req.accept_language),
-        // Some sites turn away requests without it.
-        ("Accept", ACCEPT.to_string()),
-    ];
-    let loader = Loader {
-        origin,
-        headers: headers
-            .into_iter()
-            .filter(|(_, v)| !v.is_empty())
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    };
+    let has_player = !req.is_for_later && origin.config.express_video_encoder.is_some();
+    let loader = Loader::new(origin, req.user_agent, req.accept_language, ACCEPT);
     let (url, resp) = loader.load(url, usize::MAX).await.map_err(|e| failed(&e))?;
     let original = ExpressReply::OpenOriginal {
         url: url.to_string(),
@@ -69,7 +57,7 @@ pub(super) async fn build(
         debug!("a page opens directly: {} {content_type}", resp.status);
         return Err(original);
     }
-    let page = readable_page(url, resp, content_type, &loader).await;
+    let page = readable_page(url, resp, content_type, &loader, has_player).await;
     let Some(mut page) = page.filter(|page| !page.is_sign_in()) else {
         return Err(original);
     };
@@ -182,12 +170,13 @@ pub(super) async fn readable_page(
     resp: Response,
     content_type: String,
     loader: &Loader,
+    has_player: bool,
 ) -> Option<Page> {
     let (address, body) = (url.clone(), resp.body.clone());
     let sought = sought_word(&url);
     // The page, and what it says about the word if it answers a search.
     let simplify = move |body: &[u8], content_type: &str, address: &Url| {
-        let page = html::simplify(body, content_type, address)?;
+        let page = html::simplify(body, content_type, address, has_player)?;
         let answer = sought.as_ref().map(|word| Answer::read(&page.html, word));
         Some((page, answer))
     };
@@ -231,7 +220,7 @@ pub(super) async fn readable_page(
     };
     match finished {
         Some((mut page, answer)) if is_better(&page, answer) && !page.is_empty() => {
-            page.keep_search_of(&mut plain);
+            page.keep_described(&mut plain);
             Some(page)
         }
         _ => (!plain.needs_scripts()).then_some(plain),

@@ -45,7 +45,7 @@ const CUT_SHORT: &str = "<p style=\"padding:12px 16px;font:15px/1.4 system-ui;ba
     color:#102742\">The connection dropped before the rest of this page arrived. \
     Reload to try again.</p>";
 
-const LINK: &str = "style=\"color:#102742;text-decoration:underline\"";
+pub(super) const LINK: &str = "style=\"color:#102742;text-decoration:underline\"";
 
 pub(super) fn escape(s: &str) -> String {
     s.replace('&', "&amp;")

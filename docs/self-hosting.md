@@ -172,9 +172,21 @@ Run `skymux relay --help` for every option.
 | `--allow-edge-tls` | off | [Lets the relay read Edge requests](how-it-works.md#what-the-relay-can-see) |
 | `--express-pages` | off | [Loads Express pages](how-it-works.md#express-pages). The relay can read those pages, and only those. Also `SKYMUX_EXPRESS_PAGES=true` |
 | `--express-browser` | none | [Runs the scripts of pages that need them](#pages-that-need-scripts). Also `SKYMUX_EXPRESS_BROWSER` |
+| `--express-video-encoder` | none | [Plays videos in Express](#videos-in-express). Also `SKYMUX_EXPRESS_VIDEO_ENCODER`. Test version |
 | `--calls-listen` | none | UDP address to [carry calls](calls.md) on, such as `0.0.0.0:8446`. Open that port in the firewall. Also `SKYMUX_CALLS_LISTEN` |
 | `--sealed-express` | none | Address of a [sealed Express service](sealed-express.md), whose pages the relay can't read. Test version |
 | `--allow-private` | off | Lets clients reach the server's private network. Leave it off |
+
+### Videos in Express
+
+Give the relay ffmpeg 6.1 or later, with `libsvtav1` and `libopus`, and Express pages can play their videos as [small copies](how-it-works.md#videos):
+
+```bash
+sudo apt install ffmpeg
+skymux relay --express-pages --express-video-encoder /usr/bin/ffmpeg
+```
+
+Each viewer keeps about 0.7 of a core busy and takes 180 MB of memory while a video plays. At most one plays per core, and two per person. The relay loads each video at full size, which counts toward your server's incoming traffic. It needs Linux 6.2 or later, and checks ffmpeg when it starts. You re-encode other people's videos for your viewers, so check that you may.
 
 ### Pages that need scripts
 

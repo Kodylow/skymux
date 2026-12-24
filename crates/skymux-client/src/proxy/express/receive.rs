@@ -97,6 +97,17 @@ impl ExpressRoute {
         }
     }
 
+    /// Start a video. `None` if the pages come from a sealed server, which has no player.
+    pub(super) async fn play(&self, request: &ExpressRequest) -> Result<Option<MuxStream>> {
+        let pool = match self {
+            Self::Relay(pool) => pool,
+            Self::SealedIfOffered(pool, _) if !pool.offers_sealed_express().await? => pool,
+            Self::Sealed(_) | Self::SealedIfOffered(..) => return Ok(None),
+        };
+        let payload = serde_json::to_vec(request)?;
+        Ok(Some(pool.open_express(payload.into()).await?))
+    }
+
     /// Whether it is certain by now that the operator cannot read the next page.
     pub(super) fn is_sealed(&self) -> bool {
         match self {
@@ -122,6 +133,7 @@ async fn ask_for_picture(route: &ExpressRoute, page: PageId, name: u64) {
         known: Vec::new(),
         picture_key: None,
         wanted_picture: Some(name),
+        plays_video: false,
     };
     if let Ok(mut stream) = route.load(&request).await {
         // Nothing follows but the end. If it gets lost, the picture still comes in its turn.
@@ -211,6 +223,7 @@ pub(super) async fn receive_page(
         known: page.known_ids(&page_id),
         picture_key: page.pictures().and_then(Pictures::key),
         wanted_picture: None,
+        plays_video: false,
     };
     let _arriving = page.pictures().map(|pictures| pictures.expect(page_id));
     let mut heard = Instant::now();

@@ -106,6 +106,7 @@ impl Engine {
             saved: cfg.saved_pages,
             recent: RecentPages::default(),
             pictures: Arc::default(),
+            videos: Arc::default(),
             list_changed: Arc::new(Notify::new()),
         };
         // Only a phone keeps its list off the local page, and there the app has to say what data costs.

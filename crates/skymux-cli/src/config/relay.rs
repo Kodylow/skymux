@@ -23,6 +23,7 @@ pub(crate) fn build_relay_config(args: &RelayArgs, listen_addr: String) -> Relay
         zero_knowledge: blind,
         express_pages: args.express_pages,
         express_browser: args.express_browser.clone(),
+        express_video_encoder: args.express_video_encoder.clone(),
         sealed_express: args.sealed_express.clone(),
         calls_listen: args.calls_listen.clone(),
         public_address: args.public_address.clone(),

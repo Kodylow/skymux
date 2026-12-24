@@ -104,6 +104,24 @@ pub(super) struct Loader {
 }
 
 impl Loader {
+    /// Of all that the browser said, a site hears its name and its languages.
+    pub(super) fn new(
+        origin: OriginFetcher,
+        user_agent: String,
+        accept_language: String,
+        accept: &str,
+    ) -> Self {
+        let headers = [
+            ("User-Agent", user_agent),
+            ("Accept-Language", accept_language),
+            // Some sites turn away requests without it.
+            ("Accept", accept.to_string()),
+        ];
+        let headers = headers.into_iter().filter(|(_, v)| !v.is_empty());
+        let headers = headers.map(|(k, v)| (k.to_string(), v)).collect();
+        Self { origin, headers }
+    }
+
     #[cfg(test)]
     pub(super) fn for_tests(origin: OriginFetcher) -> Self {
         let headers = vec![("User-Agent".to_string(), "Test Mobi".to_string())];
