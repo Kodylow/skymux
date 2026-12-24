@@ -22,6 +22,7 @@ import dev.skymux.engine.VpnRoutes
 import dev.skymux.engine.VpnState
 import dev.skymux.flight.FlightDetector
 import dev.skymux.state.AppLogBuffer
+import dev.skymux.state.AppPrefs
 import dev.skymux.state.CredentialStore
 import dev.skymux.state.EngineConfig
 import dev.skymux.state.LastTrip
@@ -203,6 +204,8 @@ class SkyMuxVpnService : VpnService() {
             return
         }
         AppLogBuffer.log("VPN", "SkyMuxBridge.start succeeded (rc=0)")
+        // The person may have answered while the engine started with the old answer.
+        SkyMuxBridge.shareLearning(AppPrefs(this).shareLearning == true)
 
         if (stopping.get()) {
             stopSkyMux(clearError = true)

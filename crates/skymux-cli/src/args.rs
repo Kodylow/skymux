@@ -15,6 +15,7 @@ macro_rules! everyday_commands {
   doctor          Find out why SkyMux isn't working
   record          Measure this Wi-Fi: delay, lost packets, speed and open ports
   macos-proxy     Use SkyMux for the whole Mac, and undo it
+  share           Help make SkyMux faster for everyone, or stop helping
   forget          Remove the saved relay from this computer
 
 Run your own relay
@@ -482,6 +483,12 @@ fn parse_carriers(raw: &str) -> std::result::Result<usize, String> {
     parse_bounded_usize(raw, "--carriers", 64)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
+pub(crate) enum Choice {
+    On,
+    Off,
+}
+
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Cmd {
@@ -516,6 +523,18 @@ pub(crate) enum Cmd {
 
     /// Remove the saved relay and its token from this computer
     Forget,
+
+    /// Help make SkyMux faster for everyone
+    ///
+    /// While you browse, SkyMux then takes turns between two ways of sending, and tells the relay
+    /// which one opened pages sooner. It shares how fast your network is and how far the relay is,
+    /// in broad steps, but no sites, pages or places. Off until you turn it on. With no argument,
+    /// says what you chose.
+    Share {
+        /// Whether to share from now on
+        #[arg(value_enum)]
+        choice: Option<Choice>,
+    },
 
     /// Generate a private mTLS PKI (CA, relay cert/key, client cert/key)
     Keygen {
