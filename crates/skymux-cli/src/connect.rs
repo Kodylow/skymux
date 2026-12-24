@@ -128,6 +128,7 @@ fn pool_config(args: &ConnectArgs, relay_addr: String, auth_token: Option<String
         allow_insecure_ws: true,
         relay_spki_pin_sha256: None,
         from_sister: false,
+        relay_ports: args.relay_ports.clone(),
     }
 }
 

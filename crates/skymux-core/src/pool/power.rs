@@ -48,6 +48,8 @@ impl CarrierPool {
         if sockets_lost {
             self.forget_relay_addrs(Network::Main).await;
             self.drop_prepared();
+            self.ports_of(&self.relay()).start_over(None);
+            self.more.send_replace(0);
             self.last_failure.clear();
             self.streams.forget_rtt(Network::Main);
             self.accepted.store(false, Ordering::Relaxed);

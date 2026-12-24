@@ -12,6 +12,7 @@ use tokio::time::Instant;
 use tracing::debug;
 
 use super::link::Link;
+use super::ports::SCOUT;
 use super::state::CarrierPool;
 
 /// A carrier that lasted this long was working, so its loss is redialed at once.
@@ -35,6 +36,25 @@ const REJECTED_FIRST_RETRY: Duration = Duration::from_secs(60);
 const REJECTED_RETRY: Duration = Duration::from_secs(330);
 /// Quiet period after a spare turned out not to be needed.
 const FALSE_ALARM_COOLDOWN: Duration = Duration::from_secs(10);
+
+/// How serving a link ended.
+struct Served {
+    result: Result<()>,
+    /// A link that is already connected to replace it.
+    next: Option<Link>,
+    /// It ended by itself, or stopped answering.
+    broke: bool,
+}
+
+impl Served {
+    fn broke(result: Result<()>, next: Option<Link>) -> Self {
+        Self {
+            result,
+            next,
+            broke: true,
+        }
+    }
+}
 
 /// Reconnect wait after `failures` consecutive failures, before jitter.
 fn backoff(failures: u32) -> Duration {
@@ -75,7 +95,7 @@ impl CarrierPool {
                         if self.network_of(idx) == Network::Main {
                             self.activity.wait_online().await;
                         }
-                        self.dial_link(self.network_of(idx)).await
+                        self.dial_link(idx).await
                     };
                     tokio::select! {
                         res = dial => res,
@@ -91,14 +111,23 @@ impl CarrierPool {
                 // The pool moved to another relay while this one was being dialed.
                 Ok(link) if link.relay != self.relay() => continue,
                 Ok(link) => {
-                    let (res, next) = self.serve_with_spare(idx, link).await;
+                    let ports = (self.ports_of(&link.relay), link.port);
+                    let Served {
+                        result,
+                        next,
+                        broke,
+                    } = self.serve_with_spare(idx, link).await;
                     spare = next;
+                    if !network.has_changed().unwrap_or(false) {
+                        let (ports, port) = ports;
+                        ports.ended(port, connected_at.elapsed(), broke);
+                    }
                     if connected_at.elapsed() >= PROVEN_LIFETIME || spare.is_some() {
                         failures = 0;
                     } else {
                         failures += 1;
                     }
-                    res
+                    result
                 }
                 Err(e) => {
                     failures += 1;
@@ -163,29 +192,26 @@ impl CarrierPool {
     /// Serve `link` until its carrier dies. If the carrier stalls, dial a spare while
     /// waiting to see whether it recovers. If it has not when the spare connects, return
     /// the spare and leave the old carrier draining, in case what is on it still arrives.
-    async fn serve_with_spare(
-        self: &Arc<Self>,
-        idx: usize,
-        link: Link,
-    ) -> (Result<()>, Option<Link>) {
+    async fn serve_with_spare(self: &Arc<Self>, idx: usize, link: Link) -> Served {
         let pool = self.clone();
         let mut serving = tokio::spawn(async move { pool.serve_link(idx, link).await });
         let ended = |res: Result<Result<()>, JoinError>| res.unwrap_or_else(|e| Err(e.into()));
         let mut quiet_until = Instant::now();
         let mut failures = 0;
         loop {
-            tokio::select! {
-                res = &mut serving => return (ended(res), None),
-                () = self.stalled[idx - 1].notified() => {}
-            }
+            let another_port = tokio::select! {
+                res = &mut serving => return Served::broke(ended(res), None),
+                () = self.stalled[idx - 1].notified() => false,
+                () = self.ports_learned.notified(), if idx == SCOUT => true,
+            };
             let Some(carrier) = self.carriers.read().await.get(&idx).cloned() else {
                 continue;
             };
-            if Instant::now() < quiet_until || !self.is_stalled(&carrier).await {
+            if !another_port && (Instant::now() < quiet_until || !self.is_stalled(&carrier).await) {
                 continue;
             }
             let mut network = self.epoch_of(idx);
-            let dialing = self.dial_link(self.network_of(idx));
+            let dialing = self.dial_link(idx);
             tokio::pin!(dialing);
             let spare = tokio::select! {
                 res = &mut serving => {
@@ -194,23 +220,33 @@ impl CarrierPool {
                         spare = &mut dialing => spare.ok(),
                         _ = network.changed() => None,
                     };
-                    return (ended(res), spare);
+                    return Served::broke(ended(res), spare);
                 }
                 spare = &mut dialing => spare,
             };
             match spare {
                 Ok(spare) if self.is_stalled(&carrier).await => {
+                    self.record_eviction(&carrier).await;
                     self.drain(carrier).await;
-                    return (Ok(()), Some(spare));
+                    return Served::broke(Ok(()), Some(spare));
+                }
+                Ok(spare) if another_port => {
+                    self.drain(carrier).await;
+                    return Served {
+                        result: Ok(()),
+                        next: Some(spare),
+                        broke: false,
+                    };
                 }
                 Ok(_) => {
                     failures = 0;
                     quiet_until = Instant::now() + FALSE_ALARM_COOLDOWN;
                 }
+                Err(_) if another_port => {}
                 Err(_) => {
                     failures += 1;
                     tokio::select! {
-                        res = &mut serving => return (ended(res), None),
+                        res = &mut serving => return Served::broke(ended(res), None),
                         () = self.wait_to_redial(idx, failures) => {}
                     }
                     // Look again at once: a carrier behind a proxy that acknowledges

@@ -163,7 +163,10 @@ impl CarrierPool {
             if !urgent {
                 self.wait_until_unused().await;
             }
-            let dial = || self.dial_ws(&candidate.relay, &candidate.known, Network::Main);
+            let dial = || {
+                let port = self.ports_of(&candidate.relay).usual();
+                self.dial_ws(&candidate.relay, &candidate.known, Network::Main, port)
+            };
             // One alone first. A relay blocks an address after a few refusals.
             let mut links = vec![dial().await.ok()?];
             let more = join_all((1..self.config.num_carriers).map(|_| dial())).await;

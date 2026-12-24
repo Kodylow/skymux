@@ -2,7 +2,7 @@
 
 use crate::app::{Admission, App, Guest};
 use crate::auth::IpAuthRateLimiter;
-use crate::carrier::{accept_carrier, handle_carrier, report_congestion_control};
+use crate::carrier::{accept_carrier, handle_carrier, listen, report_congestion_control};
 use crate::config::{validate_auth_token, RelayConfig};
 use crate::device_token::DeviceTokens;
 use crate::dns::{build_edge_tls_config, DnsCache};
@@ -19,12 +19,13 @@ use serde::Serialize;
 use skymux_net::{constant_time_eq, tune_tcp_stream, Head, HostCongestionControl};
 use skymux_proto::api::{
     ClaimCode, ClaimRefused, Health, PairedDevice, CLAIM_CODE_PATH, FROM_SISTER_HEADER,
-    HEALTH_PATH, ISSUE_CODE_PATH, RELAY_SERVICE, SEALED_HEADER, SISTERS_HEADER, TUNNEL_PATH,
+    HEALTH_PATH, ISSUE_CODE_PATH, PORTS_HEADER, RELAY_SERVICE, SEALED_HEADER, SISTERS_HEADER,
+    TUNNEL_PATH,
 };
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Once};
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
@@ -94,6 +95,7 @@ struct WsRelay {
     sessions: Arc<Sessions>,
     congestion_control: HostCongestionControl,
     sisters_header: Option<HeaderValue>,
+    ports_header: Option<HeaderValue>,
 }
 
 /// Run a relay for WebSocket tunnels, behind a front end that adds HTTPS, such as Caddy, Replit or
@@ -104,7 +106,7 @@ pub async fn run_ws_relay(
     app: Arc<dyn App>,
 ) -> Result<()> {
     validate_auth_token(&auth_token)?;
-    let listener = TcpListener::bind(&config.listen_addr).await?;
+    let listeners = listen(&config).await?;
     let edge_tls = build_edge_tls_config(if config.zero_knowledge {
         None
     } else {
@@ -142,11 +144,18 @@ pub async fn run_ws_relay(
             [] => None,
             sisters => Some(HeaderValue::from_str(&sisters.join(","))?),
         },
+        ports_header: match config.public_ports.as_slice() {
+            [] => None,
+            ports => {
+                let ports: Vec<String> = ports.iter().map(u16::to_string).collect();
+                Some(HeaderValue::from_str(&ports.join(","))?)
+            }
+        },
         config: Arc::new(config),
     });
 
     loop {
-        let (tcp, peer) = accept_carrier(&listener).await;
+        let (tcp, peer) = accept_carrier(&listeners).await;
         let Ok(conn_permit) = conn_sem.clone().try_acquire_owned() else {
             if !relay.config.zero_knowledge {
                 warn!(
@@ -246,6 +255,9 @@ impl WsRelay {
                 // A pass is only known here, so its holder has to stay.
                 if let Some(named) = self.sisters_header.clone().filter(|_| !is_guest) {
                     resp.headers_mut().insert(SISTERS_HEADER, named);
+                }
+                if let Some(ports) = self.ports_header.clone() {
+                    resp.headers_mut().insert(PORTS_HEADER, ports);
                 }
                 return Ok(resp);
             }

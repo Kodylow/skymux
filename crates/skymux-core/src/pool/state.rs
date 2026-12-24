@@ -25,8 +25,11 @@ use crate::redaction::scrub_endpoint_identifiers;
 use crate::stream::StreamTable;
 
 use super::addrs::KnownAddrs;
+use super::connect::port_of;
+use super::extra::EXTRA_CARRIERS;
 use super::failure::LastFailure;
 use super::link::Link;
+use super::ports::Ports;
 
 #[derive(Default)]
 pub(super) struct Calls {
@@ -88,6 +91,12 @@ pub struct CarrierPool {
     pub(super) stalled: Vec<Notify>,
     /// One for each network.
     pub(super) known_addrs: [Mutex<KnownAddrs>; 2],
+    /// Of every relay this pool has used.
+    pub(super) ports: std::sync::Mutex<HashMap<Arc<str>, Arc<Ports>>>,
+    /// Connections open beyond the usual ones on the main network.
+    pub(super) more: watch::Sender<usize>,
+    /// Signalled when there is another port to try.
+    pub(super) ports_learned: Notify,
     pub(super) demand: Demand,
     pub(super) extra: watch::Sender<Option<ExtraNetwork>>,
     /// Bytes the extra network has carried.
@@ -127,6 +136,22 @@ impl CarrierPool {
             .clone()
     }
 
+    pub(super) fn ports_of(&self, relay: &str) -> Arc<Ports> {
+        let mut all = self
+            .ports
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(ports) = all.get(relay) {
+            return ports.clone();
+        }
+        let ports = Arc::new(Ports::new(port_of(relay)));
+        if relay == self.config.relay_addr {
+            ports.learn(self.config.relay_ports.iter().copied());
+        }
+        all.insert(relay.into(), ports.clone());
+        ports
+    }
+
     pub(super) fn take_prepared(&self) -> Option<Link> {
         self.prepared
             .lock()
@@ -159,12 +184,13 @@ impl CarrierPool {
     }
 
     /// Which network the carrier in slot `idx` uses. The slots after the usual ones are for the
-    /// extra network.
+    /// extra network, and those after them for more connections on the main one.
     pub(super) fn network_of(&self, idx: usize) -> Network {
-        if idx <= self.config.num_carriers {
-            Network::Main
-        } else {
+        let usual = self.config.num_carriers;
+        if (usual + 1..=usual + EXTRA_CARRIERS).contains(&idx) {
             Network::Extra
+        } else {
+            Network::Main
         }
     }
 
@@ -244,7 +270,6 @@ impl CarrierPool {
 
     /// Take `carrier` out of use but leave what is on it a chance to arrive.
     pub(super) async fn drain(&self, carrier: Arc<Carrier>) {
-        self.record_eviction(&carrier).await;
         self.draining.lock().await.push(carrier.clone());
         self.carriers.write().await.remove(&carrier.id);
     }

@@ -18,6 +18,7 @@ use crate::stream::StreamTable;
 
 use super::extra::EXTRA_CARRIERS;
 use super::failure::LastFailure;
+use super::more::MORE_CARRIERS;
 use super::state::{random_session, CarrierPool};
 
 /// Most bytes kept in memory for sending, over all streams.
@@ -65,7 +66,7 @@ impl CarrierPool {
             .as_millis() as u64;
         let session = random_session()?;
         let outbox = Outbox::new(MAX_UNSENT_MEMORY, config.priority_scheduling);
-        let stalled = (0..config.num_carriers + EXTRA_CARRIERS)
+        let stalled = (0..config.num_carriers + EXTRA_CARRIERS + MORE_CARRIERS)
             .map(|_| Notify::new())
             .collect();
         let pool = Arc::new(Self {
@@ -103,6 +104,9 @@ impl CarrierPool {
             heartbeat_wake: Notify::new(),
             stalled,
             known_addrs: Default::default(),
+            ports: std::sync::Mutex::default(),
+            ports_learned: Notify::new(),
+            more: watch::Sender::new(0),
             demand: Demand::new(),
             extra: watch::Sender::new(None),
             extra_used: AtomicU64::new(0),
@@ -128,6 +132,18 @@ impl CarrierPool {
                 p.maintain_extra_carrier(idx).await;
             });
         }
+
+        for idx in 1..=MORE_CARRIERS {
+            let first = pool.config.num_carriers + EXTRA_CARRIERS;
+            let (p, idx) = (pool.clone(), first + idx);
+            tokio::spawn(async move {
+                p.maintain_more_carrier(idx).await;
+            });
+        }
+        let p_more = pool.clone();
+        tokio::spawn(async move {
+            p_more.try_more_connections().await;
+        });
 
         let p_route = pool.clone();
         tokio::spawn(async move {

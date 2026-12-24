@@ -63,6 +63,8 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
             auth_token: None,
             allow_insecure_ws: false,
             relay_spki_pin_sha256: None,
+            relay_ports: Vec::new(),
+            from_sister: false,
         },
         cli_tls,
     )

@@ -52,6 +52,11 @@ impl LastFailure {
     }
 }
 
+/// Whether the relay itself answered and refused this device.
+pub(super) fn is_rejection(error: &anyhow::Error) -> bool {
+    classify(error) == ConnectFailureReason::PassRejected
+}
+
 fn classify(error: &anyhow::Error) -> ConnectFailureReason {
     for cause in error.chain() {
         if let Some(e) = cause.downcast_ref::<tungstenite::Error>() {

@@ -16,6 +16,9 @@ pub struct ExtraNetwork {
 pub struct PoolConfig {
     pub relay_addr: String,
     pub server_name: String,
+    /// Other ports the relay can be reached on. It names them itself, so this only saves finding out.
+    #[serde(default)]
+    pub relay_ports: Vec<u16>,
     pub num_carriers: usize,
     pub optimistic_open: bool,
     pub priority_scheduling: bool,
@@ -47,6 +50,7 @@ impl Default for PoolConfig {
         Self {
             relay_addr: "127.0.0.1:8444".to_string(),
             server_name: "localhost".to_string(),
+            relay_ports: Vec::new(),
             num_carriers: 12,
             // Round 0 baseline defaults:
             optimistic_open: false,

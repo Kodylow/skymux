@@ -14,6 +14,8 @@ pub(super) type Socket = BufReader<TcpStream>;
 
 pub(super) struct Link {
     pub(super) relay: Arc<str>,
+    /// The port of the relay that it goes to.
+    pub(super) port: u16,
     pub(super) io: LinkIo,
     pub(super) rtt_ms: f64,
     pub(super) congestion_control: String,

@@ -16,7 +16,7 @@ use anyhow::{anyhow, Context, Result};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use skymux_net::{tune_tcp_stream, DeviceNetwork, SendQueue};
-use skymux_proto::api::{FROM_SISTER_HEADER, SEALED_HEADER, SISTERS_HEADER};
+use skymux_proto::api::{FROM_SISTER_HEADER, PORTS_HEADER, SEALED_HEADER, SISTERS_HEADER};
 use skymux_proto::Network;
 use tokio::io::BufReader;
 use tokio::net::TcpStream;
@@ -32,6 +32,7 @@ use crate::config::{is_plaintext_ws_url, is_ws_url, validate_ws_transport_securi
 use crate::ws_io::WsIo;
 
 use super::addrs::KnownAddrs;
+use super::failure::is_rejection;
 use super::link::{Link, LinkIo, Socket};
 use super::state::CarrierPool;
 
@@ -49,25 +50,43 @@ const MAX_ADDRESSES: usize = 4;
 const MAX_TCP_ATTEMPTS: usize = 6;
 
 impl CarrierPool {
-    pub(super) async fn dial_link(&self, network: Network) -> Result<Link> {
+    /// Opens a connection to the relay for carrier slot `idx`.
+    pub(super) async fn dial_link(&self, idx: usize) -> Result<Link> {
+        let network = self.network_of(idx);
         self.count_dial(network);
-        if is_ws_url(&self.config.relay_addr) {
-            let relay = self.relay();
+        let relay = self.relay();
+        let ports = self.ports_of(&relay);
+        // What is learned about ports holds for the main network.
+        let port = match network {
+            Network::Main => ports.pick(idx),
+            Network::Extra => ports.own(),
+        };
+        let dialed = if is_ws_url(&relay) {
             let known = &self.known_addrs[network as usize];
-            self.dial_ws(&relay, known, network).await
+            self.dial_ws(&relay, known, network, port).await
         } else {
-            self.dial_mtls(network).await
+            self.dial_mtls(network, port).await
+        };
+        if network == Network::Main {
+            match &dialed {
+                Ok(_) => ports.opened(port),
+                Err(e) if is_rejection(e) => ports.opened(port),
+                // Without any connection, this says nothing about the port.
+                Err(_) if self.carriers.read().await.is_empty() => {}
+                Err(_) => ports.failed(port),
+            }
         }
+        dialed
     }
 
-    async fn dial_mtls(&self, network: Network) -> Result<Link> {
+    async fn dial_mtls(&self, network: Network, port: u16) -> Result<Link> {
         let tls_config = self
             .tls_config
             .clone()
             .ok_or_else(|| anyhow!("missing mTLS client config"))?;
         let known = &self.known_addrs[network as usize];
         let (tcp, congestion_control, t0) = self
-            .dial_tcp(&self.config.relay_addr, known, network)
+            .dial_tcp(&self.config.relay_addr, known, network, port)
             .await?;
         let send_queue = SendQueue::of(tcp.get_ref())?;
         let tls = tokio::time::timeout(
@@ -78,6 +97,7 @@ impl CarrierPool {
         .context("TLS handshake timed out")??;
         Ok(Link {
             relay: self.relay(),
+            port,
             io: LinkIo::Tls(Box::new(tls)),
             // TCP and TLS 1.3 take one round trip each.
             rtt_ms: rtt_estimate(t0, 2),
@@ -86,12 +106,13 @@ impl CarrierPool {
         })
     }
 
-    /// Opens a tunnel to `relay`, whose addresses are kept in `known`.
+    /// Opens a tunnel to `port` of `relay`, whose addresses are kept in `known`.
     pub(super) async fn dial_ws(
         &self,
         relay: &str,
         known: &Mutex<KnownAddrs>,
         network: Network,
+        port: u16,
     ) -> Result<Link> {
         validate_ws_transport_security(&self.config)?;
         let mut req = relay.into_client_request()?;
@@ -110,7 +131,7 @@ impl CarrierPool {
         // Dialing the socket here, not through `connect_async`, is what turns Nagle off.
         // With Nagle on, a small frame waits for the previous one to be acknowledged,
         // so an OPEN followed by a ClientHello costs one extra round trip per page.
-        let (tcp, _, t0) = self.dial_tcp(&target, known, network).await?;
+        let (tcp, _, t0) = self.dial_tcp(&target, known, network, port).await?;
         let send_queue = SendQueue::of(tcp.get_ref())?;
         let connector = self
             .tls_config
@@ -128,8 +149,16 @@ impl CarrierPool {
         if let Some(sisters) = answer.headers().get(SISTERS_HEADER) {
             self.note_sisters(relay, sisters.to_str().unwrap_or_default());
         }
+        if let Some(named) = answer.headers().get(PORTS_HEADER) {
+            let named = named.to_str().unwrap_or_default().split(',');
+            let named = named.filter_map(|port| port.trim().parse().ok());
+            if self.ports_of(relay).learn(named) {
+                self.ports_learned.notify_one();
+            }
+        }
         Ok(Link {
             relay: relay.into(),
+            port,
             io: LinkIo::Ws(Box::new(WsIo::new(ws))),
             // TCP, TLS 1.3 and the HTTP upgrade take one round trip each.
             rtt_ms: rtt_estimate(t0, if plaintext { 2 } else { 3 }),
@@ -144,7 +173,8 @@ impl CarrierPool {
         let uri: Uri = relay.parse()?;
         let plaintext = is_plaintext_ws_url(relay);
         let target = ws_dial_target(&uri, plaintext)?;
-        let (tcp, _, t0) = self.dial_tcp(&target, known, Network::Main).await?;
+        let port = self.ports_of(relay).usual();
+        let (tcp, _, t0) = self.dial_tcp(&target, known, Network::Main, port).await?;
         let Some(tls_config) = self.tls_config.clone().filter(|_| !plaintext) else {
             return Ok(t0.elapsed());
         };
@@ -155,13 +185,14 @@ impl CarrierPool {
         Ok(t0.elapsed())
     }
 
-    /// Connect to `target` (`host:port`), returning the tuned socket, its congestion
-    /// control, and when dialing began (name lookup excluded).
+    /// Connect to `port` of the host in `target` (`host:port`), returning the tuned socket, its
+    /// congestion control, and when dialing began (name lookup excluded).
     async fn dial_tcp(
         &self,
         target: &str,
         known: &Mutex<KnownAddrs>,
         network: Network,
+        port: u16,
     ) -> Result<(Socket, String, Instant)> {
         let device_network = match network {
             Network::Main => None,
@@ -176,6 +207,7 @@ impl CarrierPool {
         let raced = tokio::time::timeout(
             TCP_TIMEOUT,
             race_connect(&addrs, proven, |addr| async move {
+                let addr = SocketAddr::new(addr.ip(), port);
                 let tcp = match through {
                     Some(network) => network.connect(addr).await?,
                     None => TcpStream::connect(addr).await?,
@@ -187,8 +219,11 @@ impl CarrierPool {
         let (addr, tcp) = match raced {
             Ok(Ok(won)) => won,
             failed => {
-                // The relay may have moved: look its name up again next time.
-                *known.lock().await = KnownAddrs::default();
+                // The relay may have moved: look its name up again next time. If other connections
+                // work, only this port is out of reach.
+                if self.carriers.read().await.is_empty() {
+                    *known.lock().await = KnownAddrs::default();
+                }
                 return Err(match failed {
                     Ok(Err(e)) => anyhow!(e).context("relay connect failed"),
                     _ => anyhow!("relay connect timed out"),
@@ -196,7 +231,7 @@ impl CarrierPool {
             }
         };
         let mut known = known.lock().await;
-        if let Some(pos) = known.addrs.iter().position(|a| *a == addr) {
+        if let Some(pos) = known.addrs.iter().position(|a| a.ip() == addr.ip()) {
             known.addrs[..=pos].rotate_right(1);
             known.proven = true;
         }
@@ -257,6 +292,16 @@ async fn relay_addrs(
 
 fn rtt_estimate(t0: Instant, round_trips: u32) -> f64 {
     (t0.elapsed().as_secs_f64() * 1000.0 / f64::from(round_trips)).clamp(10.0, 2000.0)
+}
+
+/// The port in a relay's address.
+pub(super) fn port_of(relay: &str) -> u16 {
+    if is_ws_url(relay) {
+        let own = relay.parse::<Uri>().ok().and_then(|uri| uri.port_u16());
+        return own.unwrap_or(if is_plaintext_ws_url(relay) { 80 } else { 443 });
+    }
+    let port = relay.rsplit_once(':').and_then(|(_, p)| p.parse().ok());
+    port.unwrap_or(443)
 }
 
 fn ws_dial_target(uri: &Uri, plaintext: bool) -> Result<String> {

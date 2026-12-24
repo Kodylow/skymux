@@ -240,6 +240,7 @@ impl FfiConfig {
             allow_insecure_ws: self.allow_insecure_ws,
             relay_spki_pin_sha256: self.relay_spki_pin_sha256.take(),
             from_sister: false,
+            relay_ports: Vec::new(),
         };
 
         let route = if is_ws {
