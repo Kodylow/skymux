@@ -2042,6 +2042,7 @@ dependencies = [
  "seccompiler",
  "serde",
  "serde_json",
+ "skymux-core",
  "skymux-net",
  "skymux-proto",
  "tokio",

@@ -12,7 +12,7 @@ use crate::calls::{CallFlow, CallLink};
 impl CarrierPool {
     /// The relay offers to carry calls.
     pub(super) async fn use_call_path(&self, path: CallPath) {
-        let Some(relay) = self.relay_addrs[Network::Main as usize].first() else {
+        let Some(relay) = self.relay().addrs(Network::Main).first() else {
             return;
         };
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
@@ -32,12 +32,20 @@ impl CarrierPool {
         self.calls_moved.store(true, Ordering::Relaxed);
     }
 
+    /// Forgets the path, because its relay is no longer in use.
+    pub(super) fn drop_call_path(&self) {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, link)) = calls.path.take() {
+            link.stop();
+        }
+    }
+
     /// Offers calls the path on a new network, now that the relay has been reached from there.
     pub(super) async fn resume_calls(&self) {
         if !self.calls_moved.swap(false, Ordering::Relaxed) {
             return;
         }
-        let Some(relay) = self.relay_addrs[Network::Main as usize].first() else {
+        let Some(relay) = self.relay().addrs(Network::Main).first() else {
             return;
         };
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);

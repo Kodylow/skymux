@@ -1,5 +1,5 @@
 {
-  "layers": ["Contracts", "Foundations", "Tunnels", "Features", "Whole device", "Products"],
+  "layers": ["Contracts", "Foundations", "Tunnels", "Relay", "Features", "Whole device", "Products"],
   "crates": {
     "skymux-proto": {
       "layer": "Contracts",
@@ -14,8 +14,8 @@
       "modules": ["config", "metrics", "redaction", "ws_io", "activity", "tally", "stream", "carrier", "calls", "pool"]
     },
     "skymux-relay": {
-      "layer": "Tunnels",
-      "modules": ["trusted_proxy", "config", "auth", "http", "app", "ws_io", "vsock", "origin", "dns", "edge", "bridge", "owner", "calls", "session", "express", "sealed", "nitro", "stream", "carrier", "pairing", "device_token", "ws_http"]
+      "layer": "Relay",
+      "modules": ["trusted_proxy", "config", "auth", "http", "app", "ws_io", "vsock", "origin", "dns", "edge", "bridge", "owner", "calls", "sisters", "session", "express", "sealed", "nitro", "detour", "stream", "carrier", "pairing", "device_token", "ws_http"]
     },
     "skymux-service": {
       "layer": "Features",

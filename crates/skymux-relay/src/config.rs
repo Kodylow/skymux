@@ -58,6 +58,12 @@ pub struct RelayConfig {
     /// This program runs inside an enclave, so it listens for and connects to everything through
     /// the bridge on the server around it, and `listen_addr` does not count.
     pub in_enclave: bool,
+    /// The key that relays in several places know each other by. Never given to a device. Without
+    /// it, this relay works alone.
+    pub sister_key: Option<SisterKey>,
+    /// Addresses of relays that share this one's token and sister key, as `wss://` URLs. Devices use whichever is
+    /// nearest, and this relay reaches websites far from it through a sister close to them.
+    pub sisters: Vec<String>,
     /// UDP address that calls of devices arrive on. `None` leaves calls to the network.
     pub calls_listen: Option<String>,
     /// This server's public name or address, which calls must not reach.
@@ -104,6 +110,8 @@ impl Default for RelayConfig {
             sealed_express: None,
             https_only: false,
             in_enclave: false,
+            sister_key: None,
+            sisters: Vec::new(),
             calls_listen: None,
             public_address: None,
             auth_failure_threshold: DEFAULT_AUTH_FAILURE_THRESHOLD,
@@ -138,6 +146,33 @@ impl RelayConfig {
     pub fn effective_dns_cache_max_entries(&self) -> usize {
         self.dns_cache_max_entries
             .min(MAX_ALLOWED_DNS_CACHE_ENTRIES)
+    }
+}
+
+/// See [`RelayConfig::sister_key`]. Not shown when the settings are printed.
+#[derive(Clone)]
+pub struct SisterKey(String);
+
+impl SisterKey {
+    /// Refuses a key that is easy to guess, or that devices may hold.
+    pub fn new(key: String, auth_token: &str) -> Result<Self> {
+        validate_auth_token(&key)?;
+        if key == auth_token {
+            return Err(anyhow!(
+                "the key for sister relays must differ from the relay's token, which devices may hold"
+            ));
+        }
+        Ok(Self(key))
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SisterKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SisterKey(hidden)")
     }
 }
 

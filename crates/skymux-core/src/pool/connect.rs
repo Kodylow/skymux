@@ -17,24 +17,22 @@ use anyhow::{anyhow, Context, Result};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use skymux_net::{tune_tcp_stream, DeviceNetwork, PacketSize, SendQueue};
-use skymux_proto::api::SEALED_HEADER;
+use skymux_proto::api::{FROM_SISTER_HEADER, SEALED_HEADER, SISTERS_HEADER};
 use skymux_proto::Network;
 use tokio::io::BufReader;
-use tokio::net::TcpStream;
 use tokio::time::Instant;
-use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, Uri};
-use tokio_tungstenite::MaybeTlsStream;
 use zeroize::Zeroize;
 
 use crate::config::{is_plaintext_ws_url, is_ws_url, validate_ws_transport_security};
 
 use crate::ws_io::WsIo;
 
-use super::addrs::Candidates;
+use super::addrs::{Candidates, Relay, RelayAddrs};
+use super::link::{Link, LinkIo, Socket};
 use super::state::CarrierPool;
 
 /// Read-ahead between the socket and the decoder above it. Without it, tungstenite makes one system
@@ -52,8 +50,6 @@ const REPEAT_STAGGER: Duration = Duration::from_secs(2);
 const MAX_ADDRESSES: usize = 4;
 const MAX_TCP_ATTEMPTS: usize = 6;
 
-type Socket = BufReader<TcpStream>;
-
 /// A TCP connection to what should be the relay.
 struct Dialed {
     tcp: Socket,
@@ -61,45 +57,41 @@ struct Dialed {
     congestion_control: String,
     /// When this connection was begun, name lookup excluded.
     started: Instant,
-}
-
-/// A connected transport that is not carrying frames yet.
-pub(super) struct Link {
-    io: LinkIo,
-    rtt_ms: f64,
-    congestion_control: String,
-    send_queue: SendQueue,
-}
-
-enum LinkIo {
-    Tls(Box<TlsStream<Socket>>),
-    Ws(Box<WsIo<MaybeTlsStream<Socket>>>),
+    packets: PacketSize,
 }
 
 impl CarrierPool {
     pub(super) async fn dial_link(&self, idx: usize) -> Result<Link> {
         let network = self.network_of(idx);
         self.count_dial(network);
-        let packets = self.packet_size(idx);
-        let is_ws = is_ws_url(&self.config.relay_addr);
+        self.dial(&self.relay(), network, self.packet_size(idx))
+            .await
+    }
+
+    /// Opens a tunnel to `relay`.
+    pub(super) async fn dial(
+        &self,
+        relay: &Relay,
+        network: Network,
+        packets: PacketSize,
+    ) -> Result<Link> {
+        let is_ws = is_ws_url(&relay.name);
         let target = if is_ws {
             validate_ws_transport_security(&self.config)?;
-            ws_dial_target(
-                &self.config.relay_addr.parse()?,
-                is_plaintext_ws_url(&self.config.relay_addr),
-            )?
+            ws_dial_target(&relay.name.parse()?, is_plaintext_ws_url(&relay.name))?
         } else {
-            self.config.relay_addr.clone()
+            relay.name.to_string()
         };
-        let dialed = self.dial_tcp(&target, network, packets).await?;
+        let addrs = relay.addrs(network);
+        let dialed = self.dial_tcp(&target, addrs, network, packets).await?;
         let addr = dialed.addr;
         // TCP took one round trip. A few lost packets don't make a handshake this late.
         let is_late = 4 * dialed.started.elapsed() + LATE_HANDSHAKE;
         let handshake = async {
             if is_ws {
-                self.open_ws(dialed).await
+                self.open_ws(&relay.name, dialed).await
             } else {
-                self.open_mtls(dialed).await
+                self.open_mtls(&relay.name, dialed).await
             }
         };
         let handshake = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake);
@@ -107,14 +99,17 @@ impl CarrierPool {
         let done = tokio::select! {
             done = &mut handshake => done,
             () = tokio::time::sleep(is_late) => {
-                if packets == PacketSize::Full && self.accepted.load(Ordering::Relaxed) {
+                let is_in_use = relay.name == self.relay().name;
+                if packets == PacketSize::Full
+                    && is_in_use
+                    && self.accepted.load(Ordering::Relaxed)
+                {
                     self.use_small_packets().await;
                     return Err(anyhow!("handshake stalled while another connection works"));
                 }
                 handshake.await
             }
         };
-        let addrs = &self.relay_addrs[network as usize];
         match done {
             Ok(Ok(link)) => {
                 addrs.reached(addr);
@@ -130,7 +125,7 @@ impl CarrierPool {
         }
     }
 
-    async fn open_mtls(&self, dialed: Dialed) -> Result<Link> {
+    async fn open_mtls(&self, relay: &Arc<str>, dialed: Dialed) -> Result<Link> {
         let tls_config = self
             .tls_config
             .clone()
@@ -140,6 +135,8 @@ impl CarrierPool {
             .connect(self.server_name.clone(), dialed.tcp)
             .await?;
         Ok(Link {
+            relay: relay.clone(),
+            packets: dialed.packets,
             io: LinkIo::Tls(Box::new(tls)),
             // TCP and TLS 1.3 take one round trip each.
             rtt_ms: rtt_estimate(dialed.started, 2),
@@ -148,15 +145,19 @@ impl CarrierPool {
         })
     }
 
-    async fn open_ws(&self, dialed: Dialed) -> Result<Link> {
-        let mut req = self.config.relay_addr.as_str().into_client_request()?;
+    async fn open_ws(&self, relay: &Arc<str>, dialed: Dialed) -> Result<Link> {
+        let mut req = relay.as_ref().into_client_request()?;
         if let Some(ref token) = self.config.auth_token {
             let mut bearer = format!("Bearer {token}");
             let hv = HeaderValue::from_str(&bearer);
             bearer.zeroize();
             req.headers_mut().insert("Authorization", hv?);
         }
-        let plaintext = is_plaintext_ws_url(&self.config.relay_addr);
+        if let Some(address) = &self.config.sister_of {
+            let address = HeaderValue::from_str(address)?;
+            req.headers_mut().insert(FROM_SISTER_HEADER, address);
+        }
+        let plaintext = is_plaintext_ws_url(relay);
         // Dialing the socket ourselves, not through `connect_async`, is what turns Nagle off.
         // With Nagle on, a small frame waits for the previous one to be acknowledged,
         // so an OPEN followed by a ClientHello costs one extra round trip per page.
@@ -171,7 +172,14 @@ impl CarrierPool {
         if answer.headers().contains_key(SEALED_HEADER) {
             self.offers_sealed_express.send_replace(true);
         }
+        let sisters = answer.headers().get(SISTERS_HEADER);
+        self.note_sisters(
+            relay,
+            sisters.and_then(|s| s.to_str().ok()).unwrap_or_default(),
+        );
         Ok(Link {
+            relay: relay.clone(),
+            packets: dialed.packets,
             io: LinkIo::Ws(Box::new(WsIo::new(ws))),
             // TCP, TLS 1.3 and the HTTP upgrade take one round trip each.
             rtt_ms: rtt_estimate(dialed.started, if plaintext { 2 } else { 3 }),
@@ -180,10 +188,41 @@ impl CarrierPool {
         })
     }
 
-    /// Connect to `target` (`host:port`).
+    /// How long one round trip to `relay` takes. Times the TLS handshake, which only the relay itself
+    /// can answer. The satellite modem on a plane may answer TCP in its place.
+    pub(super) async fn time_to(&self, relay: &Relay) -> Result<Duration> {
+        let uri: Uri = relay.name.parse()?;
+        let plaintext = is_plaintext_ws_url(&relay.name);
+        let target = ws_dial_target(&uri, plaintext)?;
+        let addrs = relay.addrs(Network::Main);
+        // Handshakes with large packets may never end on some networks.
+        let packets = PacketSize::Small;
+        let dialed = self
+            .dial_tcp(&target, addrs, Network::Main, packets)
+            .await?;
+        let Some(tls_config) = self.tls_config.clone().filter(|_| !plaintext) else {
+            return Ok(dialed.started.elapsed());
+        };
+        let name = skymux_net::parse_server_name(uri.host().unwrap_or_default())?;
+        let t0 = Instant::now();
+        let handshake = TlsConnector::from(tls_config).connect(name, dialed.tcp);
+        match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await? {
+            Ok(_) => {
+                addrs.reached(dialed.addr);
+                Ok(t0.elapsed())
+            }
+            Err(e) => {
+                addrs.was_someone_else(dialed.addr);
+                Err(e.into())
+            }
+        }
+    }
+
+    /// Connect to `target` (`host:port`), whose addresses are kept in `addrs`.
     async fn dial_tcp(
         &self,
         target: &str,
+        addrs: &RelayAddrs,
         network: Network,
         packets: PacketSize,
     ) -> Result<Dialed> {
@@ -204,9 +243,8 @@ impl CarrierPool {
             };
             anyhow::Ok((addr, tcp, started))
         };
-        let addrs = &self.relay_addrs[network as usize];
         let looked_up = async {
-            let (found, proven) = self.look_up(target, network, through).await?;
+            let (found, proven) = self.look_up(target, addrs, through).await?;
             let race = race_connect(&found, proven, connect);
             tokio::time::timeout(TCP_TIMEOUT, race)
                 .await
@@ -242,6 +280,7 @@ impl CarrierPool {
             addr,
             congestion_control: tune.congestion_control,
             started,
+            packets,
         })
     }
 
@@ -249,10 +288,9 @@ impl CarrierPool {
     async fn look_up(
         &self,
         target: &str,
-        network: Network,
+        known: &RelayAddrs,
         through: Option<&DeviceNetwork>,
     ) -> Result<(Vec<SocketAddr>, bool)> {
-        let known = &self.relay_addrs[network as usize];
         // Carriers that start together share one lookup.
         let _only_one = known.lookup.lock().await;
         if let Candidates::Known { addrs, proven } = known.candidates() {
@@ -281,6 +319,7 @@ impl CarrierPool {
             rtt_ms,
             congestion_control,
             send_queue,
+            ..
         } = link;
         match io {
             LinkIo::Tls(tls) => {
