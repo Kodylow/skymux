@@ -430,7 +430,11 @@ impl State {
                 link.round_full = true;
                 return self.second_copy(lane, now);
             }
-            if link.holds_back(now) || self.yields(lane, now, level) {
+            if !link.in_call() && level >= PAGE_LEVELS && link.holds_back(now) {
+                link.round_full = true;
+                return self.second_copy(lane, now);
+            }
+            if link.holds_back(now) && link.in_call() || self.yields(lane, now, level) {
                 return None;
             }
             let choice = self.view(here, now).choose(level >= PAGE_LEVELS, || {

@@ -115,6 +115,10 @@ pub(super) struct Link {
     arrived: Option<Burst>,
     round_start: Instant,
     round_bytes: usize,
+    /// When the newest piece arrived, and the newest one before the round, by the other end's clock.
+    /// Rounds are measured there, because reports may come late and then all at once.
+    newest_there: Option<Duration>,
+    round_there: Option<Duration>,
     /// When the newest piece that arrived was sent.
     newest: Instant,
     /// The last trip of a piece that no other had overtaken, without a queue on the way back.
@@ -198,6 +202,8 @@ impl Link {
             arrived: None,
             round_start: now,
             round_bytes: 0,
+            newest_there: None,
+            round_there: None,
             newest: now,
             clear_trip: FIRST_RTT,
             loss: 0.0,
@@ -240,13 +246,17 @@ impl Link {
 
     /// When the next piece may go out. Without a call, that is always at once.
     pub(super) fn next_piece_at(&self) -> Option<Instant> {
+        if !self.call {
+            let paced = pace() > 0.0 && !self.starting && self.rates.len() >= 4;
+            return paced.then(|| self.carried_at - Duration::from_millis(25));
+        }
         self.call.then(|| self.carried_at - CALL_BURST)
     }
 
     /// Notes that a new piece goes out.
     pub(super) fn sends_piece(&mut self, bytes: usize, now: Instant) {
-        let rate = self.rate() * self.gain;
-        if self.call && rate > 0.0 {
+        let rate = self.rate() * if self.call { self.gain } else { pace().max(0.01) };
+        if (self.call || pace() > 0.0) && rate > 0.0 {
             let takes = Duration::from_secs_f64(bytes as f64 / rate);
             self.carried_at = self.carried_at.max(now) + takes;
         }
@@ -370,8 +380,10 @@ impl Link {
             }
         }
         self.round_bytes += acked.bytes;
-        if now - self.round_start >= self.min_rtt().max(self.ack_delay()) {
-            self.end_round(now);
+        self.newest_there = self.newest_there.max(acked.clock);
+        let took = self.round_took(now);
+        if took >= self.min_rtt().max(self.ack_delay()) {
+            self.end_round(took, now);
         }
     }
 
@@ -505,15 +517,23 @@ impl Link {
         (min / 16).max(pieces)
     }
 
+    fn round_took(&self, now: Instant) -> Duration {
+        match (self.round_there, self.newest_there) {
+            (Some(began), Some(newest)) => newest - began,
+            _ => now - self.round_start,
+        }
+    }
+
     fn start_round(&mut self, now: Instant) {
+        self.round_there = self.newest_there;
         self.round_start = now;
         self.round_bytes = 0;
         self.round_trip = None;
         self.round_full = false;
     }
 
-    fn end_round(&mut self, now: Instant) {
-        let rate = self.round_bytes as f64 / (now - self.round_start).as_secs_f64();
+    fn end_round(&mut self, took: Duration, now: Instant) {
+        let rate = self.round_bytes as f64 / took.as_secs_f64();
         let min = self.min_rtt();
         let wait = self.little_wait(min);
         let queued = self.round_trip.is_some_and(|trip| trip.there > min + wait);
@@ -622,4 +642,9 @@ impl Link {
         let share = (self.bulk_limit() as f64 * PAGE_SHARE) as usize;
         share.max(self.bulk_limit() + 2 * MIN_PIECE)
     }
+}
+
+fn pace() -> f64 {
+    static X: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *X.get_or_init(|| std::env::var("SKYPACE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0))
 }
