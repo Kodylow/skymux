@@ -1,3 +1,4 @@
+import CoreWLAN
 import Darwin
 import Foundation
 import SkyMuxKit
@@ -177,7 +178,10 @@ final class Helper {
         let process = Process()
         let output = Pipe(), steps = Pipe()
         process.executableURL = executable
-        process.arguments = HelperLaunch.fixArguments(server: server)
+        let radio = Self.radio()
+        process.arguments = HelperLaunch.fixArguments(
+            server: server, signal: radio.signal, megahertz: radio.megahertz
+        )
         process.environment = Self.environment(secret: secret)
         process.standardOutput = output
         process.standardError = steps
@@ -198,6 +202,24 @@ final class Helper {
         }
         checkup = nil
         return Checkup(json: answer)
+    }
+
+    /// What the Wi-Fi radio says. Empty without Wi-Fi.
+    private static func radio() -> (signal: Int?, megahertz: Int?) {
+        guard let wifi = CWWiFiClient.shared().interface(), let channel = wifi.wlanChannel() else {
+            return (nil, nil)
+        }
+        let signal = wifi.rssiValue()
+        // Only the band matters, so any channel in it will do.
+        let megahertz: Int?
+        switch channel.channelBand {
+        case .band2GHz: megahertz = 2437
+        case .band5GHz: megahertz = 5180
+        case .band6GHz: megahertz = 5955
+        default: megahertz = nil
+        }
+        // 0 means that there is no reading.
+        return (signal == 0 ? nil : signal, megahertz)
     }
 
     func stopCheckUp() { checkup?.terminate() }

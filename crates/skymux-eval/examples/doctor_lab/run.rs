@@ -148,7 +148,8 @@ fn run_case(case: Case, with_fix: bool) -> Result<Run> {
         // Let other people's and other apps' transfers reach full speed.
         let head_start = if case.servers.app_down { 12 } else { 4 };
         tokio::time::sleep(Duration::from_secs(head_start)).await;
-        let exam = exam(&case.servers, roots);
+        let mut exam = exam(&case.servers, roots);
+        exam.device.radio = case.radio;
         let evidence = examine(&exam, |_| {}).await;
         if !with_fix {
             return (evidence, None);

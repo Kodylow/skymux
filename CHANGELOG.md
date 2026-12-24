@@ -14,6 +14,8 @@ command-line options, the relay protocol or the C interface; a patch version won
   what SkyMux can do and opens a test page with and without it. Add a website, as in
   `skymux fix example.com`, to check that one too. See
   [Troubleshooting](docs/troubleshooting.md#websites-are-slow).
+- **Weak, crowded or on the slow band.** When the Wi-Fi is to blame, the check on Android, Mac and Linux says
+  which of these it is, because each needs something else from you.
 - **Fix slow internet on Android.** The new first row on the home screen runs the same check. It shows
   the cause, what you can do, and how fast a page opens with and without the fix, which you can then
   turn on with one tap. Check again after changing something to see whether it helped.

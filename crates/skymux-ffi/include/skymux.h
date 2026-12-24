@@ -316,6 +316,8 @@ void skymux_record_stop(void);
  * {
  *   "router": "192.168.1.1",          the network's router, IPv4 only
  *   "name_servers": ["192.168.1.1"],  the network's own
+ *   "wifi": {"signal_dbm": -62, "frequency_mhz": 5180},
+ *                                     what the radio says, to tell a weak signal from crowded Wi-Fi
  *   "website": "example.com",         one website to check too
  *   "config": {...}                   the config for skymux_start with the saved relay, to try Boost
  * }

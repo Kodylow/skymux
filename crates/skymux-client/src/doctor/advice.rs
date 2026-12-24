@@ -51,11 +51,29 @@ impl Advise for Cause {
                 Some(Fix::TurnOnBoost),
                 "Move closer to the router, or switch to its 5 GHz network.",
             ),
+            Self::WeakSignal => (
+                "A weak Wi-Fi signal",
+                "The router is too far away, or walls are in between. The internet behind it is faster.",
+                Some(Fix::TurnOnBoost),
+                "Move closer to the router, or move the router into the open. Then check again.",
+            ),
+            Self::SlowBand => (
+                "The slow Wi-Fi band",
+                "This device uses 2.4 GHz, which is slow and shared with many neighbors.",
+                Some(Fix::TurnOnBoost),
+                "Connect to the router's 5 GHz network. Its name often ends in 5G.",
+            ),
+            Self::CrowdedWifi => (
+                "Crowded Wi-Fi",
+                "Your signal is good, but other devices keep the Wi-Fi busy.",
+                Some(Fix::TurnOnBoost),
+                "Pause downloads on other devices. At home, set the router's channel to automatic and restart it.",
+            ),
             Self::RouterQueue => (
                 "Your router's queue",
                 "When something downloads or uploads, everything else waits in a long line.",
                 Some(Fix::TurnOnBoost),
-                "Turn on Smart Queue or SQM in the router's settings, if it has them.",
+                "Turn on SQM or Smart Queues in the router's settings. eero, UniFi and GL.iNet have it.",
             ),
             Self::OthersBusy => (
                 "Someone else on this Wi-Fi",

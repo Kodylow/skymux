@@ -2,7 +2,7 @@ import SkyMuxKit
 import SwiftUI
 
 /// Said beside the switch and where a check offers it.
-let fastNamesText = "Without Boost, SkyMux asks Cloudflare for website addresses instead of this \(wifi). Cloudflare can see which sites you open, and filters in your router are skipped."
+let fastNamesText = "Without Boost, SkyMux asks Cloudflare for website addresses instead of this \(wifi). Cloudflare can see which sites you open, and filters in your router or on this Mac may be skipped."
 
 /// Names what slows the internet down, and offers to keep what helped.
 struct FixPage: View {

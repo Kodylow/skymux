@@ -68,8 +68,12 @@ public enum HelperLaunch {
         ]
     }
 
-    public static func fixArguments(server: String?) -> [String] {
-        ["fix", "--json"] + (server.map { ["--relay", $0] } ?? [])
+    /// The signal in dBm and the frequency tell a weak signal from crowded Wi-Fi.
+    public static func fixArguments(server: String?, signal: Int? = nil, megahertz: Int? = nil) -> [String] {
+        var arguments = ["fix", "--json"]
+        if let signal { arguments.append("--signal-dbm=\(signal)") }
+        if let megahertz { arguments.append("--frequency-mhz=\(megahertz)") }
+        return arguments + (server.map { ["--relay", $0] } ?? [])
     }
 
     /// The last step that `skymux fix` announced in `output`, such as "Downloading…".

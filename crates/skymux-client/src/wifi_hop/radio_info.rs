@@ -14,6 +14,16 @@ pub struct RadioInfo {
 }
 
 impl RadioInfo {
+    /// Too weak for full speed: the radios slow down and send most things twice.
+    pub fn is_weak(&self) -> Option<bool> {
+        self.signal_dbm.map(|dbm| dbm < -70)
+    }
+
+    /// 2.4 GHz.
+    pub fn is_slow_band(&self) -> Option<bool> {
+        self.frequency_mhz.map(|mhz| mhz < 2500)
+    }
+
     /// Only Linux has this without an app's help. Everything is `None` elsewhere, or without Wi-Fi.
     pub fn read() -> Self {
         #[cfg(target_os = "linux")]

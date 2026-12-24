@@ -141,7 +141,7 @@ private final class PreviewCauseFinder: SkyMuxCauseFinding {
         completion(SkyMuxCheckupAnswer(json: Data("""
         {"findings":[{"cause":"queue","page_seconds":3.1,"title":"Your router's queue",
         "explanation":"Downloads and uploads fill a long queue, and websites wait in it.",
-        "you":"Turn on Smart Queue or SQM in the router's settings, if it has them."}],
+        "you":"Turn on SQM or Smart Queues in the router's settings. eero, UniFi and GL.iNet have it."}],
         "is_complete":true,"download_mbps":24.6,"upload_mbps":4.8,"wifi_ms":3.2,"internet_ms":24.0,
         "busy_ms":610.0,"tried":"turn_on_boost","boost_may_help":false,"page_without":4.2,
         "page_with":1.4,"is_better":true}

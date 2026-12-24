@@ -15,6 +15,16 @@ It can't make a slow line faster, and it doesn't fix weak Wi-Fi in a far room.
 **Look in your router's settings first.** Some routers have this fix built in, often called SQM or
 Smart Queues. Turn it on there and you're done.
 
+| Router | Where |
+| --- | --- |
+| eero | In the eero app: Settings, Advanced networking, Network services, [SQM](https://eero.com/support/articles/what-is-smart-queue-management-sqm). Not in bridge mode |
+| UniFi | Settings, Internet, WAN1, Advanced: Manual, [Smart Queues](https://lazyadmin.nl/home-network/unifi-qos/). Not for lines of [300 Mbps or more](https://help.ui.com/hc/en-us/articles/12648661321367) |
+| GL.iNet, firmware 4.11 or later | Admin panel, Flow Control, [SQM](https://docs.gl-inet.com/router/en/4/interface_guide/sqm/) |
+| Netgear Nighthawk with DumaOS 3 | routerlogin.net, QoS, [Congestion Control](https://kb.netgear.com/000053112/How-do-I-set-up-Quality-of-Service-QoS-on-my-Nighthawk-router) |
+
+If it asks for speeds, type about 90% of what a speed test shows while nobody else is online. Then run
+`skymux fix` again to see whether it helped.
+
 ## What it gains
 
 Each cell is without / with SkyMux Home. One device uploads or downloads as fast as it can, while a second

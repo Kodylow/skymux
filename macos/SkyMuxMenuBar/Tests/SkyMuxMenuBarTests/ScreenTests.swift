@@ -117,7 +117,7 @@ final class ScreenTests: XCTestCase {
         let part = [
             "title": "Your router's queue",
             "explanation": "When something downloads or uploads, everything else waits in a long line.",
-            "you": "Turn on Smart Queue or SQM in the router's settings, if it has them.",
+            "you": "Turn on SQM or Smart Queues in the router's settings. eero, UniFi and GL.iNet have it.",
         ]
         let json: [String: Any] = [
             "findings": Array(repeating: part, count: causes), "is_complete": true, "boost_may_help": false,

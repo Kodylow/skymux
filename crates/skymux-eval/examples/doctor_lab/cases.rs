@@ -5,6 +5,7 @@ use crate::link::Rng;
 use crate::servers::{BOOST, SITE};
 use serde::{Deserialize, Serialize};
 use skymux_client::doctor::Cause;
+use skymux_client::wifi_hop::RadioInfo;
 
 /// What the servers behind the line do.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -30,11 +31,17 @@ pub struct Case {
     pub base: String,
     pub home: Home,
     pub servers: Servers,
+    /// What the device is told about its Wi-Fi.
+    #[serde(default)]
+    pub radio: RadioInfo,
     /// The causes that were put in.
     pub causes: Vec<Cause>,
     /// Real side effects of those, right to mention but not required.
     pub also_true: Vec<Cause>,
 }
+
+/// In megahertz.
+const SLOW_BAND: u32 = 2437;
 
 struct Dice(Rng);
 
@@ -172,6 +179,11 @@ fn healthy(seed: u64, dice: &mut Dice) -> Case {
         detours: Vec::new(),
         seed,
     };
+    case.radio = RadioInfo {
+        signal_dbm: Some(dice.between(-65.0, -40.0) as i32),
+        frequency_mhz: Some(if dice.chance(0.3) { SLOW_BAND } else { 5180 }),
+        link_mbps: None,
+    };
     case.servers = Servers {
         bbr: dice.chance(0.4),
         names_ms: dice.between(0.0, 25.0),
@@ -196,23 +208,34 @@ impl Case {
     }
 
     fn add(&mut self, cause: Cause, dice: &mut Dice) {
-        self.causes.push(cause);
+        if cause != Cause::Wifi {
+            self.causes.push(cause);
+        }
         let (home, servers) = (&mut self.home, &mut self.servers);
+        // The radio tells which kind it is.
+        let busy = match self.radio.frequency_mhz {
+            Some(SLOW_BAND) => Cause::SlowBand,
+            _ => Cause::CrowdedWifi,
+        };
         match cause {
             Cause::Wifi => match dice.pick(&["weak", "crowded", "pauses"]) {
                 "weak" => {
+                    self.causes.push(Cause::WeakSignal);
+                    self.radio.signal_dbm = Some(dice.between(-88.0, -72.0) as i32);
                     home.wifi.mbps = dice.scale(1.5, 7.0);
                     home.wifi.wait_ms = dice.between(4.0, 20.0);
                     home.wifi.loss = dice.scale(0.005, 0.05);
                     home.wifi.queue_ms = dice.between(80.0, 400.0);
                 }
                 "crowded" => {
+                    self.causes.push(busy);
                     home.wifi.mbps = dice.scale(8.0, 40.0);
                     home.wifi.wait_ms = dice.between(35.0, 90.0);
                     home.wifi.loss = dice.between(0.0, 0.01);
                     home.wifi.queue_ms = dice.between(100.0, 400.0);
                 }
                 _ => {
+                    self.causes.push(busy);
                     home.wifi.pause_every_ms = dice.between(700.0, 2000.0);
                     home.wifi.pause_ms = dice.between(350.0, 700.0);
                     home.wifi.queue_ms = 800.0;
@@ -287,7 +310,13 @@ impl Case {
                     self.detour(BOOST, one_way, 0.0);
                 }
             }
-            Cause::SignInNeeded | Cause::Offline | Cause::BrokenIpv6 => {}
+            // The first three stand for kinds of `Cause::Wifi`.
+            Cause::WeakSignal
+            | Cause::SlowBand
+            | Cause::CrowdedWifi
+            | Cause::SignInNeeded
+            | Cause::Offline
+            | Cause::BrokenIpv6 => {}
         }
     }
 }

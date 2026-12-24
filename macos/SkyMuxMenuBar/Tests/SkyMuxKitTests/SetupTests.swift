@@ -102,6 +102,10 @@ final class SetupTests: XCTestCase {
 
     func testCheckupArgumentsAndSteps() {
         XCTAssertEqual(HelperLaunch.fixArguments(server: nil), ["fix", "--json"])
+        XCTAssertEqual(
+            HelperLaunch.fixArguments(server: nil, signal: -62, megahertz: 5180),
+            ["fix", "--json", "--signal-dbm=-62", "--frequency-mhz=5180"]
+        )
         XCTAssertEqual(HelperLaunch.fixArguments(server: "wss://r.example/mux").last, "wss://r.example/mux")
         let output = "Checking your connection. It takes a while.\n  Reaching the internet…\n  Timing the Wi-Fi…\nCouldn't"
         XCTAssertEqual(HelperLaunch.step(in: output), "Timing the \(wifi)…")

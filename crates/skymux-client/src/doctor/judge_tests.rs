@@ -90,6 +90,19 @@ fn nothing_is_blamed_on_a_good_connection() {
 fn a_wait_belongs_to_the_part_where_it_begins() {
     let crowded = check(Delays(60.0, 160.0, 150.0), Delays(76.0, 195.0, 190.0), 0);
     assert_eq!(causes(&crowded), [Cause::Wifi]);
+    let on = |signal_dbm, frequency_mhz| {
+        let mut e = crowded.clone();
+        e.radio = RadioInfo {
+            signal_dbm,
+            frequency_mhz,
+            link_mbps: None,
+        };
+        causes(&e)
+    };
+    assert_eq!(on(Some(-80), Some(2437)), [Cause::WeakSignal]);
+    assert_eq!(on(Some(-50), Some(2437)), [Cause::SlowBand]);
+    assert_eq!(on(Some(-50), Some(5180)), [Cause::CrowdedWifi]);
+    assert_eq!(on(Some(-50), None), [Cause::Wifi]);
     let long_queue = check(Delays(2.0, 5.0, 6.0), Delays(18.0, 60.0, 900.0), 0);
     assert_eq!(causes(&long_queue), [Cause::RouterQueue]);
     let satellite = check(Delays(2.0, 5.0, 5.0), Delays(600.0, 620.0, 630.0), 0);

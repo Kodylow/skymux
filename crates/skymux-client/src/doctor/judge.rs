@@ -4,6 +4,7 @@
 
 use super::evidence::{Evidence, Load, NameServer, Point, Span, Track};
 use crate::recorder::measure::round;
+use crate::wifi_hop::RadioInfo;
 use serde::{Deserialize, Serialize};
 use skymux_proto::checkup::Cause;
 
@@ -369,7 +370,7 @@ impl<'a> Link<'a> {
                 verdict.add(Cause::LineLoss, loss_cost + far_loss_cost);
             }
         }
-        verdict.add(Cause::Wifi, wifi_cost);
+        verdict.add(why_slow(&self.evidence.radio), wifi_cost);
     }
 
     /// How much longer answers take on a full link, over the Wi-Fi and over the line behind it.
@@ -395,6 +396,16 @@ impl<'a> Link<'a> {
             moved > 0.3 && moved > 0.25 * (moved + speed.unwrap_or(0.0))
         };
         share(traffic.received, self.down) || share(traffic.sent, self.up)
+    }
+}
+
+/// What makes the Wi-Fi slow, as far as the radio tells. Each comes with other advice.
+fn why_slow(radio: &RadioInfo) -> Cause {
+    match (radio.is_weak(), radio.is_slow_band()) {
+        (Some(true), _) => Cause::WeakSignal,
+        (_, Some(true)) => Cause::SlowBand,
+        (Some(false), Some(false)) => Cause::CrowdedWifi,
+        _ => Cause::Wifi,
     }
 }
 
