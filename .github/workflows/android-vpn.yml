@@ -12,6 +12,7 @@ on:
       - "crates/skymux-tun/src/**"
       - "mobile/android/app/**"
       - "mobile/android/OtherApp.java"
+      - "mobile/android/Screen.java"
       - "mobile/android/build-android-lib.sh"
       - "mobile/android/test-vpn.py"
       - ".github/workflows/android-vpn.yml"

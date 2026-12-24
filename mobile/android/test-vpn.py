@@ -9,19 +9,20 @@ the group `emulated`, so that websites can be cut off for the phone and nothing 
     sudo groupadd emulated
     sudo setpriv --reuid "$(id -u)" --regid emulated --init-groups env HOME="$HOME" emulator ...
 
-OtherApp.java is the app that ignores the proxy setting. Chrome is the app that obeys it.
+OtherApp.java is the app that ignores the proxy setting. Chrome is the app that obeys it. Screen.java
+reads the screen.
 """
 
 import json
 import os
 import re
+import select
 import shlex
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
-import xml.etree.ElementTree as ElementTree
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
@@ -29,6 +30,7 @@ from urllib.parse import quote
 APP = "dev.skymux"
 PAGE = "https://www.google.com/generate_204"
 RELAY_PORT = 8444
+HELPERS = "/data/local/tmp/helpers.jar"
 SKYMUX = Path(sys.argv[1]).resolve()
 SHOTS = Path(sys.argv[2])
 WEBSITES = "OUTPUT ! -o lo -p tcp --dport 443 -m owner --gid-owner emulated -j REJECT --reject-with tcp-reset"
@@ -62,12 +64,42 @@ def wait_for(what, seconds, check):
 # --- The screen ---
 
 
-def screen():
-    text = adb("exec-out", "uiautomator", "dump", "/dev/tty")
-    end = text.rfind("</hierarchy>")
-    if end < 0:
+class Screen:
+    """Screen.java on the phone, which answers every line with the views that are visible."""
+
+    def __init__(self):
+        self.process = None
+
+    def read(self):
+        for _ in range(3):
+            if self.process is None or self.process.poll() is not None:
+                command = f"CLASSPATH={HELPERS} app_process / Screen 2>/dev/null"
+                self.process = subprocess.Popen(
+                    ["adb", "shell", "-T", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+                )
+            try:
+                self.process.stdin.write(b"\n")
+                self.process.stdin.flush()
+                if select.select([self.process.stdout], [], [], 20)[0]:
+                    return json.loads(self.process.stdout.readline())
+                print("    the screen didn't answer")
+            except (OSError, ValueError) as problem:
+                print(f"    the screen can't be read: {problem}")
+            self.stop()
         return []
-    return list(ElementTree.fromstring(text[text.index("<?xml") : end + 12]).iter("node"))
+
+    def stop(self):
+        if self.process:
+            self.process.kill()
+            self.process.wait()
+            self.process = None
+
+
+SCREEN = Screen()
+
+
+def screen():
+    return SCREEN.read()
 
 
 def find(name):
@@ -81,9 +113,24 @@ def title():
     return view.get("text") if view is not None else None
 
 
+def settled_title():
+    """The title once it has stayed the same for two seconds."""
+    said, since = title(), time.monotonic()
+    while time.monotonic() - since < 2:
+        time.sleep(0.2)
+        if (now := title()) != said:
+            said, since = now, time.monotonic()
+    return said
+
+
 def tap(name, seconds=20):
-    view = wait_for(f"button {name}", seconds, lambda: find(name))
-    left, top, right, bottom = map(int, re.findall(r"\d+", view.get("bounds")))
+    def at_rest():
+        before = find(name)
+        time.sleep(0.1)
+        after = find(name)
+        return after if before and after and before["bounds"] == after["bounds"] else None
+
+    left, top, right, bottom = wait_for(f"button {name}", seconds, at_rest)["bounds"]
     shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
 
 
@@ -113,20 +160,21 @@ class Reply:
         return self.text[:200] or "no answer"
 
 
-def install_other_app(folder):
-    """Runs from the shell, which Android counts as an app of its own."""
+def install_helpers(folder):
+    """Two programs that run from the shell, which Android counts as an app of its own."""
     sdk = Path(os.environ["ANDROID_HOME"])
     android = sorted(sdk.glob("platforms/android-*/android.jar"))[-1]
     d8 = sorted(sdk.glob("build-tools/*/d8"))[-1]
-    source = Path(__file__).with_name("OtherApp.java")
-    subprocess.run(["javac", "--release", "17", "-cp", android, "-d", folder, source], check=True)
-    subprocess.run([d8, "--lib", android, "--output", f"{folder}/other.jar", f"{folder}/OtherApp.class"], check=True)
-    adb("push", f"{folder}/other.jar", "/data/local/tmp/other.jar")
+    sources = [Path(__file__).with_name(f"{name}.java") for name in ("OtherApp", "Screen")]
+    subprocess.run(["javac", "--release", "17", "-cp", android, "-d", folder, *sources], check=True)
+    classes = [f"{folder}/OtherApp.class", f"{folder}/Screen.class"]
+    subprocess.run([d8, "--lib", android, "--output", f"{folder}/helpers.jar", *classes], check=True)
+    adb("push", f"{folder}/helpers.jar", HELPERS)
 
 
 def load(url=PAGE, proxy=False, seconds=15):
     how = "proxy" if proxy else ""
-    run = "CLASSPATH=/data/local/tmp/other.jar app_process / OtherApp"
+    run = "CLASSPATH={HELPERS} app_process / OtherApp"
     return Reply(shell(f"{run} '{url}' {seconds} {how} 2>&1 | tail -1", timeout=seconds * 4 + 30))
 
 
@@ -195,14 +243,15 @@ def it_never_says_on_while_pages_dont_load(_):
     websites_blocked(True)
     try:
         open_app()
-        assert title() == "Off", title()
+        assert (said := settled_title()) == "Off", said
         tap("main_switch")
         tap("accept")
         tap("android:id/button1")
         seen = set()
-        for _ in range(12):
+        until = time.monotonic() + 36
+        while time.monotonic() < until:
             seen.add(title())
-            time.sleep(1)
+            time.sleep(0.5)
         print(f"    it said {seen}")
         assert "No internet" in seen, seen
         assert not any(said and said.startswith("On") for said in seen), seen
@@ -318,6 +367,7 @@ def leave_settings():
 def reopen_settings():
     leave_settings()
     tap("settings")
+    time.sleep(1)
     for _ in range(4):
         if find("mobile_switch") is not None:
             return
@@ -387,7 +437,7 @@ def apps_stay_online_after_a_crash(_):
     shell(f"am crash {APP}")
     wait_for("an app is online", 20, loads)
     open_app()
-    if title() == "Off":
+    if settled_title() == "Off":
         tap("main_switch")
     wait_for("On with Boost", 60, lambda: title() == "On with Boost")
     every_app_is_online(5)
@@ -405,7 +455,7 @@ def it_can_be_switched_fast(_):
         time.sleep(0.5)
         tap("main_switch")
     time.sleep(3)
-    assert title() == "Off", title()
+    assert (said := settled_title()) == "Off", said
     no_vpn_is_left()
     tap("main_switch")
     wait_for("On with Boost", 40, lambda: title() == "On with Boost")
@@ -468,10 +518,10 @@ def explain_failure():
 
 def main():
     SHOTS.mkdir(parents=True, exist_ok=True)
-    prepare_phone()
     failed = []
     with tempfile.TemporaryDirectory() as folder:
-        install_other_app(folder)
+        install_helpers(folder)
+        prepare_phone()
         relay = Relay(folder)
         try:
             for number, check in enumerate(CHECKS, 1):
@@ -488,6 +538,7 @@ def main():
                 screenshot(f"{number}-{check.__name__}")
         finally:
             relay.stop()
+            SCREEN.stop()
             (SHOTS / "logcat.txt").write_text(adb("logcat", "-d", timeout=120))
     print(f"\n{len(CHECKS) - len(failed)} of {len(CHECKS)} checks passed.")
     for name in failed:
