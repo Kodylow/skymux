@@ -3,7 +3,7 @@
 use super::super::link::{Link, FIRST_WINDOW, MIN_WINDOW};
 use super::super::schedule::PROBE_PIECES;
 use super::super::*;
-use super::LINK;
+use super::{LINK, NEAR};
 
 /// Several carriers seen from the sender, with arrivals written out by hand.
 struct Arrivals {
@@ -142,4 +142,22 @@ async fn a_short_burst_tells_a_fast_link_from_a_slow_one() {
     assert!(page <= FIRST_WINDOW * 3 / 2, "{page}");
     let (bulk, _) = limits_after_burst(45_000.0, &Vec::from_iter(0..16));
     assert!(bulk <= MIN_WINDOW, "{bulk}");
+}
+
+/// On a link near by, a page is over before a queue shows.
+#[tokio::test(start_paused = true)]
+async fn a_large_transfer_near_by_makes_room_for_others_at_once() {
+    let mut seen = Arrivals::new(8);
+    let start = Instant::now();
+    (0..8).for_each(|lane| seen.send(lane, start));
+    (0..8).for_each(|lane| seen.arrive(lane, 2 * NEAR));
+    let [page, download] = [(); 2].map(|()| Some(seen.ids.insert(())));
+    let full = seen.link.bulk_limit();
+    let mut limit_after = |sender, time| {
+        seen.link.sends_page(sender, start);
+        seen.link.largest_limit(download, start + time)
+    };
+    assert!(limit_after(page, NEAR) < full / 2);
+    assert_eq!(limit_after(page, 20 * NEAR), full);
+    assert_eq!(limit_after(download, NEAR), full, "its own start");
 }

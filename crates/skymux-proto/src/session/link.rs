@@ -7,6 +7,7 @@ use tokio::time::Instant;
 
 use super::lane::{Lane, Sent, FIRST_RTT, MIN_PIECE, PIECE_TIME};
 use super::share::{Round, Share};
+use crate::slots::Key;
 use crate::tuning::{Setting, Tuning};
 
 /// How long an acknowledgement waits for company: a tenth of a round trip, between these. Planes
@@ -26,11 +27,12 @@ const RATE_ROUNDS: usize = 6;
 /// The largest transfers may have only this share of their limit while a page is on its way and the
 /// last round waited in a queue. Without a queue they are in nobody's way.
 const BESIDE_PAGE: f64 = 0.7;
+/// The same near by, whether or not a queue shows. A page is over sooner there than a queue can show.
+const NEAR_BESIDE_PAGE: f64 = 0.35;
 /// A page counts as on its way for this many round trips after its last piece. Most pages ask for
 /// more as soon as something arrives.
 const PAGE_LASTS: u32 = 6;
-/// The least gain near by, where a longer queue takes hardly any time. With less, connections that
-/// repair a loss leave the link empty.
+/// The least gain near by, where a queue takes little time. With less, repairs leave the link empty.
 const NEAR_GAIN: f64 = 1.25;
 /// The gain during a call, which waits in every queue we make. These steps are smaller, because each
 /// one too many can be heard. It has to exceed 1, or a transfer never gets faster than it was.
@@ -50,8 +52,7 @@ const CALL_BURST: Duration = Duration::from_millis(10);
 pub(super) const MIN_WINDOW: usize = 32 * 1024;
 /// The same during a call.
 const CALL_MIN_WINDOW: usize = 8 * 1024;
-/// The same near by. At 1 Mbps it takes 0.13 s to arrive, and pages wait
-/// behind it.
+/// The same near by. At 1 Mbps it takes 0.13 s to arrive, and pages wait behind it.
 const MIN_NEAR_WINDOW: usize = 16 * 1024;
 /// The same once enough full rounds have told how slow the link is. At 0.25 Mbps, `MIN_WINDOW` is a
 /// second of queue that everything else waits in. Not where many packets get lost: rounds with
@@ -145,8 +146,8 @@ pub(super) struct Link {
     /// See [`bulk_limit`](Self::bulk_limit). Only an acknowledgement changes it, and every piece
     /// that goes out asks for it.
     limit: usize,
-    /// When the last piece of a page went out.
-    page_at: Option<Instant>,
+    /// When the last piece of a page went out, and of which stream.
+    page_at: Option<(Instant, Option<Key>)>,
     /// Every piece of the last round waited in a queue.
     queued: bool,
 }
@@ -685,15 +686,19 @@ impl Link {
     }
 
     /// Notes that a piece of a page goes out.
-    pub(super) fn sends_page(&mut self, now: Instant) {
-        self.page_at = Some(now);
+    pub(super) fn sends_page(&mut self, stream: Option<Key>, now: Instant) {
+        self.page_at = Some((now, stream));
     }
 
-    /// The same for the largest transfers, which make room for pages.
-    pub(super) fn largest_limit(&self, now: Instant) -> usize {
+    /// The same for `stream`, one of the largest transfers. Those make room for pages.
+    pub(super) fn largest_limit(&self, stream: Option<Key>, now: Instant) -> usize {
+        let near = self.share.nearest.is_near();
+        let share = if near { NEAR_BESIDE_PAGE } else { BESIDE_PAGE };
         let lasts = self.answers_in() * PAGE_LASTS;
-        if self.queued && self.page_at.is_some_and(|at| now - at < lasts) {
-            (self.limit as f64 * BESIDE_PAGE) as usize
+        // The start of a transfer looks like a page, but is none it has to wait for.
+        let beside = |(at, by)| now - at < lasts && by != stream;
+        if (near || self.queued) && self.page_at.is_some_and(beside) {
+            (self.limit as f64 * share) as usize
         } else {
             self.limit
         }
