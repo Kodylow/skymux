@@ -17,6 +17,12 @@ use crate::stream::StreamEvent;
 
 use super::state::CarrierPool;
 
+/// Whether a website sees it, so that an answer takes longer than the relay's own.
+fn reaches_site(frame: FrameType) -> bool {
+    use FrameType::{Data, EdgeReq, ExpressReq, Fin, Open};
+    matches!(frame, Open | Data | Fin | EdgeReq | ExpressReq)
+}
+
 impl CarrierPool {
     pub(super) async fn run_carrier_io<S>(
         self: &Arc<Self>,
@@ -25,6 +31,7 @@ impl CarrierPool {
         initial_rtt: f64,
         congestion_control: String,
         send_queue: SendQueue,
+        let_in: Arc<AtomicBool>,
     ) -> Result<()>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -53,6 +60,7 @@ impl CarrierPool {
             id: idx,
             alive: AtomicBool::new(true),
             healthy: AtomicBool::new(true),
+            let_in,
             lane,
             network,
             outbox: outbox.clone(),
@@ -87,6 +95,15 @@ impl CarrierPool {
                 if write_frames(&mut wr, &batch).await.is_err() || wr.flush().await.is_err() {
                     break;
                 }
+                if network == Network::Main {
+                    let from_site = batch.iter().any(|f| reaches_site(f.frame_type));
+                    // Until it is known, take it for a satellite's.
+                    let rtt = pool
+                        .streams
+                        .main_rtt()
+                        .unwrap_or(std::time::Duration::from_millis(600));
+                    pool.radio.expect_answer(rtt, from_site);
+                }
                 let written: usize = batch.iter().map(|f| f.payload.len() + HEADER_LEN).sum();
                 pool.bytes_tx.fetch_add(written as u64, Ordering::Relaxed);
                 pool.count_use(network, written);
@@ -106,6 +123,9 @@ impl CarrierPool {
                 self.bytes_rx.fetch_add(n as u64, Ordering::Relaxed);
                 self.count_use(network, n);
                 unsettled += n;
+                if network == Network::Main {
+                    self.radio.used();
+                }
                 if unsettled >= MAX_CHUNK_LEN || !rd.has_buffered_frame() {
                     unsettled = 0;
                     c_rd.load.lock().await.last_rx = Instant::now();
@@ -125,6 +145,9 @@ impl CarrierPool {
                         if let Ok(path) = CallPath::parse(&frame.payload) {
                             self.use_call_path(path).await;
                         }
+                    }
+                    FrameType::Lesson => {
+                        self.lessons.send_replace(frame.payload);
                     }
                     FrameType::SessionLost => {
                         self.start_new_session(join.session, "the relay restarted")
@@ -201,6 +224,11 @@ impl CarrierPool {
                         }
                     }
                     FrameType::Rst => {
+                        if frame.is_refusal() {
+                            if let Some(stream) = self.streams.get(frame.stream_id) {
+                                stream.set_opened(false);
+                            }
+                        }
                         self.streams.reset(frame.stream_id);
                         let waiting = c_rd.edge_requests.lock().await.remove(&frame.stream_id);
                         if let Some(waiting) = waiting {

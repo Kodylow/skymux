@@ -88,8 +88,13 @@ impl Activity {
     }
 
     fn is_active(&self) -> bool {
+        !self.is_quiet_for(ACTIVE_WINDOW)
+    }
+
+    /// Nothing but heartbeats for at least this long.
+    pub(crate) fn is_quiet_for(&self, time: Duration) -> bool {
         let last = Duration::from_millis(self.last_traffic_ms.load(Ordering::SeqCst));
-        self.origin.elapsed().saturating_sub(last) < ACTIVE_WINDOW
+        self.origin.elapsed().saturating_sub(last) >= time
     }
 }
 

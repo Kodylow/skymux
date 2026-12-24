@@ -1,5 +1,4 @@
 use crate::config::{parse_extra_network, parse_start_plan, parse_tun_options, Route, StartPlan};
-use skymux_client::direct::DirectAccelerator;
 use skymux_client::{Engine, Mode, SaveError};
 use skymux_core::{CarrierPool, DeviceEvent};
 use skymux_tun::{Names, Tun, TunConfig};
@@ -51,7 +50,7 @@ pub(crate) fn start(cfg_str: &str) -> anyhow::Result<()> {
         .build()?;
     let started = rt.block_on(async {
         let mode: Mode = match route {
-            Route::Direct => Arc::new(DirectAccelerator::new()).into(),
+            Route::Direct(accel) => Arc::new(accel).into(),
             Route::WebSocket(pool) => CarrierPool::start_ws(pool)?.into(),
             Route::Mtls(pool, tls) => CarrierPool::start(pool, tls)?.into(),
         };
@@ -128,6 +127,18 @@ pub(crate) fn pack_list_changed() {
 pub(crate) fn set_metered(is_metered: bool) {
     if let Some((_, engine)) = running() {
         engine.set_metered(is_metered);
+    }
+}
+
+pub(crate) fn use_fast_names(on: bool) {
+    if let Some((_, engine)) = running() {
+        engine.use_public_names(on);
+    }
+}
+
+pub(crate) fn share_learning(share: bool) {
+    if let Some((_, engine)) = running() {
+        engine.share_learning(share);
     }
 }
 

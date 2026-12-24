@@ -21,14 +21,18 @@ SkyMux runs a small proxy on your device and keeps several encrypted connections
 | --- | --- |
 | Connecting to each site costs a round trip | It sends the request to connect and the site's first encrypted message together. The relay looks up the address and connects from the ground. |
 | Downloads hold up small requests | The start of every reply goes ahead of large transfers, and large transfers send only as much as the link can take. |
+| Updates and photo backups compete with pages | Transfers with iCloud, OneDrive and Apple, Google and Windows updates wait while a page loads, for at most 20 seconds at a time. |
 | A lost packet slows a download | Each download uses all relay connections at once, so a loss on one of them does not slow the others. |
 | A connection freezes silently | It checks each carrier every 750 ms while something is loading, and every 20 seconds when nothing is. If answers stop, what was on that carrier is sent again over the others, and a replacement is opened. Downloads and uploads continue from the last byte that arrived. |
 | A new request gets stuck | It sends the site's first encrypted message on two carriers and uses whichever answers first. |
+| The device's Wi-Fi radio naps while it waits for an answer | Just before an answer can arrive, and until it does, it sends an empty packet every 30 ms. That keeps the radio awake. The first router throws these packets away, so they never use the plane's internet. Direct Mode does this too. |
 
 There are two kinds of relay connection:
 
 - **WebSocket** (`wss://`), signed in with a token. It looks like ordinary HTTPS on port 443 and works behind any web host.
 - **mTLS**, signed in with certificates you generate. It needs a server where you control the port.
+
+**A relay in several places.** Every trip goes through the relay, so a far one makes good connections slower. [Several relays](../deploy/README.md#several-places) work together. Your device measures the round trip to each and uses the nearest. It measures again when the network changes, when no relay answers, and every ten minutes while in use, because a plane changes the place where its signal comes to the ground. When a website is more than 30 ms from that relay, the relay asks the others to connect too, and the first to reach the website carries the connection.
 
 ## Direct Mode
 
@@ -52,6 +56,7 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 ## What the relay can see
 
 - Website encryption runs from your browser to the site. The relay passes the encrypted data along and does not decrypt it.
+- With relays in several places, the ones that are asked to reach a site see its name too. All of them share their keys, so run all of them yourself.
 - The relay does see each site's name and port, the timing and the amount of data. With default settings it does not log them.
 - By default it connects only to port 443 on public addresses. It refuses private networks, loopback and cloud metadata addresses.
 
@@ -115,6 +120,8 @@ Packed pages have their own limit of 100 pages and about 50 MB. When it is reach
 ## Read ahead
 
 An optional [extension for Chrome and Edge](read-ahead.md), and the browser inside the Android app, load the page you are likely to open next while you read. The browser loads it through SkyMux with its encryption intact, so the relay learns the same as for any visit: the site's name and the amount of data.
+
+On a slow connection the extension also shows a page's headings and paragraphs before its styles and scripts have arrived. It takes them from the reply the browser is receiving anyway, so nobody learns anything more.
 
 ## What is stored on your device
 

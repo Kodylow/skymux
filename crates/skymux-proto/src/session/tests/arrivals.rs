@@ -26,7 +26,7 @@ impl Arrivals {
 
     fn send(&mut self, lane: usize, at: Instant) {
         let id = self.ids.insert(());
-        self.lanes[lane].sending(id, Self::PIECE, &mut self.link, at);
+        self.lanes[lane].sending(id, Self::PIECE, self.link.sending(at), at);
     }
 
     /// The oldest piece of a carrier arrives, and took `rtt` there and back.

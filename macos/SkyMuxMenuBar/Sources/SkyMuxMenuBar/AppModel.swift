@@ -81,6 +81,10 @@ final class AppModel: ObservableObject {
         didSet { defaults.set(offersOnFlights, forKey: Key.offersOnFlights) }
     }
 
+    /// Whether SkyMux may compare ways of sending and tell the server which was faster. Nil until
+    /// this person has chosen.
+    @Published private(set) var sharesLearning: Bool?
+
     /// The popover or window is on screen, so numbers should be fresh.
     var isVisible = false { didSet { if isVisible, !oldValue { becameVisible() } } }
 
@@ -93,6 +97,7 @@ final class AppModel: ObservableObject {
     private var internetCheck: Task<Void, Never>?
     private var paymentCheck: Task<Void, Never>?
     private var flightCheck: Task<Void, Never>?
+    private var sharingChange: Task<Void, Never>?
     private var trip = TripMeter()
     private let network = NWPathMonitor()
     private var lastPath: String?
@@ -107,6 +112,7 @@ final class AppModel: ObservableObject {
         static let hasWorked = "hasWorked"
         static let managesNetworkSettings = "managesNetworkSettings"
         static let welcomed = "welcomed"
+        static let askedToShare = "askedToShare"
     }
 
     init(
@@ -146,6 +152,7 @@ final class AppModel: ObservableObject {
         refreshLoginItem()
         enqueue { [helper] in
             if await helper.recover() { self.notice = .settingsRestored }
+            await self.refreshSharing()
         }
         Task { await checkPayment(quietly: true) }
     }
@@ -377,6 +384,43 @@ final class AppModel: ObservableObject {
         }
         Task { await checkExpress() }
         hasSavedPages = lookForSavedPages()
+        // It may have been changed in Terminal.
+        Task { await refreshSharing() }
+    }
+
+    // MARK: Sharing what works
+
+    /// Asked once, when Boost works, because without Boost there is nothing to compare.
+    var asksToShare: Bool { state == .boost && notice == nil && sharesLearning == nil }
+
+    func chooseSharing(_ on: Bool) {
+        defaults.set(true, forKey: Key.askedToShare)
+        sharesLearning = on
+        sharingChange?.cancel()
+        let previous = sharingChange
+        sharingChange = Task { [weak self, helper] in
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await helper.shareLearning(on)
+            // A later choice is about to replace this one.
+            guard !Task.isCancelled else { return }
+            self?.sharingChange = nil
+            // Shows what really holds, also when the choice couldn't be saved.
+            await self?.refreshSharing()
+        }
+    }
+
+    private func refreshSharing() async {
+        let on = await helper.sharesLearning()
+        // An answer from before a choice made meanwhile no longer counts.
+        guard sharingChange == nil else { return }
+        sharingReported(on)
+    }
+
+    /// Someone who said yes in Terminal isn't asked again.
+    func sharingReported(_ on: Bool?) {
+        guard let on else { return }
+        sharesLearning = on || defaults.bool(forKey: Key.askedToShare) ? on : nil
     }
 
     // MARK: Express pages
@@ -678,6 +722,7 @@ extension AppModel {
         model.boostServer = boost
         model.pass = pass
         model.lookForSavedPages = { false }
+        model.sharesLearning = false
         if state.isSwitchOn {
             _ = model.session.turnOn(boost: boost != nil && state == .boost, now: Date())
             if let status { _ = model.session.helperReported(status, now: Date()) }

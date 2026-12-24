@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use super::lane::{Lane, Sent, MIN_PIECE};
 use super::lanes::Lanes;
-use super::lanes::{Lane, Sent};
-use super::link::{Link, MIN_PIECE};
+use super::link::Link;
 use crate::frame::Network;
 
 /// How much sooner something has to arrive to be worth paying for.

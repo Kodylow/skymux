@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::lanes::{Lane, Sent, PIECE_TIME};
+use super::lane::{Lane, Sent, FIRST_RTT, MIN_PIECE, PIECE_TIME};
 use super::share::{Round, Share};
+use crate::tuning::{Setting, Tuning};
 
 /// How long an acknowledgement waits for company: a tenth of a round trip, between these. Planes
 /// often have 50 times less upload than download, and there it is acknowledgements that hold
@@ -14,8 +15,6 @@ use super::share::{Round, Share};
 const ACK_DELAY: (Duration, Duration) = (Duration::from_millis(6), Duration::from_millis(55));
 /// The same during a call, which has to know of a queue early.
 const CALL_ACK_DELAY: Duration = Duration::from_millis(10);
-/// Smallest piece, and the size on a slow link. A late piece holds up everything after it.
-pub(super) const MIN_PIECE: usize = 3 * 1024;
 /// Pieces of the start of a reply fill two packets, and each goes to the carrier with the least on
 /// the way. BBR lets an idle connection send one packet at a time, 20 ms apart at a round trip of
 /// 600 ms, however much it accepts at once.
@@ -24,23 +23,13 @@ pub(super) const START_PIECE: usize = 2300;
 const RTT_EPOCH: Duration = Duration::from_secs(10);
 /// Rounds over which the fastest one tells the speed of the link.
 const RATE_ROUNDS: usize = 6;
-/// How much of what the link holds large transfers may have on the way. More than 1 finds out when
-/// it gets faster, and keeps it busy while some carriers wait for a lost packet. It moves between
-/// these two: down while every piece of a round waited in a queue, up again when one did not.
-const MIN_GAIN: f64 = 1.05;
-const MAX_GAIN: f64 = 2.1;
-const FIRST_GAIN: f64 = 1.6;
-const GAIN_STEP: f64 = 0.2;
-/// The largest transfers may have only this share of that while a page is on its way and the last
-/// round waited in a queue. Without a queue they are in nobody's way.
+/// The largest transfers may have only this share of their limit while a page is on its way and the
+/// last round waited in a queue. Without a queue they are in nobody's way.
 const BESIDE_PAGE: f64 = 0.7;
 /// A page counts as on its way for this many round trips after its last piece. Most pages ask for
 /// more as soon as something arrives.
 const PAGE_LASTS: u32 = 6;
-/// The same for the first round of each epoch. It empties the queue, so that the lowest round trip
-/// is that of the link and not of the link plus our own queue.
-const DRAIN_GAIN: f64 = 0.75;
-/// The same during a call, which waits in every queue we make. These steps are smaller, because each
+/// The gain during a call, which waits in every queue we make. These steps are smaller, because each
 /// one too many can be heard.
 const CALL_GAIN: (f64, f64) = (0.6, 1.0);
 const CALL_STEP: f64 = 0.05;
@@ -52,8 +41,6 @@ const PACE_BURST: Duration = Duration::from_millis(25);
 /// How much data may go out at once during a call. The rest is spread over time, because a burst
 /// makes the call wait even while the link is not full.
 const CALL_BURST: Duration = Duration::from_millis(10);
-/// How much more pages may have on the way than large transfers.
-const PAGE_SHARE: f64 = 1.25;
 /// Least that may be on the way, even if the link seems to hold less.
 pub(super) const MIN_WINDOW: usize = 32 * 1024;
 /// The same during a call.
@@ -96,8 +83,6 @@ const LOSES_A_LOT: f64 = 0.2;
 /// Below this round trip, look for queues that other people fill. It takes a few round trips with
 /// a longer queue to find out, which pages would feel on a satellite link.
 const NEARBY: Duration = Duration::from_millis(200);
-/// Guess at the round trip before anything was acknowledged.
-pub(super) const FIRST_RTT: Duration = Duration::from_millis(600);
 
 /// What the link behind all carriers together can take.
 pub(super) struct Link {
@@ -147,8 +132,9 @@ pub(super) struct Link {
     pub(super) round_full: bool,
     /// Bytes per second of the last full rounds.
     rates: VecDeque<f64>,
-    /// Between `MIN_GAIN` and `MAX_GAIN`.
+    /// Between [`Setting::MinGain`] and [`Setting::MaxGain`].
     gain: f64,
+    tuning: Tuning,
     share: Share,
     /// A call is on, so stay out of its way.
     call: bool,
@@ -202,6 +188,7 @@ pub(super) struct Acked {
 
 impl Link {
     pub(super) fn new(now: Instant) -> Self {
+        let tuning = Tuning::default();
         Self {
             min_rtt: [None; 2],
             min_way: [None; 2],
@@ -227,7 +214,8 @@ impl Link {
             behind: Duration::ZERO,
             round_full: false,
             rates: VecDeque::new(),
-            gain: FIRST_GAIN,
+            gain: tuning.get(Setting::FirstGain),
+            tuning,
             share: Share::new(),
             call: false,
             carried_at: now,
@@ -245,6 +233,15 @@ impl Link {
         }
     }
 
+    /// Changes the numbers it works with. What is known about the link stays.
+    pub(super) fn set_tuning(&mut self, tuning: Tuning) {
+        self.tuning = tuning;
+        if !self.call {
+            self.gain = tuning.get(Setting::FirstGain);
+        }
+        self.limit = self.work_out_limit();
+    }
+
     pub(super) fn in_call(&self) -> bool {
         self.call
     }
@@ -253,7 +250,12 @@ impl Link {
         self.call = on;
         self.behind = Duration::ZERO;
         // Whatever waits in a queue now goes first.
-        self.gain = if on { DRAIN_GAIN } else { FIRST_GAIN };
+        let gain = if on {
+            Setting::DrainGain
+        } else {
+            Setting::FirstGain
+        };
+        self.gain = self.tuning.get(gain);
         self.limit = self.work_out_limit();
     }
 
@@ -535,7 +537,9 @@ impl Link {
     fn little_wait(&self, min: Duration) -> Duration {
         let rate = self.rate();
         if !self.call || rate == 0.0 {
-            return (min / 8).max(PIECE_TIME);
+            return min
+                .mul_f64(self.tuning.get(Setting::QueueSlack))
+                .max(PIECE_TIME);
         }
         // A few pieces on different carriers may meet.
         let pieces = Duration::from_secs_f64((3 * MIN_PIECE) as f64 / rate);
@@ -572,9 +576,11 @@ impl Link {
             let step = if queued { -2.0 * CALL_STEP } else { CALL_STEP };
             self.gain = (self.gain + step).clamp(CALL_GAIN.0, CALL_GAIN.1);
         } else if queued {
-            self.gain = (self.gain * 0.85).max(MIN_GAIN);
+            let cut = self.gain * self.tuning.get(Setting::GainCut);
+            self.gain = cut.max(self.tuning.get(Setting::MinGain));
         } else if self.round_full && !self.starting {
-            self.gain = (self.gain + GAIN_STEP).min(MAX_GAIN);
+            let raised = self.gain + self.tuning.get(Setting::GainStep);
+            self.gain = raised.min(self.tuning.get(Setting::MaxGain));
         }
         self.draining = false;
         if let Some(trip) = self.round_trip {
@@ -592,12 +598,14 @@ impl Link {
             .filter(|_| min < NEARBY && self.rates.len() >= 2)
         {
             let little = (min / 8).max(PIECE_TIME * 2);
+            let first = self.tuning.get(Setting::FirstGain);
+            let cut_once = first * self.tuning.get(Setting::GainCut);
             self.share.end_round(&Round {
                 now,
                 bytes: self.round_bytes,
                 rtt,
                 full: self.round_full,
-                waited: self.gain < FIRST_GAIN * 0.85 && there > min + little,
+                waited: self.gain < cut_once && there > min + little,
                 there,
                 limit: self.limit_ahead(),
             });
@@ -649,7 +657,11 @@ impl Link {
         if let Some(limit) = share {
             return limit.max(self.least());
         }
-        let gain = if self.draining { DRAIN_GAIN } else { self.gain };
+        let gain = if self.draining {
+            self.tuning.get(Setting::DrainGain)
+        } else {
+            self.gain
+        };
         let fits = self.rate() * self.answers_in().as_secs_f64();
         let limit = ((fits * gain) as usize).max(self.least());
         if self.starting || self.rates.len() < 2 {
@@ -682,7 +694,7 @@ impl Link {
         if self.starting && self.measured {
             return usize::MAX;
         }
-        let share = (self.bulk_limit() as f64 * PAGE_SHARE) as usize;
-        share.max(self.bulk_limit() + 2 * MIN_PIECE)
+        let share = self.bulk_limit() as f64 * self.tuning.get(Setting::PageShare);
+        (share as usize).max(self.bulk_limit() + 2 * MIN_PIECE)
     }
 }

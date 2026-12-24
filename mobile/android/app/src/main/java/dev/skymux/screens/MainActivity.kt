@@ -88,6 +88,7 @@ class MainActivity : Page() {
         boostSwitch.setOnCheckedChangeListener { _, on -> if (!rendering) setBoost(on) }
         onTap(R.id.settings) { open(SettingsActivity::class.java) }
         onTap(R.id.boost_row) { open(BoostActivity::class.java) }
+        onTap(R.id.fix_row) { open(FixActivity::class.java) }
         onTap(R.id.speed_row) { open(SpeedCheckActivity::class.java) }
         onTap(R.id.record_row) { open(RecordActivity::class.java) }
         onTap(R.id.express_row) { open(SavedPagesActivity::class.java) }
@@ -98,6 +99,8 @@ class MainActivity : Page() {
             AppLogBuffer.clearLastCrash(this)
             showCrash()
         }
+        onTap(R.id.share_yes) { answerSharing(true) }
+        onTap(R.id.share_no) { answerSharing(false) }
         // A rotation or a return from Recents redelivers the old intent, which has been dealt with.
         val fresh = savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
         if (fresh) handle(intent)
@@ -226,6 +229,8 @@ class MainActivity : Page() {
         )
         show(state, isOn = service.isOn || state == HomeState.SIGN_IN)
         showBoost(state, boost)
+        // Asked once, when Boost has just shown what it does.
+        findViewById<View>(R.id.share_question).show(state == HomeState.BOOST && prefs.shareLearning == null)
         onChange(state)
     }
 
@@ -358,6 +363,11 @@ class MainActivity : Page() {
                 else -> null
             },
         )
+    }
+
+    private fun answerSharing(share: Boolean) {
+        chooseSharing(share)
+        findViewById<View>(R.id.share_question).show(false)
     }
 
     private fun showCrash() =

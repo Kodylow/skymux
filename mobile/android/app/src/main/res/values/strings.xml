@@ -87,6 +87,13 @@
     <string name="crash_action">Send a report</string>
     <string name="dismiss">Dismiss</string>
 
+    <!-- Asked once on Home, when Boost first works. The switch in Settings has the same text. -->
+    <string name="share_ask">Help make SkyMux faster for everyone?</string>
+    <string name="share">Help make SkyMux faster</string>
+    <string name="share_text">While you browse with Boost, SkyMux compares two ways of sending and tells the server which was faster, and roughly how fast your network is. After a check of a slow connection, it also tells the server what was slow and whether a fix helped. Never which sites you visit or where you are.</string>
+    <string name="share_yes">Help</string>
+    <string name="share_no">No thanks</string>
+
     <!-- Asked before Android\'s own VPN prompt. Wording: store/vpn-disclosure.md -->
     <string name="consent_title">Let SkyMux handle your Wi‑Fi traffic?</string>
     <string name="consent_body">SkyMux uses Android\'s VPN permission to pass your apps\' internet traffic through SkyMux on this phone. That is how it retries slow connections.\n\nWith Boost off, SkyMux connects straight to each site and sends nothing about your browsing to us.\n\nWith Boost on, most of that traffic also goes through a relay server. Calls go straight out, unless the relay carries calls too. The relay can see which sites you connect to and how much data moves, but not what is on pages that use HTTPS, unless you open one in Express. We don\'t keep a history of the sites you visit or sell your data.</string>
@@ -258,6 +265,33 @@
     <string name="turn_on_skymux">Turn on SkyMux</string>
     <string name="seconds">%1$s s</string>
     <string name="milliseconds">%1$d ms</string>
+
+    <!-- Finding out why the internet is slow -->
+    <string name="fix">Fix slow internet</string>
+    <string name="fix_summary">Find the cause and try a fix</string>
+    <string name="fix_intro">Finds out what slows you down: the Wi‑Fi, the router, the provider or something else. Then SkyMux tries a fix and shows whether it helped. It takes about half a minute and uses up to 60 MB.</string>
+    <string name="fix_keep_open">This takes about half a minute, or longer on slow Wi‑Fi. Keep this screen open.</string>
+    <string name="fix_start">Find the cause</string>
+    <string name="fix_stop">Stop</string>
+    <string name="fix_again">Check again</string>
+    <string name="fix_failed">The check didn\'t finish. Try again.</string>
+    <string name="fix_left">The check stopped because you left this screen. Start again, and keep SkyMux open.</string>
+    <string name="fix_fine">Your connection is fine. Nothing here slows websites down.</string>
+    <string name="fix_incomplete">This Wi‑Fi blocks part of the check, so there may be causes it can\'t see.</string>
+    <string name="fix_step_listen">Timing the Wi‑Fi and the internet…</string>
+    <string name="fix_step_download">Timing downloads…</string>
+    <string name="fix_step_try">Trying a fix…</string>
+    <string name="fix_with_boost">With Boost</string>
+    <string name="fix_page_only">The test page opens in %1$s</string>
+    <string name="fix_before">Last check: %1$s without SkyMux. Now: %2$s.</string>
+    <string name="fix_boost_may_help">Boost may help with this. SkyMux couldn\'t try it here.</string>
+    <string name="fix_use_fast_names">Turn on faster lookup</string>
+    <string name="fix_wifi_delay">Delay to the router</string>
+    <string name="fix_internet_delay">Delay to the internet</string>
+    <string name="fix_busy_delay">Delay when busy</string>
+    <string name="fast_names">Faster website lookup</string>
+    <string name="fast_names_text">Without Boost, SkyMux asks Cloudflare for website addresses instead of this Wi‑Fi. Cloudflare can see which sites you open, and filters in your router are skipped.</string>
+    <string name="fast_names_private">Does nothing while Android\'s Private DNS setting names a provider. That provider keeps answering.</string>
 
     <!-- Recording the Wi-Fi -->
     <string name="record_wifi">Record this Wi‑Fi</string>

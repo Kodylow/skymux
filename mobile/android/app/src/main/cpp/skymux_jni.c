@@ -218,6 +218,20 @@ Java_dev_skymux_engine_SkyMuxBridge_networkEvent(JNIEnv *env, jobject thiz, jint
     skymux_network_event((int32_t)event);
 }
 
+JNIEXPORT void JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_useFastNames(JNIEnv *env, jobject thiz, jboolean on) {
+    (void)env;
+    (void)thiz;
+    skymux_use_fast_names(on == JNI_TRUE ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_shareLearning(JNIEnv *env, jobject thiz, jboolean share) {
+    (void)env;
+    (void)thiz;
+    skymux_share_learning(share == JNI_TRUE ? 1 : 0);
+}
+
 JNIEXPORT jint JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_useExtraNetwork(JNIEnv *env, jobject thiz, jstring options_json) {
     (void)thiz;
@@ -267,4 +281,38 @@ Java_dev_skymux_engine_SkyMuxBridge_stopRecording(JNIEnv *env, jobject thiz) {
     (void)env;
     (void)thiz;
     skymux_record_stop();
+}
+
+JNIEXPORT jstring JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_fix(JNIEnv *env, jobject thiz, jstring options_json) {
+    (void)thiz;
+    const char *options_cstr = (*env)->GetStringUTFChars(env, options_json, NULL);
+    if (!options_cstr) return NULL;
+    char *json = skymux_fix(options_cstr);
+    (*env)->ReleaseStringUTFChars(env, options_json, options_cstr);
+    if (!json) return NULL;
+    jstring out = (*env)->NewStringUTF(env, json);
+    skymux_free_string(json);
+    return out;
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_fixStep(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    return (jint)skymux_fix_step();
+}
+
+JNIEXPORT void JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_stopFixing(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    skymux_fix_stop();
+}
+
+JNIEXPORT void JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_fixTraffic(JNIEnv *env, jobject thiz, jlong received, jlong sent) {
+    (void)env;
+    (void)thiz;
+    skymux_fix_traffic((uint64_t)received, (uint64_t)sent);
 }

@@ -21,6 +21,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         qos: .userInitiated,
         attributes: .concurrent
     )
+    /// Handles choices about sharing one at a time, so that the last one wins.
+    private let sharingQueue = DispatchQueue(label: "dev.skymux.PacketTunnel.sharing", qos: .userInitiated)
     private var pathMonitor: NWPathMonitor?
     private var store: SkyMuxCredentialStore?
     private var started: Date?
@@ -29,6 +31,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private static let savedPagesDir = FileManager.default
         .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("pages", isDirectory: true).path
+
+    /// What the relay has learned about the fastest settings.
+    private static let lessonFile = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("lesson").path
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         let cfg = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration ?? [:]
@@ -96,8 +103,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         guard let completionHandler = completionHandler else { return }
         let message = String(data: messageData, encoding: .utf8).flatMap(SkyMuxProviderMessage.init(text:))
-        // A speed check takes many seconds, so it must not hold up status answers.
-        messageQueue.async {
+        let queue: DispatchQueue
+        if case .shareLearning = message {
+            queue = sharingQueue
+        } else {
+            // A speed check takes many seconds, so it must not hold up status answers.
+            queue = messageQueue
+        }
+        queue.async {
             let answer: String?
             switch message {
             case .status: answer = Self.takeString(skymux_status_json())
@@ -113,6 +126,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             case .changePackList(let json):
                 _ = skymux_pack_change(Self.savedPagesDir, json)
                 answer = Self.packList()
+            case .shareLearning(let share):
+                skymux_share_learning(share ? 1 : 0)
+                answer = "done"
             case nil: answer = nil
             }
             completionHandler(answer.map { Data($0.utf8) })
@@ -166,6 +182,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func startEngine(payload: [String: Any]) throws {
         var payload = payload
         payload["saved_pages_dir"] = Self.savedPagesDir
+        payload["lesson_file"] = Self.lessonFile
+        payload["share_learning"] = store?.sharesLearning() ?? false
         let json = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
         let rc = json.withCString { skymux_start($0) }
         guard rc == 0 else {

@@ -12,6 +12,7 @@ mod express_pages;
 mod flow_control;
 mod http_proxy_requests;
 mod lan_proxy_auth;
+mod nearest_relay;
 mod probes_ssrf;
 mod saved_pages;
 mod sealed_express;

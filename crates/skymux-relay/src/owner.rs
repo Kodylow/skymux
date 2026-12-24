@@ -13,6 +13,21 @@ pub(crate) enum Owner {
     /// A session of someone with the operator's own token or certificate, who can open as many
     /// sessions as they like. So a limit does not hold them back.
     Session(u64),
+    /// A sister relay, on behalf of its devices.
+    Sister,
+}
+
+impl Owner {
+    /// The same for everything one person does. Everyone with the operator's token counts as one.
+    /// `None` for a sister relay, which serves many people.
+    pub(crate) fn person(&self) -> Option<String> {
+        match self {
+            Self::Pass(hash) => Some(format!("pass:{hash}")),
+            Self::Device(id) => Some(format!("device:{id}")),
+            Self::Session(_) => Some("operator".to_string()),
+            Self::Sister => None,
+        }
+    }
 }
 
 /// Connections one person can have to the sealed service: four pages, as with pages that the relay

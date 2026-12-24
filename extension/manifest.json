@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "SkyMux Read Ahead",
   "version": "0.0.1",
-  "description": "Loads the page you may open next while you read, and videos only when you press play. For slow Wi-Fi, with SkyMux on.",
+  "description": "Shows a page's words first, loads your likely next page, and holds videos until you press play. For slow Wi-Fi, with SkyMux on.",
   "minimum_chrome_version": "121",
   "incognito": "not_allowed",
   "permissions": ["storage", "scripting"],

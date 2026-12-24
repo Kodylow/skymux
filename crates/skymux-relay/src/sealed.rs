@@ -130,7 +130,7 @@ pub async fn run_sealed(config: RelayConfig, attester: Arc<dyn Attester>) -> Res
 
 impl Service {
     async fn serve_all(self: Arc<Self>, listener: impl Accept, config: &RelayConfig) -> Result<()> {
-        let slots = Arc::new(Semaphore::new(config.effective_max_connections()));
+        let slots = Arc::new(Semaphore::new(config.connection_limit()));
         // Ends the connections too when the service is stopped.
         let mut connections = JoinSet::new();
         for number in 0.. {

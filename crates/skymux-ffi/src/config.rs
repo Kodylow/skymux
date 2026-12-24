@@ -1,6 +1,8 @@
 use rustls::ClientConfig;
 use serde::Deserialize;
-use skymux_client::{ClientListenConfig, SavedPages};
+use skymux_client::direct::DirectAccelerator;
+use skymux_client::doctor::PUBLIC_NAME_SERVER;
+use skymux_client::{ClientListenConfig, LearningConfig, SavedPages};
 use skymux_core::{ExtraNetwork, PoolConfig};
 use skymux_net::{build_client_tls_config, parse_spki_pin_sha256, DeviceNetwork};
 use std::net::{IpAddr, SocketAddr};
@@ -45,6 +47,10 @@ pub(crate) struct FfiConfig {
     pub(crate) control_auth_token: Option<String>,
     #[serde(default)]
     pub(crate) saved_pages_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub(crate) lesson_file: Option<PathBuf>,
+    #[serde(default)]
+    pub(crate) share_learning: bool,
 }
 
 impl Drop for FfiConfig {
@@ -106,7 +112,7 @@ pub(crate) fn parse_extra_network(json: &str) -> anyhow::Result<ExtraNetwork> {
 }
 
 pub(crate) enum Route {
-    Direct,
+    Direct(DirectAccelerator),
     /// A relay reached over `ws://` or `wss://`, with a token.
     WebSocket(PoolConfig),
     /// A relay that both sides trust by certificate.
@@ -195,6 +201,11 @@ impl FfiConfig {
             control_listen: self.control_listen.take(),
             http_falls_back: true,
             saved_pages: self.saved_pages(),
+            learning: LearningConfig {
+                file: self.lesson_file.take(),
+                share: self.share_learning,
+                ..LearningConfig::default()
+            },
             control_auth_token: self
                 .control_auth_token
                 .take()
@@ -203,8 +214,11 @@ impl FfiConfig {
             ..ClientListenConfig::default()
         };
         if self.is_direct() {
+            let accel = DirectAccelerator::with_name_server(PUBLIC_NAME_SERVER);
+            // Until the app says that nothing speaks against it on this network.
+            accel.use_public_names(false);
             return Ok(StartPlan {
-                route: Route::Direct,
+                route: Route::Direct(accel),
                 listen,
             });
         }
@@ -238,6 +252,7 @@ impl FfiConfig {
             auth_token: self.auth_token.take(),
             allow_insecure_ws: self.allow_insecure_ws,
             relay_spki_pin_sha256: self.relay_spki_pin_sha256.take(),
+            sister_of: None,
             relay_addr_file: self
                 .saved_pages_dir
                 .as_ref()
