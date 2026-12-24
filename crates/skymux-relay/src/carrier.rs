@@ -192,9 +192,9 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
 
         tokio::spawn(async move {
             let _conn_permit = conn_permit;
-            let tune = tune_tcp_stream(&tcp, config.mss);
+            let tune = tune_tcp_stream(&tcp);
             if !config.zero_knowledge {
-                debug!(%peer, cc = %tune.congestion_control, mss = tune.mss_applied, "carrier TCP accepted");
+                debug!(%peer, cc = %tune.congestion_control, "carrier TCP accepted");
             }
             let accepted = tokio::select! {
                 accepted = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)) => accepted,

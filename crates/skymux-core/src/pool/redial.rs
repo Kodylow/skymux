@@ -24,8 +24,9 @@ const BACKOFF_FLOOR_REPEATED: Duration = Duration::from_secs(1);
 /// Only this many slots react to waiting pages, so demand cannot flood a relay that is down.
 const DEMAND_DIALERS: usize = 2;
 /// Slots that dial first. The rest wait for the relay to accept one of them, because
-/// the relay blocks an address after a handful of rejected dials.
-const LEADERS: usize = 2;
+/// the relay blocks a pass at an address after 5 rejected dials. Several, because on a bad link one
+/// lost packet delays a dial by seconds.
+const LEADERS: usize = 4;
 /// How long the other slots wait for the leaders before dialing anyway.
 const LEADER_HEAD_START: Duration = Duration::from_secs(5);
 /// Waits between dials after the relay rejects the pass. Only one slot dials, and the
@@ -58,7 +59,7 @@ impl CarrierPool {
                 Some(link) => Ok(link),
                 None => {
                     network.borrow_and_update();
-                    if idx > LEADERS && !self.accepted.load(Ordering::Relaxed) {
+                    if idx > LEADERS && !self.was_accepted.load(Ordering::Relaxed) {
                         self.wait_for_leaders().await;
                     }
                     if self.last_failure.is_rejected() {
@@ -71,7 +72,7 @@ impl CarrierPool {
                         if self.network_of(idx) == Network::Main {
                             self.activity.wait_online().await;
                         }
-                        self.dial_link(self.network_of(idx)).await
+                        self.dial_link(idx).await
                     };
                     tokio::select! {
                         res = dial => res,
@@ -179,7 +180,7 @@ impl CarrierPool {
                 continue;
             }
             let mut network = self.epoch_of(idx);
-            let dialing = self.dial_link(self.network_of(idx));
+            let dialing = self.dial_link(idx);
             tokio::pin!(dialing);
             let spare = tokio::select! {
                 res = &mut serving => {

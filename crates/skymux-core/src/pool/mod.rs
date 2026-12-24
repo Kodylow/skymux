@@ -7,6 +7,7 @@ mod extra;
 mod failure;
 mod io;
 mod open;
+mod packets;
 mod power;
 mod redial;
 mod report;
