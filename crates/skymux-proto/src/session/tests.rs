@@ -1,4 +1,4 @@
-use super::link::FIRST_WINDOW;
+use super::link::{FIRST_WINDOW, START_PIECE};
 use super::schedule::EAGER_BYTES;
 use super::schedule::PAGE_LEVELS;
 use super::schedule::PROBE_PIECES;
@@ -430,18 +430,43 @@ async fn connections_that_accept_everything_still_share_a_page() {
     let mut writers = Vec::new();
     for lane in 0..8 {
         let outbox = outbox.clone();
-        writers.push(tokio::spawn(
-            async move { all_from(&outbox, lane).await.len() },
-        ));
+        writers.push(tokio::spawn(async move {
+            let frames = all_from(&outbox, lane).await;
+            frames.iter().map(|f| f.payload.len()).sum::<usize>()
+        }));
     }
     let mut used = 0;
     for writer in writers {
-        let pieces = writer.await.unwrap();
+        let bytes = writer.await.unwrap();
         // A quarter of the 80 KB a page may have on the way, and the piece that crosses it.
-        assert!(pieces <= 6, "{pieces} on one connection");
-        used += usize::from(pieces > 0);
+        assert!(bytes <= 28 * 1024, "{bytes} bytes on one connection");
+        used += usize::from(bytes > 0);
     }
     assert!(used >= 4, "only {used} connections used");
+}
+
+/// BBR lets an idle connection send one packet every 20 ms, however much it accepts at once. A reply
+/// left to one connection would take a third of a second longer than the link needs.
+#[tokio::test(start_paused = true)]
+async fn start_of_a_reply_is_split_evenly_between_idle_connections() {
+    let outbox = Outbox::new(1 << 24, true);
+    (0..8).for_each(|lane| outbox.open_lane(lane, Network::Main));
+    let mut writers = Vec::new();
+    for lane in 0..8 {
+        let outbox = outbox.clone();
+        writers.push(tokio::spawn(async move {
+            let frames = all_from(&outbox, lane).await;
+            frames.iter().map(|f| f.payload.len()).sum::<usize>()
+        }));
+    }
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let reply = outbox.stream(1, 1 << 24, None);
+    reply.write(body(24_000).into()).unwrap();
+    for writer in writers {
+        let bytes = writer.await.unwrap();
+        // An eighth is 3 KB. The first two pieces go out twice.
+        assert!(bytes <= 3 * START_PIECE, "{bytes} bytes on one connection");
+    }
 }
 
 #[tokio::test(start_paused = true)]
