@@ -17,7 +17,29 @@ Smart Queues. Turn it on there and you're done.
 
 ## What it gains
 
-RESULTS
+Each cell is without / with SkyMux Home. One device uploads or downloads as fast as it can, while a second
+is in a call and a third opens a page.
+
+| Internet line | Meanwhile | Slowest calls, delay | Page finished | Large transfers |
+| --- | --- | --- | --- | --- |
+| Fiber or fast cable, 200/20 Mbps | upload | 214 / 35 ms | 3.2 / 0.6 s | 19 / 17 Mbps |
+| The same | download | 211 / 36 ms | 3.0 / 0.7 s | 189 / 154 Mbps |
+| Cable, 150/10 Mbps | both | 519 / 49 ms | 8.5 / 0.8 s | down 91 / 112, up 7.8 / 6.5 Mbps |
+| DSL, 25/5 Mbps | both | 888 / 67 ms | 11.9 / 2.6 s | down 21 / 16, up 4.3 / 3.8 Mbps |
+| 5G home internet, about 100/12 Mbps | upload | 1318 / 77 ms | 11.7 / 1.0 s | 11.8 / 8.2 Mbps |
+| The same | download | 726 / 85 ms | 6.1 / 1.5 s | 92 / 49 Mbps |
+| Hotel, 8/3 Mbps, on a travel router | both | 949 / 102 ms | 24.3 / 7.4 s | down 6.6 / 3.7, up 2.8 / 2.4 Mbps |
+| Fiber, nothing else going on | | 23 / 23 ms | 0.4 / 0.4 s | |
+
+"Slowest calls" is the round trip that 95% of a call's packets stay under. The real cost is in the last
+column: large transfers slow down, most of all on 5G home internet, whose speed changes all the time.
+
+A router set up by hand with the line's true speed did about as well on the steady lines. On the 5G line
+it did worse, with 280 and 204 ms, because no single number is right there.
+
+These are simulations: five devices, a Linux router in a virtual machine and an internet line with a
+long queue, medians of 3 runs, on 24 December 2026. No real home has tried it yet.
+[How it was tested](benchmarks.md#skymux-home).
 
 ## Set it up
 
