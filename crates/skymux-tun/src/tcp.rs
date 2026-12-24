@@ -7,7 +7,7 @@ use smoltcp::phy::{self, Checksum, Device, DeviceCapabilities, Medium};
 use smoltcp::socket::tcp::{Socket, SocketBuffer, State};
 use smoltcp::time::{Duration as SmolDuration, Instant as SmolInstant};
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpEndpoint, Ipv4Address};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::{self, ErrorKind};
 use std::net::SocketAddrV4;
 use std::pin::Pin;
@@ -82,15 +82,51 @@ impl Device for Queues {
     }
 }
 
+/// The app's address and the address it connected to.
+type Pair = (SocketAddrV4, SocketAddrV4);
+type Id = u64;
+
+enum Phase {
+    /// The handshake is in progress.
+    Opening,
+    Open,
+    /// The stream is gone, but the last packets are still being exchanged.
+    Closing(Instant),
+}
+
+/// One connection. smoltcp looks through a whole socket set for every packet and every poll, so
+/// each connection has a set of its own. That keeps the work the same however many are open.
+struct Entry {
+    sockets: SocketSet<'static>,
+    handle: SocketHandle,
+    pair: Pair,
+    phase: Phase,
+    /// Its place in `Inner::timers`.
+    timer: Option<SmolInstant>,
+    /// It is already in `Inner::ready`.
+    ready: bool,
+}
+
+impl Entry {
+    fn socket(&mut self) -> &mut Socket<'static> {
+        self.sockets.get_mut(self.handle)
+    }
+
+    fn state(&self) -> State {
+        self.sockets.get::<Socket>(self.handle).state()
+    }
+}
+
 struct Inner {
     interface: Interface,
-    sockets: SocketSet<'static>,
     queues: Queues,
-    /// Handshakes in progress.
-    opening: Vec<(SocketHandle, SocketAddrV4)>,
-    /// Connections whose stream is gone but whose last packets are still being exchanged.
-    closing: Vec<(SocketHandle, Instant)>,
-    connections: usize,
+    entries: HashMap<Id, Entry>,
+    by_pair: HashMap<Pair, Id>,
+    next_id: Id,
+    /// Connections that a packet or a stream has touched since the last poll.
+    ready: Vec<Id>,
+    /// When each waiting connection needs a poll without being touched.
+    timers: BTreeSet<(SmolInstant, Id)>,
     started: Instant,
 }
 
@@ -106,25 +142,39 @@ impl Inner {
         SmolInstant::from_micros(self.started.elapsed().as_micros() as i64)
     }
 
-    fn socket(&mut self, handle: SocketHandle) -> &mut Socket<'static> {
-        self.sockets.get_mut(handle)
+    fn touch(&mut self, id: Id) {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        if !std::mem::replace(&mut entry.ready, true) {
+            self.ready.push(id);
+        }
     }
 
-    fn remove(&mut self, handle: SocketHandle) {
-        self.sockets.remove(handle);
-        self.connections -= 1;
+    fn remove(&mut self, id: Id) {
+        let Some(entry) = self.entries.remove(&id) else {
+            return;
+        };
+        if let Some(at) = entry.timer {
+            self.timers.remove(&(at, id));
+        }
+        // The app may have used the same port for a newer connection.
+        if self.by_pair.get(&entry.pair) == Some(&id) {
+            self.by_pair.remove(&entry.pair);
+        }
     }
 
-    fn is_known(&self, app: SocketAddrV4, destination: SocketAddrV4) -> bool {
-        let (app, destination) = (endpoint(app), endpoint(destination));
-        self.sockets.iter().any(|(_, socket)| {
-            let smoltcp::socket::Socket::Tcp(socket) = socket;
-            socket.remote_endpoint() == Some(app) && socket.local_endpoint() == Some(destination)
-        })
+    /// The connection a packet belongs to. One that is over no longer owns its addresses, even
+    /// if its stream is still open.
+    fn find(&self, pair: Pair) -> Option<Id> {
+        let id = *self.by_pair.get(&pair)?;
+        let entry = self.entries.get(&id)?;
+        let socket = entry.sockets.get::<Socket>(entry.handle);
+        socket.remote_endpoint().is_some().then_some(id)
     }
 
-    fn listen(&mut self, destination: SocketAddrV4) -> Option<SocketHandle> {
-        if self.connections >= MAX_CONNECTIONS {
+    fn listen(&mut self, pair: Pair) -> Option<Id> {
+        if self.entries.len() >= MAX_CONNECTIONS {
             return None;
         }
         let mut socket = Socket::new(
@@ -135,9 +185,67 @@ impl Inner {
         // Packets are handled in batches, which already groups acknowledgements.
         socket.set_ack_delay(None);
         socket.set_timeout(Some(DEAD_APP));
-        socket.listen(endpoint(destination)).ok()?;
-        self.connections += 1;
-        Some(self.sockets.add(socket))
+        socket.listen(endpoint(pair.1)).ok()?;
+        let mut sockets = SocketSet::new(Vec::with_capacity(1));
+        let handle = sockets.add(socket);
+        let id = self.next_id;
+        self.next_id += 1;
+        self.entries.insert(
+            id,
+            Entry {
+                sockets,
+                handle,
+                pair,
+                phase: Phase::Opening,
+                timer: None,
+                ready: false,
+            },
+        );
+        self.by_pair.insert(pair, id);
+        Some(id)
+    }
+
+    /// Send what one connection has to send, run its timers and note when it is next due.
+    fn poll_one(&mut self, id: Id, now: SmolInstant) {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        entry.ready = false;
+        if let Phase::Closing(since) = entry.phase {
+            let socket = entry.socket();
+            // The app is still sending to a connection nobody reads, or never closes it.
+            if socket.can_recv()
+                || (socket.state() == State::FinWait2 && since.elapsed() >= CLOSE_WAIT)
+            {
+                socket.abort();
+            }
+        }
+        self.interface
+            .poll(now, &mut self.queues, &mut entry.sockets);
+
+        let state = entry.state();
+        if !matches!(entry.phase, Phase::Open) && matches!(state, State::Closed | State::TimeWait) {
+            self.remove(id);
+            return;
+        }
+        let mut due = self
+            .interface
+            .poll_delay(now, &entry.sockets)
+            .map(|delay| now + delay);
+        if let (Phase::Closing(since), State::FinWait2) = (&entry.phase, state) {
+            let left = CLOSE_WAIT.saturating_sub(since.elapsed());
+            let end = now + SmolDuration::from_micros(left.as_micros() as u64);
+            due = Some(due.map_or(end, |due| due.min(end)));
+        }
+        let before = std::mem::replace(&mut entry.timer, due);
+        if before != due {
+            if let Some(at) = before {
+                self.timers.remove(&(at, id));
+            }
+            if let Some(at) = due {
+                self.timers.insert((at, id));
+            }
+        }
     }
 }
 
@@ -165,11 +273,12 @@ impl TcpStack {
         Arc::new(Self {
             inner: Mutex::new(Inner {
                 interface,
-                sockets: SocketSet::new(Vec::new()),
                 queues,
-                opening: Vec::new(),
-                closing: Vec::new(),
-                connections: 0,
+                entries: HashMap::new(),
+                by_pair: HashMap::new(),
+                next_id: 0,
+                ready: Vec::new(),
+                timers: BTreeSet::new(),
                 started: Instant::now(),
             }),
             work: Notify::new(),
@@ -188,44 +297,49 @@ impl TcpStack {
         accept: bool,
     ) -> Option<NewConnection> {
         let ip = Ipv4::parse(&packet)?;
-        let (app, destination) = ip.endpoints()?;
+        let pair = ip.endpoints()?;
         let opens = ip.opens_connection();
         let mut guard = self.lock();
         let inner = &mut *guard;
-        let listener = if opens && accept && !inner.is_known(app, destination) {
-            inner.listen(destination)
-        } else {
-            None
+        let id = match inner.find(pair) {
+            None if opens && accept => inner.listen(pair),
+            known => known,
         };
         inner.queues.incoming = Some(packet);
         let now = inner.now();
+        let Some(id) = id else {
+            // With no socket to take it, the stack answers that the connection is refused.
+            let mut nobody = SocketSet::new(Vec::new());
+            inner
+                .interface
+                .poll_ingress_single(now, &mut inner.queues, &mut nobody);
+            return None;
+        };
+        inner.touch(id);
+        let entry = inner.entries.get_mut(&id)?;
         inner
             .interface
-            .poll_ingress_single(now, &mut inner.queues, &mut inner.sockets);
-        if let Some(handle) = listener {
-            if inner.socket(handle).state() == State::SynReceived {
-                inner.opening.push((handle, destination));
-            } else {
-                inner.remove(handle);
-            }
+            .poll_ingress_single(now, &mut inner.queues, &mut entry.sockets);
+        if !matches!(entry.phase, Phase::Opening) {
+            return None;
         }
-        // Only the packet that finishes a handshake can turn one into a connection.
-        let done = inner.opening.iter().position(|(handle, to)| {
-            *to == destination
-                && matches!(
-                    inner.sockets.get::<Socket>(*handle).state(),
-                    State::Established | State::CloseWait
-                )
-        })?;
-        let (handle, destination) = inner.opening.swap_remove(done);
+        match entry.state() {
+            // The packet that finishes the handshake turns it into a connection.
+            State::Established | State::CloseWait => entry.phase = Phase::Open,
+            State::Listen => {
+                inner.remove(id);
+                return None;
+            }
+            _ => return None,
+        }
         drop(guard);
         Some(NewConnection {
             stream: TunStream(Arc::new(Connection {
                 stack: self.clone(),
-                handle,
+                id,
                 finished: AtomicBool::new(false),
             })),
-            destination,
+            destination: pair.1,
         })
     }
 
@@ -234,82 +348,65 @@ impl TcpStack {
     pub(crate) fn poll(&self, out: &mut VecDeque<Vec<u8>>) -> Option<Duration> {
         let mut guard = self.lock();
         let inner = &mut *guard;
-        for (handle, since) in &inner.closing {
-            let socket = inner.sockets.get_mut::<Socket>(*handle);
-            // The app is still sending to a connection nobody reads, or never closes it.
-            if socket.can_recv()
-                || (socket.state() == State::FinWait2 && since.elapsed() >= CLOSE_WAIT)
-            {
-                socket.abort();
-            }
-        }
         let now = inner.now();
-        inner
-            .interface
-            .poll(now, &mut inner.queues, &mut inner.sockets);
-        out.append(&mut inner.queues.outgoing);
-
-        let mut gone = Vec::new();
-        let sockets = &inner.sockets;
-        let is_over = |handle: SocketHandle| {
-            matches!(
-                sockets.get::<Socket>(handle).state(),
-                State::Closed | State::TimeWait
-            )
-        };
-        inner.closing.retain(|(handle, _)| {
-            let over = is_over(*handle);
-            gone.extend(over.then_some(*handle));
-            !over
-        });
-        inner.opening.retain(|(handle, _)| {
-            let over = is_over(*handle);
-            gone.extend(over.then_some(*handle));
-            !over
-        });
-        for handle in gone {
-            inner.remove(handle);
+        // Collected first, so a connection that is due again at once waits for the next call.
+        let mut due = std::mem::take(&mut inner.ready);
+        while let Some(&(at, id)) = inner.timers.first() {
+            if at > now {
+                break;
+            }
+            inner.timers.pop_first();
+            if let Some(entry) = inner.entries.get_mut(&id) {
+                entry.timer = None;
+            }
+            due.push(id);
         }
-
-        let timer = inner
-            .interface
-            .poll_delay(now, &inner.sockets)
-            .map(|delay| Duration::from_micros(delay.total_micros()));
-        let closing = inner
-            .closing
-            .iter()
-            .filter(|(handle, _)| inner.sockets.get::<Socket>(*handle).state() == State::FinWait2)
-            .map(|(_, since)| CLOSE_WAIT.saturating_sub(since.elapsed()))
-            .min();
+        for id in due {
+            inner.poll_one(id, now);
+        }
+        out.append(&mut inner.queues.outgoing);
         // Everything due now has just been done, so waiting a moment can't stall anything.
-        [timer, closing]
-            .into_iter()
-            .flatten()
-            .min()
-            .map(|delay| delay.max(Duration::from_millis(1)))
+        let (at, _) = inner.timers.first()?;
+        let delay = Duration::from_micros((*at - now).total_micros());
+        Some(delay.max(Duration::from_millis(1)))
     }
 }
 
 struct Connection {
     stack: Arc<TcpStack>,
-    handle: SocketHandle,
+    id: Id,
     /// The stream was closed in an orderly way, not abandoned.
     finished: AtomicBool,
 }
 
 impl Connection {
-    fn with_socket<R>(&self, f: impl FnOnce(&mut Socket<'static>) -> R) -> R {
-        f(self.stack.lock().socket(self.handle))
+    /// Use the socket. `f` also says whether that left the stack something to do.
+    fn with_socket<R>(&self, f: impl FnOnce(&mut Socket<'static>) -> (R, bool)) -> R {
+        let mut inner = self.stack.lock();
+        let entry = inner
+            .entries
+            .get_mut(&self.id)
+            .expect("a connection stays until its stream is dropped");
+        let (result, work) = f(entry.socket());
+        if work {
+            inner.touch(self.id);
+            drop(inner);
+            self.stack.work.notify_one();
+        }
+        result
     }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
         let mut inner = self.stack.lock();
-        if !*self.finished.get_mut() {
-            inner.socket(self.handle).abort();
+        if let Some(entry) = inner.entries.get_mut(&self.id) {
+            if !*self.finished.get_mut() {
+                entry.socket().abort();
+            }
+            entry.phase = Phase::Closing(Instant::now());
         }
-        inner.closing.push((self.handle, Instant::now()));
+        inner.touch(self.id);
         drop(inner);
         self.stack.work.notify_one();
     }
@@ -330,8 +427,7 @@ impl AppStream for TunStream {
     }
 
     fn reset(_: TunReader, writer: TunWriter) {
-        writer.0.with_socket(Socket::abort);
-        writer.0.stack.work.notify_one();
+        writer.0.with_socket(|socket| (socket.abort(), true));
     }
 }
 
@@ -341,27 +437,23 @@ impl AsyncRead for TunReader {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let ready = self.0.with_socket(|socket| {
+        self.0.with_socket(|socket| {
             if socket.can_recv() {
                 let room = buf.initialize_unfilled();
                 let read = socket.recv_slice(room).unwrap_or(0);
                 buf.advance(read);
-                return Poll::Ready(Ok(true));
+                // The app may be waiting to hear that there is room again.
+                return (Poll::Ready(Ok(())), true);
             }
             if socket.may_recv() {
                 socket.register_recv_waker(cx.waker());
-                return Poll::Pending;
+                return (Poll::Pending, false);
             }
-            match socket.recv(|_| (0, ())) {
-                Err(smoltcp::socket::tcp::RecvError::Finished) => Poll::Ready(Ok(false)),
-                _ => Poll::Ready(Err(ErrorKind::ConnectionReset.into())),
-            }
-        });
-        ready.map_ok(|took_data| {
-            if took_data {
-                // The app may be waiting to hear that there is room again.
-                self.0.stack.work.notify_one();
-            }
+            let end = match socket.recv(|_| (0, ())) {
+                Err(smoltcp::socket::tcp::RecvError::Finished) => Ok(()),
+                _ => Err(ErrorKind::ConnectionReset.into()),
+            };
+            (Poll::Ready(end), false)
         })
     }
 }
@@ -372,20 +464,16 @@ impl AsyncWrite for TunWriter {
         cx: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let ready = self.0.with_socket(|socket| {
+        self.0.with_socket(|socket| {
             if !socket.may_send() {
-                return Poll::Ready(Err(ErrorKind::BrokenPipe.into()));
+                return (Poll::Ready(Err(ErrorKind::BrokenPipe.into())), false);
             }
             if !socket.can_send() {
                 socket.register_send_waker(cx.waker());
-                return Poll::Pending;
+                return (Poll::Pending, false);
             }
-            Poll::Ready(Ok(socket.send_slice(data).unwrap_or(0)))
-        });
-        if ready.is_ready() {
-            self.0.stack.work.notify_one();
-        }
-        ready
+            (Poll::Ready(Ok(socket.send_slice(data).unwrap_or(0))), true)
+        })
     }
 
     fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -393,9 +481,8 @@ impl AsyncWrite for TunWriter {
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.0.with_socket(Socket::close);
         self.0.finished.store(true, Ordering::Relaxed);
-        self.0.stack.work.notify_one();
+        self.0.with_socket(|socket| (socket.close(), true));
         Poll::Ready(Ok(()))
     }
 }
