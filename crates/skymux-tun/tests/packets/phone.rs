@@ -7,7 +7,7 @@ use skymux_net::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, EgressPolicy,
 };
 use skymux_relay::{run_relay, RelayConfig};
-use skymux_tun::{Tun, TunConfig, DNS_SERVER};
+use skymux_tun::{Names, Tun, TunConfig, DNS_SERVER};
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{ChecksumCapabilities, Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp::{RecvError, Socket, SocketBuffer};
@@ -216,6 +216,7 @@ impl Kernel {
 pub struct Phone {
     kernel: Arc<Mutex<Kernel>>,
     next_port: u16,
+    names: Names,
     _tun: Tun,
 }
 
@@ -225,12 +226,17 @@ fn traffic(relay: Option<Arc<CarrierPool>>) -> Arc<AppTraffic> {
 }
 
 /// Start the engine on one end of a socket pair and return the other.
-fn start_tun(relay: Option<Arc<CarrierPool>>, dns: Vec<IpAddr>) -> (Tun, UnixDatagram) {
+fn start_tun(
+    relay: Option<Arc<CarrierPool>>,
+    dns: Vec<IpAddr>,
+    names: Names,
+) -> (Tun, UnixDatagram) {
     let (engine, phone) = UnixDatagram::pair().unwrap();
     phone.set_nonblocking(true).unwrap();
     let config = TunConfig {
         mtu: MTU,
         dns_servers: dns,
+        names,
     };
     let tun = Tun::start(OwnedFd::from(engine), config, traffic(relay)).unwrap();
     (tun, phone)
@@ -246,7 +252,8 @@ impl Phone {
     }
 
     fn start(relay: Option<Arc<CarrierPool>>) -> Self {
-        let (tun, link) = start_tun(relay, Vec::new());
+        let names = Names::default();
+        let (tun, link) = start_tun(relay, Vec::new(), names.clone());
         let mut config = Config::new(HardwareAddress::Ip);
         config.random_seed = 7;
         let mut interface = Interface::new(config, &mut Link(&link), SmolInstant::ZERO);
@@ -274,8 +281,16 @@ impl Phone {
         Self {
             kernel,
             next_port: 20_000,
+            names,
             _tun: tun,
         }
+    }
+
+    /// Replace the engine and its interface, as when someone turns on Boost.
+    pub fn restart_engine(&mut self, relay: Option<Arc<CarrierPool>>) {
+        let (tun, link) = start_tun(relay, Vec::new(), self.names.clone());
+        self.kernel.lock().unwrap().link = link;
+        self._tun = tun;
     }
 
     /// Look a name up as the engine's first, and return the placeholder it is known to give.
@@ -412,7 +427,7 @@ pub enum Answer {
 
 impl RawPhone {
     pub fn start(relay: Option<Arc<CarrierPool>>, dns: Vec<IpAddr>) -> Self {
-        let (tun, link) = start_tun(relay, dns);
+        let (tun, link) = start_tun(relay, dns, Names::default());
         let link = tokio::net::UnixDatagram::from_std(link).unwrap();
         Self { link, _tun: tun }
     }

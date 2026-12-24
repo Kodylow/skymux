@@ -12,6 +12,7 @@ use bytes::Bytes;
 use rustls::ServerConfig;
 use skymux_net::{tune_tcp_stream, HostCongestionControl};
 use skymux_proto::express::SEALED_HOST;
+use skymux_proto::learning::Note;
 use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, PROTO_MAGIC};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -160,7 +161,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
     let max_connections = config.effective_max_connections();
     let conn_sem = Arc::new(Semaphore::new(max_connections));
     let handshakes = Arc::new(Handshakes::default());
-    let sessions = Arc::new(Sessions::new(&config).await?);
+    let sessions = Arc::new(Sessions::new(&config, None).await?);
     let config = Arc::new(config);
 
     info!(
@@ -332,6 +333,13 @@ where
                 }
                 FrameType::LaneClosed => outbox.lane_closed(frame.stream_id, frame.offset),
                 FrameType::LaneStalled => outbox.lane_stalled(frame.stream_id, frame.offset),
+                FrameType::Tune => outbox.tuned(&frame),
+                FrameType::Note => {
+                    let note = Note::parse(&frame.payload);
+                    if let (Some(app), Some(note)) = (&sessions.app, note) {
+                        app.learn(&owner.person(), note);
+                    }
+                }
                 FrameType::Call => outbox.call_changed(frame.offset),
                 FrameType::WindowUpdate => {
                     if let Some(stream) = session.get(frame.stream_id) {

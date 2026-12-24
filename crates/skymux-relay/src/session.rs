@@ -3,12 +3,14 @@
 //! A stream lives as long as its device, not as long as any carrier. When all carriers are gone it
 //! waits a while for the device to come back.
 
+use crate::app::App;
 use crate::calls::{CallServer, OpenPath};
 use crate::config::RelayConfig;
 use crate::owner::{Owner, SealedStreams};
+use bytes::Bytes;
 use skymux_proto::flow::RecvHalf;
 use skymux_proto::session::{Outbox, SendHalf};
-use skymux_proto::{Frame, Join, Network, DEFAULT_STREAM_WINDOW};
+use skymux_proto::{Frame, FrameType, Join, Network, DEFAULT_STREAM_WINDOW};
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -114,6 +116,13 @@ impl Session {
         }
     }
 
+    /// Tells the device what the relay has learned.
+    pub(crate) fn teach(&self, lesson: Bytes) {
+        if !lesson.is_empty() {
+            self.outbox.send(Frame::new(FrameType::Lesson, 0, lesson));
+        }
+    }
+
     pub(crate) fn get(&self, sid: u32) -> Option<Arc<RelayStream>> {
         self.lock().live.get(&sid).map(|l| l.stream.clone())
     }
@@ -192,10 +201,14 @@ pub(crate) struct Sessions {
     by_id: Mutex<HashMap<[u8; 16], Arc<Session>>>,
     pub(crate) sealed: SealedStreams,
     pub(crate) calls: Option<Arc<CallServer>>,
+    pub(crate) app: Option<Arc<dyn App>>,
 }
 
 impl Sessions {
-    pub(crate) async fn new(config: &RelayConfig) -> anyhow::Result<Self> {
+    pub(crate) async fn new(
+        config: &RelayConfig,
+        app: Option<Arc<dyn App>>,
+    ) -> anyhow::Result<Self> {
         let calls = match &config.calls_listen {
             Some(addr) => {
                 let own = config.public_address.as_deref();
@@ -205,12 +218,26 @@ impl Sessions {
         };
         Ok(Self {
             calls,
+            app,
             ..Self::default()
         })
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<[u8; 16], Arc<Session>>> {
         self.by_id.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Tells every device what the app learns from now on. Returns when it never will again.
+    pub(crate) async fn teach_all(&self) {
+        let Some(mut lessons) = self.app.as_ref().and_then(|app| app.lessons()) else {
+            return;
+        };
+        while lessons.changed().await.is_ok() {
+            let lesson = lessons.borrow_and_update().clone();
+            for session in self.lock().values() {
+                session.teach(lesson.clone());
+            }
+        }
     }
 
     /// Adds a carrier to the session it names. Returns `None` if the device knew that session but
@@ -226,7 +253,13 @@ impl Sessions {
         }
         let session = sessions
             .entry(join.session)
-            .or_insert_with(|| Session::new(config))
+            .or_insert_with(|| {
+                let session = Session::new(config);
+                if let Some(lessons) = self.app.as_ref().and_then(|app| app.lessons()) {
+                    session.teach(lessons.borrow().clone());
+                }
+                session
+            })
             .clone();
         let carriers = {
             let mut streams = session.lock();

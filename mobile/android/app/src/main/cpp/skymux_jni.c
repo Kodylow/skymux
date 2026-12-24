@@ -154,6 +154,11 @@ static jint with_folder(JNIEnv *env, jstring dir, jstring text,
     return rc;
 }
 
+/* Everything that someone asked for, in one file. */
+static int32_t send_all_pages(const char *dir, const char *path) {
+    return skymux_send_pages(dir, NULL, path);
+}
+
 JNIEXPORT jint JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_isPageSaved(JNIEnv *env, jobject thiz, jstring dir, jstring url) {
     (void)thiz;
@@ -172,11 +177,52 @@ Java_dev_skymux_engine_SkyMuxBridge_removeSavedPage(JNIEnv *env, jobject thiz, j
     return with_folder(env, dir, url, skymux_remove_saved_page);
 }
 
+JNIEXPORT jint JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_sendPages(JNIEnv *env, jobject thiz, jstring dir, jstring url, jstring path) {
+    (void)thiz;
+    if (!url) return with_folder(env, dir, path, send_all_pages);
+    jint rc = -1;
+    const char *c_dir = (*env)->GetStringUTFChars(env, dir, NULL);
+    const char *c_url = c_dir ? (*env)->GetStringUTFChars(env, url, NULL) : NULL;
+    const char *c_path = c_url ? (*env)->GetStringUTFChars(env, path, NULL) : NULL;
+    if (c_path) {
+        rc = (jint)skymux_send_pages(c_dir, c_url, c_path);
+        (*env)->ReleaseStringUTFChars(env, path, c_path);
+    }
+    if (c_url) (*env)->ReleaseStringUTFChars(env, url, c_url);
+    if (c_dir) (*env)->ReleaseStringUTFChars(env, dir, c_dir);
+    return rc;
+}
+
+JNIEXPORT jstring JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_receivePages(JNIEnv *env, jobject thiz, jstring dir, jstring path) {
+    (void)thiz;
+    char *json = NULL;
+    const char *c_dir = (*env)->GetStringUTFChars(env, dir, NULL);
+    const char *c_path = c_dir ? (*env)->GetStringUTFChars(env, path, NULL) : NULL;
+    if (c_path) {
+        json = skymux_receive_pages(c_dir, c_path);
+        (*env)->ReleaseStringUTFChars(env, path, c_path);
+    }
+    if (c_dir) (*env)->ReleaseStringUTFChars(env, dir, c_dir);
+    if (!json) return NULL;
+    jstring out = (*env)->NewStringUTF(env, json);
+    skymux_free_string(json);
+    return out;
+}
+
 JNIEXPORT void JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_networkEvent(JNIEnv *env, jobject thiz, jint event) {
     (void)env;
     (void)thiz;
     skymux_network_event((int32_t)event);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_shareLearning(JNIEnv *env, jobject thiz, jboolean share) {
+    (void)env;
+    (void)thiz;
+    skymux_share_learning(share == JNI_TRUE ? 1 : 0);
 }
 
 JNIEXPORT jint JNICALL

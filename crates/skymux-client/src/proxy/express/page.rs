@@ -16,13 +16,28 @@ use url::Url;
 /// that this proxy fetches for it. Its forms can only ask this proxy for a search. `host` is the
 /// proxy's own address as the browser knows it.
 pub(super) fn page_head(host: &str) -> String {
+    head(
+        &format!("img-src data: http://{host}/picture; form-action http://{host}/find"),
+        "allow-forms allow-top-navigation-by-user-activation",
+    )
+}
+
+/// For a copy that anyone could have written. Its forms go nowhere, because one could ask for a
+/// password.
+pub(super) fn unchecked_head() -> String {
+    head(
+        "img-src data:; form-action 'none'",
+        "allow-top-navigation-by-user-activation",
+    )
+}
+
+fn head(sources: &str, sandbox: &str) -> String {
     format!(
         "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\n\
          Content-Type: text/html; charset=utf-8\r\n\
-         Content-Security-Policy: default-src 'none'; img-src data: http://{host}/picture; \
-         style-src 'unsafe-inline'; \
-         form-action http://{host}/find; base-uri 'none'; frame-ancestors 'none'; \
-         sandbox allow-forms allow-top-navigation-by-user-activation\r\n\
+         Content-Security-Policy: default-src 'none'; {sources}; \
+         style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; \
+         sandbox {sandbox}\r\n\
          Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
     )
 }
@@ -82,6 +97,9 @@ pub(super) fn live_bar(url: &Url, can_save: bool) -> String {
 }
 
 pub(super) fn saved_bar(url: &Url, info: &SavedPage) -> String {
+    if info.is_unchecked {
+        return bar(url, "From another device. Nobody has checked it.", "");
+    }
     let age = describe_age(info.age());
     bar(url, &format!("Saved {age}, without your sign-in."), "")
 }

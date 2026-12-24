@@ -68,6 +68,7 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientLi
             accel_listen,
             control_listen: Some(shared(&args.control_listen)),
             saved_pages: saved::pages(),
+            learning: saved::learning(),
             express_loader,
             proxy_auth,
             lan_share: sharing.lan_share,
