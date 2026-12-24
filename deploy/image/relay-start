@@ -34,7 +34,10 @@ fi
 unset SKYMUX_AUTH_TOKEN
 
 # Written by join. One other relay is enough, because it names the rest.
-[ ! -s /data/sister ] || export SKYMUX_SISTERS="$(cat /data/sister)"
+if [ -s /data/sister ]; then
+    SKYMUX_SISTERS=$(cat /data/sister)
+    export SKYMUX_SISTERS
+fi
 
 # Let's Encrypt gives IP addresses only its six-day certificates, which must be asked for by name.
 ip_tls='tls {
