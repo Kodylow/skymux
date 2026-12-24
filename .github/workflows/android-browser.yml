@@ -9,7 +9,6 @@ on:
       - "mobile/android/app/src/androidTest/**"
       - "mobile/android/app/src/main/java/dev/skymux/screens/BrowserActivity.kt"
       - "mobile/android/app/src/main/java/dev/skymux/state/ReadAhead.kt"
-      - "mobile/android/start-emulator.sh"
       - ".github/workflows/android-browser.yml"
   workflow_dispatch:
 
@@ -63,9 +62,23 @@ jobs:
       - name: Start the emulator and build the app and the test
         run: |
           set -euo pipefail
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          (yes || true) | "$sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" >/dev/null
-          ./mobile/android/start-emulator.sh "$SYSTEM_IMAGE" >emulator-setup.log 2>&1 &
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          start_emulator() {
+            set -e
+            (yes || true) | "$tools/sdkmanager" emulator platform-tools "$SYSTEM_IMAGE" >/dev/null
+            sudo chmod 666 /dev/kvm
+            export ANDROID_AVD_HOME="$RUNNER_TEMP/avd" # The two tools below have different defaults.
+            mkdir -p "$ANDROID_AVD_HOME"
+            echo no | "$tools/avdmanager" create avd -n skymux -k "$SYSTEM_IMAGE" -d pixel_6
+            # This version of avdmanager can't read "37.0" and writes android-0. The emulator then runs the
+            # wrong graphics code, and Android's display crashes again and again.
+            grep -r '^target=' "$ANDROID_AVD_HOME"
+            sed -i 's/^target=.*/target=android-37.0/' "$ANDROID_AVD_HOME/skymux.ini"
+            "$ANDROID_HOME/emulator/emulator" -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -partition-size 8192 -gpu swiftshader_indirect -memory 4096 >emulator.log 2>&1 &
+            sleep 5 && kill -0 $! # Stops here when the emulator can't start.
+          }
+          (yes || true) | "$tools/sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" >/dev/null
+          start_emulator >emulator-setup.log 2>&1 &
           emulator=$!
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           cd mobile/android
@@ -77,7 +90,7 @@ jobs:
           wait "$kotlin" || { cat ../../kotlin.log; exit 1; }
           "${gradle[@]}" assembleDebug assembleDebugAndroidTest
           cd ../..
-          wait "$emulator" || { cat emulator-setup.log; exit 1; }
+          wait "$emulator" || { cat emulator-setup.log emulator.log; exit 1; }
 
       - name: Read a website on the emulator
         run: |
