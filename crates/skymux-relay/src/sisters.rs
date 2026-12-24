@@ -6,7 +6,7 @@ use bytes::Bytes;
 use skymux_core::{CarrierPool, MuxStream, PoolConfig};
 use skymux_net::EgressPolicy;
 use skymux_proto::api::TUNNEL_PATH;
-use skymux_proto::DEFAULT_STREAM_WINDOW;
+use skymux_proto::{Purpose, DEFAULT_STREAM_WINDOW};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -148,7 +148,11 @@ impl Sisters {
         if !pool.has_carrier().await {
             return None;
         }
-        let (mut tunnel, reached) = pool.start_stream(host, port).await.ok()?;
+        // Many people share this connection, so nobody's updates wait for someone else's page.
+        let (mut tunnel, reached) = pool
+            .start_stream(host, port, Purpose::Ordinary)
+            .await
+            .ok()?;
         tunnel.limit_window(DEFAULT_STREAM_WINDOW);
         // If this fails, the stream is over, and the receiver says more.
         let _ = tunnel.send_data(first).await;

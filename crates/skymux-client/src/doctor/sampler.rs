@@ -2,8 +2,9 @@
 //! that a busy download can't delay the clock.
 
 use super::evidence::{Point, Track};
+use crate::ping;
 use crate::recorder::measure::round;
-use crate::recorder::packets::{ping_reply, ping_request, random, stun_reply, stun_request};
+use crate::recorder::packets::{random, stun_reply, stun_request};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -212,7 +213,7 @@ impl Line {
                 let to = SocketAddrV4::new(ip, notices::port(seq));
                 socket.send_to(&[0; 8], &to.into())
             }
-            _ => socket.send(&ping_request(run_id, seq)),
+            _ => socket.send(&ping::request(run_id, seq)),
         };
     }
 
@@ -238,7 +239,7 @@ impl Line {
             match (&*socket).read(&mut buf) {
                 Ok(n) => answers.push(match self.target {
                     Target::Stun(_) => stun_reply(run_id, &buf[..n]),
-                    _ => ping_reply(run_id, &buf[..n]),
+                    _ => ping::reply(run_id, &buf[..n]),
                 }),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 // A notice about an earlier packet, which reading it clears.
