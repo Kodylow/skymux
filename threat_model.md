@@ -89,7 +89,23 @@ mode from `SKYMUX_MODE`/deployment env:
 - **Web page → read-ahead extension** — every page can choose its links, so a page can make
   the browser load another page of the same site, which it could already do itself. The
   extension takes nothing else from a page, never runs its code, and reads only the byte
-  counter from the control API.
+  counter from the control API. `videos.js` runs inside the page, in the extension and in the
+  Android app's browser. It can do nothing that the page couldn't do itself and has no way to reach
+  the extension, but a page can notice or undo it.
+- **Device → what the relay learns** (`skymux_proto::learning`) — a device whose owner agreed sends
+  how two sets of settings compared. Notes have a fixed form, a size limit and bounded numbers, and
+  one that doesn't fit is dropped. The relay judges people, not results: four results make one say, a
+  say is cut to what real results reach, and nobody speaks more often than people do on average,
+  across devices with the same pass and across reconnects. No trial ends before 20 people had a say.
+  Results that come faster than a device makes them are ignored, and lessons go out at most once an
+  hour. People who lie together still move the result by their share of everyone who takes part, so
+  many sign-ins can steer the settings, but only within their fixed limits. Only sums are stored. Who
+  took part in a running trial is kept in memory only.
+- **What the relay learned → every device** — a lesson can only hold settings from a fixed list
+  within limits built into the app (`skymux_proto::tuning`), and one bad value refuses all of it. It
+  is signed with a key made from the operator token. The device pins the first key it sees over the
+  signed-in connection until the last lesson from it runs out, and refuses older lessons. So a lesson
+  can make a device slower, but not run code on it or send its traffic elsewhere.
 - **Relay → origin servers** — the SSRF boundary. `EgressPolicy` must block
   loopback, RFC1918, CGNAT, link-local/metadata, IPv6 ULA/link-local, and
   IPv4-mapped-IPv6 on both tunnel opens (`run_target_stream`) and edge requests
@@ -236,6 +252,21 @@ update or remove a page. Files are readable by the user's account only. On a com
 of that user can read them or open the list. On a phone, where any app can open the local address,
 the list is served only to the SkyMux app; another app could still ask for one exact address and
 see from the answer whether it was saved.
+
+A reader can put saved pages in a file for another device. Nothing in such a file is trusted. The
+receiver takes only addresses that it could have saved itself, and leaves a page it has as it is. A
+page is left out if it unpacks to more than 8 MB or 5,000 pieces, which is checked while unpacking
+because an iPhone gives the extension that does this about 50 MB. At most 50 unchecked pages are
+kept, apart from the reader's own 100. Android asks before it adds a file that another app opens. A received copy stays marked as unchecked. Opening it makes the
+relay load the page and refer to the pieces that match, so a changed piece is replaced by the real
+one: a piece's name depends on the request's random id, which the sender cannot know. If the relay
+cannot be reached, the client shows a page of its own first, because the sender controls everything
+in the copy, a warning included. A reader can then open the copy anyway, sandboxed like every
+Express page, with SkyMux's bar at the top and with forms that cannot be sent, since one could ask
+for a password. The copy's own styles could still cover the bar, and its links work. Links in an unchecked page are not packed. The relay learns that the reader holds a
+copy, as with an update. The file is not encrypted, and holds addresses and times of saving but not
+why a page was saved. Sending all pages leaves out those that packing chose. SkyMux does not look
+for nearby devices or answer them.
 
 Packing is off until someone turns it on. The client then asks for pages that nobody tapped: stories
 linked from saved pages and, with a second choice, front pages of sites opened often. The relay can

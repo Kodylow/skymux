@@ -26,11 +26,17 @@ extern "C" {
  *   "socks_listen": "127.0.0.1:1080",
  *   "http_listen": "127.0.0.1:8080",
  *   "accel_listen": "127.0.0.1:8081",
- *   "saved_pages_dir": "/path/to/a/private/folder"
+ *   "saved_pages_dir": "/path/to/a/private/folder",
+ *   "lesson_file": "/path/to/a/private/file",
+ *   "share_learning": false
  * }
  *
  * saved_pages_dir is optional. With it, http://<http_listen>/page?url=... opens a page saved there
  * at once, with or without a relay or a connection.
+ *
+ * lesson_file is optional. The settings that the relay found to work best are kept there for the
+ * next start. share_learning is true only if the person agreed to try settings and tell the relay
+ * how they did (docs/learning.md says what is shared).
  *
  * Returns 0 on success, non-zero on error.
  */
@@ -127,11 +133,14 @@ int32_t skymux_save_page(const char *url, const char *user_agent, const char *ac
  * NULL on error. Works whether or not the engine runs. Free with skymux_free_string().
  *
  * [{"url": "https://...", "title": "...", "kind": "picked", "saved_at": <seconds since 1970>,
- *   "bytes": <size>}]
+ *   "is_unchecked": false, "bytes": <size>}]
  *
  * "kind" says why the page is here: "picked" (someone saved it, and it is kept current), "later"
  * (someone asked for it once, when it could not load), or one that SkyMux packed by itself:
  * "visited" (a site opened often) or "linked" (a story on a page that is kept current).
+ *
+ * "is_unchecked" is true for a copy that came from another device until the relay has loaded the
+ * same page. Say so next to it: whoever sent it could have changed anything in it.
  */
 char *skymux_saved_pages_json(const char *dir);
 
@@ -147,6 +156,24 @@ int32_t skymux_is_page_saved(const char *dir, const char *url);
  * SkyMux packed by itself is not packed again.
  */
 int32_t skymux_remove_saved_page(const char *dir, const char *url);
+
+/**
+ * Write saved pages from the folder `dir` to the file `path`, for another device. `url` is the
+ * "url" of one page, or NULL for all that someone asked for, without those that SkyMux packed by
+ * itself. Name the file *.skymuxpages. Works whether or not the engine runs. Returns 0, or non-zero
+ * on error, also when there is no such page.
+ */
+int32_t skymux_send_pages(const char *dir, const char *url, const char *path);
+
+/**
+ * Keep the pages in the file `path`, which another device sent, in the folder `dir`. A page that is
+ * there already stays as it is. Opening one asks the relay for the same page first. Removes the
+ * file before reading it, also when it holds no pages. Works whether
+ * or not the engine runs. Returns {"added": <pages>, "had": <pages>, "left_out": <pages>} as a
+ * newly allocated JSON object, or NULL when the file holds no pages or they could not be stored.
+ * Free with skymux_free_string().
+ */
+char *skymux_receive_pages(const char *dir, const char *path);
 
 /**
  * Returns what SkyMux packs in the folder `dir` by itself, as a newly allocated JSON object, or
@@ -246,6 +273,13 @@ int32_t skymux_use_extra_network(const char *options_json);
 void skymux_set_metered(int32_t is_metered);
 
 /**
+ * Start or stop trying settings and telling the relay how they did, in the running engine
+ * (non-zero to start). Call it only with what the person chose, and pass the same choice to
+ * skymux_start() as "share_learning". Does nothing when the engine is stopped.
+ */
+void skymux_share_learning(int32_t share);
+
+/**
  * Measure the Wi-Fi this device is on (delay, lost packets, speed, open ports, UDP) and save
  * the record in the folder `dir`. Blocks for about a minute, so call it on a background thread.
  * Works while the engine is stopped, and uses up to 35 MB of data.
@@ -271,7 +305,7 @@ void skymux_stop(void);
 
 /**
  * Free a string returned by skymux_status_json(), skymux_diagnostics_json(),
- * skymux_run_ab_probe(), skymux_saved_pages_json(), skymux_pack_json(), skymux_pack(),
+ * skymux_run_ab_probe(), skymux_saved_pages_json(), skymux_receive_pages(), skymux_pack_json(), skymux_pack(),
  * skymux_record_wifi(), or
  * skymux_last_error().
  */

@@ -20,6 +20,13 @@ internal class AppPrefs(context: Context) {
         get() = prefs.getBoolean("express_notice_accepted", false)
         set(value) = prefs.edit().putBoolean("express_notice_accepted", value).apply()
 
+    /** Whether this phone may try settings and share how they did, or null until the person chose. */
+    var shareLearning: Boolean?
+        get() = if (prefs.contains("share_learning")) prefs.getBoolean("share_learning", false) else null
+        set(value) = prefs.edit().apply {
+            if (value == null) remove("share_learning") else putBoolean("share_learning", value)
+        }.apply()
+
     var shakeToReport: Boolean
         get() = prefs.getBoolean("shake_to_report", false)
         set(value) = prefs.edit().putBoolean("shake_to_report", value).apply()

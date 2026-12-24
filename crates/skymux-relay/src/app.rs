@@ -1,8 +1,11 @@
 //! What a relay may offer besides tunnels, such as a website and paid passes.
 
 use crate::http::{HttpRequest, HttpResponse};
+use bytes::Bytes;
 use futures_util::future::BoxFuture;
+use skymux_proto::learning::Note;
 use std::net::IpAddr;
+use tokio::sync::watch;
 
 /// Answers for everything the relay itself doesn't handle. The relay keeps tunnels, pairing,
 /// device and operator tokens, `/health` and `/debug/proxy` to itself.
@@ -18,6 +21,16 @@ pub trait App: Send + Sync + 'static {
 
     /// Decide on a tunnel whose token is neither the operator's nor a paired device's.
     fn admit<'a>(&'a self, peer: IpAddr, token: &'a str) -> BoxFuture<'a, Admission>;
+
+    /// What to tell every device about better settings, whenever that changes. A signed
+    /// [`Lesson`](skymux_proto::learning::Lesson), or nothing while it is empty.
+    fn lessons(&self) -> Option<watch::Receiver<Bytes>> {
+        None
+    }
+
+    /// A device found something out. `person` is the same for everything one person sends, and
+    /// never a secret.
+    fn learn(&self, _person: &str, _note: Note) {}
 }
 
 pub enum Admission {

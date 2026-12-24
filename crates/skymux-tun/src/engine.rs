@@ -30,6 +30,7 @@ pub struct TunConfig {
     pub mtu: usize,
     /// The network's own DNS servers, asked only for record types SkyMux can't answer.
     pub dns_servers: Vec<IpAddr>,
+    pub names: Names,
 }
 
 /// A running VPN interface. Dropping it closes the interface.
@@ -46,7 +47,7 @@ impl Tun {
         let router = Router {
             tcp: TcpStack::new(config.mtu),
             flows: Flows::new(traffic.clone(), replies.clone()),
-            names: Names::default(),
+            names: config.names,
             dns_servers: config.dns_servers.into(),
             traffic,
             replies,

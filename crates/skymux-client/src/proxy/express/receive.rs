@@ -89,6 +89,14 @@ impl ExpressRoute {
         Ok(PageStream::Relay(stream))
     }
 
+    /// Returns once the relay can be reached.
+    pub(super) async fn connected(&self) {
+        match self {
+            Self::Relay(pool) | Self::SealedIfOffered(pool, _) => pool.connected().await,
+            Self::Sealed(sealed) => sealed.connected().await,
+        }
+    }
+
     /// Whether it is certain by now that the operator cannot read the next page.
     pub(super) fn is_sealed(&self) -> bool {
         match self {
