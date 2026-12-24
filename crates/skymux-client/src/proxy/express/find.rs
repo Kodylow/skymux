@@ -9,7 +9,7 @@ const CARD_DIGITS: usize = 13;
 
 /// Whether someone typed something about themselves into a search box, such as an email address or
 /// the number of a card.
-fn looks_private(typed: &str) -> bool {
+pub(super) fn looks_private(typed: &str) -> bool {
     let is_email = |word: &str| {
         let parts = word.split_once('@');
         parts.is_some_and(|(name, host)| !name.is_empty() && host.contains('.'))

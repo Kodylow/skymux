@@ -9,6 +9,7 @@
 //! be asked for, and loads once there is a connection.
 
 mod address;
+mod ask;
 mod find;
 mod form_page;
 mod pack_page;
@@ -22,11 +23,14 @@ mod send;
 mod watch;
 
 use crate::pack_list::{pack_status, public_site, remove_packed, remove_page, Browser, PackList};
+use crate::questions::Questions;
 use crate::saved::{PageKind, SavedPage, SavedPages, StoredPiece};
 use address::{read_address, relay_address, Address};
 use anyhow::Result;
+use ask::QuestionPages;
 use form_page::{
-    describe_received, open_button, receive_section, saved_list, search_button, FormPage,
+    describe_received, find_field, open_button, receive_section, saved_list, search_button,
+    FormPage,
 };
 use pack_page::{later_list, pack_section, read_choices};
 use page::{live_bar, local_link, notice, page_head, post_button, saved_bar, send_stored};
@@ -36,7 +40,7 @@ pub(crate) use receive::ExpressRoute;
 use receive::{receive_page, serve_picture};
 pub(crate) use recent::RecentPages;
 pub use save::{is_page_saved, SaveError};
-use save::{on_disk, refresh};
+use save::{on_disk, refresh, update_all};
 pub(crate) use save::{read_page_address, save_page};
 use send::{file_in_form, MAX_FILE_BYTES};
 pub use send::{receive_pages, send_pages, ReceivedPages};
@@ -46,8 +50,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{Notify, Semaphore};
-use tokio::task::JoinSet;
+use tokio::sync::Notify;
 use url::Url;
 use watch::Videos;
 
@@ -59,8 +62,6 @@ const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 const MAX_FORM_BYTES: usize = 16 * 1024;
 /// How long a page from another device waits for a connection to check it over.
 const CONNECT_FOR_CHECK: Duration = Duration::from_secs(3);
-/// Saved pages to bring up to date at once. The relay works on 32 for everyone.
-const PARALLEL_UPDATES: usize = 3;
 const FORM_TIMEOUT: Duration = Duration::from_secs(10);
 
 const FORBIDDEN: &str = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -90,6 +91,8 @@ pub(super) fn is_for_us(target: &str, headers: &[String], local: SocketAddr) -> 
         "/unchecked",
         "/watch",
         "/video",
+        "/ask",
+        "/unask",
     ];
     if !ours.contains(&path) {
         return false;
@@ -131,6 +134,8 @@ pub(crate) struct LocalPages {
     /// The way to the relay, if SkyMux is using one.
     pub(crate) route: Option<ExpressRoute>,
     pub(crate) saved: Option<SavedPages>,
+    /// Kept where the saved pages are.
+    pub(crate) questions: Option<Questions>,
     pub(crate) recent: RecentPages,
     pub(crate) pictures: Arc<Pictures>,
     pub(crate) videos: Arc<Videos>,
@@ -145,12 +150,6 @@ pub(super) struct LocalRequest<'a> {
     pub(super) headers: &'a [String],
     /// Part of the body that has been read already.
     pub(super) early: Vec<u8>,
-}
-
-fn find_field(form: &[u8], field: &str) -> Option<String> {
-    url::form_urlencoded::parse(form)
-        .find(|(name, _)| name == field)
-        .map(|(_, value)| value.trim().to_string())
 }
 
 fn find_url(form: &[u8]) -> String {
@@ -212,6 +211,20 @@ impl LocalPages {
         }
         let answer = if !matches!(dest, "" | "document") {
             None
+        } else if matches!(path, "/ask" | "/unask") {
+            let pages = self.questions.as_ref().map(|questions| QuestionPages {
+                questions,
+                has_relay: self.route.is_some(),
+                is_sealed: self.is_sealed(),
+            });
+            match pages {
+                None => None,
+                Some(pages) if request.method == "GET" => pages.show(path, query).await?,
+                Some(pages) => match read_form(&mut local, &request, MAX_FORM_BYTES).await? {
+                    Some(form) => pages.change(path, &form).await?,
+                    None => None,
+                },
+            }
         } else if request.method == "GET" {
             let typed = find_url(query.as_bytes());
             match path {
@@ -684,28 +697,6 @@ fn ask_to_save(typed: &str, is_sealed: bool) -> String {
         ..FormPage::default()
     }
     .render()
-}
-
-/// Returns how many saved pages are now up to date, and how many there are.
-async fn update_all(
-    route: &ExpressRoute,
-    saved: &SavedPages,
-    browser: &Browser,
-) -> Result<(usize, usize)> {
-    let pages = on_disk(saved, |s| s.list()).await??;
-    let all = pages.len();
-    let slots = Arc::new(Semaphore::new(PARALLEL_UPDATES));
-    let mut updates = JoinSet::new();
-    for page in pages {
-        let (route, saved, slots) = (route.clone(), saved.clone(), slots.clone());
-        let browser = browser.clone();
-        updates.spawn(async move {
-            let _slot = slots.acquire().await;
-            save_page(&route, &saved, &page.url, page.kind, &browser).await
-        });
-    }
-    let results = updates.join_all().await;
-    Ok((results.iter().filter(|r| r.is_ok()).count(), all))
 }
 
 #[cfg(test)]
