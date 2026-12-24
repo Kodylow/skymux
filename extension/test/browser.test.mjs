@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test as nodeTest } from "node:test";
 import { readFileSync } from "node:fs";
-import { chromePath, SITE, sleep, start, until } from "./browser.mjs";
+import { chromePath, ID, SITE, sleep, start, until } from "./browser.mjs";
 
 const story = (title, more = "") =>
   `<!doctype html><title>${title}</title><main><h1>${title}</h1><p>Text.</p>${more}</main>`;
@@ -33,6 +33,7 @@ const PAGES = {
     headers: { "content-type": "text/javascript" },
   },
   "/framed": story("Framed"),
+  "/late": { body: long(`<link rel="stylesheet" href="/slow.css">`), wait: 600 },
   "/slow.css": slow("text/css", "#first { color: rgb(1, 2, 3) }"),
   "/slow.js": slow("text/javascript", "document.documentElement.dataset.styles = document.styleSheets.length"),
   "/": HOME,
@@ -166,6 +167,13 @@ describe("in Chromium", { concurrency: 3 }, () => {
     browser.skymux.busy = false;
     await until(() => browser.early().length, "a page once the connection is quiet");
 
+    browser.skymux.more = { extra_network: { on: true } };
+    const free = browser.early().length;
+    await browser.open("/strict?mobile-data");
+    await sleep(4000);
+    assert.ok(browser.early().length <= free + 1, "nothing new over mobile data");
+    browser.skymux.more = {};
+
     await browser.inWorker("chrome.storage.local.set({ on: false })");
     const before = browser.early().length;
     await browser.open("/?off");
@@ -286,5 +294,39 @@ describe("in Chromium", { concurrency: 3 }, () => {
     await browser.open("/");
     await sleep(1000);
     assert.equal(await wordsAreOn(browser), 0);
+  });
+
+  test("shows the words of the first page after SkyMux is turned on", async (browser) => {
+    browser.skymux.on = false;
+    await browser.open("/form");
+    await until(async () => !(await wordsAreOn(browser)), "words first to be off");
+    browser.skymux.on = true;
+    await browser.open("/late");
+    await until(() => browser.evaluate(`location.pathname === "/late" && ${isDone}`), "the page");
+    const answered = await browser.evaluate("performance.getEntriesByType('navigation')[0].responseStart");
+    const text = (await browser.evaluate(firstText)) - answered;
+    assert.ok(text < SLOW / 2, `first text ${text} ms after the site answered`);
+  });
+
+  test("opens this page in Express when there is a server for it", async (browser) => {
+    const popup = (target) => target.url === `${ID}/popup.html`;
+    const openPopup = async () => {
+      await browser.inWorker("chrome.tabs.create({ url: 'popup.html', active: false }).then(({ id }) => id)");
+      await until(() => browser.evaluate("document.querySelector('#loaded')?.textContent !== ''", popup).catch(() => false), "the popup");
+      await sleep(300);
+    };
+    await browser.open("/form?a=1&b=2");
+    await until(() => browser.evaluate("location.pathname === '/form' && document.readyState === 'complete'", (target) => target.url.startsWith(SITE)), "the page");
+    await openPopup();
+    assert.equal(await browser.evaluate("document.querySelector('#express').hidden", popup), true, "no server");
+    await browser.evaluate("void setTimeout(close)", popup);
+
+    browser.skymux.more = { mode: "relay", lan_share: { http_port: browser.skymux.port, proxy_auth_enabled: false } };
+    await sleep(500);
+    await openPopup();
+    assert.equal(await browser.evaluate("document.querySelector('#express').hidden", popup), false);
+    await browser.evaluate("void setTimeout(() => document.querySelector('#open-express').click())", popup);
+    const wanted = `/page?url=${encodeURIComponent(`${SITE}/form?a=1&b=2`)}`;
+    await until(() => browser.skymux.asked.includes(wanted), "the Express page");
   });
 });

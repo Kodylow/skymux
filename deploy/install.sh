@@ -7,8 +7,9 @@
 #
 #   curl -fsSL .../install.sh | sudo sh -s -- relay.example.com
 #
-# To also let the relay load Express pages, which it can read, add --express. It needs 1 GB of
-# memory. Later runs keep that choice until you add --no-express.
+# The relay also loads Express pages, which it can read, for people who choose one. That needs 1 GB
+# of memory, so it stays off on a smaller server. Choose yourself with --express or --no-express.
+# Later runs keep what the relay has.
 #
 # To also let the relay carry calls from Android phones, add --calls and open UDP port 8446 to the
 # internet. Later runs keep that choice until you add --no-calls.
@@ -99,6 +100,17 @@ choose_address() {
     *[!0-9.]*) ADDRESS=$(label dev.skymux.address) ;;
     *) ADDRESS=$(public_ip) || fail "Can't find this server's public IP address. Run this again with a domain name or address at the end." ;;
     esac
+}
+
+# A new relay loads Express pages if the server has the memory. An existing one stays as it is.
+express_as_before() {
+    if exists "$NAME"; then
+        label dev.skymux.express
+    elif [ "$(sed -n 's/^MemTotal: *\([0-9]*\) kB$/\1/p' /proc/meminfo)" -ge 900000 ]; then
+        printf 1
+    else
+        say "This server has under 1 GB of memory, so the relay won't load Express pages." >&2
+    fi
 }
 
 ask_for_key() {
@@ -211,7 +223,7 @@ main() {
     # An earlier run that was cut off can leave only the set-aside container.
     if exists "$OLD" && ! exists "$NAME"; then docker rename "$OLD" "$NAME"; fi
     choose_address
-    [ "$EXPRESS" != keep ] || EXPRESS=$(label dev.skymux.express)
+    [ "$EXPRESS" != keep ] || EXPRESS=$(express_as_before)
     [ "$CALLS" != keep ] || CALLS=$(label dev.skymux.calls)
     [ "$SECOND_PORT" != keep ] || SECOND_PORT=$(label dev.skymux.second-port)
     tag=latest

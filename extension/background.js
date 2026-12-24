@@ -110,6 +110,9 @@ function updateScripts() {
   });
 }
 updateScripts();
+// SkyMux may have been turned on, or the Wi-Fi changed, since the last page. The site's reply takes
+// far longer than asking SkyMux, so what is chosen now still counts for the page that is starting.
+chrome.webNavigation.onBeforeNavigate.addListener(({ frameId }) => frameId === 0 && updateScripts());
 
 const ports = new Set();
 /** Pages loading ahead right now, oldest first. */
@@ -193,6 +196,9 @@ async function guess(port, urls) {
   const { read, wrong } = await session();
   const url = urls.find((candidate) => !read.includes(candidate));
   if (!url || (wrong[site] ?? 0) >= WRONG_GUESSES_ALLOWED) return;
+
+  // A page nobody opens isn't worth the mobile data that someone added to weak Wi-Fi.
+  if ((await status())?.extra_network?.on) return;
 
   const giveUp = now() + WAIT_FOR_QUIET_MS;
   let before = await received();

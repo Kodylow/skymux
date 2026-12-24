@@ -5,7 +5,7 @@
   "description": "Shows words first, loads your likely next page, holds videos, and finishes broken downloads. For slow Wi-Fi, with SkyMux on.",
   "minimum_chrome_version": "121",
   "incognito": "not_allowed",
-  "permissions": ["storage", "scripting", "downloads", "alarms"],
+  "permissions": ["storage", "scripting", "downloads", "alarms", "webNavigation"],
   "host_permissions": ["https://*/*", "http://127.0.0.1:19840/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "content_scripts": [

@@ -164,12 +164,14 @@ fn mode_resolution_defaults_and_overrides() {
 
 #[test]
 fn relay_args_stay_blind_and_require_opt_in_for_edge() {
-    let default_args = build_relay_args(8080, false);
+    let default_args = build_relay_args(8080, false, false);
     assert!(!default_args.iter().any(|arg| arg.contains("token")));
     assert!(!default_args.contains(&"--allow-edge-tls".to_string()));
 
-    let opt_in_args = build_relay_args(8080, true);
+    let opt_in_args = build_relay_args(8080, true, false);
     assert!(opt_in_args.contains(&"--allow-edge-tls".to_string()));
+    assert!(!opt_in_args.contains(&"--express-pages".to_string()));
+    assert!(build_relay_args(8080, false, true).contains(&"--express-pages".to_string()));
 }
 
 #[tokio::test]
