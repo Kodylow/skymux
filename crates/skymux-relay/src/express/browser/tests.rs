@@ -74,6 +74,7 @@ fn loader(program: &Path) -> Loader {
         config: Arc::new(config),
         dns_cache: Arc::new(DnsCache::new(0, 16)),
         upstream: build_edge_tls_config(None).unwrap(),
+        owner: None,
     })
 }
 

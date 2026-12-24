@@ -6,15 +6,96 @@
 //! because the system may repeat the lie from its cache.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use skymux_proto::Network;
 use tokio::time::Instant;
 use tracing::debug;
 
+use super::ports::{port_of, Ports};
+use crate::config::is_plaintext_ws_url;
+
 /// How long an address where something else answered is avoided.
 const AVOID_FOR: Duration = Duration::from_secs(60);
+
+/// One relay, and what is known about reaching it.
+#[derive(Clone)]
+pub(super) struct Relay {
+    /// As configured, or as the configured relay named it.
+    pub(super) name: Arc<str>,
+    /// One for each network.
+    addrs: [Arc<RelayAddrs>; 2],
+    pub(super) ports: Arc<Ports>,
+    /// Keeps where the relay was last reached, and its ports, for the next start.
+    file: Option<Arc<Path>>,
+}
+
+impl Relay {
+    pub(super) fn new(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            addrs: Default::default(),
+            ports: Arc::new(Ports::new(port_of(name))),
+            file: None,
+        }
+    }
+
+    /// Starts from what an earlier run kept in `file`, if that was the same relay.
+    pub(super) fn saved_in(file: &Path, name: &str) -> Self {
+        let mut relay = Self::new(name);
+        let saved = std::fs::read_to_string(file).unwrap_or_default();
+        let mut saved = saved.split_whitespace();
+        if saved.next() == Some(name) {
+            let last_good = saved.next().and_then(|addr| addr.parse().ok());
+            relay.addrs[Network::Main as usize] = RelayAddrs::starting_from(last_good).into();
+            relay.learn(saved.filter_map(|port| port.parse().ok()));
+        }
+        relay.file = Some(file.into());
+        relay
+    }
+
+    /// The relay proved itself at `addr`.
+    pub(super) fn reached(&self, network: Network, addr: SocketAddr) {
+        if self.addrs(network).reached(addr) && network == Network::Main {
+            self.save();
+        }
+    }
+
+    /// The relay says that it can be reached on these ports too. Returns whether that is news.
+    pub(super) fn learn_ports(&self, ports: impl IntoIterator<Item = u16>) -> bool {
+        let is_news = self.learn(ports);
+        if is_news {
+            self.save();
+        }
+        is_news
+    }
+
+    /// Without TLS nothing proves who answers on another port. At the near end of a tunnel that
+    /// would be some other program on this device, and it would get the token.
+    fn learn(&self, ports: impl IntoIterator<Item = u16>) -> bool {
+        !is_plaintext_ws_url(&self.name) && self.ports.learn(ports)
+    }
+
+    fn save(&self) {
+        let (Some(file), Some(addr)) = (&self.file, self.addrs(Network::Main).last_good()) else {
+            return;
+        };
+        let mut line = format!("{} {addr}", self.name);
+        for port in self.ports.all() {
+            line += &format!(" {port}");
+        }
+        let folder = file.parent().map_or(Ok(()), std::fs::create_dir_all);
+        if let Err(error) = folder.and_then(|()| std::fs::write(file, line + "\n")) {
+            debug!(%error, "could not save where the relay is");
+        }
+    }
+
+    pub(super) fn addrs(&self, network: Network) -> &RelayAddrs {
+        &self.addrs[network as usize]
+    }
+}
 
 /// The relay's addresses on one network, remembered between dials.
 #[derive(Default)]
@@ -22,8 +103,6 @@ pub(super) struct RelayAddrs {
     state: Mutex<State>,
     /// Held during a name lookup, so that carriers that start together share one.
     pub(super) lookup: tokio::sync::Mutex<()>,
-    /// Keeps `last_good` for the next start: the file, and the relay it is for.
-    file: Option<(PathBuf, String)>,
 }
 
 #[derive(Default)]
@@ -49,19 +128,13 @@ pub(super) enum Candidates {
 }
 
 impl RelayAddrs {
-    /// Starts from the address that an earlier run saved in `file` for the relay called `name`.
-    pub(super) fn saved_in(file: PathBuf, name: String) -> Self {
-        let saved = std::fs::read_to_string(&file).unwrap_or_default();
-        let last_good = saved
-            .split_once(' ')
-            .filter(|(relay, _)| *relay == name)
-            .and_then(|(_, addr)| addr.trim().parse().ok());
+    /// Starts from the address where an earlier run reached the relay.
+    fn starting_from(last_good: Option<SocketAddr>) -> Self {
         Self {
             state: Mutex::new(State {
                 last_good,
                 ..State::default()
             }),
-            file: Some((file, name)),
             ..Self::default()
         }
     }
@@ -105,8 +178,8 @@ impl RelayAddrs {
         usable
     }
 
-    /// The relay proved itself at `addr`.
-    pub(super) fn reached(&self, addr: SocketAddr) {
+    /// The relay proved itself at `addr`. Returns whether it last did so elsewhere.
+    fn reached(&self, addr: SocketAddr) -> bool {
         let mut state = self.lock();
         match state.current.iter().position(|a| *a == addr) {
             Some(pos) => state.current[..=pos].rotate_right(1),
@@ -114,18 +187,12 @@ impl RelayAddrs {
         }
         state.proven = true;
         state.avoid.retain(|(a, _)| *a != addr);
-        if state.last_good.replace(addr) == Some(addr) {
-            return;
-        }
-        drop(state);
-        if let Some((file, name)) = &self.file {
-            let folder = file.parent().map_or(Ok(()), std::fs::create_dir_all);
-            if let Err(error) =
-                folder.and_then(|()| std::fs::write(file, format!("{name} {addr}\n")))
-            {
-                debug!(%error, "could not save the relay's address");
-            }
-        }
+        state.last_good.replace(addr) != Some(addr)
+    }
+
+    /// Where the relay last proved itself, on any network.
+    fn last_good(&self) -> Option<SocketAddr> {
+        self.lock().last_good
     }
 
     /// Something at `addr` accepted the connection, but it was not the relay.
@@ -191,19 +258,33 @@ mod tests {
     }
 
     #[test]
-    fn the_saved_address_is_only_for_the_same_relay() {
-        let file = std::env::temp_dir().join(format!("skymux-relay-addr-{}", std::process::id()));
-        let relay = addr("[2001:db8::1]:443");
-        let last_good = |name: &str| {
-            let addrs = RelayAddrs::saved_in(file.clone(), name.to_string());
-            let good = addrs.lock().last_good;
-            good
+    fn what_was_saved_is_only_for_the_same_relay() {
+        let file = std::env::temp_dir().join(format!("skymux-relay-{}", std::process::id()));
+        let saved = |name: &str| {
+            let relay = Relay::saved_in(&file, name);
+            (relay.addrs(Network::Main).last_good(), relay.ports.all())
         };
-        RelayAddrs::saved_in(file.clone(), "a.example:443".to_string()).reached(relay);
-        assert_eq!(last_good("a.example:443"), Some(relay));
-        assert_eq!(last_good("b.example:443"), None);
-        std::fs::write(&file, "a.example:443 nonsense").unwrap();
-        assert_eq!(last_good("a.example:443"), None);
+        let at = addr("[2001:db8::1]:443");
+        let relay = Relay::saved_in(&file, "a.example:443");
+        relay.reached(Network::Main, at);
+        relay.learn_ports([443, 8444]);
+        assert_eq!(saved("a.example:443"), (Some(at), vec![443, 8444]));
+        assert_eq!(saved("b.example:443"), (None, vec![443]));
+        std::fs::write(&file, "a.example:443 nonsense more").unwrap();
+        assert_eq!(saved("a.example:443"), (None, vec![443]));
+        std::fs::write(&file, "ws://127.0.0.1:9000/mux 127.0.0.1:9000 9000 8443").unwrap();
+        let at = addr("127.0.0.1:9000");
+        assert_eq!(saved("ws://127.0.0.1:9000/mux"), (Some(at), vec![9000]));
         let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_relay_names_other_ports_only_over_tls() {
+        let plain = Relay::new("ws://127.0.0.1:9000/mux");
+        assert!(!plain.learn_ports([9000, 8443]));
+        assert_eq!(plain.ports.all(), [9000]);
+        let secure = Relay::new("wss://relay.example/mux");
+        assert!(secure.learn_ports([443, 8443]));
+        assert_eq!(secure.ports.all(), [443, 8443]);
     }
 }

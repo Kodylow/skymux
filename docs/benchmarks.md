@@ -65,6 +65,118 @@ cargo build --release -p skymux-client --example direct_proxy
 sudo python3 eval/direct_bench.py after=target/release/examples/direct_proxy
 ```
 
+## SkyMux Home
+
+The results are in [Keep the whole home quick](home.md#what-it-gains). The test isn't in this repository,
+because it needs a virtual machine that boots a router's kernel.
+
+- Router: Linux 6.8 in QEMU without hardware help, 2 cores, on a machine with 4. Built with
+  `cargo build --profile dist -p skymux-home --target x86_64-unknown-linux-musl`, started with
+  `skymux-home run --log --ping` and three addresses behind the simulated line.
+- Modem: a plain queue of 200 ms at 200/20 Mbps, 120 ms down and 500 ms up at 150/10 and
+  400 ms down and 800 ms up on the others. The hotel line also loses 0.2% of packets.
+- Load: 4 uploads or 8 downloads from one device, with TCP Cubic. The call sends a packet every 20 ms. The
+  page opens in Chrome again and again for 21 seconds, starting 8 seconds after the load.
+- The virtual router can't carry 200 Mbps while it queues. The router set by hand reached 136 Mbps there
+  and SkyMux Home 154, so part of that row's lost speed belongs to the test.
+
+It was also tried on OpenWrt 25.12.7 with that kernel: turning it on, crashing it, turning it off, and
+one run of the DSL line, which gave 62 ms and 2.6 s. OpenWrt's own firewall didn't start on that kernel,
+so plain address translation stood in for it. Not tested: a real router, its download of packages, and
+fast lines on slow routers.
+
+## Finding the cause of slow internet
+
+In 300 simulated homes, `skymux fix` named the slowest part correctly in 290, and named every fault and nothing else in 284. An earlier run of the same homes gave 290 and 280. It blamed nothing in the 44 homes without a fault.
+
+`doctor_lab` builds each home from a random number: a Wi-Fi network, a router and an internet line that carry real packets, with no, one or two of 13 faults, or a sign-in page. It runs the check, then opens a test page three times without and with the fix the check picked. Times are for the middle home. Measured on 24 December 2026 on the machine above, with 22 homes at a time.
+
+| What was wrong | Found | Fix tried | Page without | Page with it | At least 20% faster |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Slow at looking up websites | 21 of 21 | Fast lookup | 11.05 s | 0.39 s | 17 of 17 |
+| Big packets get lost | 18 of 18 | Boost | not in 15 s | 0.69 s | 18 of 18 |
+| Line loses packets | 20 of 21 | Boost | 6.10 s | 1.04 s | 19 of 19 |
+| Satellite or other far link | 31 of 31 | Boost | 9.20 s | 4.46 s | 28 of 28 |
+| Long way to one website | 28 of 28 | Boost | 2.18 s | 0.61 s | 26 of 27 |
+| Others use the connection | 15 of 18 | Boost | 5.62 s | 2.83 s | 16 of 16 |
+| App on this device uses it | 25 of 25 | Boost | 3.72 s | 1.53 s | 18 of 23 |
+| Weak or crowded Wi-Fi | 19 of 19 | Boost | 4.68 s | 2.23 s | 12 of 18 |
+| Long queue at the router | 14 of 22 | Boost | 0.76 s | 0.61 s | 7 of 13 |
+| Limit on each connection | 18 of 19 | Boost | 1.57 s | 1.31 s | 9 of 18 |
+| Slow line | 23 of 23 | none | | | |
+| Website slow to answer | 21 of 21 | none | | | |
+| Boost server far away or down | 34 of 34 | none | | | |
+| Sign-in page | 2 of 2 | none | | | |
+
+A home with two faults counts in both rows. A page that took over 15 seconds counts as 15.
+
+What this does not show:
+
+- These are simulated homes, made by the people who wrote the check. No real Wi-Fi, router or provider was tested, and it has not run on a Mac yet.
+- Boost made the page at least 25% slower in 4 of 178 homes, all with a busy app. The command says so when that happens.
+- The Boost server sat next to the websites. A real one adds the distance between them.
+- A long queue on a fast line is often missed, because a three-second test can't fill it.
+- Whether slow Wi-Fi has a weak signal, the slow band or too many devices comes from the radio, on Linux, Android and Mac. The simulated radio is always right, so the lab doesn't show how well real ones tell.
+- A page that is waiting for a lost lookup can take five seconds or more, which makes the lookup rows look so large.
+- Broken IPv6 is checked by unit tests only, because the lab machine has no IPv6.
+
+It needs Linux and root:
+
+```bash
+cargo build --release -p skymux-eval --example doctor_lab
+L=target/release/examples/doctor_lab
+sudo $L run --from 20000 --count 300 --jobs 22 --fix > runs.jsonl
+$L score runs.jsonl --wrong
+```
+
+## Several relays
+
+With one far relay, SkyMux makes good connections slower. With [relays in several places](../deploy/README.md#several-places), it keeps up with a direct connection, and is faster to far websites.
+
+Seconds until a page of 75 files, 2.5 MB together, has finished loading in Chrome, on simulated links. Medians of 5 or 6 runs, first visit:
+
+| Where the device's internet comes out, and the website | Without | One relay, US East | Relays in US East, West Europe, Southeast Asia |
+| --- | ---: | ---: | ---: |
+| Home Wi-Fi, West Europe: site served from nearby | 0.37 | 0.97 | 0.40 |
+| Home Wi-Fi, West Europe: site in West Europe | 0.36 | 1.63 | 0.37 |
+| Home Wi-Fi, West Europe: site in US East | 1.31 | 0.94 | 0.90 |
+| Home Wi-Fi, Southeast Asia: site served from nearby | 0.39 | 2.13 | 0.37 |
+| Home Wi-Fi, Southeast Asia: site in US East | 3.14 | 2.14 | 2.02 |
+| Home Wi-Fi, US East: site in US West | 1.11 | 1.07 | 1.08 |
+| Low satellites, UAE: site served from nearby | 1.29 | 2.21 | 1.40 |
+| Low satellites, UAE: site in US East | 3.27 | 2.27 | 2.55 |
+| High satellite, West Europe: site served from nearby | 17.7 | 9.3 | 8.0 |
+| High satellite, US West: site served from nearby | 18.9 | 9.1 | 8.8 |
+
+The second visit to a far site gains more, because the first one measured the way: from West Europe to US East 1.30 s without, 0.84 with one relay and 0.62 with three.
+
+What this does not show:
+
+- The links are simulated, with 0.5% loss on low satellites and 1% on the high one. Times between places are [Microsoft's medians for its own network](https://learn.microsoft.com/en-us/azure/networking/azure-network-latency), where a detour hardly ever helps. On the public internet it may help more often.
+- Not everything got faster. From the UAE, with the nearest of the three relays 83 ms away, first visits to the US site were 0.3 s slower than with one relay there. A 10 MB download from US East to Southeast Asia took 3.1 s with three relays, 2.2 with one and 3.2 without. The reason is not known.
+
+Measured on 24 December 2026 on a 4-core Linux cloud machine, `b1fcdfb` against `2c5c2d5`.
+
+## A second port
+
+[A second port](../deploy/README.md#a-second-port) decides whether pages load at all where port 443 can't be used. Where port 443 works badly, it changes little.
+
+Seconds until the same page has finished loading in Chrome, on a simulated 620 ms satellite link with 0.5% loss, where only port 443 is touched. Medians of 8 runs, 5 in the last row, first visit:
+
+| What happens on port 443 | Without | SkyMux on 443 | SkyMux on 443 and 8443 | SkyMux on 8443 |
+| --- | ---: | ---: | ---: | ---: |
+| Connections are reset, after 20 seconds on average | never complete | 8.9 | 9.0 | 8.2 |
+| Connections go silent, after 30 seconds on average | 2 of 8 finished within 2 minutes | 8.9 | 8.7 | 8.4 |
+| Every connection ends within a second | never | no page loaded, 2 runs | 8.2 | not run |
+
+What this does not show:
+
+- The links are simulated. That a plane's proxy breaks port 443 and leaves other ports alone comes from [one passenger's measurements](https://github.com/Th0rgal/satmux). How often it breaks connections is a guess.
+- It does not help on Wi-Fi that lets only port 443 out, or that blocks everything until you sign in.
+- It makes nothing faster elsewhere. On seven other simulated networks, from home Wi-Fi to satellites and one that blocks the second port, pages finished between 3% sooner and 4% later than without it, which is about the noise of 6 runs.
+
+Measured on 24 December 2026 on a 4-core Linux cloud machine.
+
 ## Quick check
 
 `skymux-dev eval-geo` runs four requests per test on a 600 ms, 2.5 Mbps link. Its link is simpler than the one above, so use it to check that SkyMux works, not to compare download speeds.

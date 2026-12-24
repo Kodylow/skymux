@@ -2,13 +2,13 @@
 
 Nobody knows in advance which settings are fastest on every kind of network. So SkyMux finds out while people use it. Devices whose owners agreed try small changes, the relay adds up the results, and what works best goes out to every device. Nobody has to steer it.
 
-Sharing is off until you say yes. The Android app asks once, when Boost first works, and has a switch in Settings under **Help**. On a computer:
+Sharing is off until you say yes. The Android, iPhone and Mac apps ask once, when Boost first works, and have a switch in Settings. On a computer without the app:
 
 ```sh
-skymux share on      # or off; it counts from the next `skymux connect`
+skymux share on      # or off; a running SkyMux follows within seconds
 ```
 
-Better settings reach your device either way. The iPhone app doesn't ask yet, so it never shares. The Mac app has no switch yet, but follows what you chose with the command.
+Better settings reach your device either way. The Mac app and the command share one choice.
 
 ## What happens
 
@@ -29,7 +29,15 @@ One result looks like this, and has no other fields:
 
 It says which trial it was, how the two sides compared, and roughly how fast large downloads were. The trial says roughly how far away the relay is. There are no sites, pages, Wi-Fi names, addresses or places in it, and the relay refuses a result with anything else in it.
 
-The relay adds results up and doesn't store single ones. While a trial runs, it remembers who took part and the average of their last results, so that nobody has more say than others. That is only in memory, and is gone when the trial ends or the relay restarts. A result travels over the same connection as your traffic, so whoever runs the relay could tell who sent it at that moment.
+When you run `skymux fix`, or **Fix slow internet** in the Android app, a sharing device also keeps what it found, and sends it the next time it is connected to its relay:
+
+```json
+{"checkup":{"slowest":"line_loss","tried":"turn_on_boost","without":6.5,"with":3.0}}
+```
+
+That is the name of the slowest part, the fix that was tried, and the seconds a test page took without and with it, in half seconds. The names come from a fixed list. If you named a website, it isn't in there. At most five of these wait on your device, and `skymux share off` or changing to another relay deletes them.
+
+The relay adds results up and doesn't store single ones. While a trial runs, it remembers who took part and the average of their last results, so that nobody has more say than others. That is only in memory, and is gone when the trial ends or the relay restarts. It also remembers for a month which checks it has counted from whom, in memory too, because the same finding counts once per person, and at most three a day. A result travels over the same connection as your traffic, so whoever runs the relay could tell who sent it at that moment.
 
 ## What a few dishonest people can do
 
@@ -74,5 +82,7 @@ It learns by itself, and keeps what it learned in the database if `DATABASE_URL`
 ```sh
 curl -s -H "Authorization: Bearer $(cat relay-token)" https://relay.example.com/debug/learning
 ```
+
+Under `checkups` it lists what slowed people down, starting with the cause they still lose most time to after SkyMux tried to help. That is where work on SkyMux helps most.
 
 Set `SKYMUX_LEARNING=off` to turn it off. Changing the relay's token also changes the key it signs with, so devices ignore what it learns until they are paired again or up to 14 days have passed.

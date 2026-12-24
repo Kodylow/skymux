@@ -70,6 +70,8 @@
     </array>
     <key>LSSupportsOpeningDocumentsInPlace</key>
     <false/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>SkyMux talks to your router to find out whether the Wi‑Fi or the line behind it is slow.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSExceptionDomains</key>

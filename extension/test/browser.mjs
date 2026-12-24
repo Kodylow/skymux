@@ -1,8 +1,8 @@
 // Starts Chromium with the extension, a small https site and a stand-in for SkyMux's status page.
 // Playwright can't be used here: it turns off loading pages ahead.
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash, createPublicKey } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { tmpdir } from "node:os";
@@ -57,13 +57,18 @@ export async function start(pages) {
   execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
     "-subj", "/CN=news.test", "-addext", "subjectAltName=DNS:news.test", "-keyout", key, "-out", cert], { stdio: "ignore" });
 
-  /** Every request the site got: { path, early }. */
+  // Trusting this one key, unlike ignoring all certificate errors, leaves the browser's cache on.
+  const publicKey = createPublicKey(readFileSync(cert)).export({ type: "spki", format: "der" });
+  const trusted = createHash("sha256").update(publicKey).digest("base64");
+
+  /** Every request the site got: { path, early, range }. */
   const requests = [];
   const site = https.createServer({ key: readFileSync(key), cert: readFileSync(cert) }, async (request, reply) => {
     const { pathname } = new URL(request.url, SITE);
     const early = (request.headers["sec-purpose"] ?? "").includes("prerender");
-    if (pathname !== "/favicon.ico") requests.push({ path: request.url, early });
+    if (pathname !== "/favicon.ico") requests.push({ path: request.url, early, range: request.headers.range });
     const page = pages[pathname];
+    if (page?.serve) return page.serve(request, reply);
     skymux.bytes += (page?.body ?? page ?? "").length;
     if (page?.wait) await sleep(page.wait);
     const type = pathname.endsWith(".webm") ? "video/webm" : "text/html; charset=utf-8";
@@ -72,19 +77,22 @@ export async function start(pages) {
   });
   await new Promise((done) => site.listen(0, "127.0.0.1", done));
 
-  const skymux = { on: true, bytes: 0, busy: false };
+  const skymux = { on: true, bytes: 0, busy: false, rtt: 600 };
   const status = http.createServer((request, reply) => {
     if (skymux.busy) skymux.bytes += 1e6;
     reply.writeHead(skymux.on ? 200 : 503, { "content-type": "application/json" });
-    reply.end(JSON.stringify({ ok: true, bytes_rx: skymux.bytes, healthy_carriers: 1 }));
+    reply.end(JSON.stringify({ ok: true, bytes_rx: skymux.bytes, healthy_carriers: 1, avg_rtt_ms: skymux.rtt }));
   });
   await new Promise((done, fail) => status.once("error", fail).listen(0, "127.0.0.1", done));
 
   // A port of its own for each browser lets the tests run side by side.
   const rules = `MAP news.test:443 127.0.0.1:${site.address().port},MAP 127.0.0.1:19840 127.0.0.1:${status.address().port}`;
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/_proxy$/i.test(name)));
+  const preferences = { download: { default_directory: dir, prompt_for_download: false } };
+  mkdirSync(join(dir, "profile", "Default"), { recursive: true });
+  writeFileSync(join(dir, "profile", "Default", "Preferences"), JSON.stringify(preferences));
   const chrome = spawn(chromePath(), ["--headless=new", "--no-sandbox", "--no-first-run", "--window-size=1000,800",
-    "--ignore-certificate-errors", `--host-resolver-rules=${rules}`,
+    `--ignore-certificate-errors-spki-list=${trusted}`, `--host-resolver-rules=${rules}`,
     `--user-data-dir=${join(dir, "profile")}`, `--load-extension=${FOLDER}`, "--remote-debugging-port=0", "about:blank"],
     { stdio: "ignore", detached: true, env });
   const portFile = join(dir, "profile", "DevToolsActivePort");
@@ -106,7 +114,8 @@ export async function start(pages) {
     return result?.value;
   }
   const inWorker = (expression) => evaluate(expression, (target) => target.url === `${ID}/background.js`);
-  await until(() => inWorker("1").catch(() => 0), "the extension", 30_000);
+  // The worker answers a moment before it has its `chrome` interfaces.
+  await until(() => inWorker("Boolean(globalThis.chrome?.storage)").catch(() => false), "the extension", 30_000);
 
   return {
     requests, skymux, evaluate, inWorker, connect,

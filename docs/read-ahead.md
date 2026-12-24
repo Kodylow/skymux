@@ -2,6 +2,8 @@
 
 While you read a page, this browser extension loads the page you are likely to open next. If the guess is right, the page is already there when you click.
 
+On a slow connection it also shows [what a page says](#words-first) while the rest of that page is still loading.
+
 Unlike [Express pages](how-it-works.md#express-pages), the relay can't read the pages. The browser loads them itself, through SkyMux, with each site's encryption intact.
 
 ## Install
@@ -15,7 +17,7 @@ It is not in the Chrome Web Store yet.
 
 It needs Chrome or Edge 121 or newer on a computer. On Android, use [the browser in the SkyMux app](#on-android). Firefox can't show pages loaded this way.
 
-Chrome will say the extension can read your data on all websites. It needs that to find the links on a page. It sends nothing anywhere: it talks only to SkyMux on your own computer, and only to ask whether SkyMux is running and the connection is busy. It keeps the addresses of pages you opened in memory until you close the browser, so that it doesn't load them again.
+Chrome will say the extension can read your data on all websites. It needs that to find the links and the words on a page. It sends nothing anywhere: it talks only to SkyMux on your own computer, and only to ask whether SkyMux is running, and how busy and how slow the connection is. It keeps the addresses of pages you opened in memory until you close the browser, so that it doesn't load them again.
 
 ## What it loads
 
@@ -36,6 +38,16 @@ Opening some links changes something, so these are never loaded early: sign-in a
 
 This goes by the words in the address and on the link, mostly in English with some other European languages. A badly built site could still have a link that acts when it is loaded and doesn't look like it. If a site misbehaves, open the extension and turn it off for that site.
 
+## Finish downloads
+
+When a download breaks off because the connection was lost, the extension waits until SkyMux is connected again and lets the browser carry on. The browser asks the site only for the part that is missing. Without this, Chrome shows the download as failed and waits for you to press Resume. It also does that whenever a computer's Wi-Fi turns off for a moment, or a Mac sleeps.
+
+- It resumes what broke off in the last 24 hours. It gives up on a download after 5 tries in which nothing arrived.
+- It leaves alone what you paused or cancelled, and downloads that the site can't continue.
+- Uploads can't be continued this way. Only the site itself can offer that.
+- To do this it sees your browser's list of downloads. It doesn't read the files and sends the list nowhere.
+- Turn it off with the switch in the extension.
+
 ## What it costs
 
 A wrong guess costs that page's data, up to about 8 MB for one page. The extension shows how much it has used today, how many pages it loaded and how many of those you opened. If your Wi-Fi plan is limited by data, turn it off.
@@ -48,6 +60,19 @@ Websites see a visit when a page is loaded early, even if you never open it. The
 - In Chrome, check that **Settings > Performance > Preload pages** is on. Some ad blockers turn it off.
 - Chrome stops loading pages early in Energy Saver mode and when memory is short.
 - Sites that change pages without a real page load, as many web apps do, can't use this. The extension notices and stops trying there.
+
+## Words first
+
+A browser shows nothing of a page until the page's styles and many of its scripts have arrived. On satellite Wi-Fi that takes seconds after the text is already there. With **Words first on slow Wi-Fi**, the extension shows headings and paragraphs as plain text as soon as they arrive, and gives way to the real page once that can be drawn. It keeps your place.
+
+- It works while SkyMux is on and a round trip takes 200 ms or more. On faster connections pages open as they always do.
+- The words come from the reply your browser is receiving anyway. The site gets no extra request, the relay still can't read the page, and nothing is stored.
+- Links in the plain text don't work. They do once the page is there, usually a few seconds later.
+- Some pages gain nothing: those that consist of scripts only, and those whose reply the browser doesn't hand to extensions. They open as before.
+- A page can finish later than without it, because your browser starts drawing earlier. On simulated satellite links a heavy page finished about one to three seconds later.
+- A script that expects the page to be empty while it runs could notice that it isn't. If a site misbehaves, turn it off for that site, or turn off **Words first on slow Wi-Fi**.
+
+The browser in the Android app doesn't have it yet.
 
 ## On Android
 

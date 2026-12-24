@@ -12,6 +12,12 @@
             android:title="@string/get_boost"
             android:summary="@string/boost_for_slow"
             app:opensScreen="true" />
+
+        <dev.skymux.screens.RowView
+            android:id="@+id/direct_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/direct_sites" />
     </LinearLayout>
 
     <TextView
@@ -166,6 +172,21 @@
         android:text="@string/advanced" />
 
     <LinearLayout style="@style/Card">
+
+        <dev.skymux.screens.RowView
+            android:id="@+id/names_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/fast_names">
+
+            <Switch
+                android:id="@+id/names_switch"
+                style="@style/SwitchSmall"
+                android:contentDescription="@string/fast_names"
+                android:saveEnabled="false"
+                android:textOff="@string/turn_off"
+                android:textOn="@string/turn_on" />
+        </dev.skymux.screens.RowView>
 
         <dev.skymux.screens.RowView
             android:id="@+id/edge_row"

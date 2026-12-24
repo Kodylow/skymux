@@ -1,5 +1,6 @@
 use crate::auth::{Handshakes, WindowCounter};
 use crate::config::RelayConfig;
+use crate::detour::{DetourVia, Detours};
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::{edge_error_frame, run_edge_request, OriginFetcher};
 use crate::express;
@@ -7,13 +8,14 @@ use crate::origin::EdgeUpstream;
 use crate::owner::Owner;
 use crate::session::{Membership, Opened, Sessions};
 use crate::stream::run_target_stream;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use bytes::Bytes;
+use futures_util::future::{select_all, try_join_all};
 use rustls::ServerConfig;
-use skymux_net::{tune_tcp_stream, HostCongestionControl};
+use skymux_net::{tune_tcp_stream, CrowdStream, CrowdWatch, HostCongestionControl};
 use skymux_proto::express::SEALED_HOST;
 use skymux_proto::learning::Note;
-use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, PROTO_MAGIC};
+use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, Purpose, PROTO_MAGIC};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -52,11 +54,23 @@ pub(crate) fn report_congestion_control(behind_proxy: bool) -> HostCongestionCon
     cc
 }
 
+/// Opens every address in the settings, or none if one is taken.
+pub(crate) async fn listen(config: &RelayConfig) -> Result<Vec<TcpListener>> {
+    let addrs = std::iter::once(&config.listen_addr).chain(&config.also_listen);
+    try_join_all(addrs.map(|addr| async move {
+        TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("cannot listen on {addr}"))
+    }))
+    .await
+}
+
 /// Accept the next connection, riding out transient failures. Running out of file descriptors
 /// must delay new carriers, not end the relay and every carrier already on it.
-pub(crate) async fn accept_carrier(listener: &TcpListener) -> (TcpStream, SocketAddr) {
+pub(crate) async fn accept_carrier(listeners: &[TcpListener]) -> (TcpStream, SocketAddr) {
     loop {
-        match listener.accept().await {
+        let (accepted, ..) = select_all(listeners.iter().map(|l| Box::pin(l.accept()))).await;
+        match accepted {
             Ok(conn) => return conn,
             Err(e) => {
                 warn!(error = %e, "accept failed; retrying");
@@ -142,7 +156,7 @@ async fn say_goodbye<S>(
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Result<()> {
-    let listener = TcpListener::bind(&config.listen_addr).await?;
+    let listeners = listen(&config).await?;
     let acceptor = TlsAcceptor::from(tls_config);
     let edge_tls = build_edge_tls_config(if config.zero_knowledge {
         None
@@ -158,7 +172,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
         dns_ttl,
         config.effective_dns_cache_max_entries(),
     ));
-    let max_connections = config.effective_max_connections();
+    let max_connections = config.connection_limit();
     let conn_sem = Arc::new(Semaphore::new(max_connections));
     let handshakes = Arc::new(Handshakes::default());
     let sessions = Arc::new(Sessions::new(&config, None).await?);
@@ -172,7 +186,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
     report_congestion_control(false);
 
     loop {
-        let (tcp, peer) = accept_carrier(&listener).await;
+        let (tcp, peer) = accept_carrier(&listeners).await;
         let Ok(conn_permit) = conn_sem.clone().try_acquire_owned() else {
             if !config.zero_knowledge {
                 warn!(
@@ -194,6 +208,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
         tokio::spawn(async move {
             let _conn_permit = conn_permit;
             let tune = tune_tcp_stream(&tcp);
+            let (tcp, crowd) = CrowdStream::new(tcp);
             if !config.zero_knowledge {
                 debug!(%peer, cc = %tune.congestion_control, "carrier TCP accepted");
             }
@@ -209,7 +224,16 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
             drop(handshake);
             let ended = match accepted {
                 Ok(Ok(tls)) => {
-                    handle_carrier(tls, edge_tls, config.clone(), dns_cache, sessions, None).await
+                    handle_carrier(
+                        tls,
+                        Some(crowd),
+                        edge_tls,
+                        config.clone(),
+                        dns_cache,
+                        sessions,
+                        None,
+                    )
+                    .await
                 }
                 Ok(Err(e)) => Err(anyhow!("mTLS handshake rejected: {e}")),
                 Err(_) => Err(anyhow!("mTLS handshake timed out")),
@@ -226,6 +250,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
 /// `pass_hash` tells who is at the other end, if they came with a pass.
 pub(crate) async fn handle_carrier<S>(
     stream: S,
+    crowd: Option<CrowdWatch>,
     edge_tls: Arc<EdgeUpstream>,
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
@@ -261,14 +286,19 @@ where
     let outbox = session.outbox.clone();
     let lane = membership.lane;
     let owner = owner.unwrap_or(Owner::Session(session.number));
+    session.belongs_to(&owner);
 
     if let Some(calls) = &sessions.calls {
         session.offer_calls(calls, &owner);
     }
 
+    if let Some(crowd) = &crowd {
+        crowd.start();
+    }
     let writing = outbox.clone();
     let mut writer_task = tokio::spawn(async move {
         let mut frames = Vec::new();
+        let mut crowded = false;
         while writing.next(lane, &mut frames).await {
             let write_batch = async {
                 write_frames(&mut wr, &frames).await?;
@@ -287,6 +317,11 @@ where
             }
             // An idle carrier must not keep payloads that have arrived.
             frames.clear();
+            let now = crowd.as_ref().is_some_and(CrowdWatch::crowded);
+            if now != crowded {
+                crowded = now;
+                writing.lane_crowded(lane, now);
+            }
         }
     });
 
@@ -306,6 +341,7 @@ where
         config: config.clone(),
         dns_cache: dns_cache.clone(),
         upstream: edge_tls,
+        owner: Some(owner.clone()),
     };
     let mut edge_tasks = tokio::task::JoinSet::new();
     let mut ping_limiter = WindowCounter::new(config.max_pings_per_sec);
@@ -318,6 +354,7 @@ where
                 Some(frame) => frame,
                 None => read_frame_within(&mut rd, io_timeout).await?,
             };
+            session.heard();
             outbox.count_received(lane, &frame);
             frame_pacer.admit().await;
             match frame.frame_type {
@@ -328,16 +365,16 @@ where
                     outbox.send_on(lane, Frame::pong(frame.payload));
                 }
                 FrameType::Join => return Err(anyhow!("carrier joined a session too late")),
-                FrameType::Ack => {
-                    outbox.acknowledge(frame.stream_id, frame.offset, frame.arrival())
-                }
+                FrameType::Ack => outbox.acknowledge(&frame),
                 FrameType::LaneClosed => outbox.lane_closed(frame.stream_id, frame.offset),
                 FrameType::LaneStalled => outbox.lane_stalled(frame.stream_id, frame.offset),
                 FrameType::Tune => outbox.tuned(&frame),
                 FrameType::Note => {
                     let note = Note::parse(&frame.payload);
-                    if let (Some(app), Some(note)) = (&sessions.app, note) {
-                        app.learn(&owner.person(), note);
+                    if let (Some(app), Some(person), Some(note)) =
+                        (&sessions.app, owner.person(), note)
+                    {
+                        app.learn(&person, note);
                     }
                 }
                 FrameType::Call => outbox.call_changed(frame.offset),
@@ -350,7 +387,7 @@ where
                     let sid = frame.stream_id;
                     let open = frame.parse_open().ok();
                     let opened = match &open {
-                        Some(open) => session.open(sid, open.limit, &config),
+                        Some(open) => session.open(sid, open.limit, open.purpose, &config),
                         None => Opened::Refused,
                     };
                     match (opened, open) {
@@ -366,12 +403,24 @@ where
                             } else {
                                 None
                             };
+                            let detours = match (&owner, &sessions.sisters) {
+                                (Owner::Sister, _) => Detours::OnlyNearby,
+                                (_, Some(sisters)) if sisters.count() > 0 => {
+                                    Detours::Through(DetourVia {
+                                        sisters: sisters.clone(),
+                                        session: session.clone(),
+                                    })
+                                }
+                                _ => Detours::None,
+                            };
                             let work = run_target_stream(
-                                stream,
-                                open.host,
-                                open.port,
+                                (session.clone(), stream),
+                                (open.host, open.port),
                                 config.clone(),
                                 dns_cache.clone(),
+                                owner.clone(),
+                                sessions.kept.enter(session.person()),
+                                detours,
                             );
                             session.run(sid, async move {
                                 let _slot = slot;
@@ -428,7 +477,7 @@ where
                 }
                 FrameType::ExpressReq => {
                     let sid = frame.stream_id;
-                    match session.open(sid, frame.offset, &config) {
+                    match session.open(sid, frame.offset, Purpose::Ordinary, &config) {
                         Opened::New(stream) => {
                             let work = express::serve(
                                 stream,

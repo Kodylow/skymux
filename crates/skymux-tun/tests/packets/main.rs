@@ -8,9 +8,11 @@ mod phone;
 use phone::{
     calling_relay_pool, query, relay_pool, serve, unreachable_relay, Answer, Phone, RawPhone, Site,
 };
+use skymux_client::DirectSites;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::net::UdpSocket;
 
 fn bytes(len: usize) -> Vec<u8> {
@@ -79,6 +81,40 @@ async fn connections_at_the_same_time_keep_their_own_bytes() {
     }
     for (i, app) in apps.iter().enumerate() {
         assert_eq!(app.read_to_end().await.unwrap(), vec![i as u8; 20_000]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_site_changes_sides_as_soon_as_someone_chooses() {
+    let site = serve(Site::EchoAfterEnd).await;
+    let sites = Arc::new(DirectSites::none());
+    let relay = relay_pool().await;
+    let mut phone = Phone::with_direct_sites(relay.clone(), sites.clone());
+
+    let relayed = phone.connect(site);
+    relayed.send(b"hello").await;
+    while relay.metrics().await.total_streams_opened == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    sites.set(&["127.0.0.1"]).unwrap();
+    assert!(relayed.read_to_end().await.is_err(), "stayed on the relay");
+
+    let direct = phone.connect(site);
+    direct.send(b"hello").await;
+    direct.finish().await;
+    assert_eq!(direct.read_to_end().await.unwrap(), b"hello");
+    assert_eq!(relay.metrics().await.total_streams_opened, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_port_works_again_after_its_connection_was_reset() {
+    let site = serve(Site::ResetAfter(b"half".to_vec())).await;
+    let mut phone = Phone::direct();
+    for _ in 0..3 {
+        let app = phone.connect_from(30_000, site);
+        app.send(b"GET").await;
+        let read = tokio::time::timeout(Duration::from_secs(5), app.read_to_end()).await;
+        assert!(read.expect("no answer on a reused port").is_err());
     }
 }
 

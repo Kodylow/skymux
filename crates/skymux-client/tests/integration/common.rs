@@ -14,6 +14,8 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::rustls::ClientConfig;
+use tokio_rustls::TlsAcceptor;
 
 /// Reserve a loopback address for a listener that the test starts next.
 ///
@@ -33,6 +35,20 @@ pub async fn free_addr() -> SocketAddr {
             return SocketAddr::from(([127, 0, 0, 1], port));
         }
     }
+}
+
+/// TLS for a device and for whatever stands in front of its relay, on 127.0.0.1. `name` is one that
+/// no other test uses.
+pub fn test_tls(name: &str) -> (Arc<ClientConfig>, TlsAcceptor) {
+    let pki = std::env::temp_dir().join(format!("skymux-{name}-{}", std::process::id()));
+    generate_mtls_pki(&pki, &["127.0.0.1".to_string()]).unwrap();
+    let file = |name: &str| pki.join(name);
+    let client =
+        build_client_tls_config(&file("ca.crt"), &file("client.crt"), &file("client.key")).unwrap();
+    let server =
+        build_server_tls_config(&file("ca.crt"), &file("relay.crt"), &file("relay.key")).unwrap();
+    std::fs::remove_dir_all(&pki).unwrap();
+    (client, TlsAcceptor::from(server))
 }
 
 /// Run a server in the background, returning once its listeners are bound.
@@ -326,6 +342,8 @@ pub async fn start_test_pool_with_relay(
             auth_token: None,
             allow_insecure_ws: false,
             relay_spki_pin_sha256: None,
+            relay_ports: Vec::new(),
+            sister_of: None,
             relay_addr_file: None,
         },
         cli_tls,

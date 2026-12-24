@@ -112,6 +112,7 @@ pub async fn run_sealed(config: RelayConfig, attester: Arc<dyn Attester>) -> Res
                 config.effective_dns_cache_max_entries(),
             )),
             upstream: build_edge_tls_config(config.edge_ca_cert.as_ref())?,
+            owner: None,
             config: config.clone(),
         },
     });
@@ -130,7 +131,7 @@ pub async fn run_sealed(config: RelayConfig, attester: Arc<dyn Attester>) -> Res
 
 impl Service {
     async fn serve_all(self: Arc<Self>, listener: impl Accept, config: &RelayConfig) -> Result<()> {
-        let slots = Arc::new(Semaphore::new(config.effective_max_connections()));
+        let slots = Arc::new(Semaphore::new(config.connection_limit()));
         // Ends the connections too when the service is stopped.
         let mut connections = JoinSet::new();
         for number in 0.. {

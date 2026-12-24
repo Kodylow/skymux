@@ -12,13 +12,21 @@
         <input id="on" type="checkbox" role="switch" aria-describedby="about" />
       </label>
       <p id="about" role="status"></p>
-      <label class="row" id="videos-row">
+      <label class="row" id="words-row">
+        <span>Words first on slow Wi-Fi</span>
+        <input id="words" type="checkbox" role="switch" />
+      </label>
+      <label class="row">
         <span>Videos wait for play</span>
         <input id="hold-videos" type="checkbox" role="switch" />
       </label>
       <label class="row" id="site-row" hidden>
         <span id="site"></span>
         <input id="site-on" type="checkbox" role="switch" />
+      </label>
+      <label class="row">
+        <span>Finish downloads that lose their connection</span>
+        <input id="finish" type="checkbox" role="switch" />
       </label>
       <dl>
         <div class="row"><dt>Loaded ahead today</dt><dd id="loaded"></dd></div>

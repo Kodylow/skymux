@@ -9,7 +9,8 @@ use std::time::Duration;
 pub const DEFAULT_MAX_EDGE_RESPONSE_BYTES: usize = MAX_FRAME_LEN;
 pub const DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER: usize = 64;
 pub const DEFAULT_DNS_CACHE_MAX_ENTRIES: usize = 1024;
-pub const DEFAULT_MAX_CONNECTIONS: usize = 256;
+/// Room for 512 devices with 8 connections each. An idle device costs about half a megabyte.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 4096;
 pub const MAX_ALLOWED_EDGE_RESPONSE_BYTES: usize = MAX_FRAME_LEN;
 pub const MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER: usize = 1024;
 pub const MAX_ALLOWED_DNS_CACHE_ENTRIES: usize = 65_536;
@@ -22,14 +23,19 @@ pub const DEFAULT_AUTH_BACKOFF_MAX_MS: u64 = 60_000;
 pub const DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS: u64 = 300;
 pub const DEFAULT_AUTH_RATE_LIMIT_MAX_ENTRIES: usize = 4096;
 pub const DEFAULT_CARRIER_IDLE_TIMEOUT_SECS: u64 = 90;
-/// Long enough for a device to notice that its carriers died and connect new ones.
-pub const DEFAULT_STREAM_GRACE_SECS: u64 = 60;
+/// Long enough for most gaps in a satellite connection, and for a laptop that is closed for a while.
+pub const DEFAULT_STREAM_GRACE_SECS: u64 = 900;
+pub(crate) const MAX_KEPT_STREAMS: usize = 4096;
 pub const DEFAULT_MAX_PINGS_PER_SEC: u32 = 20;
 pub const DEFAULT_MAX_FRAMES_PER_SEC: u32 = 4096;
 
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
     pub listen_addr: String,
+    /// More addresses to listen on, in case a network blocks or breaks the first one's port.
+    pub also_listen: Vec<String>,
+    /// Every port that devices can reach this relay on.
+    pub public_ports: Vec<u16>,
     pub egress_policy: EgressPolicy,
     pub dns_cache_ttl_secs: u64,
     pub dns_cache_max_entries: usize,
@@ -61,6 +67,12 @@ pub struct RelayConfig {
     /// This program runs inside an enclave, so it listens for and connects to everything through
     /// the bridge on the server around it, and `listen_addr` does not count.
     pub in_enclave: bool,
+    /// The key that relays in several places know each other by. Never given to a device. Without
+    /// it, this relay works alone.
+    pub sister_key: Option<SisterKey>,
+    /// Addresses of relays that share this one's token and sister key, as `wss://` URLs. Devices use whichever is
+    /// nearest, and this relay reaches websites far from it through a sister close to them.
+    pub sisters: Vec<String>,
     /// UDP address that calls of devices arrive on. `None` leaves calls to the network.
     pub calls_listen: Option<String>,
     /// This server's public name or address, which calls must not reach.
@@ -77,6 +89,8 @@ pub struct RelayConfig {
     pub auth_rate_limit_max_entries: usize,
     /// Maximum idle duration waiting for the next carrier frame before evicting the carrier.
     pub carrier_idle_timeout: Duration,
+    /// A device that is loading something and sends nothing for this long has lost its connection.
+    pub away_after: Duration,
     /// How long streams wait for their device to come back after losing their carrier.
     pub stream_grace: Duration,
     /// Maximum Ping frames accepted per second per carrier before eviction (0 = unlimited).
@@ -91,6 +105,8 @@ impl Default for RelayConfig {
     fn default() -> Self {
         Self {
             listen_addr: "0.0.0.0:8444".to_string(),
+            also_listen: Vec::new(),
+            public_ports: Vec::new(),
             egress_policy: EgressPolicy::default(),
             dns_cache_ttl_secs: 0,
             dns_cache_max_entries: DEFAULT_DNS_CACHE_MAX_ENTRIES,
@@ -108,6 +124,8 @@ impl Default for RelayConfig {
             sealed_express: None,
             https_only: false,
             in_enclave: false,
+            sister_key: None,
+            sisters: Vec::new(),
             calls_listen: None,
             public_address: None,
             auth_failure_threshold: DEFAULT_AUTH_FAILURE_THRESHOLD,
@@ -116,6 +134,7 @@ impl Default for RelayConfig {
             auth_rate_limit_window_secs: DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS,
             auth_rate_limit_max_entries: DEFAULT_AUTH_RATE_LIMIT_MAX_ENTRIES,
             carrier_idle_timeout: Duration::from_secs(DEFAULT_CARRIER_IDLE_TIMEOUT_SECS),
+            away_after: Duration::from_secs(5),
             stream_grace: Duration::from_secs(DEFAULT_STREAM_GRACE_SECS),
             max_pings_per_sec: DEFAULT_MAX_PINGS_PER_SEC,
             max_frames_per_sec: DEFAULT_MAX_FRAMES_PER_SEC,
@@ -125,6 +144,30 @@ impl Default for RelayConfig {
 }
 
 impl RelayConfig {
+    /// How many connections from devices to take at once. Each needs an open file, and so does every
+    /// website they open, so strangers who connect and stay silent must not get more than half of those
+    /// the system allows. Many systems start programs with 1,024, so this raises the limit first.
+    pub(crate) fn connection_limit(&self) -> usize {
+        let wanted = self.effective_max_connections();
+        let allowed = open_file_limit().map_or(wanted, |files| most_connections(wanted, files));
+        if allowed < wanted {
+            tracing::warn!(
+                allowed,
+                wanted,
+                "the limit on open files leaves room for fewer connections"
+            );
+        }
+        allowed
+    }
+
+    /// How many streams to keep for devices that are gone for longer than a minute. Each is an open
+    /// connection to a website, so they get at most a quarter of the open files.
+    pub(crate) fn kept_stream_limit(&self) -> usize {
+        open_file_limit().map_or(MAX_KEPT_STREAMS, |files| {
+            most_connections(MAX_KEPT_STREAMS, files / 2)
+        })
+    }
+
     pub fn effective_max_connections(&self) -> usize {
         self.max_connections.clamp(1, MAX_ALLOWED_CONNECTIONS)
     }
@@ -142,6 +185,33 @@ impl RelayConfig {
     pub fn effective_dns_cache_max_entries(&self) -> usize {
         self.dns_cache_max_entries
             .min(MAX_ALLOWED_DNS_CACHE_ENTRIES)
+    }
+}
+
+/// See [`RelayConfig::sister_key`]. Not shown when the settings are printed.
+#[derive(Clone)]
+pub struct SisterKey(String);
+
+impl SisterKey {
+    /// Refuses a key that is easy to guess, or that devices may hold.
+    pub fn new(key: String, auth_token: &str) -> Result<Self> {
+        validate_auth_token(&key)?;
+        if key == auth_token {
+            return Err(anyhow!(
+                "the key for sister relays must differ from the relay's token, which devices may hold"
+            ));
+        }
+        Ok(Self(key))
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SisterKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SisterKey(hidden)")
     }
 }
 
@@ -208,9 +278,42 @@ pub fn validate_auth_token(token: &str) -> Result<()> {
     Ok(())
 }
 
+fn most_connections(wanted: usize, open_files: u64) -> usize {
+    let half = usize::try_from(open_files / 2).unwrap_or(usize::MAX);
+    wanted.min(half.max(1))
+}
+
+/// Raises the limit on open files as far as the system lets this program. `None` if there is none,
+/// or if it is unknown.
+#[cfg(target_os = "linux")]
+fn open_file_limit() -> Option<u64> {
+    use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+    let maximum = getrlimit(Resource::Nofile).maximum;
+    let raised = Rlimit {
+        current: maximum,
+        maximum,
+    };
+    if let Err(e) = setrlimit(Resource::Nofile, raised) {
+        tracing::warn!(error = %e, "could not raise the limit on open files");
+    }
+    getrlimit(Resource::Nofile).current
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_file_limit() -> Option<u64> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devices_get_at_most_half_of_the_open_files() {
+        assert_eq!(most_connections(4096, 1024), 512);
+        assert_eq!(most_connections(4096, 20_000), 4096);
+        assert_eq!(most_connections(4096, 0), 1);
+    }
 
     const STRONG_TEST_TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
 

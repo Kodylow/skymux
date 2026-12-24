@@ -8,7 +8,7 @@ use bytes::Bytes;
 use skymux_net::EgressPolicy;
 use skymux_proto::session::is_counted;
 use skymux_proto::{
-    write_frame, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN, PROTO_MAGIC,
+    write_frame, Frame, FrameType, Purpose, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN, PROTO_MAGIC,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,6 +38,7 @@ async fn carrier_with_unread_origin(origin_bytes: usize) -> (tokio::io::DuplexSt
     let (mut client_io, server_io) = tokio::io::duplex(256 * 1024);
     tokio::spawn(handle_carrier(
         server_io,
+        None,
         build_edge_tls_config(None).unwrap(),
         config,
         Arc::new(DnsCache::new(0, 16)),
@@ -45,7 +46,12 @@ async fn carrier_with_unread_origin(origin_bytes: usize) -> (tokio::io::DuplexSt
         None,
     ));
     client_io.write_all(PROTO_MAGIC).await.unwrap();
-    let open = Frame::open(9, &origin_addr.ip().to_string(), origin_addr.port());
+    let open = Frame::open(
+        9,
+        &origin_addr.ip().to_string(),
+        origin_addr.port(),
+        Purpose::Ordinary,
+    );
     (client_io, open)
 }
 

@@ -1983,6 +1983,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "skymux-home"
+version = "0.8.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde",
+ "serde_json",
+ "socket2 0.5.10",
+]
+
+[[package]]
 name = "skymux-net"
 version = "0.8.0"
 dependencies = [
@@ -2009,6 +2020,7 @@ name = "skymux-proto"
 version = "0.8.0"
 dependencies = [
  "anyhow",
+ "base64",
  "bytes",
  "ring",
  "serde",
@@ -2042,6 +2054,7 @@ dependencies = [
  "seccompiler",
  "serde",
  "serde_json",
+ "skymux-core",
  "skymux-net",
  "skymux-proto",
  "tokio",

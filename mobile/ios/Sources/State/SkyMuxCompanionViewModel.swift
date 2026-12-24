@@ -1,16 +1,6 @@
 import Foundation
 #if canImport(Combine)
 import Combine
-#else
-/// Stand-in so the view model also builds and runs its tests on Linux.
-@propertyWrapper
-public struct Published<Value> {
-    public var wrappedValue: Value
-
-    public init(wrappedValue: Value) {
-        self.wrappedValue = wrappedValue
-    }
-}
 #endif
 
 /// State and actions for the SkyMux iPhone app. Use it from the main queue.
@@ -36,6 +26,8 @@ public final class SkyMuxCompanionViewModel {
     @Published public private(set) var sentPagesMessage: String?
     /// `nil` until the running tunnel extension has answered.
     @Published public private(set) var packList: SkyMuxPackList?
+    /// `nil` until this person has chosen.
+    @Published public private(set) var sharesLearning: Bool?
     @Published private var lastTrip: SkyMuxTrip?
 
     /// Shown before iOS asks for VPN permission, so the system prompt is not a surprise.
@@ -55,6 +47,9 @@ public final class SkyMuxCompanionViewModel {
     @Published public private(set) var isCheckingSpeed = false
     @Published public private(set) var speedCheck: SkyMuxSpeedCheck?
     @Published public private(set) var speedCheckFailed = false
+
+    /// `nil` where the engine isn't there to look for causes.
+    public let checkup: SkyMuxCheckupModel?
 
     private let store: SkyMuxCredentialStore
     private let tunnelController: SkyMuxTunnelControlling
@@ -90,6 +85,7 @@ public final class SkyMuxCompanionViewModel {
         pairingClient: SkyMuxPairingClaiming = SkyMuxPairingClient(),
         networkCheck: SkyMuxNetworkChecking = SkyMuxNetworkCheck(),
         checkExpress: @escaping (String, @escaping (Bool) -> Void) -> Void = SkyMuxExpress.check,
+        causeFinder: SkyMuxCauseFinding? = nil,
         now: @escaping () -> Date = Date.init,
         sharedFolder: URL? = nil
     ) {
@@ -98,6 +94,7 @@ public final class SkyMuxCompanionViewModel {
         self.pairingClient = pairingClient
         self.networkCheck = networkCheck
         self.checkExpress = checkExpress
+        self.checkup = causeFinder.map { SkyMuxCheckupModel(finder: $0, now: now) }
         self.now = now
         self.sharedFolder = sharedFolder
         self.tunnel = tunnelController.status
@@ -114,7 +111,9 @@ public final class SkyMuxCompanionViewModel {
     }
 
     #if canImport(Security) && canImport(NetworkExtension)
-    public static func makeDefault(bundle: Bundle = .main) -> SkyMuxCompanionViewModel {
+    public static func makeDefault(
+        bundle: Bundle = .main, causeFinder: SkyMuxCauseFinding? = nil
+    ) -> SkyMuxCompanionViewModel {
         let appGroup = SkyMuxAppConstants.resolvedAppGroupIdentifier(bundle: bundle)
         let keychainGroup = SkyMuxAppConstants.resolvedKeychainAccessGroup(bundle: bundle)
         return SkyMuxCompanionViewModel(
@@ -127,6 +126,7 @@ public final class SkyMuxCompanionViewModel {
                 keychainAccessGroup: keychainGroup,
                 tunnelBundleIdentifier: SkyMuxAppConstants.resolvedTunnelBundleIdentifier(bundle: bundle)
             ),
+            causeFinder: causeFinder,
             sharedFolder: SkyMuxSentPages.folder(appGroup: appGroup)
         )
     }
@@ -341,6 +341,36 @@ public final class SkyMuxCompanionViewModel {
         }
     }
 
+    // MARK: - Finding what is slow
+
+    /// With a saved server, the check also tries Boost.
+    public func findCause() {
+        let config = savedConfig.flatMap { try? SkyMuxValidator.buildEnginePayload(config: $0) }
+        checkup?.start(config: config)
+    }
+
+    /// What helped and isn't on yet. Never the faster lookup: iOS doesn't tell apps whether another
+    /// one, such as a private DNS app, already looks websites up.
+    public var offeredFix: SkyMuxCheckup.Fix? {
+        guard case .done(let found, _, _)? = checkup?.state, found.isBetter, let fix = found.tried else { return nil }
+        switch fix {
+        case .fastNames: return nil
+        case .turnOnBoost: return isSwitchOn && isBoostOn ? nil : fix
+        case .turnOffBoost: return isSwitchOn && isBoostOn ? fix : nil
+        case .turnOn: return isSwitchOn ? nil : fix
+        }
+    }
+
+    public func keep(_ fix: SkyMuxCheckup.Fix) {
+        store.setConnectionMode(fix == .turnOnBoost ? .relay : .direct)
+        reloadSettings()
+        if isSwitchOn {
+            applySettings(startIfOff: true)
+        } else {
+            setOn(true)
+        }
+    }
+
     // MARK: - Saved pages
 
     /// Pages are saved in the browser, so look again whenever the app comes back on screen.
@@ -433,6 +463,25 @@ public final class SkyMuxCompanionViewModel {
         }
     }
 
+    // MARK: - Sharing what works
+
+    /// Asked once, when Boost works, because without Boost there is nothing to compare.
+    public var asksToShare: Bool {
+        state == .boost && sharesLearning == nil
+    }
+
+    public func chooseSharing(_ share: Bool) {
+        store.setSharesLearning(share)
+        sharesLearning = share
+        passOnSharing()
+    }
+
+    /// The extension reads the choice when it starts, so tell it about one made since then.
+    private func passOnSharing() {
+        guard isEngineRunning, let share = sharesLearning else { return }
+        tunnelController.send(.shareLearning(share)) { _ in }
+    }
+
     /// One line about the last time SkyMux was on, while it is off.
     public var lastTripSummary: String? {
         state == .off ? lastTrip?.summary(now: now()) : nil
@@ -452,6 +501,7 @@ public final class SkyMuxCompanionViewModel {
         mode = store.connectionMode()
         previousServer = store.previousServer()
         lastTrip = store.lastTrip()
+        sharesLearning = store.sharesLearning()
         do {
             savedConfig = try store.loadConfig()
         } catch {
@@ -576,6 +626,7 @@ public final class SkyMuxCompanionViewModel {
             if !restartAfterStop {
                 isStarting = false
             }
+            passOnSharing()
         case .disconnected, .invalid:
             resetEngine()
             savedPages = []

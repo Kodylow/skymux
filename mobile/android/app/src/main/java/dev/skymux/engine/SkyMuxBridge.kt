@@ -35,11 +35,20 @@ object SkyMuxBridge {
      */
     external fun useExtraNetwork(optionsJson: String?): Int
 
+    /** Replaces the sites that skip the server, as a JSON array of names. Returns 0 on success. */
+    external fun setDirectSites(sitesJson: String): Int
+
+    /** Starts or stops asking Cloudflare for website addresses without Boost. Off after every [start]. */
+    external fun useFastNames(on: Boolean)
+
     /** Starts or stops trying settings and sharing how they did, in the running engine. */
     external fun shareLearning(share: Boolean)
 
     /** Where the engine keeps what the server found to work best. Android leaves it out of backups. */
     fun lessonFile(context: Context): String = File(context.noBackupFilesDir, "lesson").path
+
+    /** Where the engine keeps what checks found until it reaches the server. */
+    fun waitingResults(context: Context): File = File(context.noBackupFilesDir, "checkups")
 
     /**
      * Saves the page at [url] for the flight, or loads what changed in it. Returns one of the
@@ -86,4 +95,12 @@ object SkyMuxBridge {
     external fun recordWifi(dir: String, contextJson: String): String?
     external fun recordStep(): Int
     external fun stopRecording()
+
+    /** Blocks for up to a minute. Options and answer are described at `skymux_fix` in skymux.h. */
+    external fun fix(optionsJson: String): String?
+    external fun fixStep(): Int
+    external fun stopFixing()
+
+    /** All bytes this phone has moved so far, so that [fix] notices apps that load in the background. */
+    external fun fixTraffic(received: Long, sent: Long)
 }

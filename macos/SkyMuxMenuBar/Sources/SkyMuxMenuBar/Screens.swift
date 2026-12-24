@@ -9,6 +9,7 @@ struct RootView: View {
             switch model.page {
             case .welcome: WelcomePage(model: model)
             case .main: MainPage(model: model)
+            case .fix: FixPage(model: model)
             case .getBoost: GetBoostPage(model: model)
             case .passCode: PassCodePage(model: model)
             case .ownServer: OwnServerPage(model: model)
@@ -107,11 +108,20 @@ struct MainPage: View {
                 }
             }
             if let notice = model.notice { message(notice) }
+            if model.asksToShare { shareQuestion }
             rows
         }
     }
 
     private var offersBoost: Bool { model.state == .slow }
+
+    private var shareQuestion: some View {
+        MessageView(text: "Help make SkyMux faster for everyone? \(sharingText)", tone: .accent) {
+            Button("Help") { model.chooseSharing(true) }
+            Button("No thanks") { model.chooseSharing(false) }
+        }
+        .buttonStyle(TextButtonStyle())
+    }
 
     private var header: some View {
         HStack(spacing: 8) {
@@ -131,6 +141,7 @@ struct MainPage: View {
 
     private var rows: some View {
         VStack(spacing: 0) {
+            fixRow
             if !offersBoost { boostRow }
             if model.offersExpress { expressRow }
             if model.offersSavedPages { savedPagesRow }
@@ -138,6 +149,18 @@ struct MainPage: View {
             RowButton(icon: "list.bullet", title: "Details", action: { model.page = .details }) { Chevron() }
         }
         .padding(.horizontal, -8)
+    }
+
+    private var fixRow: some View {
+        RowButton(icon: "stethoscope", title: "Fix slow internet", detail: fixDetail) {
+            model.page = .fix
+        } trailing: { Chevron() }
+    }
+
+    /// Only while there is news, because the page has to fit a small laptop screen.
+    private var fixDetail: String? {
+        if case .checking = model.checkup { return "Checking…" }
+        return nil
     }
 
     @ViewBuilder private var boostRow: some View {
@@ -223,32 +246,6 @@ struct MainPage: View {
 }
 
 // MARK: - Boost
-
-/// A page below the main one. Escape goes back.
-struct SubPage<Content: View>: View {
-    let title: String
-    let back: () -> Void
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 4) {
-                Button(action: back) {
-                    Image(systemName: "chevron.left")
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.cancelAction)
-                .accessibilityLabel("Back")
-                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
-            }
-            .padding(.leading, -8)
-            content
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
 
 struct GetBoostPage: View {
     @ObservedObject var model: AppModel
@@ -388,6 +385,9 @@ struct DetailsPage: View {
     }
 }
 
+/// Said where people are asked and beside the switch.
+private let sharingText = "While you browse with Boost, SkyMux compares two ways of sending and tells the server which was faster, and roughly how fast your network is. After a check of a slow connection, it also tells the server what was slow and whether a fix helped. Never which sites you visit or where you are."
+
 struct SettingsPage: View {
     @ObservedObject var model: AppModel
     @State private var didCopy = false
@@ -405,9 +405,21 @@ struct SettingsPage: View {
             }
             Toggle("Tell me when I'm on plane \(wifi)", isOn: $model.offersOnFlights)
                 .help("Each time your Mac joins \(wifi) while SkyMux is off, it asks five airline pages whether this is a flight.")
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Help make SkyMux faster", isOn: Binding(
+                    get: { model.sharesLearning == true }, set: model.chooseSharing
+                ))
+                Text(sharingText)
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let server = model.boostServer { boost(server) }
             DisclosureGroup("Advanced") {
                 VStack(alignment: .leading, spacing: 8) {
+                    Toggle("Faster website lookup", isOn: $model.fastNames)
+                    Text("\(fastNamesText) Applies the next time you turn SkyMux on.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Toggle("Use SkyMux for this Mac's traffic", isOn: $model.managesNetworkSettings)
                     if !model.managesNetworkSettings {
                         Text("Set each app's proxy yourself. SOCKS5 127.0.0.1:\(port(model.helper.ports.socks)), HTTP 127.0.0.1:\(port(model.helper.ports.http)). Applies the next time you turn SkyMux on.")

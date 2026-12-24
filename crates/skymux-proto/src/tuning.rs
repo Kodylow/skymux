@@ -57,10 +57,10 @@ impl Setting {
 
     pub const fn limits(self) -> Limits {
         let (lowest, usual, highest) = match self {
-            Self::MinGain => (0.8, 1.0, 1.25),
-            Self::MaxGain => (1.25, 1.75, 3.0),
-            Self::FirstGain => (1.0, 1.25, 2.0),
-            Self::GainStep => (0.05, 0.25, 0.5),
+            Self::MinGain => (0.8, 1.05, 1.25),
+            Self::MaxGain => (1.25, 2.1, 3.0),
+            Self::FirstGain => (1.0, 1.6, 2.0),
+            Self::GainStep => (0.05, 0.2, 0.5),
             Self::GainCut => (0.7, 0.85, 0.95),
             Self::DrainGain => (0.5, 0.75, 1.0),
             Self::PageShare => (1.0, 1.25, 2.0),
@@ -174,7 +174,7 @@ mod tests {
     #[test]
     fn a_set_with_anything_wrong_in_it_is_refused() {
         let parse = serde_json::from_str::<Changes>;
-        let good = parse(r#"{"max_gain":2.0,"min_gain":1.0}"#).unwrap();
+        let good = parse(r#"{"max_gain":2.0,"min_gain":1.05}"#).unwrap();
         assert_eq!(good.get(Setting::MaxGain), 2.0);
         assert_eq!(good.iter().count(), 1, "usual values are left out");
         assert_eq!(serde_json::to_string(&good).unwrap(), r#"{"max_gain":2.0}"#);

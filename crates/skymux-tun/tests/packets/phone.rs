@@ -1,7 +1,7 @@
 //! A stand-in for the phone's kernel, and servers for its apps to reach.
 
 use skymux_client::direct::DirectAccelerator;
-use skymux_client::AppTraffic;
+use skymux_client::{AppTraffic, DirectSites};
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_net::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, EgressPolicy,
@@ -220,9 +220,10 @@ pub struct Phone {
     _tun: Tun,
 }
 
-fn traffic(relay: Option<Arc<CarrierPool>>) -> Arc<AppTraffic> {
+fn traffic(relay: Option<Arc<CarrierPool>>, sites: Arc<DirectSites>) -> Arc<AppTraffic> {
     let direct = Arc::new(DirectAccelerator::new().allow_loopback());
-    Arc::new(AppTraffic::new(relay, direct).relay_any_port())
+    let traffic = AppTraffic::new(relay, direct).relay_any_port();
+    Arc::new(traffic.with_direct_sites(sites))
 }
 
 /// Start the engine on one end of a socket pair and return the other.
@@ -230,6 +231,7 @@ fn start_tun(
     relay: Option<Arc<CarrierPool>>,
     dns: Vec<IpAddr>,
     names: Names,
+    sites: Arc<DirectSites>,
 ) -> (Tun, UnixDatagram) {
     let (engine, phone) = UnixDatagram::pair().unwrap();
     phone.set_nonblocking(true).unwrap();
@@ -238,22 +240,26 @@ fn start_tun(
         dns_servers: dns,
         names,
     };
-    let tun = Tun::start(OwnedFd::from(engine), config, traffic(relay)).unwrap();
+    let tun = Tun::start(OwnedFd::from(engine), config, traffic(relay, sites)).unwrap();
     (tun, phone)
 }
 
 impl Phone {
     pub fn direct() -> Self {
-        Self::start(None)
+        Self::start(None, Arc::new(DirectSites::none()))
     }
 
     pub fn with_relay(pool: Arc<CarrierPool>) -> Self {
-        Self::start(Some(pool))
+        Self::with_direct_sites(pool, Arc::new(DirectSites::none()))
     }
 
-    fn start(relay: Option<Arc<CarrierPool>>) -> Self {
+    pub fn with_direct_sites(pool: Arc<CarrierPool>, sites: Arc<DirectSites>) -> Self {
+        Self::start(Some(pool), sites)
+    }
+
+    fn start(relay: Option<Arc<CarrierPool>>, sites: Arc<DirectSites>) -> Self {
         let names = Names::default();
-        let (tun, link) = start_tun(relay, Vec::new(), names.clone());
+        let (tun, link) = start_tun(relay, Vec::new(), names.clone(), sites);
         let mut config = Config::new(HardwareAddress::Ip);
         config.random_seed = 7;
         let mut interface = Interface::new(config, &mut Link(&link), SmolInstant::ZERO);
@@ -288,7 +294,12 @@ impl Phone {
 
     /// Replace the engine and its interface, as when someone turns on Boost.
     pub fn restart_engine(&mut self, relay: Option<Arc<CarrierPool>>) {
-        let (tun, link) = start_tun(relay, Vec::new(), self.names.clone());
+        let (tun, link) = start_tun(
+            relay,
+            Vec::new(),
+            self.names.clone(),
+            Arc::new(DirectSites::none()),
+        );
         self.kernel.lock().unwrap().link = link;
         self._tun = tun;
     }
@@ -302,6 +313,10 @@ impl Phone {
 
     pub fn connect(&mut self, to: SocketAddrV4) -> App {
         self.next_port += 1;
+        self.connect_from(self.next_port, to)
+    }
+
+    pub fn connect_from(&mut self, port: u16, to: SocketAddrV4) -> App {
         let handle = {
             let mut kernel = self.kernel.lock().unwrap();
             let kernel = &mut *kernel;
@@ -309,7 +324,7 @@ impl Phone {
             let mut socket = Socket::new(buffer(), buffer());
             let remote = (IpAddress::Ipv4(*to.ip()), to.port());
             socket
-                .connect(kernel.interface.context(), remote, self.next_port)
+                .connect(kernel.interface.context(), remote, port)
                 .unwrap();
             kernel.sockets.add(socket)
         };
@@ -427,7 +442,7 @@ pub enum Answer {
 
 impl RawPhone {
     pub fn start(relay: Option<Arc<CarrierPool>>, dns: Vec<IpAddr>) -> Self {
-        let (tun, link) = start_tun(relay, dns, Names::default());
+        let (tun, link) = start_tun(relay, dns, Names::default(), Arc::new(DirectSites::none()));
         let link = tokio::net::UnixDatagram::from_std(link).unwrap();
         Self { link, _tun: tun }
     }

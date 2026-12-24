@@ -98,7 +98,7 @@ pub(super) async fn check(
 
 /// Whether plain web requests reach the internet: `Some(false)` if the network answers with its own
 /// page, and `None` if nothing answers.
-pub(super) async fn check_portal(targets: &Targets, timeout: Duration) -> Option<bool> {
+pub(crate) async fn check_portal(targets: &Targets, timeout: Duration) -> Option<bool> {
     let request = async {
         let addr = resolve(&targets.portal_host, targets.portal_port, timeout).await?;
         let mut stream = TcpStream::connect(addr).await?;

@@ -68,6 +68,12 @@ mode from `SKYMUX_MODE`/deployment env:
   upgrade requires the operator token, a device token, or an active pass. Without
   one a caller reaches the public pages, billing routes, `POST /pair/claim` and
   `POST /debug/report`.
+- **A tunnel's first bytes** — up to 4 KB travel in the `Authorization` header of the WebSocket
+  upgrade, after the token. They hold site names and the start of the browser's own encrypted
+  connection. The relay uses them only after it accepts the token. A front proxy sees no more than it
+  sees inside the tunnel, and that header is one that web servers leave out of their logs. This is not
+  TLS early data, which stays off, so an outsider cannot replay it. A front proxy that repeats an
+  upgrade joins the same session twice, and sessions ignore bytes they already have.
 - **Front proxy → token relay** — TLS normally ends at a proxy, so every socket comes
   from one address. The relay believes `X-Forwarded-For` only from proxies listed in
   `SKYMUX_TRUSTED_PROXIES` (addresses, CIDR ranges, or `private`), and takes the
@@ -88,8 +94,11 @@ mode from `SKYMUX_MODE`/deployment env:
   that problem reports include.
 - **Web page → read-ahead extension** — every page can choose its links, so a page can make
   the browser load another page of the same site, which it could already do itself. The
-  extension takes nothing else from a page, never runs its code, and reads only the byte
-  counter from the control API. `videos.js` runs inside the page, in the extension and in the
+  extension never runs a page's code, and reads only the byte counter and the round-trip time
+  from the control API. On slow connections it also shows a page's words before the page is
+  drawn. It parses the page's own reply in a document where nothing runs or loads, asks only the
+  browser's cache for it, and copies text alone, never markup, into a closed shadow root that the
+  page can remove but not read. `videos.js` runs inside the page, in the extension and in the
   Android app's browser. It can do nothing that the page couldn't do itself and has no way to reach
   the extension, but a page can notice or undo it.
 - **Device → what the relay learns** (`skymux_proto::learning`) — a device whose owner agreed sends
@@ -106,6 +115,10 @@ mode from `SKYMUX_MODE`/deployment env:
   is signed with a key made from the operator token. The device pins the first key it sees over the
   signed-in connection until the last lesson from it runs out, and refuses older lessons. So a lesson
   can make a device slower, but not run code on it or send its traffic elsewhere.
+- **Relay → device, other ports** — a relay can name up to four ports of its own. The device tries
+  them only at the relay's address, with the same certificate check, so the list can't send it
+  elsewhere. Over plain `ws://` nothing proves who answers, so there the device ignores the list and
+  uses only ports given with `--relay-ports`.
 - **Relay → origin servers** — the SSRF boundary. `EgressPolicy` must block
   loopback, RFC1918, CGNAT, link-local/metadata, IPv6 ULA/link-local, and
   IPv4-mapped-IPv6 on both tunnel opens (`run_target_stream`) and edge requests
@@ -160,6 +173,34 @@ the device's address on both, and that they belong together. The client ties tho
 that network and never uses it unasked. It counts what it carries and stops at the limit it was given.
 On Android this is off by default. Once a person turns it on, the app asks each Wi-Fi network it joins
 while SkyMux is on the same questions as flight detection does, to keep mobile data off on planes.
+
+With `--sister-key-file`, relays in several places work together. The setup command makes that key
+on every server, but without a second relay it opens nothing new. All relays hold the operator
+token and the sister key, so they are one trust domain: whoever controls one controls all.
+
+- Only the sister key lets a relay name others, and through them move devices to another server. It
+  is random, must differ from the operator token, and never goes to a device, because older paired
+  devices and command-line clients hold that token. The relay logs each new sister and who named it.
+- A relay passes the sister key only to `wss://` addresses that its operator set or that another
+  holder of the key named. Loopback and private addresses are refused unless the relay may reach
+  them anyway. Sisters name each other, up to eight.
+- A device takes the list only from the relay it was set up with, over TLS, asks that relay again at
+  each comparison, and sends its credential to the relays on the list. That relay could pass the
+  credential on by itself anyway. A device that pins a certificate ignores the list, and guests
+  with a pass don't get it.
+- A removed relay is shut out by a new sister key (`new-key`), which every remaining relay gets by
+  joining again. Until then the others keep offering the key to its old address, whoever has it now.
+  `SKYMUX_REVOKED_DEVICES` and a new operator token count only on the relays that got them.
+- What a sister sends waits in this relay until the device takes it. All tunnels of one session
+  together get at most 64 MiB for that, on top of its other data. Without room, a website is
+  reached from here.
+- For a website more than 30 ms away, the relay names the site to all of its sisters. The TLS
+  greeting goes out twice only if it is complete and holds no early data, so nothing that a website
+  acts on is ever repeated. Anything else goes from here after a sister was asked only if the sister
+  says that it sent nothing. When the connection to it is lost, the stream ends. Every sister applies its own `EgressPolicy`, and declines sites that are
+  far from it, so a request never travels on to a third relay.
+- Which sister was fastest for a site is remembered for ten minutes within one session, never across
+  devices. Otherwise timing would tell one person what another opened.
 
 With `--express-pages`, also off by default, the relay loads pages that a person opens or saves
 in Express, or that they let the client pack, and can read those pages. The client sends the address, `User-Agent`
@@ -390,6 +431,28 @@ that ignores SkyMux's own questions is checked only while the app asks it someth
 that recognizes calls only by the amount of sound and pictures sees too little of them. This is a promise
 about the app; it does not bind a client that someone else writes.
 
+### SkyMux Home on a router
+
+`skymux-home` runs as root on the router, because it changes the kernel's queues. It is kept small for
+that reason, and uses no code from the rest of SkyMux.
+
+- It opens no port and downloads nothing itself. `on` installs three packages with the router's own
+  package manager.
+- It reads byte counters and the answers to its own pings, never what people send. Nothing about the
+  home's traffic is stored or sent anywhere.
+- An answer to a ping comes from outside, so it is parsed as untrusted. A false quick answer would make
+  every honest one look late, and hold the home at 128 kbps. So answers count only if they arrive on
+  the internet card, which keeps out devices in the home, and repeat a random number that was in the
+  ping. Someone on the way to the server, such as the internet provider, can still forge or delay
+  them, but could slow the home down anyway.
+- It removes only the queues and the filter that it added. It refuses to start on a card where another
+  program limits the speed or filters what arrives, because that can be a firewall.
+- With systemd it may only change the network and send pings. OpenWrt gives it all of root's rights.
+- `--interface` and `--ping` end up in the service's start line, so only the characters of a network
+  card's name and plain addresses are accepted.
+- It manages only what passes through its own machine. It never redirects other devices' traffic to
+  itself.
+
 ### Denial of Service
 
 Express pages cost the relay more than tunnels do. Each has 20 seconds
@@ -406,7 +469,15 @@ not tunnels, to others.
 
 Request sizes, connection counts and the total time to send a request are bounded.
 Unauthenticated callers still share the relay's connection cap with signed-in users.
-When a device disappears, its streams stay open for 60 seconds so that it can continue them.
+When a device disappears, its streams stay open for 15 minutes so that it can continue them. After the
+first minute the relay keeps at most 4,096 streams, or a quarter of the files it may open if that is
+less, and 256 MiB of their data, over all devices. A person gets at most a quarter of both. Everyone
+with the operator's token counts as one person, and a sister relay has no limit of its own. A device
+that doesn't fit loses its streams. Its room is free again within five seconds of its return.
+While a device can't be reached, the relay keeps reading a little of each download, so that the
+website doesn't give up. That data stays in memory, encrypted as the website sent it. It counts
+towards the same 256 MiB, with at most 40 MiB for each stream. Four people can still use up everything.
+Others then lose what they had open after a minute, or when the website gives up.
 Each session keeps at most about 64 MiB of unacknowledged data and the same number of streams per
 carrier as while connected.
 
@@ -424,5 +495,15 @@ carrier as while connected.
 - Direct Mode never connects to this device. It does follow a site name to a private address on
   ports 80 and 443, because airline sign-in pages live there, so a website can point its own name
   at a web server on the local network.
+- `skymux fix` talks to the network as it is: it pings Cloudflare, Google and the router, moves test
+  data to and from Cloudflare, and looks up 16 well-known websites and connects to them. Whoever
+  runs the network can see that a check ran. When this device's own lookup is slow, Cloudflare is
+  also asked for the website the person named and for their relay, unless the name is local. The result stays in a file that only the person can read.
+- `skymux connect --fast-names` sends lookups to Cloudflare over plain UDP. Cloudflare and the network
+  can read them, and a hostile network can forge the answers, as it can with its own name server.
+  HTTPS still protects the pages, and connections to port 80 keep using the network's own name
+  server. So do names in the hosts file, names without a dot, local endings such as `nas.local`, and
+  the names that common routers answer to, such as `fritz.box`. Other names skip the network's
+  filters, and a company's internal names under a public ending go to Cloudflare.
 - `--lan-share` credentials cross the cabin Wi-Fi in clear text (HTTP Basic, SOCKS5).
 - Any app on the same device can use the loopback proxy ports.

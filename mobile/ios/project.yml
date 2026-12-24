@@ -30,8 +30,12 @@ targets:
     dependencies:
       - target: PacketTunnel
       - target: ExpressAction
+      # "Fix slow internet" runs in the app, so it also works while the tunnel is off.
+      - framework: SkyMuxFFI.xcframework
+        embed: false
     settings:
       base:
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/NameServers
         PRODUCT_BUNDLE_IDENTIFIER: dev.skymux.app
         INFOPLIST_FILE: HostApp-Info.plist
         CODE_SIGN_ENTITLEMENTS: HostApp.entitlements

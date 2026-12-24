@@ -13,12 +13,14 @@ on top.
 - `crates/skymux-relay`: the ground relay over certificates or WebSocket, pairing and device tokens.
 - `crates/skymux-service`: the website, paid passes and problem reports, added to a relay through its
   `App` trait.
-- `crates/skymux-client`: SOCKS5 and HTTP proxies, Direct Mode, the cache, the control API and the
-  Flight Deck page (`src/flight_deck.html`).
+- `crates/skymux-client`: SOCKS5 and HTTP proxies, Direct Mode, the cache, the control API, the
+  Flight Deck page (`src/flight_deck.html`) and the check behind `skymux fix` (`src/doctor/`).
 - `crates/skymux-tun`: turns packets from the Android VPN into app connections, answers DNS and
   forwards UDP. Only the phone library uses it.
 - `crates/skymux-ffi`: the C interface the mobile apps call. Its header is `include/skymux.h`.
 - `crates/skymux-cli`: the `skymux` command.
+- `crates/skymux-home`: `skymux-home`, a separate small program for a home's router. It keeps calls and
+  pages quick for every device while someone uploads or downloads. It shares no code with the rest.
 - `crates/skymux-eval`: the satellite simulator, benchmarks and security checks, run with `skymux-dev`.
   Not published.
 - `mobile/android`, `mobile/ios`, `macos/SkyMuxMenuBar`: the native apps.

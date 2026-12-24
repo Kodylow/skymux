@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 /// How much more the first experiment sends. Kept small, because it lengthens a queue of our own.
-const FIRST_STEP: f64 = 1.5;
+const FIRST_STEP: f64 = 1.1;
 /// The same once it is clear that the link is shared.
 const STEP: f64 = 2.0;
 /// How much of the extra has to arrive. With half of the link, doubling what is on the way brings
@@ -30,10 +30,39 @@ const TEST_ROUNDS: u32 = 5;
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const MAX_PAUSE: Duration = Duration::from_secs(30);
 
+/// Below this round trip, look for queues that other people fill. It takes a few round trips with
+/// a longer queue to find out, which pages would feel on a satellite link.
+const NEARBY: Duration = Duration::from_millis(200);
+/// How long the shortest round trip counts for that. Much longer than an epoch, because a queue that
+/// others keep full can hide how near the other end is for a long time.
+const NEARNESS_LASTS: Duration = Duration::from_secs(300);
+
 /// Shortest time to count over, in round trips and at least. Data arrives in pieces, so a shorter
 /// one says little about its speed.
 const COUNT_ROUNDS: u32 = 2;
 const COUNT_TIME: Duration = Duration::from_millis(100);
+
+/// How close by the other end is, whatever queue there is at the moment.
+#[derive(Default)]
+pub(super) struct Nearest(Option<(Duration, Instant)>);
+
+impl Nearest {
+    pub(super) fn note(&mut self, rtt: Duration, now: Instant) {
+        let keep = |(least, at): (Duration, Instant)| rtt > least && now - at < NEARNESS_LASTS;
+        if !self.0.is_some_and(keep) {
+            self.0 = Some((rtt, now));
+        }
+    }
+
+    pub(super) fn is_near(&self) -> bool {
+        self.0.is_some_and(|(rtt, _)| rtt < NEARBY)
+    }
+
+    /// The shortest round trip, or `lately` if that is shorter.
+    pub(super) fn or(&self, lately: Duration) -> Duration {
+        self.0.map_or(lately, |(rtt, _)| rtt.min(lately))
+    }
+}
 
 /// What a finished round trip says.
 pub(super) struct Round {
@@ -47,9 +76,13 @@ pub(super) struct Round {
     pub(super) full: bool,
     /// Everything waited, though what this end sends would not explain a queue.
     pub(super) waited: bool,
+    pub(super) call: bool,
     /// What may be on the way there without this module.
     pub(super) limit: usize,
 }
+
+/// Leaves it to the connections, which compete like everyone else's.
+const NO_LIMIT: usize = usize::MAX / 4;
 
 struct Test {
     from: usize,
@@ -77,6 +110,9 @@ enum State {
 }
 
 pub(super) struct Share {
+    pub(super) nearest: Nearest,
+    /// The connections found a queue that nothing sent here explains, and compete for room in it.
+    crowded: bool,
     state: State,
     pause: Duration,
     /// Since when every round waited. On a link that loses packets some do and some don't.
@@ -90,12 +126,35 @@ pub(super) struct Share {
 impl Share {
     pub(super) fn new() -> Self {
         Self {
+            nearest: Nearest::default(),
+            crowded: false,
             state: State::Alone { until: None },
             pause: FIRST_PAUSE,
             waited_since: None,
             last_rate: 0.0,
             counted: VecDeque::new(),
         }
+    }
+
+    /// Whether to look for a share of a queue that others fill.
+    pub(super) fn is_open(&self, call: bool) -> bool {
+        self.nearest.is_near() || self.crowded && !call
+    }
+
+    /// Whether most connections compete now. Without a crowd they must not fill the queue.
+    pub(super) fn set_crowded(&mut self, crowded: bool) {
+        self.crowded = crowded;
+        if !crowded && self.limit() == Some(NO_LIMIT) {
+            self.state = State::Alone { until: None };
+        }
+    }
+
+    pub(super) fn start_over(&mut self) {
+        *self = Self {
+            nearest: std::mem::take(&mut self.nearest),
+            crowded: self.crowded,
+            ..Self::new()
+        };
     }
 
     /// Bytes that may be on the way on a link that others fill. `None` on one of our own.
@@ -109,7 +168,22 @@ impl Share {
 
     pub(super) fn end_round(&mut self, round: &Round) {
         let now = round.now;
-        if !round.full {
+        let compete = match &self.state {
+            State::Alone { until } => until.is_none_or(|at| at <= now),
+            // Finding the right limit takes several steps, and a step takes seconds here.
+            State::Testing(test) => test.to > test.from,
+            State::Holding { limit, .. } => *limit < NO_LIMIT,
+        };
+        if self.crowded && !round.call && compete {
+            self.state = State::Holding {
+                limit: NO_LIMIT,
+                check_at: now + CHECK_EVERY.max(round.rtt * TEST_ROUNDS),
+                checked: true,
+            };
+            self.counted.clear();
+        }
+        let free = matches!(&self.state, State::Holding { limit, .. } if *limit == NO_LIMIT);
+        if !round.full && !free {
             self.counted.clear();
         }
         self.counted.push_back((now, round.bytes));
@@ -141,10 +215,12 @@ impl Share {
                 check_at,
                 checked,
             } => {
-                if !round.waited {
+                if !round.waited && !free {
                     self.state = State::Alone { until: None };
                 } else if *check_at <= now {
-                    self.test(round, rate, *limit, CHECK_STEP, Some(*checked));
+                    let on_way = (rate * round.there.as_secs_f64()) as usize;
+                    let from = if free { on_way } else { *limit };
+                    self.test(round, rate, from, CHECK_STEP, Some(*checked));
                 }
             }
             State::Testing(test) => {

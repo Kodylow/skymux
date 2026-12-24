@@ -64,6 +64,7 @@ async fn express_carrier(upstream: Arc<EdgeUpstream>, express_pages: bool) -> Ca
     };
     tokio::spawn(handle_carrier(
         server_io,
+        None,
         upstream,
         Arc::new(config),
         Arc::new(DnsCache::new(0, 16)),

@@ -47,7 +47,7 @@ pub(crate) fn run(
     let result = runtime.block_on(async {
         let stopped = STOP.notified();
         let pool = match route {
-            Route::Direct => return Err(anyhow!("packing needs a SkyMux server")),
+            Route::Direct(_) => return Err(anyhow!("packing needs a SkyMux server")),
             Route::WebSocket(config) => CarrierPool::start_ws(config)?,
             Route::Mtls(config, tls) => CarrierPool::start(config, tls)?,
         };

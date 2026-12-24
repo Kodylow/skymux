@@ -109,5 +109,18 @@ enum SkyMuxFeedback {
         }
         #endif
     }
+
+    static func checkupChanged(to state: SkyMuxCheckupModel.State) {
+        #if canImport(UIKit)
+        let text: String
+        switch state {
+        case .idle, .left: return
+        case .checking(let step): text = step
+        case .failed: text = "The check didn't finish."
+        case .done(let found, _, _): text = found.findings.first?.title ?? found.summary ?? "The check is done."
+        }
+        UIAccessibility.post(notification: .announcement, argument: text)
+        #endif
+    }
 }
 #endif

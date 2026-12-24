@@ -45,7 +45,7 @@ fn localhost_dns() -> Arc<Mutex<Vec<IpAddr>>> {
 
 fn age_dns(accel: &DirectAccelerator, host: &str, by: Duration) {
     let mut net = accel.network();
-    let entry = net.dns.get_mut(host).unwrap();
+    let entry = net.dns.get_mut(&accel.name(host, 443)).unwrap();
     entry.resolved_at = entry.resolved_at.checked_sub(by).unwrap();
 }
 
@@ -177,6 +177,23 @@ async fn plain_http_requests_on_one_connection_reach_their_own_hosts() {
     }
     assert_eq!(accepted_a.load(Ordering::Relaxed), 1);
     assert_eq!(accepted_b.load(Ordering::Relaxed), 1);
+
+    // Nothing may follow a chunked body, so it gets a connection of its own.
+    let chunked = format!(
+        "POST http://x.test:{port_b}/4 HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+    );
+    client.write_all(chunked.as_bytes()).await.unwrap();
+    read_until(&mut client, "b /4 ").await;
+    assert_eq!(accepted_b.load(Ordering::Relaxed), 2);
+
+    // One that doesn't wait for the answer before it could get another server's.
+    let mut client = proxied_client(&accel).await;
+    let both = [(port_a, "/5"), (port_b, "/6")]
+        .map(|(port, path)| format!("GET http://x.test:{port}{path} HTTP/1.1\r\n\r\n"));
+    client.write_all(both.concat().as_bytes()).await.unwrap();
+    let mut got = Vec::new();
+    assert!(client.read_to_end(&mut got).await.is_err(), "no reset");
+    assert_eq!(accepted_b.load(Ordering::Relaxed), 2);
 }
 
 #[tokio::test]
@@ -185,7 +202,7 @@ async fn dns_lookups_are_shared_cached_and_refreshed_in_the_background() {
     let (accel, lookups) = with_dns(MAX_HEDGE_DELAY, answer.clone());
     let public = vec![ip("93.184.216.34")];
     *answer.lock().unwrap() = public.clone();
-    let (a, b) = tokio::join!(accel.resolve("a.test"), accel.resolve("a.test"));
+    let (a, b) = tokio::join!(accel.resolve("a.test", 443), accel.resolve("a.test", 443));
     assert_eq!(
         (a.unwrap(), b.unwrap()),
         ((public.clone(), false), (public.clone(), false))
@@ -196,33 +213,33 @@ async fn dns_lookups_are_shared_cached_and_refreshed_in_the_background() {
     let moved = vec![ip("93.184.216.35")];
     *answer.lock().unwrap() = moved.clone();
     age_dns(&accel, "a.test", DNS_FRESH);
-    assert_eq!(accel.resolve("a.test").await.unwrap(), (public, true));
+    assert_eq!(accel.resolve("a.test", 443).await.unwrap(), (public, true));
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
-        accel.resolve("a.test").await.unwrap(),
+        accel.resolve("a.test", 443).await.unwrap(),
         (moved.clone(), true)
     );
     assert_eq!(lookups.load(Ordering::Relaxed), 2);
 
     age_dns(&accel, "a.test", DNS_STALE);
-    assert_eq!(accel.resolve("a.test").await.unwrap(), (moved, false));
+    assert_eq!(accel.resolve("a.test", 443).await.unwrap(), (moved, false));
 
     // A login page's private address must not outlive the login by much.
     *answer.lock().unwrap() = vec![ip("172.19.0.1")];
-    accel.resolve("portal.test").await.unwrap();
+    accel.resolve("portal.test", 443).await.unwrap();
     age_dns(&accel, "portal.test", DNS_PRIVATE_TTL);
-    assert!(!accel.resolve("portal.test").await.unwrap().1);
+    assert!(!accel.resolve("portal.test", 443).await.unwrap().1);
 }
 
 #[tokio::test]
 async fn network_change_forgets_everything_including_lookups_in_progress() {
     let answer = localhost_dns();
     let (accel, _) = with_dns(MAX_HEDGE_DELAY, answer.clone());
-    accel.resolve("old.test").await.unwrap();
+    accel.resolve("old.test", 443).await.unwrap();
     accel.network().connect_ewma = Some(Duration::from_millis(5));
     let pending = tokio::spawn({
         let accel = accel.clone();
-        async move { accel.resolve("pending.test").await }
+        async move { accel.resolve("pending.test", 443).await }
     });
     tokio::time::sleep(Duration::from_millis(5)).await;
     accel.network_changed();
@@ -239,7 +256,7 @@ async fn dial_tries_every_address_and_remembers_the_one_that_worked() {
     let addrs = vec![ip("127.0.0.2"), ip("127.0.0.3"), live];
     let (accel, _) = with_dns(MAX_HEDGE_DELAY, Arc::new(Mutex::new(addrs)));
     accel.dial_hedged("a.test", port).await.unwrap();
-    assert_eq!(accel.resolve("a.test").await.unwrap().0[0], live);
+    assert_eq!(accel.resolve("a.test", 443).await.unwrap().0[0], live);
     assert_eq!(accel.metrics().hedged_failovers, 1);
 }
 
@@ -248,7 +265,7 @@ async fn dial_looks_up_again_when_a_cached_address_stops_working() {
     let (port, _) = origin("a").await;
     let answer = Arc::new(Mutex::new(vec![ip("127.0.0.2")]));
     let (accel, _) = with_dns(MAX_HEDGE_DELAY, answer.clone());
-    accel.resolve("a.test").await.unwrap();
+    accel.resolve("a.test", 443).await.unwrap();
     *answer.lock().unwrap() = vec![ip("127.0.0.1")];
     accel.dial_hedged("a.test", port).await.unwrap();
 }
@@ -316,6 +333,29 @@ fn destinations_on_this_device_are_blocked_and_private_ones_limited() {
     let mixed = [ip("192.168.1.1"), ip("127.0.0.1"), ip("1.1.1.1")];
     assert_eq!(accel.allowed_addrs(&mixed, 80).unwrap(), [ip("1.1.1.1")]);
     assert!(accel.allowed_addrs(&[ip("127.0.0.1")], 80).is_err());
+}
+
+#[tokio::test]
+async fn a_public_name_server_has_no_say_about_connections_without_https() {
+    let answer = localhost_dns();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let resolver: Resolver = Box::new(move |name| {
+        seen.lock().unwrap().push(name.is_local);
+        let answer = answer.lock().unwrap().clone();
+        Box::pin(async move { Ok(answer) })
+    });
+    let accel = Arc::new(DirectAccelerator::with_resolver(MAX_HEDGE_DELAY, resolver));
+    accel.use_public_names(true);
+    // The answer for one port must not be reused for the other.
+    for port in [443, 80, 443, 80] {
+        accel.resolve("a.test", port).await.unwrap();
+    }
+    assert_eq!(*asked.lock().unwrap(), [false, true]);
+    // Nor may it outlive the permission to use that server.
+    accel.use_public_names(false);
+    accel.resolve("b.test", 443).await.unwrap();
+    assert_eq!(*asked.lock().unwrap(), [false, true, true]);
 }
 
 #[tokio::test]
