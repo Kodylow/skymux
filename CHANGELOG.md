@@ -34,6 +34,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Fixed
 
+- In rare cases a page or connection never got its first data and hung, when the relay answered faster
+  than the device had noted what it asked for. This needed a busy device and a relay close by.
 - Without Boost, SkyMux took slow satellite Wi-Fi for fast on planes whose equipment answers in place
   of websites. It now goes by how long websites take, so the apps suggest Boost and Words first
   turns on.
