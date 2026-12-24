@@ -8,10 +8,11 @@ use crate::origin::EdgeUpstream;
 use crate::owner::Owner;
 use crate::session::{Membership, Opened, Sessions};
 use crate::stream::run_target_stream;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use bytes::Bytes;
+use futures_util::future::{select_all, try_join_all};
 use rustls::ServerConfig;
-use skymux_net::{tune_tcp_stream, HostCongestionControl};
+use skymux_net::{tune_tcp_stream, CrowdStream, CrowdWatch, HostCongestionControl};
 use skymux_proto::express::SEALED_HOST;
 use skymux_proto::learning::Note;
 use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, Purpose, PROTO_MAGIC};
@@ -53,11 +54,23 @@ pub(crate) fn report_congestion_control(behind_proxy: bool) -> HostCongestionCon
     cc
 }
 
+/// Opens every address in the settings, or none if one is taken.
+pub(crate) async fn listen(config: &RelayConfig) -> Result<Vec<TcpListener>> {
+    let addrs = std::iter::once(&config.listen_addr).chain(&config.also_listen);
+    try_join_all(addrs.map(|addr| async move {
+        TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("cannot listen on {addr}"))
+    }))
+    .await
+}
+
 /// Accept the next connection, riding out transient failures. Running out of file descriptors
 /// must delay new carriers, not end the relay and every carrier already on it.
-pub(crate) async fn accept_carrier(listener: &TcpListener) -> (TcpStream, SocketAddr) {
+pub(crate) async fn accept_carrier(listeners: &[TcpListener]) -> (TcpStream, SocketAddr) {
     loop {
-        match listener.accept().await {
+        let (accepted, ..) = select_all(listeners.iter().map(|l| Box::pin(l.accept()))).await;
+        match accepted {
             Ok(conn) => return conn,
             Err(e) => {
                 warn!(error = %e, "accept failed; retrying");
@@ -143,7 +156,7 @@ async fn say_goodbye<S>(
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Result<()> {
-    let listener = TcpListener::bind(&config.listen_addr).await?;
+    let listeners = listen(&config).await?;
     let acceptor = TlsAcceptor::from(tls_config);
     let edge_tls = build_edge_tls_config(if config.zero_knowledge {
         None
@@ -173,7 +186,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
     report_congestion_control(false);
 
     loop {
-        let (tcp, peer) = accept_carrier(&listener).await;
+        let (tcp, peer) = accept_carrier(&listeners).await;
         let Ok(conn_permit) = conn_sem.clone().try_acquire_owned() else {
             if !config.zero_knowledge {
                 warn!(
@@ -195,6 +208,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
         tokio::spawn(async move {
             let _conn_permit = conn_permit;
             let tune = tune_tcp_stream(&tcp);
+            let (tcp, crowd) = CrowdStream::new(tcp);
             if !config.zero_knowledge {
                 debug!(%peer, cc = %tune.congestion_control, "carrier TCP accepted");
             }
@@ -210,7 +224,16 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
             drop(handshake);
             let ended = match accepted {
                 Ok(Ok(tls)) => {
-                    handle_carrier(tls, edge_tls, config.clone(), dns_cache, sessions, None).await
+                    handle_carrier(
+                        tls,
+                        Some(crowd),
+                        edge_tls,
+                        config.clone(),
+                        dns_cache,
+                        sessions,
+                        None,
+                    )
+                    .await
                 }
                 Ok(Err(e)) => Err(anyhow!("mTLS handshake rejected: {e}")),
                 Err(_) => Err(anyhow!("mTLS handshake timed out")),
@@ -227,6 +250,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
 /// `pass_hash` tells who is at the other end, if they came with a pass.
 pub(crate) async fn handle_carrier<S>(
     stream: S,
+    crowd: Option<CrowdWatch>,
     edge_tls: Arc<EdgeUpstream>,
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
@@ -268,9 +292,13 @@ where
         session.offer_calls(calls, &owner);
     }
 
+    if let Some(crowd) = &crowd {
+        crowd.start();
+    }
     let writing = outbox.clone();
     let mut writer_task = tokio::spawn(async move {
         let mut frames = Vec::new();
+        let mut crowded = false;
         while writing.next(lane, &mut frames).await {
             let write_batch = async {
                 write_frames(&mut wr, &frames).await?;
@@ -289,6 +317,11 @@ where
             }
             // An idle carrier must not keep payloads that have arrived.
             frames.clear();
+            let now = crowd.as_ref().is_some_and(CrowdWatch::crowded);
+            if now != crowded {
+                crowded = now;
+                writing.lane_crowded(lane, now);
+            }
         }
     });
 

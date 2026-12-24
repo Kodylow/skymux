@@ -13,7 +13,7 @@ use futures_util::future::join_all;
 use skymux_proto::Network;
 use tracing::info;
 
-use super::addrs::{Relay, RelayAddrs};
+use super::addrs::Relay;
 use super::link::Link;
 use super::state::CarrierPool;
 
@@ -105,12 +105,13 @@ impl CarrierPool {
         let home = self.home.clone();
         if current.name != home.name {
             // Only the home relay says which others there are, so ask it again.
-            let dial = self.dial(&home, Network::Main, self.packet_size(0), false);
+            let port = home.ports.usual();
+            let dial = self.dial(&home, Network::Main, port, self.packet_size(0), false);
             let _ = tokio::time::timeout(ASK_HOME, dial).await;
         }
         let mut relays = vec![home];
         let sisters = self.sisters.borrow().clone();
-        relays.extend(sisters.iter().map(|s| Relay::new(s, RelayAddrs::default())));
+        relays.extend(sisters.iter().map(|s| Relay::new(s)));
         let place = relays.iter().position(|relay| relay.name == current.name);
         let is_removed = place.is_none();
         if let Some(place) = place {
@@ -152,13 +153,10 @@ impl CarrierPool {
             if !urgent {
                 self.wait_until_unused().await;
             }
+            let relay = &candidate.relay;
             let dial = |idx| {
-                self.dial(
-                    &candidate.relay,
-                    Network::Main,
-                    self.packet_size(idx),
-                    false,
-                )
+                let port = relay.ports.usual();
+                self.dial(relay, Network::Main, port, self.packet_size(idx), false)
             };
             // One alone first. A relay blocks an address after a few refusals.
             let mut links = vec![dial(1).await.ok()?];

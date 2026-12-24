@@ -87,6 +87,7 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
                         args.server_name.clone(),
                         address.clone(),
                         None,
+                        args.relay_ports.clone(),
                     ),
                     tls,
                 )?;
@@ -135,6 +136,7 @@ pub(crate) fn pool_config(
     server_name: String,
     relay_addr: String,
     auth_token: Option<String>,
+    relay_ports: Vec<u16>,
 ) -> PoolConfig {
     PoolConfig {
         relay_addr,
@@ -147,6 +149,7 @@ pub(crate) fn pool_config(
         // `require_private` already limits plain ws:// to this computer.
         allow_insecure_ws: true,
         relay_spki_pin_sha256: None,
+        relay_ports,
         sister_of: None,
         relay_addr_file: saved::relay_addr_file(),
     }
@@ -263,6 +266,7 @@ async fn run_token_relay(
         args.server_name.clone(),
         url.ws_url(),
         Some(token.clone()),
+        args.relay_ports.clone(),
     ))?;
     let mut engine = Engine::start(pool.clone(), listen).await?;
     engine.watch_device();

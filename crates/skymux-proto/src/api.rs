@@ -22,6 +22,9 @@ pub const EARLY_HEADER: &str = "skymux-early";
 /// A header in the same answer, for paired devices: the addresses of relays that accept the same
 /// token, separated by commas. A device may use whichever is nearest.
 pub const SISTERS_HEADER: &str = "skymux-sisters";
+/// A header in the same answer: every port this relay can be reached on, separated by commas. Some
+/// networks block or break one of them.
+pub const PORTS_HEADER: &str = "skymux-ports";
 /// A header in the request for a tunnel that says it comes from a sister relay, not from a device.
 /// Its value is the address of that sister, or empty if it does not know it.
 pub const FROM_SISTER_HEADER: &str = "skymux-from-sister";

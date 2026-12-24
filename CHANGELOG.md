@@ -29,6 +29,9 @@ command-line options, the relay protocol or the C interface; a patch version won
   travel, also in the middle of a flight. A website far away is reached through the relay close to it.
   `sudo docker exec skymux-relay add-location` prints what to run on the new server. See
   [Several places](deploy/README.md#several-places).
+- **Give your relay a second port** with `--second-port`, for networks where port 443 is blocked or
+  broken. One connection tries it, and the others follow if theirs doesn't work. See
+  [A second port](deploy/README.md#a-second-port).
 - **Use two networks at once.** `skymux connect --also-use en7` adds a second network, such as a phone
   on a cable, to your Wi-Fi. Their speeds add up, and a download survives losing one of them. It is off
   until you turn it on, and stops at a data limit. It needs a relay. See
@@ -146,6 +149,11 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **Pages keep their share of busy Wi-Fi.** When someone else on the same home, hotel or cafe Wi-Fi
   was downloading, SkyMux held back too much. On simulated home and hotel links, pages now finish in
   a quarter to 60% of the time they took before. Satellite links work as before.
+- **SkyMux no longer starves on crowded Wi-Fi.** When other people's downloads kept the access point's
+  queue full, and some of them sat far away from it, pages could take longer with SkyMux than without.
+  Your own relay now competes for its share of such a queue, and goes back to normal when the queue
+  is gone. On a simulated fast satellite link behind such an access point, a heavy page took 9 s
+  instead of 40. On satellites with a delay of 600 ms this rarely helps yet.
 - **Small requests wait less for a napping Wi-Fi radio.** To save power, a device's radio sleeps a
   moment after the last packet, and an answer then waits at the access point for up to a tenth of a
   second. SkyMux now keeps the radio awake while an answer is due. On a simulated fast satellite link,

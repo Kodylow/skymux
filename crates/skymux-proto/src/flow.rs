@@ -313,7 +313,7 @@ impl WindowTuner {
         self.target
     }
 
-    /// Records consumed bytes. `min_rtt` must exclude queueing, or the window chases its own queue.
+    /// Records consumed bytes. `min_rtt` must exclude a queue of our own, or the window chases its own queue.
     pub fn consume(&mut self, payload_len: usize, min_rtt: Duration, now: Instant) {
         let min_rtt = min_rtt.max(Duration::from_millis(1));
         let start = *self.round_start.get_or_insert(now);
