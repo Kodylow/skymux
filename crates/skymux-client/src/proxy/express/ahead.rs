@@ -149,9 +149,13 @@ async fn load(pages: Weak<Mutex<State>>, reader: Reader, address: String, page: 
     // Dropped with this task, which ends the loads too.
     let mut loads = JoinSet::new();
     for address in next.into_iter().take(MAX_AHEAD) {
-        let (pages, reader, slots) = (pages.clone(), reader.clone(), slots.clone());
+        // Before the load starts, so that the first links come first.
+        let Ok(slot) = slots.clone().acquire_owned().await else {
+            return;
+        };
+        let (pages, reader) = (pages.clone(), reader.clone());
         loads.spawn(async move {
-            let _slot = slots.acquire().await;
+            let _slot = slot;
             let is_here = |pages: &NextPages| pages.get(&address, &reader.browser).is_some();
             if pages.upgrade().map(NextPages).is_none_or(|p| is_here(&p))
                 || !is_wanted(&reader.saved).await
