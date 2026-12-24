@@ -8,7 +8,11 @@ use tokio::process::Command;
 
 /// Arguments for the supervised relay. The auth token is deliberately not among them: any
 /// local user can read a process's arguments, so it travels in the environment instead.
-pub(crate) fn build_relay_args(port: u16, allow_edge_tls: bool) -> Vec<String> {
+pub(crate) fn build_relay_args(
+    port: u16,
+    allow_edge_tls: bool,
+    express_pages: bool,
+) -> Vec<String> {
     let mut args = vec![
         "relay".to_string(),
         "--listen".to_string(),
@@ -17,7 +21,16 @@ pub(crate) fn build_relay_args(port: u16, allow_edge_tls: bool) -> Vec<String> {
     if allow_edge_tls {
         args.push("--allow-edge-tls".to_string());
     }
+    if express_pages {
+        args.push("--express-pages".to_string());
+    }
     args
+}
+
+/// The words that `skymux relay` takes as "no" in the same variable.
+pub(crate) fn is_off(value: &str) -> bool {
+    let value = value.trim().to_ascii_lowercase();
+    matches!(&*value, "" | "0" | "n" | "no" | "f" | "false" | "off")
 }
 
 pub async fn run_replit_supervisor(port: u16, mode_override: Option<String>) -> Result<()> {
@@ -51,18 +64,20 @@ pub async fn run_replit_supervisor(port: u16, mode_override: Option<String>) -> 
             let allow_edge_tls = std::env::var("SKYMUX_ALLOW_EDGE_TLS")
                 .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
                 .unwrap_or(false);
-            let args = build_relay_args(port, allow_edge_tls);
+            // On unless it is turned off, because people choose Express one page at a time.
+            let express_pages = std::env::var("SKYMUX_EXPRESS_PAGES").map_or(true, |v| !is_off(&v));
+            let args = build_relay_args(port, allow_edge_tls, express_pages);
+            println!("SkyMux WebSocket relay listening on 0.0.0.0:{port}");
+            if express_pages {
+                println!("It can read the pages that people open in Express, and no others");
+            }
             if allow_edge_tls {
-                println!(
-                    "SkyMux WebSocket relay listening on 0.0.0.0:{port} (Edge TLS opt-in enabled)"
-                );
-            } else {
-                println!(
-                    "SkyMux WebSocket relay listening on 0.0.0.0:{port} (zero-knowledge mode)"
-                );
+                println!("Edge TLS is on: it can read requests that come that way");
             }
             let status = Command::new(&exe)
                 .args(&args)
+                // The flag has said it, and the relay may read other words in here.
+                .env_remove("SKYMUX_EXPRESS_PAGES")
                 .env("SKYMUX_AUTH_TOKEN", &token)
                 .status()
                 .await?;

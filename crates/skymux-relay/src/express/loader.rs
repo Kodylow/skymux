@@ -1,7 +1,8 @@
 //! Loads the parts of a page through the relay's egress policy.
 
-use super::cpu::on_cpu;
+use super::cpu::CpuShare;
 use crate::edge::OriginFetcher;
+use crate::owner::Owner;
 use bytes::Bytes;
 use skymux_net::{EgressPolicy, Head};
 use skymux_proto::EdgeRequest;
@@ -34,7 +35,12 @@ pub(super) struct Response {
 impl Response {
     /// `None` when it is not a response, or its body unpacks to more than `max_bytes`. A script's
     /// answer may be larger, when no other large one is held.
-    async fn parse(raw: &Bytes, max_bytes: usize, is_for_script: bool) -> Option<Self> {
+    async fn parse(
+        raw: &Bytes,
+        max_bytes: usize,
+        is_for_script: bool,
+        cpu: &CpuShare,
+    ) -> Option<Self> {
         let mut large = None;
         let head = Head::parse(raw)?;
         let packed = raw.slice(head.body_start()..);
@@ -44,10 +50,10 @@ impl Response {
             "identity" | "" => packed,
             "gzip" | "x-gzip" => {
                 let again = packed.clone();
-                match on_cpu(move || unpack(&packed, max_bytes)).await? {
+                match cpu.run(move || unpack(&packed, max_bytes)).await? {
                     None if is_for_script => {
                         large = Some(LARGE_FILE.clone().acquire_owned().await.ok()?);
-                        on_cpu(move || unpack(&again, MAX_LARGE_BYTES)).await??
+                        cpu.run(move || unpack(&again, MAX_LARGE_BYTES)).await??
                     }
                     body => body?,
                 }
@@ -101,12 +107,14 @@ pub(super) struct BrowserRequest {
 pub(super) struct Loader {
     pub(super) origin: OriginFetcher,
     pub(super) headers: Vec<(String, String)>,
+    pub(super) cpu: CpuShare,
 }
 
 impl Loader {
     /// Of all that the browser said, a site hears its name and its languages.
     pub(super) fn new(
         origin: OriginFetcher,
+        owner: &Owner,
         user_agent: String,
         accept_language: String,
         accept: &str,
@@ -119,13 +127,21 @@ impl Loader {
         ];
         let headers = headers.into_iter().filter(|(_, v)| !v.is_empty());
         let headers = headers.map(|(k, v)| (k.to_string(), v)).collect();
-        Self { origin, headers }
+        Self {
+            origin,
+            headers,
+            cpu: CpuShare::of(owner),
+        }
     }
 
     #[cfg(test)]
     pub(super) fn for_tests(origin: OriginFetcher) -> Self {
         let headers = vec![("User-Agent".to_string(), "Test Mobi".to_string())];
-        Self { origin, headers }
+        Self {
+            origin,
+            headers,
+            cpu: CpuShare::of(&Owner::Session(0)),
+        }
     }
 
     /// Load `url`, following redirects. Returns the final URL, or a sentence for the reader.
@@ -181,7 +197,8 @@ impl Loader {
             }
             .to_string()
         })?;
-        let resp = Response::parse(&raw, max_bytes.min(MAX_UNPACKED_BYTES), is_for_script).await;
+        let max_bytes = max_bytes.min(MAX_UNPACKED_BYTES);
+        let resp = Response::parse(&raw, max_bytes, is_for_script, &self.cpu).await;
         resp.ok_or("The site sent an unreadable answer.".to_string())
     }
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test as nodeTest } from "node:test";
 import { readFileSync } from "node:fs";
-import { chromePath, SITE, sleep, start, until } from "./browser.mjs";
+import { chromePath, ID, SITE, sleep, start, until } from "./browser.mjs";
 
 const story = (title, more = "") =>
   `<!doctype html><title>${title}</title><main><h1>${title}</h1><p>Text.</p>${more}</main>`;
@@ -33,6 +33,7 @@ const PAGES = {
     headers: { "content-type": "text/javascript" },
   },
   "/framed": story("Framed"),
+  "/late": { body: long(`<link rel="stylesheet" href="/slow.css">`), wait: 600 },
   "/slow.css": slow("text/css", "#first { color: rgb(1, 2, 3) }"),
   "/slow.js": slow("text/javascript", "document.documentElement.dataset.styles = document.styleSheets.length"),
   "/": HOME,
@@ -44,6 +45,49 @@ const PAGES = {
   "/third-story": story("Third story"),
   "/small-link": { body: story("Small link"), wait: 1500 },
 };
+
+// A mail app that swaps its own screens. Every screen takes ANSWER_MS to come from the server.
+const ANSWER_MS = 1500;
+const MESSAGES = [...Array(30).keys()].map((id) => ({ id, title: `Message number ${id}` }));
+const MAIL = {
+  body: `<!doctype html><html class="theme"><head><title>Mail</title><link rel="stylesheet" href="/mail.css"></head>
+    <body><nav><a id="home" href="/mail/inbox">All my mail</a></nav><main></main><form hidden><input type="password"></form><script src="/mail.js"></script></body></html>`,
+  headers: { "content-security-policy": "default-src 'self'" },
+};
+const answer = (value) => ({ body: JSON.stringify(value), wait: ANSWER_MS, headers: { "content-type": "application/json" } });
+Object.assign(PAGES, {
+  "/mail.css": {
+    body: `body { margin: 0; display: flex; } .theme main { flex: 1; height: 100vh; overflow: auto; color: rgb(10, 90, 60); }
+      a { display: block; padding: 20px; } x-badge:not(:defined) { display: none; }`,
+    headers: { "content-type": "text/css" },
+  },
+  "/mail.js": {
+    body: `
+      window.made = 0;
+      customElements.define("x-badge", class extends HTMLElement {
+        constructor() { super(); made += 1; this.attachShadow({ mode: "closed" }).innerHTML = "<b>30 unread</b>"; }
+      });
+      const main = document.querySelector("main");
+      async function draw() {
+        const path = location.pathname;
+        const data = await (await fetch(path.replace("/mail", "/mail-data"))).json();
+        if (path !== location.pathname) return;
+        main.innerHTML = data.list
+          ? "<h1>Inbox</h1><x-badge></x-badge>" + data.list.map((one) => '<a href="/mail/' + one.id + '">' + one.title + "</a>").join("")
+          : "<h1>" + data.title + "</h1><p>Dear all,</p><p>this is what " + data.id + " says.</p><p>Best, Ann</p><button id=delete>Delete</button><button id=star>Star</button>";
+      }
+      addEventListener("click", (event) => {
+        const link = event.target.closest("a");
+        if (link) event.preventDefault(), history.pushState(0, "", link.href), draw();
+      });
+      addEventListener("popstate", draw);
+      draw();`,
+    headers: { "content-type": "text/javascript" },
+  },
+  "/mail/inbox": MAIL,
+  "/mail-data/inbox": answer({ list: MESSAGES }),
+});
+for (const message of MESSAGES) Object.assign(PAGES, { [`/mail/${message.id}`]: MAIL, [`/mail-data/${message.id}`]: answer(message) });
 
 // Two frames of 16 by 16 pixels.
 const VIDEO = Buffer.from("GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAITEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggEeTbuMU6uEHFO7a1OsggH97AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjAuMTYuMTAwV0GNTGF2ZjYwLjE2LjEwMESJiECPQAAAAAAAFlSua8GuAQAAAAAAADjXgQFzxYi4r8fioXwiEpyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhB3NZQDgibCBELqBEJqBAhJUw2f8c3OgY8CAZ8iaRaOHRU5DT0RFUkSHjUxhdmY2MC4xNi4xMDBzc9ZjwItjxYi4r8fioXwiEmfIoUWjh0VOQ09ERVJEh5RMYXZjNjAuMzEuMTAyIGxpYnZweGfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDEuMDAwMDAwMDAwAB9DtnXZ54EAo72BAACA8AIAnQEqEAAQAABHCIWFiIWEiAICAnWqA/gD+gINTRgA/v1u8//jmTcwxP+Obf/xYTwOKMj/8VEAo5WBAfQAsQEAARAQABgAGFgv9AAIAAAcU7trkbuPs4EAt4r3gQHxggGf8IED", "base64");
@@ -166,6 +210,13 @@ describe("in Chromium", { concurrency: 3 }, () => {
     browser.skymux.busy = false;
     await until(() => browser.early().length, "a page once the connection is quiet");
 
+    browser.skymux.more = { extra_network: { on: true } };
+    const free = browser.early().length;
+    await browser.open("/strict?mobile-data");
+    await sleep(4000);
+    assert.ok(browser.early().length <= free + 1, "nothing new over mobile data");
+    browser.skymux.more = {};
+
     await browser.inWorker("chrome.storage.local.set({ on: false })");
     const before = browser.early().length;
     await browser.open("/?off");
@@ -286,5 +337,104 @@ describe("in Chromium", { concurrency: 3 }, () => {
     await browser.open("/");
     await sleep(1000);
     assert.equal(await wordsAreOn(browser), 0);
+  });
+
+  test("shows the words of the first page after SkyMux is turned on", async (browser) => {
+    browser.skymux.on = false;
+    await browser.open("/form");
+    await until(async () => !(await wordsAreOn(browser)), "words first to be off");
+    browser.skymux.on = true;
+    await browser.open("/late");
+    await until(() => browser.evaluate(`location.pathname === "/late" && ${isDone}`), "the page");
+    const answered = await browser.evaluate("performance.getEntriesByType('navigation')[0].responseStart");
+    const text = (await browser.evaluate(firstText)) - answered;
+    assert.ok(text < SLOW / 2, `first text ${text} ms after the site answered`);
+  });
+
+  test("opens this page in Express when there is a server for it", async (browser) => {
+    const popup = (target) => target.url === `${ID}/popup.html`;
+    const openPopup = async () => {
+      await browser.inWorker("chrome.tabs.create({ url: 'popup.html', active: false }).then(({ id }) => id)");
+      await until(() => browser.evaluate("document.querySelector('#loaded')?.textContent !== ''", popup).catch(() => false), "the popup");
+      await sleep(300);
+    };
+    await browser.open("/form?a=1&b=2");
+    await until(() => browser.evaluate("location.pathname === '/form' && document.readyState === 'complete'", (target) => target.url.startsWith(SITE)), "the page");
+    await openPopup();
+    assert.equal(await browser.evaluate("document.querySelector('#express').hidden", popup), true, "no server");
+    await browser.evaluate("void setTimeout(close)", popup);
+
+    browser.skymux.more = { mode: "relay", lan_share: { http_port: browser.skymux.port, proxy_auth_enabled: false } };
+    await sleep(500);
+    await openPopup();
+    assert.equal(await browser.evaluate("document.querySelector('#express').hidden", popup), false);
+    await browser.evaluate("void setTimeout(() => document.querySelector('#open-express').click())", popup);
+    const wanted = `/page?url=${encodeURIComponent(`${SITE}/form?a=1&b=2`)}`;
+    await until(() => browser.skymux.asked.includes(wanted), "the Express page");
+  });
+
+  // What is on top: a saved copy or the app itself.
+  const onTop = `(() => {
+    const host = document.documentElement.lastElementChild;
+    if (host.localName !== "div" || host.style.visibility !== "visible") return { copy: false, title: document.querySelector("h1")?.textContent };
+    const inside = chrome.dom.openOrClosedShadowRoot(host);
+    const view = inside.querySelector("iframe").contentWindow;
+    const [main, badge] = [view.document.querySelector("main"), view.document.querySelector("x-badge")];
+    return {
+      copy: true, title: main.querySelector("h1").textContent, label: inside.querySelector(".label").textContent,
+      color: view.getComputedStyle(main).color, scroll: main.scrollTop, badge: badge && view.getComputedStyle(badge).display + " " + badge.shadowRoot.textContent,
+    };
+  })()`;
+  async function openMail(browser) {
+    await browser.inWorker("chrome.storage.local.set({ on: false })");
+    await until(() => browser.inWorker("chrome.scripting.getRegisteredContentScripts({ ids: ['screens'] }).then((all) => all.length)"), "saved screens to be on");
+    await browser.open("/mail/inbox");
+    await until(() => browser.evaluate("document.querySelectorAll('main a').length === 30"), "the inbox");
+    await sleep(1500);
+    await browser.evaluate("document.querySelector('main').scrollTop = 200");
+    await sleep(1500);
+  }
+  const real = (browser, title) =>
+    until(async () => ((top) => !top.copy && top.title === title)(await browser.inExtension(onTop)), `the real "${title}"`);
+
+  test("shows a screen of a web app from a copy when it is opened again, until the real one is there", async (browser) => {
+    await openMail(browser);
+    await browser.press('a[href="/mail/5"]');
+    await sleep(400);
+    assert.equal((await browser.inExtension(onTop)).copy, false, "nothing to show the first time");
+    await real(browser, "Message number 5");
+    await sleep(3500);
+
+    const made = await browser.evaluate("made");
+    await browser.evaluate("history.back()");
+    await sleep(400);
+    assert.deepEqual(await browser.inExtension(onTop), {
+      copy: true, title: "Inbox", label: "Saved copy from less than a minute ago. Updating…", color: "rgb(10, 90, 60)", scroll: 200, badge: "inline 30 unread",
+    });
+    assert.equal(await browser.evaluate("document.querySelector('h1').textContent"), "Message number 5", "the app itself isn't touched");
+    assert.equal(await browser.evaluate("made"), made, "nothing of the app runs in the copy");
+    await real(browser, "Inbox");
+    const asked = browser.requests.map(({ path }) => path).filter((path) => path.startsWith("/mail"));
+    assert.deepEqual(asked, ["/mail/inbox", "/mail.css", "/mail.js", "/mail-data/inbox", "/mail-data/5", "/mail-data/inbox"], "no request more than without");
+  });
+
+  test("shows no copy after something was deleted, and none of a screen that was changed", async (browser) => {
+    await openMail(browser);
+    await browser.press('a[href="/mail/5"]');
+    await real(browser, "Message number 5");
+    await sleep(3500);
+    await browser.press("#star");
+    await browser.press("#home");
+    await sleep(400);
+    assert.equal((await browser.inExtension(onTop)).title, "Inbox", "a copy of the other screen");
+    await real(browser, "Inbox");
+    await browser.press('a[href="/mail/5"]');
+    await sleep(400);
+    assert.equal((await browser.inExtension(onTop)).copy, false, "no copy of the starred message");
+    await real(browser, "Message number 5");
+    await browser.press("#delete");
+    await browser.press("#home");
+    await sleep(400);
+    assert.equal((await browser.inExtension(onTop)).copy, false, "no copy after deleting");
   });
 });

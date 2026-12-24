@@ -1,12 +1,14 @@
 //! How Direct Mode serves the local proxies: copying between an app and a site.
 
-use super::accelerator::DirectAccelerator;
+use super::accelerator::{smoothed, DirectAccelerator};
 use crate::app_stream::AppStream;
 use crate::proxy::http::dial;
 use crate::proxy::{another_follows, read_proxy_head, HttpClient, OneRequest, PlainRequest, Route};
 use anyhow::Result;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
@@ -26,16 +28,28 @@ impl Route for DirectAccelerator {
         early: Vec<u8>,
         conn: TcpStream,
         _host: &str,
-        _port: u16,
+        port: u16,
     ) -> Result<()> {
         let (mut local_rd, mut local_wr) = local.into_halves();
         let (site_rd, site_wr) = conn.into_split();
         // Both sides finish on their own: an app may stop sending and still be receiving.
         let mut answered = false;
+        // A site answers the start of encryption at once, but may think about a plain request.
+        let first_answer = FirstAnswer::new(port == 443);
+        let generation = self.network().generation;
         let ended = tokio::try_join!(
-            pump(early.chain(&mut local_rd), site_wr, |n| self.count_sent(n)),
+            pump(early.chain(&mut local_rd), site_wr, |n| {
+                first_answer.sent();
+                self.count_sent(n);
+            }),
             async {
-                pump(site_rd, &mut local_wr, |n| self.count_received(n)).await?;
+                pump(site_rd, &mut local_wr, |n| {
+                    if let Some(took) = first_answer.arrived() {
+                        self.learn_round_trip(took, generation);
+                    }
+                    self.count_received(n);
+                })
+                .await?;
                 answered = true;
                 Ok(())
             },
@@ -90,7 +104,51 @@ impl Route for DirectAccelerator {
     }
 }
 
+/// Times the first answer on a connection.
+struct FirstAnswer(Mutex<Waiting>);
+
+enum Waiting {
+    /// For the app to send something.
+    ToSend,
+    Since(Instant),
+    Over,
+}
+
+impl FirstAnswer {
+    fn new(is_timed: bool) -> Self {
+        Self(Mutex::new(if is_timed {
+            Waiting::ToSend
+        } else {
+            Waiting::Over
+        }))
+    }
+
+    fn sent(&self) {
+        let mut waiting = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !matches!(*waiting, Waiting::Over) {
+            *waiting = Waiting::Since(Instant::now());
+        }
+    }
+
+    /// How long the first answer took, once.
+    fn arrived(&self) -> Option<Duration> {
+        let mut waiting = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match std::mem::replace(&mut *waiting, Waiting::Over) {
+            Waiting::Since(start) => Some(start.elapsed()),
+            _ => None,
+        }
+    }
+}
+
 impl DirectAccelerator {
+    /// Ignores what was measured on a network that the device has left.
+    fn learn_round_trip(&self, took: Duration, generation: u64) {
+        let mut net = self.network();
+        if net.generation == generation {
+            net.answer_ewma = Some(smoothed(net.answer_ewma, took));
+        }
+    }
+
     fn count_sent(&self, bytes: usize) {
         self.bytes_tx.fetch_add(bytes as u64, Ordering::Relaxed);
         self.sent();

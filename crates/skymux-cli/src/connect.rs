@@ -423,6 +423,8 @@ fn turn_on_whole_mac(args: &ConnectArgs) -> Option<WholeMac> {
     }
 }
 
+const EXTENSION: &str = "https://github.com/Kodylow/skymux/blob/main/docs/read-ahead.md#install";
+
 fn print_usage(args: &ConnectArgs, is_whole_mac: bool) {
     println!();
     println!("  HTTP proxy   {}", args.http_listen);
@@ -435,6 +437,7 @@ fn print_usage(args: &ConnectArgs, is_whole_mac: bool) {
         }
     }
     println!();
+    println!("Chrome and Edge show pages sooner with the SkyMux extension: {EXTENSION}");
     if is_whole_mac {
         println!("Press Ctrl-C to turn SkyMux off and put this Mac's proxy settings back.");
         return;

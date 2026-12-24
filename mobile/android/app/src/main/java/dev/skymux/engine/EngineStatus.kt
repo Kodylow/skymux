@@ -17,6 +17,8 @@ internal data class EngineStatus(
     val receivedBytes: Long,
     /** Sent and received over mobile data beside Wi-Fi. */
     val mobileBytes: Long,
+    /** Mobile data may be used beside Wi-Fi right now. */
+    val addsMobileData: Boolean,
     /** The server answered and turned this phone's pass or token away, so retrying won't help. */
     val refused: Boolean,
 ) {
@@ -39,6 +41,7 @@ internal data class EngineStatus(
                 sentBytes = m.optLong("bytes_tx"),
                 receivedBytes = m.optLong("bytes_rx"),
                 mobileBytes = m.optJSONObject("extra_network")?.optLong("used_bytes") ?: 0L,
+                addsMobileData = m.optJSONObject("extra_network")?.optBoolean("on") ?: false,
                 refused = m.optJSONObject("last_failure")?.optString("reason") == "pass_rejected",
             )
         }
