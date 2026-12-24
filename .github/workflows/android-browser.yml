@@ -25,11 +25,8 @@ env:
   NDK_VERSION: 27.3.13750724
   CMAKE_VERSION: 3.22.1
   CARGO_NDK_VERSION: 4.1.2
-  # Plain Android, because only that takes Chromium's own WebView. The one in Google's images is too old
-  # (145) to run a script in a world of its own, which needs 146.
-  SYSTEM_IMAGE: system-images;android-36;default;x86_64
-  WEBVIEW: https://commondatastorage.googleapis.com/chromium-browser-snapshots/AndroidDesktop_x64/1782151/chrome-android-desktop.zip
-  WEBVIEW_SHA256: 3f6b3996a747453ab1686ccfb086fb58e0fdc69d1ce1762e2bdb9bea4e7ccc1c
+  # Its WebView must be 146 or newer, to run a script in a world of its own.
+  SYSTEM_IMAGE: system-images;android-37.2;google_apis;x86_64
 
 jobs:
   android-browser:
@@ -66,19 +63,11 @@ jobs:
         run: |
           set -euo pipefail
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          "$sdkmanager" --list | grep -E "system-images;android-3[5-9].*x86_64" || true
           (yes || true) | "$sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" emulator platform-tools "$SYSTEM_IMAGE" >/dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-
-      - name: Get a recent WebView
-        run: |
-          set -euo pipefail
-          curl -sSf --retry 3 -o "$RUNNER_TEMP/webview.zip" "$WEBVIEW"
-          echo "$WEBVIEW_SHA256  $RUNNER_TEMP/webview.zip" | sha256sum -c
-          unzip -qj "$RUNNER_TEMP/webview.zip" '*/SystemWebView.apk' -d "$RUNNER_TEMP"
 
       - name: Build the app and the test
         run: |
@@ -94,22 +83,14 @@ jobs:
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd" # The two tools below have different defaults.
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n skymux -k "$SYSTEM_IMAGE" -d pixel_6
+          # This version of avdmanager can't read "37.2" and writes android-0. The emulator then runs the
+          # wrong graphics code, and Android's display crashes again and again.
+          grep -r '^target=' "$ANDROID_AVD_HOME"
+          sed -i 's/^target=.*/target=android-37.2/' "$ANDROID_AVD_HOME/skymux.ini"
           trap 'grep -v INFO emulator.log | tail -40; timeout 60 adb logcat -d -b crash,system -v brief *:E | tail -150' ERR
-          emulator -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -writable-system -partition-size 8192 -gpu swiftshader_indirect -memory 4096 >emulator.log 2>&1 &
+          emulator -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -partition-size 8192 -gpu swiftshader_indirect -memory 4096 >emulator.log 2>&1 &
           sleep 5 && kill -0 $! # Stops here when the emulator can't start.
-          booted() { timeout 420 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'; }
-          booted
-          # The WebView that comes with Android has another signature, so it has to go first.
-          old=$(adb shell pm path com.android.webview | sed 's/^package://')
-          adb root && adb wait-for-device && adb remount && adb reboot
-          sleep 5 && booted
-          adb root && adb wait-for-device && adb remount
-          adb shell rm -r "$(dirname "$old")"
-          adb reboot
-          sleep 5 && booted
-          adb install "$RUNNER_TEMP/SystemWebView.apk"
-          adb shell cmd webviewupdate set-webview-implementation com.android.webview
-          adb shell dumpsys webviewupdate | head -20
+          timeout 420 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
           adb install mobile/android/app/build/outputs/apk/debug/app-debug.apk
           adb install mobile/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           adb logcat -c
