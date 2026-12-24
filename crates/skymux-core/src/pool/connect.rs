@@ -9,13 +9,14 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
-use skymux_net::{tune_tcp_stream, DeviceNetwork, SendQueue};
+use skymux_net::{tune_tcp_stream, DeviceNetwork, PacketSize, SendQueue};
 use skymux_proto::api::SEALED_HEADER;
 use skymux_proto::Network;
 use tokio::io::BufReader;
@@ -23,6 +24,7 @@ use tokio::net::TcpStream;
 use tokio::time::Instant;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
+use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, Uri};
 use tokio_tungstenite::MaybeTlsStream;
@@ -32,6 +34,7 @@ use crate::config::{is_plaintext_ws_url, is_ws_url, validate_ws_transport_securi
 
 use crate::ws_io::WsIo;
 
+use super::addrs::Candidates;
 use super::state::CarrierPool;
 
 /// Read-ahead between the socket and the decoder above it. Without it, tungstenite makes one system
@@ -40,6 +43,8 @@ const SOCKET_READ_BUFFER: usize = 256 * 1024;
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 const TCP_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
+/// Longest handshake, beyond four round trips, while other connections to the relay work.
+const LATE_HANDSHAKE: Duration = Duration::from_secs(3);
 /// Head start each address gets over the next one when none is known to work.
 const ADDRESS_STAGGER: Duration = Duration::from_millis(300);
 /// Head start for an address that worked last time, and the spacing of repeat SYNs.
@@ -48,6 +53,15 @@ const MAX_ADDRESSES: usize = 4;
 const MAX_TCP_ATTEMPTS: usize = 6;
 
 type Socket = BufReader<TcpStream>;
+
+/// A TCP connection to what should be the relay.
+struct Dialed {
+    tcp: Socket,
+    addr: SocketAddr,
+    congestion_control: String,
+    /// When this connection was begun, name lookup excluded.
+    started: Instant,
+}
 
 /// A connected transport that is not carrying frames yet.
 pub(super) struct Link {
@@ -63,39 +77,78 @@ enum LinkIo {
 }
 
 impl CarrierPool {
-    pub(super) async fn dial_link(&self, network: Network) -> Result<Link> {
+    pub(super) async fn dial_link(&self, idx: usize) -> Result<Link> {
+        let network = self.network_of(idx);
         self.count_dial(network);
-        if is_ws_url(&self.config.relay_addr) {
-            self.dial_ws(network).await
+        let packets = self.packet_size(idx);
+        let is_ws = is_ws_url(&self.config.relay_addr);
+        let target = if is_ws {
+            validate_ws_transport_security(&self.config)?;
+            ws_dial_target(
+                &self.config.relay_addr.parse()?,
+                is_plaintext_ws_url(&self.config.relay_addr),
+            )?
         } else {
-            self.dial_mtls(network).await
+            self.config.relay_addr.clone()
+        };
+        let dialed = self.dial_tcp(&target, network, packets).await?;
+        let addr = dialed.addr;
+        // TCP took one round trip. A few lost packets don't make a handshake this late.
+        let is_late = 4 * dialed.started.elapsed() + LATE_HANDSHAKE;
+        let handshake = async {
+            if is_ws {
+                self.open_ws(dialed).await
+            } else {
+                self.open_mtls(dialed).await
+            }
+        };
+        let handshake = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake);
+        tokio::pin!(handshake);
+        let done = tokio::select! {
+            done = &mut handshake => done,
+            () = tokio::time::sleep(is_late) => {
+                if packets == PacketSize::Full && self.accepted.load(Ordering::Relaxed) {
+                    self.use_small_packets().await;
+                    return Err(anyhow!("handshake stalled while another connection works"));
+                }
+                handshake.await
+            }
+        };
+        let addrs = &self.relay_addrs[network as usize];
+        match done {
+            Ok(Ok(link)) => {
+                addrs.reached(addr);
+                Ok(link)
+            }
+            Ok(Err(e)) => {
+                if !answered_as_a_server(&e) {
+                    addrs.was_someone_else(addr);
+                }
+                Err(e)
+            }
+            Err(_) => Err(anyhow!("handshake with the relay timed out")),
         }
     }
 
-    async fn dial_mtls(&self, network: Network) -> Result<Link> {
+    async fn open_mtls(&self, dialed: Dialed) -> Result<Link> {
         let tls_config = self
             .tls_config
             .clone()
             .ok_or_else(|| anyhow!("missing mTLS client config"))?;
-        let (tcp, congestion_control, t0) = self.dial_tcp(&self.config.relay_addr, network).await?;
-        let send_queue = SendQueue::of(tcp.get_ref())?;
-        let tls = tokio::time::timeout(
-            HANDSHAKE_TIMEOUT,
-            TlsConnector::from(tls_config).connect(self.server_name.clone(), tcp),
-        )
-        .await
-        .context("TLS handshake timed out")??;
+        let send_queue = SendQueue::of(dialed.tcp.get_ref())?;
+        let tls = TlsConnector::from(tls_config)
+            .connect(self.server_name.clone(), dialed.tcp)
+            .await?;
         Ok(Link {
             io: LinkIo::Tls(Box::new(tls)),
             // TCP and TLS 1.3 take one round trip each.
-            rtt_ms: rtt_estimate(t0, 2),
-            congestion_control,
+            rtt_ms: rtt_estimate(dialed.started, 2),
+            congestion_control: dialed.congestion_control,
             send_queue,
         })
     }
 
-    async fn dial_ws(&self, network: Network) -> Result<Link> {
-        validate_ws_transport_security(&self.config)?;
+    async fn open_ws(&self, dialed: Dialed) -> Result<Link> {
         let mut req = self.config.relay_addr.as_str().into_client_request()?;
         if let Some(ref token) = self.config.auth_token {
             let mut bearer = format!("Bearer {token}");
@@ -104,37 +157,36 @@ impl CarrierPool {
             req.headers_mut().insert("Authorization", hv?);
         }
         let plaintext = is_plaintext_ws_url(&self.config.relay_addr);
-        let target = ws_dial_target(req.uri(), plaintext)?;
-        // Dialing the socket here, not through `connect_async`, is what turns Nagle off.
+        // Dialing the socket ourselves, not through `connect_async`, is what turns Nagle off.
         // With Nagle on, a small frame waits for the previous one to be acknowledged,
         // so an OPEN followed by a ClientHello costs one extra round trip per page.
-        let (tcp, _, t0) = self.dial_tcp(&target, network).await?;
-        let send_queue = SendQueue::of(tcp.get_ref())?;
+        let send_queue = SendQueue::of(dialed.tcp.get_ref())?;
         let connector = self
             .tls_config
             .clone()
             .map(tokio_tungstenite::Connector::Rustls);
-        let (ws, answer) = tokio::time::timeout(
-            HANDSHAKE_TIMEOUT,
-            tokio_tungstenite::client_async_tls_with_config(req, tcp, None, connector),
-        )
-        .await
-        .context("WebSocket handshake timed out")??;
+        let (ws, answer) =
+            tokio_tungstenite::client_async_tls_with_config(req, dialed.tcp, None, connector)
+                .await?;
         if answer.headers().contains_key(SEALED_HEADER) {
             self.offers_sealed_express.send_replace(true);
         }
         Ok(Link {
             io: LinkIo::Ws(Box::new(WsIo::new(ws))),
             // TCP, TLS 1.3 and the HTTP upgrade take one round trip each.
-            rtt_ms: rtt_estimate(t0, if plaintext { 2 } else { 3 }),
+            rtt_ms: rtt_estimate(dialed.started, if plaintext { 2 } else { 3 }),
             congestion_control: "wss-tls13".to_string(),
             send_queue,
         })
     }
 
-    /// Connect to `target` (`host:port`), returning the tuned socket, its congestion
-    /// control, and when dialing began (name lookup excluded).
-    async fn dial_tcp(&self, target: &str, network: Network) -> Result<(Socket, String, Instant)> {
+    /// Connect to `target` (`host:port`).
+    async fn dial_tcp(
+        &self,
+        target: &str,
+        network: Network,
+        packets: PacketSize,
+    ) -> Result<Dialed> {
         let device_network = match network {
             Network::Main => None,
             Network::Extra => {
@@ -143,67 +195,83 @@ impl CarrierPool {
             }
         };
         let through = device_network.as_ref();
-        let (addrs, proven) = self.relay_addrs(target, network, through).await?;
-        let t0 = Instant::now();
-        let raced = tokio::time::timeout(
-            TCP_TIMEOUT,
-            race_connect(&addrs, proven, |addr| async move {
-                let tcp = match through {
-                    Some(network) => network.connect(addr).await?,
-                    None => TcpStream::connect(addr).await?,
+        let connect = |addr| async move {
+            // Each attempt keeps its own start, because a repeat says nothing about the first.
+            let started = Instant::now();
+            let tcp = match through {
+                Some(network) => network.connect(addr, packets).await?,
+                None => skymux_net::connect(addr, packets).await?,
+            };
+            anyhow::Ok((addr, tcp, started))
+        };
+        let addrs = &self.relay_addrs[network as usize];
+        let looked_up = async {
+            let (found, proven) = self.look_up(target, network, through).await?;
+            let race = race_connect(&found, proven, connect);
+            tokio::time::timeout(TCP_TIMEOUT, race)
+                .await
+                .map_err(|_| anyhow!("relay connect timed out"))?
+                .context("relay connect failed")
+        };
+        let raced = match addrs.candidates() {
+            Candidates::LookUp {
+                meanwhile: Some(last_good),
+            } => {
+                let last_good = [last_good];
+                let remembered = async {
+                    let race = race_connect(&last_good, true, connect);
+                    tokio::time::timeout(TCP_TIMEOUT, race)
+                        .await
+                        .map_err(|_| anyhow!("relay connect timed out"))?
                 };
-                Ok((addr, tcp))
-            }),
-        )
-        .await;
-        let (addr, tcp) = match raced {
-            Ok(Ok(won)) => won,
-            failed => {
+                first_ok(looked_up, remembered).await
+            }
+            _ => looked_up.await,
+        };
+        let (addr, tcp, started) = match raced {
+            Ok(won) => won,
+            Err(e) => {
                 // The relay may have moved: look its name up again next time.
-                self.forget_relay_addrs(network).await;
-                return Err(match failed {
-                    Ok(Err(e)) => anyhow!(e).context("relay connect failed"),
-                    _ => anyhow!("relay connect timed out"),
-                });
+                addrs.forget();
+                return Err(e);
             }
         };
-        let mut known = self.known_addrs[network as usize].lock().await;
-        if let Some(pos) = known.addrs.iter().position(|a| *a == addr) {
-            known.addrs[..=pos].rotate_right(1);
-            known.proven = true;
-        }
-        drop(known);
-        let tune = tune_tcp_stream(&tcp, self.config.mss);
-        let tcp = BufReader::with_capacity(SOCKET_READ_BUFFER, tcp);
-        Ok((tcp, tune.congestion_control, t0))
+        let tune = tune_tcp_stream(&tcp);
+        Ok(Dialed {
+            tcp: BufReader::with_capacity(SOCKET_READ_BUFFER, tcp),
+            addr,
+            congestion_control: tune.congestion_control,
+            started,
+        })
     }
 
-    /// Relay addresses, best first. Holding the lock across the lookup means carriers
-    /// that start together share one DNS round trip.
-    async fn relay_addrs(
+    /// Relay addresses, best first, and whether the first one is known to work.
+    async fn look_up(
         &self,
         target: &str,
         network: Network,
         through: Option<&DeviceNetwork>,
     ) -> Result<(Vec<SocketAddr>, bool)> {
-        let mut known = self.known_addrs[network as usize].lock().await;
-        if known.addrs.is_empty() {
-            let lookup = async {
-                match through {
-                    Some(network) => network.lookup(target).await,
-                    None => Ok(tokio::net::lookup_host(target).await?.collect()),
-                }
-            };
-            let found = tokio::time::timeout(LOOKUP_TIMEOUT, lookup)
-                .await
-                .context("relay name lookup timed out")??;
-            known.addrs = interleave_families(found.into_iter());
-            known.proven = false;
+        let known = &self.relay_addrs[network as usize];
+        // Carriers that start together share one lookup.
+        let _only_one = known.lookup.lock().await;
+        if let Candidates::Known { addrs, proven } = known.candidates() {
+            return Ok((addrs, proven));
         }
-        if known.addrs.is_empty() {
-            return Err(anyhow!("relay name has no addresses"));
+        let lookup = async {
+            match through {
+                Some(network) => network.lookup(target).await,
+                None => skymux_net::lookup(target.to_string()).await,
+            }
+        };
+        let found = tokio::time::timeout(LOOKUP_TIMEOUT, lookup)
+            .await
+            .context("relay name lookup timed out")??;
+        let usable = known.found(interleave_families(found.into_iter()));
+        if usable.is_empty() {
+            return Err(anyhow!("relay name has no usable addresses"));
         }
-        Ok((known.addrs.clone(), known.proven))
+        Ok((usable, false))
     }
 
     /// Carry frames over `link` until it dies.
@@ -224,6 +292,33 @@ impl CarrierPool {
                     .await
             }
         }
+    }
+}
+
+/// Whether `error` is an answer from a working web server, such as a refused pass or a relay that is
+/// starting. A sign-in page can't answer over TLS under the relay's name.
+fn answered_as_a_server(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<tungstenite::Error>(),
+        Some(tungstenite::Error::Http(_))
+    )
+}
+
+/// The first of two attempts to succeed, or the first one's error.
+async fn first_ok<T>(
+    a: impl Future<Output = Result<T>>,
+    b: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::pin!(a, b);
+    tokio::select! {
+        done = &mut a => match done {
+            Ok(won) => Ok(won),
+            Err(e) => b.await.map_err(|_| e),
+        },
+        done = &mut b => match done {
+            Ok(won) => Ok(won),
+            Err(_) => a.await,
+        },
     }
 }
 
@@ -262,14 +357,14 @@ fn interleave_families(found: impl Iterator<Item = SocketAddr>) -> Vec<SocketAdd
 /// Start a connection attempt per address, staggered, and return the first to succeed.
 /// Once every address has been tried, repeat attempts join the ones still pending, so a
 /// SYN lost during a handoff is resent within `REPEAT_STAGGER`.
-async fn race_connect<T, F, Fut>(
+async fn race_connect<T, E, F, Fut>(
     addrs: &[SocketAddr],
     proven: bool,
     connect: F,
-) -> std::io::Result<T>
+) -> std::result::Result<T, E>
 where
     F: Fn(SocketAddr) -> Fut,
-    Fut: Future<Output = std::io::Result<T>>,
+    Fut: Future<Output = std::result::Result<T, E>>,
 {
     let mut pending = FuturesUnordered::new();
     let mut started = 0;
@@ -349,7 +444,7 @@ mod tests {
             if a.is_ipv6() {
                 std::future::pending::<()>().await;
             }
-            Ok(a)
+            Ok::<_, Error>(a)
         })
         .await
         .unwrap();
@@ -367,7 +462,7 @@ mod tests {
                 if nth == 0 {
                     std::future::pending::<()>().await;
                 }
-                Ok(a)
+                Ok::<_, Error>(a)
             }
         })
         .await;

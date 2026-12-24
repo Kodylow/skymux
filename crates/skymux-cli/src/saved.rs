@@ -31,6 +31,11 @@ pub(crate) fn pages() -> Option<SavedPages> {
     Some(SavedPages::new(folder().ok()?.join("pages")))
 }
 
+/// Where the engine keeps the address it last reached the relay at.
+pub(crate) fn relay_addr_file() -> Option<PathBuf> {
+    Some(folder().ok()?.join("relay-address"))
+}
+
 pub(crate) fn load() -> Result<Option<SavedRelay>> {
     // Without a home folder there is simply nothing saved.
     saved_path().map_or(Ok(None), |path| load_from(&path))

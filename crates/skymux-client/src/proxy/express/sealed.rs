@@ -102,6 +102,11 @@ impl SealedExpress {
         })
     }
 
+    /// Returns once the relay in front of the service can be reached.
+    pub(super) async fn connected(&self) {
+        self.pool.connected().await;
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }

@@ -21,6 +21,9 @@ command-line options, the relay protocol or the C interface; a patch version won
   of sites you open often. It is off by default, waits for Wi-Fi on phones unless you allow mobile
   data, and shows the space it uses. The server can read the pages it loads. On an iPhone it packs
   while SkyMux is on.
+- **Send saved pages to a device nearby.** Pass pages from your laptop to your phone, or to the person
+  next to you, with AirDrop, Quick Share or a cable, without using the plane's Wi-Fi again. SkyMux
+  checks each page with the server when it is opened, so nobody can slip in a changed one.
 - When an Express page can't load, "Load it later" fetches it as soon as there is a connection.
 - Switch back to the Boost server you used before, on Android and Mac, without a new code.
 - After a trip, Android and Mac show how long SkyMux was on and how many stuck connections it
@@ -54,14 +57,29 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Fixed
 
+- **SkyMux connects after a sign-in page.** Some Wi-Fi gives out its own address for every site until you
+  sign in. SkyMux kept that address and never connected, until you turned it off and on.
+- **Pages load on Wi-Fi that silently drops large packets.** SkyMux said it was on, but nothing loaded.
+  It now notices and sends smaller packets there. Not on a Mac or iPhone, which don't allow it.
+- A lost name lookup no longer holds up connecting for 5 seconds, and after the first time SkyMux
+  doesn't need the lookup.
+- On computers, SkyMux notices by itself when you change network or wake the computer.
+- After a long sleep, the first page no longer fails and has to be loaded again.
+- A site whose first address is down opens through its next one.
 - On Android, SkyMux now notices at once when the phone moves between Wi-Fi and mobile data. While it was
   on, Android told it only about its own VPN, so it had to find out from connections that stopped working.
+- On Android, turning on Boost while SkyMux was already on could leave some apps offline until SkyMux
+  restarted, while it said "On with Boost".
 
 ### Faster
 
 - **The first reply of a page arrives sooner after a pause.** Its last part no longer waits on one
   connection while the others have nothing to do. On two simulated satellite links with a round trip
   of about 600 ms, a page's HTML took 0.67 s instead of 0.87 s when no packet was lost.
+- **Silent videos wait until you press play.** With SkyMux on, the browser extension and the browser in
+  the Android app no longer let sites load videos by themselves. On a first visit to 18 popular sites
+  that did, over a simulated satellite link, the first 30 seconds took 75 MB in total instead of 121.
+  Pages show their text no sooner. In the extension you can turn it off, for one site or for all.
 - **Express pages load the pictures you can see first.** The relay sends pictures in the order it
   guesses you will see them, and what your browser asks for moves to the front. Before, small
   previews of all pictures came first, even of those in closed menus. On 23 real sites over simulated
