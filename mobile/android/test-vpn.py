@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Uses the SkyMux VPN on an Android emulator the way a person would, with real internet.
 
-    test-vpn.py <skymux binary> <screenshot folder>
+    test-vpn.py <skymux binary> <screenshot folder> <first-use or changes>
 
-Needs one running emulator with the app installed, and sudo for iptables. Start the emulator with
+Needs one running emulator with the app newly installed, and sudo for iptables. Start the emulator with
 the group `emulated`, so that websites can be cut off for the phone and nothing else:
 
     sudo groupadd emulated
@@ -33,6 +33,7 @@ RELAY_PORT = 8444
 HELPERS = "/data/local/tmp/helpers.jar"
 SKYMUX = Path(sys.argv[1]).resolve()
 SHOTS = Path(sys.argv[2])
+PART = sys.argv[3]
 WEBSITES = "OUTPUT ! -o lo -p tcp --dport 443 -m owner --gid-owner emulated -j REJECT --reject-with tcp-reset"
 
 
@@ -468,25 +469,41 @@ def removing_the_app_restores_the_network(_):
     no_vpn_is_left()
 
 
-CHECKS = [
-    the_phone_works_without_skymux,
-    it_never_says_on_while_pages_dont_load,
-    it_says_on_once_pages_load,
-    an_app_that_ignores_the_proxy_gets_through,
-    calls_get_through,
-    chrome_opens_a_page,
-    it_moves_to_mobile_data_and_back,
-    boost_turns_on_from_a_link,
-    boost_carries_every_app,
-    moving_between_networks_interrupts_nothing,
-    mobile_data_helps_only_while_it_may,
-    apps_stay_online_when_the_relay_goes_away,
-    boost_comes_back_with_the_relay,
-    apps_stay_online_after_a_crash,
-    turning_it_off_restores_the_network,
-    it_can_be_switched_fast,
-    removing_the_app_restores_the_network,
-]
+def it_turns_on(_):
+    open_app()
+    tap("main_switch")
+    tap("accept")
+    tap("android:id/button1")
+    wait_for("On", 40, lambda: (title() or "").startswith("On"))
+
+
+# Each part starts on a new phone, so CI runs them side by side.
+PARTS = {
+    "first-use": [
+        the_phone_works_without_skymux,
+        it_never_says_on_while_pages_dont_load,
+        it_says_on_once_pages_load,
+        an_app_that_ignores_the_proxy_gets_through,
+        calls_get_through,
+        boost_turns_on_from_a_link,
+        mobile_data_helps_only_while_it_may,
+    ],
+    "changes": [
+        the_phone_works_without_skymux,
+        it_turns_on,
+        chrome_opens_a_page,
+        it_moves_to_mobile_data_and_back,
+        boost_turns_on_from_a_link,
+        boost_carries_every_app,
+        moving_between_networks_interrupts_nothing,
+        apps_stay_online_when_the_relay_goes_away,
+        boost_comes_back_with_the_relay,
+        apps_stay_online_after_a_crash,
+        turning_it_off_restores_the_network,
+        it_can_be_switched_fast,
+        removing_the_app_restores_the_network,
+    ],
+}
 
 
 def prepare_phone():
@@ -517,6 +534,7 @@ def explain_failure():
 
 
 def main():
+    checks = PARTS[PART]
     SHOTS.mkdir(parents=True, exist_ok=True)
     failed = []
     with tempfile.TemporaryDirectory() as folder:
@@ -524,7 +542,7 @@ def main():
         prepare_phone()
         relay = Relay(folder)
         try:
-            for number, check in enumerate(CHECKS, 1):
+            for number, check in enumerate(checks, 1):
                 name = check.__name__.replace("_", " ")
                 print(f"{number}. {name}", flush=True)
                 started = time.monotonic()
@@ -540,7 +558,7 @@ def main():
             relay.stop()
             SCREEN.stop()
             (SHOTS / "logcat.txt").write_text(adb("logcat", "-d", timeout=120))
-    print(f"\n{len(CHECKS) - len(failed)} of {len(CHECKS)} checks passed.")
+    print(f"\n{len(checks) - len(failed)} of {len(checks)} checks passed.")
     for name in failed:
         print(f"Failed: {name}")
     sys.exit(bool(failed))
