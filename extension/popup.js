@@ -20,12 +20,13 @@ function size(bytes) {
 }
 
 async function show(site, running) {
-  const saved = await chrome.storage.local.get({ on: true, wordsFirst: true, holdVideos: true, finishDownloads: true, offSites: [], totals: null });
-  const { on, wordsFirst, holdVideos, finishDownloads, offSites, totals } = saved;
+  const saved = await chrome.storage.local.get({ on: true, wordsFirst: true, savedScreens: true, holdVideos: true, finishDownloads: true, offSites: [], totals: null });
+  const { on, wordsFirst, savedScreens, holdVideos, finishDownloads, offSites, totals } = saved;
   const siteOn = !offSites.includes(site);
   const today = totals?.day === new Date().toDateString() ? totals : { loaded: 0, opened: 0, bytes: 0 };
   $("on").checked = on;
   $("words").checked = wordsFirst;
+  $("screens").checked = savedScreens;
   $("finish").checked = finishDownloads;
   $("about").textContent = !on
     ? "Turn on to load the page you may open next while you read."
@@ -35,7 +36,7 @@ async function show(site, running) {
         ? "Off for this site."
         : "While you read, SkyMux loads up to 2 pages you may open next.";
   $("hold-videos").checked = holdVideos;
-  $("site-row").hidden = !site || !(on || wordsFirst || holdVideos);
+  $("site-row").hidden = !site || !(on || wordsFirst || savedScreens || holdVideos);
   $("site").textContent = site ?? "";
   $("site-on").checked = siteOn;
   $("loaded").textContent = today.loaded;
@@ -62,6 +63,7 @@ offerExpress(page, skymux);
 chrome.storage.onChanged.addListener(() => show(site, running));
 $("on").addEventListener("change", ({ target }) => chrome.storage.local.set({ on: target.checked }));
 $("words").addEventListener("change", ({ target }) => chrome.storage.local.set({ wordsFirst: target.checked }));
+$("screens").addEventListener("change", ({ target }) => chrome.storage.local.set({ savedScreens: target.checked }));
 $("hold-videos").addEventListener("change", ({ target }) => chrome.storage.local.set({ holdVideos: target.checked }));
 $("finish").addEventListener("change", ({ target }) => chrome.storage.local.set({ finishDownloads: target.checked }));
 $("site-on").addEventListener("change", async ({ target }) => {

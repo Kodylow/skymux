@@ -117,11 +117,27 @@ export async function start(pages) {
     return result?.value;
   }
   const inWorker = (expression) => evaluate(expression, (target) => target.url === `${ID}/background.js`);
+  /** Runs in the extension's own part of the page, where it can see what it put there. */
+  async function inExtension(expression) {
+    const session = await connect((target) => target.type === "page");
+    const worlds = [];
+    session.socket.addEventListener("message", ({ data }) => {
+      const { method, params } = JSON.parse(data);
+      if (method === "Runtime.executionContextCreated") worlds.push(params.context);
+    });
+    const { frameTree } = await session.send("Page.getFrameTree");
+    await session.send("Runtime.enable");
+    const world = worlds.find(({ origin, auxData }) => origin === ID && auxData.frameId === frameTree.frame.id);
+    const { result, exceptionDetails } = world ? await session.send("Runtime.evaluate", { expression, contextId: world.id, returnByValue: true }) : {};
+    session.socket.close();
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result?.value;
+  }
   // The worker answers a moment before it has its `chrome` interfaces.
   await until(() => inWorker("Boolean(globalThis.chrome?.storage)").catch(() => false), "the extension", 30_000);
 
   return {
-    requests, skymux, evaluate, inWorker, connect,
+    requests, skymux, evaluate, inWorker, inExtension, connect,
     early: () => requests.filter((request) => request.early).map((request) => request.path),
     open: (path) => evaluate(`void setTimeout(() => (location.href = ${JSON.stringify(SITE + path)}))`),
     click: (selector) => evaluate(`void setTimeout(() => document.querySelector(${JSON.stringify(selector)}).click())`),

@@ -17,6 +17,9 @@ command-line options, the relay protocol or the C interface; a patch version won
   file (test version). Off until whoever runs the relay gives it an encoder. See
   [Videos](docs/how-it-works.md#videos).
 - The Chrome and Edge extension has a button that opens the page you are on in Express.
+- The browser extension shows a screen of a web app right away when you open it again on a slow
+  connection: a copy with its age on it, until the app has the real one. See
+  [Saved screens](docs/read-ahead.md#saved-screens).
 
 ### Changed
 
