@@ -66,4 +66,11 @@ public enum HelperLaunch {
             "--control-listen", "127.0.0.1:\(ports.control)",
         ]
     }
+
+    /// What `skymux share` says about sharing, or nil if it says neither.
+    public static func sharing(in output: String) -> Bool? {
+        if output.hasPrefix("Sharing is on.") { return true }
+        if output.hasPrefix("Sharing is off.") { return false }
+        return nil
+    }
 }

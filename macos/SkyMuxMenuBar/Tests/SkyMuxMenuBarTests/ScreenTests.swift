@@ -61,6 +61,11 @@ final class ScreenTests: XCTestCase {
         XCTAssertTrue(express.offersExpress)
         screens.append(("express", express))
 
+        let sharing = model(.boost, boost: own, status: status)
+        sharing.sharingReported(false)
+        XCTAssertTrue(sharing.asksToShare)
+        screens.append(("share-question", sharing))
+
         XCTAssertFalse(express.offersSavedPages)
         let offline = model(.noInternet)
         offline.previewSavedPages()
@@ -142,6 +147,26 @@ final class ScreenTests: XCTestCase {
         model.notice = nil
         model.offer(on: flight)
         XCTAssertNil(model.notice)
+    }
+
+    func testAsksOnceToShareWhatWorks() {
+        let withoutBoost = self.model(.on)
+        withoutBoost.sharingReported(false)
+        XCTAssertFalse(withoutBoost.asksToShare)
+
+        let model = self.model(.boost, boost: own)
+        model.sharingReported(false)
+        XCTAssertTrue(model.asksToShare, "off because nobody was asked yet")
+        model.notice = .boostUnavailable
+        XCTAssertFalse(model.asksToShare, "one message at a time")
+        model.notice = nil
+        model.sharingReported(true)
+        XCTAssertFalse(model.asksToShare, "said yes in Terminal")
+
+        defaults.set(true, forKey: "askedToShare")
+        model.sharingReported(false)
+        XCTAssertEqual(model.sharesLearning, false)
+        XCTAssertFalse(model.asksToShare)
     }
 
     func testExpressExplainsWhyALinkDidNotOpen() async {

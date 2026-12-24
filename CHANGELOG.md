@@ -13,6 +13,10 @@ command-line options, the relay protocol or the C interface; a patch version won
   downloads, calls and pages on all other devices stay fast, TVs, consoles and guests' phones
   included. It finds your line's speed by itself. It runs on routers with OpenWrt and on Linux. See
   [Keep the whole home quick](docs/home.md).
+- **Put your relay in several places.** Devices use the nearest one, and change by themselves when you
+  travel, also in the middle of a flight. A website far away is reached through the relay close to it.
+  `sudo docker exec skymux-relay add-location` prints what to run on the new server. See
+  [Several places](deploy/README.md#several-places).
 - **Use two networks at once.** `skymux connect --also-use en7` adds a second network, such as a phone
   on a cable, to your Wi-Fi. Their speeds add up, and a download survives losing one of them. It is off
   until you turn it on, and stops at a data limit. It needs a relay. See
@@ -26,9 +30,8 @@ command-line options, the relay protocol or the C interface; a patch version won
   data, and shows the space it uses. The server can read the pages it loads. On an iPhone it packs
   while SkyMux is on.
 - **SkyMux gets faster as people use it.** Devices whose owners agree compare two ways of sending while
-  they browse, and what works best goes out to everyone. The Android app asks once, and
-  `skymux share on` does the same on a computer. It shares
-  how the two compared and roughly how fast the network is, never sites, pages or places. See
+  they browse, and what works best goes out to everyone. The Android, iPhone and Mac apps ask
+  once, and `skymux share on` does the same in a terminal. It shares how the two compared and roughly how fast the network is, never sites, pages or places. See
   [How SkyMux learns from everyday use](docs/learning.md).
 - **Send saved pages to a device nearby.** Pass pages from your laptop to your phone, or to the person
   next to you, with AirDrop, Quick Share or a cable, without using the plane's Wi-Fi again. SkyMux
@@ -82,6 +85,12 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Faster
 
+- **Read a page before it has finished loading.** On a slow connection, the browser extension shows a
+  page's headings and paragraphs as soon as they arrive, instead of a white page until all styles and
+  scripts are there. The site gets no extra request, and the relay still can't read the page. On
+  simulated satellite links the first text of a heavy page appeared after 1.5 s instead of 3.4 s, and
+  after 2.5 s instead of 28 s at 0.36 Mbps. The whole page can finish one to three seconds later. You can
+  turn it off in the extension.
 - **The first reply of a page arrives sooner after a pause.** Its last part no longer waits on one
   connection while the others have nothing to do. On two simulated satellite links with a round trip
   of about 600 ms, a page's HTML took 0.67 s instead of 0.87 s when no packet was lost.

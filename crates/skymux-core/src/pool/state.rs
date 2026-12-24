@@ -11,6 +11,7 @@ use bytes::Bytes;
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
+use skymux_net::PacketSize;
 use skymux_proto::calls::CallPath;
 use skymux_proto::Network;
 use tokio::sync::{watch, Mutex, Notify, RwLock};
@@ -25,8 +26,9 @@ use crate::metrics::{AbProbeRun, DiagnosticEvent};
 use crate::redaction::scrub_endpoint_identifiers;
 use crate::stream::StreamTable;
 
-use super::addrs::RelayAddrs;
+use super::addrs::Relay;
 use super::failure::LastFailure;
+use super::link::Link;
 
 #[derive(Default)]
 pub(super) struct Calls {
@@ -39,6 +41,14 @@ pub struct CarrierPool {
     pub(super) config: PoolConfig,
     pub(super) tls_config: Option<Arc<ClientConfig>>,
     pub(super) server_name: ServerName<'static>,
+    /// The relay that this pool was set up with.
+    pub(super) home: Relay,
+    /// The relay in use: `home`, or a sister that is nearer.
+    pub(super) relay: std::sync::Mutex<Relay>,
+    /// The relays that the configured one named.
+    pub(super) sisters: watch::Sender<Vec<Arc<str>>>,
+    /// Tunnels to the relay in use that wait for a carrier.
+    pub(super) prepared: std::sync::Mutex<Vec<Link>>,
     pub(super) carriers: Arc<RwLock<HashMap<usize, Arc<Carrier>>>>,
     pub(super) rr: AtomicU64,
     pub(super) total_streams_opened: AtomicU64,
@@ -80,8 +90,6 @@ pub struct CarrierPool {
     pub(super) heartbeat_wake: Notify,
     /// Signalled per carrier slot when its carrier goes quiet for too long.
     pub(super) stalled: Vec<Notify>,
-    /// One for each network.
-    pub(super) relay_addrs: [RelayAddrs; 2],
     /// The main network loses large packets, so new connections stay below that size.
     pub(super) small_packets: AtomicBool,
     /// When the watchdog last looked at the time of day, which goes on while the device sleeps.
@@ -120,6 +128,30 @@ impl CarrierPool {
             .session
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn relay(&self) -> Relay {
+        self.relay
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// A tunnel that was opened ahead with packets of this size.
+    pub(super) fn take_prepared(&self, packets: PacketSize) -> Option<Link> {
+        let mut prepared = self
+            .prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let which = prepared.iter().position(|link| link.packets == packets)?;
+        Some(prepared.swap_remove(which))
+    }
+
+    pub(super) fn drop_prepared(&self) {
+        self.prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 
     /// The relay forgot `lost`, or must have by now. Nobody knows what became of its streams, so they

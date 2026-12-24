@@ -7,6 +7,7 @@ use crate::app::App;
 use crate::calls::{CallServer, OpenPath};
 use crate::config::RelayConfig;
 use crate::owner::{Owner, SealedStreams};
+use crate::sisters::{KnownExits, Sisters};
 use bytes::Bytes;
 use skymux_proto::flow::RecvHalf;
 use skymux_proto::session::{Outbox, SendHalf};
@@ -16,6 +17,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 
 /// Most bytes kept for one session, so a client that never acknowledges anything cannot fill the
@@ -87,6 +89,10 @@ pub(crate) struct Session {
     probed: [AtomicBool; 2],
     /// Where its calls go, once it was offered.
     calls: Mutex<Option<OpenPath>>,
+    /// Which way its websites were reached. Never shared between devices: it says where someone was.
+    pub(crate) exits: KnownExits,
+    /// Bytes that may still come from sisters before the device has taken what came before.
+    pub(crate) detour_room: Arc<Semaphore>,
 }
 
 impl Session {
@@ -98,6 +104,8 @@ impl Session {
             streams: Mutex::default(),
             probed: Default::default(),
             calls: Mutex::default(),
+            exits: KnownExits::default(),
+            detour_room: Arc::new(Semaphore::new(MAX_MEMORY)),
         })
     }
 
@@ -201,6 +209,7 @@ pub(crate) struct Sessions {
     by_id: Mutex<HashMap<[u8; 16], Arc<Session>>>,
     pub(crate) sealed: SealedStreams,
     pub(crate) calls: Option<Arc<CallServer>>,
+    pub(crate) sisters: Option<Arc<Sisters>>,
     pub(crate) app: Option<Arc<dyn App>>,
 }
 

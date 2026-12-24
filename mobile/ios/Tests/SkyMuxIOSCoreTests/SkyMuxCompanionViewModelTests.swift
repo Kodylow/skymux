@@ -18,6 +18,7 @@ private final class FakeTunnel: SkyMuxTunnelControlling {
     var targets: [SkyMuxTunnelTarget] = []
     var connectError: Error?
     var answers: [SkyMuxProviderMessage: Data] = [:]
+    var sent: [SkyMuxProviderMessage] = []
 
     func move(to status: SkyMuxTunnelStatus) {
         self.status = status
@@ -44,6 +45,7 @@ private final class FakeTunnel: SkyMuxTunnelControlling {
     }
 
     func send(_ message: SkyMuxProviderMessage, completion: @escaping (Data?) -> Void) {
+        sent.append(message)
         completion(answers[message])
     }
 }
@@ -242,6 +244,29 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         XCTAssertNil(model.packList)
     }
 
+    func testAsksOnceToShareAndPassesTheAnswerOn() throws {
+        try saveServer()
+        XCTAssertFalse(model.asksToShare)
+        answerStatus(healthy: 8)
+        tunnel.move(to: .connected)
+        model.refreshEngineStatus()
+        XCTAssertTrue(model.asksToShare)
+        XCTAssertFalse(tunnel.sent.contains(.shareLearning(false)), "nothing was chosen yet")
+
+        model.chooseSharing(true)
+        XCTAssertFalse(model.asksToShare)
+        XCTAssertEqual(tunnel.sent.last, .shareLearning(true))
+
+        // Chosen while the extension was starting with the old answer.
+        tunnel.move(to: .connecting)
+        model.chooseSharing(false)
+        XCTAssertEqual(tunnel.sent.filter { $0 == .shareLearning(false) }.count, 0)
+        tunnel.move(to: .connected)
+        XCTAssertEqual(tunnel.sent.filter { $0 == .shareLearning(false) }.count, 1)
+        makeModel()
+        XCTAssertEqual(model.sharesLearning, false)
+    }
+
     func testShowsTheLastTripOnlyWhileOffAndForADay() {
         let end = clock
         XCTAssertNil(SkyMuxTrip(started: end.addingTimeInterval(-540), ended: end, status: nil))
@@ -262,6 +287,7 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
             .status, .diagnostics, .speedCheck, .savedPages, .removePage("https://example.com/a b?c=d"),
             .sendPages(nil), .sendPages("https://example.com/a b?c=d"), .receivePages,
             .packList, .changePackList("\"remove_packed\""),
+            .shareLearning(true), .shareLearning(false),
         ]
         XCTAssertEqual(messages.map { SkyMuxProviderMessage(text: $0.text) }, messages)
         XCTAssertNil(SkyMuxProviderMessage(text: "unknown"))

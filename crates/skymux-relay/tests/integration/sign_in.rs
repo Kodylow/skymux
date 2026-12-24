@@ -1,7 +1,7 @@
 //! End-to-end checks of what a paired device may do, over real sockets.
 
 use crate::common::{free_addr, serve};
-use skymux_relay::{run_ws_relay, NoApp, RelayConfig, TrustedProxies};
+use skymux_relay::{run_ws_relay, NoApp, RelayConfig, SisterKey, TrustedProxies};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,6 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const OPERATOR_TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
+const SISTER_KEY: &str = "7d1a9c3e5b8f2046a1c4e7092b6d8f35";
 
 struct Relay {
     addr: SocketAddr,
@@ -26,6 +27,7 @@ impl Relay {
             listen_addr: addr.to_string(),
             auth_failure_threshold: 3,
             auth_backoff_base_ms: 60_000,
+            sister_key: Some(SisterKey::new(SISTER_KEY.into(), OPERATOR_TOKEN).unwrap()),
             trusted_proxies: proxies.parse::<TrustedProxies>().unwrap(),
             ..RelayConfig::default()
         };
@@ -229,4 +231,25 @@ async fn long_headers_are_read_whole_and_endless_ones_are_dropped() {
     let answered = relay.send(health(10_000)).await;
     assert!(answered.starts_with("HTTP/1.1 200"), "got: {answered}");
     assert_eq!(relay.send(health(40_000)).await, "");
+}
+
+/// Older devices hold the operator's token, so it must not be enough to name a relay, to which all
+/// other devices would then move.
+#[tokio::test]
+async fn only_another_relay_can_name_a_relay() {
+    let relay = Relay::start().await;
+    let device = relay.pair("203.0.113.1").await;
+    let sister = "wss://sister.invalid/mux";
+    let naming = |token: &str| format!("{token}\r\nSkymux-From-Sister: {sister}");
+    for token in [OPERATOR_TOKEN, &device] {
+        let answer = relay.upgrade(&naming(token), "203.0.113.1").await;
+        assert!(answer.starts_with("HTTP/1.1 101"), "{answer}");
+        assert!(!answer.contains(sister), "{answer}");
+    }
+    relay.upgrade(&naming(SISTER_KEY), "203.0.113.2").await;
+    let answer = relay.upgrade(&device, "203.0.113.1").await;
+    assert!(answer.contains(sister), "{answer}");
+    // It opens tunnels and nothing else.
+    let issued = relay.http("POST /pair/issue", SISTER_KEY, "203.0.113.3", "");
+    assert!(issued.await.starts_with("HTTP/1.1 401"));
 }

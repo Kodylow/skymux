@@ -1,4 +1,5 @@
 use crate::config::RelayConfig;
+use crate::detour::{self, Detours, Exit};
 use crate::dns::DnsCache;
 use crate::edge::check_allowed_addrs;
 use crate::origin::connect_first;
@@ -49,10 +50,40 @@ pub(crate) async fn run_target_stream(
     port: u16,
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
+    detours: Detours,
 ) {
-    let Some(mut target) = connect_target(&host, port, &config, &dns_cache).await else {
-        stream.control(Frame::rst(stream.id));
-        return;
+    let own = connect_target(&host, port, &config, &dns_cache);
+    let located = async {
+        // The same lookup as the one in `own`, which is under way.
+        let _ = dns_cache.resolve(&host, port).await;
+    };
+    let exit = match &detours {
+        Detours::None => own.await.map(Exit::direct),
+        // The lookup may take long anywhere. Only the trip to the website says how far it is.
+        Detours::OnlyNearby => {
+            located.await;
+            let near = tokio::time::timeout(detour::NEARBY, own).await;
+            near.ok().flatten().map(Exit::direct)
+        }
+        Detours::Through(_) if host == SEALED_HOST => own.await.map(Exit::direct),
+        Detours::Through(sisters) => {
+            detour::choose(&stream, sisters, &host, port, own, located).await
+        }
+    };
+    let (mut target, unsent) = match exit {
+        Some(Exit::Direct { target, unsent }) => (target, unsent),
+        Some(Exit::Sister { tunnel, answer }) => {
+            stream.control(Frame::new(FrameType::OpenOk, stream.id, Bytes::new()));
+            return detour::carry(&stream, *tunnel, answer).await;
+        }
+        None => {
+            // Whoever sent it here may try another way only if that is safe.
+            stream.control(match detours {
+                Detours::OnlyNearby => Frame::refusal(stream.id),
+                _ => Frame::rst(stream.id),
+            });
+            return;
+        }
     };
     if host == SEALED_HOST {
         stream.send.mark_as_page();
@@ -62,7 +93,13 @@ pub(crate) async fn run_target_stream(
 
     // Pump carrier -> target. Finishing (FIN or a dead origin) only closes this direction.
     let upload = async {
-        while let Some(event) = stream.recv.next().await {
+        let mut unsent = unsent;
+        loop {
+            let event = match unsent.take() {
+                Some(event) => Some(event),
+                None => stream.recv.next().await,
+            };
+            let Some(event) = event else { break };
             match event {
                 Received::Data(bytes) => {
                     if t_wr.write_all(&bytes).await.is_err() {
