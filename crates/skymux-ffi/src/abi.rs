@@ -463,6 +463,15 @@ pub extern "C" fn skymux_set_metered(is_metered: i32) {
     });
 }
 
+/// Start or stop looking websites up at Cloudflare while there is no relay. Off after every start.
+/// Returns without blocking, and does nothing when the engine is stopped.
+#[no_mangle]
+pub extern "C" fn skymux_use_fast_names(on: i32) {
+    ffi_guard("skymux_use_fast_names", (), || {
+        runtime::use_fast_names(on != 0);
+    });
+}
+
 /// Start or stop trying settings and telling the relay how they did, in the running engine. Call it
 /// only with what the person chose. Returns without blocking, and does nothing when the engine is
 /// stopped.

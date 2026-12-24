@@ -45,9 +45,6 @@ pub(crate) struct FfiConfig {
     pub(crate) control_listen: Option<String>,
     #[serde(default)]
     pub(crate) control_auth_token: Option<String>,
-    /// Without a relay, look websites up at a public name server.
-    #[serde(default)]
-    pub(crate) fast_names: bool,
     #[serde(default)]
     pub(crate) saved_pages_dir: Option<PathBuf>,
     #[serde(default)]
@@ -217,12 +214,11 @@ impl FfiConfig {
             ..ClientListenConfig::default()
         };
         if self.is_direct() {
+            let accel = DirectAccelerator::with_name_server(PUBLIC_NAME_SERVER);
+            // Until the app says that nothing speaks against it on this network.
+            accel.use_public_names(false);
             return Ok(StartPlan {
-                route: Route::Direct(if self.fast_names {
-                    DirectAccelerator::with_name_server(PUBLIC_NAME_SERVER)
-                } else {
-                    DirectAccelerator::new()
-                }),
+                route: Route::Direct(accel),
                 listen,
             });
         }

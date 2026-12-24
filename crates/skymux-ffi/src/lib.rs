@@ -14,7 +14,7 @@ pub use abi::{
     skymux_receive_pages, skymux_record_step, skymux_record_stop, skymux_record_wifi,
     skymux_remove_saved_page, skymux_run_ab_probe, skymux_save_page, skymux_saved_pages_json,
     skymux_send_pages, skymux_set_metered, skymux_share_learning, skymux_start, skymux_status_json,
-    skymux_stop,
+    skymux_stop, skymux_use_fast_names,
 };
 
 #[cfg(test)]
@@ -132,6 +132,7 @@ mod tests {
             skymux_network_event(event);
         }
         skymux_set_metered(0);
+        skymux_use_fast_names(1);
         skymux_share_learning(1);
         assert_eq!(unsafe { skymux_start(std::ptr::null()) }, -1);
         unsafe { skymux_free_string(std::ptr::null_mut()) };
@@ -161,6 +162,7 @@ mod tests {
             skymux_network_event(event);
         }
         skymux_set_metered(0);
+        skymux_use_fast_names(1);
 
         let ptr = skymux_status_json();
         assert!(!ptr.is_null(), "expected direct mode status JSON");

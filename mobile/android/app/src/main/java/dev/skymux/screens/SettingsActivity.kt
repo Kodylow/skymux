@@ -20,6 +20,8 @@ import android.widget.TextView
 import dev.skymux.BuildConfig
 import dev.skymux.R
 import dev.skymux.background.FlightAssist
+import dev.skymux.engine.SkyMuxBridge
+import dev.skymux.engine.VpnState
 import dev.skymux.flight.FlightMemory
 import dev.skymux.flight.FlightMode
 import dev.skymux.state.AppPrefs
@@ -62,13 +64,7 @@ class SettingsActivity : Page() {
         val store = CredentialStore(this)
         toggle(R.id.shake_row, R.id.shake_switch, prefs.shakeToReport) { prefs.shakeToReport = it }
         toggle(R.id.share_row, R.id.share_switch, prefs.shareLearning == true, ::chooseSharing)
-        findViewById<RowView>(R.id.names_row).summary =
-            if (RealNetwork.hasPrivateDns(this)) {
-                getString(R.string.fast_names_private)
-            } else {
-                getString(R.string.fast_names_setting, getString(R.string.fast_names_text))
-            }
-        toggle(R.id.names_row, R.id.names_switch, prefs.fastNames) { prefs.fastNames = it }
+        toggle(R.id.names_row, R.id.names_switch, prefs.fastNames, ::chooseFastNames)
         toggle(R.id.edge_row, R.id.edge_switch, store.isEdgeEnabled(), store::setEdgeEnabled)
         findViewById<TextView>(R.id.version).text =
             getString(R.string.version, BuildConfig.VERSION_NAME)
@@ -79,6 +75,20 @@ class SettingsActivity : Page() {
         showBoost()
         showMobileData()
         showNotificationNotice()
+        showNames()
+    }
+
+    private fun showNames() {
+        val isPrivate = RealNetwork.hasPrivateDns(RealNetwork.link(this))
+        findViewById<RowView>(R.id.names_row).summary =
+            getString(if (isPrivate) R.string.fast_names_private else R.string.fast_names_text)
+    }
+
+    /** Remembers the choice, and follows it at once if SkyMux is on. */
+    private fun chooseFastNames(on: Boolean) {
+        AppPrefs(this).fastNames = on
+        if (VpnState.current == VpnState.State.DISCONNECTED) return
+        SkyMuxBridge.useFastNames(RealNetwork.wantsFastNames(this, RealNetwork.link(this)))
     }
 
     private fun showBoost() {

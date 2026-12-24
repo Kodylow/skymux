@@ -130,6 +130,12 @@ pub(crate) fn set_metered(is_metered: bool) {
     }
 }
 
+pub(crate) fn use_fast_names(on: bool) {
+    if let Some((_, engine)) = running() {
+        engine.use_public_names(on);
+    }
+}
+
 pub(crate) fn share_learning(share: bool) {
     if let Some((_, engine)) = running() {
         engine.share_learning(share);

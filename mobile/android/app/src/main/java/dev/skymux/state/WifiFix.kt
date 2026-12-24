@@ -156,7 +156,7 @@ internal object WifiFix : LongTask<WifiFix.State>(State.Ready) {
         put("router", router?.takeUnless { it.isAnyLocalAddress }?.hostAddress ?: JSONObject.NULL)
         // A provider chosen as Private DNS answers instead of the network's own servers. Link-local
         // servers need an interface name, which the engine doesn't take.
-        val names = link?.takeUnless { RealNetwork.hasPrivateDns(it) }?.dnsServers.orEmpty()
+        val names = link?.takeUnless(RealNetwork::hasPrivateDns)?.dnsServers.orEmpty()
             .filterNot { it.isLinkLocalAddress }
         put("name_servers", JSONArray(names.map { it.hostAddress }))
         // A damaged server setup must not keep anyone from checking their Wi-Fi.

@@ -292,7 +292,6 @@
     <string name="fast_names">Faster website lookup</string>
     <string name="fast_names_text">Without Boost, SkyMux asks Cloudflare for website addresses instead of this Wi‑Fi. Cloudflare can see which sites you open, and filters in your router are skipped.</string>
     <string name="fast_names_private">Does nothing while Android\'s Private DNS setting names a provider. That provider keeps answering.</string>
-    <string name="fast_names_setting">%1$s Changes the next time you turn SkyMux on.</string>
 
     <!-- Recording the Wi-Fi -->
     <string name="record_wifi">Record this Wi‑Fi</string>

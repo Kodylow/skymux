@@ -35,6 +35,9 @@ object SkyMuxBridge {
      */
     external fun useExtraNetwork(optionsJson: String?): Int
 
+    /** Starts or stops asking Cloudflare for website addresses without Boost. Off after every [start]. */
+    external fun useFastNames(on: Boolean)
+
     /** Starts or stops trying settings and sharing how they did, in the running engine. */
     external fun shareLearning(share: Boolean)
 

@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -71,6 +72,20 @@ class SkyMuxVpnService : VpnService() {
         var current: Network? = null
             private set
         private var wasValidated = false
+        private var link: LinkProperties? = null
+
+        /** Also called once the engine runs, because it ignores this before and forgets it after. */
+        @Synchronized
+        fun chooseNames(link: LinkProperties? = this.link) {
+            this.link = link
+            try {
+                SkyMuxBridge.useFastNames(RealNetwork.wantsFastNames(this@SkyMuxVpnService, link))
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to choose who looks names up", t)
+            }
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) = chooseNames(link)
 
         override fun onAvailable(network: Network) {
             Log.i(TAG, "The phone uses network $network")
@@ -78,12 +93,18 @@ class SkyMuxVpnService : VpnService() {
             if (current != null && current != network) {
                 notifyEngine(SkyMuxBridge.NETWORK_CHANGED)
             }
-            if (current != network) wasValidated = false
+            if (current != network) {
+                wasValidated = false
+                // Android describes the new one right after this.
+                chooseNames(null)
+            }
             current = network
         }
 
         override fun onLost(network: Network) {
-            if (current == network) notifyEngine(SkyMuxBridge.NETWORK_LOST)
+            if (current != network) return
+            chooseNames(null)
+            notifyEngine(SkyMuxBridge.NETWORK_LOST)
         }
 
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
@@ -164,8 +185,6 @@ class SkyMuxVpnService : VpnService() {
                 put("mode", "direct")
                 put("socks_listen", "127.0.0.1:1080")
                 put("http_listen", "127.0.0.1:8080")
-                val service = this@SkyMuxVpnService
-                put("fast_names", AppPrefs(service).fastNames && !RealNetwork.hasPrivateDns(service))
                 put("saved_pages_dir", SkyMuxBridge.savedPagesDir(this@SkyMuxVpnService))
             }
         } else {
@@ -209,6 +228,7 @@ class SkyMuxVpnService : VpnService() {
         AppLogBuffer.log("VPN", "SkyMuxBridge.start succeeded (rc=0)")
         // The person may have answered while the engine started with the old answer.
         SkyMuxBridge.shareLearning(AppPrefs(this).shareLearning == true)
+        networkCallback.chooseNames()
 
         if (stopping.get()) {
             stopSkyMux(clearError = true)

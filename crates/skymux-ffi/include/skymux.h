@@ -26,14 +26,10 @@ extern "C" {
  *   "socks_listen": "127.0.0.1:1080",
  *   "http_listen": "127.0.0.1:8080",
  *   "accel_listen": "127.0.0.1:8081",
- *   "fast_names": false,
  *   "saved_pages_dir": "/path/to/a/private/folder",
  *   "lesson_file": "/path/to/a/private/file",
  *   "share_learning": false
  * }
- *
- * fast_names looks websites up at Cloudflare when there is no relay. Cloudflare learns which sites
- * are opened.
  *
  * saved_pages_dir is optional. With it, http://<http_listen>/page?url=... opens a page saved there
  * at once, with or without a relay or a connection.
@@ -275,6 +271,15 @@ int32_t skymux_use_extra_network(const char *options_json);
  * engine is stopped.
  */
 void skymux_set_metered(int32_t is_metered);
+
+/**
+ * Start or stop looking websites up at Cloudflare while there is no relay (non-zero to start), for
+ * networks that are slow at it. Cloudflare then learns which sites are opened, and filters in the
+ * network's own name server are skipped, so call it only with what the person chose. It is off after
+ * every start. Turn it off while the device uses another provider for this, such as Android's
+ * Private DNS, or while that isn't known. Does nothing when the engine is stopped.
+ */
+void skymux_use_fast_names(int32_t on);
 
 /**
  * Start or stop trying settings and telling the relay how they did, in the running engine

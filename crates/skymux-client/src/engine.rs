@@ -240,6 +240,13 @@ impl Engine {
         self.pack_list_changed();
     }
 
+    /// Start or stop looking names up at the public server that Direct Mode was given, if any.
+    pub fn use_public_names(&self, on: bool) {
+        if let Mode::Direct(accel) = &self.mode {
+            accel.use_public_names(on);
+        }
+    }
+
     /// Start or stop trying settings and sharing how they did. Better settings are used either way.
     pub fn share_learning(&self, share: bool) {
         self.shares_learning

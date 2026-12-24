@@ -27,7 +27,9 @@ internal object RealNetwork {
     }
 
     /** Whether the person chose a provider in Android's Private DNS setting, often one that filters. */
-    fun hasPrivateDns(context: Context): Boolean = link(context)?.let(::hasPrivateDns) == true
+    fun hasPrivateDns(link: LinkProperties?): Boolean = link?.privateDnsServerName != null
 
-    fun hasPrivateDns(link: LinkProperties): Boolean = link.privateDnsServerName != null
+    /** Whether to look websites up at Cloudflare on the network of [link]. Never while that is unknown. */
+    fun wantsFastNames(context: Context, link: LinkProperties?): Boolean =
+        link != null && !hasPrivateDns(link) && AppPrefs(context).fastNames
 }

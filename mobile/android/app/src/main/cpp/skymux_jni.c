@@ -219,6 +219,13 @@ Java_dev_skymux_engine_SkyMuxBridge_networkEvent(JNIEnv *env, jobject thiz, jint
 }
 
 JNIEXPORT void JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_useFastNames(JNIEnv *env, jobject thiz, jboolean on) {
+    (void)env;
+    (void)thiz;
+    skymux_use_fast_names(on == JNI_TRUE ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_shareLearning(JNIEnv *env, jobject thiz, jboolean share) {
     (void)env;
     (void)thiz;
