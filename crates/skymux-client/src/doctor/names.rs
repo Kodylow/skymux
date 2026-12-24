@@ -1,7 +1,7 @@
 //! Asks a name server questions directly, past every cache on this device.
 
 use super::evidence::NameServer;
-use crate::names::ask;
+use crate::names::{ask, is_public_name};
 use crate::recorder::measure::{in_order, millis};
 use crate::recorder::packets::resolve;
 use std::net::{IpAddr, SocketAddr};
@@ -35,6 +35,9 @@ pub(super) async fn find(host: &str, port: u16, backup: SocketAddr) -> Option<So
     const HEAD_START: Duration = Duration::from_millis(1500);
     let own = async { resolve(host, port, TIMEOUT * 2).await.ok() };
     let public = async {
+        if !is_public_name(host) {
+            return None;
+        }
         tokio::time::sleep(HEAD_START).await;
         for _ in 0..2 {
             if let Ok(Ok(Some(ip))) = tokio::time::timeout(TIMEOUT / 2, ask(backup, host)).await {

@@ -159,6 +159,11 @@ fn print_trial(checkup: &Checkup) {
     );
     if page.is_better() {
         println!("Keep it on with: {}", command(fix));
+        if fix == Fix::FastNames {
+            println!(
+                "Cloudflare then learns which sites you open, and filters in your router are skipped."
+            );
+        }
     } else {
         println!("SkyMux isn't helping on this connection right now.");
     }

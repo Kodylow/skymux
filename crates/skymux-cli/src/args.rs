@@ -216,7 +216,7 @@ pub(crate) struct ConnectArgs {
     #[arg(long, conflicts_with_all = ["lan_share", "proxy_auth", "proxy_auth_file", "control_tls_cert"])]
     pub(crate) whole_mac: bool,
     /// Look websites up at Cloudflare (1.1.1.1), for networks that are slow at it. Cloudflare learns
-    /// which sites you open. Boost doesn't need it, because the server looks them up
+    /// which sites you open, and filters in your router are skipped. Boost doesn't need it, because the server looks them up
     #[arg(long, conflicts_with_all = ["relay", "ca_cert", "also_use"])]
     pub(crate) fast_names: bool,
     /// Also use this second network, such as a phone on a cable, by its interface name (en7, usb0)
