@@ -288,6 +288,7 @@ class BrowserActivity : Page() {
         if (wanted == (wordsFirst != null)) return
         wordsFirst?.remove()
         // In a world of its own, so the page and the script can't change each other's code.
+        // From there its request also skips the site's service worker, which could answer with other words or ask twice.
         wordsFirst = if (!wanted) null else WebViewCompat.addJavaScriptOnEvent(
             view, wordsScript, WebViewCompat.INJECTION_EVENT_DOCUMENT_START, setOf("https://*"),
             WebViewCompat.getExecutionWorld(view, "skymux"),

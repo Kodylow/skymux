@@ -126,7 +126,8 @@ class BrowserLiveTest {
                 SystemClock.sleep(500)
                 val text = js("Math.round(performance.getEntriesByName('first-contentful-paint')[0]?.startTime)")
                 val saw = js("window.sawWords === true") == "true"
-                Log.i(TAG, "$page, words first ${if (on) "on" else "off"}: first text after $text ms, saw words: $saw")
+                Log.i(TAG, "$page, words first ${if (on) "on" else "off"}: first text after $text ms, saw words: $saw, " +
+                    "service worker: ${js("navigator.serviceWorker.controller !== null")}")
                 assertTrue("words only when they are on", on || !saw)
                 assertEquals("nothing is left behind", "\"HEAD,BODY\"", js("[...document.documentElement.children].map((part) => part.tagName).join()"))
                 if (saw) shown += 1
@@ -177,7 +178,7 @@ class BrowserLiveTest {
         const val TAG = "BrowserLiveTest"
         const val SITE = "hacks.mozilla.org"
         const val ENGINE_PORT = 8090
-        val PAGES = listOf("hacks.mozilla.org/", "en.wikipedia.org/wiki/Airplane", "www.gov.uk/browse/abroad", "www.python.org/")
+        val PAGES = listOf("hacks.mozilla.org/", "en.wikipedia.org/wiki/Airplane", "www.gov.uk/browse/abroad", "www.python.org/", "web.dev/articles/vitals")
     }
 }
 
