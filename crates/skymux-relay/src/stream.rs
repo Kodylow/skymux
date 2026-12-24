@@ -1,7 +1,8 @@
 use crate::config::RelayConfig;
 use crate::detour::{self, Detours, Exit};
 use crate::dns::DnsCache;
-use crate::edge::select_allowed_addr;
+use crate::edge::check_allowed_addrs;
+use crate::origin::connect_first;
 use crate::session::RelayStream;
 use bytes::{Bytes, BytesMut};
 use skymux_net::tune_tcp_stream;
@@ -9,11 +10,12 @@ use skymux_proto::express::SEALED_HOST;
 use skymux_proto::flow::Received;
 use skymux_proto::{Frame, FrameType, MAX_CHUNK_LEN};
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::ReadHalf;
-use tokio::net::{TcpStream, ToSocketAddrs};
+use tokio::net::TcpStream;
 use tracing::warn;
 
 const MIN_READ_LEN: usize = 16 * 1024;
@@ -158,27 +160,43 @@ async fn connect_target(
 ) -> Option<TcpStream> {
     // The operator chose this address, so the policy for what devices may reach does not apply.
     if host == SEALED_HOST {
-        return dial(config.sealed_express.as_deref()?).await;
+        let service = tokio::net::lookup_host(config.sealed_express.as_deref()?).await;
+        return dial(&service.ok()?.collect::<Vec<_>>()).await;
     }
     let addrs = tokio::time::timeout(Duration::from_secs(6), dns_cache.resolve(host, port))
         .await
         .ok()?
         .ok()?;
     // Enforce egress policy on every resolved address before dialing
-    let Ok(addr) = select_allowed_addr(&addrs, &config.egress_policy) else {
+    if check_allowed_addrs(&addrs, &config.egress_policy).is_err() {
         if !config.zero_knowledge {
             warn!(%host, port, "destination blocked by egress policy");
         }
         return None;
-    };
-    dial(addr).await
+    }
+    dial(&addrs).await
 }
 
-async fn dial(addr: impl ToSocketAddrs) -> Option<TcpStream> {
-    let target = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(addr))
+/// Connects to whichever of `addrs` answers first, with a head start for the earlier ones.
+async fn dial(addrs: &[SocketAddr]) -> Option<TcpStream> {
+    let (target, _) = tokio::time::timeout(Duration::from_secs(8), connect_first(addrs))
         .await
         .ok()?
         .ok()?;
-    let _ = tune_tcp_stream(&target, None);
+    let _ = tune_tcp_stream(&target);
     Some(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_dead_address_does_not_hide_the_next_one() {
+        let site = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let works = site.local_addr().unwrap();
+        // Port 0 always fails.
+        let target = dial(&["127.0.0.1:0".parse().unwrap(), works]).await;
+        assert_eq!(target.unwrap().peer_addr().unwrap(), works);
+    }
 }

@@ -201,9 +201,9 @@ pub async fn start_header_inspecting_origin() -> (SocketAddr, Arc<std::sync::Mut
     (addr, captured)
 }
 
-pub async fn http_get_raw(addr: SocketAddr, req_raw: &str) -> Vec<u8> {
+pub async fn http_get_raw(addr: SocketAddr, req_raw: impl AsRef<[u8]>) -> Vec<u8> {
     let mut s = connect(addr).await;
-    s.write_all(req_raw.as_bytes()).await.unwrap();
+    s.write_all(req_raw.as_ref()).await.unwrap();
     let mut out = Vec::new();
     s.read_to_end(&mut out).await.unwrap();
     out
@@ -323,11 +323,11 @@ pub async fn start_test_pool_with_relay(
             optimistic_open: true,
             priority_scheduling: true,
             blackhole_watchdog: true,
-            mss: Some(1280),
             auth_token: None,
             allow_insecure_ws: false,
             relay_spki_pin_sha256: None,
             sister_of: None,
+            relay_addr_file: None,
         },
         cli_tls,
     )

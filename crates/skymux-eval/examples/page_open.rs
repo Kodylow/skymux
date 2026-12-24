@@ -114,11 +114,11 @@ impl Bench {
                 priority_scheduling: true,
                 blackhole_watchdog: true,
                 server_name: "localhost".to_string(),
-                mss: Some(1280),
                 auth_token: None,
                 allow_insecure_ws: false,
                 relay_spki_pin_sha256: None,
                 sister_of: None,
+                relay_addr_file: None,
             },
             build_client_tls_config(
                 &pki.join("ca.crt"),

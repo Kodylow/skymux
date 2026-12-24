@@ -235,11 +235,14 @@ impl FfiConfig {
             optimistic_open: true,
             priority_scheduling: true,
             blackhole_watchdog: true,
-            mss: Some(1280),
             auth_token: self.auth_token.take(),
             allow_insecure_ws: self.allow_insecure_ws,
             relay_spki_pin_sha256: self.relay_spki_pin_sha256.take(),
             sister_of: None,
+            relay_addr_file: self
+                .saved_pages_dir
+                .as_ref()
+                .map(|dir| dir.with_file_name("relay-address")),
         };
 
         let route = if is_ws {

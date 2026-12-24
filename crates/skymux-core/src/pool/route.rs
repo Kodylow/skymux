@@ -11,10 +11,9 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use skymux_proto::Network;
-use tokio::sync::Mutex;
 use tracing::info;
 
-use super::addrs::KnownAddrs;
+use super::addrs::{Relay, RelayAddrs};
 use super::link::Link;
 use super::state::CarrierPool;
 
@@ -37,8 +36,7 @@ const QUIET: Duration = Duration::from_secs(3);
 const PREPARED_FOR: Duration = Duration::from_secs(5);
 
 struct Candidate {
-    relay: Arc<str>,
-    known: Mutex<KnownAddrs>,
+    relay: Relay,
     /// `None` where it did not answer.
     trips: Vec<Option<Duration>>,
 }
@@ -104,31 +102,31 @@ impl CarrierPool {
 
     async fn find_better(&self) -> Option<Better> {
         let current = self.relay();
-        let home: Arc<str> = self.config.relay_addr.as_str().into();
-        if current != home {
+        let home = self.home.clone();
+        if current.name != home.name {
             // Only the home relay says which others there are, so ask it again.
-            let known = Mutex::default();
-            let dial = self.dial_ws(&home, &known, Network::Main);
+            let dial = self.dial(&home, Network::Main, self.packet_size(0));
             let _ = tokio::time::timeout(ASK_HOME, dial).await;
         }
         let mut relays = vec![home];
-        relays.extend(self.sisters.borrow().iter().cloned());
-        let is_removed = !relays.contains(&current);
-        if is_removed {
-            relays.push(current.clone());
+        let sisters = self.sisters.borrow().clone();
+        relays.extend(sisters.iter().map(|s| Relay::new(s, RelayAddrs::default())));
+        let place = relays.iter().position(|relay| relay.name == current.name);
+        let is_removed = place.is_none();
+        if let Some(place) = place {
+            relays.remove(place);
         }
-        relays.sort_by_key(|relay| *relay != current);
+        relays.insert(0, current);
         let mut candidates: Vec<Candidate> = relays
             .into_iter()
             .map(|relay| Candidate {
                 relay,
-                known: Mutex::default(),
                 trips: Vec::new(),
             })
             .collect();
         for _ in 0..ROUNDS {
             // Together, so that whatever else slows the link down slows all of them.
-            let trips = candidates.iter().map(|c| self.time_to(&c.relay, &c.known));
+            let trips = candidates.iter().map(|c| self.time_to(&c.relay));
             let trips = join_all(trips).await;
             for (candidate, trip) in candidates.iter_mut().zip(trips) {
                 candidate.trips.push(trip.ok());
@@ -154,10 +152,10 @@ impl CarrierPool {
             if !urgent {
                 self.wait_until_unused().await;
             }
-            let dial = || self.dial_ws(&candidate.relay, &candidate.known, Network::Main);
+            let dial = |idx| self.dial(&candidate.relay, Network::Main, self.packet_size(idx));
             // One alone first. A relay blocks an address after a few refusals.
-            let mut links = vec![dial().await.ok()?];
-            let more = join_all((1..self.config.num_carriers).map(|_| dial())).await;
+            let mut links = vec![dial(1).await.ok()?];
+            let more = join_all((2..=self.config.num_carriers).map(dial)).await;
             links.extend(more.into_iter().flatten());
             if urgent {
                 return Some((candidate, links));
@@ -184,11 +182,8 @@ impl CarrierPool {
     }
 
     async fn move_to_relay(&self, candidate: Candidate, links: Vec<Link>) {
-        info!(relay = %candidate.relay, "moving to a nearer relay");
-        let Candidate { relay, known, .. } = candidate;
-        *self.relay.lock().unwrap_or_else(PoisonError::into_inner) = relay;
-        *self.known_addrs[Network::Main as usize].lock().await = known.into_inner();
-        self.forget_relay_addrs(Network::Extra).await;
+        info!(relay = %candidate.relay.name, "moving to a nearer relay");
+        *self.relay.lock().unwrap_or_else(PoisonError::into_inner) = candidate.relay;
         for network in [Network::Main, Network::Extra] {
             self.streams.forget_rtt(network);
         }

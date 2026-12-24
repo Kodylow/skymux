@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use skymux_net::SendQueue;
+use skymux_net::{PacketSize, SendQueue};
 use tokio::io::BufReader;
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
@@ -18,6 +18,7 @@ pub(super) struct Link {
     pub(super) rtt_ms: f64,
     pub(super) congestion_control: String,
     pub(super) send_queue: SendQueue,
+    pub(super) packets: PacketSize,
 }
 
 pub(super) enum LinkIo {

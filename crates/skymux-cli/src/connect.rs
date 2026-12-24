@@ -66,6 +66,7 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
             Plan::Direct => {
                 let accel = Arc::new(DirectAccelerator::new());
                 let mut engine = Engine::start(accel, listen).await?;
+                engine.watch_device();
                 tokio::select! {
                     err = engine.stopped() => Err(err),
                     never = announce_direct(&args) => match never {},
@@ -77,6 +78,7 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
             Plan::CertRelay { address, tls } => {
                 let pool = CarrierPool::start(pool_config(&args, address.clone(), None), tls)?;
                 let mut engine = Engine::start(pool.clone(), listen).await?;
+                engine.watch_device();
                 use_extra_network(&args, &pool).await;
                 let announce = async {
                     println!("Connecting to {address}…");
@@ -122,12 +124,12 @@ fn pool_config(args: &ConnectArgs, relay_addr: String, auth_token: Option<String
         optimistic_open: true,
         priority_scheduling: true,
         blackhole_watchdog: true,
-        mss: Some(1280),
         auth_token,
         // `require_private` already limits plain ws:// to this computer.
         allow_insecure_ws: true,
         relay_spki_pin_sha256: None,
         sister_of: None,
+        relay_addr_file: saved::relay_addr_file(),
     }
 }
 
@@ -260,6 +262,7 @@ async fn run_token_relay(
 
     let pool = CarrierPool::start_ws(pool_config(args, url.ws_url(), Some(token.clone())))?;
     let mut engine = Engine::start(pool.clone(), listen).await?;
+    engine.watch_device();
     use_extra_network(args, &pool).await;
     tokio::select! {
         err = engine.stopped() => Err(err),

@@ -9,7 +9,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tokio::net::{lookup_host, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::watch;
 
 /// Longest wait before racing another attempt; the kernel would resend a lost SYN after 1 s.
@@ -90,7 +90,7 @@ impl DirectAccelerator {
             Box::new(|host| {
                 Box::pin(async move {
                     let mut addrs = Vec::new();
-                    for addr in lookup_host((host.as_str(), 0)).await? {
+                    for addr in skymux_net::lookup((host, 0)).await? {
                         if !addrs.contains(&addr.ip()) {
                             addrs.push(addr.ip());
                         }
