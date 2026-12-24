@@ -174,7 +174,7 @@ def install_helpers(folder):
 
 def load(url=PAGE, proxy=False, seconds=15):
     how = "proxy" if proxy else ""
-    run = "CLASSPATH={HELPERS} app_process / OtherApp"
+    run = f"CLASSPATH={HELPERS} app_process / OtherApp"
     return Reply(shell(f"{run} '{url}' {seconds} {how} 2>&1 | tail -1", timeout=seconds * 4 + 30))
 
 
