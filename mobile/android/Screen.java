@@ -14,7 +14,16 @@ import org.json.JSONObject;
  * waits until nothing has moved for a second. This connects once, the way uiautomator does.
  */
 public final class Screen {
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
+        try {
+            answer();
+        } catch (Throwable problem) { // Android would kill the program without a word.
+            problem.printStackTrace();
+        }
+        System.exit(0);
+    }
+
+    private static void answer() throws Exception {
         HandlerThread thread = new HandlerThread("screen");
         thread.start();
         Object connection = Class.forName("android.app.UiAutomationConnection").getDeclaredConstructor().newInstance();
@@ -34,7 +43,6 @@ public final class Screen {
             }
             System.out.println(views);
         }
-        System.exit(0);
     }
 
     private static void add(AccessibilityNodeInfo view, Rect window, JSONArray views) throws Exception {
