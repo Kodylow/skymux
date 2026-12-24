@@ -28,7 +28,7 @@ Chrome will say the extension can read your data on all websites. It needs that 
 
 Many sites start silent videos by themselves. While SkyMux is on, those wait, and nothing of them loads until you press play. A video without a picture of its own shows as an empty box with a play button. Videos with sound, and videos that start because you pressed something, work as always.
 
-To a site this looks like a browser that doesn't allow videos to start by themselves. If a site shows something wrong, turn it off for that site, or turn off **Videos wait for play**. A page that is already open changes when you load it again.
+Sites see a browser that doesn't allow videos to start by themselves. One that looks closely can tell that SkyMux is on. Cameras and video calls are never held back. If a site shows something wrong, turn it off for that site, or turn off **Videos wait for play**. A page that is already open changes when you load it again.
 
 ## What it leaves alone
 

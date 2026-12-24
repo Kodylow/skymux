@@ -28,13 +28,25 @@ const PAGES = {
 const VIDEO = Buffer.from("GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAITEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggEeTbuMU6uEHFO7a1OsggH97AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjAuMTYuMTAwV0GNTGF2ZjYwLjE2LjEwMESJiECPQAAAAAAAFlSua8GuAQAAAAAAADjXgQFzxYi4r8fioXwiEpyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhB3NZQDgibCBELqBEJqBAhJUw2f8c3OgY8CAZ8iaRaOHRU5DT0RFUkSHjUxhdmY2MC4xNi4xMDBzc9ZjwItjxYi4r8fioXwiEmfIoUWjh0VOQ09ERVJEh5RMYXZjNjAuMzEuMTAyIGxpYnZweGfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDEuMDAwMDAwMDAwAB9DtnXZ54EAo72BAACA8AIAnQEqEAAQAABHCIWFiIWEiAICAnWqA/gD+gINTRgA/v1u8//jmTcwxP+Obf/xYTwOKMj/8VEAo5WBAfQAsQEAARAQABgAGFgv9AAIAAAcU7trkbuPs4EAt4r3gQHxggGf8IED", "base64");
 Object.assign(PAGES, {
   "/clip.webm": VIDEO,
+  "/whole.webm": VIDEO,
   "/videos": `<!doctype html><title>Videos</title>
     <video id="tag" autoplay muted poster="/p.png" src="/clip.webm?tag" width="200" height="100"></video>
     <video id="script" muted width="200" height="100" poster="/p.png"></video>
+    <video id="live" autoplay muted width="200" height="100"></video>
+    <video id="whole" muted width="200" height="100"></video>
     <script>
       const clip = document.querySelector("#script");
       clip.src = "/clip.webm?script";
       clip.play().catch((error) => (clip.title = error.name));
+      const canvas = document.createElement("canvas");
+      const drawing = canvas.getContext("2d");
+      setInterval(() => drawing.fillRect(0, 0, 9, 9), 50);
+      document.addEventListener("DOMContentLoaded", () => (document.querySelector("#live").srcObject = canvas.captureStream()));
+      fetch("/whole.webm").then((answer) => answer.blob()).then((blob) => {
+        const whole = document.querySelector("#whole");
+        whole.src = URL.createObjectURL(blob);
+        URL.revokeObjectURL(whole.src);
+      });
     </script>`,
 });
 
@@ -108,7 +120,11 @@ describe("in Chromium", { concurrency: 3 }, () => {
     await until(() => browser.evaluate("document.querySelector('#script')?.title === 'NotAllowedError'"), "the refusal");
     await sleep(500);
     assert.deepEqual(clips(), []);
+    // As for a camera or a call, which arrives anyway.
+    await until(() => browser.evaluate("(({ paused, controls }) => !paused && !controls)(document.querySelector('#live'))"), "the live picture");
 
+    await browser.press("#whole");
+    await until(() => browser.evaluate("document.querySelector('#whole').played.length > 0"), "the file whose address is gone");
     await browser.press("#script");
     await until(() => browser.evaluate("document.querySelector('#script').played.length > 0"), "the pressed video");
     assert.deepEqual([...new Set(clips())], ["/clip.webm?script"]);
