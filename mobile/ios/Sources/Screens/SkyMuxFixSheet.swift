@@ -39,11 +39,19 @@ struct SkyMuxFixSheet: View {
             case .done(let found, let before, let isRouterHidden):
                 result(found, before: before, isRouterHidden: isRouterHidden)
             }
+            if model.state == .boost && !isChecking {
+                SkyMuxSpeedCheckRow(model: model)
+            }
         }
         // Not on `.inactive`: iOS passes through it for its own question.
         .onChange(of: scenePhase) { if $0 == .background { checkup.leaveScreen() } }
         .onChange(of: checkup.state) { SkyMuxFeedback.checkupChanged(to: $0) }
         .onDisappear { checkup.stop() }
+    }
+
+    private var isChecking: Bool {
+        if case .checking = checkup.state { return true }
+        return false
     }
 
     @ViewBuilder
@@ -132,6 +140,9 @@ struct SkyMuxFixSheet: View {
     private func start(_ title: String, isMain: Bool = true) -> some View {
         Button(title) { model.findCause() }
             .buttonStyle(SkyMuxButtonStyle(isMain: isMain))
+            // With the speed check at the same time, each would slow the other down.
+            .disabled(model.isCheckingSpeed)
+            .opacity(model.isCheckingSpeed ? 0.45 : 1)
     }
 
     private func heading(_ text: String) -> some View {
@@ -152,6 +163,37 @@ struct SkyMuxFixSheet: View {
 
     private func number(_ title: String, _ value: Double?, _ format: String) -> some View {
         SkyMuxValueLine(title: title, value: value.map { String(format: format, $0) } ?? "Not measured")
+    }
+}
+
+/// Compares this connection with and without SkyMux, without looking for causes.
+private struct SkyMuxSpeedCheckRow: View {
+    @ObservedObject var model: SkyMuxCompanionViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button {
+                model.checkSpeed()
+            } label: {
+                SkyMuxRowLabel(icon: "speedometer", title: model.isCheckingSpeed ? "Checking…" : "Speed check")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if let check = model.speedCheck {
+                Text(check.headline)
+                    .font(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                SkyMuxValueLine(title: "Without SkyMux", value: SkyMuxSpeedCheck.timeLabel(check.baselineDirect))
+                SkyMuxValueLine(title: "With SkyMux", value: SkyMuxSpeedCheck.timeLabel(check.withSkyMux))
+            } else if model.speedCheckFailed {
+                Text("The check couldn't be completed. Try again in a moment.")
+                    .font(.subheadline)
+                    .foregroundColor(SkyColor.inkMuted)
+            }
+        }
+        .modifier(SkyMuxCard())
     }
 }
 #endif

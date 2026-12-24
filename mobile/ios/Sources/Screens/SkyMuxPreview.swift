@@ -32,7 +32,7 @@ enum SkyMuxPreview {
             previousTokenStore: PreviewTokenStore(),
             pkiDirURL: FileManager.default.temporaryDirectory
         )
-        let usesServer = [.boost, .boostAway, .reconnecting, .failed, .settings, .savedPages, .packing, .shareQuestion, .fixed].contains(scene)
+        let usesServer = [.boost, .boostAway, .reconnecting, .failed, .settings, .savedPages, .packing, .shareQuestion, .fix, .fixed].contains(scene)
         if scene != .shareQuestion { store.setSharesLearning(false) }
         if scene == .settings {
             _ = try? store.saveWsPairing(
@@ -63,7 +63,7 @@ enum SkyMuxPreview {
         )
 
         switch scene {
-        case .off, .settings, .lastTrip, .fix:
+        case .off, .settings, .lastTrip:
             break
         case .fixed:
             model.setBoost(false)
@@ -85,7 +85,7 @@ enum SkyMuxPreview {
         case .slow:
             tunnel.delay = 712
             tunnel.move(to: .connected)
-        case .boost, .savedPages, .packing, .shareQuestion:
+        case .boost, .savedPages, .packing, .shareQuestion, .fix:
             tunnel.delay = 640
             tunnel.healthy = 8
             tunnel.move(to: .connected)

@@ -62,9 +62,6 @@ public struct SkyMuxHomeView: View {
                     if model.offersPacking {
                         SkyMuxPackRow(model: model, isOpen: $isShowingPacking)
                     }
-                    if model.state == .boost {
-                        SkyMuxSpeedCheckRow(model: model)
-                    }
                     SkyMuxDetailsRow(model: model)
                 }
             }
@@ -219,9 +216,7 @@ public struct SkyMuxHomeView: View {
         Button {
             isShowingFix = true
         } label: {
-            SkyMuxRow(
-                icon: "stethoscope", title: "Fix slow internet", subtitle: "Find the cause and try a fix"
-            ) {
+            SkyMuxRow(icon: "stethoscope", title: "Fix slow internet") {
                 Image(systemName: "chevron.right")
                     .foregroundColor(SkyColor.inkMuted)
                     .accessibilityHidden(true)
@@ -338,37 +333,7 @@ private struct SkyMuxPackRow: View {
     }
 }
 
-// MARK: - Speed check and details
-
-private struct SkyMuxSpeedCheckRow: View {
-    @ObservedObject var model: SkyMuxCompanionViewModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Button {
-                model.checkSpeed()
-            } label: {
-                SkyMuxRowLabel(icon: "speedometer", title: model.isCheckingSpeed ? "Checking…" : "Speed check")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if let check = model.speedCheck {
-                Text(check.headline)
-                    .font(.body)
-                    .fixedSize(horizontal: false, vertical: true)
-                SkyMuxValueLine(title: "Without SkyMux", value: SkyMuxSpeedCheck.timeLabel(check.baselineDirect))
-                SkyMuxValueLine(title: "With SkyMux", value: SkyMuxSpeedCheck.timeLabel(check.withSkyMux))
-            } else if model.speedCheckFailed {
-                Text("The check couldn't be completed. Try again in a moment.")
-                    .font(.subheadline)
-                    .foregroundColor(SkyColor.inkMuted)
-            }
-        }
-        .modifier(SkyMuxCard())
-    }
-}
+// MARK: - Details
 
 private struct SkyMuxDetailsRow: View {
     @ObservedObject var model: SkyMuxCompanionViewModel

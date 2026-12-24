@@ -12,7 +12,7 @@ let expected: [String: [String]] = [
     "slow": ["is slow", "Try Boost"],
     "sign-in": ["Sign in to the", "Open sign-in page"],
     "no-internet": ["No internet"],
-    "boost": ["On with Boost", "Open a page in Express", "Speed check", "Details"],
+    "boost": ["On with Boost", "Fix slow internet", "Open a page in Express", "Details"],
     "boost-away": ["On, without Boost", "It will come back by itself"],
     "reconnecting": ["Reconnecting"],
     "failed": ["Couldn't connect", "Turn off Boost"],
@@ -22,7 +22,7 @@ let expected: [String: [String]] = [
     "saved-pages": ["Saved pages", "Open without internet"],
     "packing": ["Pack before a flight", "Pack for me", "Stories your pages link to", "Use mobile data"],
     "share-question": ["On with Boost", "faster for everyone", "Never which sites you visit", "No thanks"],
-    "fix": ["Fix slow internet", "Finds out what slows you down", "Find the cause"],
+    "fix": ["Fix slow internet", "Finds out what slows you down", "Find the cause", "Speed check"],
     "fixed": ["Fix slow internet", "Your router's queue", "sooner with SkyMux", "Turn on Boost", "Check again"],
     "last-trip": ["Last time on", "14 stuck connections replaced"],
 ]
