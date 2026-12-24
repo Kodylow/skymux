@@ -107,6 +107,8 @@ Packed pages have their own limit of 100 pages and about 50 MB. When it is reach
 
 An optional [extension for Chrome and Edge](read-ahead.md), and the browser inside the Android app, load the page you are likely to open next while you read. The browser loads it through SkyMux with its encryption intact, so the relay learns the same as for any visit: the site's name and the amount of data.
 
+On a slow connection the extension also shows a page's headings and paragraphs before its styles and scripts have arrived. It takes them from the reply the browser is receiving anyway, so nobody learns anything more.
+
 ## What is stored on your device
 
 - Saved pages and the packing list, without encryption of their own, in a folder that only your user account can read: `~/.config/skymux/pages` on the command line, and the app's own storage on Android, left out of backups. Removing a page deletes its file.

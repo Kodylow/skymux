@@ -88,8 +88,11 @@ mode from `SKYMUX_MODE`/deployment env:
   that problem reports include.
 - **Web page → read-ahead extension** — every page can choose its links, so a page can make
   the browser load another page of the same site, which it could already do itself. The
-  extension takes nothing else from a page, never runs its code, and reads only the byte
-  counter from the control API.
+  extension never runs a page's code, and reads only the byte counter and the round-trip time
+  from the control API. On slow connections it also shows a page's words before the page is
+  drawn. It parses the page's own reply in a document where nothing runs or loads, asks only the
+  browser's cache for it, and copies text alone, never markup, into a closed shadow root that the
+  page can remove but not read.
 - **Relay → origin servers** — the SSRF boundary. `EgressPolicy` must block
   loopback, RFC1918, CGNAT, link-local/metadata, IPv6 ULA/link-local, and
   IPv4-mapped-IPv6 on both tunnel opens (`run_target_stream`) and edge requests

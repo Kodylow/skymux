@@ -15,20 +15,24 @@ const PAGE_LIMIT_BYTES = 8 * 1024 * 1024;
 const WRONG_GUESSES_ALLOWED = 4; // Pages in a row on one site where the guess was not opened.
 const REMEMBERED_PAGES = 300;
 
+const SLOW_MS = 200; // Round trip from which words are worth showing before the rest of a page.
+
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const now = () => Date.now();
 
-/** Bytes SkyMux has received since it started, or null while it is off. */
-async function received() {
+/** What SkyMux says about the connection, or null while it is off. */
+async function status() {
   try {
     const reply = await fetch(STATUS_URL, { cache: "no-store", signal: AbortSignal.timeout(1000) });
-    if (!reply.ok) return null;
-    const { bytes_rx, healthy_carriers } = await reply.json();
-    return healthy_carriers > 0 ? bytes_rx : null;
+    const state = reply.ok ? await reply.json() : null;
+    return state?.healthy_carriers > 0 ? state : null;
   } catch {
     return null;
   }
 }
+
+/** Bytes SkyMux has received since it started, or null while it is off. */
+const received = async () => (await status())?.bytes_rx ?? null;
 
 // One change at a time, so two messages can't overwrite each other's update.
 let queue = Promise.resolve();
@@ -60,7 +64,7 @@ function changeSession(change) {
 }
 
 async function settings() {
-  const saved = await chrome.storage.local.get({ on: true, offSites: [], totals: null });
+  const saved = await chrome.storage.local.get({ on: true, wordsFirst: true, offSites: [], totals: null });
   const day = new Date().toDateString();
   if (saved.totals?.day !== day) saved.totals = { day, loaded: 0, opened: 0, bytes: 0 };
   return saved;
@@ -76,6 +80,31 @@ function count(change) {
 
 const withoutHash = (url) => url.split("#")[0];
 const siteOf = (url) => new URL(url).host;
+
+/**
+ * Turns words.js on or off for the pages opened from now on. It has to be there before a page starts,
+ * when there is no time to ask, so each page that opens checks this for the next one.
+ */
+let wordsQueue = Promise.resolve();
+function updateWords() {
+  return (wordsQueue = wordsQueue
+    .then(async () => {
+      const { wordsFirst, offSites } = await settings();
+      const isSlow = ((await status())?.avg_rtt_ms ?? 0) >= SLOW_MS;
+      const now = await chrome.scripting.getRegisteredContentScripts({ ids: ["words"] });
+      const excludeMatches = offSites.map((host) => `https://${host}/*`);
+      if (!wordsFirst || !isSlow) {
+        if (now.length) await chrome.scripting.unregisterContentScripts({ ids: ["words"] });
+        return;
+      }
+      const script = { id: "words", js: ["words.js"], matches: ["https://*/*"], excludeMatches, runAt: "document_start" };
+      if (!now.length) await chrome.scripting.registerContentScripts([script]);
+      else if (`${now[0].excludeMatches ?? []}` !== `${excludeMatches}`) await chrome.scripting.updateContentScripts([script]);
+    })
+    .catch(() => {}));
+}
+chrome.runtime.onStartup.addListener(updateWords);
+chrome.runtime.onInstalled.addListener(updateWords);
 
 const ports = new Set();
 /** Pages loading ahead right now, oldest first. */
@@ -188,6 +217,7 @@ function arrived(tab, url) {
 chrome.runtime.onConnect.addListener((port) => {
   ports.add(port);
   const { tab, url } = port.sender;
+  updateWords();
   port.onMessage.addListener(async (message) => {
     if (message.arrived) await arrived(tab.id, withoutHash(url));
     if (message.guess) guess(port, message.guess);
@@ -229,7 +259,9 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 
 // Turning it off stops what is loading, not only what would come next.
 chrome.storage.onChanged.addListener(async (changes, area) => {
-  if (area !== "local" || !(changes.on || changes.offSites)) return;
+  if (area !== "local") return;
+  if (changes.wordsFirst || changes.offSites) updateWords();
+  if (!(changes.on || changes.offSites)) return;
   for (const port of ports) {
     if (await allowed(siteOf(port.sender.url))) continue;
     for (const page of loading) if (page.port === port) loading.delete(page);

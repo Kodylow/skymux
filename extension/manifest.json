@@ -2,10 +2,10 @@
   "manifest_version": 3,
   "name": "SkyMux Read Ahead",
   "version": "0.0.1",
-  "description": "Loads the page you are likely to open next while you read this one. For slow Wi-Fi, with SkyMux on.",
+  "description": "Loads your likely next page while you read, and shows a page's words first. For slow Wi-Fi, with SkyMux on.",
   "minimum_chrome_version": "121",
   "incognito": "not_allowed",
-  "permissions": ["storage"],
+  "permissions": ["storage", "scripting"],
   "host_permissions": ["https://*/*", "http://127.0.0.1:19840/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "content_scripts": [
