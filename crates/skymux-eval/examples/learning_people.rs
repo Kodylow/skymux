@@ -26,6 +26,9 @@ struct Options {
     possible: f64,
     #[arg(long, default_value_t = 20)]
     worlds: u64,
+    /// People among them who always claim that the new settings are far better
+    #[arg(long, default_value_t = 0)]
+    liars: usize,
 }
 
 struct Dice(u64);
@@ -120,7 +123,11 @@ fn run(opts: &Options, people: usize, seed: u64, out: &mut Outcome) {
             let gain = (world.loss(&trial.old) - world.loss(&trial.new)) * taste[person];
             let result = TrialResult {
                 trial: trial.id,
-                gain: (gain + opts.noise * dice.normal()).clamp(-1.0, 1.0),
+                gain: if person < opts.liars {
+                    1.0
+                } else {
+                    (gain + opts.noise * dice.normal()).clamp(-1.0, 1.0)
+                },
                 speed: Speed::Unknown,
             };
             let name = person.to_string();

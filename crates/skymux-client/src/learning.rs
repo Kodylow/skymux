@@ -15,7 +15,9 @@ use skymux_proto::learning::{
     Lesson, Note, Reach, Speed, Trial, TrialResult, LESSON_PURPOSE, MAX_GAIN, MAX_LESSON_LEN,
 };
 use skymux_proto::tuning::Changes;
-use std::path::PathBuf;
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
@@ -107,6 +109,15 @@ impl Known {
     }
 }
 
+/// Writes a file that only this user can read, because it says which relay and pass they use.
+fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(contents)
+}
+
 /// The lesson of one relay, in memory and on disk.
 struct Notebook {
     file: Option<PathBuf>,
@@ -143,7 +154,7 @@ impl Notebook {
             // Half a file has a wrong signature, so it counts as none.
             let written = file.parent().map_or(Ok(()), std::fs::create_dir_all);
             let contents = [&self.relay, signed].concat();
-            if let Err(error) = written.and_then(|()| std::fs::write(file, contents)) {
+            if let Err(error) = written.and_then(|()| write_private(file, &contents)) {
                 warn!(%error, "cannot keep what the relay has learned");
             }
         }

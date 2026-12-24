@@ -22,6 +22,7 @@ fn run(coach: &mut Coach, dice: Dice<'_>, gain: f64, pick: impl Fn(&Lesson) -> T
     let trial = pick(&coach.lesson(&rules, NOW, 1000)).id;
     let before = coach.events().count();
     for person in 0..10_000 {
+        let person = person / rules.per_say;
         let gain = gain + (dice() - 0.5) * 0.8;
         let speed = Speed::Unknown;
         let note = Note::Trial(TrialResult { trial, gain, speed });
@@ -76,15 +77,49 @@ fn a_gain_is_kept_and_taken_back_if_it_turns_into_harm() {
     assert!(trying(&lesson).old.is_empty());
 }
 
+/// Whether a change ends up as the best for everyone. Liars speak first and say `lie` for ever,
+/// the others tell the truth, more or less.
+fn is_kept(seed: u64, gain: f64, liars: u32, lie: f64) -> bool {
+    let mut dice = dice(seed);
+    let mut coach = Coach::default();
+    coach.plan(&mut dice);
+    let rules = Rules::default();
+    let trial = trying(&coach.lesson(&rules, NOW, 1000)).id;
+    for round in 0..200 {
+        for person in 0..40 {
+            for _ in 0..rules.per_say {
+                let honest = gain + (dice() - 0.5) * 0.8;
+                let gain = if person < liars { lie } else { honest };
+                let speed = Speed::Unknown;
+                let note = Note::Trial(TrialResult { trial, gain, speed });
+                coach.learn(&person.to_string(), &note, &rules, NOW, &mut dice);
+                if let Some(event) = coach.events().last() {
+                    assert!(event.people >= rules.people, "round {round}");
+                    return event.decision == Decision::Kept;
+                }
+            }
+        }
+    }
+    false
+}
+
 #[test]
-fn one_person_cannot_decide_for_everyone() {
+fn a_few_liars_cannot_push_a_bad_change_through_or_stop_a_good_one() {
+    let kept = |gain, liars, lie| (0..100).filter(|s| is_kept(*s, gain, liars, lie)).count();
+    assert_eq!(kept(-0.1, 3, 1.0), 0);
+    assert!(kept(-0.05, 3, 1.0) <= 5);
+    assert!(kept(0.15, 3, -1.0) >= 90);
+}
+
+#[test]
+fn one_person_has_one_say_until_others_had_theirs() {
     let mut dice = dice(2);
     let mut coach = Coach::default();
     coach.plan(&mut dice);
     let rules = Rules::default();
     let trial = trying(&coach.lesson(&rules, NOW, 1000)).id;
     let mut send = |person: usize| {
-        let (gain, speed) = (1.0, Speed::Unknown);
+        let (gain, speed) = (-1.0, Speed::Unknown);
         let note = Note::Trial(TrialResult { trial, gain, speed });
         coach.learn(&person.to_string(), &note, &rules, NOW, &mut dice);
         coach.events().count()
@@ -93,9 +128,12 @@ fn one_person_cannot_decide_for_everyone() {
         assert_eq!(send(0), 0);
     }
     for person in 1..rules.people - 1 {
-        for _ in 0..rules.per_person {
-            assert_eq!(send(person), 0, "too few people");
+        for _ in 0..rules.per_say {
+            assert_eq!(send(person), 0, "too few people, even to drop it");
         }
+    }
+    for _ in 1..rules.per_say {
+        assert_eq!(send(rules.people - 1), 0);
     }
     assert_eq!(send(rules.people - 1), 1);
 }
@@ -121,7 +159,7 @@ fn it_starts_small_and_survives_being_stored() {
     assert_eq!(told, 1, "devices hear that more of them may join");
 
     let stored = serde_json::to_string(&coach).unwrap();
-    assert!(!stored.contains("\"39\""), "people are not stored by name");
+    assert!(!stored.contains("\"39\""), "who took part is not stored");
     let mut coach: Coach = serde_json::from_str(&stored).unwrap();
     let second = coach.lesson(&rules, NOW, 1000);
     assert!(second.number > first.number);

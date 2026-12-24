@@ -92,11 +92,13 @@ mode from `SKYMUX_MODE`/deployment env:
   counter from the control API.
 - **Device → what the relay learns** (`skymux_proto::learning`) — a device whose owner agreed sends
   how two sets of settings compared. Notes have a fixed form, a size limit and bounded numbers, and
-  one that doesn't fit is dropped. A person counts a limited number of times in each trial, across
-  devices with the same pass and across reconnects, and at least 20 people must take part before
-  anything changes for everyone. Whoever controls 20 sign-ins can still steer the settings, but only
-  within their fixed limits. Only sums are stored, and per trial a salted code and a count for each
-  person.
+  one that doesn't fit is dropped. The relay judges people, not results: four results make one say, a
+  say is cut to what real results reach, and nobody speaks more often than people do on average,
+  across devices with the same pass and across reconnects. No trial ends before 20 people had a say.
+  Results that come faster than a device makes them are ignored, and lessons go out at most once an
+  hour. People who lie together still move the result by their share of everyone who takes part, so
+  many sign-ins can steer the settings, but only within their fixed limits. Only sums are stored. Who
+  took part in a running trial is kept in memory only.
 - **What the relay learned → every device** — a lesson can only hold settings from a fixed list
   within limits built into the app (`skymux_proto::tuning`), and one bad value refuses all of it. It
   is signed with a key made from the operator token. The device pins the first key it sees over the

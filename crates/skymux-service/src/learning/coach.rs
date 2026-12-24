@@ -8,11 +8,11 @@
 //! to them.
 
 use super::evidence::Evidence;
-use ring::hmac;
 use serde::{Deserialize, Serialize};
 use skymux_proto::learning::{Lesson, Note, Reach, Speed, Trial, TrialResult};
 use skymux_proto::tuning::{Changes, Setting};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::time::Duration;
 
 /// How sure to be, and how careful.
 #[derive(Debug, Clone, Copy)]
@@ -21,11 +21,14 @@ pub struct Rules {
     pub first_comparisons: u32,
     /// How many devices those are.
     pub first_share: f64,
-    /// People who must have taken part before anything changes for everyone.
+    /// People who must have had a say before anything is decided.
     pub people: usize,
-    /// Comparisons that always count from one person in one trial. Beyond that, nobody may send more
-    /// than one in `people` of them, so that nobody decides alone.
-    pub per_person: u32,
+    /// Comparisons that make one say. Their average counts as one number.
+    pub per_say: u32,
+    /// Anyone's results that come sooner after the one before are ignored.
+    pub between_results: Duration,
+    /// How long devices have peace after a lesson.
+    pub between_lessons: Duration,
     /// A change that has not proven itself by then is dropped.
     pub most_comparisons: u32,
     /// The odds against luck that make a change the best one.
@@ -46,7 +49,10 @@ impl Default for Rules {
             first_comparisons: 40,
             first_share: 0.1,
             people: 20,
-            per_person: 6,
+            per_say: 4,
+            // An honest device needs longer.
+            between_results: Duration::from_secs(4 * 60),
+            between_lessons: Duration::from_secs(60 * 60),
             most_comparisons: 3000,
             better_odds: 100.0,
             dull_odds: 20.0,
@@ -69,8 +75,20 @@ const LEAP_EVERY: u32 = 4;
 const STEP: f64 = 0.5;
 /// Decisions kept for whoever wants to read them.
 const MAX_EVENTS: usize = 200;
+/// The largest gain or loss that a say can stand for. Real ones are smaller, so a larger one is
+/// luck or a lie.
+const MAX_SAY: f64 = 0.3;
 /// Sets of settings remembered as tried.
 const MAX_TRIED: usize = 200;
+
+/// What one person said about a trial.
+#[derive(Debug, Clone, Default)]
+struct Voice {
+    /// Comparisons since the last say, and their sum.
+    comparisons: u32,
+    sum: f64,
+    says: u32,
+}
 
 /// A trial and what came of it so far.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,14 +103,16 @@ struct Attempt {
     dull: Evidence,
     /// That the new side is worse.
     worse: Evidence,
-    /// Hides who is in `people`.
-    salt: [u8; 16],
-    /// Comparisons from each person. Forgotten with the trial.
-    people: HashMap<String, u32>,
+    /// How many people had a say. After a restart nobody knows who they were, so it stays the same
+    /// until more than that had one since.
+    people: usize,
+    /// Never stored.
+    #[serde(skip)]
+    voices: HashMap<String, Voice>,
 }
 
 impl Attempt {
-    fn new(id: u32, old: Changes, new: Changes, salt: [u8; 16]) -> Self {
+    fn new(id: u32, old: Changes, new: Changes) -> Self {
         Self {
             id,
             old,
@@ -102,30 +122,36 @@ impl Attempt {
             better: Evidence::default(),
             dull: Evidence::default(),
             worse: Evidence::default(),
-            salt,
-            people: HashMap::new(),
+            people: 0,
+            voices: HashMap::new(),
         }
     }
 
     /// Returns whether the result counts.
     fn add(&mut self, person: &str, gain: f64, rules: &Rules) -> bool {
-        let key = hmac::Key::new(hmac::HMAC_SHA256, &self.salt);
-        let tag = hmac::sign(&key, person.as_bytes());
-        let name: String = tag.as_ref()[..8]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        let sent = self.people.entry(name).or_default();
-        let fair = self.comparisons / rules.people.max(1) as u32;
-        if *sent >= rules.per_person.max(fair) {
+        let heard = self.voices.values().filter(|v| v.says > 0).count();
+        let says: u32 = self.voices.values().map(|v| v.says).sum();
+        let voice = self.voices.entry(person.to_string()).or_default();
+        // Nobody speaks more often than people do on average.
+        if voice.says as usize * heard.max(rules.people) > says as usize {
             return false;
         }
-        *sent += 1;
         self.comparisons += 1;
         self.sum += gain;
-        self.better.add(gain);
-        self.dull.add((rules.worth - gain) / (1.0 + rules.worth));
-        self.worse.add(-gain);
+        voice.comparisons += 1;
+        voice.sum += gain;
+        if voice.comparisons < rules.per_say {
+            return true;
+        }
+        let say = (voice.sum / f64::from(voice.comparisons)).clamp(-MAX_SAY, MAX_SAY);
+        *voice = Voice {
+            says: voice.says + 1,
+            ..Voice::default()
+        };
+        self.people = self.people.max(heard + usize::from(voice.says == 1));
+        self.better.add(say / MAX_SAY);
+        self.dull.add((rules.worth - say) / (MAX_SAY + rules.worth));
+        self.worse.add(-say / MAX_SAY);
         true
     }
 
@@ -245,7 +271,7 @@ impl Coach {
             old: ended.old,
             new: ended.new,
             comparisons: ended.comparisons,
-            people: ended.people.len(),
+            people: ended.people,
         });
         if self.events.len() > MAX_EVENTS {
             self.events.pop_front();
@@ -262,12 +288,12 @@ impl Coach {
                 self.trials += 1;
                 let new = course.next(reach, self.trials, dice);
                 let old = course.best.clone();
-                course.attempt = Some(Attempt::new(self.trials, old, new, salt(dice)));
+                course.attempt = Some(Attempt::new(self.trials, old, new));
             }
             if course.check.is_none() && !course.best.is_empty() {
                 self.trials += 1;
                 let (old, new) = (Changes::default(), course.best.clone());
-                course.check = Some(Attempt::new(self.trials, old, new, salt(dice)));
+                course.check = Some(Attempt::new(self.trials, old, new));
             }
         }
     }
@@ -313,7 +339,7 @@ impl Coach {
                     "old": a.old,
                     "new": a.new,
                     "comparisons": a.comparisons,
-                    "people": a.people.len(),
+                    "people": a.people,
                     "gain": (a.mean() * 1000.0).round() / 1000.0,
                 })
             })
@@ -338,10 +364,6 @@ impl Coach {
     }
 }
 
-fn salt(dice: Dice<'_>) -> [u8; 16] {
-    std::array::from_fn(|_| (dice() * 256.0) as u8)
-}
-
 type Decided = Option<(Decision, Attempt)>;
 
 impl Course {
@@ -357,9 +379,10 @@ impl Course {
         if !attempt.add(person, result.gain, rules) {
             return (false, None);
         }
-        let is_better = attempt.better.odds() >= rules.better_odds;
-        // A few people can't change anything for everyone, but they can stop a bad idea.
-        let decision = if is_better && attempt.people.len() >= rules.people {
+        if attempt.people < rules.people {
+            return (true, None);
+        }
+        let decision = if attempt.better.odds() >= rules.better_odds {
             Decision::Kept
         } else if attempt.dull.odds() >= rules.dull_odds
             || attempt.comparisons >= rules.most_comparisons
@@ -391,6 +414,9 @@ impl Course {
         };
         if !check.add(person, result.gain, rules) {
             return (false, None);
+        }
+        if check.people < rules.people {
+            return (true, None);
         }
         let decision = if check.worse.odds() >= rules.better_odds {
             Decision::TakenBack

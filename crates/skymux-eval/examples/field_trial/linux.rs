@@ -142,7 +142,9 @@ pub fn main() -> Result<()> {
         None => {
             let rules = Rules {
                 people: opts.people,
-                per_person: 1000,
+                per_say: 2,
+                between_results: Duration::ZERO,
+                between_lessons: Duration::ZERO,
                 first_comparisons: 20,
                 first_share: 0.5,
                 ..Rules::default()

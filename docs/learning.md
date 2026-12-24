@@ -16,7 +16,7 @@ Better settings reach your device either way. The iPhone app doesn't ask yet, so
 2. A sharing device uses the old settings for about 40 seconds and the new ones for about 40 seconds, in random order, while its owner browses. It loads nothing extra for this. A turn needs at least 12 answers to count, and comparisons stop during calls and while a second network is in use.
 3. The device tells the relay how much sooner a page would have opened.
 4. At first, one in ten sharing devices tries the change. After 40 comparisons, all of them may.
-5. The change becomes the best setting for everyone when at least 20 people took part and the odds against luck are 100 to 1. If it gains less than about 3%, or does harm, it is dropped, and the next one gets its turn.
+5. The change becomes the best setting for everyone when the odds against luck are 100 to 1. If it gains less than about 3%, or does harm, it is dropped, and the next one gets its turn. Nothing is decided before at least 20 people had a say.
 6. A quarter of the sharing devices keep comparing the best settings with SkyMux's own. If those turn out better after all, everyone goes back to them.
 
 ## What is shared
@@ -29,7 +29,13 @@ One result looks like this, and has no other fields:
 
 It says which trial it was, how the two sides compared, and roughly how fast large downloads were. The trial says roughly how far away the relay is. There are no sites, pages, Wi-Fi names, addresses or places in it, and the relay refuses a result with anything else in it.
 
-The relay adds results up and doesn't store single ones. While a trial runs, it also keeps a scrambled code for each person who takes part, with a count, so that one person can't decide for everyone. The code is made anew for each trial and deleted when the trial ends. A result travels over the same connection as your traffic, so whoever runs the relay could tell who sent it at that moment.
+The relay adds results up and doesn't store single ones. While a trial runs, it remembers who took part and the average of their last results, so that nobody has more say than others. That is only in memory, and is gone when the trial ends or the relay restarts. A result travels over the same connection as your traffic, so whoever runs the relay could tell who sent it at that moment.
+
+## What a few dishonest people can do
+
+Judged are people, not results. Four comparisons of one person make one say, a say can't claim more than a 30% gain or loss, and nobody has a second one until others had theirs on average. The relay also ignores results that come faster than a real device makes them, and tells devices of new settings at most once an hour.
+
+A few people can still nudge the result, by as much as their share of everyone who takes part. In a simulation where every change does harm, 3 liars among 30 people got changes through that made pages up to 1.7% slower. Among 100 people it was up to 0.8%. A good change can also be held up. Nobody can get past the limits below.
 
 ## What the relay can change on a device
 
@@ -43,19 +49,19 @@ In simulations where one change in six helps, with four comparisons a day from e
 
 | People who share | First improvement for everyone | Faster after 90 days |
 | --- | --- | --- |
-| 30 | day 30 | 5.6% |
-| 100 | day 11 | 10.5% |
-| 300 | day 3 | 12.2% |
+| 30 | day 66 | 3.6% |
+| 100 | day 22 | 9.5% |
+| 300 | day 5 | 11.8% |
 
-With fewer than 20 people at one distance, nothing ever changes for everyone. In the same simulations, 1 of 275 changes that were kept was in truth no improvement. When every possible change did harm, none was kept.
+With fewer than 20 people at one distance, nothing ever changes for everyone. None of the 230 changes that these runs kept was in truth a step back. Where every possible change does harm, 5 were kept by mistake in 120 runs, and the worst made pages 1.1% slower.
 
 These numbers come from `learning_people`, which simulates people, not networks. How much there really is to gain is not known yet: the simulation assumes it.
 
 ```sh
-cargo run --release -p skymux-eval --example learning_people -- --noise 0.3
+cargo run --release -p skymux-eval --example learning_people -- --noise 0.3 --worlds 40
 ```
 
-With 30 real clients on simulated links (40 ms, 1% loss, 5 and 20 Mbps, on one Linux machine with 4 cores, 24 December 2026), the relay found and kept its first improvement by itself after 5 minutes and 322 comparisons. Pages opened about 10% sooner. The clients compared nonstop there, which people don't. To run it on Linux as root:
+With 30 real clients on simulated links (40 ms, 1% loss, 5 and 20 Mbps, on one Linux machine with 4 cores, 24 December 2026), the relay found and kept its first improvement by itself after 215 seconds and 214 comparisons. Pages opened about 12% sooner. The clients compared nonstop there, which people don't, and 10 people and 2 comparisons a say were enough for a decision. To run it on Linux as root:
 
 ```sh
 cargo run --release -p skymux-eval --example field_trial -- --phones 30 --seconds 400 --turn 10 --rtt 40 --loss 1 --mbps 5,20 --people 10 --seed 21
