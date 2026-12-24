@@ -19,6 +19,7 @@ mod lane;
 mod lanes;
 mod link;
 mod networks;
+mod report;
 mod schedule;
 mod share;
 #[cfg(test)]
@@ -45,8 +46,6 @@ use crate::tuning::Changes;
 
 /// Bytes a stream may keep waiting for a carrier. More would only sit in memory.
 const MAX_QUEUED: usize = 256 * 1024;
-/// Received bytes that are acknowledged without waiting.
-const ACK_EVERY: usize = 64 * 1024;
 /// A stream that was quiet for this long starts over as a new one, because a connection that
 /// loaded a video a minute ago may be loading a page now.
 const QUIET: Duration = Duration::from_secs(1);
@@ -93,7 +92,6 @@ impl Outbox {
         let started = Instant::now();
         Arc::new(Self {
             state: Mutex::new(State {
-                started,
                 lanes: Lanes::default(),
                 streams: Slots::default(),
                 items: Slots::default(),
@@ -305,18 +303,9 @@ impl Outbox {
         let now = Instant::now();
         l.received += 1;
         l.received_at = now;
-        let network = l.network;
-        let state = st.networks.get_mut(network);
-        state.unreported += HEADER_LEN + frame.payload.len();
-        let due = if state.unreported >= ACK_EVERY {
-            now
-        } else {
-            now + state.link.ack_delay()
-        };
-        if state.report_at.is_none_or(|at| due < at) {
-            state.report_at = Some(due);
-            st.choose_reporter(network, now);
-        }
+        let state = st.networks.get_mut(l.network);
+        let (bytes, delay) = (HEADER_LEN + frame.payload.len(), state.link.ack_delay());
+        state.reports.arrived(bytes, delay, &st.lanes, now);
     }
 
     /// The other end sent an `Ack`.

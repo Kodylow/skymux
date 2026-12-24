@@ -17,6 +17,7 @@ use tokio::time::Instant;
 use super::lane::{Lane, Sent, MIN_PIECE};
 use super::lanes::Lanes;
 use super::link::Link;
+use super::report::Reports;
 use crate::frame::Network;
 
 /// How much sooner something has to arrive to be worth paying for.
@@ -34,26 +35,20 @@ pub(super) struct NetworkState {
     pub(super) probes: usize,
     /// When it last carried a part of a large transfer.
     pub(super) large_at: Option<Instant>,
-    /// Counted bytes that arrived over it and that the other end was not told about yet.
-    pub(super) unreported: usize,
-    /// When to report them, and the waiting carrier that does. Each report takes another carrier
-    /// and says everything again, so a lost packet delays only one of them.
-    pub(super) report_at: Option<Instant>,
-    pub(super) reporter: Option<u32>,
+    /// What the other end is told.
+    pub(super) reports: Reports,
 }
 
 pub(super) struct Networks([NetworkState; 2]);
 
 impl Networks {
     pub(super) fn new(now: Instant) -> Self {
-        Self([(); 2].map(|()| NetworkState {
+        Self([Network::Main, Network::Extra].map(|network| NetworkState {
             link: Link::new(now),
             padding: 0,
             probes: 0,
             large_at: None,
-            unreported: 0,
-            report_at: None,
-            reporter: None,
+            reports: Reports::new(network, now),
         }))
     }
 
