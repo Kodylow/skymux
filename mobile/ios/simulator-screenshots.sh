@@ -51,7 +51,7 @@ shoot() {
   done
 }
 
-scenes=(off permission declined connecting on slow sign-in no-internet boost boost-away reconnecting failed server server-error settings saved-pages packing last-trip share-question)
+scenes=(off permission declined connecting on slow sign-in no-internet boost boost-away reconnecting failed server server-error settings saved-pages packing last-trip share-question fix fixed)
 appearances=(light dark)
 [ "${SKYMUX_SCREENSHOTS:-}" != once ] || appearances=(light)
 for appearance in "${appearances[@]}"; do
@@ -63,7 +63,7 @@ done
 
 if [ "${SKYMUX_SCREENSHOTS:-}" != once ]; then
   xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
-  for scene in off failed boost server settings; do
+  for scene in off failed boost server settings fixed; do
     shoot "$scene" "$scene-largest-text"
   done
 fi

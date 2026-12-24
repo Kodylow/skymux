@@ -519,6 +519,12 @@ pub(crate) struct FixArgs {
     /// Only look for the cause, and try nothing
     #[arg(long)]
     pub(crate) check_only: bool,
+    /// What the Wi-Fi radio says, from the Mac app: the command can't ask it there
+    #[arg(long, hide = true, allow_negative_numbers = true)]
+    pub(crate) signal_dbm: Option<i32>,
+    /// The frequency of the Wi-Fi channel, from the Mac app as well
+    #[arg(long, hide = true)]
+    pub(crate) frequency_mhz: Option<u32>,
     /// Print the results as JSON
     #[arg(long)]
     pub(crate) json: bool,

@@ -32,6 +32,9 @@ struct Checkup {
 
 pub(crate) async fn run_fix(args: &FixArgs) -> Result<()> {
     let mut exam = Exam::new(Device::detect());
+    let radio = &mut exam.device.radio;
+    radio.signal_dbm = args.signal_dbm.or(radio.signal_dbm);
+    radio.frequency_mhz = args.frequency_mhz.or(radio.frequency_mhz);
     exam.site = args.website.as_deref().map(host_of).transpose()?;
     let relay = relay(args)?;
     let address = relay.as_ref().map(|r| RelayUrl::parse(&r.relay));

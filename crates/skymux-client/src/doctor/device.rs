@@ -1,6 +1,7 @@
 //! What this device knows about its own connection.
 
 use super::evidence::Counters;
+use crate::wifi_hop::RadioInfo;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
@@ -13,6 +14,7 @@ pub struct Device {
     pub router: Option<Ipv4Addr>,
     pub name_servers: Vec<IpAddr>,
     pub counters: ReadCounters,
+    pub radio: RadioInfo,
 }
 
 impl Default for Device {
@@ -21,6 +23,7 @@ impl Default for Device {
             router: None,
             name_servers: Vec::new(),
             counters: Arc::new(|| None),
+            radio: RadioInfo::default(),
         }
     }
 }
@@ -33,6 +36,7 @@ impl Device {
             router: route.map(|(_, router)| router),
             name_servers: name_servers(),
             counters: Arc::new(move || read_counters(interface.as_deref()?)),
+            radio: RadioInfo::read(),
         }
     }
 }

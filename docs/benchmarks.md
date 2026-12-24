@@ -116,6 +116,7 @@ What this does not show:
 - Boost made the page at least 25% slower in 4 of 178 homes, all with a busy app. The command says so when that happens.
 - The Boost server sat next to the websites. A real one adds the distance between them.
 - A long queue on a fast line is often missed, because a three-second test can't fill it.
+- Whether slow Wi-Fi has a weak signal, the slow band or too many devices comes from the radio, on Linux, Android and Mac. The simulated radio is always right, so the lab doesn't show how well real ones tell.
 - A page that is waiting for a lost lookup can take five seconds or more, which makes the lookup rows look so large.
 - Broken IPv6 is checked by unit tests only, because the lab machine has no IPv6.
 

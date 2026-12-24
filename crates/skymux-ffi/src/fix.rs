@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use skymux_client::doctor::{
     examine, judge, treat, Counters, Device, Exam, Report, Stage, Treatment, Verdict,
 };
+use skymux_client::wifi_hop::RadioInfo;
 use skymux_client::{share_checkup, LearningConfig};
 use skymux_core::CarrierPool;
 use std::net::{IpAddr, Ipv4Addr};
@@ -29,6 +30,8 @@ struct Options {
     router: Option<Ipv4Addr>,
     #[serde(default)]
     name_servers: Vec<IpAddr>,
+    #[serde(default)]
+    wifi: RadioInfo,
     #[serde(default)]
     website: Option<String>,
     #[serde(default)]
@@ -60,6 +63,7 @@ pub(crate) fn run(options: &str) -> anyhow::Result<Value> {
         router: options.router,
         name_servers: options.name_servers,
         counters: Arc::new(|| *TRAFFIC.lock().unwrap_or_else(PoisonError::into_inner)),
+        radio: options.wifi,
     });
     exam.site = options.website;
     exam.relay = match &pool {

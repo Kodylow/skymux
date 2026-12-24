@@ -23,10 +23,15 @@ command-line options, the relay protocol or the C interface; a patch version won
   what SkyMux can do and opens a test page with and without it. Add a website, as in
   `skymux fix example.com`, to check that one too. See
   [Troubleshooting](docs/troubleshooting.md#websites-are-slow).
+- **Weak, crowded or on the slow band.** When the Wi-Fi is to blame, the check on Android, Mac and Linux says
+  which of these it is, because each needs something else from you.
 - **Fix slow internet on Android.** The new first row on the home screen runs the same check. It shows
   the cause, what you can do, and how fast a page opens with and without the fix, which you can then
   turn on with one tap. Check again after changing something to see whether it helped.
-- **Faster website lookup on Android**, in Settings. Without Boost, SkyMux then asks Cloudflare for
+- **Fix slow internet on the Mac.** The menu bar app runs the same check and offers to keep what helped.
+- **Fix slow internet on iPhone.** The new first row on the home screen runs the same check. It also offers
+  to turn Boost on when that helped, and says how to set a faster lookup for the Wi-Fi you are on.
+- **Faster website lookup on Android and Mac**, in Settings. Without Boost, SkyMux then asks Cloudflare for
   website addresses, for networks that are slow at it. It is off by default.
 - `skymux connect --fast-names` looks websites up at Cloudflare, for networks that are slow at it.
 - **Put your relay in several places.** Devices use the nearest one, and change by themselves when you

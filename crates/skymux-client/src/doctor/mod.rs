@@ -138,6 +138,7 @@ pub async fn examine(exam: &Exam, on_stage: impl Fn(Stage)) -> Evidence {
     let targets = &exam.targets;
     let mut found = Evidence {
         has_router: exam.device.router.is_some(),
+        radio: exam.device.radio,
         ..Evidence::default()
     };
 

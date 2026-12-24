@@ -1,16 +1,6 @@
 import Foundation
 #if canImport(Combine)
 import Combine
-#else
-/// Stand-in so the view model also builds and runs its tests on Linux.
-@propertyWrapper
-public struct Published<Value> {
-    public var wrappedValue: Value
-
-    public init(wrappedValue: Value) {
-        self.wrappedValue = wrappedValue
-    }
-}
 #endif
 
 /// State and actions for the SkyMux iPhone app. Use it from the main queue.
@@ -58,6 +48,9 @@ public final class SkyMuxCompanionViewModel {
     @Published public private(set) var speedCheck: SkyMuxSpeedCheck?
     @Published public private(set) var speedCheckFailed = false
 
+    /// `nil` where the engine isn't there to look for causes.
+    public let checkup: SkyMuxCheckupModel?
+
     private let store: SkyMuxCredentialStore
     private let tunnelController: SkyMuxTunnelControlling
     private let pairingClient: SkyMuxPairingClaiming
@@ -92,6 +85,7 @@ public final class SkyMuxCompanionViewModel {
         pairingClient: SkyMuxPairingClaiming = SkyMuxPairingClient(),
         networkCheck: SkyMuxNetworkChecking = SkyMuxNetworkCheck(),
         checkExpress: @escaping (String, @escaping (Bool) -> Void) -> Void = SkyMuxExpress.check,
+        causeFinder: SkyMuxCauseFinding? = nil,
         now: @escaping () -> Date = Date.init,
         sharedFolder: URL? = nil
     ) {
@@ -100,6 +94,7 @@ public final class SkyMuxCompanionViewModel {
         self.pairingClient = pairingClient
         self.networkCheck = networkCheck
         self.checkExpress = checkExpress
+        self.checkup = causeFinder.map { SkyMuxCheckupModel(finder: $0, now: now) }
         self.now = now
         self.sharedFolder = sharedFolder
         self.tunnel = tunnelController.status
@@ -116,7 +111,9 @@ public final class SkyMuxCompanionViewModel {
     }
 
     #if canImport(Security) && canImport(NetworkExtension)
-    public static func makeDefault(bundle: Bundle = .main) -> SkyMuxCompanionViewModel {
+    public static func makeDefault(
+        bundle: Bundle = .main, causeFinder: SkyMuxCauseFinding? = nil
+    ) -> SkyMuxCompanionViewModel {
         let appGroup = SkyMuxAppConstants.resolvedAppGroupIdentifier(bundle: bundle)
         let keychainGroup = SkyMuxAppConstants.resolvedKeychainAccessGroup(bundle: bundle)
         return SkyMuxCompanionViewModel(
@@ -129,6 +126,7 @@ public final class SkyMuxCompanionViewModel {
                 keychainAccessGroup: keychainGroup,
                 tunnelBundleIdentifier: SkyMuxAppConstants.resolvedTunnelBundleIdentifier(bundle: bundle)
             ),
+            causeFinder: causeFinder,
             sharedFolder: SkyMuxSentPages.folder(appGroup: appGroup)
         )
     }
@@ -340,6 +338,36 @@ public final class SkyMuxCompanionViewModel {
             self.isCheckingSpeed = false
             self.speedCheck = data.flatMap(SkyMuxSpeedCheck.decode)
             self.speedCheckFailed = self.speedCheck == nil
+        }
+    }
+
+    // MARK: - Finding what is slow
+
+    /// With a saved server, the check also tries Boost.
+    public func findCause() {
+        let config = savedConfig.flatMap { try? SkyMuxValidator.buildEnginePayload(config: $0) }
+        checkup?.start(config: config)
+    }
+
+    /// What helped and isn't on yet. Never the faster lookup: iOS doesn't tell apps whether another
+    /// one, such as a private DNS app, already looks websites up.
+    public var offeredFix: SkyMuxCheckup.Fix? {
+        guard case .done(let found, _, _)? = checkup?.state, found.isBetter, let fix = found.tried else { return nil }
+        switch fix {
+        case .fastNames: return nil
+        case .turnOnBoost: return isSwitchOn && isBoostOn ? nil : fix
+        case .turnOffBoost: return isSwitchOn && isBoostOn ? fix : nil
+        case .turnOn: return isSwitchOn ? nil : fix
+        }
+    }
+
+    public func keep(_ fix: SkyMuxCheckup.Fix) {
+        store.setConnectionMode(fix == .turnOnBoost ? .relay : .direct)
+        reloadSettings()
+        if isSwitchOn {
+            applySettings(startIfOff: true)
+        } else {
+            setOn(true)
         }
     }
 

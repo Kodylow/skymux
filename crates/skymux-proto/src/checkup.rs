@@ -11,8 +11,14 @@ pub enum Cause {
     Offline,
     /// The network shows its own page until someone signs in.
     SignInNeeded,
-    /// Weak, crowded or interrupted Wi-Fi between this device and the router.
+    /// Slow Wi-Fi between this device and the router, on a device that doesn't say why.
     Wifi,
+    /// The Wi-Fi signal is too weak here.
+    WeakSignal,
+    /// The Wi-Fi uses 2.4 GHz, which is slow and shared with many neighbors.
+    SlowBand,
+    /// Other devices keep the Wi-Fi busy. The signal is good and the band is fast.
+    CrowdedWifi,
     /// Downloads or uploads fill a long queue at the router, and everything else waits in it.
     RouterQueue,
     /// Someone or something else on this network is using most of it.

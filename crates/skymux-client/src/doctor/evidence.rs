@@ -1,6 +1,7 @@
 //! What one check measured. Everything the verdict rests on is in here, so a saved check can be
 //! judged again without a network.
 
+use crate::wifi_hop::RadioInfo;
 use serde::{Deserialize, Serialize};
 
 /// Where the packets of a [`Track`] turn round.
@@ -89,6 +90,9 @@ pub struct Evidence {
     /// `Some(false)` when the network answers with its own page.
     pub signed_in: Option<bool>,
     pub has_router: bool,
+    /// Empty on devices that don't tell, and without Wi-Fi.
+    #[serde(default)]
+    pub radio: RadioInfo,
     pub tracks: Vec<Track>,
     /// Nothing but small packets from us.
     pub quiet: Span,
