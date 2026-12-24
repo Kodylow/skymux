@@ -1,13 +1,14 @@
 //! What Direct Mode knows: the network it is on, and what it counted.
 
+use crate::names::{look_up_here, FastNames};
 use serde::Serialize;
 use skymux_core::{DiagnosticBundle, PoolMetrics};
 use std::collections::HashMap;
 use std::future::Future;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
@@ -17,7 +18,15 @@ pub(super) const MAX_HEDGE_DELAY: Duration = Duration::from_millis(400);
 
 pub(super) type LookupResult = std::result::Result<Vec<IpAddr>, String>;
 pub(super) type LookupFuture = Pin<Box<dyn Future<Output = std::io::Result<Vec<IpAddr>>> + Send>>;
-pub(super) type Resolver = Box<dyn Fn(String) -> LookupFuture + Send + Sync>;
+pub(super) type Resolver = Box<dyn Fn(Name) -> LookupFuture + Send + Sync>;
+
+/// A name to look up.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Name {
+    pub(super) host: String,
+    /// Whether to believe only this device's own name server, however slow it is.
+    pub(super) is_local: bool,
+}
 
 pub(super) struct CachedDns {
     pub(super) addrs: Vec<IpAddr>,
@@ -35,8 +44,8 @@ pub(super) struct Spare {
 pub(super) struct NetworkState {
     /// Bumped on every network change; results from work started before it are discarded.
     pub(super) generation: u64,
-    pub(super) dns: HashMap<String, CachedDns>,
-    pub(super) lookups: HashMap<String, watch::Receiver<Option<LookupResult>>>,
+    pub(super) dns: HashMap<Name, CachedDns>,
+    pub(super) lookups: HashMap<Name, watch::Receiver<Option<LookupResult>>>,
     pub(super) spares: HashMap<(String, u16), Spare>,
     pub(super) connect_ewma: Option<Duration>,
     pub(super) prefer_v4_until: Option<Instant>,
@@ -59,6 +68,8 @@ pub struct DirectCounters {
 /// Every address is checked before it is dialed; `destination.rs` has the rules.
 pub struct DirectAccelerator {
     pub(super) resolver: Resolver,
+    /// Whether `resolver` may believe a public server over this device's own.
+    pub(super) uses_public_names: bool,
     pub(super) allow_loopback: bool,
     pub(super) network: Mutex<NetworkState>,
     pub(super) max_hedge_delay: Duration,
@@ -87,23 +98,42 @@ impl DirectAccelerator {
     pub fn with_hedge_delay(hedge_delay: Duration) -> Self {
         Self::with_resolver(
             hedge_delay,
-            Box::new(|host| {
-                Box::pin(async move {
-                    let mut addrs = Vec::new();
-                    for addr in skymux_net::lookup((host, 0)).await? {
-                        if !addrs.contains(&addr.ip()) {
-                            addrs.push(addr.ip());
-                        }
-                    }
-                    Ok(addrs)
-                })
-            }),
+            Box::new(|name| Box::pin(async move { look_up_here(&name.host).await })),
         )
+    }
+
+    /// Looks names up at `server`, a public name server, for networks whose own is slow. That server
+    /// learns which sites are opened, and filters in the network's own server are skipped. Without
+    /// HTTPS nothing would notice a wrong address, so port 80 still uses the network's own server.
+    pub fn with_name_server(server: SocketAddr) -> Self {
+        let names = Arc::new(FastNames::new(server));
+        let resolver: Resolver = Box::new(move |name| {
+            let names = names.clone();
+            Box::pin(async move {
+                if name.is_local {
+                    look_up_here(&name.host).await
+                } else {
+                    names.look_up(&name.host).await
+                }
+            })
+        });
+        Self {
+            uses_public_names: true,
+            ..Self::with_resolver(MAX_HEDGE_DELAY, resolver)
+        }
+    }
+
+    pub(super) fn name(&self, host: &str, port: u16) -> Name {
+        Name {
+            host: host.to_string(),
+            is_local: self.uses_public_names && port == 80,
+        }
     }
 
     pub(super) fn with_resolver(max_hedge_delay: Duration, resolver: Resolver) -> Self {
         Self {
             resolver,
+            uses_public_names: false,
             allow_loopback: false,
             network: Mutex::new(NetworkState::default()),
             max_hedge_delay,

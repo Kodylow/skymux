@@ -2,11 +2,11 @@
 //! get through. Needs no relay and no running engine, and sends its traffic straight to the
 //! internet. The record stays on the device; see [`store`].
 
-mod measure;
-mod packets;
-mod ports;
+pub(crate) mod measure;
+pub(crate) mod packets;
+pub(crate) mod ports;
 mod result;
-mod speed;
+pub(crate) mod speed;
 pub mod store;
 mod summary;
 mod targets;

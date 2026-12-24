@@ -9,6 +9,7 @@ use crate::saved::{self, SavedRelay};
 use crate::whole_mac::WholeMac;
 use anyhow::{anyhow, Context, Result};
 use skymux_client::direct::DirectAccelerator;
+use skymux_client::doctor::PUBLIC_NAME_SERVER;
 use skymux_client::{detect_lan_ipv4_candidates, ClientListenConfig, Engine};
 use skymux_core::{CarrierPool, ConnectFailureReason, ExtraNetwork, PoolConfig};
 use skymux_net::{build_client_tls_config, DeviceNetwork};
@@ -64,7 +65,11 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
     let running = async {
         match plan {
             Plan::Direct => {
-                let accel = Arc::new(DirectAccelerator::new());
+                let accel = Arc::new(if args.fast_names {
+                    DirectAccelerator::with_name_server(PUBLIC_NAME_SERVER)
+                } else {
+                    DirectAccelerator::new()
+                });
                 let mut engine = Engine::start(accel, listen).await?;
                 engine.watch_device();
                 tokio::select! {
@@ -76,7 +81,15 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
                 run_token_relay(&args, listen, url, token, is_new).await
             }
             Plan::CertRelay { address, tls } => {
-                let pool = CarrierPool::start(pool_config(&args, address.clone(), None), tls)?;
+                let pool = CarrierPool::start(
+                    pool_config(
+                        args.carriers,
+                        args.server_name.clone(),
+                        address.clone(),
+                        None,
+                    ),
+                    tls,
+                )?;
                 let mut engine = Engine::start(pool.clone(), listen).await?;
                 engine.watch_device();
                 engine.follow_sharing(saved::shares);
@@ -117,11 +130,16 @@ async fn use_extra_network(args: &ConnectArgs, pool: &CarrierPool) {
     }
 }
 
-fn pool_config(args: &ConnectArgs, relay_addr: String, auth_token: Option<String>) -> PoolConfig {
+pub(crate) fn pool_config(
+    carriers: usize,
+    server_name: String,
+    relay_addr: String,
+    auth_token: Option<String>,
+) -> PoolConfig {
     PoolConfig {
         relay_addr,
-        server_name: args.server_name.clone(),
-        num_carriers: args.carriers,
+        server_name,
+        num_carriers: carriers,
         optimistic_open: true,
         priority_scheduling: true,
         blackhole_watchdog: true,
@@ -136,7 +154,7 @@ fn pool_config(args: &ConnectArgs, relay_addr: String, auth_token: Option<String
 
 /// Works out what the person means from what they typed and what is saved.
 async fn choose(args: &ConnectArgs) -> Result<Plan> {
-    if args.direct {
+    if args.direct || args.fast_names {
         return Ok(Plan::Direct);
     }
     if let Some(certs) = args.certs.get() {
@@ -261,7 +279,12 @@ async fn run_token_relay(
         }
     }
 
-    let pool = CarrierPool::start_ws(pool_config(args, url.ws_url(), Some(token.clone())))?;
+    let pool = CarrierPool::start_ws(pool_config(
+        args.carriers,
+        args.server_name.clone(),
+        url.ws_url(),
+        Some(token.clone()),
+    ))?;
     let mut engine = Engine::start(pool.clone(), listen).await?;
     engine.watch_device();
     engine.follow_sharing(saved::shares);
