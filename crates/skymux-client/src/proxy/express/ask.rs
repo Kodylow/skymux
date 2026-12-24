@@ -227,7 +227,7 @@ impl QuestionPages<'_> {
             )));
         };
         let was = find_field(query.as_bytes(), "was");
-        let mut changes = self.questions.changes();
+        let mut changes = Questions::changes();
         let held = tokio::time::Instant::now() + HOLD;
         loop {
             let list = self.questions.list().await?;

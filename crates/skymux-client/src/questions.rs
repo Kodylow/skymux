@@ -25,10 +25,9 @@ const OTHER_RELAY: &str = "You asked this on another SkyMux server. Ask again to
 
 /// Protects the file from two changes at once in this process.
 static CHANGING: Mutex<()> = Mutex::new(());
-
-/// Told after every change. One for the whole process, because an engine that was just stopped can
-/// still write an answer that the next one waits for.
-static CHANGES: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::channel(0).0);
+/// News about the file. Also shared by the whole process: when SkyMux is turned off and on, the part
+/// that is stopping can still store an answer, and the new one has to hear of it.
+static CHANGES: LazyLock<watch::Sender<u64>> = LazyLock::new(watch::Sender::default);
 
 pub(crate) type QuestionId = [u8; 16];
 
@@ -82,7 +81,7 @@ fn make_room(list: &mut Vec<Question>) {
     }
 }
 
-/// The file with the questions.
+/// The file.
 #[derive(Clone)]
 pub(crate) struct Questions {
     saved: SavedPages,
@@ -104,7 +103,7 @@ impl Questions {
     }
 
     /// Hears of every change from now on.
-    pub(crate) fn changes(&self) -> watch::Receiver<u64> {
+    pub(crate) fn changes() -> watch::Receiver<u64> {
         CHANGES.subscribe()
     }
 
@@ -142,8 +141,7 @@ impl Questions {
             let result = change(&mut list);
             let file = serde_json::to_vec(&list)?;
             questions.saved.replace(&questions.path(), &file)?;
-            // Told from here, where nothing can be cancelled: whoever asked for the change may be
-            // stopped as soon as another task sees it in the file.
+            // Here, because this still runs when whoever waits for it is gone.
             CHANGES.send_modify(|n| *n = n.wrapping_add(1));
             Ok(result)
         })
