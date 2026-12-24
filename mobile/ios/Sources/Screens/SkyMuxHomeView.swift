@@ -34,6 +34,9 @@ public struct SkyMuxHomeView: View {
                 }
                 .padding(.vertical, 32)
                 VStack(spacing: 12) {
+                    if model.asksToShare {
+                        shareQuestion
+                    }
                     if model.state != .slow {
                         boostRow
                     }
@@ -186,6 +189,23 @@ public struct SkyMuxHomeView: View {
         case .off, .noInternet, .connecting, .reconnecting, .on, .boost, .boostAway:
             EmptyView()
         }
+    }
+
+    private var shareQuestion: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Help make SkyMux faster for everyone?")
+                .font(.body.weight(.semibold))
+            Text(SkyMuxSharing.text)
+                .font(.subheadline)
+                .foregroundColor(SkyColor.inkMuted)
+            HStack(spacing: 12) {
+                Button("No thanks") { model.chooseSharing(false) }
+                Button("Help") { model.chooseSharing(true) }
+            }
+            .buttonStyle(SkyMuxButtonStyle(isMain: false))
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .modifier(SkyMuxCard())
     }
 
     private var expressRow: some View {

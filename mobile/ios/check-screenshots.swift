@@ -18,9 +18,10 @@ let expected: [String: [String]] = [
     "failed": ["Couldn't connect", "Turn off Boost"],
     "server": ["Connect your server", "Server address", "6-digit code", "Connect and turn on"],
     "server-error": ["Enter all 6 digits"],
-    "settings": ["Settings", "Your own server", "Switch back to home.example.com", "Report a problem"],
+    "settings": ["Settings", "Your own server", "Switch back to home.example.com", "Help make SkyMux faster"],
     "saved-pages": ["Saved pages", "Open without internet"],
     "packing": ["Pack before a flight", "Pack for me", "Stories your pages link to", "Use mobile data"],
+    "share-question": ["On with Boost", "faster for everyone", "Never which sites you visit", "No thanks"],
     "last-trip": ["Last time on", "14 stuck connections replaced"],
 ]
 

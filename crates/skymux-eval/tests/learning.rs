@@ -129,7 +129,7 @@ async fn a_device_reports_only_while_its_owner_shares() {
         },
         ..ClientListenConfig::default()
     };
-    let engine = Engine::start(pool.clone(), listen).await.unwrap();
+    let mut engine = Engine::start(pool.clone(), listen).await.unwrap();
     let browsing = tokio::spawn(async move {
         loop {
             let mut stream = pool.open_stream("127.0.0.1", origin.port()).await.unwrap();
@@ -157,5 +157,10 @@ async fn a_device_reports_only_while_its_owner_shares() {
     .await;
     let quiet = tokio::time::timeout(Duration::from_millis(300), noted.recv()).await;
     assert!(quiet.is_err(), "went on after a no");
+
+    // On a computer the choice is made in another program, while this one runs.
+    engine.follow_sharing(|| true);
+    let note = tokio::time::timeout(Duration::from_secs(20), noted.recv()).await;
+    assert!(note.is_ok_and(|note| note.is_some()), "missed a later yes");
     browsing.abort();
 }

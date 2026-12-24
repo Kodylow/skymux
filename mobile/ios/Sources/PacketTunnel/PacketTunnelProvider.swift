@@ -30,6 +30,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("pages", isDirectory: true).path
 
+    /// What the relay has learned about the fastest settings.
+    private static let lessonFile = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("lesson").path
+
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         let cfg = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration ?? [:]
         let store = SkyMuxCredentialStore(
@@ -113,6 +118,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             case .changePackList(let json):
                 _ = skymux_pack_change(Self.savedPagesDir, json)
                 answer = Self.packList()
+            case .shareLearning(let share):
+                skymux_share_learning(share ? 1 : 0)
+                answer = "done"
             case nil: answer = nil
             }
             completionHandler(answer.map { Data($0.utf8) })
@@ -166,6 +174,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func startEngine(payload: [String: Any]) throws {
         var payload = payload
         payload["saved_pages_dir"] = Self.savedPagesDir
+        payload["lesson_file"] = Self.lessonFile
+        payload["share_learning"] = store?.sharesLearning() ?? false
         let json = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
         let rc = json.withCString { skymux_start($0) }
         guard rc == 0 else {

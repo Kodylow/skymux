@@ -149,6 +149,18 @@ final class Helper {
         return String(cString: buffer)
     }
 
+    // MARK: Sharing
+
+    /// The choice is kept by the command, so it also holds for `skymux connect` in Terminal, and
+    /// a running helper follows it within seconds. Nil when the command could not say.
+    func sharesLearning() async -> Bool? {
+        HelperLaunch.sharing(in: await run(["share"]).output)
+    }
+
+    func shareLearning(_ on: Bool) async {
+        if let error = await run(["share", on ? "on" : "off"]).error { lastError = error }
+    }
+
     // MARK: Guardian
 
     private func startGuardian(_ executable: URL, stopping pid: pid_t) {

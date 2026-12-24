@@ -217,7 +217,7 @@ async fn run(cmd: Cmd) -> Result<()> {
                 "Sharing is {}. {}",
                 if saved::shares() { "on" } else { "off" },
                 if choice.is_some() {
-                    "This counts from the next `skymux connect`."
+                    "A running SkyMux follows within seconds."
                 } else {
                     "Change it with `skymux share on` or `skymux share off`."
                 }
