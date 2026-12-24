@@ -162,9 +162,9 @@ private final class PreviewTunnel: SkyMuxTunnelControlling {
         if message == .savedPages {
             completion(Data("""
             [{"url": "https://example.com/guide", "title": "City guide", "kind": "picked",
-              "saved_at": 1766400000, "bytes": 48000},
+              "saved_at": 1766400000, "is_unchecked": false, "bytes": 48000},
              {"url": "https://example.com/harbor", "title": "The harbor reopens after ten years", "kind": "linked",
-              "saved_at": 1766400000, "bytes": 21000}]
+              "saved_at": 1766400000, "is_unchecked": false, "bytes": 21000}]
             """.utf8))
             return
         }

@@ -17,6 +17,7 @@ use crate::activity::{Activity, Demand};
 use crate::config::{validate_ws_transport_security, PoolConfig};
 use crate::stream::StreamTable;
 
+use super::addrs::RelayAddrs;
 use super::extra::EXTRA_CARRIERS;
 use super::failure::LastFailure;
 use super::state::{random_session, CarrierPool};
@@ -69,6 +70,10 @@ impl CarrierPool {
         let stalled = (0..config.num_carriers + EXTRA_CARRIERS)
             .map(|_| Notify::new())
             .collect();
+        let main_addrs = match &config.relay_addr_file {
+            Some(file) => RelayAddrs::saved_in(file.clone(), config.relay_addr.clone()),
+            None => RelayAddrs::default(),
+        };
         let pool = Arc::new(Self {
             config,
             tls_config,
@@ -100,7 +105,9 @@ impl CarrierPool {
             network_epoch: watch::Sender::new(0),
             heartbeat_wake: Notify::new(),
             stalled,
-            known_addrs: Default::default(),
+            relay_addrs: [main_addrs, RelayAddrs::default()],
+            small_packets: AtomicBool::new(false),
+            last_awake: std::sync::Mutex::new(SystemTime::now()),
             demand: Demand::new(),
             extra: watch::Sender::new(None),
             extra_used: AtomicU64::new(0),
@@ -108,6 +115,7 @@ impl CarrierPool {
             extra_limit: AtomicU64::new(0),
             last_failure: LastFailure::default(),
             accepted: AtomicBool::new(false),
+            was_accepted: AtomicBool::new(false),
             activity: Arc::new(Activity::new()),
             radio: Arc::new(Radio::default()),
             events: Mutex::new(VecDeque::with_capacity(256)),

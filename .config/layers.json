@@ -7,7 +7,7 @@
     },
     "skymux-net": {
       "layer": "Foundations",
-      "modules": ["egress", "http", "security", "device_network", "socket", "tls", "wifi", "radio", "pin", "attestation"]
+      "modules": ["egress", "http", "security", "lookup", "socket", "device_network", "tls", "wifi", "radio", "pin", "attestation"]
     },
     "skymux-core": {
       "layer": "Tunnels",
@@ -23,7 +23,7 @@
     },
     "skymux-client": {
       "layer": "Features",
-      "modules": ["auth", "app_stream", "cache", "lan_share", "pac", "saved", "pack_list", "config", "proxy", "packing", "direct", "app_traffic", "probe", "ping", "recorder", "wifi_hop", "mode", "control", "engine"]
+      "modules": ["auth", "app_stream", "cache", "lan_share", "pac", "saved", "pack_list", "config", "proxy", "packing", "direct", "app_traffic", "probe", "ping", "recorder", "wifi_hop", "mode", "device_watch", "control", "engine"]
     },
     "skymux-tun": {
       "layer": "Whole device",

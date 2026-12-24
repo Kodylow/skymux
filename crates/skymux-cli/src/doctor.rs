@@ -215,7 +215,7 @@ async fn check_cert_relay(
     };
     let took = started.elapsed().as_millis();
     let reached = Check::ok(RELAY, format!("{relay} answered in {took} ms"));
-    let tuning = tune_tcp_stream(&tcp, None);
+    let tuning = tune_tcp_stream(&tcp);
 
     // In TLS 1.3 a refused client certificate only shows once the relay fails to answer.
     let ping = async {
