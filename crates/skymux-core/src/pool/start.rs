@@ -105,6 +105,7 @@ impl CarrierPool {
             extra_used: AtomicU64::new(0),
             extra_epoch: watch::Sender::new(0),
             extra_limit: AtomicU64::new(0),
+            lessons: watch::Sender::default(),
             last_failure: LastFailure::default(),
             accepted: AtomicBool::new(false),
             activity: Arc::new(Activity::new()),

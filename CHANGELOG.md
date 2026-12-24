@@ -21,6 +21,11 @@ command-line options, the relay protocol or the C interface; a patch version won
   of sites you open often. It is off by default, waits for Wi-Fi on phones unless you allow mobile
   data, and shows the space it uses. The server can read the pages it loads. On an iPhone it packs
   while SkyMux is on.
+- **SkyMux gets faster as people use it.** Devices whose owners agree compare two ways of sending while
+  they browse, and what works best goes out to everyone. The Android app asks once, and
+  `skymux share on` does the same on a computer. It shares
+  how the two compared and roughly how fast the network is, never sites, pages or places. See
+  [How SkyMux learns from everyday use](docs/learning.md).
 - When an Express page can't load, "Load it later" fetches it as soon as there is a connection.
 - Switch back to the Boost server you used before, on Android and Mac, without a new code.
 - After a trip, Android and Mac show how long SkyMux was on and how many stuck connections it

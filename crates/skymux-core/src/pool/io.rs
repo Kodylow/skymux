@@ -128,6 +128,9 @@ impl CarrierPool {
                             self.use_call_path(path).await;
                         }
                     }
+                    FrameType::Lesson => {
+                        self.lessons.send_replace(frame.payload);
+                    }
                     FrameType::SessionLost => {
                         self.start_new_session(join.session).await;
                         return Err(anyhow!("the relay restarted"));

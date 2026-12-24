@@ -7,6 +7,7 @@ mod egress;
 mod http;
 mod pin;
 mod security;
+mod signed;
 mod socket;
 mod tls;
 
@@ -20,6 +21,7 @@ pub use pin::{build_wss_pinned_tls_config, parse_spki_pin_sha256};
 pub use security::{
     constant_time_eq, normalize_peer_ip, rate_limit_key, PerIpRateLimiter, DEFAULT_MAX_TRACKED_IPS,
 };
+pub use signed::{open_signed, AuthorKey, Signer};
 pub use socket::{
     tcp_counters, tune_tcp_stream, HostCongestionControl, SendQueue, SocketTuneReport, TcpCounters,
 };

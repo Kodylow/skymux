@@ -9,6 +9,7 @@ pub mod control;
 pub mod direct;
 pub mod engine;
 pub mod lan_share;
+mod learning;
 pub mod mode;
 pub mod pac;
 mod pack_list;
@@ -29,6 +30,7 @@ pub use config::{
 };
 pub use engine::Engine;
 pub use lan_share::detect_lan_ipv4_candidates;
+pub use learning::{LearningConfig, Pace};
 pub use mode::{Diagnostics, Mode, Proxies, Status};
 pub use pack_list::{pack_status, remove_page, LaterPage, PackChange, PackChoices, PackStatus};
 pub use packing::{change_pack_list, pack_once, wants_packing, PackReport};

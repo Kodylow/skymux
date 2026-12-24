@@ -111,6 +111,7 @@ impl CarrierPool {
     pub async fn open_express(&self, request: Bytes) -> Result<MuxStream> {
         self.wait_for_carrier().await?;
         let (stream, _) = self.streams.open(|id| Frame::express(id, request));
+        stream.asks();
         self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
         Ok(stream)
     }

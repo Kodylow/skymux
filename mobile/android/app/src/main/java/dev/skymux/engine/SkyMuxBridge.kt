@@ -35,6 +35,12 @@ object SkyMuxBridge {
      */
     external fun useExtraNetwork(optionsJson: String?): Int
 
+    /** Starts or stops trying settings and sharing how they did, in the running engine. */
+    external fun shareLearning(share: Boolean)
+
+    /** Where the engine keeps what the server found to work best. Android leaves it out of backups. */
+    fun lessonFile(context: Context): String = File(context.noBackupFilesDir, "lesson").path
+
     /**
      * Saves the page at [url] for the flight, or loads what changed in it. Returns one of the
      * `SKYMUX_SAVE_*` values in skymux.h, where 0 is success. Needs Boost on. Blocks for seconds

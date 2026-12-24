@@ -10,7 +10,7 @@ pub use abi::{
     skymux_last_error, skymux_network_event, skymux_pack, skymux_pack_change, skymux_pack_json,
     skymux_pack_stop, skymux_record_step, skymux_record_stop, skymux_record_wifi,
     skymux_remove_saved_page, skymux_run_ab_probe, skymux_save_page, skymux_saved_pages_json,
-    skymux_set_metered, skymux_start, skymux_status_json, skymux_stop,
+    skymux_set_metered, skymux_share_learning, skymux_start, skymux_status_json, skymux_stop,
 };
 
 #[cfg(test)]
@@ -128,6 +128,7 @@ mod tests {
             skymux_network_event(event);
         }
         skymux_set_metered(0);
+        skymux_share_learning(1);
         assert_eq!(unsafe { skymux_start(std::ptr::null()) }, -1);
         unsafe { skymux_free_string(std::ptr::null_mut()) };
         let probe_ptr = unsafe { skymux_run_ab_probe(std::ptr::null(), 3) };

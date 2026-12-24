@@ -85,6 +85,7 @@ Run `cargo build --release --bin skymux --bin skymux-dev`, then `./target/releas
 - [Calls and video on bad Wi-Fi](docs/calls.md)
 - [Read ahead in Chrome, Edge and the Android app](docs/read-ahead.md)
 - [Use two networks at once](docs/two-networks.md)
+- [How SkyMux learns from everyday use](docs/learning.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Benchmarks](docs/benchmarks.md)
 - [Development](docs/development.md)

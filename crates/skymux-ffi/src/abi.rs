@@ -400,6 +400,16 @@ pub extern "C" fn skymux_set_metered(is_metered: i32) {
     });
 }
 
+/// Start or stop trying settings and telling the relay how they did, in the running engine. Call it
+/// only with what the person chose. Returns without blocking, and does nothing when the engine is
+/// stopped.
+#[no_mangle]
+pub extern "C" fn skymux_share_learning(share: i32) {
+    ffi_guard("skymux_share_learning", (), || {
+        runtime::share_learning(share != 0);
+    });
+}
+
 /// Measure the Wi-Fi this device is on and save the record in the folder `dir`. Blocks for about a
 /// minute, needs no running engine, and uses up to 35 MB. `context_json` is kept with the record
 /// and may be NULL.

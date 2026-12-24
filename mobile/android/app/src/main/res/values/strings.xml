@@ -87,6 +87,13 @@
     <string name="crash_action">Send a report</string>
     <string name="dismiss">Dismiss</string>
 
+    <!-- Asked once on Home, when Boost first works. The switch in Settings has the same text. -->
+    <string name="share_ask">Help make SkyMux faster for everyone?</string>
+    <string name="share">Help make SkyMux faster</string>
+    <string name="share_text">While you browse with Boost, SkyMux compares two ways of sending and tells the server which was faster, and roughly how fast your network is. Never which sites you visit or where you are.</string>
+    <string name="share_yes">Help</string>
+    <string name="share_no">No thanks</string>
+
     <!-- Asked before Android\'s own VPN prompt. Wording: store/vpn-disclosure.md -->
     <string name="consent_title">Let SkyMux handle your Wi‑Fi traffic?</string>
     <string name="consent_body">SkyMux uses Android\'s VPN permission to pass your apps\' internet traffic through SkyMux on this phone. That is how it retries slow connections.\n\nWith Boost off, SkyMux connects straight to each site and sends nothing about your browsing to us.\n\nWith Boost on, most of that traffic also goes through a relay server. Calls go straight out, unless the relay carries calls too. The relay can see which sites you connect to and how much data moves, but not what is on pages that use HTTPS, unless you open one in Express. We don\'t keep a history of the sites you visit or sell your data.</string>

@@ -15,6 +15,9 @@ import android.widget.TextView
 import android.widget.Toast
 import dev.skymux.R
 import dev.skymux.background.Components
+import dev.skymux.engine.SkyMuxBridge
+import dev.skymux.engine.VpnState
+import dev.skymux.state.AppPrefs
 import dev.skymux.state.CredentialStore
 import dev.skymux.state.SkyMuxServer
 
@@ -83,6 +86,12 @@ abstract class Page : Activity() {
         // One stop for screen readers: the switch, which carries the row's name and state.
         row.isFocusable = false
         row.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    /** Remembers the choice, and follows it at once if SkyMux is on. */
+    protected fun chooseSharing(share: Boolean) {
+        AppPrefs(this).shareLearning = share
+        if (VpnState.current == VpnState.State.CONNECTED) SkyMuxBridge.shareLearning(share)
     }
 
     protected fun open(screen: Class<out Activity>) = startActivity(Intent(this, screen))

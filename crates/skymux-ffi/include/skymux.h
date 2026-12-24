@@ -26,11 +26,17 @@ extern "C" {
  *   "socks_listen": "127.0.0.1:1080",
  *   "http_listen": "127.0.0.1:8080",
  *   "accel_listen": "127.0.0.1:8081",
- *   "saved_pages_dir": "/path/to/a/private/folder"
+ *   "saved_pages_dir": "/path/to/a/private/folder",
+ *   "lesson_file": "/path/to/a/private/file",
+ *   "share_learning": false
  * }
  *
  * saved_pages_dir is optional. With it, http://<http_listen>/page?url=... opens a page saved there
  * at once, with or without a relay or a connection.
+ *
+ * lesson_file is optional. The settings that the relay found to work best are kept there for the
+ * next start. share_learning is true only if the person agreed to try settings and tell the relay
+ * how they did (docs/learning.md says what is shared).
  *
  * Returns 0 on success, non-zero on error.
  */
@@ -244,6 +250,13 @@ int32_t skymux_use_extra_network(const char *options_json);
  * engine is stopped.
  */
 void skymux_set_metered(int32_t is_metered);
+
+/**
+ * Start or stop trying settings and telling the relay how they did, in the running engine
+ * (non-zero to start). Call it only with what the person chose, and pass the same choice to
+ * skymux_start() as "share_learning". Does nothing when the engine is stopped.
+ */
+void skymux_share_learning(int32_t share);
 
 /**
  * Measure the Wi-Fi this device is on (delay, lost packets, speed, open ports, UDP) and save

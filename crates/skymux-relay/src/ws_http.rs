@@ -120,6 +120,9 @@ pub async fn run_ws_relay(
         zero_knowledge = config.zero_knowledge,
         "SkyMux WebSocket relay listening"
     );
+    let sessions = Arc::new(Sessions::new(&config, Some(app.clone())).await?);
+    let teaching = sessions.clone();
+    tokio::spawn(async move { teaching.teach_all().await });
     let relay = Arc::new(WsRelay {
         app,
         device_tokens: DeviceTokens::from_env(&auth_token),
@@ -132,7 +135,7 @@ pub async fn run_ws_relay(
             dns_ttl,
             config.effective_dns_cache_max_entries(),
         )),
-        sessions: Arc::new(Sessions::new(&config).await?),
+        sessions,
         congestion_control: report_congestion_control(true),
         config: Arc::new(config),
     });
