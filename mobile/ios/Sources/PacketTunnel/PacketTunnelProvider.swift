@@ -21,6 +21,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         qos: .userInitiated,
         attributes: .concurrent
     )
+    /// Handles choices about sharing one at a time, so that the last one wins.
+    private let sharingQueue = DispatchQueue(label: "dev.skymux.PacketTunnel.sharing", qos: .userInitiated)
     private var pathMonitor: NWPathMonitor?
     private var store: SkyMuxCredentialStore?
     private var started: Date?
@@ -101,8 +103,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         guard let completionHandler = completionHandler else { return }
         let message = String(data: messageData, encoding: .utf8).flatMap(SkyMuxProviderMessage.init(text:))
-        // A speed check takes many seconds, so it must not hold up status answers.
-        messageQueue.async {
+        let queue: DispatchQueue
+        if case .shareLearning = message {
+            queue = sharingQueue
+        } else {
+            // A speed check takes many seconds, so it must not hold up status answers.
+            queue = messageQueue
+        }
+        queue.async {
             let answer: String?
             switch message {
             case .status: answer = Self.takeString(skymux_status_json())
