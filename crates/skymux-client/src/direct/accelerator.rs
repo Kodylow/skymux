@@ -1,10 +1,11 @@
 //! What Direct Mode knows: the network it is on, and what it counted.
 
+use crate::names::look_up_fast;
 use serde::Serialize;
 use skymux_core::{DiagnosticBundle, PoolMetrics};
 use std::collections::HashMap;
 use std::future::Future;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -98,6 +99,15 @@ impl DirectAccelerator {
                     Ok(addrs)
                 })
             }),
+        )
+    }
+
+    /// Looks names up at `server`, a public name server, for networks whose own is slow. That server
+    /// learns which sites are opened.
+    pub fn with_name_server(server: SocketAddr) -> Self {
+        Self::with_resolver(
+            MAX_HEDGE_DELAY,
+            Box::new(move |host| Box::pin(async move { look_up_fast(server, &host).await })),
         )
     }
 

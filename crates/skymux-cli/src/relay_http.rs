@@ -94,6 +94,10 @@ impl RelayUrl {
         }
     }
 
+    pub(crate) fn host_and_port(self) -> (String, u16) {
+        (self.host, self.port)
+    }
+
     pub(crate) fn ws_path(&self) -> &str {
         if self.path.is_empty() {
             TUNNEL_PATH

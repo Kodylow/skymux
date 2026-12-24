@@ -11,7 +11,8 @@ macro_rules! everyday_commands {
     () => {
         "Use SkyMux
   connect         Turn SkyMux on. Start here
-  doctor          Find out why it isn't working
+  fix             Find out why the internet is slow, and fix what can be fixed
+  doctor          Find out why SkyMux isn't working
   record          Measure this Wi-Fi: delay, lost packets, speed and open ports
   macos-proxy     Use SkyMux for the whole Mac, and undo it
   forget          Remove the saved relay from this computer
@@ -213,6 +214,10 @@ pub(crate) struct ConnectArgs {
     /// Send this whole Mac's traffic through SkyMux, and put its proxy settings back at the end
     #[arg(long, conflicts_with_all = ["lan_share", "proxy_auth", "proxy_auth_file", "control_tls_cert"])]
     pub(crate) whole_mac: bool,
+    /// Look websites up at Cloudflare (1.1.1.1), for networks that are slow at it. Cloudflare learns
+    /// which sites you open. Boost doesn't need it, because the server looks them up
+    #[arg(long, conflicts_with_all = ["relay", "ca_cert", "also_use"])]
+    pub(crate) fast_names: bool,
     /// Also use this second network, such as a phone on a cable, by its interface name (en7, usb0)
     #[arg(long, value_name = "INTERFACE", conflicts_with = "direct")]
     pub(crate) also_use: Option<String>,
@@ -460,6 +465,19 @@ pub(crate) struct DoctorArgs {
     pub(crate) server_name: String,
 }
 
+/// Options of `skymux fix`.
+#[derive(clap::Args)]
+pub(crate) struct FixArgs {
+    /// A website that is slow, such as example.com
+    pub(crate) website: Option<String>,
+    /// Only look for the cause, and try nothing
+    #[arg(long)]
+    pub(crate) check_only: bool,
+    /// Print the results as JSON
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
 fn parse_carriers(raw: &str) -> std::result::Result<usize, String> {
     parse_bounded_usize(raw, "--carriers", 64)
 }
@@ -487,6 +505,14 @@ pub(crate) enum Cmd {
         #[arg(long)]
         json: bool,
     },
+
+    /// Find out why the internet is slow, and fix what can be fixed
+    ///
+    /// Names the part to blame: the Wi-Fi, the router, the provider, looking up websites, another
+    /// device, an app here, one website or SkyMux itself. Takes about half a minute and up to 60 MB. It
+    /// contacts test servers run by Cloudflare and Google, and opens connections to well-known
+    /// websites. The result stays on this computer.
+    Fix(FixArgs),
 
     /// Remove the saved relay and its token from this computer
     Forget,
@@ -625,6 +651,10 @@ mod tests {
             "skymux connect --relay wss://r.example/mux --carriers 8 --control-listen 127.0.0.1:19840",
             "skymux connect --whole-mac",
             "skymux macos-proxy on",
+            // docs/troubleshooting.md
+            "skymux fix",
+            "skymux fix example.com --json",
+            "skymux connect --fast-names",
             // docs/self-hosting.md
             "skymux relay --listen 127.0.0.1:5000 --auth-token-file relay-token",
             "skymux relay --listen 0.0.0.0:443 --ca-cert ca.crt --cert relay.crt --key relay.key",

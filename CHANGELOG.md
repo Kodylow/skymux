@@ -9,6 +9,12 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Added
 
+- **Find out why the internet is slow.** `skymux fix` names the part to blame, such as the Wi-Fi, the
+  router's queue, the provider or a backup running in the background. It says what you can do, tries
+  what SkyMux can do and opens a test page with and without it. Add a website, as in
+  `skymux fix example.com`, to check that one too. See
+  [Troubleshooting](docs/troubleshooting.md#websites-are-slow).
+- `skymux connect --fast-names` looks websites up at Cloudflare, for networks that are slow at it.
 - **Use two networks at once.** `skymux connect --also-use en7` adds a second network, such as a phone
   on a cable, to your Wi-Fi. Their speeds add up, and a download survives losing one of them. It is off
   until you turn it on, and stops at a data limit. It needs a relay. See

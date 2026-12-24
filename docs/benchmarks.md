@@ -65,6 +65,49 @@ cargo build --release -p skymux-client --example direct_proxy
 sudo python3 eval/direct_bench.py after=target/release/examples/direct_proxy
 ```
 
+## Finding the cause of slow internet
+
+In 300 simulated homes, `skymux fix` named the slowest part correctly in 290, and named every fault and nothing else in 284. An earlier run of the same homes gave 290 and 280. It blamed nothing in the 44 homes without a fault.
+
+`doctor_lab` builds each home from a random number: a Wi-Fi network, a router and an internet line that carry real packets, with no, one or two of 13 faults, or a sign-in page. It runs the check, then opens a test page three times without and with the fix the check picked. Times are for the middle home. Measured on 24 December 2026 on the machine above, with 22 homes at a time.
+
+| What was wrong | Found | Fix tried | Page without | Page with it | At least 20% faster |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Slow at looking up websites | 21 of 21 | Fast lookup | 11.05 s | 0.39 s | 17 of 17 |
+| Big packets get lost | 18 of 18 | Boost | not in 15 s | 0.69 s | 18 of 18 |
+| Line loses packets | 20 of 21 | Boost | 6.10 s | 1.04 s | 19 of 19 |
+| Satellite or other far link | 31 of 31 | Boost | 9.20 s | 4.46 s | 28 of 28 |
+| Long way to one website | 28 of 28 | Boost | 2.18 s | 0.61 s | 26 of 27 |
+| Others use the connection | 15 of 18 | Boost | 5.62 s | 2.83 s | 16 of 16 |
+| App on this device uses it | 25 of 25 | Boost | 3.72 s | 1.53 s | 18 of 23 |
+| Weak or crowded Wi-Fi | 19 of 19 | Boost | 4.68 s | 2.23 s | 12 of 18 |
+| Long queue at the router | 14 of 22 | Boost | 0.76 s | 0.61 s | 7 of 13 |
+| Limit on each connection | 18 of 19 | Boost | 1.57 s | 1.31 s | 9 of 18 |
+| Slow line | 23 of 23 | none | | | |
+| Website slow to answer | 21 of 21 | none | | | |
+| Boost server far away or down | 34 of 34 | none | | | |
+| Sign-in page | 2 of 2 | none | | | |
+
+A home with two faults counts in both rows. A page that took over 15 seconds counts as 15.
+
+What this does not show:
+
+- These are simulated homes, made by the people who wrote the check. No real Wi-Fi, router or provider was tested, and it has not run on a Mac yet.
+- Boost made the page at least 25% slower in 4 of 178 homes, all with a busy app. The command says so when that happens.
+- The Boost server sat next to the websites. A real one adds the distance between them.
+- A long queue on a fast line is often missed, because a three-second test can't fill it.
+- A page that is waiting for a lost lookup can take five seconds or more, which makes the lookup rows look so large.
+- Broken IPv6 is checked by unit tests only, because the lab machine has no IPv6.
+
+It needs Linux and root:
+
+```bash
+cargo build --release -p skymux-eval --example doctor_lab
+L=target/release/examples/doctor_lab
+sudo $L run --from 20000 --count 300 --jobs 22 --fix > runs.jsonl
+$L score runs.jsonl --wrong
+```
+
 ## Quick check
 
 `skymux-dev eval-geo` runs four requests per test on a 600 ms, 2.5 Mbps link. Its link is simpler than the one above, so use it to check that SkyMux works, not to compare download speeds.
