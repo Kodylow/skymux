@@ -24,6 +24,8 @@ A file made by `skymux record` works in place of a list: `skymux-dev link ~/.con
 - **Queues** are assumed everywhere. Wi-Fi, mobile and train recordings hold speeds only: their round trips are assumed, and they have no loss.
 - Who else was on board, and what their traffic did, is only in there as far as it slowed these measurements.
 
+The planes' recordings are derived from its authors' work under [this licence](LICENSE-from-geo-to-leo).
+
 `seen` holds how long downloads of an 89 KB file took on that flight. `check.py` repeats them over the replay.
 
 ## Format, `skymux.link-recording.v1`
