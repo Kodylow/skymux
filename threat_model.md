@@ -90,6 +90,9 @@ mode from `SKYMUX_MODE`/deployment env:
   the browser load another page of the same site, which it could already do itself. The
   extension takes nothing else from a page, never runs its code, and reads only the byte
   counter from the control API.
+- **Relay → device, other ports** — a relay can name up to four ports of its own. The device tries
+  them only at the relay's address, with the same certificate check, so the list can't send it
+  elsewhere.
 - **Relay → origin servers** — the SSRF boundary. `EgressPolicy` must block
   loopback, RFC1918, CGNAT, link-local/metadata, IPv6 ULA/link-local, and
   IPv4-mapped-IPv6 on both tunnel opens (`run_target_stream`) and edge requests

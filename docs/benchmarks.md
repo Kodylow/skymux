@@ -93,6 +93,26 @@ What this does not show:
 
 Measured on 24 December 2026 on a 4-core Linux cloud machine, `b1fcdfb` against `2c5c2d5`.
 
+## A second port
+
+[A second port](../deploy/README.md#a-second-port) decides whether SkyMux connects at all where something breaks port 443. Where port 443 works badly, it changes little.
+
+Seconds until the same page has finished loading in Chrome, on a simulated 620 ms satellite link with 0.5% loss, where only port 443 is touched. Medians of 8 runs, 5 in the last row, first visit:
+
+| What happens on port 443 | Without | SkyMux on 443 | SkyMux on 443 and 8443 | SkyMux on 8443 |
+| --- | ---: | ---: | ---: | ---: |
+| Connections are reset, after 20 seconds on average | never complete | 8.9 | 9.0 | 8.2 |
+| Connections go silent, after 30 seconds on average | 2 of 8 finished within 2 minutes | 8.9 | 8.7 | 8.4 |
+| Every connection ends within a second | never | never connects | 8.4 | not run |
+
+What this does not show:
+
+- The links are simulated. That a plane's proxy breaks port 443 and leaves other ports alone comes from [one passenger's measurements](https://github.com/Th0rgal/satmux). How often it breaks connections is a guess.
+- It does not help on Wi-Fi that lets only port 443 out, or that blocks everything until you sign in.
+- It makes nothing faster elsewhere. On seven other simulated networks, from home Wi-Fi to satellites, and with the second port blocked, pages and downloads took as long as before, within the noise of 6 runs.
+
+Measured on 24 December 2026 on a 4-core Linux cloud machine.
+
 ## Quick check
 
 `skymux-dev eval-geo` runs four requests per test on a 600 ms, 2.5 Mbps link. Its link is simpler than the one above, so use it to check that SkyMux works, not to compare download speeds.
