@@ -22,6 +22,8 @@ const SEALED: &str = "Questions don't work with a sealed SkyMux server, because 
     would read them.";
 const PRIVATE: &str = "This looks like it holds an email address or a card number. The server and \
     an AI company would read it, so SkyMux did not send it. Take that part out and ask again.";
+const TOO_MANY: &str = "Five questions are waiting for an answer already. Wait for one, or remove \
+    one, and ask again.";
 const TOO_LONG: &str = "That question is too long. Try to ask it in a few sentences.";
 
 fn to_hex(id: QuestionId) -> String {
@@ -58,6 +60,11 @@ fn ask_form(typed: &str) -> String {
     )
 }
 
+fn not_sent(why: &str, typed: &str) -> String {
+    let body = format!("<p>{why}</p>{}", ask_form(typed));
+    page("400 Bad Request", "", "Your question was not sent", &body)
+}
+
 fn remove_button(question: &Question) -> String {
     format!(
         "<form action=\"/unask\" method=\"post\"><input type=\"hidden\" name=\"id\" value=\"{}\">\
@@ -70,7 +77,7 @@ fn remove_button(question: &Question) -> String {
 fn summary(state: &State) -> &'static str {
     match state {
         State::Waiting => "waits for a connection",
-        State::Sent => "being answered",
+        State::Sent(_) => "being answered",
         State::Answered(_) => "answered",
         State::Failed(_) => "no answer",
     }
@@ -149,8 +156,8 @@ fn show_one(question: &Question) -> String {
             format!("<p class=\"answer\">{}</p>", escape(reason)),
             String::new(),
         ),
-        State::Waiting | State::Sent => {
-            let (text, was) = if question.state == State::Sent {
+        State::Waiting | State::Sent(_) => {
+            let (text, was) = if question.state != State::Waiting {
                 (
                     "The server is looking for the answer. It goes on if your connection drops.",
                     "sent",
@@ -230,7 +237,7 @@ impl QuestionPages<'_> {
             };
             let is_news = match &question.state {
                 State::Waiting => was.as_deref() != Some("waiting"),
-                State::Sent => was.as_deref() != Some("sent"),
+                State::Sent(_) => was.as_deref() != Some("sent"),
                 _ => true,
             };
             let change = tokio::time::timeout_at(held, changes.changed());
@@ -257,16 +264,12 @@ impl QuestionPages<'_> {
         let why = why.or_else(|| looks_private(&text).then_some(PRIVATE));
         let why = why.or_else(|| (text.len() > MAX_QUESTION_BYTES).then_some(TOO_LONG));
         if let Some(why) = why {
-            let body = format!("<p>{why}</p>{}", ask_form(&text));
-            return Ok(Some(page(
-                "400 Bad Request",
-                "",
-                "Your question was not sent",
-                &body,
-            )));
+            return Ok(Some(not_sent(why, &text)));
         }
-        let id = self.questions.add(text).await?;
-        Ok(Some(go_to(&format!("/ask?id={}", to_hex(id)))))
+        Ok(Some(match self.questions.add(text.clone()).await? {
+            Some(id) => go_to(&format!("/ask?id={}", to_hex(id))),
+            None => not_sent(TOO_MANY, &text),
+        }))
     }
 }
 

@@ -9,6 +9,7 @@ This is off until whoever runs the relay turns it on, because every question cos
 Open `http://127.0.0.1:8080/ask` on the device that runs SkyMux, and type a question.
 
 - **You can lose the connection.** The question waits on your device until there is one. Once the server has it, the server works on without you, and the answer comes when you are back. It waits there for a day.
+- **Up to five questions** can wait for an answer at once. A question goes only to the server you asked it on, so if you switch servers, ask again.
 - **You can close the page.** On a computer, `/ask` lists your last 50 questions. On a phone other apps could read that list, so keep the page of your question open or bookmark it.
 - **Check what matters.** An AI wrote the answer and can be wrong. Each part has the number of the page it came from, and that page opens in [Express](how-it-works.md#express-pages).
 
@@ -49,7 +50,7 @@ Estimates from Anthropic's list prices in December 2026. **Nobody has run a real
 | `claude-sonnet-5-6` | about $0.10 | about $0.37 | about $3 |
 | `claude-haiku-5-5` | about $0.02 | up to $0.12 | about $0.70 |
 
-A search costs $0.01. Most of the rest is the text of the results, which the model reads again at each step: the table assumes 33,000 tokens read for the usual question and 155,000 for the long one. A smaller model costs less and makes more mistakes. The relay's log shows the tokens and searches of each question, never the question.
+A search costs $0.01. Most of the rest is the text of the results, which the model reads again at each step: the table assumes 33,000 tokens read for the usual question and 155,000 for the long one. Tokens written add little, but nothing stops a question that the service pauses several times from writing up to 32,000 of them, or $0.64 with the default model. A smaller model costs less and makes more mistakes. The relay's log shows the tokens and searches of each question, never the question.
 
 ## How fast it is
 

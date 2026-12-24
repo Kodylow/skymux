@@ -22,6 +22,8 @@ use tokio::sync::{watch, Notify, Semaphore};
 
 /// Questions to work on at once. Others wait for their turn.
 const PARALLEL: usize = 8;
+/// One person can hold only so many of those places. The holder of the relay's own token can take all.
+const PARALLEL_PER_PERSON: usize = 2;
 const DEADLINE: Duration = Duration::from_secs(4 * 60);
 const DAY: u64 = 24 * 60 * 60;
 /// How much of a day's questions one person can ask: a quarter.
@@ -39,6 +41,8 @@ struct Job {
     person: String,
     reply: watch::Receiver<Option<AskReply>>,
     forgotten: Arc<Notify>,
+    /// The places of this person, shared by all of their jobs.
+    places: Arc<Semaphore>,
 }
 
 /// How many questions were asked since midnight, in UTC.
@@ -89,6 +93,18 @@ struct Desk {
     today: Today,
 }
 
+impl Desk {
+    fn places_of(&self, person: &str, limited: bool) -> Arc<Semaphore> {
+        let theirs = self.jobs.values().find(|job| job.person == person);
+        let most = if limited {
+            PARALLEL_PER_PERSON
+        } else {
+            PARALLEL
+        };
+        theirs.map_or_else(|| Arc::new(Semaphore::new(most)), |job| job.places.clone())
+    }
+}
+
 /// One for the whole relay, because a client may come back on any carrier.
 static DESK: LazyLock<Mutex<Desk>> = LazyLock::new(Mutex::default);
 static SLOTS: Semaphore = Semaphore::const_new(PARALLEL);
@@ -137,8 +153,10 @@ fn ask(
         .map_err(failed)?;
     let (done, reply) = watch::channel(None);
     let forgotten = Arc::new(Notify::new());
+    let places = desk.places_of(&person, limited);
     let job = Job {
         person,
+        places: places.clone(),
         reply: reply.clone(),
         forgotten: forgotten.clone(),
     };
@@ -146,8 +164,9 @@ fn ask(
     drop(desk);
     tokio::spawn(async move {
         let work = async {
-            // Fails only for a closed semaphore, and this one is never closed.
-            let _slot = SLOTS.acquire().await;
+            // These fail only for a closed semaphore, and nobody closes them.
+            let place = places.acquire().await;
+            let slot = SLOTS.acquire().await;
             let answer = provider::answer(&question, now(), &config, &origin);
             let answer = tokio::time::timeout(DEADLINE, answer).await;
             let reply = match answer {
@@ -155,7 +174,7 @@ fn ask(
                 Ok(Err(reason)) => AskReply::Failed(reason),
                 Err(_) => failed(TOO_LATE),
             };
-            drop(_slot);
+            drop((slot, place));
             done.send_replace(Some(reply));
             tokio::time::sleep(KEPT_FOR).await;
         };

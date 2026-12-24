@@ -3,6 +3,7 @@
 
 use crate::proxy::express::ExpressRoute;
 use crate::questions::{Question, QuestionId, Questions, State};
+use crate::saved::now;
 use bytes::Buf;
 use skymux_core::StreamEvent;
 use skymux_proto::ask::{AskReply, AskRequest, ASKED};
@@ -12,6 +13,8 @@ use tokio::task::{AbortHandle, JoinSet};
 
 /// Longer than the relay works on one question. After this, ask for the reply again.
 const SILENCE: Duration = Duration::from_secs(5 * 60);
+/// An answer takes a few KB. The relay does not decide how much memory this device spends on one.
+const MAX_REPLY_BYTES: usize = 256 * 1024;
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_secs(30);
 const LOOK_AGAIN: Duration = Duration::from_secs(60 * 60);
@@ -41,8 +44,11 @@ async fn fetch(route: &ExpressRoute, questions: &Questions, question: &Question)
                 if kind.is_none() {
                     kind = Some(chunk.get_u8());
                     if kind == Some(ASKED) && question.state == State::Waiting {
-                        questions.set(question.id, State::Sent).await.ok()?;
+                        questions.set(question.id, State::Sent(now())).await.ok()?;
                     }
+                }
+                if reply.len() + chunk.len() > MAX_REPLY_BYTES {
+                    return Some(State::Failed(DAMAGED.to_string()));
                 }
                 reply.extend_from_slice(&chunk);
             }

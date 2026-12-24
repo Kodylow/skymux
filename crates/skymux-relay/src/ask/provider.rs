@@ -216,7 +216,19 @@ async fn send(
 fn plain(text: &str, max: usize) -> String {
     let is_hidden = |c: char| {
         (c.is_control() && c != '\n')
-            || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}')
+            || matches!(
+                c,
+                '\u{ad}'
+                    | '\u{61c}'
+                    | '\u{180e}'
+                    | '\u{200b}'
+                    | '\u{200e}'
+                    | '\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2069}'
+                    | '\u{feff}'
+                    | '\u{e0000}'..='\u{e007f}'
+            )
     };
     text.chars().filter(|c| !is_hidden(*c)).take(max).collect()
 }
@@ -293,6 +305,14 @@ mod tests {
         assert_eq!(date(1_798_142_244), "2026-12-24");
         assert_eq!(date(1_835_481_599), "2028-02-29");
         assert_eq!(date(1_835_481_600), "2028-03-01");
+    }
+
+    #[test]
+    fn hidden_and_reordering_characters_are_removed() {
+        let hidden = "\u{ad}\u{61c}\u{180e}\u{200b}\u{202e}\u{2028}\u{2066}\u{feff}\u{e0041}\u{7}";
+        assert_eq!(plain(&format!("a{hidden}\nb"), 9), "a\nb");
+        // Persian words and joined emoji need these two.
+        assert_eq!(plain("a\u{200c}\u{200d}", 9), "a\u{200c}\u{200d}");
     }
 
     #[test]

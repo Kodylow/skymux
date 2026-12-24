@@ -4,7 +4,7 @@
 use crate::saved::{now, SavedPages};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
-use skymux_proto::ask::Answer;
+use skymux_proto::ask::{Answer, KEPT_FOR};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -13,9 +13,15 @@ use tokio::sync::watch;
 
 const FILE: &str = "questions.json";
 const MAX_KEPT: usize = 50;
+/// Most questions without an answer yet. Another app on a phone can ask too, and each costs the
+/// relay's owner money.
+const MAX_OPEN: usize = 5;
 /// A question that found no connection for this long is no longer sent.
 const WANTED_FOR: u64 = 3 * 24 * 60 * 60;
 const NEVER_SENT: &str = "There was no connection for three days, so SkyMux stopped trying.";
+const NOT_FETCHED: &str = "The answer did not reach this device within a day. Ask again.";
+const OTHER_RELAY: &str = "You asked this on another SkyMux server. Ask again to send it to the \
+    one you use now.";
 
 /// Protects the file from two changes at once in this process.
 static CHANGING: Mutex<()> = Mutex::new(());
@@ -25,8 +31,8 @@ pub(crate) type QuestionId = [u8; 16];
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum State {
     Waiting,
-    /// The relay has it and works on it, with or without a connection.
-    Sent,
+    /// The relay has it since this time and works on it, with or without a connection.
+    Sent(u64),
     Answered(Answer),
     /// Holds a sentence for the reader.
     Failed(String),
@@ -34,7 +40,7 @@ pub(crate) enum State {
 
 impl State {
     pub(crate) fn is_open(&self) -> bool {
-        matches!(self, Self::Waiting | Self::Sent)
+        matches!(self, Self::Waiting | Self::Sent(_))
     }
 }
 
@@ -45,19 +51,47 @@ pub(crate) struct Question {
     /// In seconds since 1970.
     pub(crate) asked_at: u64,
     pub(crate) state: State,
+    /// The address of the relay it was meant for. The reader agreed to no other.
+    pub(crate) relay: String,
+}
+
+impl Question {
+    /// Why this is not sent to `relay` any more, if so.
+    fn why_give_up(&self, relay: &str, now: u64) -> Option<&'static str> {
+        let since = |then: u64| now.saturating_sub(then);
+        match self.state {
+            State::Waiting | State::Sent(_) if self.relay != relay => Some(OTHER_RELAY),
+            State::Waiting if since(self.asked_at) > WANTED_FOR => Some(NEVER_SENT),
+            State::Sent(at) if since(at) > KEPT_FOR.as_secs() => Some(NOT_FETCHED),
+            _ => None,
+        }
+    }
+}
+
+/// Make room for one more question, without dropping one that is still open.
+fn make_room(list: &mut Vec<Question>) {
+    while list.len() >= MAX_KEPT {
+        let Some(oldest) = list.iter().rposition(|q| !q.state.is_open()) else {
+            return;
+        };
+        list.remove(oldest);
+    }
 }
 
 /// The file, and news about it.
 #[derive(Clone)]
 pub(crate) struct Questions {
     saved: SavedPages,
+    /// The relay that this device uses now.
+    relay: Arc<str>,
     changes: Arc<watch::Sender<u64>>,
 }
 
 impl Questions {
-    pub(crate) fn new(saved: SavedPages) -> Self {
+    pub(crate) fn new(saved: SavedPages, relay: &str) -> Self {
         Self {
             saved,
+            relay: relay.into(),
             changes: Arc::default(),
         }
     }
@@ -113,21 +147,26 @@ impl Questions {
         Ok(result)
     }
 
-    pub(crate) async fn add(&self, text: String) -> io::Result<QuestionId> {
+    /// Returns `None` if too many questions wait for an answer already.
+    pub(crate) async fn add(&self, text: String) -> io::Result<Option<QuestionId>> {
         let mut id = [0; 16];
         if SystemRandom::new().fill(&mut id).is_err() {
             return Err(io::Error::other("no random numbers available"));
         }
+        let question = Question {
+            id,
+            text,
+            asked_at: now(),
+            state: State::Waiting,
+            relay: self.relay.to_string(),
+        };
         self.change(move |list| {
-            let question = Question {
-                id,
-                text,
-                asked_at: now(),
-                state: State::Waiting,
-            };
+            if list.iter().filter(|q| q.state.is_open()).count() >= MAX_OPEN {
+                return None;
+            }
+            make_room(list);
             list.insert(0, question);
-            list.truncate(MAX_KEPT);
-            id
+            Some(id)
         })
         .await
     }
@@ -146,21 +185,61 @@ impl Questions {
         self.change(move |list| list.retain(|q| q.id != id)).await
     }
 
-    /// The questions to send, after giving up on those that waited too long.
+    /// The questions to send, after giving up on those that are too old or were meant for another
+    /// relay.
     pub(crate) async fn open(&self) -> io::Result<Vec<Question>> {
-        let is_late = |q: &Question| {
-            q.state == State::Waiting && now().saturating_sub(q.asked_at) > WANTED_FOR
-        };
-        if self.list().await?.iter().any(is_late) {
-            self.change(move |list| {
-                for question in list.iter_mut().filter(|q| is_late(q)) {
-                    question.state = State::Failed(NEVER_SENT.to_string());
-                }
-            })
-            .await?;
-        }
+        let (relay, now) = (self.relay.clone(), now());
         let mut list = self.list().await?;
+        if list.iter().any(|q| q.why_give_up(&relay, now).is_some()) {
+            list = self
+                .change(move |list| {
+                    for question in list.iter_mut() {
+                        if let Some(why) = question.why_give_up(&relay, now) {
+                            question.state = State::Failed(why.to_string());
+                        }
+                    }
+                    list.clone()
+                })
+                .await?;
+        }
         list.retain(|q| q.state.is_open());
         Ok(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn question(state: State) -> Question {
+        Question {
+            id: [0; 16],
+            text: String::new(),
+            asked_at: 0,
+            state,
+            relay: "a".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_question_goes_only_to_its_own_relay_and_not_for_ever() {
+        let day = 24 * 60 * 60;
+        let why = |state, relay, now| question(state).why_give_up(relay, now);
+        assert_eq!(why(State::Waiting, "a", 2 * day), None);
+        assert_eq!(why(State::Waiting, "a", 4 * day), Some(NEVER_SENT));
+        assert_eq!(why(State::Sent(3 * day), "a", 4 * day), None);
+        assert_eq!(why(State::Sent(3 * day), "a", 5 * day), Some(NOT_FETCHED));
+        assert_eq!(why(State::Waiting, "b", 0), Some(OTHER_RELAY));
+        assert_eq!(why(State::Sent(0), "b", 0), Some(OTHER_RELAY));
+        assert_eq!(why(State::Failed(String::new()), "b", 9 * day), None);
+    }
+
+    #[test]
+    fn new_questions_push_out_only_finished_ones() {
+        let mut list = vec![question(State::Failed(String::new())); MAX_KEPT - 1];
+        list.push(question(State::Waiting));
+        make_room(&mut list);
+        assert_eq!(list.len(), MAX_KEPT - 1);
+        assert_eq!(list.last().unwrap().state, State::Waiting);
     }
 }

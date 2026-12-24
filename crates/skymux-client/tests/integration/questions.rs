@@ -234,3 +234,38 @@ async fn private_words_and_other_sites_send_nothing() {
     assert!(!device.get("/ask").await.contains("Earlier questions"));
     assert!(provider.asked.try_recv().is_err());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_never_goes_to_a_relay_it_was_not_meant_for() {
+    let mut first = Provider::start().await;
+    let mut second = Provider::start().await;
+    let config = relay(Some(first.config()));
+    let (_tmp, _, pool) = start_test_pool_with_relay("questions-first", config).await;
+    let config = relay(Some(second.config()));
+    let (_tmp, _, other) = start_test_pool_with_relay("questions-second", config).await;
+    let dir = folder("other");
+    let device = Device::start(pool, &dir, true).await;
+    let address = device.ask("Where").await;
+    first.next_question().await;
+    // The first relay has it, and holds on to the answer.
+    drop(device);
+    let device = Device::start(other, &dir, true).await;
+    let page = device.wait_for_end(&address).await;
+    assert!(page.contains("another SkyMux server"), "{page}");
+    device.ask("Here").await;
+    let (_, request) = second.next_question().await;
+    assert_eq!(request["messages"][0]["content"], "Here");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_few_questions_wait_at_once() {
+    let provider = Provider::start().await;
+    let config = relay(Some(provider.config()));
+    let (_tmp, _, pool) = start_test_pool_with_relay("questions-many", config).await;
+    let device = Device::start(pool, &folder("many"), true).await;
+    for _ in 0..5 {
+        device.ask("Why").await;
+    }
+    let page = device.press("/ask", "question=Why").await;
+    assert!(page.contains("Five questions are waiting"), "{page}");
+}

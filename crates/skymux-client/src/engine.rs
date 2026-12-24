@@ -112,7 +112,13 @@ impl Engine {
         };
         let pages = LocalPages {
             route: express_route,
-            questions: cfg.saved_pages.clone().map(Questions::new),
+            questions: cfg.saved_pages.clone().map(|saved| {
+                let relay = match &mode {
+                    Mode::Relay(pool) => &*pool.config().relay_addr,
+                    Mode::Direct(_) => "",
+                };
+                Questions::new(saved, relay)
+            }),
             saved: cfg.saved_pages,
             recent: RecentPages::default(),
             pictures: Arc::default(),

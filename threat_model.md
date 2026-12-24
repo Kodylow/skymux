@@ -356,7 +356,14 @@ questions (`skymux-relay`'s `ask`). Only what someone types on the local `/ask` 
   own, so whoever holds it can use up the day. The counts start again when the relay does. The
   spend limit in Anthropic's console is the one that always holds.
 - **Asking twice.** The device chooses a random id for each question and repeats it after a lost
-  connection, so the relay does not pay again. An answer goes only to the person who asked.
+  connection, so the relay does not pay again unless it restarted. An answer goes only to the person
+  who asked. The device sends a question only to the relay it was asked on, and gives up a day after
+  the relay got it, because the relay forgets the answer then.
+- **Other apps on a phone** can use the local page and write any `Origin`, so they can ask in the
+  person's name and at the owner's cost. At most five questions are open at once, and the relay's
+  daily limits hold. Such an app can't read or push out the person's open questions without their
+  random ids.
+- **One person** gets two of the eight places for questions being answered at once.
 - **The key** goes only to an `https` address or to this computer, and is not logged.
 - Something that looks like an email address or a card number is not sent. That is a help and not a
   guarantee: the page says who can read a question. With a sealed Express server nothing is sent.
