@@ -65,6 +65,26 @@ cargo build --release -p skymux-client --example direct_proxy
 sudo python3 eval/direct_bench.py after=target/release/examples/direct_proxy
 ```
 
+## SkyMux Home
+
+The results are in [Keep the whole home quick](home.md#what-it-gains). The test isn't in this repository,
+because it needs a virtual machine that boots a router's kernel.
+
+- Router: Linux 6.8 in QEMU without hardware help, 2 cores, on a machine with 4. Built with
+  `cargo build --profile dist -p skymux-home --target x86_64-unknown-linux-musl`, started with
+  `skymux-home run --log --ping` and three addresses behind the simulated line.
+- Modem: a plain queue of 200 ms at 200/20 Mbps, 120 ms down and 500 ms up at 150/10 and
+  400 ms down and 800 ms up on the others. The hotel line also loses 0.2% of packets.
+- Load: 4 uploads or 8 downloads from one device, with TCP Cubic. The call sends a packet every 20 ms. The
+  page opens in Chrome again and again for 21 seconds, starting 8 seconds after the load.
+- The virtual router can't carry 200 Mbps while it queues. The router set by hand reached 136 Mbps there
+  and SkyMux Home 154, so part of that row's lost speed belongs to the test.
+
+It was also tried on OpenWrt 25.12.7 with that kernel: turning it on, crashing it, turning it off, and
+one run of the DSL line, which gave 62 ms and 2.6 s. OpenWrt's own firewall didn't start on that kernel,
+so plain address translation stood in for it. Not tested: a real router, its download of packages, and
+fast lines on slow routers.
+
 ## Finding the cause of slow internet
 
 In 300 simulated homes, `skymux fix` named the slowest part correctly in 290, and named every fault and nothing else in 284. An earlier run of the same homes gave 290 and 280. It blamed nothing in the 44 homes without a fault.

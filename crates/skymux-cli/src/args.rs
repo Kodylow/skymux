@@ -495,6 +495,11 @@ pub(crate) struct DoctorArgs {
 pub(crate) struct FixArgs {
     /// A website that is slow, such as example.com
     pub(crate) website: Option<String>,
+    /// Try Boost with this relay instead of the saved one
+    #[arg(long)]
+    pub(crate) relay: Option<String>,
+    #[command(flatten)]
+    pub(crate) token: TokenArgs,
     /// Only look for the cause, and try nothing
     #[arg(long)]
     pub(crate) check_only: bool,

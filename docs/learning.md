@@ -29,7 +29,7 @@ One result looks like this, and has no other fields:
 
 It says which trial it was, how the two sides compared, and roughly how fast large downloads were. The trial says roughly how far away the relay is. There are no sites, pages, Wi-Fi names, addresses or places in it, and the relay refuses a result with anything else in it.
 
-When you run `skymux fix`, a sharing device also keeps what it found, and sends it the next time it is connected to its relay:
+When you run `skymux fix`, or **Fix slow internet** in the Android app, a sharing device also keeps what it found, and sends it the next time it is connected to its relay:
 
 ```json
 {"checkup":{"slowest":"line_loss","tried":"turn_on_boost","without":6.5,"with":3.0}}
