@@ -14,6 +14,7 @@ mod http_proxy_requests;
 mod lan_proxy_auth;
 mod nearest_relay;
 mod probes_ssrf;
+mod relay_ports;
 mod saved_pages;
 mod sealed_express;
 mod ws_relay;

@@ -138,7 +138,12 @@ impl CarrierPool {
             }
             let dial = || {
                 let relay = &candidate.relay;
-                self.dial(relay, Network::Main, relay.ports.usual(), self.packet_size())
+                self.dial(
+                    relay,
+                    Network::Main,
+                    relay.ports.usual(),
+                    self.packet_size(),
+                )
             };
             // One alone first. A relay blocks an address after a few refusals.
             let mut links = vec![dial().await.ok()?];

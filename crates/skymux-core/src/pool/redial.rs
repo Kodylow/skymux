@@ -201,7 +201,7 @@ impl CarrierPool {
             let another_port = tokio::select! {
                 res = &mut serving => return Served::broke(ended(res), None),
                 () = self.stalled[idx - 1].notified() => false,
-                () = self.ports_learned.notified(), if idx == SCOUT => true,
+                () = self.another_port(idx), if idx == SCOUT => true,
             };
             let Some(carrier) = self.carriers.read().await.get(&idx).cloned() else {
                 continue;
@@ -253,6 +253,18 @@ impl CarrierPool {
                     self.stalled[idx - 1].notify_one();
                 }
             }
+        }
+    }
+
+    /// Wait until there is another port to try and slot `idx` has a carrier to move to it.
+    async fn another_port(&self, idx: usize) {
+        self.ports_learned.notified().await;
+        loop {
+            let changed = self.carriers_changed.notified();
+            if self.carriers.read().await.contains_key(&idx) {
+                return;
+            }
+            changed.await;
         }
     }
 

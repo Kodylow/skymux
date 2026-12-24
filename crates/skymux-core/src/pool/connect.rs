@@ -136,16 +136,15 @@ impl CarrierPool {
                 handshake.await
             }
         };
-        let addrs = relay.addrs(network);
         match done {
             Ok(Ok(link)) => {
-                addrs.reached(addr);
+                relay.reached(network, addr);
                 Ok(link)
             }
             Ok(Err(e)) => {
                 // If other connections work, only this port is at fault.
                 if !answered_as_a_server(&e) && self.carriers.read().await.is_empty() {
-                    addrs.was_someone_else(addr);
+                    relay.addrs(network).was_someone_else(addr);
                 }
                 Err(e)
             }
@@ -206,7 +205,7 @@ impl CarrierPool {
         if let Some(named) = answer.headers().get(PORTS_HEADER) {
             let named = named.to_str().unwrap_or_default().split(',');
             let named = named.filter_map(|port| port.trim().parse().ok());
-            if relay.ports.learn(named) {
+            if relay.learn_ports(named) {
                 self.ports_learned.notify_one();
             }
         }

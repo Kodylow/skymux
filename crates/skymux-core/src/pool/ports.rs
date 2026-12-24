@@ -121,6 +121,11 @@ impl Ports {
         st.usual = usual.filter(|p| st.record(*p).is_some()).unwrap_or(own);
     }
 
+    /// Every port of the relay, the one in its address first.
+    pub(super) fn all(&self) -> Vec<u16> {
+        self.lock().known.iter().map(|p| p.number).collect()
+    }
+
     /// The port in the relay's address.
     pub(super) fn own(&self) -> u16 {
         self.lock().known[0].number
