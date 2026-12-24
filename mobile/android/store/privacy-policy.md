@@ -32,6 +32,8 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 
 **When you record a Wi-Fi network.** SkyMux exchanges small packets with Cloudflare and Google, checks which services answer at Cloudflare, Google and GitHub, and downloads and uploads test data at Cloudflare. Each of them sees your IP address. The recording holds the measurements, the time and, in the Android app, the airline or internet provider if SkyMux knows it. It stays on your device until you share or delete it.
 
+**When you agree to help make SkyMux faster.** This is off until you turn it on. While you browse with Boost, SkyMux then compares two sets of its own settings and tells the relay which one was faster, by how much, and roughly how far away the relay is and how fast your network is. This contains no sites, pages, Wi-Fi names, addresses or places. The relay adds the results up and does not store single ones. So that nobody can decide for everyone, it remembers who takes part and the average of their last results, only in memory, until that comparison is finished or the relay restarts. You can turn it off at any time.
+
 **When you send a problem report.** Nothing is sent unless you tap Send. The report goes to skymux.replit.app, even if you use your own server. A report contains the app version, device model, Android version, network and flight details, recent app and system log lines, the last crash, and any note you add. SkyMux removes access tokens, email addresses and IP addresses it recognises, and you can see exactly what will be sent before you send it. The SkyMux server keeps a report for up to 30 days, and never more than the 500 most recent, then deletes it.
 
 ## Sharing

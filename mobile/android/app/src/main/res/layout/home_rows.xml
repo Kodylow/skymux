@@ -51,6 +51,53 @@
             android:tint="@color/sky_ink" />
     </LinearLayout>
 
+    <LinearLayout
+        android:id="@+id/share_question"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="16dp"
+        android:background="@drawable/message"
+        android:orientation="vertical"
+        android:paddingStart="16dp"
+        android:paddingTop="16dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="4dp"
+        android:visibility="gone">
+
+        <TextView
+            style="@style/Text.Body"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/share_ask" />
+
+        <TextView
+            style="@style/Text.Small"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/share_text"
+            android:textColor="@color/sky_ink" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="-20dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/share_yes"
+                style="@style/Button.Text"
+                android:layout_width="wrap_content"
+                android:text="@string/share_yes" />
+
+            <Button
+                android:id="@+id/share_no"
+                style="@style/Button.Text"
+                android:layout_width="wrap_content"
+                android:text="@string/share_no" />
+        </LinearLayout>
+    </LinearLayout>
+
     <LinearLayout style="@style/Card">
 
         <dev.skymux.screens.RowView
