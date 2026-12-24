@@ -68,28 +68,33 @@ impl CarrierPool {
     }
 }
 
-/// The relay drops a connection it hasn't heard from for 90 seconds, and its streams with it.
-const ASLEEP: Duration = Duration::from_secs(90);
+/// The relay drops a connection it hasn't heard from for 90 seconds.
+const CONNECTIONS_LAST: Duration = Duration::from_secs(90);
+/// It keeps the streams for a minute more.
+const SESSION_LASTS: Duration = Duration::from_secs(150);
 
 impl CarrierPool {
-    /// Whether the device slept until just now, for so long that the relay gave up on it. The clock
-    /// that timers use stops during sleep, but the time of day goes on.
-    pub(super) fn slept(&self) -> bool {
-        let now = SystemTime::now();
-        let mut last = self
-            .last_awake
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let since = now.duration_since(*last).unwrap_or_default();
-        *last = now;
-        since >= ASLEEP
-    }
-
-    /// Start over after a long sleep. Trying the old connections first would cost seconds.
-    pub(super) async fn start_over(&self) {
+    /// Replace every carrier if the device slept until just now, for so long that the relay gave up
+    /// on them. Trying them first would cost seconds. The clock that timers use stops during sleep,
+    /// but the time of day goes on.
+    pub(super) async fn start_over_if_slept(&self) {
+        let slept = {
+            let mut last = self
+                .last_awake
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let now = SystemTime::now();
+            now.duration_since(std::mem::replace(&mut *last, now))
+                .unwrap_or_default()
+        };
+        if slept < CONNECTIONS_LAST {
+            return;
+        }
+        if slept >= SESSION_LASTS {
+            self.start_new_session(self.session(), "the device slept")
+                .await;
+        }
         self.record_event("woke", None, "replacing every carrier after a long sleep")
-            .await;
-        self.start_new_session(self.session(), "the device slept")
             .await;
         self.network_changed(true).await;
     }
@@ -149,6 +154,32 @@ mod tests {
 
         pool.handle_device_event(DeviceEvent::NetworkChanged).await;
         assert_eq!(pool.metrics().await.live_carriers, 0);
+        wait_until("all carriers reconnect", || {
+            accepted.load(Ordering::SeqCst) == 6
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_page_opened_after_a_long_sleep_finds_new_carriers() {
+        let (relay_addr, accepted) = counting_relay().await;
+        let mut config = crate::PoolConfig::default();
+        config.relay_addr = relay_addr;
+        config.num_carriers = 3;
+        config.optimistic_open = true;
+        let pool = CarrierPool::start_ws(config).unwrap();
+        wait_until("all carriers connect", || {
+            accepted.load(Ordering::SeqCst) == 3
+        })
+        .await;
+        let session = pool.session();
+        let _before = pool.open_stream("a.example", 443).await.unwrap();
+        *pool.last_awake.lock().unwrap() -= Duration::from_secs(600);
+
+        let _after = pool.open_stream("b.example", 443).await.unwrap();
+        // The relay has forgotten the first stream by then, so only the second goes on.
+        assert_eq!(pool.streams.count().0, 1);
+        assert_ne!(pool.session(), session);
         wait_until("all carriers reconnect", || {
             accepted.load(Ordering::SeqCst) == 6
         })

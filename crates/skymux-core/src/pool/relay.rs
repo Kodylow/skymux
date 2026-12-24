@@ -76,7 +76,8 @@ impl Relay {
         for port in self.ports.all() {
             line += &format!(" {port}");
         }
-        if let Err(error) = std::fs::write(file, line + "\n") {
+        let folder = file.parent().map_or(Ok(()), std::fs::create_dir_all);
+        if let Err(error) = folder.and_then(|()| std::fs::write(file, line + "\n")) {
             debug!(%error, "could not save where the relay is");
         }
     }

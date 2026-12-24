@@ -142,7 +142,7 @@ impl CarrierPool {
                     relay,
                     Network::Main,
                     relay.ports.usual(),
-                    self.packet_size(),
+                    self.packet_size(1),
                 )
             };
             // One alone first. A relay blocks an address after a few refusals.

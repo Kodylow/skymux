@@ -119,6 +119,7 @@ impl CarrierPool {
             extra_limit: AtomicU64::new(0),
             last_failure: LastFailure::default(),
             accepted: AtomicBool::new(false),
+            was_accepted: AtomicBool::new(false),
             activity: Arc::new(Activity::new()),
             events: Mutex::new(VecDeque::with_capacity(256)),
             ab_probes: Mutex::new(VecDeque::with_capacity(32)),

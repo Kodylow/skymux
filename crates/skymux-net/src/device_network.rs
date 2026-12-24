@@ -33,7 +33,7 @@ impl DeviceNetwork {
             return tokio::task::spawn_blocking(move || android::lookup(handle, &target)).await?;
         }
         // The name servers of the main network know public names just as well.
-        Ok(tokio::net::lookup_host(target).await?.collect())
+        crate::lookup(target.to_string()).await
     }
 
     fn bind(&self, socket: &TcpSocket, addr: SocketAddr) -> io::Result<()> {

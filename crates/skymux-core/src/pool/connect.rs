@@ -35,7 +35,7 @@ use super::addrs::Candidates;
 use super::failure::is_rejection;
 use super::link::{Link, LinkIo, Socket};
 use super::relay::{port_of, Relay};
-use super::state::{CarrierPool, SMALL_PACKET_SLOT};
+use super::state::CarrierPool;
 
 /// Read-ahead between the socket and the decoder above it. Without it, tungstenite makes one system
 /// call per 4 KiB, and rustls about one per 16 KiB record.
@@ -71,13 +71,7 @@ impl CarrierPool {
             let port = relay.ports.own();
             return self.dial(&relay, network, port, PacketSize::Full).await;
         }
-        // One carrier always uses small packets, so there is one that works wherever large ones
-        // get lost.
-        let packets = if idx == SMALL_PACKET_SLOT {
-            PacketSize::Small
-        } else {
-            self.packet_size()
-        };
+        let packets = self.packet_size(idx);
         let port = relay.ports.pick(idx);
         let dialed = self.dial(&relay, network, port, packets).await;
         match &dialed {
@@ -88,15 +82,6 @@ impl CarrierPool {
             Err(_) => relay.ports.failed(port),
         }
         dialed
-    }
-
-    /// How large packets may be on the main network.
-    pub(super) fn packet_size(&self) -> PacketSize {
-        if self.small_packets.load(Ordering::Relaxed) {
-            PacketSize::Small
-        } else {
-            PacketSize::Full
-        }
     }
 
     /// Opens a connection to `port` of `relay`.
@@ -223,7 +208,7 @@ impl CarrierPool {
     pub(super) async fn time_to(&self, relay: &Relay) -> Result<Duration> {
         let port = relay.ports.usual();
         let dialed = self
-            .dial_tcp(relay, Network::Main, port, self.packet_size())
+            .dial_tcp(relay, Network::Main, port, self.packet_size(1))
             .await?;
         let plaintext = is_plaintext_ws_url(&relay.address);
         let Some(tls_config) = self.tls_config.clone().filter(|_| !plaintext) else {
@@ -346,7 +331,7 @@ async fn look_up(
     let lookup = async {
         match through {
             Some(network) => network.lookup(&target).await,
-            None => Ok(tokio::net::lookup_host(&target).await?.collect()),
+            None => skymux_net::lookup(target).await,
         }
     };
     let found = tokio::time::timeout(LOOKUP_TIMEOUT, lookup)

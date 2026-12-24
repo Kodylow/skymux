@@ -72,9 +72,7 @@ impl CarrierPool {
                 () = self.heartbeat_wake.notified() => Wake::Early,
                 () = verdict_due => Wake::Verdict,
             };
-            if self.slept() {
-                self.start_over().await;
-            }
+            self.start_over_if_slept().await;
             if matches!(wake, Wake::Heartbeat) {
                 idle = self.config.blackhole_watchdog && !idle && !self.awaiting_pong().await;
                 heartbeat.set(self.heartbeat(idle));
@@ -130,7 +128,12 @@ impl CarrierPool {
             match stall {
                 Stall::None => answering[c.network as usize] += 1,
                 Stall::Late | Stall::Lost => stalled.push((c.clone(), stall)),
-                Stall::Dead => self.evict_stalled(&c).await,
+                Stall::Dead => {
+                    if self.may_lose_large_packets(&c).await {
+                        self.use_small_packets().await;
+                    }
+                    self.evict_stalled(&c).await;
+                }
             }
         }
         self.give_up_when_cut_off().await;
@@ -156,6 +159,9 @@ impl CarrierPool {
             self.carriers_changed.notify_waiters();
         }
         for (c, stall) in stalled {
+            if stall >= Stall::Lost && self.may_lose_large_packets(&c).await {
+                self.use_small_packets().await;
+            }
             // One quiet carrier is probably resending a lost packet, and pages can use
             // the others. When nearly all are quiet, the link moved: replace them now.
             if stall >= Stall::Lost || answering[c.network as usize] < MIN_ANSWERING {

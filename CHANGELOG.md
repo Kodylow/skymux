@@ -58,6 +58,15 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Fixed
 
+- **SkyMux connects after a sign-in page.** Some Wi-Fi gives out its own address for every site until you
+  sign in. SkyMux kept that address and never connected, until you turned it off and on.
+- **Pages load on Wi-Fi that silently drops large packets.** SkyMux said it was on, but nothing loaded.
+  It now notices and sends smaller packets there. Not on a Mac or iPhone, which don't allow it.
+- A lost name lookup no longer holds up connecting for 5 seconds, and after the first time SkyMux
+  doesn't need the lookup.
+- On computers, SkyMux notices by itself when you change network or wake the computer.
+- After a long sleep, the first page no longer fails and has to be loaded again.
+- A site whose first address is down opens through its next one.
 - On Android, SkyMux now notices at once when the phone moves between Wi-Fi and mobile data. While it was
   on, Android told it only about its own VPN, so it had to find out from connections that stopped working.
 
