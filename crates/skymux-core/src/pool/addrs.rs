@@ -119,7 +119,10 @@ impl RelayAddrs {
         }
         drop(state);
         if let Some((file, name)) = &self.file {
-            if let Err(error) = std::fs::write(file, format!("{name} {addr}\n")) {
+            let folder = file.parent().map_or(Ok(()), std::fs::create_dir_all);
+            if let Err(error) =
+                folder.and_then(|()| std::fs::write(file, format!("{name} {addr}\n")))
+            {
                 debug!(%error, "could not save the relay's address");
             }
         }
