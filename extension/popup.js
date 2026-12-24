@@ -1,12 +1,16 @@
 const $ = (id) => document.getElementById(id);
-const RUNNING_URL = "http://127.0.0.1:19840/health";
+const STATUS_URL = "http://127.0.0.1:19840/status";
 
-const isRunning = () =>
-  fetch(RUNNING_URL, { cache: "no-store", signal: AbortSignal.timeout(1000) }).then((reply) => reply.ok, () => false);
+/** What SkyMux says about itself, or null while it is off. */
+const status = () =>
+  fetch(STATUS_URL, { cache: "no-store", signal: AbortSignal.timeout(1000) }).then(
+    (reply) => (reply.ok ? reply.json() : null),
+    () => null,
+  );
 
-async function currentSite() {
+async function currentPage() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  return tab?.url?.startsWith("https://") ? new URL(tab.url).host : null;
+  return tab?.url?.startsWith("https://") ? tab : null;
 }
 
 function size(bytes) {
@@ -40,8 +44,22 @@ async function show(site, running) {
   $("data").textContent = size(today.bytes);
 }
 
-const [site, running] = await Promise.all([currentSite(), isRunning()]);
+/** Express needs a server, and a proxy that asks for no password. */
+function offerExpress(page, skymux) {
+  const { http_port: port, proxy_auth_enabled: locked } = skymux?.lan_share ?? {};
+  if (!page || skymux?.mode !== "relay" || !(skymux.healthy_carriers > 0) || !Number.isInteger(port) || locked) return;
+  $("express").hidden = false;
+  $("open-express").addEventListener("click", async () => {
+    await chrome.tabs.update(page.id, { url: `http://127.0.0.1:${port}/page?url=${encodeURIComponent(page.url)}` });
+    close();
+  });
+}
+
+const [page, skymux] = await Promise.all([currentPage(), status()]);
+const site = page && new URL(page.url).host;
+const running = skymux !== null;
 await show(site, running);
+offerExpress(page, skymux);
 chrome.storage.onChanged.addListener(() => show(site, running));
 $("on").addEventListener("change", ({ target }) => chrome.storage.local.set({ on: target.checked }));
 $("words").addEventListener("change", ({ target }) => chrome.storage.local.set({ wordsFirst: target.checked }));

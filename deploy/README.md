@@ -16,13 +16,13 @@ curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.
 
 ## Express pages
 
-With Express, the relay loads a page on the ground and sends one small version of it. You choose it one page at a time, and the relay can read those pages and no others. To turn it on, add `--express`:
+With Express, the relay loads a page on the ground and sends one small version of it. You choose it one page at a time, and the relay can read those pages and no others. A new relay offers it if the server has 1 GB of memory. To leave it out, add `--no-express`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.sh | sudo sh -s -- --express
+curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.sh | sudo sh -s -- --no-express
 ```
 
-The server needs 1 GB of memory and Linux 6.2 or later, because the relay runs a locked-in browser for pages that are blank without scripts. On an older Linux, those pages open directly. Upgrades keep Express on until you add `--no-express`.
+The memory is for a locked-in browser, which the relay runs for pages that are blank without scripts. It needs Linux 6.2 or later. On an older Linux, those pages open directly. Upgrades keep your choice. Add `--express` to turn it on later.
 
 ## Calls
 

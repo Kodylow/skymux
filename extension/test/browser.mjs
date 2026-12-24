@@ -77,13 +77,16 @@ export async function start(pages) {
   });
   await new Promise((done) => site.listen(0, "127.0.0.1", done));
 
-  const skymux = { on: true, bytes: 0, busy: false, rtt: 600 };
+  const skymux = { on: true, bytes: 0, busy: false, rtt: 600, asked: [], more: {} };
   const status = http.createServer((request, reply) => {
     if (skymux.busy) skymux.bytes += 1e6;
+    skymux.asked.push(request.url);
     reply.writeHead(skymux.on ? 200 : 503, { "content-type": "application/json" });
-    reply.end(JSON.stringify({ ok: true, bytes_rx: skymux.bytes, healthy_carriers: 1, avg_rtt_ms: skymux.rtt }));
+    reply.end(JSON.stringify({ ok: true, bytes_rx: skymux.bytes, healthy_carriers: 1, avg_rtt_ms: skymux.rtt, ...skymux.more }));
   });
   await new Promise((done, fail) => status.once("error", fail).listen(0, "127.0.0.1", done));
+
+  skymux.port = status.address().port;
 
   // A port of its own for each browser lets the tests run side by side.
   const rules = `MAP news.test:443 127.0.0.1:${site.address().port},MAP 127.0.0.1:19840 127.0.0.1:${status.address().port}`;
