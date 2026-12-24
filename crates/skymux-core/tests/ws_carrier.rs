@@ -109,6 +109,33 @@ async fn data_survives_the_wss_round_trip_in_order() {
     assert_echoes_in_order(wss_pool().await).await;
 }
 
+/// Nginx and others refuse requests with headers longer than they like.
+#[tokio::test]
+async fn a_web_server_that_refuses_long_headers_gets_short_ones() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = config(format!("ws://{}/mux", listener.local_addr().unwrap()));
+    config.auth_token = Some("a-token".to_string());
+    config.allow_insecure_ws = true;
+    tokio::spawn(async move {
+        loop {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let mut head = [0; 4096];
+            let n = tcp.peek(&mut head).await.unwrap();
+            if String::from_utf8_lossy(&head[..n]).contains("Bearer a-token\r\n") {
+                spawn_echo_relay(tcp);
+                continue;
+            }
+            tcp.read_exact(&mut head[..n]).await.unwrap();
+            tcp.write_all(b"HTTP/1.1 431 Too Large\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        }
+    });
+    let pool = CarrierPool::start_ws(config).unwrap();
+    let connected = tokio::time::timeout(Duration::from_secs(5), wait_until_connected(pool));
+    assert_echoes_in_order(connected.await.unwrap()).await;
+}
+
 #[tokio::test]
 async fn abandoned_streams_stop_counting_as_unanswered_opens() {
     let pool = ws_pool().await;

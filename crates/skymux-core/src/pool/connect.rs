@@ -8,16 +8,17 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use futures_util::stream::FuturesUnordered;
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use skymux_net::{tune_tcp_stream, DeviceNetwork, PacketSize, SendQueue};
-use skymux_proto::api::SEALED_HEADER;
+use skymux_proto::api::{tunnel_authorization, EARLY_HEADER, SEALED_HEADER};
 use skymux_proto::Network;
 use tokio::io::BufReader;
 use tokio::net::TcpStream;
@@ -26,15 +27,18 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::{HeaderValue, Uri};
+use tokio_tungstenite::tungstenite::handshake::client::Request;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode, Uri};
+use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::MaybeTlsStream;
 use zeroize::Zeroize;
 
 use crate::config::{is_plaintext_ws_url, is_ws_url, validate_ws_transport_security};
 
-use crate::ws_io::WsIo;
+use crate::ws_io::{to_io_error, WsIo};
 
 use super::addrs::Candidates;
+use super::failure::find;
 use super::state::CarrierPool;
 
 /// Read-ahead between the socket and the decoder above it. Without it, tungstenite makes one system
@@ -45,6 +49,8 @@ const TCP_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 /// Longest handshake, beyond four round trips, while other connections to the relay work.
 const LATE_HANDSHAKE: Duration = Duration::from_secs(3);
+/// Longest wait for a page's first bytes before the opening request leaves without them.
+const EARLY_PATIENCE: Duration = Duration::from_millis(50);
 /// Head start each address gets over the next one when none is known to work.
 const ADDRESS_STAGGER: Duration = Duration::from_millis(300);
 /// Head start for an address that worked last time, and the spacing of repeat SYNs.
@@ -69,6 +75,8 @@ pub(super) struct Link {
     rtt_ms: f64,
     congestion_control: String,
     send_queue: SendQueue,
+    /// Set once the relay has let this device in, as far as the transport can tell.
+    let_in: Arc<AtomicBool>,
 }
 
 enum LinkIo {
@@ -77,7 +85,7 @@ enum LinkIo {
 }
 
 impl CarrierPool {
-    pub(super) async fn dial_link(&self, idx: usize) -> Result<Link> {
+    pub(super) async fn dial_link(self: &Arc<Self>, idx: usize) -> Result<Link> {
         let network = self.network_of(idx);
         self.count_dial(network);
         let packets = self.packet_size(idx);
@@ -145,39 +153,81 @@ impl CarrierPool {
             rtt_ms: rtt_estimate(dialed.started, 2),
             congestion_control: dialed.congestion_control,
             send_queue,
+            // A relay can still refuse the certificate, but there is nothing to wait for.
+            let_in: Arc::new(AtomicBool::new(true)),
         })
     }
 
-    async fn open_ws(&self, dialed: Dialed) -> Result<Link> {
-        let mut req = self.config.relay_addr.as_str().into_client_request()?;
-        if let Some(ref token) = self.config.auth_token {
-            let mut bearer = format!("Bearer {token}");
-            let hv = HeaderValue::from_str(&bearer);
-            bearer.zeroize();
-            req.headers_mut().insert("Authorization", hv?);
-        }
-        let plaintext = is_plaintext_ws_url(&self.config.relay_addr);
-        // Dialing the socket ourselves, not through `connect_async`, is what turns Nagle off.
-        // With Nagle on, a small frame waits for the previous one to be acknowledged,
-        // so an OPEN followed by a ClientHello costs one extra round trip per page.
+    async fn open_ws(self: &Arc<Self>, dialed: Dialed) -> Result<Link> {
         let send_queue = SendQueue::of(dialed.tcp.get_ref())?;
-        let connector = self
-            .tls_config
-            .clone()
-            .map(tokio_tungstenite::Connector::Rustls);
-        let (ws, answer) =
-            tokio_tungstenite::client_async_tls_with_config(req, dialed.tcp, None, connector)
+        let uri: Uri = self.config.relay_addr.parse()?;
+        let stream = if is_plaintext_ws_url(&self.config.relay_addr) {
+            MaybeTlsStream::Plain(dialed.tcp)
+        } else {
+            let tls_config = self
+                .tls_config
+                .clone()
+                .ok_or_else(|| anyhow!("missing TLS client config"))?;
+            let host = uri.host().unwrap_or_default();
+            let tls = TlsConnector::from(tls_config)
+                .connect(skymux_net::parse_server_name(host)?, dialed.tcp)
                 .await?;
-        if answer.headers().contains_key(SEALED_HEADER) {
-            self.offers_sealed_express.send_replace(true);
-        }
+            MaybeTlsStream::Rustls(tls)
+        };
+        let has_tls = matches!(stream, MaybeTlsStream::Rustls(_));
+        // TCP and TLS 1.3 take one round trip each.
+        let rtt_ms = rtt_estimate(dialed.started, if has_tls { 2 } else { 1 });
+        let let_in = Arc::new(AtomicBool::new(false));
+        let (pool, tells) = (self.clone(), let_in.clone());
+        let open = async move |early: Vec<u8>| {
+            let request = pool.opening_request(&early).map_err(io::Error::other)?;
+            let opening = tokio_tungstenite::client_async(request, stream);
+            let opened = tokio::time::timeout(HANDSHAKE_TIMEOUT, opening)
+                .await
+                .map_err(|_| io::ErrorKind::TimedOut)?;
+            if let Err(tungstenite::Error::Http(refusal)) = &opened {
+                if !early.is_empty() && is_about_the_request(refusal.status()) {
+                    pool.sends_early.store(false, Ordering::Relaxed);
+                }
+            }
+            let (mut ws, answer) = opened.map_err(to_io_error)?;
+            if !answer.headers().contains_key(EARLY_HEADER) && !early.is_empty() {
+                ws.send(Message::Binary(early)).await.map_err(to_io_error)?;
+            }
+            tells.store(true, Ordering::Relaxed);
+            pool.relay_let_us_in(answer.headers().contains_key(SEALED_HEADER));
+            io::Result::Ok(ws)
+        };
+        // Pages can't wait for the relay's answer when there is no other way to send them.
+        let sends_early = self.sends_early.load(Ordering::Relaxed);
+        let io = if !sends_early || self.is_let_in().await {
+            WsIo::new(open(Vec::new()).await?)
+        } else {
+            let patience = Duration::from_secs_f64(rtt_ms / 1000.0 / 10.0).min(EARLY_PATIENCE);
+            WsIo::opening(patience, Box::new(|early| Box::pin(open(early))))
+        };
         Ok(Link {
-            io: LinkIo::Ws(Box::new(WsIo::new(ws))),
-            // TCP, TLS 1.3 and the HTTP upgrade take one round trip each.
-            rtt_ms: rtt_estimate(dialed.started, if plaintext { 2 } else { 3 }),
+            io: LinkIo::Ws(Box::new(io)),
+            rtt_ms,
             congestion_control: "wss-tls13".to_string(),
             send_queue,
+            let_in,
         })
+    }
+
+    /// Asks the relay to open a tunnel that begins with `early`. Sending `early` right after the
+    /// request would do too, but web servers in front of a relay may drop what comes too soon.
+    fn opening_request(&self, early: &[u8]) -> Result<Request> {
+        let mut req = self.config.relay_addr.as_str().into_client_request()?;
+        if let Some(token) = &self.config.auth_token {
+            let mut bearer = tunnel_authorization(token, early);
+            let value = HeaderValue::from_str(&bearer);
+            bearer.zeroize();
+            let mut value = value?;
+            value.set_sensitive(true);
+            req.headers_mut().insert("Authorization", value);
+        }
+        Ok(req)
     }
 
     /// Connect to `target` (`host:port`).
@@ -281,14 +331,15 @@ impl CarrierPool {
             rtt_ms,
             congestion_control,
             send_queue,
+            let_in,
         } = link;
         match io {
             LinkIo::Tls(tls) => {
-                self.run_carrier_io(idx, *tls, rtt_ms, congestion_control, send_queue)
+                self.run_carrier_io(idx, *tls, rtt_ms, congestion_control, send_queue, let_in)
                     .await
             }
             LinkIo::Ws(ws) => {
-                self.run_carrier_io(idx, *ws, rtt_ms, congestion_control, send_queue)
+                self.run_carrier_io(idx, *ws, rtt_ms, congestion_control, send_queue, let_in)
                     .await
             }
         }
@@ -298,9 +349,17 @@ impl CarrierPool {
 /// Whether `error` is an answer from a working web server, such as a refused pass or a relay that is
 /// starting. A sign-in page can't answer over TLS under the relay's name.
 fn answered_as_a_server(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| matches!(find(cause), Some(tungstenite::Error::Http(_))))
+}
+
+/// Whether a web server in front of the relay didn't like the request itself, such as its size.
+fn is_about_the_request(status: StatusCode) -> bool {
+    use StatusCode as S;
     matches!(
-        error.downcast_ref::<tungstenite::Error>(),
-        Some(tungstenite::Error::Http(_))
+        status,
+        S::BAD_REQUEST | S::PAYLOAD_TOO_LARGE | S::REQUEST_HEADER_FIELDS_TOO_LARGE
     )
 }
 

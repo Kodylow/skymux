@@ -4,6 +4,7 @@
 //! `BoostSetup.kt`, `ExpressActivity.kt`, `SkyMuxPairing.swift`, `SkyMuxExpress.swift` and
 //! `BoostService.swift`.
 
+use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD as URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -15,8 +16,31 @@ pub const TUNNEL_PATH: &str = "/mux";
 /// A header in the relay's answer when a tunnel opens: it has a sealed service for Express pages.
 /// See [`crate::express::SEALED_HOST`].
 pub const SEALED_HEADER: &str = "skymux-sealed-express";
+/// A header in the same answer: the relay has the first bytes of the tunnel from
+/// [`tunnel_authorization`]. Without it they have to be sent again.
+pub const EARLY_HEADER: &str = "skymux-early";
 /// [`Health::service`] of every relay.
 pub const RELAY_SERVICE: &str = "skymux-ws-relay";
+
+/// The `Authorization` header that opens a tunnel, with the tunnel's first bytes, which so arrive a
+/// round trip sooner. They name websites, and logs of web servers leave this header out.
+pub fn tunnel_authorization(token: &str, early: &[u8]) -> String {
+    if early.is_empty() {
+        return format!("Bearer {token}");
+    }
+    format!("Bearer {token} {}", URL_SAFE_NO_PAD.encode(early))
+}
+
+/// The token in an `Authorization` header, and the first bytes of the tunnel. They only mean
+/// something once the token has been checked.
+pub fn parse_tunnel_authorization(header: &str) -> Option<(&str, Vec<u8>)> {
+    let (scheme, rest) = header.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let (token, early) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
+    Some((token, URL_SAFE_NO_PAD.decode(early).ok()?))
+}
 
 /// Answer to `GET /health`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +122,17 @@ impl fmt::Display for ClaimError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tunnels_first_bytes_travel_with_its_token() {
+        for early in [&b""[..], b"SKM5 \xff\x00"] {
+            let header = tunnel_authorization("a-token", early);
+            let (token, got) = parse_tunnel_authorization(&header).unwrap();
+            assert_eq!((token, &got[..]), ("a-token", early));
+        }
+        assert_eq!(parse_tunnel_authorization("Basic abc"), None);
+        assert_eq!(parse_tunnel_authorization("Bearer abc not*base64"), None);
+    }
 
     #[test]
     fn the_apps_find_the_fields_they_read() {
