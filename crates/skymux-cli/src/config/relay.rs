@@ -14,8 +14,8 @@ pub(crate) fn build_relay_config(args: &RelayArgs, listen_addr: String) -> Resul
     });
     Ok(RelayConfig {
         listen_addr,
-        also_listen: args.also_listen.clone(),
-        public_ports: args.public_ports.clone(),
+        also_listen: args.ports.also_listen.clone(),
+        public_ports: args.ports.public_ports.clone(),
         egress_policy: EgressPolicy {
             allow_loopback: args.allow_loopback,
             allow_private: args.allow_private,

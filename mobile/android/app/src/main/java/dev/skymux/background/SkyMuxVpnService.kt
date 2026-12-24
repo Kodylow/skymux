@@ -13,6 +13,7 @@ import android.net.NetworkRequest
 import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import dev.skymux.engine.EngineStatus
@@ -21,6 +22,7 @@ import dev.skymux.engine.VpnRoutes
 import dev.skymux.engine.VpnState
 import dev.skymux.flight.FlightDetector
 import dev.skymux.state.AppLogBuffer
+import dev.skymux.state.AppPrefs
 import dev.skymux.state.CredentialStore
 import dev.skymux.state.EngineConfig
 import dev.skymux.state.LastTrip
@@ -43,6 +45,20 @@ class SkyMuxVpnService : VpnService() {
     private val stopping = AtomicBoolean(false)
     private val trip = TripMeter()
     private lateinit var mobileData: MobileData
+
+    /**
+     * Keeps the interface in use open until the next one exists. Otherwise the next one can get the
+     * same name before Android has noticed that the first is gone. Android then sees no change,
+     * sets up no routes, and every app that ignores the proxy is offline until SkyMux restarts.
+     */
+    private var openInterface: ParcelFileDescriptor? = null
+
+    @Synchronized
+    private fun keepOpen(next: ParcelFileDescriptor?) {
+        val last = openInterface
+        openInterface = next
+        last?.close()
+    }
 
     /**
      * Follows the best network beneath the VPN, the real cabin Wi-Fi or cellular link. The app's
@@ -188,6 +204,8 @@ class SkyMuxVpnService : VpnService() {
             return
         }
         AppLogBuffer.log("VPN", "SkyMuxBridge.start succeeded (rc=0)")
+        // The person may have answered while the engine started with the old answer.
+        SkyMuxBridge.shareLearning(AppPrefs(this).shareLearning == true)
 
         if (stopping.get()) {
             stopSkyMux(clearError = true)
@@ -223,10 +241,13 @@ class SkyMuxVpnService : VpnService() {
         }
 
         val attached = try {
-            // From here the engine owns the interface and closes it when it stops or restarts.
+            keepOpen(established.dup())
+            // The engine closes its own handle when it stops or restarts.
             SkyMuxBridge.attachTun(established.detachFd(), tunOptions())
         } catch (t: Throwable) {
             Log.e(TAG, "Could not hand the VPN interface to the engine", t)
+            // Does nothing if the engine has it already.
+            established.close()
             failAndStop("Native engine error: ${t.message ?: t.javaClass.simpleName}")
             return
         }
@@ -281,6 +302,8 @@ class SkyMuxVpnService : VpnService() {
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to stop native SkyMux engine cleanly", t)
         }
+        // The VPN lasts as long as any handle to its interface.
+        keepOpen(null)
         if (clearError) {
             VpnState.current = VpnState.State.DISCONNECTED
             VpnState.lastError = null

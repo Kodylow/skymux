@@ -37,8 +37,9 @@ impl CarrierPool {
         Ok(stream)
     }
 
-    /// The same without waiting for the destination. The receiver learns whether the relay reached
-    /// it.
+    /// The same without waiting for the destination. The receiver learns `true` once the relay reached
+    /// it, `false` if the relay says that it sent nothing there, and nothing if the stream ends in
+    /// another way.
     pub async fn start_stream(
         &self,
         host: &str,
@@ -133,6 +134,7 @@ impl CarrierPool {
         self.start_over_if_slept().await;
         self.wait_for_carrier().await?;
         let (stream, _) = self.streams.open(|id| Frame::express(id, request));
+        stream.asks();
         self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
         Ok(stream)
     }

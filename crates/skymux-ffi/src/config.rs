@@ -1,6 +1,6 @@
 use rustls::ClientConfig;
 use serde::Deserialize;
-use skymux_client::{ClientListenConfig, SavedPages};
+use skymux_client::{ClientListenConfig, LearningConfig, SavedPages};
 use skymux_core::{ExtraNetwork, PoolConfig};
 use skymux_net::{build_client_tls_config, parse_spki_pin_sha256, DeviceNetwork};
 use std::net::{IpAddr, SocketAddr};
@@ -45,6 +45,10 @@ pub(crate) struct FfiConfig {
     pub(crate) control_auth_token: Option<String>,
     #[serde(default)]
     pub(crate) saved_pages_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub(crate) lesson_file: Option<PathBuf>,
+    #[serde(default)]
+    pub(crate) share_learning: bool,
 }
 
 impl Drop for FfiConfig {
@@ -195,6 +199,11 @@ impl FfiConfig {
             control_listen: self.control_listen.take(),
             http_falls_back: true,
             saved_pages: self.saved_pages(),
+            learning: LearningConfig {
+                file: self.lesson_file.take(),
+                share: self.share_learning,
+                ..LearningConfig::default()
+            },
             control_auth_token: self
                 .control_auth_token
                 .take()

@@ -1,28 +1,40 @@
 //! Joins the website, passes and problem reports into the relay's [`App`].
 
 use crate::billing::{self, BillingService};
+use crate::learning::{Learning, Rules};
 use crate::passes::{PassGate, PassRefusal};
 use crate::reports::Reports;
 use crate::{db, downloads, web};
+use bytes::Bytes;
 use futures_util::future::BoxFuture;
+use skymux_proto::learning::Note;
 use skymux_relay::{Admission, App, Guest, HttpRequest, HttpResponse};
 use std::net::IpAddr;
 use std::sync::Arc;
+use tokio::sync::watch;
 use tracing::warn;
+
+fn is_learning_on() -> bool {
+    !std::env::var("SKYMUX_LEARNING").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"))
+}
 
 pub struct Service {
     billing: Arc<BillingService>,
     passes: PassGate,
     reports: Reports,
+    learning: Option<Arc<Learning>>,
 }
 
 impl Service {
     /// Reads `DATABASE_URL`, the Stripe keys and the support address from the environment. Works
     /// without any of them: pages load, reports stay in memory and checkout is closed.
     ///
+    /// `secret` is known to the operator only. It signs what the relay learns from devices, unless
+    /// `SKYMUX_LEARNING` is `off`.
+    ///
     /// Needs a Tokio runtime, and doesn't wait for the database, so a slow one can't keep the relay
     /// from starting. Whatever needs the database first waits for it.
-    pub fn from_env() -> Arc<Self> {
+    pub fn from_env(secret: &str) -> Arc<Self> {
         let billing = BillingService::new_from_env();
         let preparing = billing.clone();
         tokio::spawn(async move {
@@ -34,6 +46,8 @@ impl Service {
             billing,
             passes: PassGate::default(),
             reports: Reports::new(db::url_from_env()),
+            learning: is_learning_on()
+                .then(|| Learning::start(secret, db::url_from_env(), Rules::default())),
         })
     }
 
@@ -76,7 +90,7 @@ impl Service {
 
 impl App for Service {
     fn operator_only(&self, request: &HttpRequest) -> bool {
-        Reports::operator_only(request)
+        Reports::operator_only(request) || Learning::operator_only(request)
     }
 
     fn respond<'a>(&'a self, request: &'a HttpRequest) -> BoxFuture<'a, Option<HttpResponse>> {
@@ -89,6 +103,11 @@ impl App for Service {
             }
             if let Some(answer) = self.reports.respond(request).await {
                 return Some(answer);
+            }
+            if let Some(learning) = &self.learning {
+                if let Some(answer) = learning.respond(request) {
+                    return Some(answer);
+                }
             }
             // People get a page. Programs get the relay's own answer.
             web::wants_html(request).then(web::not_found)
@@ -106,5 +125,15 @@ impl App for Service {
                 Err(PassRefusal::Throttled) => Admission::Throttled,
             }
         })
+    }
+
+    fn lessons(&self) -> Option<watch::Receiver<Bytes>> {
+        Some(self.learning.as_ref()?.lessons())
+    }
+
+    fn learn(&self, person: &str, note: Note) {
+        if let Some(learning) = &self.learning {
+            learning.learn(person, &note);
+        }
     }
 }

@@ -76,7 +76,7 @@ impl CarrierPool {
         let mut rejected_waits = 0;
         loop {
             if spare.is_none() && self.network_of(idx) == Network::Main {
-                spare = self.take_prepared();
+                spare = self.take_prepared(self.packet_size(idx));
                 network.borrow_and_update();
             }
             let link = match spare.take() {
@@ -110,7 +110,7 @@ impl CarrierPool {
             let connected_at = Instant::now();
             let res = match link {
                 // The pool moved to another relay while this one was being dialed.
-                Ok(link) if !Arc::ptr_eq(&link.relay, &self.relay()) => continue,
+                Ok(link) if link.relay.name != self.relay().name => continue,
                 Ok(link) => {
                     let (relay, port) = (link.relay.clone(), link.port);
                     let Served {

@@ -3,7 +3,7 @@
 use crate::common::{free_addr, loopback_egress_policy, serve, start_test_origin};
 use skymux_core::{CarrierPool, PoolConfig, StreamEvent};
 use skymux_net::{build_client_tls_config, build_server_tls_config, generate_mtls_pki};
-use skymux_relay::{run_ws_relay, NoApp, RelayConfig};
+use skymux_relay::{run_ws_relay, NoApp, RelayConfig, SisterKey};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +12,7 @@ use tokio::task::JoinSet;
 use tokio_rustls::TlsAcceptor;
 
 const TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
+const KEY: &str = "7d1a9c3e5b8f2046a1c4e7092b6d8f35";
 
 /// HTTPS in front of the relay at `relay`, as far away as `trip`. It goes away when dropped.
 fn front(
@@ -94,6 +95,7 @@ async fn a_device_uses_the_nearest_relay_and_returns_when_it_dies() {
         let config = RelayConfig {
             listen_addr: relay.to_string(),
             egress_policy: loopback_egress_policy(),
+            sister_key: Some(SisterKey::new(KEY.into(), TOKEN).unwrap()),
             sisters: vec![home.clone(), sister.clone()],
             ..RelayConfig::default()
         };

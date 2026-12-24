@@ -16,9 +16,9 @@ use crate::activity::{Activity, Demand};
 use crate::config::{validate_ws_transport_security, PoolConfig};
 use crate::stream::StreamTable;
 
+use super::addrs::Relay;
 use super::extra::EXTRA_CARRIERS;
 use super::failure::LastFailure;
-use super::relay::Relay;
 use super::state::{random_session, CarrierPool};
 
 /// Most bytes kept in memory for sending, over all streams.
@@ -69,14 +69,14 @@ impl CarrierPool {
         let stalled = (0..config.num_carriers + EXTRA_CARRIERS)
             .map(|_| Notify::new())
             .collect();
-        let relay = Arc::new(match &config.relay_addr_file {
-            Some(file) => Relay::saved_in(file.clone(), &config.relay_addr),
+        let home = match &config.relay_addr_file {
+            Some(file) => Relay::saved_in(file, &config.relay_addr),
             None => Relay::new(&config.relay_addr),
-        });
-        relay.ports.learn(config.relay_ports.iter().copied());
+        };
+        home.ports.learn(config.relay_ports.iter().copied());
         let pool = Arc::new(Self {
-            relay: std::sync::Mutex::new(relay.clone()),
-            relays: std::sync::Mutex::new(HashMap::from([(relay.address.clone(), relay)])),
+            relay: std::sync::Mutex::new(home.clone()),
+            home,
             sisters: watch::Sender::new(Vec::new()),
             prepared: std::sync::Mutex::default(),
             config,
@@ -104,12 +104,12 @@ impl CarrierPool {
             calls_moved: AtomicBool::new(false),
             cut_off_since: Mutex::default(),
             draining: Mutex::default(),
+            ports_learned: Notify::new(),
             carriers_changed: Notify::new(),
             redial: watch::Sender::new(0),
             network_epoch: watch::Sender::new(0),
             heartbeat_wake: Notify::new(),
             stalled,
-            ports_learned: Notify::new(),
             small_packets: AtomicBool::new(false),
             last_awake: std::sync::Mutex::new(SystemTime::now()),
             demand: Demand::new(),
@@ -117,6 +117,7 @@ impl CarrierPool {
             extra_used: AtomicU64::new(0),
             extra_epoch: watch::Sender::new(0),
             extra_limit: AtomicU64::new(0),
+            lessons: watch::Sender::default(),
             last_failure: LastFailure::default(),
             accepted: AtomicBool::new(false),
             was_accepted: AtomicBool::new(false),

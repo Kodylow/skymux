@@ -1,6 +1,7 @@
 use std::io::{self, IoSlice};
 use std::time::Duration;
 
+use crate::tuning::Changes;
 use anyhow::{anyhow, Context, Result};
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,7 @@ use smallvec::SmallVec;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Names the protocol version. Change it with any incompatible change to the wire format.
-pub const PROTO_MAGIC: &[u8; 4] = b"SKM5";
+pub const PROTO_MAGIC: &[u8; 4] = b"SKM6";
 /// Frame type (1 byte), stream id (4), payload length (4) and stream offset (8).
 pub const HEADER_LEN: usize = 17;
 pub const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
@@ -28,6 +29,8 @@ const QUIET_READ_CHUNK: usize = 16 * 1024;
 const MIN_SHARED_PAYLOAD: usize = 4 * 1024;
 /// Frames that [`write_frames`] sends without allocating.
 const USUAL_BATCH: usize = 8;
+/// What a reset carries when nothing of the stream was passed on.
+const REFUSAL: &[u8] = b"refused";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -65,6 +68,13 @@ pub enum FrameType {
     Call = 20,
     /// Where a device may send its calls. See [`crate::calls::CallPath`].
     CallPath = 21,
+    /// The settings that both ends use for this session from now on, as JSON. See
+    /// [`crate::tuning::Changes`]. The highest offset counts, because frames overtake each other.
+    Tune = 22,
+    /// What the relay has learned so far, signed. See [`crate::learning::Lesson`].
+    Lesson = 23,
+    /// What a device found out, for the relay to learn from. See [`crate::learning::Note`].
+    Note = 24,
 }
 
 impl FrameType {
@@ -91,6 +101,9 @@ impl FrameType {
             19 => Ok(Self::Padding),
             20 => Ok(Self::Call),
             21 => Ok(Self::CallPath),
+            22 => Ok(Self::Tune),
+            23 => Ok(Self::Lesson),
+            24 => Ok(Self::Note),
             other => Err(anyhow!("unknown frame type: {other}")),
         }
     }
@@ -187,6 +200,15 @@ impl Frame {
         Self::new(FrameType::Rst, stream_id, Bytes::new())
     }
 
+    /// Ends a stream and promises that nothing on it ever left for its destination.
+    pub fn refusal(stream_id: u32) -> Self {
+        Self::new(FrameType::Rst, stream_id, Bytes::from_static(REFUSAL))
+    }
+
+    pub fn is_refusal(&self) -> bool {
+        self.frame_type == FrameType::Rst && self.payload == REFUSAL
+    }
+
     pub fn join(join: Join) -> Self {
         let mut buf = BytesMut::with_capacity(18);
         buf.put_slice(&join.session);
@@ -251,6 +273,15 @@ impl Frame {
         Self {
             offset: count,
             ..Self::new(FrameType::LaneStalled, lane, Bytes::new())
+        }
+    }
+
+    /// Names the settings to use after `count` changes to them.
+    pub fn tune(count: u64, changes: &Changes) -> Self {
+        let json = serde_json::to_vec(changes).expect("a map of numbers is valid JSON");
+        Self {
+            offset: count,
+            ..Self::new(FrameType::Tune, 0, json)
         }
     }
 

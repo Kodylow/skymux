@@ -89,6 +89,20 @@
         android:text="@string/update_all"
         android:visibility="gone" />
 
+    <Button
+        android:id="@+id/send_pages"
+        style="@style/Button.Quiet"
+        android:layout_marginTop="12dp"
+        android:text="@string/send_pages"
+        android:visibility="gone" />
+
+    <Button
+        android:id="@+id/receive_pages"
+        style="@style/Button.Text"
+        android:layout_marginTop="12dp"
+        android:text="@string/receive_pages"
+        android:visibility="gone" />
+
     <TextView
         android:id="@+id/later_title"
         style="@style/Text.Title"

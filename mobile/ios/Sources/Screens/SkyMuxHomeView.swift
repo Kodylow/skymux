@@ -34,6 +34,9 @@ public struct SkyMuxHomeView: View {
                 }
                 .padding(.vertical, 32)
                 VStack(spacing: 12) {
+                    if model.asksToShare {
+                        shareQuestion
+                    }
                     if model.state != .slow {
                         boostRow
                     }
@@ -42,6 +45,12 @@ public struct SkyMuxHomeView: View {
                     }
                     if model.savedPages.contains(where: { !$0.isPacked }) {
                         SkyMuxSavedPagesRow(model: model)
+                    }
+                    if let message = model.sentPagesMessage {
+                        Text(message)
+                            .font(.subheadline)
+                            .foregroundColor(SkyColor.inkMuted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if model.offersPacking {
                         SkyMuxPackRow(model: model, isOpen: $isShowingPacking)
@@ -89,6 +98,7 @@ public struct SkyMuxHomeView: View {
     }
 
     private func poll() async {
+        model.addReceivedPages()
         model.loadSavedPages()
         model.loadPackList()
         while isPolling && !Task.isCancelled {
@@ -181,6 +191,23 @@ public struct SkyMuxHomeView: View {
         }
     }
 
+    private var shareQuestion: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Help make SkyMux faster for everyone?")
+                .font(.body.weight(.semibold))
+            Text(SkyMuxSharing.text)
+                .font(.subheadline)
+                .foregroundColor(SkyColor.inkMuted)
+            HStack(spacing: 12) {
+                Button("No thanks") { model.chooseSharing(false) }
+                Button("Help") { model.chooseSharing(true) }
+            }
+            .buttonStyle(SkyMuxButtonStyle(isMain: false))
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .modifier(SkyMuxCard())
+    }
+
     private var expressRow: some View {
         Button {
             openURL(SkyMuxExpress.addressBoxURL)
@@ -229,8 +256,15 @@ private struct SkyMuxSavedPagesRow: View {
 
     var body: some View {
         DisclosureGroup(isExpanded: $isOpen) {
-            SkyMuxSavedPageList(model: model, pages: model.savedPages.filter { !$0.isPacked })
-                .padding(.top, 12)
+            VStack(alignment: .leading, spacing: 12) {
+                SkyMuxSavedPageList(model: model, pages: model.savedPages.filter { !$0.isPacked })
+                Button("Send all to another device") { model.sendPages() }
+                    .buttonStyle(SkyMuxButtonStyle(isMain: false))
+            }
+            .padding(.top, 12)
+            .sheet(isPresented: Binding(get: { model.fileToSend != nil }, set: { if !$0 { model.fileToSend = nil } })) {
+                if let file = model.fileToSend { SkyMuxSendPagesSheet(file: file) }
+            }
         } label: {
             SkyMuxRowLabel(icon: "bookmark", title: "Saved pages", subtitle: "Open without internet")
                 .foregroundColor(SkyColor.ink)

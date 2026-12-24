@@ -7,6 +7,7 @@ use crate::config::{is_loopback_ip, ClientListenConfig};
 use crate::control::{run_control_server, ControlServerState};
 use crate::device_watch::DeviceWatch;
 use crate::direct::DirectAccelerator;
+use crate::learning::keep_improving;
 use crate::mode::{Diagnostics, Mode, Proxies, Status};
 use crate::pack_list::Browser;
 use crate::packing::{keep_packed, Packer};
@@ -31,6 +32,8 @@ use tracing::{info, warn};
 
 /// Direct Mode opens a socket for every connection. Through a relay they share a few.
 const MAX_DIRECT_CONNS: usize = 512;
+/// How soon a running SkyMux notices that its owner started or stopped sharing.
+const SHARING_CHECK: Duration = Duration::from_secs(2);
 
 /// A running SkyMux. Dropping it closes every listener; connections already open carry on until
 /// they end or the runtime stops.
@@ -42,6 +45,7 @@ pub struct Engine {
     probe_timeout: Duration,
     pages: LocalPages,
     is_metered: watch::Sender<Option<bool>>,
+    shares_learning: watch::Sender<bool>,
     servers: JoinSet<()>,
 }
 
@@ -113,8 +117,11 @@ impl Engine {
             let changed = pages.list_changed.clone();
             servers.spawn(keep_packed(packer, pool.clone(), changed));
         }
+        let (shares_learning, _) = watch::channel(cfg.learning.share);
         match &mode {
             Mode::Relay(pool) => {
+                let share = shares_learning.subscribe();
+                servers.spawn(keep_improving(pool.clone(), cfg.learning, share));
                 let slots = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
                 spawn_socks(&mut servers, pool, socks, &slots, &auth);
                 if cfg.http_falls_back {
@@ -170,6 +177,7 @@ impl Engine {
             probe_timeout: cfg.probe_timeout,
             pages,
             is_metered,
+            shares_learning,
             servers,
         })
     }
@@ -230,6 +238,25 @@ impl Engine {
     pub fn set_metered(&self, is_metered: bool) {
         self.is_metered.send_replace(Some(is_metered));
         self.pack_list_changed();
+    }
+
+    /// Start or stop trying settings and sharing how they did. Better settings are used either way.
+    pub fn share_learning(&self, share: bool) {
+        self.shares_learning
+            .send_if_modified(|now| std::mem::replace(now, share) != share);
+    }
+
+    /// Ask `shares` every few seconds and do as it says. For computers, where the choice is made
+    /// in another program while this one runs.
+    pub fn follow_sharing(&mut self, shares: impl Fn() -> bool + Send + 'static) {
+        let shares_learning = self.shares_learning.clone();
+        self.servers.spawn(async move {
+            loop {
+                tokio::time::sleep(SHARING_CHECK).await;
+                let share = shares();
+                shares_learning.send_if_modified(|now| std::mem::replace(now, share) != share);
+            }
+        });
     }
 
     pub async fn device_event(&self, event: DeviceEvent) {

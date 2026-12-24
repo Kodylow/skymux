@@ -13,13 +13,14 @@ mod secret;
 mod whole_mac;
 
 use anyhow::{anyhow, Context, Result};
-use args::{Cli, Cmd, RelayArgs, SealedBridgeArgs, SealedExpressArgs};
+use args::{Choice, Cli, Cmd, RelayArgs, SealedBridgeArgs, SealedExpressArgs};
 use clap::Parser;
 use config::{build_relay_config, resolve_relay_ws_listen, DEFAULT_CERT_RELAY_LISTEN};
 use macos_proxy::handle_macos_proxy;
 use pairing::run_pair;
+use secret::resolve_secret_value;
 use skymux_net::{build_server_tls_config, generate_mtls_pki};
-use skymux_relay::{prepare_express, run_relay, run_ws_relay, TrustedProxies};
+use skymux_relay::{prepare_express, run_relay, run_ws_relay, SisterKey, TrustedProxies};
 use skymux_service::Service;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -134,10 +135,12 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
         let listen = resolve_relay_ws_listen(args.listen.clone(), std::env::var("PORT"))?;
         let mut config = build_relay_config(args, listen.clone())?;
         config.trusted_proxies = TrustedProxies::from_env()?;
-        (
-            listen,
-            run_ws_relay(prepare_express(config).await, token, Service::from_env()).await,
-        )
+        let key = resolve_secret_value(None, args.sister_key_file.clone(), "sister-key")?;
+        config.sister_key = key.map(|key| SisterKey::new(key, &token)).transpose()?;
+        (listen, {
+            let service = Service::from_env(&token);
+            run_ws_relay(prepare_express(config).await, token, service).await
+        })
     };
     match served {
         Ok(()) => Ok(()),
@@ -208,6 +211,20 @@ async fn run(cmd: Cmd) -> Result<()> {
             } else {
                 println!("No relay was saved.");
             }
+        }
+        Cmd::Share { choice } => {
+            if let Some(choice) = choice {
+                saved::set_sharing(choice == Choice::On)?;
+            }
+            println!(
+                "Sharing is {}. {}",
+                if saved::shares() { "on" } else { "off" },
+                if choice.is_some() {
+                    "A running SkyMux follows within seconds."
+                } else {
+                    "Change it with `skymux share on` or `skymux share off`."
+                }
+            );
         }
         Cmd::Keygen { out_dir, sans } => {
             let backup = back_up_pki(&out_dir)?;

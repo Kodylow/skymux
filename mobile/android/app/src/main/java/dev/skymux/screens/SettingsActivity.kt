@@ -60,6 +60,7 @@ class SettingsActivity : Page() {
         val prefs = AppPrefs(this)
         val store = CredentialStore(this)
         toggle(R.id.shake_row, R.id.shake_switch, prefs.shakeToReport) { prefs.shakeToReport = it }
+        toggle(R.id.share_row, R.id.share_switch, prefs.shareLearning == true, ::chooseSharing)
         toggle(R.id.edge_row, R.id.edge_switch, store.isEdgeEnabled(), store::setEdgeEnabled)
         findViewById<TextView>(R.id.version).text =
             getString(R.string.version, BuildConfig.VERSION_NAME)

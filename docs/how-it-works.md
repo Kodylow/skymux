@@ -30,7 +30,7 @@ There are two kinds of relay connection:
 - **WebSocket** (`wss://`), signed in with a token. It looks like ordinary HTTPS on port 443 and works behind any web host.
 - **mTLS**, signed in with certificates you generate. It needs a server where you control the port.
 
-**A relay in several places.** Every trip goes through the relay, so a far one makes good connections slower. [Several relays](../deploy/README.md#several-places) with the same key work together. Your device measures the round trip to each and uses the nearest. It measures again when the network changes, when no relay answers, and every ten minutes while in use, because a plane changes the place where its signal comes to the ground. When a website is more than 30 ms from that relay, the relay asks the others to connect too, and the first to reach the website carries the connection.
+**A relay in several places.** Every trip goes through the relay, so a far one makes good connections slower. [Several relays](../deploy/README.md#several-places) work together. Your device measures the round trip to each and uses the nearest. It measures again when the network changes, when no relay answers, and every ten minutes while in use, because a plane changes the place where its signal comes to the ground. When a website is more than 30 ms from that relay, the relay asks the others to connect too, and the first to reach the website carries the connection.
 
 ## Direct Mode
 
@@ -54,7 +54,7 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 ## What the relay can see
 
 - Website encryption runs from your browser to the site. The relay passes the encrypted data along and does not decrypt it.
-- With relays in several places, the ones that are asked to reach a site see its name too. All of them hold the same key, so run all of them yourself.
+- With relays in several places, the ones that are asked to reach a site see its name too. All of them share their keys, so run all of them yourself.
 - The relay does see each site's name and port, the timing and the amount of data. With default settings it does not log them.
 - By default it connects only to port 443 on public addresses. It refuses private networks, loopback and cloud metadata addresses.
 
@@ -94,6 +94,15 @@ On good Wi-Fi before you board, tap **Save for the flight** on an Express page, 
 - **Limits:** 100 pages, at most 4 MB each to download. The oldest is never removed for you.
 - **Load it later:** when a page can't load, you can ask for it. SkyMux loads it as soon as there is a connection and keeps it on your device. It stops trying after two weeks.
 
+### Send saved pages to a device nearby
+
+A page you saved on one device can go to another without using the plane's Wi-Fi again: from your laptop to your phone, or to the person next to you. Press **Send** on the local page of a computer, or **Send to another device** in the phone apps, and pick AirDrop, Quick Share, a cable or anything else that moves a file. The other device opens the file in SkyMux, or adds it with **Add pages**.
+
+- **What is in the file:** the pages, their addresses and when each was saved. Not why it was saved, and never the pages that SkyMux packed by itself unless you send one of them on purpose, because those show which sites you open often. Whoever gets the file can read all of it.
+- **Changed pages:** the sender could have changed a page, so SkyMux does not trust it. When you open one, the relay loads the same page itself and sends only what differs from your copy, as short references for the rest. You see the relay's version. Without a connection, SkyMux says that nobody has checked the page, and opens it only if you ask. Forms in an unchecked page do not work.
+- **Nothing is found or offered by itself:** SkyMux does not look for devices nearby and does not answer them. It shares pages, never an internet connection, so it does not extend a Wi-Fi pass to a second device.
+- **Your own copy wins:** a page that you have already is left as it is. A file holds up to 64 MB, and a device keeps up to 50 pages that nobody has checked yet.
+
 ### Pack before a flight
 
 SkyMux can keep your saved pages ready by itself. This is off until you turn on **Pack for me**, on the Express page of a computer, under **Express pages** in the Android app, or under **Pack before a flight** in the iPhone app. Turning it off, or one of the choices below, also ends a round in progress; the one or two pages that are already loading still arrive. The relay loads every page it packs, so it can read them. Each of these is a choice of its own:
@@ -109,6 +118,8 @@ Packed pages have their own limit of 100 pages and about 50 MB. When it is reach
 ## Read ahead
 
 An optional [extension for Chrome and Edge](read-ahead.md), and the browser inside the Android app, load the page you are likely to open next while you read. The browser loads it through SkyMux with its encryption intact, so the relay learns the same as for any visit: the site's name and the amount of data.
+
+On a slow connection the extension also shows a page's headings and paragraphs before its styles and scripts have arrived. It takes them from the reply the browser is receiving anyway, so nobody learns anything more.
 
 ## What is stored on your device
 

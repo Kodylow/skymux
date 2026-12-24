@@ -48,9 +48,11 @@ impl CarrierPool {
     /// bound to a network that is gone only fail after long timeouts.
     pub async fn network_changed(&self, sockets_lost: bool) {
         if sockets_lost {
-            self.forget_relay_addrs(Network::Main);
+            self.home.addrs(Network::Main).forget();
+            self.relay().addrs(Network::Main).forget();
+            self.home.ports.forget_records();
+            self.relay().ports.forget_records();
             self.drop_prepared();
-            self.forget_ports();
             self.small_packets.store(false, Ordering::Relaxed);
             self.last_failure.clear();
             self.streams.forget_rtt(Network::Main);

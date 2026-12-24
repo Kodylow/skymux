@@ -13,8 +13,8 @@ use futures_util::future::join_all;
 use skymux_proto::Network;
 use tracing::info;
 
+use super::addrs::Relay;
 use super::link::Link;
-use super::relay::Relay;
 use super::state::CarrierPool;
 
 /// Round trips compared between two relays.
@@ -28,20 +28,22 @@ const LOOK_AGAIN: Duration = Duration::from_secs(600);
 const CUT_OFF: Duration = Duration::from_secs(4);
 /// Pause before comparing again when that did not help.
 const CUT_OFF_PAUSE: Duration = Duration::from_secs(10);
+/// Longest wait for the home relay's list. Opening a tunnel takes about 2.5 s over a satellite.
+const ASK_HOME: Duration = Duration::from_secs(6);
 /// No page or transfer is under way after this long without data.
 const QUIET: Duration = Duration::from_secs(3);
 /// Relays drop a new tunnel that stays silent for 10 s.
 const PREPARED_FOR: Duration = Duration::from_secs(5);
 
 struct Candidate {
-    relay: Arc<Relay>,
+    relay: Relay,
     /// `None` where it did not answer.
     trips: Vec<Option<Duration>>,
 }
 
 struct Better {
     candidate: Candidate,
-    /// The relay in use does not answer, so nothing on it is worth waiting for.
+    /// The relay in use does not answer or was removed, so nothing on it is worth waiting for.
     urgent: bool,
 }
 
@@ -55,6 +57,7 @@ impl CarrierPool {
         let mut was_cut_off = false;
         loop {
             network.borrow_and_update();
+            sisters.borrow_and_update();
             let next = async {
                 let better = self.find_better().await?;
                 self.prepare(better).await
@@ -79,6 +82,7 @@ impl CarrierPool {
                     self.cut_off().await;
                 } => was_cut_off = true,
                 _ = network.changed() => was_cut_off = false,
+                _ = sisters.changed() => was_cut_off = false,
             }
         }
     }
@@ -98,9 +102,26 @@ impl CarrierPool {
 
     async fn find_better(&self) -> Option<Better> {
         let current = self.relay();
-        let mut relays = vec![self.relay_at(&self.config.relay_addr)];
-        relays.extend(self.sisters.borrow().iter().map(|s| self.relay_at(s)));
-        relays.sort_by_key(|relay| !Arc::ptr_eq(relay, &current));
+        let home = self.home.clone();
+        if current.name != home.name {
+            // Only the home relay says which others there are, so ask it again.
+            let dial = self.dial(
+                &home,
+                Network::Main,
+                home.ports.usual(),
+                self.packet_size(0),
+            );
+            let _ = tokio::time::timeout(ASK_HOME, dial).await;
+        }
+        let mut relays = vec![home];
+        let sisters = self.sisters.borrow().clone();
+        relays.extend(sisters.iter().map(|s| Relay::new(s)));
+        let place = relays.iter().position(|relay| relay.name == current.name);
+        let is_removed = place.is_none();
+        if let Some(place) = place {
+            relays.remove(place);
+        }
+        relays.insert(0, current);
         let mut candidates: Vec<Candidate> = relays
             .into_iter()
             .map(|relay| Candidate {
@@ -117,7 +138,7 @@ impl CarrierPool {
             }
         }
         let current = candidates.remove(0);
-        let urgent = current.trips.iter().all(Option::is_none);
+        let urgent = is_removed || current.trips.iter().all(Option::is_none);
         let best = candidates
             .into_iter()
             .filter(|c| c.trips.iter().flatten().count() * 2 > ROUNDS)
@@ -136,18 +157,14 @@ impl CarrierPool {
             if !urgent {
                 self.wait_until_unused().await;
             }
-            let dial = || {
-                let relay = &candidate.relay;
-                self.dial(
-                    relay,
-                    Network::Main,
-                    relay.ports.usual(),
-                    self.packet_size(1),
-                )
+            let relay = &candidate.relay;
+            let dial = |idx| {
+                let port = relay.ports.usual();
+                self.dial(relay, Network::Main, port, self.packet_size(idx))
             };
             // One alone first. A relay blocks an address after a few refusals.
-            let mut links = vec![dial().await.ok()?];
-            let more = join_all((1..self.config.num_carriers).map(|_| dial())).await;
+            let mut links = vec![dial(1).await.ok()?];
+            let more = join_all((2..=self.config.num_carriers).map(dial)).await;
             links.extend(more.into_iter().flatten());
             if urgent {
                 return Some((candidate, links));
@@ -174,7 +191,7 @@ impl CarrierPool {
     }
 
     async fn move_to_relay(&self, candidate: Candidate, links: Vec<Link>) {
-        info!(relay = %candidate.relay.address, "moving to a nearer relay");
+        info!(relay = %candidate.relay.name, "moving to a nearer relay");
         *self.relay.lock().unwrap_or_else(PoisonError::into_inner) = candidate.relay;
         for network in [Network::Main, Network::Extra] {
             self.streams.forget_rtt(network);

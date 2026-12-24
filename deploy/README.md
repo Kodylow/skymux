@@ -54,10 +54,16 @@ You already have a relay and want to add one. On the server you have, run:
 sudo docker exec skymux-relay add-location
 ```
 
-It prints a command for the new server and a key that the command asks for. The key gives full use of your relays, so keep it private. Paired devices stay paired and learn of the new place the next time they connect.
+It prints a command for the new server and a key that the command asks for. Whoever has the key controls your relays, so keep it private. Paired devices stay paired and learn of the new place the next time they connect.
 
 - **Add a third** the same way, from any of them. The relays tell each other about the rest, up to eight others.
-- **Remove one** by [removing the relay](#look-after-it) from its server, then restart the others with `sudo docker restart skymux-relay`. The volume holds the key, so don't leave it on a server you give up.
+- **Remove one** in this order. Give up a server or its address only after these steps, because the others would keep looking for a relay at that address.
+  1. On the server to remove, [remove the relay](#look-after-it) with its volume, which holds the key.
+  2. On one of the others, run `sudo docker exec skymux-relay new-key`. It then works alone.
+  3. Join each of the rest to that one again: run `add-location` there, and what it prints on each.
+
+  Devices that were set up with the removed relay need a new pairing code. If someone else may have got into the removed server, unpair every device too.
+- **Unpair every device** the same way, with `sudo docker exec skymux-relay new-key --unpair` in step 2. A relay that you haven't joined again keeps accepting the old devices.
 - **Keep them on the same version.** Run the install command on each.
 - **Websites may see another place.** What a far website sees is the address of the relay near it. It may show another language or ask you to confirm a sign-in.
 - **Idle connections end when a device changes relay.** It waits until no page, download or call has been active for a few seconds.
@@ -72,7 +78,7 @@ It prints a command for the new server and a key that the command asks for. The 
 | Add a server in another place | `sudo docker exec skymux-relay add-location` |
 | Upgrade | The install command again. Paired devices stay paired, and if the new version doesn't come up, the old one is put back. |
 | See what's wrong | `sudo docker logs skymux-relay` |
-| Unpair every device | `sudo docker exec skymux-relay rm /data/token && sudo docker restart skymux-relay` |
+| Unpair every device | `sudo docker exec skymux-relay new-key --unpair`. With several relays, [join the others again](#several-places). |
 | Remove it | `sudo docker rm -f skymux-relay && sudo docker volume rm skymux-relay` |
 
 The relay's secret and its certificates are in the Docker volume `skymux-relay`. Keep that volume and you keep your pairings.

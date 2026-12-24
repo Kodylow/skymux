@@ -8,6 +8,8 @@ public struct SkyMuxSavedPage: Decodable, Equatable, Identifiable {
     public let bytes: Int64
     /// Why the page is here, as in skymux.h.
     public let kind: String
+    /// The copy came from another device, and the server hasn't confirmed what is in it.
+    public let isUnchecked: Bool
 
     public var id: String { url }
 

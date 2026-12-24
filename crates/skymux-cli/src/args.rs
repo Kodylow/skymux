@@ -7,6 +7,10 @@ use skymux_relay::{
 };
 use std::path::{Path, PathBuf};
 
+mod ports;
+
+pub(crate) use ports::PortArgs;
+
 macro_rules! everyday_commands {
     () => {
         "Use SkyMux
@@ -14,6 +18,7 @@ macro_rules! everyday_commands {
   doctor          Find out why it isn't working
   record          Measure this Wi-Fi: delay, lost packets, speed and open ports
   macos-proxy     Use SkyMux for the whole Mac, and undo it
+  share           Help make SkyMux faster for everyone, or stop helping
   forget          Remove the saved relay from this computer
 
 Run your own relay
@@ -313,24 +318,8 @@ pub(crate) struct RelayArgs {
     /// Address to listen on (default: port $PORT or 8080 with a token, 8444 with certificates)
     #[arg(long, env = "SKYMUX_LISTEN")]
     pub(crate) listen: Option<String>,
-    /// Also listen here, separated by commas. Some networks block or break one port, and devices
-    /// then use the other
-    #[arg(
-        long,
-        env = "SKYMUX_ALSO_LISTEN",
-        value_name = "ADDRESSES",
-        value_delimiter = ','
-    )]
-    pub(crate) also_listen: Vec<String>,
-    /// Every port devices can reach this relay on, separated by commas, if a front end such as
-    /// Caddy listens for it
-    #[arg(
-        long,
-        env = "SKYMUX_PUBLIC_PORTS",
-        value_name = "PORTS",
-        value_delimiter = ','
-    )]
-    pub(crate) public_ports: Vec<u16>,
+    #[command(flatten)]
+    pub(crate) ports: PortArgs,
     #[command(flatten)]
     pub(crate) token: TokenArgs,
     #[command(flatten)]
@@ -377,7 +366,16 @@ pub(crate) struct RelayArgs {
         value_name = "ADDRESS"
     )]
     pub(crate) public_address: Option<String>,
-    /// Relays elsewhere that have the same token, separated by commas. Devices use the nearest one,
+    /// Read the key for relays in several places from a file. All of them have the same key and the
+    /// same token. Create it as you create a token, and never give it to a device
+    #[arg(
+        long,
+        env = "SKYMUX_SISTER_KEY_FILE",
+        help_heading = "Access",
+        conflicts_with = "ca_cert"
+    )]
+    pub(crate) sister_key_file: Option<PathBuf>,
+    /// Relays elsewhere that have the same key, separated by commas. Devices use the nearest one,
     /// and websites far from this relay are reached through the one close to them
     #[arg(
         long,
@@ -385,7 +383,7 @@ pub(crate) struct RelayArgs {
         help_heading = "Access",
         value_name = "ADDRESSES",
         value_delimiter = ',',
-        conflicts_with = "ca_cert"
+        requires = "sister_key_file"
     )]
     pub(crate) sisters: Vec<String>,
     /// Address of a sealed Express service, which loads pages that this relay can't read (test
@@ -503,6 +501,12 @@ fn parse_carriers(raw: &str) -> std::result::Result<usize, String> {
     parse_bounded_usize(raw, "--carriers", 64)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
+pub(crate) enum Choice {
+    On,
+    Off,
+}
+
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Cmd {
@@ -529,6 +533,18 @@ pub(crate) enum Cmd {
 
     /// Remove the saved relay and its token from this computer
     Forget,
+
+    /// Help make SkyMux faster for everyone
+    ///
+    /// While you browse, SkyMux then takes turns between two ways of sending, and tells the relay
+    /// which one opened pages sooner. It shares how fast your network is and how far the relay is,
+    /// in broad steps, but no sites, pages or places. Off until you turn it on. With no argument,
+    /// says what you chose.
+    Share {
+        /// Whether to share from now on
+        #[arg(value_enum)]
+        choice: Option<Choice>,
+    },
 
     /// Generate a private mTLS PKI (CA, relay cert/key, client cert/key)
     Keygen {

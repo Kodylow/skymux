@@ -36,7 +36,7 @@ pub struct PoolConfig {
     /// know it. The pool then stays with that sister, which takes only websites close to it.
     #[serde(default)]
     pub sister_of: Option<String>,
-    /// Where to keep where the relay was last reached, for a start without a name lookup.
+    /// Where to keep where the relay was last reached and its ports, for a start without a name lookup.
     #[serde(default)]
     pub relay_addr_file: Option<PathBuf>,
 }

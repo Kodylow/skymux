@@ -10,6 +10,7 @@ mod device_watch;
 pub mod direct;
 pub mod engine;
 pub mod lan_share;
+mod learning;
 pub mod mode;
 pub mod pac;
 mod pack_list;
@@ -30,6 +31,7 @@ pub use config::{
 };
 pub use engine::Engine;
 pub use lan_share::detect_lan_ipv4_candidates;
+pub use learning::{LearningConfig, Pace};
 pub use mode::{Diagnostics, Mode, Proxies, Status};
 pub use pack_list::{pack_status, remove_page, LaterPage, PackChange, PackChoices, PackStatus};
 pub use packing::{change_pack_list, pack_once, wants_packing, PackReport};
@@ -39,7 +41,7 @@ pub use probe::{
     resolve_and_validate_probe_target_with_deadline, run_ab_probe, run_ab_probe_with_policy,
     run_ab_probe_with_policy_and_deadline, validate_egress_addrs, ParsedProbeUrl, ProbeError,
 };
-pub use proxy::express::{is_page_saved, SaveError};
+pub use proxy::express::{is_page_saved, receive_pages, send_pages, ReceivedPages, SaveError};
 pub use saved::{PageKind, SavedPage, SavedPages};
 pub use skymux_core::CallFlow;
 pub use skymux_proto::calls::is_call_server_port;

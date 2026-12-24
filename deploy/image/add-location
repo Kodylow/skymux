@@ -9,8 +9,8 @@ cat <<EOF
 
        curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.sh | sudo sh -s -- --join $(cat /data/address)
 
-  3. It asks for this key. Whoever has it can use your relays, so keep it private:
+  3. It asks for this key. Whoever has it controls your relays, so keep it private:
 
-       $(cat /data/token)
+       $(cat /data/token):$(cat /data/sister-key)
 
 EOF

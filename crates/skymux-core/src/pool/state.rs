@@ -7,9 +7,11 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
+use bytes::Bytes;
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
+use skymux_net::PacketSize;
 use skymux_proto::calls::CallPath;
 use skymux_proto::Network;
 use tokio::sync::{watch, Mutex, Notify, RwLock};
@@ -24,9 +26,9 @@ use crate::metrics::{AbProbeRun, DiagnosticEvent};
 use crate::redaction::scrub_endpoint_identifiers;
 use crate::stream::StreamTable;
 
+use super::addrs::Relay;
 use super::failure::LastFailure;
 use super::link::Link;
-use super::relay::Relay;
 
 #[derive(Default)]
 pub(super) struct Calls {
@@ -39,10 +41,10 @@ pub struct CarrierPool {
     pub(super) config: PoolConfig,
     pub(super) tls_config: Option<Arc<ClientConfig>>,
     pub(super) server_name: ServerName<'static>,
-    /// The relay in use: the configured one, or a sister that is nearer.
-    pub(super) relay: std::sync::Mutex<Arc<Relay>>,
-    /// Every relay this pool has used or compared, by address.
-    pub(super) relays: std::sync::Mutex<HashMap<String, Arc<Relay>>>,
+    /// The relay that this pool was set up with.
+    pub(super) home: Relay,
+    /// The relay in use: `home`, or a sister that is nearer.
+    pub(super) relay: std::sync::Mutex<Relay>,
     /// The relays that the configured one named.
     pub(super) sisters: watch::Sender<Vec<Arc<str>>>,
     /// Tunnels to the relay in use that wait for a carrier.
@@ -79,6 +81,8 @@ pub struct CarrierPool {
     /// Carriers that stalled and were replaced, kept while their streams may still recover.
     pub(super) draining: Mutex<Vec<Arc<Carrier>>>,
     /// Signalled when carriers become usable, stall or are given up on.
+    /// Signalled when there is another port to try.
+    pub(super) ports_learned: Notify,
     pub(super) carriers_changed: Notify,
     /// Bumped to cut reconnect waits short.
     pub(super) redial: watch::Sender<u64>,
@@ -88,8 +92,6 @@ pub struct CarrierPool {
     pub(super) heartbeat_wake: Notify,
     /// Signalled per carrier slot when its carrier goes quiet for too long.
     pub(super) stalled: Vec<Notify>,
-    /// Signalled when there is another port to try.
-    pub(super) ports_learned: Notify,
     /// The main network loses large packets, so new connections stay below that size.
     pub(super) small_packets: AtomicBool,
     /// When the watchdog last looked at the time of day, which goes on while the device sleeps.
@@ -102,6 +104,8 @@ pub struct CarrierPool {
     pub(super) extra_epoch: watch::Sender<u64>,
     /// Where `extra_used` turns the extra network off.
     pub(super) extra_limit: AtomicU64,
+    /// The newest one from the relay. Empty before the first.
+    pub(super) lessons: watch::Sender<Bytes>,
     pub(super) last_failure: LastFailure,
     /// The relay has answered a ping since the pool started or the network changed.
     pub(super) accepted: AtomicBool,
@@ -128,59 +132,32 @@ impl CarrierPool {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(super) fn relay(&self) -> Arc<Relay> {
+    pub(super) fn relay(&self) -> Relay {
         self.relay
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
-    pub(super) fn relay_at(&self, address: &str) -> Arc<Relay> {
-        let mut relays = self
-            .relays
+    /// A tunnel that was opened ahead with packets of this size.
+    pub(super) fn take_prepared(&self, packets: PacketSize) -> Option<Link> {
+        let mut prepared = self
+            .prepared
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        relays
-            .entry(address.to_string())
-            .or_insert_with(|| Arc::new(Relay::new(address)))
-            .clone()
-    }
-
-    /// Forgets which ports worked, because the device is on another network.
-    pub(super) fn forget_ports(&self) {
-        let relays = self
-            .relays
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for relay in relays.values() {
-            relay.ports.forget_records();
-        }
-    }
-
-    /// Looks up every relay again next time on `network`.
-    pub(super) fn forget_relay_addrs(&self, network: Network) {
-        let relays = self
-            .relays
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for relay in relays.values() {
-            relay.addrs(network).forget();
-        }
-    }
-
-    pub(super) fn take_prepared(&self) -> Option<Link> {
-        self.prepared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pop()
+        let which = prepared.iter().position(|link| link.packets == packets)?;
+        Some(prepared.swap_remove(which))
     }
 
     pub(super) fn drop_prepared(&self) {
-        while self.take_prepared().is_some() {}
+        self.prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 
-    /// The relay in use has no session `lost`, or must have forgotten it by now. Nobody knows what
-    /// became of its streams, so they end here too.
+    /// The relay forgot `lost`, or must have by now. Nobody knows what became of its streams, so they
+    /// end here too.
     pub(super) async fn start_new_session(&self, lost: [u8; 16], why: &str) {
         let Ok(new) = random_session() else { return };
         {
@@ -197,6 +174,7 @@ impl CarrierPool {
         }
         self.streams.reset_all();
         self.streams.outbox.repeat_call();
+        self.streams.outbox.repeat_tuning();
         self.record_event("session_lost", None, why).await;
     }
 

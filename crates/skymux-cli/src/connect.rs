@@ -79,6 +79,7 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
                 let pool = CarrierPool::start(pool_config(&args, address.clone(), None), tls)?;
                 let mut engine = Engine::start(pool.clone(), listen).await?;
                 engine.watch_device();
+                engine.follow_sharing(saved::shares);
                 use_extra_network(&args, &pool).await;
                 let announce = async {
                     println!("Connecting to {address}…");
@@ -264,6 +265,7 @@ async fn run_token_relay(
     let pool = CarrierPool::start_ws(pool_config(args, url.ws_url(), Some(token.clone())))?;
     let mut engine = Engine::start(pool.clone(), listen).await?;
     engine.watch_device();
+    engine.follow_sharing(saved::shares);
     use_extra_network(args, &pool).await;
     tokio::select! {
         err = engine.stopped() => Err(err),

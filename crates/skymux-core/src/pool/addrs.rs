@@ -6,13 +6,91 @@
 //! because the system may repeat the lie from its cache.
 
 use std::net::SocketAddr;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use skymux_proto::Network;
 use tokio::time::Instant;
+use tracing::debug;
+
+use super::ports::{port_of, Ports};
 
 /// How long an address where something else answered is avoided.
 const AVOID_FOR: Duration = Duration::from_secs(60);
+
+/// One relay, and what is known about reaching it.
+#[derive(Clone)]
+pub(super) struct Relay {
+    /// As configured, or as the configured relay named it.
+    pub(super) name: Arc<str>,
+    /// One for each network.
+    addrs: [Arc<RelayAddrs>; 2],
+    pub(super) ports: Arc<Ports>,
+    /// Keeps where the relay was last reached, and its ports, for the next start.
+    file: Option<Arc<Path>>,
+}
+
+impl Relay {
+    pub(super) fn new(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            addrs: Default::default(),
+            ports: Arc::new(Ports::new(port_of(name))),
+            file: None,
+        }
+    }
+
+    /// Starts from what an earlier run kept in `file`, if that was the same relay.
+    pub(super) fn saved_in(file: &Path, name: &str) -> Self {
+        let mut relay = Self::new(name);
+        let saved = std::fs::read_to_string(file).unwrap_or_default();
+        let mut saved = saved.split_whitespace();
+        if saved.next() == Some(name) {
+            let last_good = saved.next().and_then(|addr| addr.parse().ok());
+            relay.addrs[Network::Main as usize] = RelayAddrs::starting_from(last_good).into();
+            relay
+                .ports
+                .learn(saved.filter_map(|port| port.parse().ok()));
+        }
+        relay.file = Some(file.into());
+        relay
+    }
+
+    /// The relay proved itself at `addr`.
+    pub(super) fn reached(&self, network: Network, addr: SocketAddr) {
+        if self.addrs(network).reached(addr) && network == Network::Main {
+            self.save();
+        }
+    }
+
+    /// The relay can be reached on these ports too. Returns whether that is news.
+    pub(super) fn learn_ports(&self, ports: impl IntoIterator<Item = u16>) -> bool {
+        let is_news = self.ports.learn(ports);
+        if is_news {
+            self.save();
+        }
+        is_news
+    }
+
+    fn save(&self) {
+        let (Some(file), Some(addr)) = (&self.file, self.addrs(Network::Main).last_good()) else {
+            return;
+        };
+        let mut line = format!("{} {addr}", self.name);
+        for port in self.ports.all() {
+            line += &format!(" {port}");
+        }
+        let folder = file.parent().map_or(Ok(()), std::fs::create_dir_all);
+        if let Err(error) = folder.and_then(|()| std::fs::write(file, line + "\n")) {
+            debug!(%error, "could not save where the relay is");
+        }
+    }
+
+    pub(super) fn addrs(&self, network: Network) -> &RelayAddrs {
+        &self.addrs[network as usize]
+    }
+}
 
 /// The relay's addresses on one network, remembered between dials.
 #[derive(Default)]
@@ -46,7 +124,7 @@ pub(super) enum Candidates {
 
 impl RelayAddrs {
     /// Starts from the address where an earlier run reached the relay.
-    pub(super) fn starting_from(last_good: Option<SocketAddr>) -> Self {
+    fn starting_from(last_good: Option<SocketAddr>) -> Self {
         Self {
             state: Mutex::new(State {
                 last_good,
@@ -96,7 +174,7 @@ impl RelayAddrs {
     }
 
     /// The relay proved itself at `addr`. Returns whether it last did so elsewhere.
-    pub(super) fn reached(&self, addr: SocketAddr) -> bool {
+    fn reached(&self, addr: SocketAddr) -> bool {
         let mut state = self.lock();
         match state.current.iter().position(|a| *a == addr) {
             Some(pos) => state.current[..=pos].rotate_right(1),
@@ -108,7 +186,7 @@ impl RelayAddrs {
     }
 
     /// Where the relay last proved itself, on any network.
-    pub(super) fn last_good(&self) -> Option<SocketAddr> {
+    fn last_good(&self) -> Option<SocketAddr> {
         self.lock().last_good
     }
 
@@ -172,5 +250,23 @@ mod tests {
         addrs.found(vec![only]);
         addrs.was_someone_else(only);
         assert_eq!(addrs.found(vec![only]), [only]);
+    }
+
+    #[test]
+    fn what_was_saved_is_only_for_the_same_relay() {
+        let file = std::env::temp_dir().join(format!("skymux-relay-{}", std::process::id()));
+        let saved = |name: &str| {
+            let relay = Relay::saved_in(&file, name);
+            (relay.addrs(Network::Main).last_good(), relay.ports.all())
+        };
+        let at = addr("[2001:db8::1]:443");
+        let relay = Relay::saved_in(&file, "a.example:443");
+        relay.reached(Network::Main, at);
+        relay.learn_ports([443, 8444]);
+        assert_eq!(saved("a.example:443"), (Some(at), vec![443, 8444]));
+        assert_eq!(saved("b.example:443"), (None, vec![443]));
+        std::fs::write(&file, "a.example:443 nonsense more").unwrap();
+        assert_eq!(saved("a.example:443"), (None, vec![443]));
+        let _ = std::fs::remove_file(&file);
     }
 }

@@ -44,3 +44,4 @@ libc = "0.2"
 
 [dev-dependencies]
 bytes.workspace = true
+futures-util.workspace = true

@@ -128,6 +128,9 @@ impl CarrierPool {
                             self.use_call_path(path).await;
                         }
                     }
+                    FrameType::Lesson => {
+                        self.lessons.send_replace(frame.payload);
+                    }
                     FrameType::SessionLost => {
                         self.start_new_session(join.session, "the relay restarted")
                             .await;
@@ -203,6 +206,11 @@ impl CarrierPool {
                         }
                     }
                     FrameType::Rst => {
+                        if frame.is_refusal() {
+                            if let Some(stream) = self.streams.get(frame.stream_id) {
+                                stream.set_opened(false);
+                            }
+                        }
                         self.streams.reset(frame.stream_id);
                         let waiting = c_rd.edge_requests.lock().await.remove(&frame.stream_id);
                         if let Some(waiting) = waiting {

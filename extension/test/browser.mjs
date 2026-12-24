@@ -1,7 +1,7 @@
 // Starts Chromium with the extension, a small https site and a stand-in for SkyMux's status page.
 // Playwright can't be used here: it turns off loading pages ahead.
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -57,6 +57,10 @@ export async function start(pages) {
   execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
     "-subj", "/CN=news.test", "-addext", "subjectAltName=DNS:news.test", "-keyout", key, "-out", cert], { stdio: "ignore" });
 
+  // Trusting this one key, unlike ignoring all certificate errors, leaves the browser's cache on.
+  const publicKey = createPublicKey(readFileSync(cert)).export({ type: "spki", format: "der" });
+  const trusted = createHash("sha256").update(publicKey).digest("base64");
+
   /** Every request the site got: { path, early }. */
   const requests = [];
   const site = https.createServer({ key: readFileSync(key), cert: readFileSync(cert) }, async (request, reply) => {
@@ -66,16 +70,17 @@ export async function start(pages) {
     const page = pages[pathname];
     skymux.bytes += (page?.body ?? page ?? "").length;
     if (page?.wait) await sleep(page.wait);
-    reply.writeHead(page ? 200 : 404, { "content-type": "text/html; charset=utf-8", ...page?.headers });
+    const type = pathname.endsWith(".webm") ? "video/webm" : "text/html; charset=utf-8";
+    reply.writeHead(page ? 200 : 404, { "content-type": type, ...page?.headers });
     reply.end(page?.body ?? page ?? "");
   });
   await new Promise((done) => site.listen(0, "127.0.0.1", done));
 
-  const skymux = { on: true, bytes: 0, busy: false };
+  const skymux = { on: true, bytes: 0, busy: false, rtt: 600 };
   const status = http.createServer((request, reply) => {
     if (skymux.busy) skymux.bytes += 1e6;
     reply.writeHead(skymux.on ? 200 : 503, { "content-type": "application/json" });
-    reply.end(JSON.stringify({ ok: true, bytes_rx: skymux.bytes, healthy_carriers: 1 }));
+    reply.end(JSON.stringify({ ok: true, bytes_rx: skymux.bytes, healthy_carriers: 1, avg_rtt_ms: skymux.rtt }));
   });
   await new Promise((done, fail) => status.once("error", fail).listen(0, "127.0.0.1", done));
 
@@ -83,7 +88,7 @@ export async function start(pages) {
   const rules = `MAP news.test:443 127.0.0.1:${site.address().port},MAP 127.0.0.1:19840 127.0.0.1:${status.address().port}`;
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/_proxy$/i.test(name)));
   const chrome = spawn(chromePath(), ["--headless=new", "--no-sandbox", "--no-first-run", "--window-size=1000,800",
-    "--ignore-certificate-errors", `--host-resolver-rules=${rules}`,
+    `--ignore-certificate-errors-spki-list=${trusted}`, `--host-resolver-rules=${rules}`,
     `--user-data-dir=${join(dir, "profile")}`, `--load-extension=${FOLDER}`, "--remote-debugging-port=0", "about:blank"],
     { stdio: "ignore", detached: true, env });
   const portFile = join(dir, "profile", "DevToolsActivePort");
@@ -112,6 +117,13 @@ export async function start(pages) {
     early: () => requests.filter((request) => request.early).map((request) => request.path),
     open: (path) => evaluate(`void setTimeout(() => (location.href = ${JSON.stringify(SITE + path)}))`),
     click: (selector) => evaluate(`void setTimeout(() => document.querySelector(${JSON.stringify(selector)}).click())`),
+    /** A real press, unlike `click`. */
+    async press(selector) {
+      const [x, y] = await evaluate(`(({ x, y, width, height }) => [x + width / 2, y + height / 2])(document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect())`);
+      const session = await connect((target) => target.type === "page");
+      for (const type of ["mousePressed", "mouseReleased"]) await session.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      session.socket.close();
+    },
     totals: () => inWorker("chrome.storage.local.get('totals').then(({ totals }) => totals)"),
     async stop() {
       try {

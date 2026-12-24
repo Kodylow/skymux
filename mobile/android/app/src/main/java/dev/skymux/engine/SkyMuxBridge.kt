@@ -35,6 +35,12 @@ object SkyMuxBridge {
      */
     external fun useExtraNetwork(optionsJson: String?): Int
 
+    /** Starts or stops trying settings and sharing how they did, in the running engine. */
+    external fun shareLearning(share: Boolean)
+
+    /** Where the engine keeps what the server found to work best. Android leaves it out of backups. */
+    fun lessonFile(context: Context): String = File(context.noBackupFilesDir, "lesson").path
+
     /**
      * Saves the page at [url] for the flight, or loads what changed in it. Returns one of the
      * `SKYMUX_SAVE_*` values in skymux.h, where 0 is success. Needs Boost on. Blocks for seconds
@@ -48,6 +54,15 @@ object SkyMuxBridge {
     /** 1 when the page opens from this phone, 0 when it is not saved. */
     external fun isPageSaved(dir: String, url: String): Int
     external fun removeSavedPage(dir: String, url: String): Int
+
+    /**
+     * Writes the page at [url], or all that someone asked for if it is null, to the file [path] for another device.
+     * Returns 0 on success. This and the next one need no engine.
+     */
+    external fun sendPages(dir: String, url: String?, path: String): Int
+
+    /** Keeps the pages in the file [path]. The answer is described at `skymux_receive_pages` in skymux.h. */
+    external fun receivePages(dir: String, path: String): String?
 
     /** What SkyMux packs by itself in the folder [dir]. This and the next one need no engine. */
     external fun packJson(dir: String): String?

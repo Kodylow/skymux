@@ -10,6 +10,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::http::Uri;
+
+use crate::config::{is_plaintext_ws_url, is_ws_url};
 
 /// The slot that tries another port. It is one of those that dial first, so a network that blocks
 /// the usual port costs no wait either.
@@ -233,6 +236,16 @@ impl State {
             self.usual = best.number;
         }
     }
+}
+
+/// The port in a relay's address.
+pub(super) fn port_of(relay: &str) -> u16 {
+    if is_ws_url(relay) {
+        let own = relay.parse::<Uri>().ok().and_then(|uri| uri.port_u16());
+        return own.unwrap_or(if is_plaintext_ws_url(relay) { 80 } else { 443 });
+    }
+    let port = relay.rsplit_once(':').and_then(|(_, p)| p.parse().ok());
+    port.unwrap_or(443)
 }
 
 #[cfg(test)]
