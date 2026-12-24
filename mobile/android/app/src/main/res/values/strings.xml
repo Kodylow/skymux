@@ -194,7 +194,7 @@
     <string name="direct_not_a_site">Type a site\'s name, such as example.com.</string>
     <string name="direct_open">Open %1$s without Boost</string>
     <string name="direct_ask">Open %1$s without Boost?</string>
-    <string name="direct_ask_text">Some sites turn away visitors who come through a server. Without Boost, %1$s sees your phone\'s own internet address, as it does when SkyMux is off. It may load more slowly.</string>
+    <string name="direct_ask_text">Some sites turn away visitors who come through a server. Without Boost, %1$s and every site whose name ends in .%1$s see your phone\'s own internet address, as they do when SkyMux is off. They may load more slowly.</string>
     <string name="direct_accept">Open without Boost</string>
     <string name="direct_remove">Use Boost for %1$s again?</string>
     <string name="direct_remove_accept">Use Boost</string>

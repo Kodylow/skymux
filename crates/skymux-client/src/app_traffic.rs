@@ -4,7 +4,7 @@ use crate::app_stream::AppStream;
 use crate::direct::DirectAccelerator;
 use crate::direct_sites::DirectSites;
 use crate::pac::SIGN_IN_HOSTS;
-use crate::proxy::{HttpClient, PlainRequest, Route};
+use crate::proxy::{HttpClient, OneRequest, PlainRequest, Route};
 use anyhow::{anyhow, Result};
 use skymux_core::{CallFlow, CarrierPool, MuxStream};
 use skymux_net::EgressPolicy;
@@ -175,14 +175,16 @@ impl AppTraffic {
 pub(crate) enum AppConn {
     Relayed(MuxStream),
     Direct(TcpStream),
+    /// The same because the person chose this site. It ends when they change their mind.
+    Chosen(TcpStream),
 }
 
 impl Route for AppTraffic {
     type Conn = AppConn;
 
     async fn dial(self: &Arc<Self>, host: &str, port: u16) -> Result<AppConn> {
-        if self.chosen.contains(host) {
-            return Ok(AppConn::Direct(self.direct.dial(host, port).await?));
+        if self.relay.is_some() && self.chosen.contains(host) {
+            return Ok(AppConn::Chosen(self.direct.dial(host, port).await?));
         }
         if let Some(pool) = self.relay.as_ref().filter(|_| !self.falls_back) {
             return Ok(AppConn::Relayed(pool.dial(host, port).await?));
@@ -230,14 +232,15 @@ impl Route for AppTraffic {
                 result
             }
             (AppConn::Direct(site), _) => {
-                let was_chosen = self.relay.is_some() && self.chosen.contains(host);
-                tokio::select! {
-                    result = self.direct.clone().tunnel(app, early, site, host, port) => result,
-                    () = self.chosen.until(host, false), if was_chosen => {
-                        Err(anyhow!("now goes through the relay"))
-                    }
-                }
+                self.direct
+                    .clone()
+                    .tunnel(app, early, site, host, port)
+                    .await
             }
+            (AppConn::Chosen(site), _) => tokio::select! {
+                result = self.direct.clone().tunnel(app, early, site, host, port) => result,
+                () = self.chosen.until(host, false) => Err(anyhow!("now goes through the relay")),
+            },
             (AppConn::Relayed(_), None) => unreachable!("only a relay opens relayed connections"),
         }
     }
@@ -252,14 +255,11 @@ impl Route for AppTraffic {
             (AppConn::Relayed(stream), Some(pool)) => {
                 pool.clone().plain_http(client, request, stream).await
             }
-            // The app's next request may be for a site that belongs on the relay, so this connection
-            // carries only one.
-            (AppConn::Direct(site), _) if !self.falls_back => {
+            // The app's next request may be for a site that belongs on the relay.
+            (AppConn::Chosen(site), _) => {
                 let (host, port) = (request.host.clone(), request.port);
-                let mut first = request.head(true).into_bytes();
-                let (app, early) = client.into_parts()?;
-                first.extend_from_slice(&early);
-                self.tunnel(app, first, AppConn::Direct(site), &host, port)
+                let (head, app) = OneRequest::new(client, request);
+                self.tunnel(app, head, AppConn::Chosen(site), &host, port)
                     .await
             }
             (AppConn::Direct(site), _) => {
@@ -393,6 +393,66 @@ mod tests {
         if let Ok(reply) = tokio::time::timeout(Duration::from_secs(1), alone).await {
             assert!(!reply.contains("204"), "{reply}");
         }
+    }
+
+    /// What a chosen site gets when an app sends `first` for it, then `later`. The site answers
+    /// `answer` in between, and keeps the connection although it was asked to close it.
+    async fn site_gets(first: &str, answer: &str, later: &str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = listener.local_addr().unwrap();
+        let direct = Arc::new(DirectAccelerator::new().allow_loopback());
+        let sites = Arc::new(DirectSites::new(&["127.0.0.1"]).unwrap());
+        let traffic = AppTraffic::new(Some(dead_relay().await), direct);
+        let traffic = Arc::new(traffic.with_direct_sites(sites).only_chosen_go_direct());
+
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut app = TcpStream::connect(proxy.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (proxy_side, _) = proxy.accept().await.unwrap();
+        tokio::spawn(handle_http(
+            proxy_side,
+            traffic,
+            None,
+            LocalPages::default(),
+        ));
+        let first = first.replace("SITE", &format!("http://{site}"));
+        app.write_all(first.as_bytes()).await.unwrap();
+        let (mut conn, _) = listener.accept().await.unwrap();
+        let mut got = vec![0; 4096];
+        let n = conn.read(&mut got).await.unwrap();
+        got.truncate(n);
+        conn.write_all(answer.as_bytes()).await.unwrap();
+        let mut reply = vec![0; answer.len()];
+        app.read_exact(&mut reply).await.unwrap();
+        assert_eq!(reply, answer.as_bytes());
+
+        app.write_all(later.as_bytes()).await.unwrap();
+        app.shutdown().await.unwrap();
+        conn.read_to_end(&mut got).await.unwrap();
+        String::from_utf8(got).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_site_that_keeps_the_connection_gets_no_request_for_another() {
+        let other = "GET http://other.example/account HTTP/1.1\r\nCookie: secret=1\r\n\r\n";
+        let kept = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        let upgrade = "GET SITE/ HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n";
+        for first in [
+            "GET SITE/ HTTP/1.1\r\n\r\n",
+            "POST SITE/ HTTP/1.1\r\nContent-Length: 2\r\n\r\nhi",
+            "POST SITE/ HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n",
+            upgrade,
+        ] {
+            let got = site_gets(first, kept, other).await;
+            assert!(!got.contains("secret"), "{got}");
+            // The same when the app doesn't wait for the answer.
+            let got = site_gets(&format!("{first}{other}"), kept, "").await;
+            assert!(!got.contains("secret"), "{got}");
+        }
+        let agreed = "HTTP/1.1 101 Switching Protocols\r\n\r\n";
+        let got = site_gets(upgrade, agreed, "more").await;
+        assert!(got.ends_with("\r\n\r\nmore"), "{got}");
     }
 
     #[tokio::test]

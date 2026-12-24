@@ -3,7 +3,7 @@
 use super::accelerator::DirectAccelerator;
 use crate::app_stream::AppStream;
 use crate::proxy::http::dial;
-use crate::proxy::{read_proxy_head, Body, HttpClient, PlainRequest, Route};
+use crate::proxy::{read_proxy_head, HttpClient, OneRequest, PlainRequest, Route};
 use anyhow::Result;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -46,6 +46,11 @@ impl Route for DirectAccelerator {
         mut conn: TcpStream,
     ) -> Result<()> {
         loop {
+            if request.length().is_none() {
+                let (host, port) = (request.host.clone(), request.port);
+                let (head, app) = OneRequest::new(client, request);
+                return self.tunnel(app, head, conn, &host, port).await;
+            }
             let (site_rd, mut site_wr) = conn.into_split();
             let next = {
                 let responses = pump(site_rd, &mut client.writer, &self.bytes_rx);
@@ -54,11 +59,11 @@ impl Route for DirectAccelerator {
                     res = &mut responses => return Ok(res?),
                     next = forward_requests(&mut client.reader, &mut site_wr, request, &self.bytes_tx) => next?,
                 };
-                let Some(other_host) = next else {
+                let Some(next) = next else {
                     site_wr.shutdown().await?;
                     return Ok(responses.await?);
                 };
-                other_host
+                next
             };
             conn = dial(&self, &mut client, &next.host, next.port).await?;
             request = next;
@@ -87,8 +92,8 @@ async fn pump(
     }
 }
 
-/// Send plain-HTTP requests to one server until the client finishes (`None`) or asks for a
-/// different server. A client that waited for its response before sending that request has
+/// Send plain-HTTP requests to one server until the client finishes (`None`) or sends one that needs
+/// a connection of its own, mostly because it is for a different server. A client that waited for its response before sending that request has
 /// nothing left to receive from the old connection, so the caller can drop it. If the request
 /// was pipelined instead, this returns `None`: earlier responses still arrive, and the client
 /// retries the rest.
@@ -98,22 +103,14 @@ async fn forward_requests(
     mut request: PlainRequest,
     sent: &AtomicU64,
 ) -> Result<Option<PlainRequest>> {
-    loop {
+    while let Some(len) = request.length() {
         let head = request.head(false);
         upstream.write_all(head.as_bytes()).await?;
         sent.fetch_add(head.len() as u64, Ordering::Relaxed);
-        match request.body {
-            Body::Length(len) => {
-                let copied = tokio::io::copy(&mut (&mut *reader).take(len), upstream).await?;
-                sent.fetch_add(copied, Ordering::Relaxed);
-                if copied < len {
-                    return Ok(None);
-                }
-            }
-            Body::UntilClose => {
-                pump(reader, upstream, sent).await?;
-                return Ok(None);
-            }
+        let copied = tokio::io::copy(&mut (&mut *reader).take(len), upstream).await?;
+        sent.fetch_add(copied, Ordering::Relaxed);
+        if copied < len {
+            return Ok(None);
         }
         let pipelined = !reader.buffer().is_empty();
         // Idle between requests for as long as either side likes.
@@ -124,9 +121,11 @@ async fn forward_requests(
             return Ok(None);
         };
         let next = PlainRequest::parse(&line, &headers)?;
-        if (&next.host, next.port) != (&request.host, request.port) {
+        let same_server = (&next.host, next.port) == (&request.host, request.port);
+        if !same_server || next.length().is_none() {
             return Ok((!pipelined).then_some(next));
         }
         request = next;
     }
+    Ok(Some(request))
 }

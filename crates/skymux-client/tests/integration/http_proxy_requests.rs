@@ -49,3 +49,39 @@ async fn bytes_sent_with_the_request_head_are_not_lost() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_site_that_keeps_the_connection_gets_no_request_for_another() {
+    let (_tmp, pool) = start_test_pool("one-request", loopback_egress_policy()).await;
+    let http_addr = free_addr().await;
+    let listen = ClientListenConfig {
+        socks_listen: free_addr().await.to_string(),
+        http_listen: http_addr.to_string(),
+        accel_listen: None,
+        control_listen: None,
+        ..ClientListenConfig::default()
+    };
+    start_engine(pool, listen).await;
+
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = origin.local_addr().unwrap();
+    let mut client = TcpStream::connect(http_addr).await.unwrap();
+    let first = format!("GET http://{addr}/ HTTP/1.1\r\n\r\n");
+    client.write_all(first.as_bytes()).await.unwrap();
+    let (mut site, _) = origin.accept().await.unwrap();
+    let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    site.write_all(answer).await.unwrap();
+    client.read_exact(&mut [0; 38]).await.unwrap();
+
+    let other = b"GET http://other.example/ HTTP/1.1\r\nCookie: secret=1\r\n\r\n";
+    client.write_all(other).await.unwrap();
+    let mut got = String::new();
+    tokio::time::timeout(Duration::from_secs(5), site.read_to_string(&mut got))
+        .await
+        .expect("the site hears that nothing follows")
+        .unwrap();
+    assert!(
+        got.starts_with("GET / ") && !got.contains("secret"),
+        "{got}"
+    );
+}

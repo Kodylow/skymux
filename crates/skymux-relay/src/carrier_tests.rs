@@ -162,6 +162,7 @@ async fn edge_workers_respect_end_to_end_deadline_and_reclaim_on_carrier_disconn
                 config: deadline_cfg,
                 dns_cache: dns.clone(),
                 upstream: edge_tls.clone(),
+                owner: None,
             },
             hi_tx,
         ),
