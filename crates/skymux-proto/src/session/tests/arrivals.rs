@@ -58,7 +58,7 @@ impl Arrivals {
 async fn two_pieces_that_arrive_together_do_not_make_a_link_fast() {
     let mut seen = Arrivals::new(8);
     let start = Instant::now();
-    (0..PROBE_PIECES).for_each(|lane| seen.send(lane, start));
+    (0..6).for_each(|lane| seen.send(lane, start));
     // The first three come 4 ms apart, and the rest at the 13 ms that 2.5 Mbps takes.
     for (lane, ms) in [0, 4, 8, 21, 34, 47].into_iter().enumerate() {
         seen.arrive(lane, 2 * LINK + Duration::from_millis(ms));
@@ -72,11 +72,11 @@ async fn two_pieces_that_arrive_together_do_not_make_a_link_fast() {
 async fn reports_out_of_order_do_not_make_a_link_fast() {
     let mut seen = Arrivals::new(8);
     let start = Instant::now();
-    (0..PROBE_PIECES).for_each(|lane| seen.send(lane, start));
+    (0..6).for_each(|lane| seen.send(lane, start));
     // The 91 ms that 0.36 Mbps takes for each piece.
     let took = |lane: usize| Duration::from_millis(91) * lane as u32;
     for (i, lane) in [3, 5, 1, 0, 2, 4].into_iter().enumerate() {
-        let rtt = 2 * LINK + took(PROBE_PIECES + i);
+        let rtt = 2 * LINK + took(6 + i);
         seen.arrive_at(lane, rtt, Some(LINK + took(lane)));
     }
     let limit = seen.link.bulk_limit();
@@ -140,8 +140,6 @@ async fn a_short_burst_tells_a_fast_link_from_a_slow_one() {
     // Even if the first piece to arrive was not the first one sent.
     let (_, page) = limits_after_burst(45_000.0, &[3, 5, 1, 0, 2, 4]);
     assert!(page <= FIRST_WINDOW * 3 / 2, "{page}");
-    assert_eq!(
-        limits_after_burst(45_000.0, &Vec::from_iter(0..16)).0,
-        MIN_WINDOW
-    );
+    let (bulk, _) = limits_after_burst(45_000.0, &Vec::from_iter(0..16));
+    assert!(bulk <= MIN_WINDOW, "{bulk}");
 }

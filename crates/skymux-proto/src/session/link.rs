@@ -15,13 +15,13 @@ use super::share::{Round, Share};
 /// How long an acknowledgement waits for company: a tenth of a round trip, between these. Planes
 /// often have 50 times less upload than download, and there it is acknowledgements that hold
 /// downloads up.
-const ACK_DELAY: (Duration, Duration) = (Duration::from_millis(25), Duration::from_millis(60));
+const ACK_DELAY: (Duration, Duration) = (Duration::from_millis(6), Duration::from_millis(55));
 /// Smallest piece, and the size on a slow link. A late piece holds up everything after it.
-pub(super) const MIN_PIECE: usize = 4 * 1024;
+pub(super) const MIN_PIECE: usize = 3 * 1024;
 /// Pieces of the start of a reply fill two packets, and each goes to the carrier with the least on
 /// the way. BBR lets an idle connection send one packet at a time, 20 ms apart at a round trip of
 /// 600 ms, however much it accepts at once.
-pub(super) const START_PIECE: usize = 2600;
+pub(super) const START_PIECE: usize = 2300;
 /// Pieces a carrier's round trip is cut into.
 const PIECES_PER_ROUND: u32 = 8;
 /// Pieces that take less time than this only cost work.
@@ -29,13 +29,20 @@ const PIECE_TIME: Duration = Duration::from_millis(5);
 /// How long a lowest round trip counts.
 const RTT_EPOCH: Duration = Duration::from_secs(10);
 /// Rounds over which the fastest one tells the speed of the link.
-const RATE_ROUNDS: usize = 8;
+const RATE_ROUNDS: usize = 6;
 /// How much of what the link holds large transfers may have on the way. More than 1 finds out when
 /// it gets faster, and keeps it busy while some carriers wait for a lost packet. It moves between
 /// these two: down while every piece of a round waited in a queue, up again when one did not.
-const MIN_GAIN: f64 = 1.0;
-const MAX_GAIN: f64 = 1.75;
-const FIRST_GAIN: f64 = 1.25;
+const MIN_GAIN: f64 = 1.05;
+const MAX_GAIN: f64 = 2.1;
+const FIRST_GAIN: f64 = 1.6;
+const GAIN_STEP: f64 = 0.2;
+/// The largest transfers may have only this share of that while a page is on its way and the last
+/// round waited in a queue. Without a queue they are in nobody's way.
+const BESIDE_PAGE: f64 = 0.7;
+/// A page counts as on its way for this many round trips after its last piece. Most pages ask for
+/// more as soon as something arrives.
+const PAGE_LASTS: u32 = 6;
 /// The same for the first round of each epoch. It empties the queue, so that the lowest round trip
 /// is that of the link and not of the link plus our own queue.
 const DRAIN_GAIN: f64 = 0.75;
@@ -51,33 +58,33 @@ const PAGE_SHARE: f64 = 1.25;
 /// Least that may be on the way, even if the link seems to hold less.
 pub(super) const MIN_WINDOW: usize = 32 * 1024;
 /// The same during a call.
-const CALL_MIN_WINDOW: usize = 2 * MIN_PIECE;
+const CALL_MIN_WINDOW: usize = 8 * 1024;
 /// The same below a round trip of `NEARBY`. At 1 Mbps it takes 0.13 s to arrive, and pages wait
 /// behind it.
 const MIN_NEAR_WINDOW: usize = 16 * 1024;
 /// The same once enough full rounds have told how slow the link is. At 0.25 Mbps, `MIN_WINDOW` is a
 /// second of queue that everything else waits in. Not where many packets get lost: rounds with
 /// losses look slower than the link is, and less on the way would make the next one slower still.
-const MIN_SLOW_WINDOW: usize = 3 * MIN_PIECE;
+const MIN_SLOW_WINDOW: usize = 12 * 1024;
 /// What may be on the way while nothing is known about the link. At 0.36 Mbps it already takes
 /// 1.5 s to arrive.
 pub(super) const FIRST_WINDOW: usize = 64 * 1024;
 /// The same where no padding will tell the speed before something large goes out. That is the way
 /// from a device to the relay, which is often 10 to 100 times slower than the way back. With more,
 /// TCP takes the queue for lost packets and sends everything again.
-const UNPROBED_WINDOW: usize = 16 * 1024;
+const UNPROBED_WINDOW: usize = 20 * 1024;
 /// A link is a fast one if it carries this much in a small part of its round trip. How far apart
 /// the pieces of a burst arrive tells how fast it is at least. Large transfers may then send what
 /// such a link holds. Pages are only limited by TCP until a queue shows, because one page seldom
 /// fills a link for long.
 const PROOF: usize = 16 * 1024;
 /// Enough to tell how fast a slow link is at least.
-const SLOW_PROOF: usize = 3 * MIN_PIECE;
+const SLOW_PROOF: usize = 12 * 1024;
 /// How long sent bytes count as one burst.
 const BURST_TIME: Duration = Duration::from_millis(100);
 /// A queue shows when this many acknowledgements in a row took longer, on this many carriers. One
 /// carrier alone may be waiting for a lost packet.
-const QUEUED_ACKS: u32 = 8;
+const QUEUED_ACKS: u32 = 12;
 const QUEUED_LANES: usize = 4;
 /// Ten packets, the first flight of a TCP connection, less what headers take.
 const FIRST_FLIGHT: usize = 12 * 1024;
@@ -151,6 +158,10 @@ pub(super) struct Link {
     /// See [`bulk_limit`](Self::bulk_limit). Only an acknowledgement changes it, and every piece
     /// that goes out asks for it.
     limit: usize,
+    /// When the last piece of a page went out.
+    page_at: Option<Instant>,
+    /// Every piece of the last round waited in a queue.
+    queued: bool,
 }
 
 /// What is known about the arrival of pieces that went out together.
@@ -220,6 +231,8 @@ impl Link {
             call: false,
             carried_at: now,
             limit: UNPROBED_WINDOW,
+            page_at: None,
+            queued: false,
         }
     }
 
@@ -449,7 +462,7 @@ impl Link {
     ) -> bool {
         let min = self.min_rtt();
         let little = (min / 6).max(PIECE_TIME * 2);
-        let queued = there > min + little;
+        let queued = there > min + (min / 13).max(PIECE_TIME * 2);
         // Bytes a second. Even two pieces tell a fast link, because nothing arrives closer
         // together than the link carries it.
         let rate = spread.map(|(bytes, took)| bytes as f64 / took.max(PIECE_TIME).as_secs_f64());
@@ -464,9 +477,13 @@ impl Link {
                 self.proven = enough;
             }
             self.measured = true;
+            if !queued {
+                // That is only the least it can do, because the burst may have been sent slowly.
+                self.window = self.window.saturating_add(acked.bytes);
+            }
         } else if queued {
             return self.count_queued(acked);
-        } else if !self.measured {
+        } else {
             // Quickly up to what a probed link starts with, and then like TCP.
             let times = if self.window < FIRST_WINDOW { 2 } else { 1 };
             self.window = self.window.saturating_add(times * acked.bytes);
@@ -525,6 +542,9 @@ impl Link {
         let min = self.min_rtt();
         let wait = self.little_wait(min);
         let queued = self.round_trip.is_some_and(|trip| trip.there > min + wait);
+        if self.round_trip.is_some() {
+            self.queued = queued;
+        }
         // Held back by a low gain, a round says how little was sent rather than what fits. Only at
         // the lowest one is the link itself what is slow.
         let tells = !self.call || self.gain >= 1.0 || self.gain <= CALL_GAIN.0;
@@ -534,7 +554,7 @@ impl Link {
         } else if queued {
             self.gain = (self.gain * 0.85).max(MIN_GAIN);
         } else if self.round_full && !self.starting {
-            self.gain = (self.gain + 0.25).min(MAX_GAIN);
+            self.gain = (self.gain + GAIN_STEP).min(MAX_GAIN);
         }
         self.draining = false;
         if let Some(trip) = self.round_trip {
@@ -616,6 +636,21 @@ impl Link {
             limit.max(self.window)
         } else {
             limit
+        }
+    }
+
+    /// Notes that a piece of a page goes out.
+    pub(super) fn sends_page(&mut self, now: Instant) {
+        self.page_at = Some(now);
+    }
+
+    /// The same for the largest transfers, which make room for pages.
+    pub(super) fn largest_limit(&self, now: Instant) -> usize {
+        let lasts = self.answers_in() * PAGE_LASTS;
+        if self.queued && self.page_at.is_some_and(|at| now - at < lasts) {
+            (self.limit as f64 * BESIDE_PAGE) as usize
+        } else {
+            self.limit
         }
     }
 
