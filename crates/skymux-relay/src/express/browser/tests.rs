@@ -15,7 +15,6 @@ use tokio::net::TcpListener;
 use tokio::sync::{RwLock, RwLockReadGuard};
 
 const SCRIPTS: Abilities = Abilities {
-    has_player: false,
     may_run_scripts: true,
     has_reader: true,
 };
@@ -269,11 +268,7 @@ async fn a_relay_without_a_working_browser_goes_on() {
 const PYTHON: &str = "/usr/bin/python3";
 
 /// Run a Python program in the jail in place of a browser. It writes what it finds to 4.
-fn in_jail(
-    script: &str,
-    argument: &str,
-    files: Files,
-) -> (Jailed, PathBuf, PipeReader, PipeWriter) {
+fn in_jail(script: &str, argument: &str) -> (Jailed, PathBuf, PipeReader, PipeWriter) {
     let (their_commands, commands) = std::io::pipe().unwrap();
     let (answers, their_answers) = std::io::pipe().unwrap();
     let args = ["-I", "-c", script, argument].map(String::from);
@@ -285,7 +280,6 @@ fn in_jail(
         folder.clone(),
         their_commands,
         their_answers,
-        files,
     );
     (jailed.unwrap(), folder, answers, commands)
 }
@@ -348,7 +342,7 @@ time.sleep(60)"#;
         forgotten_memory,
     ];
     for script in scripts {
-        let (_jailed, folder, mut answers, _commands) = in_jail(script, "", Files::Write);
+        let (_jailed, folder, mut answers, _commands) = in_jail(script, "");
         // Ends only once every process that could write to it has.
         answers.read_to_end(&mut Vec::new()).unwrap();
         wait_until_gone(&folder);
@@ -401,8 +395,7 @@ tried("dump memory", lambda: libc.setrlimit(4, bytes(16)))
 tried("device", lambda: os.mknod("device", 0o60600, os.makedev(254, 0)))
 "#;
     let script = script.replace("CLONE", &libc::SYS_clone.to_string());
-    let (jailed, folder, mut answers, _commands) =
-        in_jail(&script, secret.to_str().unwrap(), Files::Write);
+    let (jailed, folder, mut answers, _commands) = in_jail(&script, secret.to_str().unwrap());
     let mut told = String::new();
     answers.read_to_string(&mut told).unwrap();
     std::fs::remove_file(&secret).unwrap();
@@ -449,28 +442,4 @@ async fn the_answer_to_a_search_waits_for_its_results() {
     let page = readable_page(url, answer, "text/html".into(), &loader, SCRIPTS).await;
     let html = String::from_utf8(page.unwrap().html).unwrap();
     assert_eq!(html.matches("An airplane").count(), 5, "{html}");
-}
-
-#[test]
-fn a_program_that_needs_no_files_can_make_none() {
-    if std::env::var_os("SKYMUX_TEST_BROWSER").is_none() {
-        return;
-    }
-    let script = "import os
-def tries(what):
-    try: what()
-    except OSError: return 'refused'
-    return 'done'
-def in_memory():
-    os.write(os.memfd_create('x'), b'1')
-def shared():
-    import mmap
-    mmap.mmap(-1, 4096)
-import signal
-signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-os.write(4, ' '.join([tries(lambda: open('f', 'w')), tries(in_memory), tries(shared)]).encode())";
-    let (_jailed, _folder, mut answers, _commands) = in_jail(script, "", Files::ReadOnly);
-    let mut answer = String::new();
-    answers.read_to_string(&mut answer).unwrap();
-    assert_eq!(answer, "refused refused refused");
 }

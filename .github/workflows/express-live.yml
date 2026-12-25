@@ -26,7 +26,7 @@ env:
 
 jobs:
   tests:
-    name: Browser and video tests
+    name: Browser tests
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -41,11 +41,6 @@ jobs:
         run: scripts/ci-get-browser.sh
       - name: Browser tests
         run: SKYMUX_TEST_BROWSER="$SHELL_PATH" cargo test --locked -p skymux-relay --lib express
-      - name: Video tests
-        if: ${{ !cancelled() }}
-        run: |
-          sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ffmpeg
-          SKYMUX_TEST_VIDEO_ENCODER=/usr/bin/ffmpeg cargo test --locked -p skymux-client --test integration express_videos
 
   live:
     name: Open live pages (${{ matrix.part }} of 2)

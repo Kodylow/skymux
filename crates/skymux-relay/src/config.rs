@@ -58,9 +58,6 @@ pub struct RelayConfig {
     /// The `chrome-headless-shell` that runs a page's scripts for Express. Without one, pages that need scripts
     /// open directly.
     pub express_browser: Option<PathBuf>,
-    /// The `ffmpeg` that makes small copies of videos for Express while they are watched. Without
-    /// one, Express pages have no videos.
-    pub express_video_encoder: Option<PathBuf>,
     /// The key that relays in several places know each other by. Never given to a device. Without
     /// it, this relay works alone.
     pub sister_key: Option<SisterKey>,
@@ -115,7 +112,6 @@ impl Default for RelayConfig {
             express_pages: false,
             visitor_pages_per_day: 0,
             express_browser: None,
-            express_video_encoder: None,
             sister_key: None,
             sisters: Vec::new(),
             calls_listen: None,

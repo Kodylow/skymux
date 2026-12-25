@@ -19,7 +19,6 @@ mod receive;
 mod recent;
 mod save;
 mod send;
-mod watch;
 
 use super::head::{header, is_host_local};
 use crate::pack_list::{pack_status, public_site, remove_packed, remove_page, Browser, PackList};
@@ -55,7 +54,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 use url::Url;
-use watch::Videos;
 
 /// Time without anything new before a page that the reader waits for is given up.
 const GIVE_UP: Duration = Duration::from_secs(90);
@@ -92,8 +90,6 @@ pub(super) fn is_for_us(target: &str, headers: &[String], local: SocketAddr) -> 
         "/send",
         "/receive",
         "/unchecked",
-        "/watch",
-        "/video",
     ];
     ours.contains(&path) && is_host_local(headers, local)
 }
@@ -120,7 +116,6 @@ pub(crate) struct LocalPages {
     pub(crate) recent: RecentPages,
     pub(crate) next: NextPages,
     pub(crate) pictures: Arc<Pictures>,
-    pub(crate) videos: Arc<Videos>,
     /// Told when there may be something new to load.
     pub(crate) list_changed: Arc<Notify>,
 }
@@ -180,13 +175,6 @@ impl LocalPages {
             }
             return Ok(local.write_all(FORBIDDEN.as_bytes()).await?);
         }
-        if path == "/video" {
-            let (route, videos) = (self.route.as_ref(), &self.videos);
-            if !videos.serve(&mut local, route, dest, query).await? {
-                local.write_all(FORBIDDEN.as_bytes()).await?;
-            }
-            return Ok(());
-        }
         let answer = if !matches!(dest, "" | "document") {
             None
         } else if request.method == "GET" {
@@ -196,11 +184,6 @@ impl LocalPages {
                     let opened = self.open(&mut local, &typed, request.headers).await?;
                     let Some(answer) = opened else { return Ok(()) };
                     Some(answer)
-                }
-                "/watch" => {
-                    let host = header(request.headers, "host");
-                    let (has_relay, browser) = (self.route.is_some(), browser(request.headers));
-                    self.videos.open(has_relay, &typed, host, browser)?
                 }
                 "/find" => find::go_to_answer(query),
                 "/save" if !typed.is_empty() && self.saved.is_some() => Some(ask_to_save(&typed)),

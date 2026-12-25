@@ -131,7 +131,6 @@ impl Engine {
             recent: RecentPages::default(),
             next: NextPages::new(is_computer),
             pictures: Arc::default(),
-            videos: Arc::default(),
             list_changed: Arc::new(Notify::new()),
         };
         let (is_metered, _) = watch::channel(is_computer.then_some(false));

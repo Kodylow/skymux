@@ -34,7 +34,7 @@ impl ExpressRoute {
         self.0.uses_extra_network()
     }
 
-    /// Ask for a page, a picture of one, or a video.
+    /// Ask for a page, or a picture of one.
     pub(super) async fn load(&self, request: &ExpressRequest) -> Result<MuxStream> {
         self.tell_relay(serde_json::to_vec(request)?).await
     }
@@ -79,7 +79,6 @@ async fn ask_for_picture(route: &ExpressRoute, page: PageId, name: u64) {
         known: Vec::new(),
         picture_key: None,
         wanted_picture: Some(name),
-        plays_video: false,
     };
     if let Ok(mut stream) = route.load(&request).await {
         // Nothing follows but the end. If it gets lost, the picture still comes in its turn.
@@ -161,7 +160,6 @@ pub(super) async fn receive_page(
         known: page.known_ids(&page_id),
         picture_key: page.picture_key(),
         wanted_picture: None,
-        plays_video: false,
     };
     let _arriving = page.pictures().map(|pictures| pictures.expect(page_id));
     // Only now, or the browser could ask for a picture before anyone expects it.

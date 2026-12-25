@@ -33,7 +33,6 @@ pub(crate) fn build_relay_config(args: &RelayArgs, listen_addr: String) -> Resul
         express_pages: args.express_pages,
         visitor_pages_per_day: args.visitor_pages_per_day,
         express_browser: args.express_browser.clone(),
-        express_video_encoder: args.express_video_encoder.clone(),
         sisters: sisters.collect::<Result<_>>()?,
         calls_listen: args.calls_listen.clone(),
         public_address: args.public_address.clone(),

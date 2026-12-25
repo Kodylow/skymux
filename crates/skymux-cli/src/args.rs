@@ -352,16 +352,6 @@ pub(crate) struct RelayArgs {
         requires = "express_pages"
     )]
     pub(crate) express_browser: Option<PathBuf>,
-    /// The `ffmpeg` that shrinks videos of Express pages while they are watched (Linux only, test
-    /// version). Each viewer keeps most of a core busy
-    #[arg(
-        long,
-        env = "SKYMUX_EXPRESS_VIDEO_ENCODER",
-        help_heading = "Access",
-        value_name = "PROGRAM",
-        requires = "express_pages"
-    )]
-    pub(crate) express_video_encoder: Option<PathBuf>,
     /// Pages that anyone may read on this relay's website in a day (UTC), at /read, without
     /// SkyMux or a pass. One address gets at most a quarter. Needs --express-pages; 0 is off
     #[arg(

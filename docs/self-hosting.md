@@ -173,7 +173,6 @@ Run `skymux relay --help` for every option.
 | `--express-pages` | off | [Loads Express pages](how-it-works.md#express-pages). The relay can read those pages, and only those. On computers they include up to 12 that each page links to. Also `SKYMUX_EXPRESS_PAGES=true` |
 | `--visitor-pages-per-day` | 0 (off) | [Lets anyone read pages on the relay's website](#reading-without-skymux), up to this many a day. Also `SKYMUX_VISITOR_PAGES_PER_DAY` |
 | `--express-browser` | none | [Runs the scripts of pages that need them](#pages-that-need-scripts). Also `SKYMUX_EXPRESS_BROWSER` |
-| `--express-video-encoder` | none | [Plays videos in Express](#videos-in-express). Also `SKYMUX_EXPRESS_VIDEO_ENCODER`. Test version |
 | `--calls-listen` | none | UDP address to [carry calls](calls.md) on, such as `0.0.0.0:8446`. Open that port in the firewall. Also `SKYMUX_CALLS_LISTEN` |
 | `--sister-key-file` | none | File with a key that relays in several places share, made like the token. Never give it to a device. Also `SKYMUX_SISTER_KEY_FILE` |
 | `--also-listen` | none | More addresses to listen on, such as `0.0.0.0:8443`, for networks that block or break the usual port. Also `SKYMUX_ALSO_LISTEN` |
@@ -196,17 +195,6 @@ any browser can open `/read` on the relay's website, type an address or a search
 - **What they don't get:** pages that need scripts, videos and sign-ins. Those open directly.
 - **Who can read what:** the relay can read the address, the search and the page. Each page says so. Searches go to DuckDuckGo from your relay. Your proxy or hosting company may log the addresses, because they are part of the request.
 - Websites see your relay's address, so complaints about what visitors open come to you.
-
-### Videos in Express
-
-Give the relay ffmpeg 6.1 or later, with `libsvtav1` and `libopus`, and Express pages can play their videos as [small copies](how-it-works.md#videos):
-
-```bash
-sudo apt install ffmpeg
-skymux relay --express-pages --express-video-encoder /usr/bin/ffmpeg
-```
-
-Each viewer keeps about 0.7 of a core busy and takes 180 MB of memory while a video plays. Each person can play one at a time. On a server with 4 cores and 2 GB of memory, up to 3 people can watch at once, because videos and pages that need scripts share one place per core and per 512 MB, and videos leave one free. So it needs at least 2 cores and 1 GB. The relay loads each video at full size, which counts toward your server's incoming traffic. It needs Linux 6.2 or later, and checks ffmpeg when it starts. You re-encode other people's videos for your viewers, so check that you may.
 
 ### Pages that need scripts
 
