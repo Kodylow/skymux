@@ -29,8 +29,9 @@
  "systems": [
   "plain",
   "skymux",
-  "skymux/far",
-  "direct"
+  "skymux/pb",
+  "skymux/pbs",
+  "skymux/pbsh"
  ],
  "workers": 2,
  "budget": 2400,
@@ -51,37 +52,31 @@
  "links": [
   {
    "files": [
-    "plane-leo"
+    "plane-geo"
    ],
    "mbps": [
     0,
-    9999
+    2.2
    ],
-   "n": 7
-  },
-  {
-   "files": [
-    "car-leo"
-   ],
-   "mbps": [
-    0,
-    9999
-   ],
-   "n": 4
-  },
-  {
-   "files": [
-    "wifi-mobile-train",
-    "car-mobile"
-   ],
-   "mbps": [
-    8,
-    9999
-   ],
-   "n": 13
+   "n": 26
   }
  ],
  "detour": {
   "far": 25
+ },
+ "env": {
+  "pb": {
+   "SKV": "pb"
+  },
+  "pbs": {
+   "SKV": "pbs"
+  },
+  "pbsh": {
+   "SKV": "pbsh"
+  }
+ },
+ "carriers": {
+  "pbs": 9,
+  "pbsh": 9
  }
 }

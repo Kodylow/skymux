@@ -73,6 +73,8 @@ pub(super) struct State {
     pub(super) page_at: Option<Instant>,
     /// When a stream was last asked for more.
     pub(super) asked_at: Option<Instant>,
+    /// A stream that someone probably waits for, and how long the others wait for it.
+    pub(super) click: Option<(Key, Instant)>,
     /// Since when background streams have been held back.
     pub(super) held_since: Option<Instant>,
     pub(super) networks: Networks,
@@ -285,9 +287,21 @@ impl State {
         let now = Instant::now();
         let before = stream.level();
         stream.first = self.asked_at.is_none_or(|at| now - at > PAUSE);
+        if crate::trace::on('p') {
+            stream.first |= stream.asked.is_some_and(|at| now - at > PAUSE);
+        }
+        stream.asked = Some(now);
+        let first = stream.first;
         self.asked_at = Some(now);
         stream.recent = 0;
         stream.old = stream.queue.len() as u64 + OLD_ELSEWHERE;
+        let rtt = self.networks.get(Network::Main).link.min_rtt();
+        if first && crate::trace::on('h') && rtt > Duration::from_millis(150) {
+            self.click = Some((key, now + (rtt / 2).min(Duration::from_millis(400))));
+        }
+        let Some(stream) = self.streams.get_mut(key) else {
+            return;
+        };
         if !stream.scheduled || stream.level() == before && !stream.first {
             return;
         }
@@ -314,8 +328,9 @@ impl State {
         let silent = others.filter_map(|l| l.silent_at);
         let silent = silent.filter(|at| *at > now).min();
         let link = &self.networks.get(here).link;
+        let click = self.click.map(|(_, at)| at).filter(|at| *at > now);
         let paced = link.next_piece_at().filter(|at| waiting && *at > now);
-        let times = [held, paced, late, silent, report];
+        let times = [click, held, paced, late, silent, report];
         times.into_iter().flatten().min()
     }
 
@@ -443,8 +458,24 @@ impl State {
             if level == BACKGROUND && self.held_until(now).is_some() {
                 continue;
             }
+            let front = self.ready[level].front().copied();
+            let first = front
+                .and_then(|key| self.streams.get(key))
+                .is_some_and(|s| s.first && s.recent < 16 * 1024);
+            if let Some((key, until)) = self.click {
+                if now >= until {
+                    self.click = None;
+                } else if front != Some(key) {
+                    continue;
+                }
+            }
+            if !first && self.spare(here, now) == Some(lane) {
+                self.pass_on(lane, here);
+                return None;
+            }
             let link = &mut self.networks.get_mut(here).link;
             let limit = match level {
+                _ if first && crate::trace::on('b') => usize::MAX,
                 0..PAGE_LEVELS => link.page_limit(),
                 PAGE_LEVELS => link.bulk_limit(),
                 _ => link.largest_limit(self.ready[level].front().copied(), now),
@@ -458,7 +489,7 @@ impl State {
                 link.round_full = true;
                 return self.second_copy(lane, now);
             }
-            if link.holds_back(now) && link.in_call() || self.yields(lane, now, level) {
+            if link.holds_back(now) && link.in_call() || self.yields(lane, now, level, first) {
                 return None;
             }
             if let Some(id) = self.left_behind(lane, level < PAGE_LEVELS) {
@@ -564,6 +595,9 @@ impl State {
             if level < PAGE_LEVELS {
                 self.page_at = Some(now);
             }
+            if self.click.is_some_and(|(k, _)| k == key) && stream.old == 0 {
+                self.click = None;
+            }
             let link = &mut self.networks.get_mut(here).link;
             link.sends_piece(HEADER_LEN + frame.payload.len(), now);
             stream.in_flight += 1;
@@ -603,11 +637,39 @@ impl State {
         })
     }
 
+    /// With more carriers than data needs, one stays empty. What someone waits for then never lies
+    /// behind what is on it.
+    fn spare(&self, here: Network, now: Instant) -> Option<u32> {
+        if !crate::trace::on('s') || self.lanes.count(here) <= 8 {
+            return None;
+        }
+        let good = |l: &&Lane| l.network == here && !l.stalled && !l.is_late(now);
+        let (mut all, mut empty, mut spare) = (0, 0, None);
+        for l in self.lanes.iter().filter(good) {
+            all += 1;
+            if l.in_flight == 0 {
+                empty += 1;
+                spare = Some(l.id);
+            }
+        }
+        spare.filter(|_| all > 8 && empty == 1)
+    }
+
+    /// Has another carrier take what this one leaves alone.
+    fn pass_on(&mut self, lane: u32, here: Network) {
+        let others = self.lanes.iter_mut();
+        let others = others.filter(|l| l.id != lane && l.network == here && l.idle);
+        if let Some(other) = others.min_by_key(|l| l.in_flight) {
+            other.idle = false;
+            other.wake.notify_one();
+        }
+    }
+
     /// Leaves new data to a carrier that has less on the way and is ready for more, once this one
     /// has its share. A connection may accept everything at once, and would hold up everything if
     /// it froze. Smaller shares recover worse from lost packets, so only the start of a reply is
     /// split evenly.
-    fn yields(&mut self, lane: u32, now: Instant, level: usize) -> bool {
+    fn yields(&mut self, lane: u32, now: Instant, level: usize, first: bool) -> bool {
         let Some(this) = self.lanes.get(lane) else {
             return false;
         };
@@ -621,8 +683,10 @@ impl State {
         if mine < share {
             return false;
         }
+        let spare = self.spare(here, now).filter(|_| !first);
         let others = self.lanes.iter_mut().filter(|l| {
             l.id != lane
+                && Some(l.id) != spare
                 && l.network == here
                 && !l.writing
                 && !l.is_late(now)

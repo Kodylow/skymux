@@ -30,3 +30,10 @@ pub fn note(what: std::fmt::Arguments<'_>) {
         }
     }
 }
+
+/// Which experiment runs: SKV as a set of letters.
+pub fn on(letter: char) -> bool {
+    static V: OnceLock<String> = OnceLock::new();
+    V.get_or_init(|| std::env::var("SKV").unwrap_or_default())
+        .contains(letter)
+}
