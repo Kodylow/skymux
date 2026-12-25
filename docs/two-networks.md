@@ -48,7 +48,7 @@ Two networks of similar speed gain the most. When one is far better, you get abo
 
 When the first network went silent 3 seconds into a 20 MB download, the download paused for 0.3 to 1.3 seconds (medians on the first three pairs) and finished. Without the second network it was still stuck 70 seconds later (3 runs each).
 
-These are simulations. None of this has been tried on a real phone or with real mobile data yet.
+These are simulations. None of this has been tried on a real phone, on a Mac or with real mobile data yet.
 
 ## What to know
 

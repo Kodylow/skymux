@@ -1,6 +1,6 @@
 Plane Wi-Fi often stalls because every request has to travel to a satellite and back. SkyMux helps pages keep loading when that link is slow or drops data.
 
-Turn it on with one switch. SkyMux remembers site addresses it has already looked up and retries connections that get stuck. It works with the browser and with other apps that follow Android's proxy setting.
+Turn it on with one switch. SkyMux remembers site addresses it has already looked up and retries connections that get stuck. It works with the browser and with your other apps.
 
 BOOST
 On very slow Wi-Fi, Boost sends your traffic over several connections at once through a relay server, so one stalled connection holds up less of the page. You can connect your own server with a 6-digit code, or enter a pass code for the SkyMux server.
