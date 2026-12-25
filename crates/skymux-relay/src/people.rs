@@ -3,6 +3,7 @@
 
 use crate::machine::memory_of_machine;
 use crate::owner::Owner;
+use crate::traffic::{AllTraffic, Traffic};
 use skymux_proto::budget::{Budget, Part};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -27,6 +28,7 @@ pub(crate) struct Person {
     pub(crate) name: Option<String>,
     pub(crate) memory: Option<Arc<Part>>,
     pub(crate) streams: Option<Arc<Part>>,
+    pub(crate) traffic: Option<Arc<Traffic>>,
 }
 
 struct Known {
@@ -38,6 +40,7 @@ pub(crate) struct People {
     memory: Arc<Budget>,
     streams: Arc<Budget>,
     known: Mutex<HashMap<String, Known>>,
+    traffic: AllTraffic,
 }
 
 impl Default for People {
@@ -63,6 +66,7 @@ impl People {
             memory,
             streams,
             known: Mutex::default(),
+            traffic: AllTraffic::default(),
         }
     }
 
@@ -75,10 +79,12 @@ impl People {
                 name,
                 memory: Some(self.memory.part()),
                 streams: None,
+                traffic: None,
             };
         }
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         let key = name.clone().unwrap_or_default();
+        let traffic = self.traffic.of(&key);
         let found = known.get(&key);
         let found = found.and_then(|k| Some((k.memory.upgrade()?, k.streams.upgrade()?)));
         let (memory, streams) = found.unwrap_or_else(|| {
@@ -95,6 +101,7 @@ impl People {
             name,
             memory: Some(memory),
             streams: Some(streams),
+            traffic: Some(traffic),
         }
     }
 }

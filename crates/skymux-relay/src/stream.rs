@@ -139,6 +139,7 @@ pub(crate) async fn run_target_stream(
                     if t_wr.write_all(&bytes).await.is_err() {
                         break;
                     }
+                    session.pace(bytes.len()).await;
                     stream.open_window();
                 }
                 Received::Fin => {
@@ -185,9 +186,11 @@ pub(crate) async fn run_target_stream(
                 }
                 Ok(chunk) => {
                     ahead.read(t_rd.as_ref(), chunk.len());
+                    let len = chunk.len();
                     if stream.send.write(chunk).is_err() {
                         break;
                     }
+                    session.pace(len).await;
                 }
                 Err(_) => {
                     // A reset travels ahead of data, but what the origin sent before it counts.

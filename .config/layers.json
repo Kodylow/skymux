@@ -70,6 +70,7 @@
         "origin",
         "owner",
         "machine",
+        "traffic",
         "people",
         "cores",
         "dns",
