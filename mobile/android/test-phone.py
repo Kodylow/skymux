@@ -23,7 +23,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 APP = "dev.skymux"
-PAGE = "https://www.google.com/generate_204"
+PAGE = "connectivitycheck.gstatic.com"
 SCREEN_FILE = "/data/local/tmp/skymux-screen.xml"
 BATTERY_LOG = "/data/local/tmp/skymux-battery.csv"
 BATTERY_SCRIPT = "/data/local/tmp/skymux-battery.sh"
@@ -127,13 +127,22 @@ def turn_off():
         wait_for("SkyMux is off", 20, lambda: not vpn_is_up())
 
 
-def load(url=PAGE, seconds=5):
-    """One page from the shell, which Android counts as an app that ignores the proxy."""
-    answer = shell(
-        f"curl -s -o /dev/null -m {seconds} -w '%{{http_code}} %{{local_ip}} %{{time_total}} %{{size_download}}' '{url}'",
-        timeout=seconds + 30,
-    ).split()
-    return answer if len(answer) == 4 else ["000", "", "0", "0"]
+def ask(host, port, path, seconds):
+    """A command for the phone that loads a page without encryption. Phones have `nc`, but not `curl`."""
+    request = f"GET {path} HTTP/1.0\\r\\nHost: {host}\\r\\n\\r\\n"
+    return f"printf '{request}' | nc -w {seconds} -W {seconds} {host} {port}"
+
+
+def load(seconds=5):
+    """One page from the shell, which Android counts as an app: status, own address, seconds."""
+    command = (
+        f"a=$(date +%s%N); {ask(PAGE, 80, '/generate_204', seconds)} 2>&1 | head -1; b=$(date +%s%N); "
+        "echo; echo took $(((b - a) / 1000000)); ip route get 8.8.8.8"
+    )
+    answer = shell(command, timeout=seconds * 3 + 30)
+    status = re.search(r"^HTTP/\S+ (\d+)", answer)
+    took, own = re.search(r"^took (\d+)", answer, re.M), re.search(r"\bsrc (\S+)", answer)
+    return [status[1] if status else answer.strip()[:80], own[1] if own else "", int(took[1]) / 1000 if took else 0]
 
 
 def is_online():
@@ -152,7 +161,7 @@ def time_until_online(what, change, seconds=90):
     steady = 0
     while steady < 5:
         now = time.monotonic()
-        assert now - started < seconds, f"no steady pages {seconds} s after {what}: {tries[-5:]}"
+        assert now - started < seconds, f"no steady pages within {seconds} s, {what}: {tries[-5:]}"
         answer = load(seconds=3)
         done = time.monotonic()
         tries.append([round(done - started, 2), *answer])
@@ -164,6 +173,7 @@ def time_until_online(what, change, seconds=90):
             )
         else:
             steady = 0
+            time.sleep(0.2)
     say(f"    {what}: longest gap {longest:.1f} s")
     say(f"    raw: {json.dumps(tries)}")
     return longest
@@ -250,7 +260,8 @@ class SignInPage:
         self.signed_in = False
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             probe.connect(("192.0.2.1", 9))  # Sends nothing. It only finds this computer's own address.
-            self.home = f"http://{probe.getsockname()[0]}:{PORTAL_PORT}"
+            self.address = probe.getsockname()[0]
+        self.home = f"http://{self.address}:{PORTAL_PORT}"
 
         class Page(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -291,7 +302,7 @@ def a_sign_in_page():
     turn_on()
     try:
         with SignInPage() as page:
-            reached = shell(f"curl -s -m 5 {page.home}/welcome")
+            reached = shell(ask(page.address, PORTAL_PORT, "/welcome", 5))
             assert "Welcome aboard" in reached, (
                 "the phone can't reach this computer; use the same Wi-Fi and allow the port"
             )
@@ -393,7 +404,7 @@ while true; do
     [ $half = off ] && break
     half=off; end=$((now + {HOURS_EACH * 3600})); am force-stop {APP}; sleep 5
   fi
-  page=$(curl -s -o /dev/null -m 20 -w '%{{http_code}}:%{{time_total}}' {PAGE})
+  page=$({ask(PAGE, 80, "/generate_204", 20)} 2>&1 | head -1 | tr -dc 'A-Za-z0-9/. ')
   battery=$(dumpsys battery)
   value() {{ echo "$battery" | grep -m1 "$1:" | tr -dc '0-9'; }}
   vpn=$(ip -br addr | grep -c '^tun')
