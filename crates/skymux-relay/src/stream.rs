@@ -2,8 +2,9 @@ use crate::config::RelayConfig;
 use crate::detour::{self, Detours, Exit};
 use crate::dns::DnsCache;
 use crate::edge::check_allowed_addrs;
-use crate::origin::connect_first;
+use crate::origin::connect_first_by;
 use crate::owner::Owner;
+use crate::read_ahead::{self, ReadAhead};
 use crate::room::Place;
 use crate::savings::{Savings, SAVE_EVERY};
 use crate::session::{RelayStream, Session};
@@ -17,15 +18,37 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
-use tokio::net::tcp::ReadHalf;
 use tokio::net::TcpStream;
 use tracing::warn;
 
 const MIN_READ_LEN: usize = 16 * 1024;
 
+/// Encrypted records at least this long hold a request. Chrome's shortest have 55 bytes, because it
+/// doesn't repeat what it sent before. It confirms what it received, or gives up on something, in
+/// records of 30 and 31.
+const REQUEST_LEN: usize = 48;
+
+/// Whether what a device sends on a connection looks like a new request, going by lengths alone. Its
+/// answer then goes ahead of what is left of the page before.
+fn asks_for_more(mut sent: &[u8]) -> bool {
+    const APPLICATION_DATA: [u8; 3] = [23, 3, 3];
+    while let [kind, major, minor, high, low, rest @ ..] = sent {
+        if [*kind, *major, *minor] != APPLICATION_DATA {
+            break;
+        }
+        let len = usize::from(u16::from_be_bytes([*high, *low]));
+        if len >= REQUEST_LEN {
+            return true;
+        }
+        sent = rest.get(len..).unwrap_or_default();
+    }
+    // Not encrypted, or the middle of something longer.
+    sent.len() >= REQUEST_LEN
+}
+
 /// Read the next chunk from the origin; empty means EOF. No buffer is held while waiting, so an
 /// idle stream costs no read memory.
-async fn read_chunk(target: &ReadHalf<'_>, read_len: &mut usize) -> io::Result<Bytes> {
+async fn read_chunk(target: &TcpStream, read_len: &mut usize) -> io::Result<Bytes> {
     loop {
         target.readable().await?;
         let mut buf = BytesMut::with_capacity(*read_len);
@@ -94,6 +117,7 @@ pub(crate) async fn run_target_stream(
     }
     stream.control(Frame::new(FrameType::OpenOk, stream.id, Bytes::new()));
     let (t_rd, mut t_wr) = target.split();
+    let mut ahead = ReadAhead::new(t_rd.as_ref());
 
     // Pump carrier -> target. Finishing (FIN or a dead origin) only closes this direction.
     let upload = async {
@@ -106,6 +130,9 @@ pub(crate) async fn run_target_stream(
             let Some(event) = event else { break };
             match event {
                 Received::Data(bytes) => {
+                    if asks_for_more(&bytes) {
+                        stream.send.renew();
+                    }
                     if t_wr.write_all(&bytes).await.is_err() {
                         break;
                     }
@@ -134,14 +161,17 @@ pub(crate) async fn run_target_stream(
                     tokio::select! {
                         biased;
                         () = stream.send.ready() => {}
-                        read = read_chunk(&t_rd, &mut read_len) => savings.put(read),
+                        read = read_chunk(t_rd.as_ref(), &mut read_len) => savings.put(read),
                     }
                 }
                 continue;
             }
             let chunk = match savings.take() {
                 Some(saved) => saved,
-                None => read_chunk(&t_rd, &mut read_len).await,
+                None => {
+                    read_len = read_len.min(stream.send.room().max(MIN_READ_LEN));
+                    read_chunk(t_rd.as_ref(), &mut read_len).await
+                }
             };
             match chunk {
                 Ok(chunk) if chunk.is_empty() => {
@@ -151,6 +181,7 @@ pub(crate) async fn run_target_stream(
                     break;
                 }
                 Ok(chunk) => {
+                    ahead.read(t_rd.as_ref(), chunk.len());
                     if stream.send.write(chunk).is_err() {
                         break;
                     }
@@ -203,7 +234,8 @@ async fn connect_target(
 
 /// Connects to whichever of `addrs` answers first, with a head start for the earlier ones.
 async fn dial(addrs: &[SocketAddr]) -> Option<TcpStream> {
-    let (target, _) = tokio::time::timeout(Duration::from_secs(8), connect_first(addrs))
+    let connecting = connect_first_by(addrs, read_ahead::connect);
+    let (target, _) = tokio::time::timeout(Duration::from_secs(8), connecting)
         .await
         .ok()?
         .ok()?;
@@ -222,5 +254,21 @@ mod tests {
         // Port 0 always fails.
         let target = dial(&["127.0.0.1:0".parse().unwrap(), works]).await;
         assert_eq!(target.unwrap().peer_addr().unwrap(), works);
+    }
+
+    fn record(len: usize) -> Vec<u8> {
+        let mut record = vec![23, 3, 3, (len >> 8) as u8, len as u8];
+        record.resize(5 + len, 0);
+        record
+    }
+
+    #[test]
+    fn requests_are_told_from_the_small_talk_of_a_browser() {
+        assert!(!asks_for_more(&[]));
+        assert!(!asks_for_more(&record(30).repeat(10)));
+        assert!(asks_for_more(&[record(31), record(55)].concat()));
+        assert!(asks_for_more(
+            b"GET /story HTTP/1.1\r\nHost: news.example\r\nAccept: text/html\r\n\r\n"
+        ));
     }
 }

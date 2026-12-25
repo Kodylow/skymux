@@ -21,6 +21,7 @@ SkyMux runs a small proxy on your device and keeps several encrypted connections
 | --- | --- |
 | Connecting to each site costs a round trip | It sends the request to connect and the site's first encrypted message together. The relay looks up the address and connects from the ground. |
 | Downloads hold up small requests | The start of every reply goes ahead of large transfers, and large transfers send only as much as the link can take. |
+| You click a link while the old page is still loading | The relay leaves most of what your connection can't take yet with the website, which drops it when the browser moves on. Once something is asked for on a connection, that connection goes ahead of the others again. The relay can't read the request. It goes by the length of the encrypted message. Holding back needs a relay on Linux 5.16 or newer. |
 | Updates and photo backups compete with pages | Transfers with iCloud, OneDrive and Apple, Google and Windows updates wait while a page loads, for at most 20 seconds at a time. |
 | A lost packet slows a download | Each download uses all relay connections at once, so a loss on one of them does not slow the others. |
 | A connection freezes silently | It checks each carrier every 750 ms while something is loading, and every 20 seconds when nothing is. If answers stop, what was on that carrier is sent again over the others, and a replacement is opened. Downloads and uploads continue from the last byte that arrived. |

@@ -621,10 +621,12 @@ carrier as while connected.
 
 - The read-ahead extension loads links before a person clicks them. It skips addresses and labels
   that suggest an action, but a site that changes something on a plain, innocent-looking link would
-  be triggered. On slow connections it asks for up to 36 pages from each page read, and the Android
-  app's browser, which follows the same rules, for up to 20. They leave that out
+  be triggered. On slow connections it asks for up to 36 pages from each page read, and on quick ones
+  for up to 20 that the pointer rested on for 65 ms. The Android app's browser, which follows the same
+  rules on slow connections, asks for up to 20. They leave that out
   where someone seems to be signed in, since opening a page may mark something as read there, and for
-  addresses of messages and the like. They can't tell on sites that hide signing out in a menu. Nothing is
+  addresses of messages and the like. They can't tell on sites that hide signing out in a menu, or
+  until a script has added it. Nothing is
   loaded early from IP addresses and local names, where a plain request often does something.
 - In the Android app's browser, the app itself asks for a page that was loaded early, as if someone had
   typed its address. A hostile page can name up to 20 of its own addresses for that, and those can lead
