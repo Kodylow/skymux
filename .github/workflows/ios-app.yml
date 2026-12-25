@@ -44,4 +44,11 @@ jobs:
           cache-key: ios
           targets: aarch64-apple-ios
       - run: brew install xcodegen
+      # Optimizing the engine takes longer than everything else here. Pull requests skip it.
       - run: ./mobile/ios/build-app.sh check
+        env:
+          SKYMUX_PROFILE: ${{ github.event_name == 'pull_request' && 'dev' || 'release' }}
+      # Pull requests can only read the cache that main writes.
+      - name: Compile the crates that pull requests need
+        if: github.event_name != 'pull_request'
+        run: SKYMUX_IOS_TARGETS=aarch64-apple-ios SKYMUX_PROFILE=dev ./mobile/ios/build-ios-xcframework.sh
