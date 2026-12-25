@@ -232,6 +232,7 @@ class SkyMuxVpnService : VpnService() {
         // The person may have answered while the engine started with the old answer.
         SkyMuxBridge.shareLearning(AppPrefs(this).shareLearning == true)
         networkCallback.chooseNames()
+        KeptWhileOn.chooseNextPages(this)
 
         if (stopping.get()) {
             stopSkyMux(clearError = true)
@@ -356,7 +357,7 @@ class SkyMuxVpnService : VpnService() {
         unregisterReceiver(screenOnReceiver)
         mobileData.detach()
         trip.detach()
-        KeptWhileOn.networkChanged(this, null)
+        KeptWhileOn.ended(this)
         PackJobs.finishLater(this)
         worker.shutdownNow()
         super.onDestroy()

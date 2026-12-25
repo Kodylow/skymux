@@ -243,6 +243,13 @@ Java_dev_skymux_engine_SkyMuxBridge_useFastNames(JNIEnv *env, jobject thiz, jboo
 }
 
 JNIEXPORT void JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_loadNextPages(JNIEnv *env, jobject thiz, jboolean on) {
+    (void)env;
+    (void)thiz;
+    skymux_load_next_pages(on == JNI_TRUE ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_shareLearning(JNIEnv *env, jobject thiz, jboolean share) {
     (void)env;
     (void)thiz;

@@ -50,6 +50,29 @@ async fn turning_it_off_holds_even_if_the_choice_cannot_be_stored() {
 }
 
 #[tokio::test]
+async fn a_phone_loads_the_next_pages_only_while_its_app_says_so() {
+    let (front, asked) = start_paper(20).await;
+    let (_tmp, pool) = start_test_pool("next-phone", loopback_egress_policy()).await;
+    let device = Device::new("next-phone", free_addr().await);
+    let engine = Engine::start(pool, device.config(false).await)
+        .await
+        .unwrap();
+    device.open(&front).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(*asked.lock().unwrap(), ["/"], "nobody turned it on");
+
+    engine.load_next_pages(true);
+    device.open(&front).await;
+    wait_for_stories(&asked, 12).await;
+
+    engine.load_next_pages(false);
+    let count = asked.lock().unwrap().len();
+    device.open(&front).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(asked.lock().unwrap().len(), count + 1, "went on");
+}
+
+#[tokio::test]
 async fn mobile_data_beside_the_wifi_is_not_spent_on_the_next_pages() {
     let (front, asked) = start_slow_paper(8, Arc::new(Semaphore::new(8))).await;
     let (device, pool) = Device::boosted("next-mobile", true).await;
