@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
+import android.webkit.CookieManager
 import android.webkit.WebView
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -34,6 +35,7 @@ import kotlin.concurrent.thread
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -115,7 +117,22 @@ class BrowserLiveTest {
             close(earlier)
             BrowserActivity.slowMs = 1e9
         }
+        staysClosed()
     }
+
+    /** A page that goes on storing things can't bring them back once its browser is closed. */
+    private fun staysClosed() {
+        js("setInterval(() => { document.cookie = 'kept=1'; }, 1)")
+        waitFor("the cookie", 10) { cookies().contains("kept") }
+        val earlier = activity
+        instrumentation.runOnMainSync { earlier.finish() }
+        startBrowser()
+        waitFor("the earlier browser to close", 30) { earlier.isDestroyed }
+        SystemClock.sleep(500)
+        assertFalse("the closed page's cookie is back", cookies().contains("kept"))
+    }
+
+    private fun cookies() = CookieManager.getInstance().getCookie("https://$SITE").orEmpty()
 
     private fun fetchFromPage() {
         js("window.gotIt = false; void fetch('/?' + Math.random(), { cache: 'no-store' }).then(() => { window.gotIt = true; })")
