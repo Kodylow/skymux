@@ -42,6 +42,16 @@ const PAGES = {
   "/": HOME,
   "/strict": { body: HOME, headers: { "content-security-policy": "default-src 'none'; script-src 'self'" } },
   "/form": HOME + "<input type=password>",
+  "/list": story("List", ["style", "script", "both"].map((name) => `<p><a href="/${name}">read</a></p>`).join("") + `<p><a href="/settings">read</a></p>`),
+  "/refusing": story("List", `<p><a href="/refused">read</a></p>`),
+  "/refused": {
+    async serve(request, reply) {
+      await sleep(600);
+      reply.writeHead(request.headers["sec-purpose"] ? 503 : 200, { "content-type": "text/html" });
+      reply.end(story("Refused"));
+    },
+  },
+  "/signed-in": story("List", `<p><a href="/style">read</a></p><button>Sign out</button>`),
   "/swaps": HOME + `<script>document.addEventListener("click", (e) => { e.preventDefault(); history.pushState(0, "", e.target.href); });</script>`,
   "/big-story": story("Big story"),
   "/second-story": story("Second story"),
@@ -259,17 +269,16 @@ describe("in Chromium", { concurrency: 3 }, () => {
   });
 
   test("loads the link under the pointer, and leaves pages with a password box alone", async (browser) => {
-    const pointAt = "document.querySelector('#small').dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))";
     await browser.open("/form");
     await sleep(1500);
-    await browser.evaluate(pointAt);
+    await browser.pointAt("#small");
     await sleep(3500);
     assert.deepEqual(browser.early(), []);
     await browser.open("/");
     await until(() => browser.evaluate("location.pathname === '/' && document.readyState === 'complete'"), "the front page");
     await sleep(300);
-    await browser.evaluate(pointAt);
-    await until(() => browser.early()[0] === "/small-link", "the link under the pointer");
+    await browser.pointAt("#small");
+    await until(() => browser.requests.some(({ path }) => path === "/small-link"), "the link under the pointer");
 
     // Opened before its first bytes arrive, it still counts as a right guess.
     await browser.click("#small");
@@ -332,6 +341,49 @@ describe("in Chromium", { concurrency: 3 }, () => {
       }
       if (path === "/frame") assert.ok(asked.includes("/framed"), "the frame loaded");
     }
+  });
+
+  test("loads the words of the links on the screen, and shows them at once when one is opened", async (browser) => {
+    const words = () => browser.requests.filter((request) => request.words).map(({ path }) => path).sort();
+    await browser.open("/signed-in");
+    await sleep(4000);
+    assert.deepEqual(words(), [], "opening a page could mark something as read");
+    for (const path of ["/style", "/script", "/both"]) {
+      await browser.inWorker("chrome.storage.session.clear()");
+      browser.requests.length = 0;
+      await browser.open("/list");
+      await until(() => words().length === 3, "the words of three pages");
+      assert.deepEqual(words(), ["/both", "/script", "/style"]);
+      await sleep(500);
+      await browser.click(`a[href="${path}"]`);
+      await until(() => browser.evaluate(`location.pathname === "${path}" && ${isDone}`), path);
+      const text = await browser.evaluate(firstText);
+      assert.ok(text < SLOW / 4, `${path}: first text after ${text} ms`);
+      assert.equal(browser.requests.filter((request) => request.path === path).length, 1, "asked for once");
+    }
+    await until(async () => (await browser.totals()).opened === 3, "the count of opened pages");
+
+    browser.skymux.rtt = 30;
+    await browser.inWorker("chrome.storage.session.clear()");
+    browser.requests.length = 0;
+    await browser.open("/list");
+    await sleep(4000);
+    assert.deepEqual(words(), [], "nothing on a fast connection");
+  });
+
+  test("stops loading pages ahead on a site that refuses it", async (browser) => {
+    const words = () => browser.requests.filter((request) => request.words).length;
+    for (let visit = 1; visit <= 3; visit++) {
+      await browser.open(`/refusing?${visit}`);
+      if (visit < 3) await until(() => words() === visit, `visit ${visit}`);
+      else await sleep(4000);
+      await sleep(1000);
+      await browser.click('a[href="/refused"]');
+      await until(() => browser.evaluate("document.title === 'Refused' && document.readyState === 'complete'"), "the page all the same");
+      await sleep(500);
+      await browser.inWorker("chrome.storage.session.set({ read: [] })");
+    }
+    assert.equal(words(), 2);
   });
 
   test("leaves pages as they are on a fast connection or when turned off", async (browser) => {

@@ -113,6 +113,36 @@ globalThis.SkyMuxLinks = (() => {
     return [...best].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([url]) => url);
   }
 
+  const MENU = "nav, header, footer, aside, [role=navigation], [role=banner], [role=contentinfo]";
+
+  /** Up to `limit` addresses of links on the screen that a reader could open, most likely first. */
+  function onScreen(document, limit) {
+    const links = [];
+    for (const link of [...document.links].slice(0, 1500)) {
+      const rect = link.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2 || rect.bottom <= 0 || rect.top >= innerHeight || rect.right <= 0 || rect.left >= innerWidth) continue;
+      const isStory = link.closest("article, h1, h2, h3, h4") !== null || link.querySelector("h1, h2, h3, h4") !== null;
+      // Headlines, then links in the text and in lists, then menus. Longer and higher ones first.
+      const place = isStory ? 60 : link.closest(MENU) ? 0 : 30;
+      const size = Math.min(parseFloat(getComputedStyle(link).fontSize) || 16, 40) / 2;
+      const length = 2 * Math.min(link.textContent.trim().split(/\s+/).length, 8);
+      links.push([place + size + length - 10 * (Math.max(0, rect.top) / innerHeight), link]);
+    }
+    links.sort((a, b) => b[0] - a[0]);
+    const urls = new Set();
+    for (const [, link] of links) {
+      if (urls.size >= limit) break;
+      const url = safeLink(link, document.location.href);
+      if (url) urls.add(url);
+    }
+    return [...urls];
+  }
+
+  const SIGN_OUT = /\b(?:log|sign)[-_ ]?(?:out|off)\b|abmelden|ausloggen|d[ée]connexion|cerrar[-_ ]?sesi|uitloggen|logga[-_ ]?ut/i;
+  /** Whether the page offers to sign out. Opening a page can mark something as read there. */
+  const isSignedIn = (document) =>
+    [...document.querySelectorAll("a[href], button")].some((one) => SIGN_OUT.test(one.getAttribute("href") ?? "") || SIGN_OUT.test(one.textContent.slice(0, 60)));
+
   const PRIVATE_FIELD = 'input[type=password], input[autocomplete^="cc-"], input[autocomplete="one-time-code"]';
   /** Pages that take a password or a card number are left alone. */
   const isPrivate = (document) => document.querySelector(PRIVATE_FIELD) !== null;
@@ -127,5 +157,5 @@ globalThis.SkyMuxLinks = (() => {
     return text === null || ACTION_PHRASES.test(text) || words(text).some((word) => SENSITIVE.test(word));
   }
 
-  return { PRIVATE_FIELD, actsItself, safeUrl, safeLink, likelyNext, isAction, isPrivate, isSensitive };
+  return { PRIVATE_FIELD, actsItself, safeUrl, safeLink, likelyNext, onScreen, isSignedIn, isAction, isPrivate, isSensitive };
 })();
