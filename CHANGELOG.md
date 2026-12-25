@@ -147,7 +147,9 @@ downloads are not faster there.
   twice while packets are getting lost. On a simulated satellite link that loses 6% of packets, a
   voice call lost 5% of its sound before, and now none. It needs an open UDP port: add `--calls` to
   the install command, or start the relay with `--calls-listen`. SkyMux uses it only where the
-  network lets the call through by itself too, so an airline's block stays in force. See [Calls and video on bad Wi-Fi](docs/calls.md).
+  network lets the call through by itself too, so an airline's block stays in force. A call
+  through a meeting server goes on after a gap of up to about 15 seconds.
+  See [Calls and video on bad Wi-Fi](docs/calls.md).
 - One person can no longer use up all of a sealed service: a relay gives each pass and
   each paired device at most six connections.
 - Ask a question at `http://127.0.0.1:8080/ask`, and an AI model searches the web on the ground (test
@@ -189,6 +191,10 @@ downloads are not faster there.
   Google and Windows updates pause while a page loads, for at most 20 seconds at a time, and run at
   full speed otherwise. On a simulated satellite link, a page beside a photo backup finished in 7.8 s
   instead of 9.4, about as fast as with no backup at all.
+- **The Chrome extension has the words of up to 12 linked pages ready while you read.** In a test over
+  recordings of planes with high satellites, the next page showed its first text after 0.7 seconds
+  instead of 1.4. It uses about 0.3 MB more for each page you read, and skips links that do something,
+  such as signing out.
 - **Read a page before it has finished loading.** On a slow connection, the browser extension shows a
   page's headings and paragraphs as soon as they arrive, instead of a white page until all styles and
   scripts are there. The site gets no extra request, and the relay still can't read the page. On

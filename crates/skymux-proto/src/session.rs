@@ -165,7 +165,7 @@ impl Outbox {
     pub fn lane_stalled(&self, lane: u32, count: u64) {
         self.lock().received(lane, count, None, Instant::now());
         let mut st = self.lock();
-        if let Some(l) = st.lanes.get_mut(lane) {
+        if let Some(l) = st.lanes.get_mut(lane).filter(|l| !l.stalled) {
             l.stalled = true;
             st.behind.carriers_changed();
             st.wake(2);

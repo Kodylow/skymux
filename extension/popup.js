@@ -34,7 +34,7 @@ async function show(site, running) {
       ? "Waiting for SkyMux. Turn it on to start."
       : site && !siteOn
         ? "Off for this site."
-        : "While you read, SkyMux loads up to 2 pages you may open next.";
+        : "While you read, SkyMux loads pages you may open next. On slow Wi-Fi, only the words of most.";
   $("hold-videos").checked = holdVideos;
   $("site-row").hidden = !site || !(on || wordsFirst || savedScreens || holdVideos);
   $("site").textContent = site ?? "";
