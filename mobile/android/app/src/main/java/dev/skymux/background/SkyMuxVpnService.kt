@@ -104,6 +104,7 @@ class SkyMuxVpnService : VpnService() {
         override fun onLost(network: Network) {
             if (current != network) return
             chooseNames(null)
+            KeptWhileOn.networkChanged(this@SkyMuxVpnService, null)
             notifyEngine(SkyMuxBridge.NETWORK_LOST)
         }
 
@@ -112,6 +113,7 @@ class SkyMuxVpnService : VpnService() {
             // Turns true when the cabin login page has been completed.
             if (validated && !wasValidated) notifyEngine(SkyMuxBridge.DEVICE_WOKE)
             wasValidated = validated
+            KeptWhileOn.networkChanged(this@SkyMuxVpnService, caps)
         }
     }
 
@@ -357,6 +359,7 @@ class SkyMuxVpnService : VpnService() {
         }
         unregisterReceiver(screenOnReceiver)
         mobileData.detach()
+        KeptWhileOn.networkChanged(this, null)
         PackJobs.finishLater(this)
         worker.shutdownNow()
         super.onDestroy()

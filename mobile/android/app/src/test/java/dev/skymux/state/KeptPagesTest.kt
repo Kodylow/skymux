@@ -49,6 +49,8 @@ class KeptPagesTest {
         assertFalse(list(kept, PackChoices(isOn = true, mobileData = true)).canLoad(isMetered = true))
         assertTrue(list(kept, PackChoices(keptOnMobileData = true)).canLoad(isMetered = true))
         assertFalse(list(kept.copy(isKept = false), PackChoices(keptOnMobileData = true)).canLoad(isMetered = true))
+        assertFalse(list(kept, PackChoices(mobileData = true)).canLoadKept(isMetered = true))
+        assertFalse("not a kept page", list(kept.copy(isKept = false), PackChoices()).canLoadKept(isMetered = false))
         assertFalse("given up", list(kept.copy(problem = "Gone"), PackChoices()).canLoad(isMetered = false))
     }
 }
