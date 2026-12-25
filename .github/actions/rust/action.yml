@@ -53,20 +53,20 @@ runs:
     # main wrote. If every pull request saved its own, they would push main's copy out of the
     # repository's shared cache allowance.
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: false
+      if: github.event_name == 'pull_request'
       with:
         path: ${{ steps.cache.outputs.paths }}
         key: ${{ steps.cache.outputs.key }}
         restore-keys: ${{ steps.cache.outputs.prefix }}
     # No older cache here: what the old dependencies left would be saved again, and add up.
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: true
+      if: github.event_name != 'pull_request'
       with:
         path: ${{ steps.cache.outputs.paths }}
         key: ${{ steps.cache.outputs.key }}
     # After the cache, because what runs last in a job is the other way around.
     - uses: ./.github/actions/rust/shrink
-      if: true
+      if: github.event_name != 'pull_request'
 
     # Downloads only what the cache didn't bring.
     - name: Install Rust
