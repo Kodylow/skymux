@@ -136,6 +136,30 @@ What this does not show:
 
 Measured on 24 December 2026 at `2e6cc6f`. `skymux-dev link` plays the recordings back.
 
+## Clicking a link on Starlink and ordinary Wi-Fi
+
+With the Chrome extension, a clicked link shows its first text about 1.5 times as fast as without SkyMux on recordings of Starlink, 4G, trains and restaurant Wi-Fi. Without the extension, SkyMux makes clicks there slower.
+
+The setup is that of [Real websites over recorded connections](#real-websites-over-recorded-connections): 24 public sites in Chrome, 34 recordings, 770 page visits. Chrome read a page for 0, 2 or 6 seconds, moved a real mouse to a link picked by chance and clicked it 150, 365 or 800 ms later. The button went down 80 ms before the click. "Before" is main at `d760ed4` or later, without the extension. Each cell says how many times as fast the first text came (geometric mean over pairs, 95% range).
+
+| Clicked link, first text | Pairs | Extension, against no SkyMux | Extension, against SkyMux before | Relay change alone, against SkyMux before |
+| --- | ---: | ---: | ---: | ---: |
+| Restaurant Wi-Fi, 4G and trains, 21 recordings | 76 to 84 | 1.5× (1.2 to 1.9) | 1.9× (1.5 to 2.5) | 1.1× (0.95 to 1.3) |
+| Starlink, 8 recordings | 32 to 34 | 1.6× (1.2 to 1.9) | 1.7× (1.3 to 2.1) | 1.0× (0.9 to 1.15) |
+| High satellites on planes, 5 recordings | 14 to 24 | 0.75× (0.6 to 0.9) | 1.2× (1.0 to 1.4) | 1.0× (0.85 to 1.15) |
+
+The first byte of a clicked page came 1.1 times as fast (1.0 to 1.3) with the relay change alone. An earlier run with 177 clicks compared the new extension with the one before it: 1.2 times as fast (1.1 to 1.3).
+
+What this does not show:
+
+- **Without the extension, SkyMux still slows clicks down**: first text 0.77× as fast on ordinary connections (0.7 to 0.9), 0.65× on high satellites. First visits to a site are faster with SkyMux, or as fast.
+- On high satellites a click soon after opening a page is slower than without SkyMux even with the extension. The first page there shows its text twice as fast.
+- People don't pick links by chance or hover for exactly these times. The times follow [instant.page](https://instant.page/), which says that half the links pointed at for 65 ms get clicked.
+- On ordinary connections the first page finished loading later with the extension than without it, 0.9× as fast (0.8 to 1.0).
+- On a simulated link with a 700 ms round trip and 10% loss, calls beside a download were as good as before in the median of 33 pairs of runs. The slowest 5% of round trips took over a second in 4 of the new runs and none of the old, which may be chance.
+
+Measured on 24 December 2026.
+
 ## Reading on the website, with nothing installed
 
 Someone on a plane without SkyMux opens [`/read`](self-hosting.md#reading-without-skymux) on a relay's website and types an address. On planes with high satellites, first text appears about 1.3 times sooner on the first visit, counting the wait for `/read` itself, and about 3.6 times sooner for each page after that. On Starlink planes, the first visit gains nothing certain.
