@@ -248,7 +248,8 @@ impl State {
 
     pub(super) fn link_speed(&self) -> Option<f64> {
         let is_only_one = self.lanes.count(Network::Extra) == 0;
-        is_only_one.then(|| self.networks.get(Network::Main).link.speed())
+        let link = &self.networks.get(Network::Main).link;
+        (is_only_one && link.has_answered()).then(|| link.speed())
     }
 
     /// Bytes `stream` may keep waiting for a carrier.

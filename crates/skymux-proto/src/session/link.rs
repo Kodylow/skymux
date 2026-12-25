@@ -653,6 +653,10 @@ impl Link {
         }
     }
 
+    pub(super) fn has_answered(&self) -> bool {
+        self.min_rtt.iter().any(Option::is_some)
+    }
+
     /// Bytes per second it carries, as far as that is known.
     pub(super) fn speed(&self) -> f64 {
         if self.rates.len() >= 2 && !self.starting {

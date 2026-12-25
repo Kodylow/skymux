@@ -16,7 +16,7 @@ for want in PLAN["links"]:
     core += random.Random(str(want["files"])).sample(ids, min(want["n"], len(ids)))
 random.Random(3).shuffle(core)
 S = PLAN["sites"]; k = PLAN["sites_each"]
-jobs = [(rec, S[(n * k + j) % len(S)], run) for run in range(PLAN.get("runs", 1)) for n, rec in enumerate(core) for j in range(k)]
+jobs = [(rec, S[(n * k + j) % len(S)], run) for run in range(PLAN.get("from", 0), PLAN.get("from", 0) + PLAN.get("runs", 1)) for n, rec in enumerate(core) for j in range(k)]
 random.Random(5).shuffle(jobs); jobs = jobs[PART::PARTS]
 ports = itertools.count(9000); say = threading.Lock(); END = time.time() + PLAN.get("budget", 2700)
 INNER = """export SKTRACE=$LOG.tc; if [ "$HOW" = direct ]; then "$BIN/skymux" connect --direct >$LOG.c 2>&1 & C=$!; elif [ "$HOW" != plain ] && [ "$HOW" != ideal ]; then "$BIN/$EXE" connect --carriers ${CARRIERS:-8} $MORE --relay $SKYMUX_GROUND:$PORT --server-name localhost --ca-cert $KEYS/ca.crt --cert $KEYS/client.crt --key $KEYS/client.key >$LOG.c 2>&1 & C=$!; fi

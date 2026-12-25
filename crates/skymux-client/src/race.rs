@@ -24,7 +24,7 @@ const MAX_FIRST: usize = 16 * 1024;
 const ANSWER_WAIT: Duration = Duration::from_secs(1);
 /// The part of the relay's time in which a direct connection has to open. The relay makes up for a small
 /// detour in other ways.
-const SHARE: f64 = 0.8;
+const SHARE: f64 = 0.6;
 /// The same for finding out the address.
 const LOOK_UP_SHARE: f64 = 2.0;
 /// How long a direct connection waits to see whether the relay was just as quick.
