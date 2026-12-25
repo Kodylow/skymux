@@ -555,7 +555,8 @@ when several hundred people do this together. Everyone with the operator's token
 last, and counts by session. Someone with a pass moves 20 GB in 24 hours at full speed, over all of
 their devices, and 2 Mbps after that, because whoever runs the relay pays for traffic. The relay
 counts this in memory, so a restart starts a new day. Pages opened in Express are not counted, and
-have limits of their own.
+have limits of their own. The 24 hours are a fixed window, so up to 40 GB can pass around its end.
+Calls over UDP are not counted, and each relay counts by itself.
 
 ## Known Gaps
 
