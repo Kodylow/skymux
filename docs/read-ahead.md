@@ -22,8 +22,10 @@ Chrome will say the extension can read your data on all websites. It needs that 
 ## What it loads
 
 - At most 2 pages at a time, and only from the site you are on.
-- A "next page" link or the largest headline on the screen. Pointing at a link for a moment loads that one instead.
-- Only once this page has finished and the connection has gone quiet. A download or a video makes it wait.
+- A "next page" link or the largest headline on the screen. Pointing at a link for a fifth of a second loads that one instead.
+- The page behind a link when you press the mouse button on it. The click itself comes when you let go, about a tenth of a second later.
+- On a connection that answers within 200 ms, such as Starlink or home Wi-Fi, a short look is enough: after the pointer has been on a link for 65 ms, the browser asks for that page alone, without its pictures, styles and scripts. The rest follows if the pointer stays. That is at most 20 pages for each page you read. It is off while SkyMux adds mobile data.
+- Guesses load only once this page has finished and the connection has gone quiet. A download or a video makes it wait.
 - Not while SkyMux [adds mobile data](two-networks.md) to weak Wi-Fi, because a wrong guess would cost some of it. Pointing at a link still works.
 - Not again on a site where 4 pages in a row went by with no right guess, until you restart the browser. Pointing at a link still works.
 
