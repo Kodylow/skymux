@@ -187,6 +187,27 @@
         android:orientation="vertical"
         android:visibility="gone">
 
+        <LinearLayout
+            style="@style/Card"
+            android:layout_marginTop="32dp">
+
+            <dev.skymux.screens.RowView
+                android:id="@+id/next_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:title="@string/next_pages"
+                android:summary="@string/next_pages_text">
+
+                <Switch
+                    android:id="@+id/next_switch"
+                    style="@style/SwitchSmall"
+                    android:contentDescription="@string/next_pages"
+                    android:saveEnabled="false"
+                    android:textOff="@string/turn_off"
+                    android:textOn="@string/turn_on" />
+            </dev.skymux.screens.RowView>
+        </LinearLayout>
+
         <TextView
             android:id="@+id/pack_title"
             style="@style/Text.Title"

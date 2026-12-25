@@ -41,6 +41,9 @@ object SkyMuxBridge {
     /** Starts or stops asking Cloudflare for website addresses without Boost. Off after every [start]. */
     external fun useFastNames(on: Boolean)
 
+    /** Starts or stops loading the stories that an open Express page links to. Off after every [start]. */
+    external fun loadNextPages(on: Boolean)
+
     /** Starts or stops trying settings and sharing how they did, in the running engine. */
     external fun shareLearning(share: Boolean)
 

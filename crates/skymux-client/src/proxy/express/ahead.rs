@@ -44,12 +44,27 @@ impl NextPage {
 struct State {
     /// The oldest first.
     pages: VecDeque<NextPage>,
-    /// Someone turned this off since SkyMux started. Holds even if the choice can't be stored.
+    /// Someone turned this off since SkyMux started, which holds even if the choice can't be stored.
+    /// Also on a phone until the app says that they turned it on.
     is_off: bool,
     /// Counts the pages that the reader opened.
     turn: u64,
     /// Ends when this is dropped or replaced.
     loading: JoinSet<()>,
+}
+
+impl State {
+    fn turn(&mut self) -> Turn {
+        self.loading = JoinSet::new();
+        self.turn += 1;
+        Turn(self.turn)
+    }
+
+    fn allow(&mut self, is_on: bool) {
+        self.turn();
+        self.pages.clear();
+        self.is_off = !is_on;
+    }
 }
 
 /// Pages that were loaded before anyone opened them.
@@ -76,21 +91,31 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 }
 
 impl NextPages {
+    pub(crate) fn new(is_on: bool) -> Self {
+        let state = State {
+            is_off: !is_on,
+            ..State::default()
+        };
+        Self(Arc::new(Mutex::new(state)))
+    }
+
+    /// Like [`Self::allow`], but keeps what is here if this is no change.
+    pub(crate) fn switch(&self, is_on: bool) {
+        let mut state = lock(&self.0);
+        if state.is_off == is_on {
+            state.allow(is_on);
+        }
+    }
+
     /// The reader opens a page, so what still loads for the last one stops and leaves the
     /// connection to it.
     pub(super) fn turn(&self) -> Turn {
-        let mut state = lock(&self.0);
-        state.loading = JoinSet::new();
-        state.turn += 1;
-        Turn(state.turn)
+        lock(&self.0).turn()
     }
 
     /// The reader changed what may load, so stop, and forget what is here.
     pub(super) fn allow(&self, is_on: bool) {
-        self.turn();
-        let mut state = lock(&self.0);
-        state.pages.clear();
-        state.is_off = !is_on;
+        lock(&self.0).allow(is_on);
     }
 
     /// The page at `address`, if it is here. It stays, because readers go back and forth.
@@ -111,7 +136,7 @@ impl NextPages {
         let mut state = lock(&self.0);
         // The sizes of what follows a page would tell whoever counts bytes on the way to a sealed
         // server more about it.
-        let may_load = reader.saved.is_listed() && !reader.route.is_sealed();
+        let may_load = !reader.route.is_sealed();
         if may_load && !state.is_off && state.turn == turn.0 {
             let pages = Arc::downgrade(&self.0);
             state
@@ -133,6 +158,12 @@ pub(super) fn with_early(early: Option<&EarlyText>, recent: Vec<Arc<[u8]>>) -> V
 /// Whether the reader still wants this. They can turn it off, or walk away from the Wi-Fi.
 async fn is_wanted(reader: &Reader) -> bool {
     let adds_mobile_data = reader.route.uses_extra_network();
+    if !reader.saved.is_listed() {
+        // A phone's app follows the choice and the network, and says when to stop. Android takes
+        // an iPhone's hotspot for Wi-Fi that costs nothing.
+        let costs = on_disk(&reader.saved, |_| is_on_iphone_hotspot());
+        return !adds_mobile_data && !costs.await.unwrap_or(true);
+    }
     let choices = on_disk(&reader.saved, move |saved| {
         let choices = PackList::read(saved).choices;
         let costs = || adds_mobile_data || is_on_iphone_hotspot();

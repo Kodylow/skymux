@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Open well-known public pages through Express and report which come out readable.
 
-    eval/express_live.py path/to/skymux path/to/chrome-headless-shell report-folder [page...]
+    eval/express_live.py path/to/skymux path/to/chrome-headless-shell report-folder [1/2 | page...]
 
 Runs two relays, each with a client, on this machine and opens each page once. Every relay loads one
-page at a time, so what it says belongs to that page. The report folder gets a table with the relays'
+page at a time, so what it says belongs to that page. `1/2` opens every other page of the list, and `2/2`
+the rest, for two machines. The report folder gets a table with the relays'
 reasons, the pages and pictures of them. Where a page has a search, it is used once.
 A site's answer to a data center can differ from its answer to a person at home.
 """
@@ -284,6 +285,8 @@ def main():
     report = pathlib.Path(sys.argv[3])
     report.mkdir(parents=True, exist_ok=True)
     pages = sys.argv[4:] or PAGES
+    if part := re.fullmatch(r"(\d+)/(\d+)", pages[0]):
+        pages = PAGES[int(part[1]) - 1 :: int(part[2])]
     lanes = min(LANES, len(pages))
     folder = pathlib.Path(tempfile.mkdtemp())
     subprocess.run([skymux, "keygen", "--out-dir", folder / "pki"], check=True, capture_output=True)

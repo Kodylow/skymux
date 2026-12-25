@@ -12,8 +12,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Reads the screen for test-vpn.py: for every empty line it is sent, it prints the visible views as one
- * line of JSON. A line with a view's id taps that view once it is at rest, and prints whether it did.
+ * Reads the screen for phone.py: for every empty line it is sent, it prints the visible views as one line
+ * of JSON. A line with a view's id or text taps that view once it is at rest, and prints whether it did.
  * Tapping happens here because `input tap` takes long enough for the view to move away first.
  *
  * `uiautomator dump` does the same, but takes two seconds each time, because it starts anew and
@@ -40,8 +40,8 @@ public final class Screen {
                 .newInstance(thread.getLooper(), connection);
         UiAutomation.class.getDeclaredMethod("connect").invoke(automation);
         BufferedReader asked = new BufferedReader(new InputStreamReader(System.in));
-        for (String id; (id = asked.readLine()) != null; ) {
-            System.out.println(id.isEmpty() ? read(automation) : tap(automation, id));
+        for (String name; (name = asked.readLine()) != null; ) {
+            System.out.println(name.isEmpty() ? read(automation) : tap(automation, name));
         }
     }
 
@@ -57,10 +57,10 @@ public final class Screen {
         return views;
     }
 
-    private static boolean tap(UiAutomation automation, String id) throws Exception {
-        JSONArray before = boundsOf(automation, id);
+    private static boolean tap(UiAutomation automation, String name) throws Exception {
+        JSONArray before = boundsOf(automation, name);
         Thread.sleep(100);
-        JSONArray at = boundsOf(automation, id);
+        JSONArray at = boundsOf(automation, name);
         if (at == null || !at.equals(before)) {
             return false;
         }
@@ -71,17 +71,17 @@ public final class Screen {
             MotionEvent touch = MotionEvent.obtain(now, SystemClock.uptimeMillis(), action, x, y, 0);
             touch.setSource(InputDevice.SOURCE_TOUCHSCREEN);
             if (!automation.injectInputEvent(touch, true)) {
-                throw new IllegalStateException("Android refused a tap on " + id);
+                throw new IllegalStateException("Android refused a tap on " + name);
             }
         }
         return true;
     }
 
-    private static JSONArray boundsOf(UiAutomation automation, String id) throws Exception {
+    private static JSONArray boundsOf(UiAutomation automation, String name) throws Exception {
         JSONArray views = read(automation);
         for (int i = 0; i < views.length(); i++) {
             JSONObject view = views.getJSONObject(i);
-            if (id.equals(view.optString("resource-id"))) {
+            if (name.equals(view.optString("resource-id")) || name.equals(view.optString("text"))) {
                 return view.getJSONArray("bounds");
             }
         }
@@ -97,6 +97,7 @@ public final class Screen {
         views.put(new JSONObject()
                 .put("resource-id", view.getViewIdResourceName())
                 .put("text", view.getText())
+                .put("content-desc", view.getContentDescription())
                 .put("checked", String.valueOf(view.isChecked()))
                 .put("bounds", new JSONArray(new int[] {bounds.left, bounds.top, bounds.right, bounds.bottom})));
         for (int i = 0; i < view.getChildCount(); i++) {

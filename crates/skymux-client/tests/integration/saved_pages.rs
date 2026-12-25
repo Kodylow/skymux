@@ -87,16 +87,19 @@ impl Device {
     }
 
     async fn listen(&self, mode: impl Into<Mode>, is_listed: bool) {
+        start_engine(mode, self.config(is_listed).await).await;
+    }
+
+    async fn config(&self, is_listed: bool) -> ClientListenConfig {
         let saved = SavedPages::new(&self.dir);
-        let config = ClientListenConfig {
+        ClientListenConfig {
             socks_listen: free_addr().await.to_string(),
             http_listen: self.http.to_string(),
             accel_listen: None,
             control_listen: None,
             saved_pages: Some(if is_listed { saved } else { saved.unlisted() }),
             ..ClientListenConfig::default()
-        };
-        start_engine(mode, config).await;
+        }
     }
 
     async fn get(&self, path: &str) -> String {
