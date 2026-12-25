@@ -103,6 +103,8 @@ public struct SkyMuxPairingConfig: Equatable {
     public let authToken: String?
     public let pkiDir: String
     public let edgeEnabled: Bool
+    /// Send sites that are closer than the relay through it too.
+    public let alwaysRelay: Bool
     public let relaySpkiPin: String?
 
     public init(
@@ -111,6 +113,7 @@ public struct SkyMuxPairingConfig: Equatable {
         authToken: String?,
         pkiDir: String,
         edgeEnabled: Bool = false,
+        alwaysRelay: Bool = false,
         relaySpkiPin: String? = nil
     ) {
         self.relay = relay
@@ -118,6 +121,7 @@ public struct SkyMuxPairingConfig: Equatable {
         self.authToken = authToken
         self.pkiDir = pkiDir
         self.edgeEnabled = edgeEnabled
+        self.alwaysRelay = alwaysRelay
         self.relaySpkiPin = relaySpkiPin
     }
 
@@ -454,7 +458,8 @@ public enum SkyMuxValidator {
             "server_name": serverName,
             "carriers": defaultCarriers,
             "socks_listen": defaultSocksListen,
-            "http_listen": defaultHttpListen
+            "http_listen": defaultHttpListen,
+            "always_relay": config.alwaysRelay
         ]
 
         if relay.lowercased().hasPrefix("wss://") {
@@ -509,6 +514,7 @@ public final class SkyMuxCredentialStore {
     public static let keyRelay = "relay"
     public static let keyServerName = "server_name"
     public static let keyEdgeEnabled = "edge_enabled"
+    public static let keyAlwaysRelay = "always_relay"
     public static let keyAuthToken = "auth_token"
     public static let keySpkiPin = "relay_spki_pin_sha256"
     public static let keyMode = "connection_mode"
@@ -581,6 +587,15 @@ public final class SkyMuxCredentialStore {
 
     public func setEdgeEnabled(_ enabled: Bool) {
         defaults.set(enabled, forKey: Self.keyEdgeEnabled)
+    }
+
+    /// Whether Boost also carries sites that are closer than the relay.
+    public func isAlwaysRelay() -> Bool {
+        defaults.bool(forKey: Self.keyAlwaysRelay)
+    }
+
+    public func setAlwaysRelay(_ always: Bool) {
+        defaults.set(always, forKey: Self.keyAlwaysRelay)
     }
 
     /// Whether SkyMux may compare ways of sending and tell the server which was faster. `nil` until
@@ -715,6 +730,7 @@ public final class SkyMuxCredentialStore {
             authToken: authToken,
             pkiDir: pkiDirURL.path,
             edgeEnabled: isEdgeEnabled(),
+            alwaysRelay: isAlwaysRelay(),
             relaySpkiPin: spkiPin
         )
     }
@@ -753,7 +769,8 @@ public final class SkyMuxCredentialStore {
             serverName: serverName,
             authToken: nil,
             pkiDir: pkiDirURL.path,
-            edgeEnabled: isEdgeEnabled()
+            edgeEnabled: isEdgeEnabled(),
+            alwaysRelay: isAlwaysRelay()
         )
     }
 
@@ -774,6 +791,7 @@ public final class SkyMuxCredentialStore {
             authToken: authToken,
             pkiDir: pkiDirURL.path,
             edgeEnabled: isEdgeEnabled(),
+            alwaysRelay: isAlwaysRelay(),
             relaySpkiPin: defaults.string(forKey: Self.keySpkiPin)
         )
     }
@@ -830,6 +848,11 @@ public final class SkyMuxCredentialStore {
         let pkiDir = (providerConfiguration["pki_dir"] as? String) ?? stored?.pkiDir ?? pkiDirURL.path
         // Edge 1-RTT listener is opt-in and disabled by default unless explicitly enabled.
         let edgeEnabled = (providerConfiguration[Self.keyEdgeEnabled] as? Bool) ?? isEdgeEnabled()
+        // The saved choice comes first: iOS Settings can start the tunnel with an older
+        // providerConfiguration, which would show nearby sites this iPhone's address.
+        let alwaysRelay = (defaults.object(forKey: Self.keyAlwaysRelay) as? Bool)
+            ?? (providerConfiguration[Self.keyAlwaysRelay] as? Bool)
+            ?? false
         // Auth tokens are loaded exclusively from Keychain, never from providerConfiguration or UserDefaults.
         let authToken = try stored?.authToken ?? tokenStore.loadAuthToken()
 
@@ -843,6 +866,7 @@ public final class SkyMuxCredentialStore {
             authToken: authToken,
             pkiDir: pkiDir,
             edgeEnabled: edgeEnabled,
+            alwaysRelay: alwaysRelay,
             relaySpkiPin: (providerConfiguration[Self.keySpkiPin] as? String) ?? stored?.relaySpkiPin
         )
         try validateForTunnelStart(resolved)
