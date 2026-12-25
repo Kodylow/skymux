@@ -296,6 +296,8 @@ downloads are not faster there.
   says so instead of hanging when it is full.
 - A relay with 1 GB of memory no longer runs out when many people open Express pages on a stalled
   connection.
+- One person can no longer fill a relay's memory with downloads that they don't take or uploads that a
+  website doesn't take. Two passes were enough to end a relay with 4 GB, for everyone.
 - In rare cases a page or connection never got its first data and hung, when the relay answered faster
   than the device had noted what it asked for. This needed a busy device and a relay close by.
 - **A plain `http://` site can no longer get, or answer, a request meant for another.** This could

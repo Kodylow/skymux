@@ -622,6 +622,13 @@ towards the same 256 MiB, with at most 40 MiB for each stream. Four people can s
 Others then lose what they had open after a minute, or when the website gives up.
 Each session keeps at most about 64 MiB of unacknowledged data and the same number of streams per
 carrier as while connected.
+The data of all sessions, uploads that a website does not take included, may use a quarter of the
+machine's memory, and at most 1 GiB. A person's sessions together may hold as much of it as is still
+free, so one person gets half at most, and always 4 MiB, however much the others hold. Over that,
+their downloads wait and an upload ends. One person also has at most 2,048 connections to websites,
+and as many as are still free of 32,768, or of one for each 128 KiB of a smaller machine, but always
+128. The memory still runs out when several hundred people do this together. Everyone with the
+operator's token is exempt from the last, and counts by session.
 
 ## Known Gaps
 

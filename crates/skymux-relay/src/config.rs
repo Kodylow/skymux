@@ -181,6 +181,11 @@ impl RelayConfig {
         })
     }
 
+    /// How many connections to websites there is room for next to those from devices.
+    pub(crate) fn website_limit(&self) -> usize {
+        raise_open_file_limit().map_or(usize::MAX, |files| most_connections(usize::MAX, files))
+    }
+
     pub fn effective_max_connections(&self) -> usize {
         self.max_connections.clamp(1, MAX_ALLOWED_CONNECTIONS)
     }
