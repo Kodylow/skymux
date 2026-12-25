@@ -6,7 +6,7 @@ use crate::direct_sites::DirectSites;
 use crate::nearer::{same_name, Nearer, Trial};
 use crate::pac::SIGN_IN_HOSTS;
 use crate::proxy::{HttpClient, OneRequest, PlainRequest, Route};
-use crate::race::{ask_directly, Answer, Opened, Race, Won};
+use crate::race::{ask_directly, dial_sooner, Answer, Opened, Race, Won};
 use anyhow::{anyhow, Result};
 use skymux_core::{CallFlow, CarrierPool, MuxStream};
 use skymux_net::EgressPolicy;
@@ -21,6 +21,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
+use tokio::sync::oneshot;
 
 /// How long an app waits for the relay before its connection goes directly instead.
 const RELAY_WAIT: Duration = Duration::from_secs(2);
@@ -33,8 +34,8 @@ const MAX_LEARNED: usize = 256;
 /// An app that finishes encryption sends more than this. One that ends the connection with less has
 /// turned the site's certificate down, as with a Wi-Fi that answers in the name of a site it blocks.
 const TURNED_DOWN: usize = 57;
-/// A site that is near answers sooner than this, however slow it is itself.
-const SLOW_ANSWER: Duration = Duration::from_millis(100);
+/// A site that is near answers sooner than this, however slow it is itself and however full the link.
+const SLOW_ANSWER: Duration = Duration::from_millis(400);
 
 /// Carries app connections. Sites that are closer than the relay go directly, unless
 /// [`always_relay`](Self::always_relay) says otherwise. On a phone SkyMux handles every app and so
@@ -184,8 +185,20 @@ impl AppTraffic {
 
     /// Connects through the relay, or directly if that isn't possible and may be.
     async fn dial_relay(&self, pool: &Arc<CarrierPool>, host: &str, port: u16) -> Result<AppConn> {
+        let nobody = oneshot::channel().0;
+        self.dial_relay_timed(pool, host, port, nobody).await
+    }
+
+    /// The same. `took` is told how long the relay needed to reach `host`, if it did.
+    async fn dial_relay_timed(
+        &self,
+        pool: &Arc<CarrierPool>,
+        host: &str,
+        port: u16,
+        took: oneshot::Sender<Duration>,
+    ) -> Result<AppConn> {
         if !self.falls_back {
-            return Ok(AppConn::Relayed(pool.dial(host, port).await?));
+            return Ok(AppConn::Relayed(pool.open_timed(host, port, took).await?));
         }
         let wait = if self.relay_down.load(Ordering::Relaxed) {
             RELAY_RETRY_WAIT
@@ -193,7 +206,7 @@ impl AppTraffic {
             RELAY_WAIT
         };
         let opened = async {
-            let stream = pool.dial(host, port).await?;
+            let stream = pool.open_timed(host, port, took).await?;
             // The stream may be ahead of the relay's consent. Without that, go direct.
             pool.connected().await;
             anyhow::Ok(stream)
@@ -217,16 +230,23 @@ impl AppTraffic {
         host: &str,
         port: u16,
     ) -> Result<AppConn> {
-        let (direct, name, patience) = (self.direct.clone(), host.to_string(), trial.patience);
+        let (direct, name) = (self.direct.clone(), host.to_string());
+        let (tell, relay_took) = oneshot::channel();
+        #[cfg(test)]
+        let (tell, relay_took) = match trial.relay_takes {
+            Some(time) => {
+                let (pretend, pretended) = oneshot::channel();
+                let _ = pretend.send(time);
+                (tell, pretended)
+            }
+            None => (tell, relay_took),
+        };
         let mut dialing = Box::pin(async move {
-            // The way to the name server says nothing about the way to the site.
-            let lookup = tokio::time::timeout(patience, direct.look_up_public(&name, port));
-            lookup.await.ok()?.ok()?;
-            let dialed = tokio::time::timeout(patience, direct.dial_public(&name, port));
-            dialed.await.ok()?.ok()
+            let look_up = direct.look_up_public(&name, port);
+            dial_sooner(look_up, direct.dial_public(&name, port), relay_took).await
         });
         if !trial.was_near {
-            let relayed = self.dial_relay(pool, host, port);
+            let relayed = self.dial_relay_timed(pool, host, port, tell);
             tokio::pin!(relayed);
             tokio::select! {
                 biased;
@@ -250,6 +270,7 @@ impl AppTraffic {
                 },
             }
         }
+        drop(tell);
         if let Some(site) = dialing.await {
             return Ok(AppConn::Near(site, trial));
         }
@@ -314,7 +335,7 @@ impl AppTraffic {
         }
         // Most connections are still open when the next one to the site begins.
         let is_near = match answer {
-            Answer::Arrived(took) => took <= SLOW_ANSWER.max(trial.patience * 3),
+            Answer::Arrived(took) => took <= SLOW_ANSWER,
             _ => true,
         };
         self.note(&trial, is_near);
