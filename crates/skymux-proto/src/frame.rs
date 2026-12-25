@@ -1,6 +1,7 @@
 use std::io::{self, IoSlice};
 use std::time::Duration;
 
+use crate::tuning::Changes;
 use anyhow::{anyhow, Context, Result};
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,7 @@ use smallvec::SmallVec;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Names the protocol version. Change it with any incompatible change to the wire format.
-pub const PROTO_MAGIC: &[u8; 4] = b"SKM5";
+pub const PROTO_MAGIC: &[u8; 4] = b"SKM8";
 /// Frame type (1 byte), stream id (4), payload length (4) and stream offset (8).
 pub const HEADER_LEN: usize = 17;
 pub const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
@@ -26,8 +27,12 @@ const QUIET_READ_CHUNK: usize = 16 * 1024;
 /// Payloads shorter than this are copied out of the read buffer, so that a queue of small frames
 /// cannot keep whole read buffers alive.
 const MIN_SHARED_PAYLOAD: usize = 4 * 1024;
+/// Carriers that one `Ack` may speak of. Far more than a session has.
+const MAX_ARRIVED: usize = 256;
 /// Frames that [`write_frames`] sends without allocating.
 const USUAL_BATCH: usize = 8;
+/// What a reset carries when nothing of the stream was passed on.
+const REFUSAL: &[u8] = b"refused";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -48,7 +53,8 @@ pub enum FrameType {
     /// Joins the carrier to the device's session, so that it shares the streams of the other
     /// carriers. Without it a carrier has a session of its own, which ends with it.
     Join = 13,
-    /// How many counted frames arrived on a carrier so far. It may travel on any carrier.
+    /// How many counted frames arrived on each carrier lately. It may travel on any carrier, and a
+    /// later one makes up for one that got lost.
     Ack = 14,
     /// The same, and the sender has given up on that carrier.
     LaneClosed = 15,
@@ -57,7 +63,7 @@ pub enum FrameType {
     /// `Ack` for a silent carrier, sent on another one: nothing arrives there any more, so the
     /// other end should not use it until it hears from it.
     LaneStalled = 17,
-    /// Asks for an Express page. See [`crate::express`].
+    /// Asks for an Express page or an answer. See [`crate::express`] and [`crate::ask`].
     ExpressReq = 18,
     /// Bytes without a meaning, sent to find out how fast the link is.
     Padding = 19,
@@ -65,6 +71,13 @@ pub enum FrameType {
     Call = 20,
     /// Where a device may send its calls. See [`crate::calls::CallPath`].
     CallPath = 21,
+    /// The settings that both ends use for this session from now on, as JSON. See
+    /// [`crate::tuning::Changes`]. The highest offset counts, because frames overtake each other.
+    Tune = 22,
+    /// What the relay has learned so far, signed. See [`crate::learning::Lesson`].
+    Lesson = 23,
+    /// What a device found out, for the relay to learn from. See [`crate::learning::Note`].
+    Note = 24,
 }
 
 impl FrameType {
@@ -91,6 +104,9 @@ impl FrameType {
             19 => Ok(Self::Padding),
             20 => Ok(Self::Call),
             21 => Ok(Self::CallPath),
+            22 => Ok(Self::Tune),
+            23 => Ok(Self::Lesson),
+            24 => Ok(Self::Note),
             other => Err(anyhow!("unknown frame type: {other}")),
         }
     }
@@ -128,21 +144,31 @@ pub struct Join {
     pub network: Network,
 }
 
-/// When a frame arrived, as an `Ack` tells it.
+/// What arrived on one carrier so far, as an `Ack` tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Arrival {
-    /// How long ago that was when the `Ack` left, so that the other end can tell this wait from
-    /// one on the link.
+pub struct Arrived {
+    pub lane: u32,
+    /// Counted frames. See [`is_counted`](crate::session::is_counted).
+    pub count: u64,
+    /// How long ago the last of them arrived when the `Ack` left, so that the other end can tell
+    /// this wait from one on the link.
     pub held: Duration,
-    /// The time on the receiver's own clock, which starts anywhere. Compared with other frames, it
-    /// tells a queue on the way there from one on the way back.
-    pub clock: Duration,
+}
+
+/// Whether anyone waits for a stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// Someone may be waiting.
+    Ordinary,
+    /// Nobody is: a backup, a folder that syncs, or an update.
+    Background,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Open {
     pub host: String,
     pub port: u16,
+    pub purpose: Purpose,
     /// Offset up to which the relay may send.
     pub limit: u64,
 }
@@ -152,8 +178,8 @@ pub struct Frame {
     pub frame_type: FrameType,
     pub stream_id: u32,
     /// Where a `Data` or `Fin` frame belongs in its stream. For `Open`, `ExpressReq` and `WindowUpdate`, the
-    /// offset up to which the other end may send. For `Ack`, `LaneClosed` and
-    /// `LaneStalled`, a count of frames.
+    /// offset up to which the other end may send. For `LaneClosed` and
+    /// `LaneStalled`, a count of frames. For `Ack`, a time.
     pub offset: u64,
     pub payload: Bytes,
 }
@@ -187,6 +213,15 @@ impl Frame {
         Self::new(FrameType::Rst, stream_id, Bytes::new())
     }
 
+    /// Ends a stream and promises that nothing on it ever left for its destination.
+    pub fn refusal(stream_id: u32) -> Self {
+        Self::new(FrameType::Rst, stream_id, Bytes::from_static(REFUSAL))
+    }
+
+    pub fn is_refusal(&self) -> bool {
+        self.frame_type == FrameType::Rst && self.payload == REFUSAL
+    }
+
     pub fn join(join: Join) -> Self {
         let mut buf = BytesMut::with_capacity(18);
         buf.put_slice(&join.session);
@@ -213,30 +248,41 @@ impl Frame {
         })
     }
 
-    /// Acknowledges `count` frames that arrived on `lane`. See [`is_counted`](crate::session::is_counted).
+    /// Acknowledges `count` frames that arrived on `lane`, without saying when.
     pub fn ack(lane: u32, count: u64) -> Self {
+        let held = Duration::ZERO;
+        Self::arrivals(Duration::ZERO, [Arrived { lane, count, held }])
+    }
+
+    /// Acknowledges what arrived on several carriers. `clock` is the time on the sender's own clock,
+    /// which starts anywhere. Compared with other frames, it tells a queue on the way there from one
+    /// on the way back. Zero says nothing.
+    pub fn arrivals(clock: Duration, arrived: impl IntoIterator<Item = Arrived>) -> Self {
+        let micros = |time: Duration| u64::try_from(time.as_micros()).unwrap_or(u64::MAX);
+        let mut buf = BytesMut::with_capacity(64);
+        for Arrived { lane, count, held } in arrived {
+            put_varint(&mut buf, lane.into());
+            put_varint(&mut buf, count);
+            put_varint(&mut buf, micros(held));
+        }
         Self {
-            offset: count,
-            ..Self::new(FrameType::Ack, lane, Bytes::new())
+            offset: micros(clock),
+            ..Self::new(FrameType::Ack, 0, buf.freeze())
         }
     }
 
-    /// Adds to an `Ack` when the last of those frames arrived.
-    pub fn with_arrival(mut self, arrival: Arrival) -> Self {
-        let mut buf = BytesMut::with_capacity(12);
-        buf.put_u32(u32::try_from(arrival.held.as_micros()).unwrap_or(u32::MAX));
-        buf.put_u64(u64::try_from(arrival.clock.as_micros()).unwrap_or(u64::MAX));
-        self.payload = buf.freeze();
-        self
-    }
-
-    /// What `with_arrival` stored.
-    pub fn arrival(&self) -> Option<Arrival> {
-        let (held, clock) = self.payload.split_first_chunk()?;
-        Some(Arrival {
-            held: Duration::from_micros(u32::from_be_bytes(*held).into()),
-            clock: Duration::from_micros(u64::from_be_bytes(clock.try_into().ok()?)),
-        })
+    /// The clock that an `Ack` left at, if it tells, and what it says about each carrier.
+    pub fn arrived(&self) -> (Option<Duration>, impl Iterator<Item = Arrived> + '_) {
+        let clock = (self.offset > 0).then(|| Duration::from_micros(self.offset));
+        let mut rest = &self.payload[..];
+        let arrived = std::iter::from_fn(move || {
+            Some(Arrived {
+                lane: take_varint(&mut rest)?.try_into().ok()?,
+                count: take_varint(&mut rest)?,
+                held: Duration::from_micros(take_varint(&mut rest)?),
+            })
+        });
+        (clock, arrived.take(MAX_ARRIVED))
     }
 
     pub fn lane_closed(lane: u32, count: u64) -> Self {
@@ -254,6 +300,15 @@ impl Frame {
         }
     }
 
+    /// Names the settings to use after `count` changes to them.
+    pub fn tune(count: u64, changes: &Changes) -> Self {
+        let json = serde_json::to_vec(changes).expect("a map of numbers is valid JSON");
+        Self {
+            offset: count,
+            ..Self::new(FrameType::Tune, 0, json)
+        }
+    }
+
     /// Says that a call began or ended, `changes` times so far. An odd number means that one is on,
     /// and the highest number counts, because frames on different carriers overtake each other.
     pub fn call(changes: u64) -> Self {
@@ -263,9 +318,10 @@ impl Frame {
         }
     }
 
-    pub fn open(stream_id: u32, host: &str, port: u16) -> Self {
-        let mut buf = BytesMut::with_capacity(host.len() + 2);
+    pub fn open(stream_id: u32, host: &str, port: u16, purpose: Purpose) -> Self {
+        let mut buf = BytesMut::with_capacity(host.len() + 3);
         buf.put_u16(port);
+        buf.put_u8(purpose as u8);
         buf.put_slice(host.as_bytes());
         Self {
             offset: DEFAULT_STREAM_WINDOW.into(),
@@ -283,10 +339,15 @@ impl Frame {
 
     pub fn parse_open(&self) -> Result<Open> {
         let mut rest = &self.payload[..];
-        if rest.len() < 2 {
+        if rest.len() < 3 {
             return Err(anyhow!("malformed OPEN payload"));
         }
         let port = rest.get_u16();
+        let purpose = match rest.get_u8() {
+            0 => Purpose::Ordinary,
+            1 => Purpose::Background,
+            other => return Err(anyhow!("unknown purpose in OPEN: {other}")),
+        };
         let host = std::str::from_utf8(rest)
             .context("invalid UTF-8 host in OPEN")?
             .to_string();
@@ -296,6 +357,7 @@ impl Frame {
         Ok(Open {
             host,
             port,
+            purpose,
             limit: self.offset,
         })
     }
@@ -325,6 +387,28 @@ impl Frame {
         buf.put_slice(&self.payload);
         buf.freeze()
     }
+}
+
+/// Writes seven bits a byte, lowest first. The highest bit says that more follow.
+fn put_varint(buf: &mut BytesMut, mut value: u64) {
+    while value >= 0x80 {
+        buf.put_u8(value as u8 | 0x80);
+        value >>= 7;
+    }
+    buf.put_u8(value as u8);
+}
+
+fn take_varint(from: &mut &[u8]) -> Option<u64> {
+    let mut value = 0;
+    for shift in (0..64).step_by(7) {
+        let (byte, rest) = from.split_first()?;
+        *from = rest;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+    }
+    None
 }
 
 fn encode_header(frame: &Frame) -> [u8; HEADER_LEN] {
@@ -475,10 +559,32 @@ mod tests {
     use tokio::io::AsyncWriteExt;
 
     #[test]
+    fn arrivals_roundtrip() {
+        let arrived = [(1, 7, 0), (300, u64::MAX, 25_000)].map(|(lane, count, held)| Arrived {
+            lane,
+            count,
+            held: Duration::from_micros(held),
+        });
+        let clock = Duration::from_secs(3600);
+        let frame = Frame::arrivals(clock, arrived);
+        assert!(frame.payload.len() < 24, "{}", frame.payload.len());
+        let (told, read) = frame.arrived();
+        assert_eq!(told, Some(clock));
+        assert_eq!(read.collect::<Vec<_>>(), arrived);
+        assert_eq!(Frame::ack(0, 1).arrived().0, None);
+        // What was cut off or never ends is left out.
+        let cut = Frame::new(FrameType::Ack, 0, vec![1, 7, 0, 2]);
+        assert_eq!(cut.arrived().1.count(), 1);
+        let endless = Frame::new(FrameType::Ack, 0, vec![0xff; 64]);
+        assert_eq!(endless.arrived().1.count(), 0);
+    }
+
+    #[test]
     fn open_frame_roundtrip() {
-        let f = Frame::open(42, "example.com", 443);
+        let f = Frame::open(42, "example.com", 443, Purpose::Background);
         let open = f.parse_open().unwrap();
         assert_eq!((open.host.as_str(), open.port), ("example.com", 443));
+        assert_eq!(open.purpose, Purpose::Background);
         assert_eq!(open.limit, u64::from(DEFAULT_STREAM_WINDOW));
         let join = Join {
             session: [7; 16],
@@ -493,7 +599,7 @@ mod tests {
     async fn codec_roundtrip_and_invalid_frames() {
         let (mut a, mut b) = tokio::io::duplex(64 * 1024);
         let frames = vec![
-            Frame::open(7, "api.example.com", 443),
+            Frame::open(7, "api.example.com", 443, Purpose::Ordinary),
             Frame::data(7, 1 << 40, Bytes::from_static(b"hello satellite")),
             Frame::new(
                 FrameType::EdgeReq,

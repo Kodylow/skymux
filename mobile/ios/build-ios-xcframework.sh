@@ -2,10 +2,10 @@
 set -euo pipefail
 
 # Build the Rust engine for iPhone and the Apple silicon simulator as SkyMuxFFI.xcframework
-# (macOS with Xcode).
+# (macOS with Xcode). SKYMUX_IOS_TARGETS=aarch64-apple-ios builds it for iPhone alone.
 
 cd "$(dirname "$0")/../.."
-targets=(aarch64-apple-ios aarch64-apple-ios-sim)
+read -ra targets <<<"${SKYMUX_IOS_TARGETS:-aarch64-apple-ios aarch64-apple-ios-sim}"
 rustup target add "${targets[@]}"
 
 # Matches the deployment target in project.yml. Without it, C code is built for the SDK's newest iOS.

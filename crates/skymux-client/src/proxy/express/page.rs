@@ -16,13 +16,28 @@ use url::Url;
 /// that this proxy fetches for it. Its forms can only ask this proxy for a search. `host` is the
 /// proxy's own address as the browser knows it.
 pub(super) fn page_head(host: &str) -> String {
+    head(
+        &format!("img-src data: http://{host}/picture; form-action http://{host}/find"),
+        "allow-forms allow-top-navigation-by-user-activation",
+    )
+}
+
+/// For a copy that anyone could have written. Its forms go nowhere, because one could ask for a
+/// password.
+pub(super) fn unchecked_head() -> String {
+    head(
+        "img-src data:; form-action 'none'",
+        "allow-top-navigation-by-user-activation",
+    )
+}
+
+fn head(sources: &str, sandbox: &str) -> String {
     format!(
         "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\n\
          Content-Type: text/html; charset=utf-8\r\n\
-         Content-Security-Policy: default-src 'none'; img-src data: http://{host}/picture; \
-         style-src 'unsafe-inline'; \
-         form-action http://{host}/find; base-uri 'none'; frame-ancestors 'none'; \
-         sandbox allow-forms allow-top-navigation-by-user-activation\r\n\
+         Content-Security-Policy: default-src 'none'; {sources}; \
+         style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; \
+         sandbox {sandbox}\r\n\
          Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
     )
 }
@@ -30,7 +45,7 @@ const CUT_SHORT: &str = "<p style=\"padding:12px 16px;font:15px/1.4 system-ui;ba
     color:#102742\">The connection dropped before the rest of this page arrived. \
     Reload to try again.</p>";
 
-const LINK: &str = "style=\"color:#102742;text-decoration:underline\"";
+pub(super) const LINK: &str = "style=\"color:#102742;text-decoration:underline\"";
 
 pub(super) fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -82,6 +97,9 @@ pub(super) fn live_bar(url: &Url, can_save: bool) -> String {
 }
 
 pub(super) fn saved_bar(url: &Url, info: &SavedPage) -> String {
+    if info.is_unchecked {
+        return bar(url, "From another device. Nobody has checked it.", "");
+    }
     let age = describe_age(info.age());
     bar(url, &format!("Saved {age}, without your sign-in."), "")
 }
@@ -338,6 +356,10 @@ pub(super) fn looks_different(old: &[StoredPiece], new: &[StoredPiece]) -> bool 
     let new_image = |piece: &&StoredPiece| piece.as_deref().is_some_and(is_image);
     let mut new_images = new.iter().filter(new_image);
     new_images.any(|image| !old.contains(image)) || visible_text(old) != visible_text(new)
+}
+
+pub(super) fn redirect(to: &Url) -> String {
+    format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 }
 
 #[cfg(test)]

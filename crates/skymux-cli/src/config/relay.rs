@@ -1,18 +1,26 @@
 use crate::args::RelayArgs;
+use crate::relay_http::RelayUrl;
+use anyhow::Result;
 use skymux_net::EgressPolicy;
 use skymux_relay::RelayConfig;
 
 /// Builds the relay's settings. It stays blind to traffic unless edge TLS is explicitly allowed.
-pub(crate) fn build_relay_config(args: &RelayArgs, listen_addr: String) -> RelayConfig {
+pub(crate) fn build_relay_config(args: &RelayArgs, listen_addr: String) -> Result<RelayConfig> {
     let blind = !args.allow_edge_tls;
-    RelayConfig {
+    let sisters = args.sisters.iter().map(|address| {
+        let url = RelayUrl::parse(address)?;
+        url.require_private()?;
+        Ok(url.ws_url())
+    });
+    Ok(RelayConfig {
         listen_addr,
+        also_listen: args.ports.also_listen.clone(),
+        public_ports: args.ports.public_ports.clone(),
         egress_policy: EgressPolicy {
             allow_loopback: args.allow_loopback,
             allow_private: args.allow_private,
             allowed_ports: blind.then(|| vec![443]),
         },
-        mss: Some(args.mss),
         dns_cache_ttl_secs: if blind { 0 } else { args.dns_cache_ttl },
         dns_cache_max_entries: args.limits.dns_cache_max_entries,
         priority_scheduling: true,
@@ -24,11 +32,13 @@ pub(crate) fn build_relay_config(args: &RelayArgs, listen_addr: String) -> Relay
         zero_knowledge: blind,
         express_pages: args.express_pages,
         express_browser: args.express_browser.clone(),
+        express_video_encoder: args.express_video_encoder.clone(),
         sealed_express: args.sealed_express.clone(),
+        sisters: sisters.collect::<Result<_>>()?,
         calls_listen: args.calls_listen.clone(),
         public_address: args.public_address.clone(),
         ..RelayConfig::default()
-    }
+    })
 }
 
 #[cfg(test)]
@@ -47,7 +57,7 @@ mod tests {
         let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let line = ["skymux", "relay"].iter().chain(flags);
         match Cli::try_parse_from(line).unwrap().cmd {
-            Cmd::Relay(args) => build_relay_config(&args, "127.0.0.1:0".to_string()),
+            Cmd::Relay(args) => build_relay_config(&args, "127.0.0.1:0".to_string()).unwrap(),
             _ => panic!("unexpected command"),
         }
     }

@@ -9,6 +9,8 @@ enum SkyMuxPreview {
         case boostAway = "boost-away", signIn = "sign-in", noInternet = "no-internet"
         case server, serverError = "server-error", settings
         case savedPages = "saved-pages", packing, lastTrip = "last-trip"
+        case shareQuestion = "share-question"
+        case fix, fixed
     }
 
     /// Read `-SkyMuxPreview <scene>`.
@@ -30,7 +32,8 @@ enum SkyMuxPreview {
             previousTokenStore: PreviewTokenStore(),
             pkiDirURL: FileManager.default.temporaryDirectory
         )
-        let usesServer = [.boost, .boostAway, .reconnecting, .failed, .settings, .savedPages, .packing].contains(scene)
+        let usesServer = [.boost, .boostAway, .reconnecting, .failed, .settings, .savedPages, .packing, .shareQuestion, .fix, .fixed].contains(scene)
+        if scene != .shareQuestion { store.setSharesLearning(false) }
         if scene == .settings {
             _ = try? store.saveWsPairing(
                 relayRaw: "wss://home.example.com/mux", serverNameRaw: "home.example.com", authTokenRaw: "preview"
@@ -55,12 +58,16 @@ enum SkyMuxPreview {
             tunnelController: tunnel,
             networkCheck: network,
             checkExpress: { _, completion in completion(true) },
+            causeFinder: PreviewCauseFinder(),
             now: { clock }
         )
 
         switch scene {
         case .off, .settings, .lastTrip:
             break
+        case .fixed:
+            model.setBoost(false)
+            model.findCause()
         case .permission:
             model.setOn(true)
         case .declined:
@@ -78,7 +85,7 @@ enum SkyMuxPreview {
         case .slow:
             tunnel.delay = 712
             tunnel.move(to: .connected)
-        case .boost, .savedPages, .packing:
+        case .boost, .savedPages, .packing, .shareQuestion, .fix:
             tunnel.delay = 640
             tunnel.healthy = 8
             tunnel.move(to: .connected)
@@ -125,6 +132,25 @@ private final class PreviewNetwork: SkyMuxNetworkChecking {
     }
 }
 
+private final class PreviewCauseFinder: SkyMuxCauseFinding {
+    func find(
+        config: [String: Any]?,
+        onStep: @escaping (Int) -> Void,
+        completion: @escaping (SkyMuxCheckupAnswer) -> Void
+    ) {
+        completion(SkyMuxCheckupAnswer(json: Data("""
+        {"findings":[{"cause":"queue","page_seconds":3.1,"title":"Your router's queue",
+        "explanation":"Downloads and uploads fill a long queue, and websites wait in it.",
+        "you":"Turn on SQM or Smart Queues in the router's settings. eero, UniFi and GL.iNet have it."}],
+        "is_complete":true,"download_mbps":24.6,"upload_mbps":4.8,"wifi_ms":3.2,"internet_ms":24.0,
+        "busy_ms":610.0,"tried":"turn_on_boost","boost_may_help":false,"page_without":4.2,
+        "page_with":1.4,"is_better":true}
+        """.utf8)))
+    }
+
+    func stop() {}
+}
+
 private final class PreviewTunnel: SkyMuxTunnelControlling {
     let appGroupIdentifier = "preview"
     let keychainAccessGroup: String? = nil
@@ -162,9 +188,9 @@ private final class PreviewTunnel: SkyMuxTunnelControlling {
         if message == .savedPages {
             completion(Data("""
             [{"url": "https://example.com/guide", "title": "City guide", "kind": "picked",
-              "saved_at": 1766400000, "bytes": 48000},
+              "saved_at": 1766400000, "is_unchecked": false, "bytes": 48000},
              {"url": "https://example.com/harbor", "title": "The harbor reopens after ten years", "kind": "linked",
-              "saved_at": 1766400000, "bytes": 21000}]
+              "saved_at": 1766400000, "is_unchecked": false, "bytes": 21000}]
             """.utf8))
             return
         }

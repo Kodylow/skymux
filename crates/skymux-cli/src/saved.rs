@@ -3,7 +3,7 @@
 use crate::private_file::write_private_file;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use skymux_client::SavedPages;
+use skymux_client::{forget_checkups, LearningConfig, SavedPages};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -29,6 +29,50 @@ fn saved_path() -> Result<PathBuf> {
 /// Where pages saved for the flight are kept, if there is a home folder.
 pub(crate) fn pages() -> Option<SavedPages> {
     Some(SavedPages::new(folder().ok()?.join("pages")))
+}
+
+/// The file exists only while its owner agrees to share.
+fn sharing_path() -> Result<PathBuf> {
+    Ok(folder()?.join("share"))
+}
+
+/// Whether this person agreed to try settings and share how they did.
+pub(crate) fn shares() -> bool {
+    sharing_path().is_ok_and(|path| path.exists())
+}
+
+pub(crate) fn set_sharing(share: bool) -> Result<()> {
+    let path = sharing_path()?;
+    if share {
+        return write_private_file(&path, b"")
+            .with_context(|| format!("can't write {}", path.display()));
+    }
+    forget_checkups(&lesson_path()?);
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("can't remove {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What the relay has learned is kept here.
+pub(crate) fn lesson_path() -> Result<PathBuf> {
+    Ok(folder()?.join("lesson"))
+}
+
+/// What the relay has learned, and whether to help it learn more.
+pub(crate) fn learning() -> LearningConfig {
+    LearningConfig {
+        file: lesson_path().ok(),
+        share: shares(),
+        ..LearningConfig::default()
+    }
+}
+
+/// Where the engine keeps the address it last reached the relay at.
+pub(crate) fn relay_addr_file() -> Option<PathBuf> {
+    Some(folder().ok()?.join("relay-address"))
 }
 
 pub(crate) fn load() -> Result<Option<SavedRelay>> {

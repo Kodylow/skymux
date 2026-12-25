@@ -1,19 +1,26 @@
 use crate::secret::resolve_secret_value;
 use clap::{Parser, Subcommand};
 use skymux_relay::{
-    DEFAULT_DNS_CACHE_MAX_ENTRIES, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER,
+    DEFAULT_ANSWERS_MODEL, DEFAULT_ANSWERS_PER_DAY, DEFAULT_DNS_CACHE_MAX_ENTRIES,
+    DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER,
     DEFAULT_MAX_EDGE_RESPONSE_BYTES, MAX_ALLOWED_CONNECTIONS, MAX_ALLOWED_DNS_CACHE_ENTRIES,
     MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER, MAX_ALLOWED_EDGE_RESPONSE_BYTES,
 };
 use std::path::{Path, PathBuf};
 
+mod ports;
+
+pub(crate) use ports::PortArgs;
+
 macro_rules! everyday_commands {
     () => {
         "Use SkyMux
   connect         Turn SkyMux on. Start here
-  doctor          Find out why it isn't working
+  fix             Find out why the internet is slow, and fix what can be fixed
+  doctor          Find out why SkyMux isn't working
   record          Measure this Wi-Fi: delay, lost packets, speed and open ports
   macos-proxy     Use SkyMux for the whole Mac, and undo it
+  share           Help make SkyMux faster for everyone, or stop helping
   forget          Remove the saved relay from this computer
 
 Run your own relay
@@ -202,6 +209,16 @@ pub(crate) struct ConnectArgs {
     /// Relay address, such as https://relay.example.com (host:port with certificates)
     #[arg(long)]
     pub(crate) relay: Option<String>,
+    /// Other ports the relay can be reached on, separated by commas. A relay with a token names
+    /// them itself
+    #[arg(
+        long,
+        value_name = "PORTS",
+        value_delimiter = ',',
+        requires = "relay",
+        hide_short_help = true
+    )]
+    pub(crate) relay_ports: Vec<u16>,
     #[command(flatten)]
     pub(crate) token: TokenArgs,
     /// Remember --relay and its token for next time (codes and links are always remembered)
@@ -213,12 +230,20 @@ pub(crate) struct ConnectArgs {
     /// Send this whole Mac's traffic through SkyMux, and put its proxy settings back at the end
     #[arg(long, conflicts_with_all = ["lan_share", "proxy_auth", "proxy_auth_file", "control_tls_cert"])]
     pub(crate) whole_mac: bool,
+    /// Look websites up at Cloudflare (1.1.1.1), for networks that are slow at it. Cloudflare learns
+    /// which sites you open, and filters in your router are skipped. Boost doesn't need it, because the server looks them up
+    #[arg(long, conflicts_with_all = ["relay", "ca_cert", "also_use"])]
+    pub(crate) fast_names: bool,
     /// Also use this second network, such as a phone on a cable, by its interface name (en7, usb0)
     #[arg(long, value_name = "INTERFACE", conflicts_with = "direct")]
     pub(crate) also_use: Option<String>,
     /// Most data to use on the second network, in megabytes, until SkyMux is started again
     #[arg(long, value_name = "MB", default_value_t = 500, requires = "also_use")]
     pub(crate) also_use_limit: u64,
+    /// Open this site without the relay, for one that turns visitors through a relay away. It then
+    /// sees this device's own address. Repeat it for more sites
+    #[arg(long, value_name = "SITE", conflicts_with = "direct", value_parser = skymux_client::site_of)]
+    pub(crate) without_relay: Vec<String>,
     /// Address for the SOCKS5 proxy
     #[arg(long, default_value = "127.0.0.1:1080")]
     pub(crate) socks_listen: String,
@@ -304,6 +329,8 @@ pub(crate) struct RelayArgs {
     #[arg(long, env = "SKYMUX_LISTEN")]
     pub(crate) listen: Option<String>,
     #[command(flatten)]
+    pub(crate) ports: PortArgs,
+    #[command(flatten)]
     pub(crate) token: TokenArgs,
     #[command(flatten)]
     pub(crate) certs: CertArgs,
@@ -333,6 +360,16 @@ pub(crate) struct RelayArgs {
         requires = "express_pages"
     )]
     pub(crate) express_browser: Option<PathBuf>,
+    /// The `ffmpeg` that shrinks videos of Express pages while they are watched (Linux only, test
+    /// version). Each viewer keeps most of a core busy
+    #[arg(
+        long,
+        env = "SKYMUX_EXPRESS_VIDEO_ENCODER",
+        help_heading = "Access",
+        value_name = "PROGRAM",
+        requires = "express_pages"
+    )]
+    pub(crate) express_video_encoder: Option<PathBuf>,
     /// UDP address to carry calls on, such as 0.0.0.0:8446. Open that port in the firewall too
     #[arg(
         long,
@@ -349,6 +386,63 @@ pub(crate) struct RelayArgs {
         value_name = "ADDRESS"
     )]
     pub(crate) public_address: Option<String>,
+    /// Read the key for relays in several places from a file. All of them have the same key and the
+    /// same token. Create it as you create a token, and never give it to a device
+    #[arg(
+        long,
+        env = "SKYMUX_SISTER_KEY_FILE",
+        help_heading = "Access",
+        conflicts_with = "ca_cert"
+    )]
+    pub(crate) sister_key_file: Option<PathBuf>,
+    /// Relays elsewhere that have the same key, separated by commas. Devices use the nearest one,
+    /// and websites far from this relay are reached through the one close to them
+    #[arg(
+        long,
+        env = "SKYMUX_SISTERS",
+        help_heading = "Access",
+        value_name = "ADDRESSES",
+        value_delimiter = ',',
+        requires = "sister_key_file"
+    )]
+    pub(crate) sisters: Vec<String>,
+    /// Answer questions with an AI model that searches the web. Reads the key for Anthropic's API
+    /// from a file. Whoever owns the key pays for every question, so set a spend limit there too
+    #[arg(
+        long,
+        env = "SKYMUX_ANSWERS_KEY_FILE",
+        help_heading = "Access",
+        value_name = "FILE",
+        hide_short_help = true
+    )]
+    pub(crate) answers_key_file: Option<PathBuf>,
+    /// The key itself, for hosts that hand out secrets as variables
+    #[arg(long, env = "SKYMUX_ANSWERS_KEY", hide = true, hide_env_values = true)]
+    pub(crate) answers_key: Option<String>,
+    /// The model that answers. A smaller one costs less and makes more mistakes
+    #[arg(
+        long,
+        env = "SKYMUX_ANSWERS_MODEL",
+        help_heading = "Access",
+        value_name = "MODEL",
+        default_value = DEFAULT_ANSWERS_MODEL,
+        hide_short_help = true
+    )]
+    pub(crate) answers_model: String,
+    /// Most questions to answer in a day (UTC), for everyone together. One person with a pass gets
+    /// at most a quarter
+    #[arg(
+        long,
+        env = "SKYMUX_ANSWERS_PER_DAY",
+        help_heading = "Access",
+        value_name = "COUNT",
+        default_value_t = DEFAULT_ANSWERS_PER_DAY,
+        hide_short_help = true
+    )]
+    pub(crate) answers_per_day: u32,
+    /// Send questions here instead of to Anthropic (testing only)
+    #[arg(long, hide = true)]
+    pub(crate) answers_url: Option<String>,
     /// Address of a sealed Express service, which loads pages that this relay can't read (test
     /// version)
     #[arg(
@@ -375,14 +469,6 @@ pub(crate) struct RelayArgs {
         hide_short_help = true
     )]
     pub(crate) dns_cache_ttl: u64,
-    /// Largest TCP segment to send, in bytes
-    #[arg(
-        long,
-        default_value_t = 1280,
-        help_heading = "Limits",
-        hide_short_help = true
-    )]
-    pub(crate) mss: u32,
     #[command(flatten)]
     pub(crate) limits: RelayLimitsArgs,
 }
@@ -468,8 +554,38 @@ pub(crate) struct DoctorArgs {
     pub(crate) server_name: String,
 }
 
+/// Options of `skymux fix`.
+#[derive(clap::Args)]
+pub(crate) struct FixArgs {
+    /// A website that is slow, such as example.com
+    pub(crate) website: Option<String>,
+    /// Try Boost with this relay instead of the saved one
+    #[arg(long)]
+    pub(crate) relay: Option<String>,
+    #[command(flatten)]
+    pub(crate) token: TokenArgs,
+    /// Only look for the cause, and try nothing
+    #[arg(long)]
+    pub(crate) check_only: bool,
+    /// What the Wi-Fi radio says, from the Mac app: the command can't ask it there
+    #[arg(long, hide = true, allow_negative_numbers = true)]
+    pub(crate) signal_dbm: Option<i32>,
+    /// The frequency of the Wi-Fi channel, from the Mac app as well
+    #[arg(long, hide = true)]
+    pub(crate) frequency_mhz: Option<u32>,
+    /// Print the results as JSON
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
 fn parse_carriers(raw: &str) -> std::result::Result<usize, String> {
     parse_bounded_usize(raw, "--carriers", 64)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
+pub(crate) enum Choice {
+    On,
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -496,8 +612,29 @@ pub(crate) enum Cmd {
         json: bool,
     },
 
+    /// Find out why the internet is slow, and fix what can be fixed
+    ///
+    /// Names the part to blame: the Wi-Fi, the router, the provider, looking up websites, another
+    /// device, an app here, one website or SkyMux itself. Takes about half a minute and up to 60 MB. It
+    /// contacts test servers run by Cloudflare and Google, and opens connections to well-known
+    /// websites. The result stays on this computer.
+    Fix(FixArgs),
+
     /// Remove the saved relay and its token from this computer
     Forget,
+
+    /// Help make SkyMux faster for everyone
+    ///
+    /// While you browse, SkyMux then takes turns between two ways of sending, and tells the relay
+    /// which one opened pages sooner. It shares how fast your network is and how far the relay is,
+    /// in broad steps, and what `skymux fix` found slow and whether a fix helped, but no sites, pages
+    /// or places. Off until you turn it on. With no argument,
+    /// says what you chose.
+    Share {
+        /// Whether to share from now on
+        #[arg(value_enum)]
+        choice: Option<Choice>,
+    },
 
     /// Generate a private mTLS PKI (CA, relay cert/key, client cert/key)
     Keygen {
@@ -588,116 +725,5 @@ pub(crate) enum MacosProxyAction {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_env::{EnvGuard, ENV_LOCK};
-    use clap::CommandFactory;
-
-    #[test]
-    fn full_help_lists_every_command_once() {
-        let mut cmd = Cli::command();
-        let help = cmd.render_long_help().to_string();
-        for sub in cmd.get_subcommands().filter(|c| c.get_name() != "help") {
-            let line = format!("\n  {} ", sub.get_name());
-            assert_eq!(help.matches(&line).count(), 1, "{} in help", sub.get_name());
-        }
-        assert!(!cmd.render_help().to_string().contains("bench-load"));
-    }
-
-    #[test]
-    fn every_flag_is_explained() {
-        for sub in Cli::command().get_subcommands() {
-            // The proxy actions are documented one level down.
-            for arg in sub
-                .get_arguments()
-                .filter(|_| !sub.get_name().starts_with("bench"))
-            {
-                assert!(
-                    arg.get_help().is_some(),
-                    "{} --{}",
-                    sub.get_name(),
-                    arg.get_id()
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn printed_and_scripted_command_lines_keep_parsing() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        for line in [
-            // checkout_success.html
-            "skymux connect --relay wss://relay.example.com/mux --auth-token CODE",
-            // The Mac app
-            "skymux connect --direct --socks-listen 127.0.0.1:1080 --http-listen 127.0.0.1:8080 --control-listen 127.0.0.1:19840",
-            "skymux connect --relay wss://r.example/mux --carriers 8 --control-listen 127.0.0.1:19840",
-            "skymux connect --whole-mac",
-            "skymux macos-proxy on",
-            // docs/self-hosting.md
-            "skymux relay --listen 127.0.0.1:5000 --auth-token-file relay-token",
-            "skymux relay --listen 0.0.0.0:443 --ca-cert ca.crt --cert relay.crt --key relay.key",
-            "skymux pair --relay https://relay.example.com --auth-token-file relay-token",
-            "skymux pair --relay http://127.0.0.1:8000 --address 203.0.113.7",
-            "skymux pair --bundle --relay r.example:443 --server-name r.example --pki-dir pki --out pair.json",
-            "skymux doctor --relay r.example:443 --server-name r.example --ca-cert a --cert b --key c",
-        ] {
-            let parsed = Cli::try_parse_from(line.split(' '));
-            assert!(parsed.is_ok(), "{line}: {}", parsed.err().unwrap());
-        }
-    }
-
-    #[test]
-    fn half_a_set_of_certificates_is_refused() {
-        for cmd in ["connect", "relay", "doctor"] {
-            let line = ["skymux", cmd, "--ca-cert", "ca.crt", "--cert", "x.crt"];
-            assert!(Cli::try_parse_from(line).is_err(), "{cmd}");
-        }
-    }
-
-    #[test]
-    fn relay_limits_reject_zero_and_out_of_range() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        for (flag, max) in [
-            ("--max-connections", MAX_ALLOWED_CONNECTIONS),
-            (
-                "--max-edge-requests-per-carrier",
-                MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER,
-            ),
-            ("--max-edge-response-bytes", MAX_ALLOWED_EDGE_RESPONSE_BYTES),
-            ("--dns-cache-max-entries", MAX_ALLOWED_DNS_CACHE_ENTRIES),
-        ] {
-            for bad in ["0", "-1", "abc", &(max + 1).to_string()] {
-                let res = Cli::try_parse_from(["skymux", "relay", flag, bad]);
-                assert!(res.is_err(), "relay should reject {flag}={bad}");
-            }
-            let res = Cli::try_parse_from(["skymux", "relay", flag, &max.to_string()]);
-            assert!(res.is_ok(), "relay should accept {flag}={max}");
-        }
-    }
-
-    #[test]
-    fn relay_limits_respect_env_vars_and_flag_override() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _env = EnvGuard::set(&[
-            ("SKYMUX_MAX_CONNECTIONS", "400"),
-            ("SKYMUX_MAX_EDGE_REQUESTS_PER_CARRIER", "24"),
-            ("SKYMUX_MAX_EDGE_RESPONSE_BYTES", "262144"),
-            ("SKYMUX_DNS_CACHE_MAX_ENTRIES", "256"),
-        ]);
-        let limits = |line: &[&str]| match Cli::try_parse_from(line).unwrap().cmd {
-            Cmd::Relay(args) => args.limits,
-            _ => panic!("unexpected command"),
-        };
-
-        let from_env = limits(&["skymux", "relay"]);
-        assert_eq!(from_env.max_connections, 400);
-        assert_eq!(from_env.max_edge_requests_per_carrier, 24);
-        assert_eq!(from_env.max_edge_response_bytes, 262_144);
-        assert_eq!(from_env.dns_cache_max_entries, 256);
-        let flag = limits(&["skymux", "relay", "--max-connections", "500"]);
-        assert_eq!(flag.max_connections, 500);
-
-        std::env::set_var("SKYMUX_MAX_CONNECTIONS", "0");
-        assert!(Cli::try_parse_from(["skymux", "relay"]).is_err());
-    }
-}
+#[path = "args_tests.rs"]
+mod tests;

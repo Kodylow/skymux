@@ -112,6 +112,7 @@ mod tests {
             known,
             picture_key: None,
             wanted_picture: None,
+            plays_video: false,
         };
         let mut wire = Vec::new();
         Known::new(&req).write_page(html, &mut wire);

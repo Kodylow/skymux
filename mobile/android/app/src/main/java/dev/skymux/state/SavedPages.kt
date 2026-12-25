@@ -1,6 +1,8 @@
 package dev.skymux.state
 
+import android.content.ContentResolver
 import android.content.Context
+import android.net.Uri
 import android.os.LocaleList
 import android.util.AndroidRuntimeException
 import android.util.Log
@@ -9,6 +11,7 @@ import android.webkit.WebView
 import dev.skymux.R
 import dev.skymux.engine.SkyMuxBridge
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -26,6 +29,8 @@ internal data class SavedPage(
     val isPacked: Boolean = false,
     /** It didn't open, and SkyMux loaded it afterwards. It leaves after a week. */
     val isKept: Boolean = false,
+    /** It came from another device, and the server hasn't confirmed what is in it. */
+    val isUnchecked: Boolean = false,
 ) {
     /** `example.com`, for telling apart pages with the same title. */
     val site: String get() = url.substringAfter("://").substringBefore('/').removePrefix("www.")
@@ -44,8 +49,21 @@ internal data class SavedPage(
                     it.optLong("bytes"),
                     isPacked = it.optString("kind") in PACKED_KINDS,
                     isKept = it.optString("kind") == "kept",
+                    isUnchecked = it.optBoolean("is_unchecked"),
                 )
             }
+        } catch (_: JSONException) {
+            null
+        }
+    }
+}
+
+/** What became of the pages in a file from another device. */
+internal data class ReceivedPages(val added: Int, val had: Int, val leftOut: Int) {
+    companion object {
+        /** Null when the file held no pages. */
+        fun parse(json: String?): ReceivedPages? = try {
+            JSONObject(json ?: "").run { ReceivedPages(getInt("added"), getInt("had"), getInt("left_out")) }
         } catch (_: JSONException) {
             null
         }
@@ -87,10 +105,22 @@ internal object SavedPages : LongTask<SavedPages.State>(State.Idle) {
         data class NotSaved(val problem: SaveProblem, val link: String) : State
         data class Updating(val done: Int, val total: Int) : State
         data class Updated(val failed: Int, val total: Int) : State
+        data object Receiving : State
+        data class Received(val pages: ReceivedPages) : State
+        data object NotReceived : State
+        data object NotSent : State
     }
 
     /** The server allows one person four pages at a time. One is left for reading. */
     private const val UPDATES_AT_ONCE = 3
+
+    /** What the engine reads at most. */
+    private const val MAX_RECEIVED_BYTES = 64L * 1024 * 1024
+    private const val SEND_NAME = "Saved pages.skymuxpages"
+    private const val SENT_KEPT_MS = 60 * 60 * 1000L
+
+    /** The only folder that res/xml/sent_files.xml lets another app read, and only with permission. */
+    private fun sendDir(app: Context) = File(app.cacheDir, "send")
 
     /** Newest first, or null until they have been read. Only touched on the main thread. */
     var pages: List<SavedPage>? = null
@@ -100,7 +130,7 @@ internal object SavedPages : LongTask<SavedPages.State>(State.Idle) {
     var packList: PackList? = null
         private set
 
-    val isBusy: Boolean get() = state == State.Saving || state is State.Updating
+    val isBusy: Boolean get() = state == State.Saving || state is State.Updating || state == State.Receiving
 
     /** Looks at the folder only, so the home screen needn't load the engine to know. */
     fun hasAny(context: Context): Boolean {
@@ -161,6 +191,76 @@ internal object SavedPages : LongTask<SavedPages.State>(State.Idle) {
             load(app)
         } else if (finished > now.done) {
             set(State.Updating(finished, total))
+        }
+    }
+
+    /**
+     * Writes [page], or all that the person saved if it is null, to a file for another device, and passes that to
+     * [onReady] on the main thread.
+     */
+    fun send(context: Context, page: SavedPage?, onReady: (File) -> Unit) {
+        val app = context.applicationContext
+        val dir = SkyMuxBridge.savedPagesDir(app)
+        Background.execute {
+            // Each file replaces the last one, so what someone read doesn't pile up here.
+            val file = File(sendDir(app).apply { mkdirs() }, SEND_NAME)
+            val code = engine(-1) { SkyMuxBridge.sendPages(dir, page?.url, file.path) }
+            if (code != 0) AppLogBuffer.log("PAGES", "Pages not sent (code $code)")
+            main.post { if (code == 0) onReady(file) else set(State.NotSent) }
+        }
+    }
+
+    /** Deletes what was sent a while ago. Until then, the app that sends it may still be reading. */
+    fun forgetSent(context: Context) {
+        val file = File(sendDir(context.applicationContext), SEND_NAME)
+        Background.execute {
+            if (System.currentTimeMillis() - file.lastModified() > SENT_KEPT_MS) file.delete()
+        }
+    }
+
+    /** Keeps the pages in the file at [uri], which another device sent. */
+    fun receive(context: Context, uri: Uri) {
+        if (isBusy) return
+        val app = context.applicationContext
+        val dir = SkyMuxBridge.savedPagesDir(app)
+        run(during = State.Receiving) {
+            val copy = File(app.cacheDir, "received.skymuxpages")
+            val received = try {
+                if (copyFrom(app, uri, copy)) engine(null) { SkyMuxBridge.receivePages(dir, copy.path) } else null
+            } finally {
+                copy.delete()
+            }
+            load(app)
+            ReceivedPages.parse(received)?.let(State::Received) ?: State.NotReceived
+        }
+    }
+
+    /** The engine reads files, not what another app offers. Returns whether all of it was copied. */
+    private fun copyFrom(app: Context, uri: Uri, copy: File): Boolean {
+        // Another app must not have SkyMux read SkyMux's own files.
+        // An authority may start with a user, as in "0@dev.skymux.sent".
+        val owner = uri.authority.orEmpty().substringAfterLast('@')
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT || owner.startsWith(app.packageName)) return false
+        return try {
+            app.contentResolver.openInputStream(uri)?.use { from ->
+                copy.outputStream().use { to ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    var read = from.read(buffer)
+                    while (read >= 0 && total <= MAX_RECEIVED_BYTES) {
+                        to.write(buffer, 0, read)
+                        total += read
+                        read = from.read(buffer)
+                    }
+                    total <= MAX_RECEIVED_BYTES
+                }
+            } ?: false
+        } catch (e: IOException) {
+            Log.w("SkyMux", "Cannot read the file with pages", e)
+            false
+        } catch (e: SecurityException) {
+            Log.w("SkyMux", "May not read the file with pages", e)
+            false
         }
     }
 

@@ -1,0 +1,32 @@
+#!/bin/sh
+# new-key: shuts every other relay out of this one, so that each has to join again.
+# new-key --unpair: also unpairs every device.
+set -eu
+
+umask 077
+case ${1:-} in
+'') ;;
+--unpair)
+    if [ -n "${SKYMUX_AUTH_TOKEN:-}" ]; then
+        echo "This container was started with SKYMUX_AUTH_TOKEN, which would bring the old token back." >&2
+        echo "Create it again without that variable, then run this again." >&2
+        exit 1
+    fi
+    rm -f /data/token
+    ;;
+*)
+    echo "Unknown option $1. The only one is --unpair." >&2
+    exit 1
+    ;;
+esac
+rm -f /data/sister-key /data/sister
+# Docker starts the relay again, and it makes what is missing.
+kill 1
+cat <<EOF
+
+  This relay has a new key and works alone now.
+  To bring back a relay in another place, run this here and follow the steps on that server:
+
+       sudo docker exec skymux-relay add-location
+
+EOF

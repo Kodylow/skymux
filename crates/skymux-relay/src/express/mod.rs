@@ -17,27 +17,33 @@ mod described;
 mod forms;
 mod html;
 mod images;
+#[cfg(target_os = "linux")]
+mod jail;
 mod loader;
 mod pictures;
 mod pieces;
+#[cfg_attr(not(target_os = "linux"), path = "no_player.rs")]
+mod player;
+mod reply;
 mod sink;
 mod sources;
 #[cfg(test)]
 mod tests;
+mod text_length;
+mod videos;
 
-pub use browser::prepare as prepare_express;
-
+use crate::config::RelayConfig;
 use crate::edge::OriginFetcher;
 use crate::owner::Owner;
 use crate::session::RelayStream;
 use anyhow::{ensure, Result};
 use bytes::Bytes;
+pub(crate) use reply::Answer;
+use reply::{send_reply, too_busy};
 use sink::{PageSink, PageState, MAX_UNREAD};
-use skymux_proto::express::{ExpressReply, ExpressRequest, DOCUMENT, REPLY};
-use skymux_proto::session::SendHalf;
+use skymux_proto::express::{ExpressReply, ExpressRequest, DOCUMENT};
 use skymux_proto::{Frame, MAX_CHUNK_LEN};
 use std::collections::HashMap;
-use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -53,10 +59,10 @@ const MAX_PAGES_PER_OWNER: usize = 4;
 
 type PageId = [u8; 16];
 
-fn too_busy() -> ExpressReply {
-    ExpressReply::Failed {
-        reason: "The SkyMux server is busy with other pages. Try again in a minute.".to_string(),
-    }
+/// Check the programs that Express uses, and take those that do not work here out of the settings.
+/// Call this once, before the relay starts.
+pub async fn prepare_express(config: RelayConfig) -> RelayConfig {
+    player::prepare(browser::prepare(config).await).await
 }
 
 /// The pages that are being built or read, for the whole relay: a client may come back on any
@@ -158,29 +164,6 @@ fn open_page(
     Ok((opened, rx))
 }
 
-/// The way back to a reader.
-pub(crate) trait Answer: Send {
-    /// Waits until there is room for more.
-    fn ready(&mut self) -> impl Future<Output = ()> + Send;
-    /// Waits until at most `left` bytes have not been sent.
-    fn nearly_sent(&mut self, left: usize) -> impl Future<Output = ()> + Send;
-    fn write(&mut self, bytes: Bytes) -> impl Future<Output = Result<()>> + Send;
-}
-
-impl Answer for &SendHalf {
-    async fn ready(&mut self) {
-        SendHalf::ready(self).await;
-    }
-
-    async fn nearly_sent(&mut self, left: usize) {
-        SendHalf::nearly_sent(self, left).await;
-    }
-
-    async fn write(&mut self, bytes: Bytes) -> Result<()> {
-        SendHalf::write(self, bytes)
-    }
-}
-
 /// Answers one request for a page, or for the rest of one. Fails if the document broke off. The
 /// client hears why when it asks for the rest.
 pub(crate) async fn answer(
@@ -205,7 +188,10 @@ pub(crate) async fn serve(
 ) {
     let mut out = &stream.send;
     let request = serde_json::from_slice::<ExpressRequest>(&request);
-    stream.send.mark_as_page();
+    let plays = matches!(&request, Ok(request) if request.plays_video);
+    if !plays {
+        stream.send.mark_as_page();
+    }
     let sent = if !origin.config.express_pages {
         send_reply(&mut out, &ExpressReply::TurnedOff).await
     } else if let Ok(request) = request {
@@ -215,6 +201,8 @@ pub(crate) async fn serve(
                 page.ask(name);
             }
             Ok(())
+        } else if plays {
+            player::play(out, request, origin, owner).await
         } else {
             answer(out, request, origin, owner).await
         }
@@ -229,12 +217,6 @@ pub(crate) async fn serve(
         stream.send.drained().await;
         stream.control(Frame::rst(stream.id));
     }
-}
-
-async fn send_reply(out: &mut impl Answer, reply: &ExpressReply) -> Result<()> {
-    let mut answer = vec![REPLY];
-    serde_json::to_writer(&mut answer, reply)?;
-    out.write(answer.into()).await
 }
 
 async fn send_page(

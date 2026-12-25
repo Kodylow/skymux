@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 pub const DOCUMENT: u8 = 0;
 /// First byte of an answer that is an [`ExpressReply`] in JSON.
 pub const REPLY: u8 = 1;
+/// First byte of an answer that is a video, in WebM. The rest comes for as long as it plays.
+pub const VIDEO: u8 = 2;
 
 /// Most pieces a request may name.
 pub const MAX_KNOWN_PIECES: usize = 1000;
@@ -44,6 +46,8 @@ pub struct ExpressRequest {
     /// The browser wants the picture with this name, which moves to the front if the page `page_id`
     /// still has to send it. There is no answer, and nothing is loaded that the page does not list.
     pub wanted_picture: Option<u64>,
+    /// `url` is a video. The answer is [`VIDEO`] and then a small copy of it, made as it is read.
+    pub plays_video: bool,
 }
 
 /// First byte of a piece that is a picture. No UTF-8 text contains it.

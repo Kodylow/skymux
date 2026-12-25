@@ -2,33 +2,56 @@
 
 While you read a page, this browser extension loads the page you are likely to open next. If the guess is right, the page is already there when you click.
 
+On a slow connection it also shows [what a page says](#words-first) while the rest of that page is still loading, and [screens of web apps that you open again](#saved-screens) right away.
+
 Unlike [Express pages](how-it-works.md#express-pages), the relay can't read the pages. The browser loads them itself, through SkyMux, with each site's encryption intact.
 
 ## Install
 
 It is not in the Chrome Web Store yet.
 
-1. Download this repository, or run `git clone https://github.com/Kodylow/skymux`.
+1. Download `skymux-read-ahead.zip` from the [latest release](https://github.com/Kodylow/skymux/releases/latest) and unzip it. Keep the folder: Chrome runs the extension from there.
 2. Open `chrome://extensions` (or `edge://extensions`) and turn on **Developer mode**.
-3. Choose **Load unpacked** and pick the `extension` folder.
-4. Start SkyMux with `skymux connect`. The extension waits until SkyMux is running.
+3. Choose **Load unpacked** and pick that folder.
+4. Turn on SkyMux, in the Mac app or with `skymux connect`. The extension waits until it is running.
 
 It needs Chrome or Edge 121 or newer on a computer. On Android, use [the browser in the SkyMux app](#on-android). Firefox can't show pages loaded this way.
 
-Chrome will say the extension can read your data on all websites. It needs that to find the links on a page. It sends nothing anywhere: it talks only to SkyMux on your own computer, and only to ask whether SkyMux is running and the connection is busy. It keeps the addresses of pages you opened in memory until you close the browser, so that it doesn't load them again.
+Chrome will say the extension can read your data on all websites. It needs that to find the links and the words on a page. It sends nothing anywhere: it talks only to SkyMux on your own computer, and only to ask whether SkyMux is running, how busy and how slow the connection is, and whether it uses mobile data. It keeps the addresses of pages you opened in memory until you close the browser, so that it doesn't load them again.
 
 ## What it loads
 
 - At most 2 pages at a time, and only from the site you are on.
 - A "next page" link or the largest headline on the screen. Pointing at a link for a moment loads that one instead.
 - Only once this page has finished and the connection has gone quiet. A download or a video makes it wait.
+- Not while SkyMux [adds mobile data](two-networks.md) to weak Wi-Fi, because a wrong guess would cost some of it. Pointing at a link still works.
 - Not again on a site where 4 pages in a row went by with no right guess, until you restart the browser. Pointing at a link still works.
+
+## Open a page in Express
+
+With Boost on, the extension has a button that opens the page you are on [in Express](how-it-works.md#express-pages): the relay loads it on the ground and sends one small copy. **The relay can read that page**, so it is never done for you, and don't use it for private links. The button is there while SkyMux goes through a relay.
+
+## Videos wait for you
+
+Many sites start silent videos by themselves. While SkyMux is on, those wait, and nothing of them loads until you press play. A video without a picture of its own shows as an empty box with a play button. Videos with sound, and videos that start because you pressed something, work as always.
+
+Sites see a browser that doesn't allow videos to start by themselves. One that looks closely can tell that SkyMux is on. Cameras and video calls are never held back. If a site shows something wrong, turn it off for that site, or turn off **Videos wait for play**. A page that is already open changes when you load it again.
 
 ## What it leaves alone
 
 Opening some links changes something, so these are never loaded early: sign-in and sign-out, carts and payment, deleting, voting, subscribing, confirmation links, downloads, and links with a one-time code. Pages with a password or card field are skipped entirely.
 
 This goes by the words in the address and on the link, mostly in English with some other European languages. A badly built site could still have a link that acts when it is loaded and doesn't look like it. If a site misbehaves, open the extension and turn it off for that site.
+
+## Finish downloads
+
+When a download breaks off because the connection was lost, the extension waits until SkyMux is connected again and lets the browser carry on. The browser asks the site only for the part that is missing. Without this, Chrome shows the download as failed and waits for you to press Resume. It also does that whenever a computer's Wi-Fi turns off for a moment, or a Mac sleeps.
+
+- It resumes what broke off in the last 24 hours. It gives up on a download after 5 tries in which nothing arrived.
+- It leaves alone what you paused or cancelled, and downloads that the site can't continue.
+- Uploads can't be continued this way. Only the site itself can offer that.
+- To do this it sees your browser's list of downloads. It doesn't read the files and sends the list nowhere.
+- Turn it off with the switch in the extension.
 
 ## What it costs
 
@@ -43,15 +66,42 @@ Websites see a visit when a page is loaded early, even if you never open it. The
 - Chrome stops loading pages early in Energy Saver mode and when memory is short.
 - Sites that change pages without a real page load, as many web apps do, can't use this. The extension notices and stops trying there.
 
+## Words first
+
+A browser shows nothing of a page until the page's styles and many of its scripts have arrived. On satellite Wi-Fi that takes seconds after the text is already there. With **Words first on slow Wi-Fi**, the extension shows headings and paragraphs as plain text as soon as they arrive, and gives way to the real page once that can be drawn. It keeps your place.
+
+- It works while SkyMux is on and a round trip takes 200 ms or more. On faster connections pages open as they always do.
+- The words come from the reply your browser is receiving anyway. The site gets no extra request, the relay still can't read the page, and nothing is stored.
+- Links in the plain text don't work. They do once the page is there, usually a few seconds later.
+- Some pages gain nothing: those that consist of scripts only, and those whose reply the browser doesn't hand to extensions. They open as before.
+- A page can finish later than without it, because your browser starts drawing earlier. On simulated satellite links a heavy page finished about one to three seconds later.
+- A script that expects the page to be empty while it runs could notice that it isn't. If a site misbehaves, turn it off for that site, or turn off **Words first on slow Wi-Fi**.
+
+The browser in the Android app has it too, with a switch in its menu. It needs a recent Android System WebView. There the script has to keep to the site's own rules, so it stays off on sites that don't let scripts write to their pages. A site that forbids its pages to load anything from itself can get one report, of about a kilobyte, that something was blocked.
+
+## Saved screens
+
+Mail, chat, forums and office tools load every screen from their servers again, even one you saw a minute ago. On satellite Wi-Fi each takes seconds. With **Saved screens in web apps**, the extension remembers how a screen looked and shows that at once when you open it again. The app loads the real screen underneath, and the copy goes away when that is there. A screen you open for the first time takes as long as before.
+
+- A line at the bottom says how old the copy is. You can read and scroll it, and links in it work. Buttons and keyboard shortcuts wait for the real screen. Press Esc to put the copy away.
+- The app never gets old data. The copy lies on top of the page and nothing in it runs. The app asks the site for exactly what it always asks for.
+- After you press a button or a shortcut, type or drop something, the copy of that screen is deleted and no screen is copied for 30 seconds, because an app may show a message as sent before the site has it. After you send a form, or press something named like "Send", "Delete" or "Sign out", all copies of that site are deleted, in its other tabs too. The names are mostly English.
+- Pages with a password or card field are never copied, nor are addresses for signing in, carts, orders, payments and banking. Coming across one deletes all copies of that site, because the next person to sign in may be someone else.
+- Copies stay in the memory of the tab, at most 20 for up to 30 minutes. They are never stored or sent, and go when you close or reload the page.
+- It works while SkyMux is on and a round trip takes 200 ms or more, in apps that change screens without a full page load.
+- The browser may ask again for a picture or style sheet of the copy that it didn't keep.
+- If a site misbehaves, turn it off for that site, or turn off **Saved screens in web apps**.
+
 ## On Android
 
-Chrome on Android takes no extensions, so the SkyMux app has a small browser of its own. Turn on SkyMux, tap **Browse** on the home screen and open a page. The menu has the switch and today's numbers: pages loaded early, pages you opened, and data used.
+Chrome on Android takes no extensions, so the SkyMux app has a small browser of its own. Turn on SkyMux, tap **Browse** on the home screen and open a page. The menu has the switches and today's numbers: pages loaded early, pages you opened, and data used.
 
 It picks links by the same rules as the extension, with these differences:
 
 - It keeps one page ready, not two, to save memory.
 - It works only on Wi‑Fi. Phones with little memory still get the browser, but it doesn't read ahead.
 - It needs a recent Android System WebView. The menu says so if yours is too old.
+- Silent videos always wait for you there.
 - It opens only https pages. A site that insists on http opens in your usual browser.
 - When you close it, it clears history, sign-ins, cookies and stored files. If Android ends the app first, that happens the next time you open the browser.
 

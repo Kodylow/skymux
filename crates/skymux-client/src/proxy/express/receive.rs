@@ -67,6 +67,15 @@ impl ExpressRoute {
         })
     }
 
+    /// Whether SkyMux adds a second network, such as mobile data, to the Wi-Fi now.
+    pub(super) fn uses_extra_network(&self) -> bool {
+        match self {
+            Self::Relay(pool) | Self::SealedIfOffered(pool, _) => pool.uses_extra_network(),
+            // Loads nothing ahead.
+            Self::Sealed(_) => false,
+        }
+    }
+
     async fn load(&self, request: &ExpressRequest) -> Result<PageStream, SealedError> {
         let pool = match self {
             Self::Relay(pool) => pool,
@@ -87,6 +96,29 @@ impl ExpressRoute {
         let payload = serde_json::to_vec(request).map_err(anyhow::Error::from)?;
         let stream = pool.open_express(payload.into()).await?;
         Ok(PageStream::Relay(stream))
+    }
+
+    /// Returns once the relay can be reached.
+    pub(crate) async fn connected(&self) {
+        match self {
+            Self::Relay(pool) | Self::SealedIfOffered(pool, _) => pool.connected().await,
+            Self::Sealed(sealed) => sealed.connected().await,
+        }
+    }
+
+    /// Start a video. `None` if the pages come from a sealed server, which has no player.
+    pub(super) async fn play(&self, request: &ExpressRequest) -> Result<Option<MuxStream>> {
+        self.tell_relay(serde_json::to_vec(request)?).await
+    }
+
+    /// Send the relay a request that it can read. `None` if a sealed server is in its place.
+    pub(crate) async fn tell_relay(&self, request: Vec<u8>) -> Result<Option<MuxStream>> {
+        let pool = match self {
+            Self::Relay(pool) => pool,
+            Self::SealedIfOffered(pool, _) if !pool.offers_sealed_express().await? => pool,
+            Self::Sealed(_) | Self::SealedIfOffered(..) => return Ok(None),
+        };
+        Ok(Some(pool.open_express(request.into()).await?))
     }
 
     /// Whether it is certain by now that the operator cannot read the next page.
@@ -114,6 +146,7 @@ async fn ask_for_picture(route: &ExpressRoute, page: PageId, name: u64) {
         known: Vec::new(),
         picture_key: None,
         wanted_picture: Some(name),
+        plays_video: false,
     };
     if let Ok(mut stream) = route.load(&request).await {
         // Nothing follows but the end. If it gets lost, the picture still comes in its turn.
@@ -203,6 +236,7 @@ pub(super) async fn receive_page(
         known: page.known_ids(&page_id),
         picture_key: page.pictures().and_then(Pictures::key),
         wanted_picture: None,
+        plays_video: false,
     };
     let _arriving = page.pictures().map(|pictures| pictures.expect(page_id));
     let mut heard = Instant::now();

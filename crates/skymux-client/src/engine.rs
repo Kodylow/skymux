@@ -1,20 +1,27 @@
 //! SkyMux running on this device: the local proxies and the dashboard, in either [`Mode`].
 
 use crate::app_traffic::AppTraffic;
+use crate::asking::keep_asking;
 use crate::auth::ProxyAuth;
 use crate::cache::EdgeCache;
 use crate::config::{is_loopback_ip, ClientListenConfig};
 use crate::control::{run_control_server, ControlServerState};
+use crate::device_watch::DeviceWatch;
 use crate::direct::DirectAccelerator;
+use crate::direct_sites::DirectSites;
+use crate::learning::keep_improving;
 use crate::mode::{Diagnostics, Mode, Proxies, Status};
 use crate::pack_list::Browser;
 use crate::packing::{keep_packed, Packer};
 use crate::probe::ProbeError;
 use crate::proxy::edge::handle_accel_edge;
-use crate::proxy::express::{save_page, ExpressRoute, LocalPages, RecentPages, SaveError};
+use crate::proxy::express::{
+    save_page, ExpressRoute, LocalPages, NextPages, RecentPages, SaveError,
+};
 use crate::proxy::http::handle_http;
 use crate::proxy::socks5::handle_socks5;
 use crate::proxy::{accept_loop, Route};
+use crate::questions::Questions;
 use crate::saved::{PageKind, SavedPages};
 use anyhow::{anyhow, Context, Result};
 use skymux_core::{AbProbeRun, DeviceEvent, ExtraNetwork};
@@ -30,17 +37,21 @@ use tracing::{info, warn};
 
 /// Direct Mode opens a socket for every connection. Through a relay they share a few.
 const MAX_DIRECT_CONNS: usize = 512;
+/// How soon a running SkyMux notices that its owner started or stopped sharing.
+const SHARING_CHECK: Duration = Duration::from_secs(2);
 
 /// A running SkyMux. Dropping it closes every listener; connections already open carry on until
 /// they end or the runtime stops.
 pub struct Engine {
     mode: Mode,
     traffic: Arc<AppTraffic>,
+    direct_sites: Arc<DirectSites>,
     proxies: Proxies,
     probe_policy: Arc<EgressPolicy>,
     probe_timeout: Duration,
     pages: LocalPages,
     is_metered: watch::Sender<Option<bool>>,
+    shares_learning: watch::Sender<bool>,
     servers: JoinSet<()>,
 }
 
@@ -86,12 +97,15 @@ impl Engine {
             "skymux is listening"
         );
 
-        let traffic = Arc::new(match &mode {
-            Mode::Relay(pool) => {
-                AppTraffic::new(Some(pool.clone()), Arc::new(DirectAccelerator::new()))
-            }
-            Mode::Direct(accel) => AppTraffic::new(None, accel.clone()),
-        });
+        let direct_sites = Arc::new(DirectSites::new(&cfg.direct_sites)?);
+        let (relay, direct) = match &mode {
+            Mode::Relay(pool) => (Some(pool.clone()), Arc::new(DirectAccelerator::new())),
+            Mode::Direct(accel) => (None, accel.clone()),
+        };
+        let through = || {
+            AppTraffic::new(relay.clone(), direct.clone()).with_direct_sites(direct_sites.clone())
+        };
+        let traffic = Arc::new(through());
         let probe_policy = Arc::new(cfg.probe_egress_policy);
         let mut servers = JoinSet::new();
         let express_route = match &mode {
@@ -100,9 +114,18 @@ impl Engine {
         };
         let pages = LocalPages {
             route: express_route,
+            questions: cfg.saved_pages.clone().map(|saved| {
+                let relay = match &mode {
+                    Mode::Relay(pool) => &*pool.config().relay_addr,
+                    Mode::Direct(_) => "",
+                };
+                Questions::new(saved, relay)
+            }),
             saved: cfg.saved_pages,
             recent: RecentPages::default(),
+            next: NextPages::default(),
             pictures: Arc::default(),
+            videos: Arc::default(),
             list_changed: Arc::new(Notify::new()),
         };
         // Only a phone keeps its list off the local page, and there the app has to say what data costs.
@@ -112,14 +135,21 @@ impl Engine {
             let changed = pages.list_changed.clone();
             servers.spawn(keep_packed(packer, pool.clone(), changed));
         }
+        if let (Some(route), Some(questions)) = (&pages.route, &pages.questions) {
+            servers.spawn(keep_asking(questions.clone(), route.clone()));
+        }
+        let (shares_learning, _) = watch::channel(cfg.learning.share);
         match &mode {
             Mode::Relay(pool) => {
+                let share = shares_learning.subscribe();
+                servers.spawn(keep_improving(pool.clone(), cfg.learning, share));
                 let slots = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
-                spawn_socks(&mut servers, pool, socks, &slots, &auth);
+                let relay_only = Arc::new(through().only_chosen_go_direct());
+                spawn_socks(&mut servers, &relay_only, socks, &slots, &auth);
                 if cfg.http_falls_back {
                     spawn_http(&mut servers, &traffic, http, &slots, &auth, &pages);
                 } else {
-                    spawn_http(&mut servers, pool, http, &slots, &auth, &pages);
+                    spawn_http(&mut servers, &relay_only, http, &slots, &auth, &pages);
                 }
                 if let Some((listener, _)) = accel {
                     let cache = Arc::new(EdgeCache::new(4096));
@@ -164,11 +194,13 @@ impl Engine {
         Ok(Self {
             mode,
             traffic,
+            direct_sites,
             proxies,
             probe_policy,
             probe_timeout: cfg.probe_timeout,
             pages,
             is_metered,
+            shares_learning,
             servers,
         })
     }
@@ -181,6 +213,12 @@ impl Engine {
     /// Carries connections that reach SkyMux as packets instead of through its proxies.
     pub fn app_traffic(&self) -> &Arc<AppTraffic> {
         &self.traffic
+    }
+
+    /// Replaces the sites that skip the relay. Their open connections end, so that apps connect
+    /// again the new way.
+    pub fn set_direct_sites(&self, sites: &[String]) -> Result<()> {
+        self.direct_sites.set(sites)
     }
 
     pub async fn status(&self) -> Status {
@@ -231,11 +269,46 @@ impl Engine {
         self.pack_list_changed();
     }
 
-    pub async fn device_event(&self, event: DeviceEvent) {
-        if event == DeviceEvent::NetworkChanged {
-            self.traffic.network_changed();
+    /// Start or stop looking names up at the public server that Direct Mode was given, if any.
+    pub fn use_public_names(&self, on: bool) {
+        if let Mode::Direct(accel) = &self.mode {
+            accel.use_public_names(on);
         }
-        self.mode.device_event(event).await;
+    }
+
+    /// Start or stop trying settings and sharing how they did. Better settings are used either way.
+    pub fn share_learning(&self, share: bool) {
+        self.shares_learning
+            .send_if_modified(|now| std::mem::replace(now, share) != share);
+    }
+
+    /// Ask `shares` every few seconds and do as it says. For computers, where the choice is made
+    /// in another program while this one runs.
+    pub fn follow_sharing(&mut self, shares: impl Fn() -> bool + Send + 'static) {
+        let shares_learning = self.shares_learning.clone();
+        self.servers.spawn(async move {
+            loop {
+                tokio::time::sleep(SHARING_CHECK).await;
+                let share = shares();
+                shares_learning.send_if_modified(|now| std::mem::replace(now, share) != share);
+            }
+        });
+    }
+
+    pub async fn device_event(&self, event: DeviceEvent) {
+        tell_device_event(&self.traffic, &self.mode, event).await;
+    }
+
+    /// Notice by itself when this device changes network or wakes up. For computers, where nobody
+    /// calls [`device_event`](Self::device_event).
+    pub fn watch_device(&mut self) {
+        let (traffic, mode) = (self.traffic.clone(), self.mode.clone());
+        self.servers.spawn(async move {
+            let mut device = DeviceWatch::new();
+            loop {
+                tell_device_event(&traffic, &mode, device.next().await).await;
+            }
+        });
     }
 
     /// Use a second network of this device beside the main one, or stop with `None`.
@@ -259,6 +332,13 @@ impl Engine {
             _ => anyhow!("SkyMux stopped"),
         }
     }
+}
+
+async fn tell_device_event(traffic: &AppTraffic, mode: &Mode, event: DeviceEvent) {
+    if event == DeviceEvent::NetworkChanged {
+        traffic.network_changed();
+    }
+    mode.device_event(event).await;
 }
 
 fn packer(pages: &LocalPages, is_metered: &watch::Sender<Option<bool>>) -> Option<Packer> {

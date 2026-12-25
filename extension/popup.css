@@ -71,10 +71,24 @@ p, dl, dd { margin: 0; }
   gap: var(--space-16);
   min-height: 44px;
 }
+#express { margin-bottom: var(--space-12); border-bottom: 1px solid var(--line); padding-bottom: var(--space-12); }
+#express p { margin-top: var(--space-8); color: var(--ink-muted); font-size: 14px; line-height: 20px; }
+button {
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .title { font-size: 20px; line-height: 26px; font-weight: 600; }
 #about { color: var(--ink-muted); font-size: 14px; line-height: 20px; }
 #site { overflow-wrap: anywhere; }
-#site-row, dl { margin-top: var(--space-12); border-top: 1px solid var(--line); padding-top: var(--space-4); }
+#words-row, #site-row, dl { margin-top: var(--space-12); border-top: 1px solid var(--line); padding-top: var(--space-4); }
 dl .row { min-height: 32px; font-size: 14px; }
 dt { color: var(--ink-muted); }
 dd { font-variant-numeric: tabular-nums; }

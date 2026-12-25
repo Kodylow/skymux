@@ -25,9 +25,21 @@ internal class AppPrefs(context: Context) {
         get() = prefs.getBoolean("keeps_failed_pages", false)
         set(value) = prefs.edit().putBoolean("keeps_failed_pages", value).apply()
 
+    /** Whether this phone may try settings and share how they did, or null until the person chose. */
+    var shareLearning: Boolean?
+        get() = if (prefs.contains("share_learning")) prefs.getBoolean("share_learning", false) else null
+        set(value) = prefs.edit().apply {
+            if (value == null) remove("share_learning") else putBoolean("share_learning", value)
+        }.apply()
+
     var shakeToReport: Boolean
         get() = prefs.getBoolean("shake_to_report", false)
         set(value) = prefs.edit().putBoolean("shake_to_report", value).apply()
+
+    /** Without Boost, look websites up at Cloudflare instead of the Wi-Fi's own server. */
+    var fastNames: Boolean
+        get() = prefs.getBoolean("fast_names", false)
+        set(value) = prefs.edit().putBoolean("fast_names", value).apply()
 
     /** When the saved pass ends, in seconds since 1970, or 0 when unknown or not a pass. */
     var passEndsAt: Long

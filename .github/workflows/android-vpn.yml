@@ -2,7 +2,8 @@ name: Android VPN
 
 # Opens the app on an emulator, turns the VPN on and checks that apps are online through it. Pull
 # requests run it only for the app and the parts of the engine that nothing else here tests with a
-# real VPN, because it takes about eight minutes. devices.yml runs it on main for every engine change.
+# real VPN, because it takes about six minutes on two machines. devices.yml runs it on main for every
+# engine change.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -12,6 +13,7 @@ on:
       - "crates/skymux-tun/src/**"
       - "mobile/android/app/**"
       - "mobile/android/OtherApp.java"
+      - "mobile/android/Screen.java"
       - "mobile/android/build-android-lib.sh"
       - "mobile/android/test-vpn.py"
       - ".github/workflows/android-vpn.yml"
@@ -35,9 +37,13 @@ env:
 jobs:
   android-vpn:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    name: Every app through the VPN on an emulator
+    name: Every app through the VPN on an emulator (${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    strategy:
+      fail-fast: false # Each part finds other faults.
+      matrix:
+        part: [first-use, changes]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,12 +105,14 @@ jobs:
           adb shell 'getprop sys.boot_completed; getprop sys.system_server.start_count; uptime'
 
       - name: Use the VPN
-        run: python3 -u mobile/android/test-vpn.py target/debug/skymux screenshots
+        run: python3 -u mobile/android/test-vpn.py target/debug/skymux screenshots "$PART"
+        env:
+          PART: ${{ matrix.part }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: android-vpn
+          name: android-vpn-${{ matrix.part }}
           path: |
             screenshots/
             emulator.log

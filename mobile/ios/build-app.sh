@@ -28,6 +28,8 @@ if [ "$command" = archive ]; then
   : "${APPLE_TEAM_ID:?set APPLE_TEAM_ID to the 10-character team ID from developer.apple.com/account}"
 fi
 
+# Only Xcode's own runs need the engine for the simulator.
+[ "$command" = project ] || export SKYMUX_IOS_TARGETS=aarch64-apple-ios
 ./build-ios-xcframework.sh
 xcodegen generate --spec project.yml
 

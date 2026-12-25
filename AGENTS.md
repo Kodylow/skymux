@@ -13,12 +13,14 @@ on top.
 - `crates/skymux-relay`: the ground relay over certificates or WebSocket, pairing and device tokens.
 - `crates/skymux-service`: the website, paid passes and problem reports, added to a relay through its
   `App` trait.
-- `crates/skymux-client`: SOCKS5 and HTTP proxies, Direct Mode, the cache, the control API and the
-  Flight Deck page (`src/flight_deck.html`).
+- `crates/skymux-client`: SOCKS5 and HTTP proxies, Direct Mode, the cache, the control API, the
+  Flight Deck page (`src/flight_deck.html`) and the check behind `skymux fix` (`src/doctor/`).
 - `crates/skymux-tun`: turns packets from the Android VPN into app connections, answers DNS and
   forwards UDP. Only the phone library uses it.
 - `crates/skymux-ffi`: the C interface the mobile apps call. Its header is `include/skymux.h`.
 - `crates/skymux-cli`: the `skymux` command.
+- `crates/skymux-home`: `skymux-home`, a separate small program for a home's router. It keeps calls and
+  pages quick for every device while someone uploads or downloads. It shares no code with the rest.
 - `crates/skymux-eval`: the satellite simulator, benchmarks and security checks, run with `skymux-dev`.
   Not published.
 - `mobile/android`, `mobile/ios`, `macos/SkyMuxMenuBar`: the native apps.
@@ -65,7 +67,8 @@ Also:
 
 - **Website encryption stays end to end** on the SOCKS5 and HTTP CONNECT proxies. The edge gateway,
   which can read what passes through it, stays opt-in through `--accel-listen`. Express pages, which
-  the relay can read too, stay opt-in on the relay (`--express-pages`) and for each page.
+  the relay can read too, stay opt-in for each page. The relay flag `--express-pages` is off by default; the hosted
+  server and new relays from `deploy/install.sh` set it.
 - **The relay refuses private destinations by default.** `EgressPolicy` blocks loopback, RFC 1918,
   CGNAT, link-local and metadata, IPv6 local ranges and IPv4-mapped IPv6, for tunnel opens and edge
   requests alike. Keep one definition of each security rule, in `skymux-net`.

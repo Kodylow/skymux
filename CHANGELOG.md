@@ -5,10 +5,83 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
-## [0.8.0] - Unreleased
+## [Unreleased]
+
+- **Pages load when the signal returns, on Android.** When a page or search in SkyMux's browser can't
+  open, tap "Load it when I'm online". SkyMux loads it by itself, even after you close the app, and one
+  notification opens it. You can have it do this for every page. It never repeats an order or another
+  form, and waits for Wi-Fi unless you allow mobile data. It needs Boost, and the server can read these
+  pages.
+- Saved pages on Android open without turning SkyMux on.
+
+## [0.9.0] - 2026-12-24
+
+Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and
+0.8.0 were finished but never published, so everything that is new since 0.6.8 is in this release.
+
+On recordings of real plane Wi-Fi with high satellites, a typical web page showed its first text after
+3.6 seconds with Boost instead of 4.9, after 2.2 with Boost and the Chrome extension, and after 1.2 when
+opened in Express. The recordings were played back; nobody has measured SkyMux on a plane yet. Large
+downloads are not faster there.
+
+### Before you update
+
+- **Update your relay and all your devices together.** The way they talk has changed, so a
+  device with an older version can't connect until you update it.
+- **Rotate the relay's token, then pair your devices again.** Every device paired before 0.9.0 holds
+  the token that controls the relay. Now each device gets its own, and you can shut one out with
+  `SKYMUX_REVOKED_DEVICES`.
+- **If you ran `skymux pair-code` without `--relay`, rotate that relay's token.** Earlier versions sent
+  it to skymux.replit.app.
+- **If your relay sits behind Replit, Caddy, Cloudflare or another HTTPS front end,** set
+  `SKYMUX_TRUSTED_PROXIES`, or all its users share one limit on sign-in attempts.
+  `GET /debug/proxy` suggests the value.
+- **Commands were renamed:** `client` is now `connect`, `relay-ws` is `relay`, and `pair-code` is
+  `pair`. The old names are gone.
+- `deploy/flight-day-setup.sh` is gone. Use `deploy/install.sh` for a relay and
+  `deploy/share-from-laptop.sh` to share a laptop's connection.
+- Relays no longer connect to port 25, which is for sending mail between servers.
+- The Android download no longer installs on Chromebooks or emulators with Intel or AMD chips.
+- Building from source needs Rust 1.88 or newer, and 1.91 for the phone library.
 
 ### Added
 
+- **Downloads finish after a gap in the connection.** SkyMux and the relay now keep what was open for
+  15 minutes instead of one, and the relay keeps the website from giving up on HTTP/1.1 downloads. See
+  [How SkyMux works](docs/how-it-works.md#when-the-connection-is-gone-for-longer).
+- The browser extension resumes downloads that broke off, once SkyMux is connected again, however long
+  the gap was. It needs permission to see your downloads, and has a switch.
+- **Open a site without the relay.** Some sites turn away visitors who come through a server. On
+  Android, choose "Open … without Boost" in the browser's menu, or "Sites without Boost" in Settings,
+  which covers every app. On a computer, start with `skymux connect --without-relay example.com`.
+  The site then sees your own address, as it does without SkyMux.
+- **Find out why the internet is slow.** `skymux fix` names the part to blame, such as the Wi-Fi, the
+  router's queue, the provider or a backup running in the background. It says what you can do, tries
+  what SkyMux can do and opens a test page with and without it. Add a website, as in
+  `skymux fix example.com`, to check that one too. See
+  [Troubleshooting](docs/troubleshooting.md#websites-are-slow).
+- **Weak, crowded or on the slow band.** When the Wi-Fi is to blame, the check on Android, Mac and Linux says
+  which of these it is, because each needs something else from you.
+- **Fix slow internet on Android.** The new first row on the home screen runs the same check. It shows
+  the cause, what you can do, and how fast a page opens with and without the fix, which you can then
+  turn on with one tap. Check again after changing something to see whether it helped.
+- **Fix slow internet on the Mac.** The menu bar app runs the same check and offers to keep what helped.
+- **Fix slow internet on iPhone.** The new first row on the home screen runs the same check. It also offers
+  to turn Boost on when that helped, and says how to set a faster lookup for the Wi-Fi you are on.
+- **Faster website lookup on Android and Mac**, in Settings. Without Boost, SkyMux then asks Cloudflare for
+  website addresses, for networks that are slow at it. It is off by default.
+- `skymux connect --fast-names` looks websites up at Cloudflare, for networks that are slow at it.
+- **Load the next pages while you read.** Express can load the pages you are likely to open next, so a
+  tap shows one at once. On recordings of real plane Wi-Fi, 47 of 84 news stories did, and the rest took
+  as long as before. On computers, off until you turn it on, and it uses about twice the data. See
+  [How SkyMux works](docs/how-it-works.md#load-the-next-pages-while-you-read).
+- **Put your relay in several places.** Devices use the nearest one, and change by themselves when you
+  travel, also in the middle of a flight. A website far away is reached through the relay close to it.
+  `sudo docker exec skymux-relay add-location` prints what to run on the new server. See
+  [Several places](deploy/README.md#several-places).
+- **Give your relay a second port** with `--second-port`, for networks where port 443 is blocked or
+  broken. One connection tries it, and the others follow if theirs doesn't work. See
+  [A second port](deploy/README.md#a-second-port).
 - **Use two networks at once.** `skymux connect --also-use en7` adds a second network, such as a phone
   on a cable, to your Wi-Fi. Their speeds add up, and a download survives losing one of them. It is off
   until you turn it on, and stops at a data limit. It needs a relay. See
@@ -16,18 +89,24 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **Add mobile data to weak Wi-Fi on Android.** Turn on "Add mobile data" in Settings, and SkyMux with
   Boost uses both at once. You choose a monthly limit and see how much was used. It is off by default,
   and stays off in flight mode, while roaming and with Data Saver on.
+- **SkyMux Home keeps every device at home quick, from your router.** While someone uploads or
+  downloads, calls and pages on all other devices stay fast, TVs, consoles and guests' phones
+  included. It finds your line's speed by itself. It runs on routers with OpenWrt and on Linux. See
+  [Keep the whole home quick](docs/home.md).
 - **SkyMux can pack for a flight by itself.** Turn on "Pack for me", and it keeps your saved pages
   current on good Wi-Fi. If you allow it, it also saves the stories they link to and the front pages
   of sites you open often. It is off by default, waits for Wi-Fi on phones unless you allow mobile
   data, and shows the space it uses. The server can read the pages it loads. On an iPhone it packs
   while SkyMux is on.
+- **SkyMux gets faster as people use it.** Devices whose owners agree compare two ways of sending while
+  they browse, and what works best goes out to everyone. The Android, iPhone and Mac apps ask once, and
+  `skymux share on` does the same in a terminal. It shares how the two compared and roughly how fast
+  the network is, never sites, pages or places. What `skymux fix` finds slow, and whether a fix helped,
+  counts too. See [How SkyMux learns from everyday use](docs/learning.md).
+- **Send saved pages to a device nearby.** Pass pages from your laptop to your phone, or to the person
+  next to you, with AirDrop, Quick Share or a cable, without using the plane's Wi-Fi again. SkyMux
+  checks each page with the server when it is opened, so nobody can slip in a changed one.
 - When an Express page can't load, "Load it later" fetches it as soon as there is a connection.
-- **Pages load when the signal returns, on Android.** When a page or search in SkyMux's browser can't
-  open, tap "Load it when I'm online". SkyMux loads it by itself, even after you close the app, and one
-  notification opens it. You can have it do this for every page. It never repeats an order or another
-  form, and waits for Wi-Fi unless you allow mobile data. It needs Boost, and the server can read these
-  pages.
-- Saved pages on Android open without turning SkyMux on.
 - Switch back to the Boost server you used before, on Android and Mac, without a new code.
 - After a trip, Android and Mac show how long SkyMux was on and how many stuck connections it
   replaced. This stays on your device.
@@ -57,14 +136,57 @@ command-line options, the relay protocol or the C interface; a patch version won
   network lets the call through by itself too, so an airline's block stays in force. See [Calls and video on bad Wi-Fi](docs/calls.md).
 - One person can no longer use up all of a sealed service: a relay gives each pass and
   each paired device at most six connections.
+- Ask a question at `http://127.0.0.1:8080/ask`, and an AI model searches the web on the ground (test
+  version). Only the answer crosses the satellite, and it waits for you if the connection drops. Off
+  until whoever runs the relay gives it a key for Anthropic's API, and pays for the questions. See
+  [Answers](docs/answers.md).
+- Express can play videos as small copies that fit a link of 0.36 Mbps, where a page names its video
+  file (test version). Off until whoever runs the relay gives it an encoder. See
+  [Videos](docs/how-it-works.md#videos).
+- The Chrome and Edge extension has a button that opens the page you are on in Express.
+- The browser extension shows a screen of a web app right away when you open it again on a slow
+  connection: a copy with its age on it, until the app has the real one. See
+  [Saved screens](docs/read-ahead.md#saved-screens).
 
-### Fixed
+### Changed
 
-- On Android, SkyMux now notices at once when the phone moves between Wi-Fi and mobile data. While it was
-  on, Android told it only about its own VPN, so it had to find out from connections that stopped working.
+- The SkyMux server and relays from `deploy/install.sh` offer Express without a setting. You still
+  choose each page, and the relay can read only those. Turn it off with `--no-express` in
+  `deploy/install.sh`, or `SKYMUX_EXPRESS_PAGES=false` on Replit. A relay you already run keeps what
+  it had.
+- The Chrome and Edge extension no longer guesses the next page while SkyMux adds mobile data to
+  weak Wi-Fi, and neither does the browser in the Android app.
 
 ### Faster
 
+- **Pages open sooner while something large downloads or uploads.** SkyMux now measures the link by when
+  data arrives there, sends large files at a steady pace instead of in bursts, and reports arrivals for
+  all connections at once. Over 12 simulated links, from hotel Wi-Fi to satellites, a page opened during
+  a download showed its first text about a quarter sooner, while downloads were about as fast as before.
+  On an uplink of 0.2 Mbps, small requests during an upload took 2.8 s instead of 10.7. On cafe Wi-Fi
+  they took 60 ms instead of 50. The relay and the apps need the same version.
+- **The first photo or file you send on a plane with a high satellite arrives sooner.** SkyMux finds out how
+  fast the way up is while nothing else is going on, instead of during the upload. That sends 42 KB once
+  after starting, or 84 KB if a lost packet spoils it, and only where a round trip takes 0.2 s or more.
+- **Pages no longer wait for updates and photo backups.** Transfers with iCloud, OneDrive and Apple,
+  Google and Windows updates pause while a page loads, for at most 20 seconds at a time, and run at
+  full speed otherwise. On a simulated satellite link, a page beside a photo backup finished in 7.8 s
+  instead of 9.4, about as fast as with no backup at all.
+- **Read a page before it has finished loading.** On a slow connection, the browser extension shows a
+  page's headings and paragraphs as soon as they arrive, instead of a white page until all styles and
+  scripts are there. The site gets no extra request, and the relay still can't read the page. On
+  simulated satellite links the first text of a heavy page appeared after 1.5 s instead of 3.4 s, and
+  after 2.5 s instead of 28 s at 0.36 Mbps. The whole page can finish one to three seconds later. You can
+  turn it off in the extension.
+  The browser in the Android app does it too, with a switch in its menu. That needs Android System
+  WebView 146 or newer, which Google Play installs by itself on most phones.
+- **The first reply of a page arrives sooner after a pause.** Its last part no longer waits on one
+  connection while the others have nothing to do. On two simulated satellite links with a round trip
+  of about 600 ms, a page's HTML took 0.67 s instead of 0.87 s when no packet was lost.
+- **Silent videos wait until you press play.** With SkyMux on, the browser extension and the browser in
+  the Android app no longer let sites load videos by themselves. On a first visit to 18 popular sites
+  that did, over a simulated satellite link, the first 30 seconds took 75 MB in total instead of 121.
+  Pages show their text no sooner. In the extension you can turn it off, for one site or for all.
 - **Express pages load the pictures you can see first.** The relay sends pictures in the order it
   guesses you will see them, and what your browser asks for moves to the front. Before, small
   previews of all pictures came first, even of those in closed menus. On 23 real sites over simulated
@@ -87,12 +209,58 @@ command-line options, the relay protocol or the C interface; a patch version won
 - **Pages keep their share of busy Wi-Fi.** When someone else on the same home, hotel or cafe Wi-Fi
   was downloading, SkyMux held back too much. On simulated home and hotel links, pages now finish in
   a quarter to 60% of the time they took before. Satellite links work as before.
-- The `skymux` command is a smaller download: 5.5 MB instead of 9 MB on Linux, at the same speed.
+- **SkyMux no longer starves on crowded Wi-Fi.** When other people's downloads kept the access point's
+  queue full, and some of them sat far away from it, pages could take longer with SkyMux than without.
+  Your own relay now competes for its share of such a queue, and goes back to normal when the queue
+  is gone. On a simulated fast satellite link behind such an access point, a heavy page took 9 s
+  instead of 40. On satellites with a delay of 600 ms this rarely helps yet.
+- **Small requests wait less for a napping Wi-Fi radio.** To save power, a device's radio sleeps a
+  moment after the last packet, and an answer then waits at the access point for up to a tenth of a
+  second. SkyMux now keeps the radio awake while an answer is due. On a simulated fast satellite link,
+  with a radio that sleeps after 40 ms, a small request took 138 ms instead of 184, and 203 ms instead
+  of 327 in Direct Mode. The radio was on for 41% of the time instead of 31% during steady small
+  requests, so expect a little more battery use. No real phone was measured.
+- The `skymux` command is a smaller download: 6.6 MB instead of 9 MB on Linux, at the same speed.
 - A relay with a database accepts connections as soon as it starts, instead of waiting for the
   database first. All the connections a device opens at once now share one check of its pass.
+- Pages and small requests wait less behind a large download when the relay is near (a round trip under
+  0.2 s, as on Starlink planes, home and cafe Wi-Fi). The download makes room at once instead of only
+  after a queue has shown. On simulated and recorded links, first text came 13% sooner and downloads
+  were as fast as before.
 
 ### Fixed
 
+- In rare cases a page or connection never got its first data and hung, when the relay answered faster
+  than the device had noted what it asked for. This needed a busy device and a relay close by.
+- **A plain `http://` site can no longer get, or answer, a request meant for another.** This could
+  happen when an app reused its connection to SkyMux's HTTP proxy, and the first site kept its own open
+  although SkyMux had asked it to close. The request's cookies went along, and the app took what came
+  back for the other site's answer. Sites on `https://` were not affected.
+- The first page after turning SkyMux on, changing networks or waking up arrives a round trip sooner
+  on computers with a hosted relay, about 0.6 s on a satellite. What the page sends first travels
+  with the request that opens the tunnel.
+- `skymux connect` with a token starts at once. It used to ask the relay about the token first, which
+  took about 2 s on a satellite.
+- **SkyMux connects after a sign-in page.** Some Wi-Fi gives out its own address for every site until you
+  sign in. SkyMux kept that address and never connected, until you turned it off and on.
+- **Pages load on Wi-Fi that silently drops large packets.** SkyMux said it was on, but nothing loaded.
+  It now notices and sends smaller packets there. Not on a Mac or iPhone, which don't allow it.
+- A lost name lookup no longer holds up connecting for 5 seconds, and after the first time SkyMux
+  doesn't need the lookup.
+- On computers, SkyMux notices by itself when you change network or wake the computer.
+- After a long sleep, the first page no longer fails and has to be loaded again.
+- A site whose first address is down opens through its next one.
+- On Android, SkyMux now notices at once when the phone moves between Wi-Fi and mobile data. While it was
+  on, Android told it only about its own VPN, so it had to find out from connections that stopped working.
+- On Android, turning on Boost while SkyMux was already on could leave some apps offline until SkyMux
+  restarted, while it said "On with Boost".
+- **A lost name lookup costs a website 0.7 seconds instead of 5.** The relay asks again sooner.
+- One device whose name lookups get no answer can no longer hold up everyone else's on a relay.
+- A relay ran out of connections at 32 devices, and its own website stopped answering. It now has
+  room for about 500 devices. On Linux it raises its own limit on open files, and takes fewer devices
+  where the system allows fewer than 8,192.
+- On Android, SkyMux needs less of the processor when apps keep many connections open. With 800
+  open, a download took 3.5 times as much work as with none, and now takes the same.
 - An Express page could end early after a dropped connection while the server was busy, because the
   server made room by discarding any page that nobody was reading at that moment. Now it is the oldest.
 - Turning on Boost, or changing networks, could now and then freeze everything that goes through the
@@ -100,31 +268,24 @@ command-line options, the relay protocol or the C interface; a patch version won
 - On some older websites, the first swipe or turn of the mouse wheel on an Express page did nothing.
 - Express pages of sites whose style sheet loads Google Fonts before other style sheets could lose
   those other styles.
+- Without Boost, SkyMux took slow satellite Wi-Fi for fast on planes whose equipment answers in place
+  of websites. It now goes by how long websites take, so the apps suggest Boost and Words first
+  turns on.
+- Words first works from the first page after you turn SkyMux on.
+- The app and the relay could keep a processor busy for up to 0.3 s when a connection went quiet in the
+  middle of a transfer.
 
-## [0.7.0] - 2026-12-23
+### Known issues
+
+- Not yet tried on a real flight. The speed improvements were measured on simulated satellite links.
+- On Android, if SkyMux crashes it stays off until you turn it on again. Your apps stay online.
+- Apple hasn't notarized the Mac app yet, so macOS blocks its first launch. The website shows how to
+  open it.
+
+## 0.7.0, first published as part of 0.9.0
 
 SkyMux is now one switch in every app, works without a relay, and says On only when pages really
 load. Relays can also send small copies of pages, and pages can be saved before a flight.
-
-### Before you update
-
-- **Update your relay and all your devices together.** The way they talk has changed, so a
-  device with an older version can't connect until you update it.
-- **Rotate the relay's token, then pair your devices again.** Every device paired before 0.7.0 holds
-  the token that controls the relay. Now each device gets its own, and you can shut one out with
-  `SKYMUX_REVOKED_DEVICES`.
-- **If you ran `skymux pair-code` without `--relay`, rotate that relay's token.** Earlier versions sent
-  it to skymux.replit.app.
-- **If your relay sits behind Replit, Caddy, Cloudflare or another HTTPS front end,** set
-  `SKYMUX_TRUSTED_PROXIES`, or all its users share one limit on sign-in attempts.
-  `GET /debug/proxy` suggests the value.
-- **Commands were renamed:** `client` is now `connect`, `relay-ws` is `relay`, and `pair-code` is
-  `pair`. The old names are gone.
-- `deploy/flight-day-setup.sh` is gone. Use `deploy/install.sh` for a relay and
-  `deploy/share-from-laptop.sh` to share a laptop's connection.
-- Relays no longer connect to port 25, which is for sending mail between servers.
-- The Android download no longer installs on Chromebooks or emulators with Intel or AMD chips.
-- Building from source needs Rust 1.88 or newer, and 1.91 for the phone library.
 
 ### Added
 
@@ -132,7 +293,7 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 
 - The relay loads a page on the ground and sends one small copy, text first, with images small at
   first and then sharp. Open `http://127.0.0.1:8080/` and type an address. The relay can read pages
-  opened this way, and only those, so it must be started with `--express-pages`.
+  opened this way, and only those.
 - Save pages for the flight. A saved page opens at once, even without Wi-Fi or a relay, and SkyMux
   loads only what changed. This works on computers and Android.
 - Pages that are blank without scripts open too, when the relay has a browser to run them
@@ -171,7 +332,7 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 
 - Set up your own relay with one command. It gets its own HTTPS certificate, needs no domain name,
   and ends with a pairing code. Run it again to upgrade without pairing your devices again.
-  Add `--express` to let it load Express pages too.
+  With 1 GB of memory, the server loads Express pages too.
 - The website has a privacy policy page, shown once `SKYMUX_SUPPORT_EMAIL` is set.
 - Monthly passes can be cancelled. The time already paid for is kept.
 - Every release archive includes the licences of the open-source libraries SkyMux is built from.
@@ -256,13 +417,6 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 - New private keys can't be read by other users of the computer, not even for a moment.
 - Relays refuse more kinds of private addresses, close connections that send too slowly, and accept
   only full-length pass codes.
-
-### Known issues
-
-- Not yet tried on a real flight. The speed improvements were measured on simulated satellite links.
-- On Android, if SkyMux crashes it stays off until you turn it on again. Your apps stay online.
-- Apple hasn't notarized the Mac app yet, so macOS blocks its first launch. The website shows how to
-  open it.
 
 ## [0.6.8] - 2026-11-29
 
@@ -373,8 +527,7 @@ Tagged, but never published as a download.
 
 First release with Android downloads.
 
-[0.8.0]: https://github.com/Kodylow/skymux/compare/v0.7.0...main
-[0.7.0]: https://github.com/Kodylow/skymux/compare/v0.6.8...v0.7.0
+[0.9.0]: https://github.com/Kodylow/skymux/compare/v0.6.8...v0.9.0
 [0.6.8]: https://github.com/Kodylow/skymux/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/Kodylow/skymux/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/Kodylow/skymux/compare/v0.6.5...v0.6.6

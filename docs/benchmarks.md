@@ -22,7 +22,7 @@ The saving is about one satellite round trip per new connection.
 
 What this does not show:
 
-- It is a simulator. Nothing here was measured on a plane, and the loss rate is an assumption.
+- It is a simulator. Nothing here was measured on a plane, and the loss rate is an assumption. [Recordings from planes](#real-websites-over-recorded-connections) lost far less.
 - SkyMux does not make downloads faster in general. The relay was ahead on a clean link and behind on one that loses packets.
 - A download is lost if its connection freezes. In all three tries it stopped with an error about 7 seconds later. New requests carried on.
 - Browsers often keep connections open or start spare ones, so they gain less than this test, which opens a new connection each time.
@@ -38,6 +38,72 @@ sudo ./target/release/skymux-bench satellite 3 results.json
 ```
 
 The first line it prints shows the machine's buffer limits. Compare runs only where those match. These used 212992, the usual Linux value.
+
+## The whole product over recorded connections
+
+This compares what a person gets at each step, in a browser that is already in use. On planes with high satellites, first text appears about 1.4 times sooner with SkyMux alone or with Boost, 2.2 times with Boost and [the Chrome extension](read-ahead.md), and 3.8 times in [Express](how-it-works.md#express-pages).
+
+Chrome opened 24 public websites on GitHub's machines, over [recordings of real connections](../eval/recordings/README.md) played back on Linux. It had shown one small page of another site before. Each site was opened in all five ways over the same moment of the same recording, in random order. "Sooner" is the average ratio (geometric mean) to the page without SkyMux, with its 95% range. The seconds are medians.
+
+| First text | High satellites on planes: 14 recordings, 134 comparisons | | Starlink on planes: 3 recordings, 14 comparisons | |
+| --- | ---: | ---: | ---: | ---: |
+| Without SkyMux | 4.9 s | | 0.65 s | |
+| SkyMux without a relay, with the extension | 3.7 s | 1.4× (1.3 to 1.4) | 0.64 s | 0.9× (0.8 to 1.1) |
+| Boost | 3.6 s | 1.4× (1.4 to 1.5) | 0.47 s | 1.5× (1.3 to 1.7) |
+| Boost with the extension | 2.2 s | 2.2× (2.0 to 2.4) | 0.47 s | 1.4× (1.3 to 1.6) |
+| Express | 1.2 s | 3.8× (3.5 to 4.2) | 0.32 s | 2.0× (1.7 to 2.3) |
+
+- **On the ground** (Starlink in a car, restaurant Wi-Fi, 4G and a fast train, 20 comparisons) Boost showed text 1.2 times sooner and Express 1.6 times. SkyMux without a relay changed nothing.
+- **The whole page** finished 1.8 times sooner with Boost on high satellites, and 1.6 times where the site asked for about the same number of files both times. The extension did not change that. Without a relay it was 1.4 and 1.2 times.
+- **The next page:** after 20 seconds of reading, the test opened the link that the extension would guess. On 17 pages over high satellites the extension with Boost had it ready. Its text showed after 0.06 seconds instead of 1.4. This holds only if the guess is right, and the extension found something to guess on 8 of the 24 sites.
+
+What this does not show:
+
+- A replay is not a flight, and the other limits [below](#real-websites-over-recorded-connections) hold here too.
+- Express was slower than the page without SkyMux in 8 of the 134 comparisons. Some sites, such as Delta's, turn out to need their full page, which then opens after the relay has tried.
+- One site, apnews.com, often refused GitHub's machines. Seven comparisons with a refused page are left out.
+- The Android app's browser was not part of it. It now has [Words first](read-ahead.md#words-first) too. On an emulator with WebView 149, over a link with 600 ms of delay and no other limit, five public pages showed text after 0.86 seconds instead of 1.47 (medians of 20 pairs, 1.7 times sooner, `BrowserLiveTest`, 24 December 2026). No phone and no plane recording was tried.
+
+Measured on 24 December 2026 at `a597782`, before the Express page work was shared out between people. The older test below started a new browser for each page, which makes the wait without SkyMux longer.
+
+## Real websites over recorded connections
+
+On recordings of connections that people measured on real planes, first text appears about 1.8 times sooner with SkyMux on high satellites, and about 4.8 times sooner with Express. On good Wi-Fi, 4G and trains, SkyMux makes little difference.
+
+Chrome opened 24 public websites on GitHub's machines, over [recordings of real connections](../eval/recordings/README.md) played back on Linux. Each site was opened without SkyMux, with it and as an Express page over the same moment of the same recording. "Sooner" is the average ratio (geometric mean) over all pairs, with its 95% range. The seconds are medians.
+
+| Recorded connection | Pairs | First text without | SkyMux | Express | SkyMux sooner | Express sooner |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| High satellites on planes, 14 recordings | 80 | 6.2 s | 3.6 s | 1.2 s | 1.8× (1.6 to 2.0) | 4.8× (4.0 to 5.7) |
+| Starlink on planes, 3 recordings | 26 | 0.9 s | 0.7 s | 0.5 s | 1.35× (1.3 to 1.4) | 1.5× (1.1 to 1.6) |
+| Starlink in a car, 2 recordings | 11 | 1.6 s | 0.6 s | 0.5 s | 1.6× (1.2 to 2.1) | 2.6× (2.5 to 2.7) |
+| Restaurant Wi-Fi, 4G and fast trains, 7 recordings | 96 | 0.8 s | 0.7 s | 0.5 s | 1.1× (1.0 to 1.2) | 1.8× (1.5 to 2.3) |
+| 4G in a car, 2 recordings | 34 | 1.1 s | 1.0 s | 0.6 s | 1.0× (1.0 to 1.1) | 1.8× (1.8 to 1.9) |
+
+On the high satellites the whole page finished 1.9 times sooner with SkyMux, and 1.6 to 1.8 times sooner in the 48 pairs where the site asked for about the same number of files both times. Ads that start later or not at all explain the rest.
+
+Large transfers over the same recordings, without a browser. "Without" is a server with Cubic, the most common congestion control, or BBR:
+
+| Recorded connection | Download, against Cubic | Against BBR | Upload, against Cubic |
+| --- | ---: | ---: | ---: |
+| High satellites whose planes answer for websites, 12 recordings | 1.0× | 1.0× | 0.9× |
+| High satellites without that, 2 recordings | 1.4× | 1.2× | 1.3× |
+| Starlink on planes, 3 recordings | 6× | 1.0× | 2.7× on one, unfinished without on two |
+
+What the recordings say about earlier numbers on this page:
+
+- **Planes with high satellites rarely lose packets.** 207 of 228 moments lost no ping at all. The steady 1% in most tests here is harsher than that, and makes connections without SkyMux look slower than they are, above all for downloads.
+- **Equipment on most of these planes already speeds up downloads.** On four of five networks it answers a website's handshake itself, within about 5 ms. So SkyMux gains nothing on a large download there, and uploads of about 8 seconds take 9% longer. Pages still gain, because encryption and requests cross the satellite.
+
+What this does not show:
+
+- A replay is not a flight. Nothing here was measured on a plane with SkyMux.
+- On high satellites the recorded speed stays constant for the length of a page. Queues are assumed everywhere, and round trips on Wi-Fi, 4G and trains are too.
+- The replay is harder on Cubic than the Starlink flights were: 10 to 17 Mbps against 17 to 53 for most downloads in the air. So the real gain there is below 6×. The upload speed is assumed, 30 Mbps, and an upload that took over 45 seconds counts as unfinished.
+- The relay stood right next to the link's end on the ground. A relay further away takes more of the gain on quick connections.
+- On the slowest train recording SkyMux may be slower: first text 0.84× as soon, with a 95% range of 0.69 to 1.01 in 16 pairs.
+
+Measured on 24 December 2026 at `2e6cc6f`. `skymux-dev link` plays the recordings back.
 
 ## Direct Mode
 
@@ -64,6 +130,118 @@ It needs Linux, root and Python 3.12 or later. Nothing leaves the machine.
 cargo build --release -p skymux-client --example direct_proxy
 sudo python3 eval/direct_bench.py after=target/release/examples/direct_proxy
 ```
+
+## SkyMux Home
+
+The results are in [Keep the whole home quick](home.md#what-it-gains). The test isn't in this repository,
+because it needs a virtual machine that boots a router's kernel.
+
+- Router: Linux 6.8 in QEMU without hardware help, 2 cores, on a machine with 4. Built with
+  `cargo build --profile dist -p skymux-home --target x86_64-unknown-linux-musl`, started with
+  `skymux-home run --log --ping` and three addresses behind the simulated line.
+- Modem: a plain queue of 200 ms at 200/20 Mbps, 120 ms down and 500 ms up at 150/10 and
+  400 ms down and 800 ms up on the others. The hotel line also loses 0.2% of packets.
+- Load: 4 uploads or 8 downloads from one device, with TCP Cubic. The call sends a packet every 20 ms. The
+  page opens in Chrome again and again for 21 seconds, starting 8 seconds after the load.
+- The virtual router can't carry 200 Mbps while it queues. The router set by hand reached 136 Mbps there
+  and SkyMux Home 154, so part of that row's lost speed belongs to the test.
+
+It was also tried on OpenWrt 25.12.7 with that kernel: turning it on, crashing it, turning it off, and
+one run of the DSL line, which gave 62 ms and 2.6 s. OpenWrt's own firewall didn't start on that kernel,
+so plain address translation stood in for it. Not tested: a real router, its download of packages, and
+fast lines on slow routers.
+
+## Finding the cause of slow internet
+
+In 300 simulated homes, `skymux fix` named the slowest part correctly in 290, and named every fault and nothing else in 284. An earlier run of the same homes gave 290 and 280. It blamed nothing in the 44 homes without a fault.
+
+`doctor_lab` builds each home from a random number: a Wi-Fi network, a router and an internet line that carry real packets, with no, one or two of 13 faults, or a sign-in page. It runs the check, then opens a test page three times without and with the fix the check picked. Times are for the middle home. Measured on 24 December 2026 on the machine above, with 22 homes at a time.
+
+| What was wrong | Found | Fix tried | Page without | Page with it | At least 20% faster |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Slow at looking up websites | 21 of 21 | Fast lookup | 11.05 s | 0.39 s | 17 of 17 |
+| Big packets get lost | 18 of 18 | Boost | not in 15 s | 0.69 s | 18 of 18 |
+| Line loses packets | 20 of 21 | Boost | 6.10 s | 1.04 s | 19 of 19 |
+| Satellite or other far link | 31 of 31 | Boost | 9.20 s | 4.46 s | 28 of 28 |
+| Long way to one website | 28 of 28 | Boost | 2.18 s | 0.61 s | 26 of 27 |
+| Others use the connection | 15 of 18 | Boost | 5.62 s | 2.83 s | 16 of 16 |
+| App on this device uses it | 25 of 25 | Boost | 3.72 s | 1.53 s | 18 of 23 |
+| Weak or crowded Wi-Fi | 19 of 19 | Boost | 4.68 s | 2.23 s | 12 of 18 |
+| Long queue at the router | 14 of 22 | Boost | 0.76 s | 0.61 s | 7 of 13 |
+| Limit on each connection | 18 of 19 | Boost | 1.57 s | 1.31 s | 9 of 18 |
+| Slow line | 23 of 23 | none | | | |
+| Website slow to answer | 21 of 21 | none | | | |
+| Boost server far away or down | 34 of 34 | none | | | |
+| Sign-in page | 2 of 2 | none | | | |
+
+A home with two faults counts in both rows. A page that took over 15 seconds counts as 15.
+
+What this does not show:
+
+- These are simulated homes, made by the people who wrote the check. No real Wi-Fi, router or provider was tested, and it has not run on a Mac yet.
+- Boost made the page at least 25% slower in 4 of 178 homes, all with a busy app. The command says so when that happens.
+- The Boost server sat next to the websites. A real one adds the distance between them.
+- A long queue on a fast line is often missed, because a three-second test can't fill it.
+- Whether slow Wi-Fi has a weak signal, the slow band or too many devices comes from the radio, on Linux, Android and Mac. The simulated radio is always right, so the lab doesn't show how well real ones tell.
+- A page that is waiting for a lost lookup can take five seconds or more, which makes the lookup rows look so large.
+- Broken IPv6 is checked by unit tests only, because the lab machine has no IPv6.
+
+It needs Linux and root:
+
+```bash
+cargo build --release -p skymux-eval --example doctor_lab
+L=target/release/examples/doctor_lab
+sudo $L run --from 20000 --count 300 --jobs 22 --fix > runs.jsonl
+$L score runs.jsonl --wrong
+```
+
+## Several relays
+
+With one far relay, SkyMux makes good connections slower. With [relays in several places](../deploy/README.md#several-places), it keeps up with a direct connection, and is faster to far websites.
+
+Seconds until a page of 75 files, 2.5 MB together, has finished loading in Chrome, on simulated links. Medians of 5 or 6 runs, first visit:
+
+| Where the device's internet comes out, and the website | Without | One relay, US East | Relays in US East, West Europe, Southeast Asia |
+| --- | ---: | ---: | ---: |
+| Home Wi-Fi, West Europe: site served from nearby | 0.37 | 0.97 | 0.40 |
+| Home Wi-Fi, West Europe: site in West Europe | 0.36 | 1.63 | 0.37 |
+| Home Wi-Fi, West Europe: site in US East | 1.31 | 0.94 | 0.90 |
+| Home Wi-Fi, Southeast Asia: site served from nearby | 0.39 | 2.13 | 0.37 |
+| Home Wi-Fi, Southeast Asia: site in US East | 3.14 | 2.14 | 2.02 |
+| Home Wi-Fi, US East: site in US West | 1.11 | 1.07 | 1.08 |
+| Low satellites, UAE: site served from nearby | 1.29 | 2.21 | 1.40 |
+| Low satellites, UAE: site in US East | 3.27 | 2.27 | 2.55 |
+| High satellite, West Europe: site served from nearby | 17.7 | 9.3 | 8.0 |
+| High satellite, US West: site served from nearby | 18.9 | 9.1 | 8.8 |
+
+The second visit to a far site gains more, because the first one measured the way: from West Europe to US East 1.30 s without, 0.84 with one relay and 0.62 with three.
+
+What this does not show:
+
+- The links are simulated, with 0.5% loss on low satellites and 1% on the high one. Times between places are [Microsoft's medians for its own network](https://learn.microsoft.com/en-us/azure/networking/azure-network-latency), where a detour hardly ever helps. On the public internet it may help more often.
+- Not everything got faster. From the UAE, with the nearest of the three relays 83 ms away, first visits to the US site were 0.3 s slower than with one relay there. A 10 MB download from US East to Southeast Asia took 3.1 s with three relays, 2.2 with one and 3.2 without. The reason is not known.
+
+Measured on 24 December 2026 on a 4-core Linux cloud machine, `b1fcdfb` against `2c5c2d5`.
+
+## A second port
+
+[A second port](../deploy/README.md#a-second-port) decides whether pages load at all where port 443 can't be used. Where port 443 works badly, it changes little.
+
+Seconds until the same page has finished loading in Chrome, on a simulated 620 ms satellite link with 0.5% loss, where only port 443 is touched. Medians of 8 runs, 5 in the last row, first visit:
+
+| What happens on port 443 | Without | SkyMux on 443 | SkyMux on 443 and 8443 | SkyMux on 8443 |
+| --- | ---: | ---: | ---: | ---: |
+| Connections are reset, after 20 seconds on average | never complete | 8.9 | 9.0 | 8.2 |
+| Connections go silent, after 30 seconds on average | 2 of 8 finished within 2 minutes | 8.9 | 8.7 | 8.4 |
+| Every connection ends within a second | never | no page loaded, 2 runs | 8.2 | not run |
+
+What this does not show:
+
+- The links are simulated. That a plane's proxy breaks port 443 and leaves other ports alone comes from [one passenger's measurements](https://github.com/Th0rgal/satmux). How often it breaks connections is a guess.
+- It does not help on Wi-Fi that lets only port 443 out, or that blocks everything until you sign in.
+- It makes nothing faster elsewhere. On seven other simulated networks, from home Wi-Fi to satellites and one that blocks the second port, pages finished between 3% sooner and 4% later than without it, which is about the noise of 6 runs.
+
+Measured on 24 December 2026 on a 4-core Linux cloud machine.
 
 ## Quick check
 

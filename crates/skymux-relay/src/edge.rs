@@ -1,6 +1,7 @@
 use crate::config::RelayConfig;
 use crate::dns::DnsCache;
-use crate::origin::{EdgeUpstream, OriginRequest, Way};
+use crate::origin::{EdgeUpstream, OriginRequest, Way, READ_TIMEOUT};
+use crate::owner::Owner;
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use skymux_net::{EgressPolicy, Head};
@@ -112,7 +113,7 @@ fn parse_edge_url(url: &str) -> Result<(bool, String, u16, String)> {
     Ok((https, host, port, path))
 }
 
-fn build_edge_http_request(req: &EdgeRequest) -> Result<OriginRequest> {
+pub(crate) fn build_edge_http_request(req: &EdgeRequest) -> Result<OriginRequest> {
     if req.method.len() > 32 || !is_http_token(&req.method) {
         return Err(anyhow!("invalid HTTP method in edge request"));
     }
@@ -182,21 +183,19 @@ fn build_edge_http_request(req: &EdgeRequest) -> Result<OriginRequest> {
             .headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("authorization")),
+        read_timeout: READ_TIMEOUT,
     })
 }
 
 /// Every resolved IP address for a target host must satisfy the egress policy.
-pub(crate) fn select_allowed_addr(
-    addrs: &[SocketAddr],
-    policy: &EgressPolicy,
-) -> Result<SocketAddr> {
+pub(crate) fn check_allowed_addrs(addrs: &[SocketAddr], policy: &EgressPolicy) -> Result<()> {
     if addrs.is_empty() {
         return Err(anyhow!("no resolved addresses"));
     }
     for addr in addrs {
         policy.check_addr(*addr)?;
     }
-    Ok(addrs[0])
+    Ok(())
 }
 
 /// Loads things from websites. Every request goes through the egress policy.
@@ -205,6 +204,8 @@ pub(crate) struct OriginFetcher {
     pub(crate) config: Arc<RelayConfig>,
     pub(crate) dns_cache: Arc<DnsCache>,
     pub(crate) upstream: Arc<EdgeUpstream>,
+    /// Who asked, if this relay knows.
+    pub(crate) owner: Option<Owner>,
 }
 
 impl OriginFetcher {
@@ -243,14 +244,15 @@ impl OriginFetcher {
                 .map(Bytes::from)
                 .map_err(|e| (502, e.to_string()));
         }
-        let resolve = self.dns_cache.resolve(&origin_req.host, origin_req.port);
+        let (host, port) = (&origin_req.host, origin_req.port);
+        let resolve = self.dns_cache.resolve_for(self.owner.as_ref(), host, port);
         let addrs = tokio::time::timeout(Duration::from_secs(6), resolve)
             .await
             .map_err(|_| (504, "DNS lookup timed out".to_string()))?
             .map_err(|e| (502, format!("DNS failed: {e}")))?;
         // Checked on every request, cached answer or not, before any address or idle connection
         // is used.
-        select_allowed_addr(&addrs, &self.config.egress_policy)
+        check_allowed_addrs(&addrs, &self.config.egress_policy)
             .map_err(|_| (403, "blocked by relay SSRF egress policy".to_string()))?;
         self.upstream
             .fetch(&origin_req, Way::Direct(&addrs), max_bytes)
@@ -418,41 +420,38 @@ mod tests {
     }
 
     #[test]
-    fn select_allowed_addr_blocks_mixed_dns_and_special_ranges() {
+    fn one_forbidden_address_refuses_them_all() {
         let policy = EgressPolicy::default();
 
         let public = vec![
             "93.184.216.34:443".parse().unwrap(),
             "1.1.1.1:443".parse().unwrap(),
         ];
-        assert_eq!(
-            select_allowed_addr(&public, &policy).unwrap(),
-            "93.184.216.34:443".parse().unwrap()
-        );
+        assert!(check_allowed_addrs(&public, &policy).is_ok());
 
         let mixed_loopback = vec![
             "93.184.216.34:443".parse().unwrap(),
             "127.0.0.1:443".parse().unwrap(),
         ];
-        assert!(select_allowed_addr(&mixed_loopback, &policy).is_err());
+        assert!(check_allowed_addrs(&mixed_loopback, &policy).is_err());
 
         let mixed_metadata = vec![
             "1.1.1.1:80".parse().unwrap(),
             "169.254.169.254:80".parse().unwrap(),
         ];
-        assert!(select_allowed_addr(&mixed_metadata, &policy).is_err());
+        assert!(check_allowed_addrs(&mixed_metadata, &policy).is_err());
 
         let mixed_nat64 = vec![
             "1.1.1.1:443".parse().unwrap(),
             "[64:ff9b::10.0.0.1]:443".parse().unwrap(),
         ];
-        assert!(select_allowed_addr(&mixed_nat64, &policy).is_err());
+        assert!(check_allowed_addrs(&mixed_nat64, &policy).is_err());
 
         let mixed_bench = vec![
             "1.1.1.1:443".parse().unwrap(),
             "198.18.0.1:443".parse().unwrap(),
         ];
-        assert!(select_allowed_addr(&mixed_bench, &policy).is_err());
+        assert!(check_allowed_addrs(&mixed_bench, &policy).is_err());
     }
 
     #[tokio::test]
@@ -527,6 +526,7 @@ mod tests {
                 config: cfg.clone(),
                 dns_cache: dns.clone(),
                 upstream: edge_tls.clone(),
+                owner: None,
             },
             hi_tx.clone(),
         )
@@ -549,6 +549,7 @@ mod tests {
                 config: cfg,
                 dns_cache: dns,
                 upstream: edge_tls,
+                owner: None,
             },
             hi_tx,
         )

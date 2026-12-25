@@ -15,9 +15,12 @@
 //! All of it waits while the link has enough to carry: see [`link::Link`]. A device can use two
 //! networks at once, each with carriers and a link of its own: see [`networks`].
 
+mod lane;
 mod lanes;
 mod link;
 mod networks;
+mod report;
+mod room;
 mod schedule;
 mod share;
 #[cfg(test)]
@@ -32,18 +35,18 @@ use bytes::Bytes;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+use self::lane::Lane;
 use self::lanes::Lanes;
-use self::link::{Acked, Lane, ACK_DELAY};
+use self::link::Acked;
 use self::networks::Networks;
-use self::schedule::{Opening, OutStream, State};
+use self::schedule::{Kind, Opening, OutStream, State};
 use crate::flow::ByteQueue;
-use crate::frame::{Arrival, Frame, FrameType, Network, HEADER_LEN};
+use crate::frame::{Arrived, Frame, FrameType, Network, Purpose, HEADER_LEN};
 use crate::slots::{Key, Slots};
+use crate::tuning::Changes;
 
 /// Bytes a stream may keep waiting for a carrier. More would only sit in memory.
 const MAX_QUEUED: usize = 256 * 1024;
-/// Received bytes that are acknowledged without waiting.
-const ACK_EVERY: usize = 64 * 1024;
 /// A stream that was quiet for this long starts over as a new one, because a connection that
 /// loaded a video a minute ago may be loading a page now.
 const QUIET: Duration = Duration::from_secs(1);
@@ -71,6 +74,9 @@ pub fn is_counted(frame_type: FrameType) -> bool {
             | Padding
             | Call
             | CallPath
+            | Tune
+            | Lesson
+            | Note
     )
 }
 
@@ -87,7 +93,6 @@ impl Outbox {
         let started = Instant::now();
         Arc::new(Self {
             state: Mutex::new(State {
-                started,
                 lanes: Lanes::default(),
                 streams: Slots::default(),
                 items: Slots::default(),
@@ -95,10 +100,13 @@ impl Outbox {
                 lost: VecDeque::new(),
                 eager: VecDeque::new(),
                 ready: Default::default(),
+                page_at: None,
+                held_since: None,
                 networks: Networks::new(started),
                 memory: 0,
                 rescued: 0,
                 call_changes: 0,
+                tuned: Default::default(),
             }),
             max_memory,
             fair: !pages_first,
@@ -112,7 +120,9 @@ impl Outbox {
     /// Adds a carrier. Its writer calls [`next`](Self::next) until that returns false.
     pub fn open_lane(&self, lane: u32, network: Network) {
         let now = Instant::now();
-        self.lock().lanes.insert(Lane::new(lane, network, now));
+        let mut st = self.lock();
+        st.lanes.insert(Lane::new(lane, network, now));
+        st.count_crowded(network);
     }
 
     /// Gives up on a carrier. What the other end did not acknowledge goes out on another one, and
@@ -127,7 +137,7 @@ impl Outbox {
 
     /// The other end gave up on a carrier after receiving `count` frames on it.
     pub fn lane_closed(&self, lane: u32, count: u64) {
-        self.acknowledge(lane, count, None);
+        self.lock().received(lane, count, None, Instant::now());
         self.lock().lose_lane(lane);
     }
 
@@ -149,11 +159,22 @@ impl Outbox {
 
     /// The other end received `count` frames on a carrier and then heard nothing for too long.
     pub fn lane_stalled(&self, lane: u32, count: u64) {
-        self.acknowledge(lane, count, None);
+        self.lock().received(lane, count, None, Instant::now());
         let mut st = self.lock();
         if let Some(l) = st.lanes.get_mut(lane) {
             l.stalled = true;
             st.wake(2);
+        }
+    }
+
+    /// Whether the connection of a carrier found a queue that others keep full, and now competes for
+    /// room in it. What this end sends follows once most of a network's connections do.
+    pub fn lane_crowded(&self, lane: u32, crowded: bool) {
+        let mut st = self.lock();
+        if let Some(l) = st.lanes.get_mut(lane) {
+            l.crowded = crowded;
+            let network = l.network;
+            st.count_crowded(network);
         }
     }
 
@@ -199,9 +220,51 @@ impl Outbox {
         }
     }
 
+    /// Works with other numbers from now on, and tells the other end to do the same.
+    pub fn tune(&self, changes: Changes) {
+        let mut st = self.lock();
+        st.tuned = (st.tuned.0 + 1, changes);
+        st.apply_tuning();
+        st.tell_of_tuning();
+    }
+
+    /// Repeats the numbers, for a relay that knows nothing of the session so far.
+    pub fn repeat_tuning(&self) {
+        let mut st = self.lock();
+        if st.tuned.0 > 0 {
+            st.tell_of_tuning();
+        }
+    }
+
+    /// The other end sent [`FrameType::Tune`]. Ignores one that is not valid.
+    pub fn tuned(&self, frame: &Frame) {
+        let Ok(changes) = serde_json::from_slice(&frame.payload) else {
+            return;
+        };
+        let mut st = self.lock();
+        if frame.offset > st.tuned.0 {
+            st.tuned = (frame.offset, changes);
+            st.apply_tuning();
+            // More may go out than before.
+            st.wake(1);
+        }
+    }
+
     /// Bytes on their way over a carrier.
     pub fn in_flight(&self, lane: u32) -> usize {
         self.lock().lanes.get(lane).map_or(0, |l| l.in_flight)
+    }
+
+    /// Bytes of streams kept until the other end acknowledges them.
+    pub fn memory(&self) -> usize {
+        self.lock().memory
+    }
+
+    /// Whether something went out at least `limit` ago and was not acknowledged since.
+    pub fn is_overdue(&self, limit: Duration) -> bool {
+        let st = self.lock();
+        let mut oldest = st.lanes.iter().filter_map(|l| l.sent.front());
+        oldest.any(|sent| sent.at.elapsed() >= limit)
     }
 
     /// First messages that arrived sooner on their second carrier.
@@ -230,6 +293,7 @@ impl Outbox {
     /// Notes that a frame arrived on `lane`, and counts it if it is one that [`is_counted`].
     pub fn count_received(&self, lane: u32, frame: &Frame) {
         let mut st = self.lock();
+        let st = &mut *st;
         let Some(l) = st.lanes.get_mut(lane) else {
             return;
         };
@@ -240,57 +304,22 @@ impl Outbox {
         let now = Instant::now();
         l.received += 1;
         l.received_at = now;
-        l.unreported_bytes += HEADER_LEN + frame.payload.len();
-        let due = if l.unreported_bytes >= ACK_EVERY {
-            now
-        } else {
-            now + ACK_DELAY
-        };
-        if l.report_at.is_none_or(|at| due < at) {
-            l.report_at = Some(due);
-            l.wake.notify_one();
-        }
+        let state = st.networks.get_mut(l.network);
+        let (bytes, delay) = (HEADER_LEN + frame.payload.len(), state.link.ack_delay());
+        state.reports.arrived(bytes, delay, &st.lanes, now);
     }
 
-    /// The other end received `count` frames on `lane` so far, the last one at `arrival`.
-    pub fn acknowledge(&self, lane: u32, count: u64, arrival: Option<Arrival>) {
+    /// The other end sent an `Ack`.
+    pub fn acknowledge(&self, frame: &Frame) {
+        let (clock, arrived) = frame.arrived();
         let now = Instant::now();
+        // Locked once, because one report can name hundreds of carriers.
         let mut st = self.lock();
-        let st = &mut *st;
-        let Some(l) = st.lanes.get_mut(lane) else {
-            return;
-        };
-        let newly = count.saturating_sub(l.acked).min(l.sent.len() as u64) as usize;
-        if newly == 0 {
-            return;
+        for Arrived { lane, count, held } in arrived {
+            // What it says about when is worth nothing without the clock.
+            let at = clock.map(|clock| (held, clock.saturating_sub(held)));
+            st.received(lane, count, at, now);
         }
-        l.acked += newly as u64;
-        let last = l.sent[newly - 1];
-        let oldest_at = l.sent[0].at;
-        l.sample_rtt(now - last.at);
-        // Taken out meanwhile, because delivering a frame changes other carriers.
-        let mut sent = std::mem::take(&mut l.sent);
-        let bytes = sent.drain(..newly).map(|s| st.deliver(s.id, lane)).sum();
-        let l = st.lanes.get_mut(lane).expect("looked up above");
-        let network = l.network;
-        l.sent = sent;
-        l.time_oldest();
-        l.delivered(bytes, now);
-        let link = &mut st.networks.get_mut(network).link;
-        let acked = Acked {
-            lane,
-            sent: last,
-            rtt: (now - last.at).saturating_sub(arrival.map_or(Duration::ZERO, |a| a.held)),
-            clock: arrival.map(|a| a.clock),
-            oldest_at,
-            bytes,
-            in_flight: st.lanes.occupied(network, link, now),
-            lanes: st.lanes.count(network),
-        };
-        link.acknowledged(&acked, now);
-        st.probe_again(network);
-        // Large transfers may have waited for this.
-        st.wake(1);
     }
 
     /// Waits for the next frames to write on `lane` and adds them to `out`. Returns false once the
@@ -330,6 +359,32 @@ impl Outbox {
 
     /// Adds a stream. `open` is sent ahead of it on every carrier it uses.
     pub fn stream(self: &Arc<Self>, id: u32, limit: u64, open: Option<Frame>) -> SendHalf {
+        self.add_stream(id, limit, open, Kind::Ordinary)
+    }
+
+    /// The same for a stream that may be one nobody waits for. Those use only what is left over, and
+    /// stop while a page loads.
+    pub fn stream_for(
+        self: &Arc<Self>,
+        purpose: Purpose,
+        id: u32,
+        limit: u64,
+        open: Option<Frame>,
+    ) -> SendHalf {
+        let kind = match purpose {
+            Purpose::Ordinary => Kind::Ordinary,
+            Purpose::Background => Kind::Background,
+        };
+        self.add_stream(id, limit, open, kind)
+    }
+
+    fn add_stream(
+        self: &Arc<Self>,
+        id: u32,
+        limit: u64,
+        open: Option<Frame>,
+        kind: Kind,
+    ) -> SendHalf {
         let mut st = self.lock();
         let changed = Arc::<Notify>::default();
         let eager = open.is_some();
@@ -347,11 +402,14 @@ impl Outbox {
             in_flight: 0,
             closed: false,
             recent: 0,
-            is_page: false,
+            kind,
             last_sent: Instant::now(),
             scheduled: false,
             changed: changed.clone(),
         });
+        if kind != Kind::Background {
+            st.page_at = Some(Instant::now());
+        }
         if eager {
             st.schedule(key);
         }
@@ -376,7 +434,7 @@ impl SendHalf {
     /// Says that everything on this stream is one page someone waits for, however long it is.
     pub fn mark_as_page(&self) {
         if let Some(stream) = self.outbox.lock().streams.get_mut(self.key) {
-            stream.is_page = true;
+            stream.kind = Kind::Page;
         }
     }
 
@@ -416,6 +474,11 @@ impl SendHalf {
     /// that decides as late as it can what goes next.
     pub async fn nearly_sent(&self, left: usize) {
         self.wait_until(|s| s.queue.len() <= left).await;
+    }
+
+    /// Waits until the stream is over, at either end.
+    pub async fn closed(&self) {
+        self.wait_until(|s| s.closed).await;
     }
 
     /// Adds bytes to the stream. Call [`ready`](Self::ready) first.
@@ -484,5 +547,46 @@ impl SendHalf {
 impl Drop for SendHalf {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+impl State {
+    /// The other end received `count` frames on `lane` so far. `at` tells how long the last one has
+    /// waited for this report, and when it arrived on the other end's clock.
+    fn received(&mut self, lane: u32, count: u64, at: Option<(Duration, Duration)>, now: Instant) {
+        let Some(l) = self.lanes.get_mut(lane) else {
+            return;
+        };
+        let newly = count.saturating_sub(l.acked).min(l.sent.len() as u64) as usize;
+        if newly == 0 {
+            return;
+        }
+        l.acked += newly as u64;
+        let last = l.sent[newly - 1];
+        let oldest_at = l.sent[0].at;
+        l.sample_rtt(now - last.at);
+        // Taken out meanwhile, because delivering a frame changes other carriers.
+        let mut sent = std::mem::take(&mut l.sent);
+        let bytes = sent.drain(..newly).map(|s| self.deliver(s.id, lane)).sum();
+        let l = self.lanes.get_mut(lane).expect("looked up above");
+        let network = l.network;
+        l.sent = sent;
+        l.time_oldest();
+        l.delivered(bytes, now);
+        let link = &mut self.networks.get_mut(network).link;
+        let acked = Acked {
+            lane,
+            sent: last,
+            rtt: (now - last.at).saturating_sub(at.map_or(Duration::ZERO, |(held, _)| held)),
+            clock: at.map(|(_, clock)| clock),
+            oldest_at,
+            bytes,
+            in_flight: self.lanes.occupied(network, link, now),
+            lanes: self.lanes.count(network),
+        };
+        link.acknowledged(&acked, now);
+        self.probe_again(network);
+        // Large transfers may have waited for this.
+        self.wake(1);
     }
 }

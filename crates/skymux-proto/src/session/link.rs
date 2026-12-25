@@ -1,72 +1,75 @@
 //! What the acknowledgements say about each carrier, and about the link behind them all.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::frame::{Frame, Network, MAX_CHUNK_LEN};
-use crate::slots::Key;
-
+use super::lane::{Lane, Sent, FIRST_RTT, MIN_PIECE, PIECE_TIME};
+use super::room::Room;
 use super::share::{Round, Share};
+use crate::slots::Key;
+use crate::tuning::{Setting, Tuning};
 
-/// How long an acknowledgement waits for company.
-pub(super) const ACK_DELAY: Duration = Duration::from_millis(25);
-/// Smallest piece, and the size on a slow link. A late piece holds up everything after it.
-pub(super) const MIN_PIECE: usize = 4 * 1024;
-/// Pieces a carrier's round trip is cut into.
-const PIECES_PER_ROUND: u32 = 8;
-/// Pieces that take less time than this only cost work.
-const PIECE_TIME: Duration = Duration::from_millis(5);
+/// How long an acknowledgement waits for company: a tenth of a round trip, between these. Planes
+/// often have 50 times less upload than download, and there it is acknowledgements that hold
+/// downloads up.
+const ACK_DELAY: (Duration, Duration) = (Duration::from_millis(6), Duration::from_millis(55));
+/// The same during a call. Quicker ones slow a download beside it and gain the call nothing.
+const CALL_ACK_DELAY: Duration = Duration::from_millis(25);
+/// Pieces of the start of a reply fill two packets, and each goes to the carrier with the least on
+/// the way. BBR lets an idle connection send one packet at a time, 20 ms apart at a round trip of
+/// 600 ms, however much it accepts at once.
+pub(super) const START_PIECE: usize = 2300;
 /// How long a lowest round trip counts.
 const RTT_EPOCH: Duration = Duration::from_secs(10);
 /// Rounds over which the fastest one tells the speed of the link.
-const RATE_ROUNDS: usize = 8;
-/// How much of what the link holds large transfers may have on the way. More than 1 finds out when
-/// it gets faster, and keeps it busy while some carriers wait for a lost packet. It moves between
-/// these two: down while every piece of a round waited in a queue, up again when one did not.
-const MIN_GAIN: f64 = 1.0;
-const MAX_GAIN: f64 = 1.75;
-const FIRST_GAIN: f64 = 1.25;
-/// The same for the first round of each epoch. It empties the queue, so that the lowest round trip
-/// is that of the link and not of the link plus our own queue.
-const DRAIN_GAIN: f64 = 0.75;
-/// The same during a call, which waits in every queue we make. These steps are smaller, because each
-/// one too many can be heard.
-const CALL_GAIN: (f64, f64) = (0.6, 1.0);
+const RATE_ROUNDS: usize = 6;
+/// The least gain near by, where a queue takes little time. With less, repairs leave the link empty.
+const NEAR_GAIN: f64 = 1.25;
+/// The gain during a call, which waits in every queue we make. These steps are smaller, because each
+/// one too many can be heard. It has to exceed 1, or a transfer never gets faster than it was.
+const CALL_GAIN: (f64, f64) = (0.6, 1.25);
 const CALL_STEP: f64 = 0.05;
+/// How much faster than the link large transfers go out. Sent all at once, what the link holds for
+/// a round trip overflows short queues, and providers that enforce a speed drop it.
+const PACE: f64 = 1.6;
+/// How much may go out at once then.
+const PACE_BURST: Duration = Duration::from_millis(25);
+/// Longest that pacing holds a piece back, and that a report may be late.
+const MAX_WAIT: Duration = Duration::from_secs(1);
 /// How much data may go out at once during a call. The rest is spread over time, because a burst
 /// makes the call wait even while the link is not full.
 const CALL_BURST: Duration = Duration::from_millis(10);
-/// How much more pages may have on the way than large transfers.
-const PAGE_SHARE: f64 = 1.25;
 /// Least that may be on the way, even if the link seems to hold less.
 pub(super) const MIN_WINDOW: usize = 32 * 1024;
 /// The same during a call.
-const CALL_MIN_WINDOW: usize = 2 * MIN_PIECE;
-/// The same below a round trip of `NEARBY`. At 1 Mbps it takes 0.13 s to arrive, and pages wait
-/// behind it.
+const CALL_MIN_WINDOW: usize = 8 * 1024;
+/// The same near by. At 1 Mbps it takes 0.13 s to arrive, and pages wait behind it.
 const MIN_NEAR_WINDOW: usize = 16 * 1024;
-/// What may be on the way while nothing is known about the link. At 0.36 Mbps it already takes
-/// 1.5 s to arrive.
+/// The same once enough full rounds have told how slow the link is. At 0.25 Mbps, `MIN_WINDOW` is a
+/// second of queue that everything else waits in. Not where many packets get lost: rounds with
+/// losses look slower than the link is, and less on the way would make the next one slower still.
+const MIN_SLOW_WINDOW: usize = 12 * 1024;
+/// What may be on the way while nothing is known about the link: 1.5 s of data at 0.36 Mbps.
 pub(super) const FIRST_WINDOW: usize = 64 * 1024;
+/// The same where no padding will tell the speed before something large goes out. That is the way
+/// from a device to the relay, which is often 10 to 100 times slower than the way back. With more,
+/// TCP takes the queue for lost packets and sends everything again.
+const UNPROBED_WINDOW: usize = 16 * 1024;
 /// A link is a fast one if it carries this much in a small part of its round trip. How far apart
 /// the pieces of a burst arrive tells how fast it is at least. Large transfers may then send what
 /// such a link holds. Pages are only limited by TCP until a queue shows, because one page seldom
 /// fills a link for long.
 const PROOF: usize = 16 * 1024;
+/// Enough to tell how fast a slow link is at least.
+const SLOW_PROOF: usize = 12 * 1024;
 /// How long sent bytes count as one burst.
 const BURST_TIME: Duration = Duration::from_millis(100);
 /// A queue shows when this many acknowledgements in a row took longer, on this many carriers. One
 /// carrier alone may be waiting for a lost packet.
-const QUEUED_ACKS: u32 = 8;
+const QUEUED_ACKS: u32 = 12;
 const QUEUED_LANES: usize = 4;
-/// Ten packets, the first flight of a TCP connection, less what headers take.
-const FIRST_FLIGHT: usize = 12 * 1024;
-/// A connection that sent nothing for this long starts slowly again.
-const FLIGHT_EXPIRES: Duration = Duration::from_secs(1);
 /// A piece that arrives before one sent this much earlier has overtaken it. The link keeps the
 /// order, so the earlier one waits for a lost packet, or for its connection to let it out.
 const OVERTAKEN: Duration = Duration::from_millis(50);
@@ -75,17 +78,12 @@ const LOSS_PIECES: f64 = 32.0;
 /// Share of pieces that wait for a lost packet from which on a link loses a lot. With no loss at
 /// all, slow connections reach half of this. With 6% of packets lost, most links exceed it.
 const LOSES_A_LOT: f64 = 0.2;
-/// Below this round trip, look for queues that other people fill. It takes a few round trips with
-/// a longer queue to find out, which pages would feel on a satellite link.
-const NEARBY: Duration = Duration::from_millis(200);
-/// Guess at the round trip before anything was acknowledged.
-const FIRST_RTT: Duration = Duration::from_millis(600);
 
 /// What the link behind all carriers together can take.
 pub(super) struct Link {
     /// Lowest round trip lately, in the current and the previous epoch.
     min_rtt: [Option<Duration>; 2],
-    /// The same for the way there alone, in microseconds. The two clocks don't agree, so only
+    /// `min_rtt` for the way there alone, in microseconds. The two clocks don't agree, so only
     /// differences between these mean anything.
     min_way: [Option<i64>; 2],
     /// Zero on the sender's clock.
@@ -109,6 +107,10 @@ pub(super) struct Link {
     arrived: Option<Burst>,
     round_start: Instant,
     round_bytes: usize,
+    /// When the newest piece arrived, and the newest one before the round, by the other end's clock.
+    /// Rounds are measured there, because reports may come late and then all at once.
+    newest_there: Option<Duration>,
+    round_there: Option<Duration>,
     /// When the newest piece that arrived was sent.
     newest: Instant,
     /// The last trip of a piece that no other had overtaken, without a queue on the way back.
@@ -125,9 +127,10 @@ pub(super) struct Link {
     pub(super) round_full: bool,
     /// Bytes per second of the last full rounds.
     rates: VecDeque<f64>,
-    /// Between `MIN_GAIN` and `MAX_GAIN`.
+    /// Between [`Setting::MinGain`] and [`Setting::MaxGain`].
     gain: f64,
-    share: Share,
+    tuning: Tuning,
+    pub(super) share: Share,
     /// A call is on, so stay out of its way.
     call: bool,
     /// When the link has carried everything sent so far, going by its speed.
@@ -135,6 +138,9 @@ pub(super) struct Link {
     /// See [`bulk_limit`](Self::bulk_limit). Only an acknowledgement changes it, and every piece
     /// that goes out asks for it.
     limit: usize,
+    room: Room,
+    /// Every piece of the last round waited in a queue.
+    queued: bool,
 }
 
 /// What is known about the arrival of pieces that went out together.
@@ -176,13 +182,14 @@ pub(super) struct Acked {
 
 impl Link {
     pub(super) fn new(now: Instant) -> Self {
+        let tuning = Tuning::default();
         Self {
             min_rtt: [None; 2],
             min_way: [None; 2],
             started: now,
             epoch_start: now,
             draining: false,
-            window: FIRST_WINDOW,
+            window: UNPROBED_WINDOW,
             measured: false,
             proven: false,
             starting: true,
@@ -192,6 +199,8 @@ impl Link {
             arrived: None,
             round_start: now,
             round_bytes: 0,
+            newest_there: None,
+            round_there: None,
             newest: now,
             clear_trip: FIRST_RTT,
             loss: 0.0,
@@ -199,12 +208,32 @@ impl Link {
             behind: Duration::ZERO,
             round_full: false,
             rates: VecDeque::new(),
-            gain: FIRST_GAIN,
+            gain: tuning.get(Setting::FirstGain),
+            tuning,
             share: Share::new(),
             call: false,
             carried_at: now,
-            limit: FIRST_WINDOW,
+            limit: UNPROBED_WINDOW,
+            room: Room::new(),
+            queued: false,
         }
+    }
+
+    /// Padding is about to tell how fast the link is.
+    pub(super) fn probed(&mut self) {
+        if self.starting && !self.measured {
+            self.window = self.window.max(FIRST_WINDOW);
+            self.limit = self.work_out_limit();
+        }
+    }
+
+    /// Changes the numbers it works with. What is known about the link stays.
+    pub(super) fn set_tuning(&mut self, tuning: Tuning) {
+        self.tuning = tuning;
+        if !self.call {
+            self.gain = tuning.get(Setting::FirstGain);
+        }
+        self.limit = self.work_out_limit();
     }
 
     pub(super) fn in_call(&self) -> bool {
@@ -213,9 +242,15 @@ impl Link {
 
     pub(super) fn set_call(&mut self, on: bool) {
         self.call = on;
+        self.share.start_over();
         self.behind = Duration::ZERO;
         // Whatever waits in a queue now goes first.
-        self.gain = if on { DRAIN_GAIN } else { FIRST_GAIN };
+        let gain = if on {
+            Setting::DrainGain
+        } else {
+            Setting::FirstGain
+        };
+        self.gain = self.tuning.get(gain);
         self.limit = self.work_out_limit();
     }
 
@@ -224,17 +259,26 @@ impl Link {
         self.next_piece_at().is_some_and(|at| at > now)
     }
 
-    /// When the next piece may go out. Without a call, that is always at once.
+    /// Whether large transfers are spread over time rather than sent in bursts.
+    fn paces(&self) -> bool {
+        self.call || !self.starting && self.rates.len() >= 4
+    }
+
+    /// When the next piece may go out. Without a call, only large transfers wait for that.
     pub(super) fn next_piece_at(&self) -> Option<Instant> {
-        self.call.then(|| self.carried_at - CALL_BURST)
+        let burst = if self.call { CALL_BURST } else { PACE_BURST };
+        self.paces().then(|| self.carried_at - burst)
     }
 
     /// Notes that a new piece goes out.
     pub(super) fn sends_piece(&mut self, bytes: usize, now: Instant) {
-        let rate = self.rate() * self.gain;
-        if self.call && rate > 0.0 {
-            let takes = Duration::from_secs_f64(bytes as f64 / rate);
-            self.carried_at = self.carried_at.max(now) + takes;
+        let gain = if self.call { self.gain } else { PACE };
+        let rate = self.rate() * gain;
+        if self.paces() && rate > 0.0 {
+            // The other end's clock can make the speed anything.
+            let longest = MAX_WAIT.as_secs_f64();
+            let takes = Duration::from_secs_f64((bytes as f64 / rate).min(longest));
+            self.carried_at = (self.carried_at.max(now) + takes).min(now + MAX_WAIT);
         }
     }
 
@@ -243,18 +287,37 @@ impl Link {
         known.copied().unwrap_or(FIRST_RTT)
     }
 
+    /// How long the other end's acknowledgements wait, and ours.
+    pub(super) fn ack_delay(&self) -> Duration {
+        if self.call {
+            return CALL_ACK_DELAY;
+        }
+        let known = self.min_rtt.iter().flatten().min();
+        known.map_or(ACK_DELAY.0, |rtt| {
+            (*rtt / 10).clamp(ACK_DELAY.0, ACK_DELAY.1)
+        })
+    }
+
+    /// How long after a piece goes out its acknowledgement is here, without a queue.
+    fn answers_in(&self) -> Duration {
+        self.min_rtt() + self.ack_delay()
+    }
+
     fn least(&self) -> usize {
+        let unprobed = self.starting && !self.measured;
         if self.call {
             CALL_MIN_WINDOW
-        } else if self.min_rtt() < NEARBY {
+        } else if self.share.nearest.is_near() {
             MIN_NEAR_WINDOW
+        } else if unprobed || self.rates.len() >= RATE_ROUNDS / 2 && self.loss < LOSES_A_LOT / 2.0 {
+            MIN_SLOW_WINDOW
         } else {
             MIN_WINDOW
         }
     }
 
     /// Notes that something goes out, and returns when its burst began.
-    fn sending(&mut self, now: Instant) -> Instant {
+    pub(super) fn sending(&mut self, now: Instant) -> Instant {
         if now - self.burst_start > BURST_TIME {
             self.burst_start = now;
         }
@@ -283,7 +346,7 @@ impl Link {
             }
             Some(known) if known.began > burst => None,
             // A tiny frame takes less time on a slow connection than a piece does.
-            _ if acked.bytes < MIN_PIECE => None,
+            _ if acked.bytes < START_PIECE => None,
             newest => {
                 *newest = Some(Burst {
                     began: burst,
@@ -317,6 +380,7 @@ impl Link {
             self.burst_spread(acked)
         };
         self.min_rtt[0] = Some(self.min_rtt[0].map_or(rtt, |min| min.min(rtt)));
+        self.share.nearest.note(rtt, now);
         let there = self.way_there(acked);
         let overtaken = self.is_overtaken(acked.sent.at);
         self.newest = self.newest.max(acked.sent.at);
@@ -337,8 +401,10 @@ impl Link {
             }
         }
         self.round_bytes += acked.bytes;
-        if now - self.round_start >= self.min_rtt().max(ACK_DELAY) {
-            self.end_round(now);
+        self.newest_there = self.newest_there.max(acked.clock);
+        let took = self.round_took(now);
+        if took >= self.min_rtt().max(self.ack_delay()) {
+            self.end_round(took, now);
         }
     }
 
@@ -363,6 +429,14 @@ impl Link {
     /// Whether something sent later has arrived already.
     fn is_overtaken(&self, sent_at: Instant) -> bool {
         sent_at + OVERTAKEN < self.newest
+    }
+
+    /// Whether a carrier holds what is on it up, while the link carries on. Without the second half
+    /// it may just wait in a long queue like everything else, and making room for more would
+    /// lengthen that queue until every carrier looks late.
+    pub(super) fn is_stuck(&self, lane: &Lane, now: Instant) -> bool {
+        let passed = |sent: &Sent| self.is_overtaken(sent.at);
+        lane.stalled || lane.is_late(now) && lane.sent.front().is_some_and(passed)
     }
 
     /// Repairing a loss takes at least a round trip more. Anything shorter was held back by its
@@ -400,7 +474,7 @@ impl Link {
     ) -> bool {
         let min = self.min_rtt();
         let little = (min / 6).max(PIECE_TIME * 2);
-        let queued = there > min + little;
+        let queued = there > min + (min / 13).max(PIECE_TIME * 2);
         // Bytes a second. Even two pieces tell a fast link, because nothing arrives closer
         // together than the link carries it.
         let rate = spread.map(|(bytes, took)| bytes as f64 / took.max(PIECE_TIME).as_secs_f64());
@@ -409,16 +483,28 @@ impl Link {
             // Two pieces may come together by chance, so they count only until there is more.
             let enough = spread.is_some_and(|(bytes, _)| bytes >= PROOF);
             if enough || !self.proven {
-                let holds = (rate * (min + ACK_DELAY).as_secs_f64()) as usize;
+                let holds = (rate * self.answers_in().as_secs_f64()) as usize;
                 let replaces = enough && self.measured && !self.proven;
                 self.window = holds.max(if replaces { FIRST_WINDOW } else { self.window });
                 self.proven = enough;
             }
             self.measured = true;
+            if !queued {
+                // That is only the least it can do, because the burst may have been sent slowly.
+                self.window = self.window.saturating_add(acked.bytes);
+            }
         } else if queued {
             return self.count_queued(acked);
-        } else if !self.measured {
-            self.window = self.window.saturating_add(acked.bytes);
+        } else {
+            // Quickly up to what a probed link starts with, and then like TCP.
+            let times = if self.window < FIRST_WINDOW { 2 } else { 1 };
+            self.window = self.window.saturating_add(times * acked.bytes);
+            // Not a fast link, but it carries at least what it just did.
+            let told = spread.filter(|(bytes, _)| *bytes >= SLOW_PROOF).and(rate);
+            if let Some(rate) = told {
+                let holds = rate * self.answers_in().as_secs_f64();
+                self.window = self.window.max((holds as usize).min(FIRST_WINDOW));
+            }
         }
         self.queued_acks = 0;
         self.queued_lanes.clear();
@@ -428,8 +514,10 @@ impl Link {
     /// Whether enough acknowledgements in a row waited in a queue, this one included.
     fn count_queued(&mut self, acked: &Acked) -> bool {
         // With so little on the way, any queue belongs to someone else.
-        let ours = if self.measured && self.min_rtt() < NEARBY {
+        let ours = if self.measured && self.share.nearest.is_near() {
             PROOF.max(self.window / 2)
+        } else if !self.measured {
+            PROOF.min(self.window / 2)
         } else {
             PROOF
         };
@@ -447,25 +535,40 @@ impl Link {
     fn little_wait(&self, min: Duration) -> Duration {
         let rate = self.rate();
         if !self.call || rate == 0.0 {
-            return (min / 8).max(PIECE_TIME);
+            return min
+                .mul_f64(self.tuning.get(Setting::QueueSlack))
+                .max(PIECE_TIME);
         }
         // A few pieces on different carriers may meet.
         let pieces = Duration::from_secs_f64((3 * MIN_PIECE) as f64 / rate);
         (min / 16).max(pieces)
     }
 
+    fn round_took(&self, now: Instant) -> Duration {
+        let here = now - self.round_start;
+        match (self.round_there, self.newest_there) {
+            // The round looks shorter here if the report before it was late, but not by this much.
+            (Some(began), Some(newest)) => (newest - began).min(here + MAX_WAIT),
+            _ => here,
+        }
+    }
+
     fn start_round(&mut self, now: Instant) {
+        self.round_there = self.newest_there;
         self.round_start = now;
         self.round_bytes = 0;
         self.round_trip = None;
         self.round_full = false;
     }
 
-    fn end_round(&mut self, now: Instant) {
-        let rate = self.round_bytes as f64 / (now - self.round_start).as_secs_f64();
+    fn end_round(&mut self, took: Duration, now: Instant) {
+        let rate = self.round_bytes as f64 / took.as_secs_f64();
         let min = self.min_rtt();
         let wait = self.little_wait(min);
         let queued = self.round_trip.is_some_and(|trip| trip.there > min + wait);
+        if self.round_trip.is_some() {
+            self.queued = queued;
+        }
         // Held back by a low gain, a round says how little was sent rather than what fits. Only at
         // the lowest one is the link itself what is slow.
         let tells = !self.call || self.gain >= 1.0 || self.gain <= CALL_GAIN.0;
@@ -473,9 +576,13 @@ impl Link {
             let step = if queued { -2.0 * CALL_STEP } else { CALL_STEP };
             self.gain = (self.gain + step).clamp(CALL_GAIN.0, CALL_GAIN.1);
         } else if queued {
-            self.gain = (self.gain * 0.85).max(MIN_GAIN);
+            let near = self.share.nearest.is_near();
+            let least = if near { NEAR_GAIN } else { 0.0 };
+            let cut = self.gain * self.tuning.get(Setting::GainCut);
+            self.gain = cut.max(self.tuning.get(Setting::MinGain)).max(least);
         } else if self.round_full && !self.starting {
-            self.gain = (self.gain + 0.25).min(MAX_GAIN);
+            let raised = self.gain + self.tuning.get(Setting::GainStep);
+            self.gain = raised.min(self.tuning.get(Setting::MaxGain));
         }
         self.draining = false;
         if let Some(trip) = self.round_trip {
@@ -490,16 +597,21 @@ impl Link {
         }
         if let Some(Trip { rtt, there }) = self
             .round_trip
-            .filter(|_| min < NEARBY && self.rates.len() >= 2)
+            .filter(|_| self.share.is_open(self.call) && self.rates.len() >= 2)
         {
-            let little = (min / 8).max(PIECE_TIME * 2);
+            // A queue that never empties is part of the lowest round trip of late.
+            let empty = self.share.nearest.or(min);
+            let little = (empty / 8).max(PIECE_TIME * 2);
+            let first = self.tuning.get(Setting::FirstGain);
+            let cut_once = first * self.tuning.get(Setting::GainCut);
             self.share.end_round(&Round {
                 now,
                 bytes: self.round_bytes,
                 rtt,
                 full: self.round_full,
-                waited: self.gain < FIRST_GAIN * 0.85 && there > min + little,
+                waited: self.gain < cut_once && there > empty + little,
                 there,
+                call: self.call,
                 limit: self.limit_ahead(),
             });
         }
@@ -525,7 +637,7 @@ impl Link {
             return self.rate().max(1.0);
         }
         self.rate()
-            .max(self.window as f64 / (self.min_rtt() + ACK_DELAY).as_secs_f64())
+            .max(self.window as f64 / self.answers_in().as_secs_f64())
     }
 
     fn average_rate(&self) -> f64 {
@@ -546,18 +658,34 @@ impl Link {
 
     /// The part of the limit that is for data that has not arrived.
     fn limit_ahead(&self) -> usize {
-        let share = self.share.limit().filter(|_| self.min_rtt() < NEARBY);
+        let share = self.share.limit().filter(|_| self.share.is_open(self.call));
         if let Some(limit) = share {
             return limit.max(self.least());
         }
-        let gain = if self.draining { DRAIN_GAIN } else { self.gain };
-        let fits = self.rate() * (self.min_rtt() + ACK_DELAY).as_secs_f64();
+        let gain = if self.draining {
+            self.tuning.get(Setting::DrainGain)
+        } else {
+            self.gain
+        };
+        let fits = self.rate() * self.answers_in().as_secs_f64();
         let limit = ((fits * gain) as usize).max(self.least());
         if self.starting || self.rates.len() < 2 {
             limit.max(self.window)
         } else {
             limit
         }
+    }
+
+    /// Notes that a piece of a page goes out.
+    pub(super) fn sends_page(&mut self, stream: Option<Key>, now: Instant) {
+        self.room.page(stream, self.answers_in(), now);
+    }
+
+    /// The same for `stream`, one of the largest transfers. Those make room for pages.
+    pub(super) fn largest_limit(&self, stream: Option<Key>, now: Instant) -> usize {
+        let (near, trip) = (self.share.nearest.is_near(), self.answers_in());
+        let share = self.room.share(stream, trip, near, self.queued, now);
+        (self.limit as f64 * share) as usize
     }
 
     /// The same for pages. A queue that overflows costs them more than waiting here.
@@ -568,156 +696,41 @@ impl Link {
         if self.starting && self.measured {
             return usize::MAX;
         }
-        (self.bulk_limit() as f64 * PAGE_SHARE) as usize
+        let share = self.bulk_limit() as f64 * self.tuning.get(Setting::PageShare);
+        (share as usize).max(self.bulk_limit() + 2 * MIN_PIECE)
     }
 }
 
-/// A counted frame on its way.
-#[derive(Clone, Copy)]
-pub(super) struct Sent {
-    pub(super) id: Key,
-    pub(super) bytes: usize,
-    pub(super) at: Instant,
-    /// The connection could send it at once, so its round trip is that of the link. TCP holds
-    /// the rest back until earlier bytes were acknowledged.
-    pub(super) at_once: bool,
-    /// When the burst it belongs to began.
-    pub(super) burst: Instant,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub(super) struct Lane {
-    pub(super) id: u32,
-    pub(super) network: Network,
-    pub(super) wake: Arc<Notify>,
-    /// Its writer waits for something to send.
-    pub(super) idle: bool,
-    /// Its connection has not taken the last frames yet.
-    pub(super) writing: bool,
-    /// Frames that must use this carrier.
-    pub(super) direct: VecDeque<Frame>,
-    /// Counted frames the other end has not acknowledged, oldest first.
-    pub(super) sent: VecDeque<Sent>,
-    /// When the oldest of them counts as late. Every piece that goes out asks this of every
-    /// carrier, so it is kept here rather than worked out each time.
-    pub(super) late_at: Option<Instant>,
-    /// When to give up waiting for it, if the carrier's owner did not notice by then. Later than
-    /// `late_at`, because sending twice costs data.
-    pub(super) silent_at: Option<Instant>,
-    pub(super) acked: u64,
-    pub(super) in_flight: usize,
-    /// What TCP lets out at once: ten packets at first, and more with everything that arrives.
-    flight: usize,
-    last_sent: Instant,
-    pub(super) rtt: Option<(Duration, Duration)>,
-    pub(super) round_start: Instant,
-    pub(super) round_bytes: usize,
-    pub(super) piece: usize,
-    /// The owner heard nothing from it for too long.
-    pub(super) stalled: bool,
-    /// Counted frames that arrived here, and the bytes the other end was not told about yet.
-    pub(super) received: u64,
-    pub(super) received_at: Instant,
-    pub(super) unreported_bytes: usize,
-    /// When to report them. Reports use the carrier they are about: if that has died, the other
-    /// end must find out anyway.
-    pub(super) report_at: Option<Instant>,
-}
-
-impl Lane {
-    pub(super) fn new(id: u32, network: Network, now: Instant) -> Self {
-        Self {
-            id,
-            network,
-            wake: Arc::default(),
-            idle: false,
-            writing: false,
-            direct: VecDeque::new(),
-            sent: VecDeque::new(),
-            late_at: None,
-            silent_at: None,
-            acked: 0,
-            in_flight: 0,
-            flight: FIRST_FLIGHT,
-            last_sent: now,
-            rtt: None,
-            round_start: now,
-            round_bytes: 0,
-            piece: MIN_PIECE,
-            stalled: false,
-            received: 0,
-            received_at: now,
-            unreported_bytes: 0,
-            report_at: None,
+    #[tokio::test(start_paused = true)]
+    async fn a_wrong_clock_stops_nothing() {
+        let mut link = Link::new(Instant::now());
+        let mut ids = crate::slots::Slots::default();
+        let mut lane = Lane::new(0, crate::frame::Network::Main, Instant::now());
+        link.starting = false;
+        for jump in 1..=8 {
+            let now = Instant::now();
+            lane.sending(ids.insert(()), 1000, link.sending(now), now);
+            tokio::time::advance(Duration::from_millis(50)).await;
+            link.round_full = true;
+            let acked = Acked {
+                lane: 0,
+                sent: lane.sent.pop_front().unwrap(),
+                rtt: Duration::from_millis(50),
+                clock: Some(Duration::from_micros(u64::MAX / 8 * jump)),
+                oldest_at: now,
+                bytes: 1000,
+                in_flight: 0,
+                lanes: 8,
+            };
+            link.acknowledged(&acked, Instant::now());
         }
-    }
-
-    pub(super) fn sample_rtt(&mut self, sample: Duration) {
-        self.rtt = Some(match self.rtt {
-            None => (sample, sample / 2),
-            Some((rtt, var)) => ((rtt * 7 + sample) / 8, (var * 3 + rtt.abs_diff(sample)) / 4),
-        });
-    }
-
-    /// Notes that a frame goes out.
-    pub(super) fn sending(&mut self, id: Key, bytes: usize, link: &mut Link, now: Instant) {
-        if self.in_flight == 0 && now - self.last_sent > FLIGHT_EXPIRES {
-            self.flight = FIRST_FLIGHT;
-        }
-        self.last_sent = now;
-        self.in_flight += bytes;
-        self.sent.push_back(Sent {
-            id,
-            bytes,
-            at: now,
-            at_once: self.in_flight <= self.flight,
-            burst: link.sending(now),
-        });
-        if self.sent.len() == 1 {
-            self.time_oldest();
-        }
-    }
-
-    /// Notes that `bytes` arrived, and sizes pieces by how much gets through.
-    pub(super) fn delivered(&mut self, bytes: usize, now: Instant) {
-        self.in_flight = self.in_flight.saturating_sub(bytes);
-        self.flight += bytes;
-        self.round_bytes += bytes;
-        let elapsed = now - self.round_start;
-        let rtt = self.rtt.map_or(FIRST_RTT, |(rtt, _)| rtt);
-        if elapsed >= rtt {
-            let rate = self.round_bytes as f64 / elapsed.as_secs_f64();
-            let time = (rtt / PIECES_PER_ROUND).max(PIECE_TIME);
-            let piece = (rate * time.as_secs_f64()) as usize;
-            self.piece = piece.clamp(MIN_PIECE, MAX_CHUNK_LEN);
-            self.round_start = now;
-            self.round_bytes = 0;
-        }
-    }
-
-    /// How long an acknowledgement takes, give or take what it usually varies.
-    pub(super) fn usual_rtt(&self) -> Option<Duration> {
-        self.rtt.map(|(rtt, var)| rtt + var)
-    }
-
-    /// How long an acknowledgement may take before a piece counts as late.
-    pub(super) fn patience(&self) -> Duration {
-        let (rtt, var) = self.rtt.unwrap_or((FIRST_RTT, FIRST_RTT / 2));
-        rtt + (4 * var).max(rtt / 4).max(Duration::from_millis(50))
-    }
-
-    /// Call it when the oldest frame or the round trip changed.
-    pub(super) fn time_oldest(&mut self) {
-        let oldest = self.sent.front().map(|sent| sent.at);
-        let patience = self.patience();
-        self.late_at = oldest.map(|at| at + patience);
-        self.silent_at = oldest.map(|at| at + 2 * patience);
-    }
-
-    pub(super) fn is_silent(&self, now: Instant) -> bool {
-        self.stalled || self.silent_at.is_some_and(|at| at <= now)
-    }
-
-    pub(super) fn is_late(&self, now: Instant) -> bool {
-        self.stalled || self.late_at.is_some_and(|at| at <= now)
+        let now = Instant::now();
+        (0..100_000).for_each(|_| link.sends_piece(MIN_PIECE, now));
+        assert!(link.paces());
+        assert!(link.next_piece_at() <= Some(now + MAX_WAIT));
     }
 }

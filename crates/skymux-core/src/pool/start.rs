@@ -8,14 +8,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, Result};
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
+use skymux_net::Radio;
 use skymux_proto::session::Outbox;
 use tokio::sync::{watch, Mutex, Notify, RwLock};
 use tokio::time::Instant;
 
 use crate::activity::{Activity, Demand};
-use crate::config::{validate_ws_transport_security, PoolConfig};
+use crate::config::{is_ws_url, validate_ws_transport_security, PoolConfig};
 use crate::stream::StreamTable;
 
+use super::addrs::Relay;
 use super::extra::EXTRA_CARRIERS;
 use super::failure::LastFailure;
 use super::state::{random_session, CarrierPool};
@@ -68,7 +70,18 @@ impl CarrierPool {
         let stalled = (0..config.num_carriers + EXTRA_CARRIERS)
             .map(|_| Notify::new())
             .collect();
+        let home = match &config.relay_addr_file {
+            Some(file) => Relay::saved_in(file, &config.relay_addr),
+            None => Relay::new(&config.relay_addr),
+        };
+        home.ports.learn(config.relay_ports.iter().copied());
+        // A relay with certificates has no way to offer it.
+        let offered = (!is_ws_url(&config.relay_addr)).then_some(false);
         let pool = Arc::new(Self {
+            relay: std::sync::Mutex::new(home.clone()),
+            home,
+            sisters: watch::Sender::new(Vec::new()),
+            prepared: std::sync::Mutex::default(),
             config,
             tls_config,
             server_name,
@@ -89,25 +102,31 @@ impl CarrierPool {
             session: std::sync::Mutex::new(session),
             next_lane: AtomicU32::new(1),
             session_known: AtomicBool::new(false),
-            offers_sealed_express: watch::Sender::new(false),
+            offers_sealed_express: watch::Sender::new(offered),
             calls: std::sync::Mutex::default(),
             calls_moved: AtomicBool::new(false),
             cut_off_since: Mutex::default(),
             draining: Mutex::default(),
+            ports_learned: Notify::new(),
             carriers_changed: Notify::new(),
             redial: watch::Sender::new(0),
             network_epoch: watch::Sender::new(0),
             heartbeat_wake: Notify::new(),
             stalled,
-            known_addrs: Default::default(),
+            small_packets: AtomicBool::new(false),
+            last_awake: std::sync::Mutex::new(SystemTime::now()),
             demand: Demand::new(),
             extra: watch::Sender::new(None),
             extra_used: AtomicU64::new(0),
             extra_epoch: watch::Sender::new(0),
             extra_limit: AtomicU64::new(0),
+            early: Arc::default(),
+            lessons: watch::Sender::default(),
             last_failure: LastFailure::default(),
             accepted: AtomicBool::new(false),
+            was_accepted: AtomicBool::new(false),
             activity: Arc::new(Activity::new()),
+            radio: Arc::new(Radio::default()),
             events: Mutex::new(VecDeque::with_capacity(256)),
             ab_probes: Mutex::new(VecDeque::with_capacity(32)),
         });
@@ -123,6 +142,16 @@ impl CarrierPool {
             let (p, idx) = (pool.clone(), pool.config.num_carriers + idx);
             tokio::spawn(async move {
                 p.maintain_extra_carrier(idx).await;
+            });
+        }
+
+        let radio = pool.radio.clone();
+        tokio::spawn(async move { radio.run().await });
+
+        if pool.config.sister_of.is_none() {
+            let p_route = pool.clone();
+            tokio::spawn(async move {
+                p_route.stay_with_nearest_relay().await;
             });
         }
 

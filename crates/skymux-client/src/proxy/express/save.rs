@@ -5,12 +5,18 @@ use super::page::{looks_different, KnownPieces, Output, PageWriter};
 use super::receive::{receive_page, ExpressRoute};
 use crate::pack_list::Browser;
 use crate::saved::{PageKind, SavedPages, StoredPiece};
+use anyhow::Result;
 use skymux_proto::express::ExpressReply;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 /// Time without anything new before giving up, longer than the relay takes to load a page.
 const GIVE_UP: Duration = Duration::from_secs(30);
+/// Saved pages to bring up to date at once. The relay works on 32 for everyone.
+const PARALLEL_UPDATES: usize = 3;
 
 /// Why a page was not saved. An earlier copy of it is left as it was.
 #[derive(Debug)]
@@ -141,7 +147,7 @@ pub(super) async fn refresh(
 }
 
 /// The page as it is now, put together from `old` and what the relay sends.
-async fn load_changes(
+pub(super) async fn load_changes(
     route: &ExpressRoute,
     url: &str,
     browser: &Browser,
@@ -156,4 +162,26 @@ async fn load_changes(
         Some(ExpressReply::TurnedOff) => Err(SaveError::TurnedOff),
         Some(ExpressReply::Failed { reason }) => Err(SaveError::NotLoaded(reason)),
     }
+}
+
+/// Returns how many saved pages are now up to date, and how many there are.
+pub(super) async fn update_all(
+    route: &ExpressRoute,
+    saved: &SavedPages,
+    browser: &Browser,
+) -> Result<(usize, usize)> {
+    let pages = on_disk(saved, |s| s.list()).await??;
+    let all = pages.len();
+    let slots = Arc::new(Semaphore::new(PARALLEL_UPDATES));
+    let mut updates = JoinSet::new();
+    for page in pages {
+        let (route, saved, slots) = (route.clone(), saved.clone(), slots.clone());
+        let browser = browser.clone();
+        updates.spawn(async move {
+            let _slot = slots.acquire().await;
+            save_page(&route, &saved, &page.url, page.kind, &browser).await
+        });
+    }
+    let results = updates.join_all().await;
+    Ok((results.iter().filter(|r| r.is_ok()).count(), all))
 }

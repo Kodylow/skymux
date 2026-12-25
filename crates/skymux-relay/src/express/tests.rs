@@ -64,6 +64,7 @@ async fn express_carrier(upstream: Arc<EdgeUpstream>, express_pages: bool) -> Ca
     };
     tokio::spawn(handle_carrier(
         server_io,
+        None,
         upstream,
         Arc::new(config),
         Arc::new(DnsCache::new(0, 16)),
@@ -88,6 +89,7 @@ fn express_request(sid: u32, page: u8, url: &str, offset: usize) -> Frame {
         known: Vec::new(),
         picture_key: None,
         wanted_picture: None,
+        plays_video: false,
     };
     let payload = serde_json::to_vec(&request).unwrap();
     Frame::express(sid, payload.into())
@@ -267,6 +269,7 @@ async fn images_show_small_first_unless_the_page_is_for_later() {
             known: Vec::new(),
             picture_key: None,
             wanted_picture: None,
+            plays_video: false,
         };
         let payload = serde_json::to_vec(&request).unwrap();
         carrier.send(&Frame::express(sid, payload.into())).await;

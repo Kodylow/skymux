@@ -1,10 +1,9 @@
 use crate::config::{parse_extra_network, parse_start_plan, parse_tun_options, Route, StartPlan};
-use skymux_client::direct::DirectAccelerator;
 use skymux_client::{Engine, Mode, SaveError};
 use skymux_core::{CarrierPool, DeviceEvent};
-use skymux_tun::{Tun, TunConfig};
+use skymux_tun::{Names, Tun, TunConfig};
 use std::os::fd::OwnedFd;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::runtime::{Handle, Runtime};
 
@@ -16,6 +15,9 @@ struct Running {
 }
 
 static STATE: Mutex<Option<Running>> = Mutex::new(None);
+
+/// Outlives the engine, because Android keeps its answers to lookups when only the engine restarts.
+static NAMES: LazyLock<Names> = LazyLock::new(Names::default);
 
 /// Serializes `start` and `stop` so status calls never wait on an engine that is starting.
 static LIFECYCLE: Mutex<()> = Mutex::new(());
@@ -48,7 +50,7 @@ pub(crate) fn start(cfg_str: &str) -> anyhow::Result<()> {
         .build()?;
     let started = rt.block_on(async {
         let mode: Mode = match route {
-            Route::Direct => Arc::new(DirectAccelerator::new()).into(),
+            Route::Direct(accel) => Arc::new(accel).into(),
             Route::WebSocket(pool) => CarrierPool::start_ws(pool)?.into(),
             Route::Mtls(pool, tls) => CarrierPool::start(pool, tls)?.into(),
         };
@@ -83,6 +85,7 @@ pub(crate) fn attach_tun(fd: OwnedFd, options: &str) -> anyhow::Result<()> {
     let config = TunConfig {
         mtu: options.mtu,
         dns_servers: options.dns_servers,
+        names: NAMES.clone(),
     };
     let _runtime = running.rt.enter();
     running.tun = Some(Tun::start(fd, config, traffic)?);
@@ -121,15 +124,34 @@ pub(crate) fn pack_list_changed() {
     }
 }
 
+pub(crate) fn set_direct_sites(sites: &str) -> anyhow::Result<()> {
+    let sites: Vec<String> = serde_json::from_str(sites)?;
+    let (_, engine) = running().ok_or_else(|| anyhow::anyhow!("SkyMux is not running"))?;
+    engine.set_direct_sites(&sites)
+}
+
 pub(crate) fn set_metered(is_metered: bool) {
     if let Some((_, engine)) = running() {
         engine.set_metered(is_metered);
     }
 }
 
+pub(crate) fn use_fast_names(on: bool) {
+    if let Some((_, engine)) = running() {
+        engine.use_public_names(on);
+    }
+}
+
+pub(crate) fn share_learning(share: bool) {
+    if let Some((_, engine)) = running() {
+        engine.share_learning(share);
+    }
+}
+
 pub(crate) fn stop() {
     let _lifecycle = lifecycle_lock();
     stop_running();
+    NAMES.clear();
 }
 
 fn stop_running() {

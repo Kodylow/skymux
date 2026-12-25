@@ -11,12 +11,20 @@ use crate::carrier::Carrier;
 use super::stall::{stall_limits, Stall};
 use super::state::CarrierPool;
 
-/// How long streams wait when there is no carrier. The relay gives up on them after as long.
-const CUT_OFF_LIMIT: Duration = Duration::from_secs(60);
+/// How long an app waits for an answer when there is no carrier. Then it hears that the connection
+/// is gone, so that it can try again or go another way.
+const ANSWER_LIMIT: Duration = Duration::from_secs(60);
+/// How long everything else waits: transfers, and connections that nobody is using. The relay gives
+/// up on them after as long.
+const CUT_OFF_LIMIT: Duration = Duration::from_secs(900);
 /// Hedged requests need two carriers that answer.
 const MIN_ANSWERING: usize = 2;
 /// Between pings on an extra network that nothing else is on.
 const EXTRA_HEARTBEAT: Duration = Duration::from_secs(20);
+/// Nobody waits for anything after this long.
+const QUIET: Duration = Duration::from_secs(3);
+/// With a longer round trip, an upload takes too long to find out how fast it may go.
+const FAR_MS: f64 = 200.0;
 
 impl CarrierPool {
     /// Wait for the next heartbeat, or first for the moment to see whether it can wait longer.
@@ -50,6 +58,24 @@ impl CarrierPool {
             || c.load.lock().await.last_ping.elapsed() >= EXTRA_HEARTBEAT
     }
 
+    /// Whether to find out now how fast the way to the relay is, so that the first large upload
+    /// knows. That takes 42 KB, or twice that if a lost packet spoils it.
+    async fn should_probe(&self) -> bool {
+        if !self.activity.is_quiet_for(QUIET) || self.streams.count().0 > 0 {
+            return false;
+        }
+        for c in self.all_carriers().await {
+            if c.network == Network::Main && c.is_alive() {
+                let load = c.load.lock().await;
+                // Equipment on a plane may answer the connection's handshake. Pings go all the way.
+                if load.rtt_sampled {
+                    return load.ewma_rtt_ms >= FAR_MS;
+                }
+            }
+        }
+        false
+    }
+
     pub(super) async fn keepalive_and_watchdog_loop(&self) {
         enum Wake {
             Heartbeat,
@@ -59,6 +85,7 @@ impl CarrierPool {
         let mut seq: u64 = 0;
         let mut next_verdict: Option<Instant> = None;
         let mut idle = false;
+        let mut probed = false;
         let mut heartbeat = Box::pin(self.heartbeat(idle));
         loop {
             let verdict_due = async {
@@ -72,6 +99,11 @@ impl CarrierPool {
                 () = self.heartbeat_wake.notified() => Wake::Early,
                 () = verdict_due => Wake::Verdict,
             };
+            self.start_over_if_slept().await;
+            if !probed && self.should_probe().await {
+                probed = true;
+                self.streams.outbox.probe(Network::Main);
+            }
             if matches!(wake, Wake::Heartbeat) {
                 idle = self.config.blackhole_watchdog && !idle && !self.awaiting_pong().await;
                 heartbeat.set(self.heartbeat(idle));
@@ -127,7 +159,12 @@ impl CarrierPool {
             match stall {
                 Stall::None => answering[c.network as usize] += 1,
                 Stall::Late | Stall::Lost => stalled.push((c.clone(), stall)),
-                Stall::Dead => self.evict_stalled(&c).await,
+                Stall::Dead => {
+                    if self.may_lose_large_packets(&c).await {
+                        self.use_small_packets().await;
+                    }
+                    self.evict_stalled(&c).await;
+                }
             }
         }
         self.give_up_when_cut_off().await;
@@ -153,6 +190,9 @@ impl CarrierPool {
             self.carriers_changed.notify_waiters();
         }
         for (c, stall) in stalled {
+            if stall >= Stall::Lost && self.may_lose_large_packets(&c).await {
+                self.use_small_packets().await;
+            }
             // One quiet carrier is probably resending a lost packet, and pages can use
             // the others. When nearly all are quiet, the link moved: replace them now.
             if stall >= Stall::Lost || answering[c.network as usize] < MIN_ANSWERING {
@@ -162,14 +202,23 @@ impl CarrierPool {
         next
     }
 
-    /// End all streams after too long without any carrier. The relay does the same.
+    /// End streams after too long without any carrier.
     async fn give_up_when_cut_off(&self) {
         let connected = !self.carriers.read().await.is_empty();
         let mut since = self.cut_off_since.lock().await;
         if connected {
             *since = None;
-        } else if since.get_or_insert_with(Instant::now).elapsed() >= CUT_OFF_LIMIT {
-            self.streams.reset_all();
+            return;
+        }
+        let cut_off = since.get_or_insert_with(Instant::now).elapsed();
+        if cut_off >= CUT_OFF_LIMIT {
+            *since = None;
+            drop(since);
+            // Joining the old session would only be refused, a round trip or more later.
+            self.start_new_session(self.session(), "cut off for too long")
+                .await;
+        } else if cut_off >= ANSWER_LIMIT {
+            self.streams.reset_waiting();
         }
     }
 

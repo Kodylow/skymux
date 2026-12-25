@@ -1,6 +1,8 @@
 use rustls::ClientConfig;
 use serde::Deserialize;
-use skymux_client::{ClientListenConfig, SavedPages};
+use skymux_client::direct::DirectAccelerator;
+use skymux_client::doctor::PUBLIC_NAME_SERVER;
+use skymux_client::{site_of, ClientListenConfig, LearningConfig, SavedPages};
 use skymux_core::{ExtraNetwork, PoolConfig};
 use skymux_net::{build_client_tls_config, parse_spki_pin_sha256, DeviceNetwork};
 use std::net::{IpAddr, SocketAddr};
@@ -44,7 +46,13 @@ pub(crate) struct FfiConfig {
     #[serde(default)]
     pub(crate) control_auth_token: Option<String>,
     #[serde(default)]
+    pub(crate) direct_sites: Vec<String>,
+    #[serde(default)]
     pub(crate) saved_pages_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub(crate) lesson_file: Option<PathBuf>,
+    #[serde(default)]
+    pub(crate) share_learning: bool,
 }
 
 impl Drop for FfiConfig {
@@ -106,7 +114,7 @@ pub(crate) fn parse_extra_network(json: &str) -> anyhow::Result<ExtraNetwork> {
 }
 
 pub(crate) enum Route {
-    Direct,
+    Direct(DirectAccelerator),
     /// A relay reached over `ws://` or `wss://`, with a token.
     WebSocket(PoolConfig),
     /// A relay that both sides trust by certificate.
@@ -194,7 +202,17 @@ impl FfiConfig {
             accel_listen: self.accel_listen.take(),
             control_listen: self.control_listen.take(),
             http_falls_back: true,
+            // One wrong entry must not leave a phone without SkyMux. Its site stays on the relay.
+            direct_sites: std::mem::take(&mut self.direct_sites)
+                .into_iter()
+                .filter(|site| site_of(site).is_ok())
+                .collect(),
             saved_pages: self.saved_pages(),
+            learning: LearningConfig {
+                file: self.lesson_file.take(),
+                share: self.share_learning,
+                ..LearningConfig::default()
+            },
             control_auth_token: self
                 .control_auth_token
                 .take()
@@ -203,8 +221,11 @@ impl FfiConfig {
             ..ClientListenConfig::default()
         };
         if self.is_direct() {
+            let accel = DirectAccelerator::with_name_server(PUBLIC_NAME_SERVER);
+            // Until the app says that nothing speaks against it on this network.
+            accel.use_public_names(false);
             return Ok(StartPlan {
-                route: Route::Direct,
+                route: Route::Direct(accel),
                 listen,
             });
         }
@@ -235,10 +256,15 @@ impl FfiConfig {
             optimistic_open: true,
             priority_scheduling: true,
             blackhole_watchdog: true,
-            mss: Some(1280),
             auth_token: self.auth_token.take(),
             allow_insecure_ws: self.allow_insecure_ws,
             relay_spki_pin_sha256: self.relay_spki_pin_sha256.take(),
+            relay_ports: Vec::new(),
+            sister_of: None,
+            relay_addr_file: self
+                .saved_pages_dir
+                .as_ref()
+                .map(|dir| dir.with_file_name("relay-address")),
         };
 
         let route = if is_ws {

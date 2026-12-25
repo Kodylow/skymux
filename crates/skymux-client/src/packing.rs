@@ -3,17 +3,15 @@
 //! there was no connection. Everything here is off until someone turns it on, except for the pages
 //! they asked for one by one.
 
-mod links;
-
 use crate::config::ExpressLoader;
 use crate::lan_share::is_on_iphone_hotspot;
 use crate::pack_list::{public_site, remove_packed, Browser, PackChange, PackList};
 use crate::proxy::express::{
-    holds_private_text, read_page_address, save_page, ExpressRoute, SaveError,
+    holds_private_text, is_action, read_page_address, save_page, story_links, take_turns,
+    ExpressRoute, SaveError,
 };
 use crate::saved::{PageKind, SavedPage, SavedPages};
 use anyhow::{anyhow, Result};
-use links::{is_action, story_links, take_turns};
 use skymux_core::CarrierPool;
 use std::collections::HashSet;
 use std::io;
@@ -144,7 +142,10 @@ impl Packer {
         let changes = list.changes;
         // The front pages come first, because the stories are found on them.
         let have: HashSet<&str> = pages.iter().map(|page| &*page.url).collect();
-        let picked = pages.iter().filter(|p| p.kind == PageKind::Picked);
+        // Whoever sent an unchecked page could have written its links.
+        let picked = pages
+            .iter()
+            .filter(|p| p.kind == PageKind::Picked && !p.is_unchecked);
         let mut fronts: Vec<_> = picked
             .filter(|page| needs_update(page))
             .map(|page| (page.url.clone(), PageKind::Picked))
@@ -200,7 +201,10 @@ impl Packer {
         let (list, often) = (list.clone(), often.to_vec());
         self.on_disk(move |saved| {
             let pages = saved.list()?;
-            let picked = pages.iter().filter(|p| p.kind == PageKind::Picked);
+            // Whoever sent an unchecked page could have written its links.
+            let picked = pages
+                .iter()
+                .filter(|p| p.kind == PageKind::Picked && !p.is_unchecked);
             let fronts = picked.map(|p| &p.url).chain(&often);
             let mut seen: HashSet<String> = fronts.clone().cloned().collect();
             let per_page: Vec<Vec<String>> = fronts
@@ -368,7 +372,14 @@ pub fn change_pack_list(saved: &SavedPages, change: PackChange) -> Result<()> {
 fn read_kept_address(address: &str) -> Option<String> {
     let address = read_page_address(address)?;
     let url = Url::parse(&address).ok()?;
-    let is_plain = public_site(&url).is_some() && !is_action(&url) && !holds_private_text(&url);
+    // What someone searches for names nothing to do, as in "cancel flight".
+    let mut without_search = url.clone();
+    without_search
+        .query_pairs_mut()
+        .clear()
+        .extend_pairs(url.query_pairs().filter(|(name, _)| name != "q"));
+    let does_nothing = !is_action(&without_search) && !holds_private_text(&url);
+    let is_plain = public_site(&url).is_some() && does_nothing;
     is_plain.then_some(address)
 }
 
@@ -485,13 +496,14 @@ mod tests {
         for page in [
             "https://a.b/news/senate-to-vote-on-aid-package",
             "https://duckduckgo.com/?q=how+to+cancel+a+flight+online",
-            "https://a.b/search?q=boeing+747&page=2",
+            "https://a.b/search?q=cancel+flight&page=2",
         ] {
             assert_eq!(read_kept_address(page).as_deref(), Some(page));
         }
         for other in [
             "https://a.b/cart/delete?item=5",
             "https://a.b/newsletter?unsubscribe=1",
+            "https://a.b/item?id=5&action=delete&q=5",
             "https://a.b/search?q=me%40example.com",
             "https://a.b/search?q=4111+1111+1111+1111",
             "https://a.b/reset?token=1",

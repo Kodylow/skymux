@@ -171,6 +171,11 @@ static jint with_folder(JNIEnv *env, jstring dir, jstring text,
     return rc;
 }
 
+/* Everything that someone asked for, in one file. */
+static int32_t send_all_pages(const char *dir, const char *path) {
+    return skymux_send_pages(dir, NULL, path);
+}
+
 JNIEXPORT jint JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_isPageSaved(JNIEnv *env, jobject thiz, jstring dir, jstring url) {
     (void)thiz;
@@ -189,11 +194,59 @@ Java_dev_skymux_engine_SkyMuxBridge_removeSavedPage(JNIEnv *env, jobject thiz, j
     return with_folder(env, dir, url, skymux_remove_saved_page);
 }
 
+JNIEXPORT jint JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_sendPages(JNIEnv *env, jobject thiz, jstring dir, jstring url, jstring path) {
+    (void)thiz;
+    if (!url) return with_folder(env, dir, path, send_all_pages);
+    jint rc = -1;
+    const char *c_dir = (*env)->GetStringUTFChars(env, dir, NULL);
+    const char *c_url = c_dir ? (*env)->GetStringUTFChars(env, url, NULL) : NULL;
+    const char *c_path = c_url ? (*env)->GetStringUTFChars(env, path, NULL) : NULL;
+    if (c_path) {
+        rc = (jint)skymux_send_pages(c_dir, c_url, c_path);
+        (*env)->ReleaseStringUTFChars(env, path, c_path);
+    }
+    if (c_url) (*env)->ReleaseStringUTFChars(env, url, c_url);
+    if (c_dir) (*env)->ReleaseStringUTFChars(env, dir, c_dir);
+    return rc;
+}
+
+JNIEXPORT jstring JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_receivePages(JNIEnv *env, jobject thiz, jstring dir, jstring path) {
+    (void)thiz;
+    char *json = NULL;
+    const char *c_dir = (*env)->GetStringUTFChars(env, dir, NULL);
+    const char *c_path = c_dir ? (*env)->GetStringUTFChars(env, path, NULL) : NULL;
+    if (c_path) {
+        json = skymux_receive_pages(c_dir, c_path);
+        (*env)->ReleaseStringUTFChars(env, path, c_path);
+    }
+    if (c_dir) (*env)->ReleaseStringUTFChars(env, dir, c_dir);
+    if (!json) return NULL;
+    jstring out = (*env)->NewStringUTF(env, json);
+    skymux_free_string(json);
+    return out;
+}
+
 JNIEXPORT void JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_networkEvent(JNIEnv *env, jobject thiz, jint event) {
     (void)env;
     (void)thiz;
     skymux_network_event((int32_t)event);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_useFastNames(JNIEnv *env, jobject thiz, jboolean on) {
+    (void)env;
+    (void)thiz;
+    skymux_use_fast_names(on == JNI_TRUE ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_shareLearning(JNIEnv *env, jobject thiz, jboolean share) {
+    (void)env;
+    (void)thiz;
+    skymux_share_learning(share == JNI_TRUE ? 1 : 0);
 }
 
 JNIEXPORT jint JNICALL
@@ -204,6 +257,17 @@ Java_dev_skymux_engine_SkyMuxBridge_useExtraNetwork(JNIEnv *env, jobject thiz, j
     if (!options) return -1;
     int32_t rc = skymux_use_extra_network(options);
     (*env)->ReleaseStringUTFChars(env, options_json, options);
+    return (jint)rc;
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_setDirectSites(JNIEnv *env, jobject thiz, jstring sites_json) {
+    (void)thiz;
+    if (!sites_json) return -1;
+    const char *sites = (*env)->GetStringUTFChars(env, sites_json, NULL);
+    if (!sites) return -1;
+    int32_t rc = skymux_set_direct_sites(sites);
+    (*env)->ReleaseStringUTFChars(env, sites_json, sites);
     return (jint)rc;
 }
 
@@ -245,4 +309,38 @@ Java_dev_skymux_engine_SkyMuxBridge_stopRecording(JNIEnv *env, jobject thiz) {
     (void)env;
     (void)thiz;
     skymux_record_stop();
+}
+
+JNIEXPORT jstring JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_fix(JNIEnv *env, jobject thiz, jstring options_json) {
+    (void)thiz;
+    const char *options_cstr = (*env)->GetStringUTFChars(env, options_json, NULL);
+    if (!options_cstr) return NULL;
+    char *json = skymux_fix(options_cstr);
+    (*env)->ReleaseStringUTFChars(env, options_json, options_cstr);
+    if (!json) return NULL;
+    jstring out = (*env)->NewStringUTF(env, json);
+    skymux_free_string(json);
+    return out;
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_fixStep(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    return (jint)skymux_fix_step();
+}
+
+JNIEXPORT void JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_stopFixing(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    skymux_fix_stop();
+}
+
+JNIEXPORT void JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_fixTraffic(JNIEnv *env, jobject thiz, jlong received, jlong sent) {
+    (void)env;
+    (void)thiz;
+    skymux_fix_traffic((uint64_t)received, (uint64_t)sent);
 }

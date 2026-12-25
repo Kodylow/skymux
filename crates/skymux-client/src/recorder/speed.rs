@@ -7,6 +7,7 @@ use crate::probe::{header, parse_status};
 use serde::{Deserialize, Serialize};
 use skymux_net::{parse_server_name, tcp_counters, SendQueue, TcpCounters};
 use std::io::{self, ErrorKind};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -55,14 +56,14 @@ pub(super) struct TransferSpec {
     pub(super) max_bytes: u64,
 }
 
-pub(super) struct Head {
-    pub(super) status: Option<u16>,
+pub(crate) struct Head {
+    pub(crate) status: Option<u16>,
     length: Option<u64>,
     /// Body bytes that arrived with the head.
-    extra: u64,
+    pub(crate) extra: u64,
 }
 
-pub(super) async fn get(
+pub(crate) async fn get(
     stream: &mut (impl AsyncWrite + Unpin),
     host: &str,
     path: &str,
@@ -75,7 +76,7 @@ pub(super) async fn get(
     stream.flush().await
 }
 
-pub(super) async fn read_head(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Head> {
+pub(crate) async fn read_head(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Head> {
     let mut head = Vec::new();
     loop {
         if let Some(parsed) = parse_head(&head) {
@@ -109,24 +110,29 @@ fn require_ok(head: &Head) -> io::Result<()> {
 }
 
 /// An encrypted connection to the speed server.
-pub(super) struct Connection {
+pub(crate) struct Connection {
     stream: TlsStream<TcpStream>,
     host: String,
 }
 
 impl Connection {
-    pub(super) async fn open(targets: &Targets, port: u16, timeout: Duration) -> io::Result<Self> {
-        let host = targets.speed_host.clone();
-        let tls = TlsConnector::from(targets.tls.clone());
+    pub(crate) async fn open(targets: &Targets, port: u16, timeout: Duration) -> io::Result<Self> {
         tokio::time::timeout(timeout, async {
-            let addr = resolve(&host, port, timeout).await?;
-            let tcp = TcpStream::connect(addr).await?;
-            tcp.set_nodelay(true)?;
-            let name = parse_server_name(&host).map_err(io::Error::other)?;
-            let stream = tls.connect(name, tcp).await?;
-            Ok(Self { stream, host })
+            let addr = resolve(&targets.speed_host, port, timeout).await?;
+            Self::open_at(targets, addr).await
         })
         .await?
+    }
+
+    /// Like [`Self::open`], for callers that looked the address up and keep time themselves.
+    pub(crate) async fn open_at(targets: &Targets, addr: SocketAddr) -> io::Result<Self> {
+        let host = targets.speed_host.clone();
+        let tls = TlsConnector::from(targets.tls.clone());
+        let tcp = TcpStream::connect(addr).await?;
+        tcp.set_nodelay(true)?;
+        let name = parse_server_name(&host).map_err(io::Error::other)?;
+        let stream = tls.connect(name, tcp).await?;
+        Ok(Self { stream, host })
     }
 
     fn tcp(&self) -> &TcpStream {
@@ -134,7 +140,7 @@ impl Connection {
     }
 
     /// The round trip of a request with an empty answer.
-    pub(super) async fn reply(&mut self, timeout: Duration) -> io::Result<Duration> {
+    pub(crate) async fn reply(&mut self, timeout: Duration) -> io::Result<Duration> {
         let started = Instant::now();
         tokio::time::timeout(timeout, async {
             get(&mut self.stream, &self.host, "/__down?bytes=0").await?;
@@ -150,7 +156,7 @@ impl Connection {
 
     /// Asks for all `size` bytes, and stops once every connection together has them. Giving each a
     /// share would time the slowest one instead of the link.
-    async fn download(
+    pub(crate) async fn download(
         &mut self,
         size: u64,
         total: &AtomicU64,
@@ -179,7 +185,7 @@ impl Connection {
     }
 
     /// Counts what the other end has acknowledged, not what fits in the send buffer.
-    async fn upload(&mut self, size: u64, total: &AtomicU64) -> io::Result<()> {
+    pub(crate) async fn upload(&mut self, size: u64, total: &AtomicU64) -> io::Result<()> {
         let head = format!(
             "POST /__up HTTP/1.1\r\nHost: {}\r\nUser-Agent: SkyMux/{}\r\n\
              Content-Type: application/octet-stream\r\nContent-Length: {size}\r\n\r\n",

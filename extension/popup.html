@@ -7,14 +7,34 @@
   </head>
   <body>
     <main>
+      <section id="express" hidden>
+        <button id="open-express" type="button">Open this page in Express</button>
+        <p>Your SkyMux server loads it and sends one small copy, text first. It can read this page, but doesn't get your sign-ins.</p>
+      </section>
       <label class="row main">
         <span class="title">Read ahead</span>
         <input id="on" type="checkbox" role="switch" aria-describedby="about" />
       </label>
       <p id="about" role="status"></p>
+      <label class="row" id="words-row">
+        <span>Words first on slow Wi-Fi</span>
+        <input id="words" type="checkbox" role="switch" />
+      </label>
+      <label class="row">
+        <span>Saved screens in web apps</span>
+        <input id="screens" type="checkbox" role="switch" />
+      </label>
+      <label class="row">
+        <span>Videos wait for play</span>
+        <input id="hold-videos" type="checkbox" role="switch" />
+      </label>
       <label class="row" id="site-row" hidden>
         <span id="site"></span>
         <input id="site-on" type="checkbox" role="switch" />
+      </label>
+      <label class="row">
+        <span>Finish downloads that lose their connection</span>
+        <input id="finish" type="checkbox" role="switch" />
       </label>
       <dl>
         <div class="row"><dt>Loaded ahead today</dt><dd id="loaded"></dd></div>

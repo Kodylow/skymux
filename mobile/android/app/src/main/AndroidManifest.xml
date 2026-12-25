@@ -55,6 +55,7 @@
             android:windowSoftInputMode="adjustResize" />
         <activity android:name=".screens.ConsentActivity" android:exported="false" />
         <activity android:name=".screens.DetailsActivity" android:exported="false" />
+        <activity android:name=".screens.FixActivity" android:exported="false" />
         <activity android:name=".screens.RecordActivity" android:exported="false" />
         <activity android:name=".screens.ExpressActivity" android:exported="true" android:label="@string/express_share">
             <intent-filter>
@@ -68,6 +69,12 @@
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
+            </intent-filter>
+            <!-- Saved pages that another device sent. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:mimeType="application/vnd.skymux.pages" />
             </intent-filter>
         </activity>
         <activity
@@ -109,6 +116,17 @@
             android:name=".background.PackService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- Hands a file with saved pages to the app that the person picks, and nothing else. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.sent"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/sent_files" />
+        </provider>
 
         <receiver
             android:name=".background.FlightReceiver"

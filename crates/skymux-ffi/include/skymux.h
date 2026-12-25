@@ -26,11 +26,18 @@ extern "C" {
  *   "socks_listen": "127.0.0.1:1080",
  *   "http_listen": "127.0.0.1:8080",
  *   "accel_listen": "127.0.0.1:8081",
- *   "saved_pages_dir": "/path/to/a/private/folder"
+ *   "direct_sites": ["example.com"],   optional, see skymux_set_direct_sites()
+ *   "saved_pages_dir": "/path/to/a/private/folder",
+ *   "lesson_file": "/path/to/a/private/file",
+ *   "share_learning": false
  * }
  *
  * saved_pages_dir is optional. With it, http://<http_listen>/page?url=... opens a page saved there
  * at once, with or without a relay or a connection.
+ *
+ * lesson_file is optional. The settings that the relay found to work best are kept there for the
+ * next start. share_learning is true only if the person agreed to try settings and tell the relay
+ * how they did (docs/learning.md says what is shared).
  *
  * Returns 0 on success, non-zero on error.
  */
@@ -127,12 +134,15 @@ int32_t skymux_save_page(const char *url, const char *user_agent, const char *ac
  * NULL on error. Works whether or not the engine runs. Free with skymux_free_string().
  *
  * [{"url": "https://...", "title": "...", "kind": "picked", "saved_at": <seconds since 1970>,
- *   "bytes": <size>}]
+ *   "is_unchecked": false, "bytes": <size>}]
  *
  * "kind" says why the page is here: "picked" (someone saved it, and it is kept current), "later"
  * (someone asked for it once, when it could not load), "kept" (it did not open for lack of a
  * connection and loaded afterwards; it goes after a week), or one that SkyMux packed by itself:
  * "visited" (a site opened often) or "linked" (a story on a page that is kept current).
+ *
+ * "is_unchecked" is true for a copy that came from another device until the relay has loaded the
+ * same page. Say so next to it: whoever sent it could have changed anything in it.
  */
 char *skymux_saved_pages_json(const char *dir);
 
@@ -158,6 +168,24 @@ int32_t skymux_is_page_saved(const char *dir, const char *url);
  * SkyMux packed by itself is not packed again.
  */
 int32_t skymux_remove_saved_page(const char *dir, const char *url);
+
+/**
+ * Write saved pages from the folder `dir` to the file `path`, for another device. `url` is the
+ * "url" of one page, or NULL for all that someone asked for, without those that SkyMux packed by
+ * itself. Name the file *.skymuxpages. Works whether or not the engine runs. Returns 0, or non-zero
+ * on error, also when there is no such page.
+ */
+int32_t skymux_send_pages(const char *dir, const char *url, const char *path);
+
+/**
+ * Keep the pages in the file `path`, which another device sent, in the folder `dir`. A page that is
+ * there already stays as it is. Opening one asks the relay for the same page first. Removes the
+ * file before reading it, also when it holds no pages. Works whether
+ * or not the engine runs. Returns {"added": <pages>, "had": <pages>, "left_out": <pages>} as a
+ * newly allocated JSON object, or NULL when the file holds no pages or they could not be stored.
+ * Free with skymux_free_string().
+ */
+char *skymux_receive_pages(const char *dir, const char *path);
 
 /**
  * Returns what SkyMux packs in the folder `dir` by itself, as a newly allocated JSON object, or
@@ -257,6 +285,20 @@ void skymux_network_event(int32_t event);
 int32_t skymux_use_extra_network(const char *options_json);
 
 /**
+ * Replace the sites that the running engine opens without the relay, such as ones that turn away
+ * visitors from data centres. Each entry also covers its subdomains. These sites see this device's
+ * own address, and so does the Wi-Fi's owner see their names, as without SkyMux. Call this only for
+ * sites that the person chose, and tell them so.
+ *
+ * sites_json: UTF-8 JSON array of names or addresses, such as ["example.com"]. [] empties the list.
+ * skymux_start() takes the same array as "direct_sites".
+ *
+ * Open connections of sites that changed sides end, so that apps connect again the new way.
+ * Returns 0 on success. On an error, including when the engine is stopped, the old list stays.
+ */
+int32_t skymux_set_direct_sites(const char *sites_json);
+
+/**
  * Tell the running engine whether data costs money on the current network (non-zero when it does).
  * After this, the engine packs what was turned on with skymux_pack_change() by itself, over the
  * connections it already has. Say it after every start and whenever the network changes. An app
@@ -264,6 +306,22 @@ int32_t skymux_use_extra_network(const char *options_json);
  * engine is stopped.
  */
 void skymux_set_metered(int32_t is_metered);
+
+/**
+ * Start or stop looking websites up at Cloudflare while there is no relay (non-zero to start), for
+ * networks that are slow at it. Cloudflare then learns which sites are opened, and filters in the
+ * network's own name server are skipped, so call it only with what the person chose. It is off after
+ * every start. Turn it off while the device uses another provider for this, such as Android's
+ * Private DNS, or while that isn't known. Does nothing when the engine is stopped.
+ */
+void skymux_use_fast_names(int32_t on);
+
+/**
+ * Start or stop trying settings and telling the relay how they did, in the running engine
+ * (non-zero to start). Call it only with what the person chose, and pass the same choice to
+ * skymux_start() as "share_learning". Does nothing when the engine is stopped.
+ */
+void skymux_share_learning(int32_t share);
 
 /**
  * Measure the Wi-Fi this device is on (delay, lost packets, speed, open ports, UDP) and save
@@ -285,6 +343,54 @@ int32_t skymux_record_step(void);
 void skymux_record_stop(void);
 
 /**
+ * Find out why the internet is slow here, name the part to blame and try the fix that fits. Blocks
+ * for up to a minute, so call it on a background thread. Works while the engine is stopped, and uses
+ * up to 60 MB of data.
+ *
+ * options_json: UTF-8 JSON object. Every key is optional:
+ * {
+ *   "router": "192.168.1.1",          the network's router, IPv4 only
+ *   "name_servers": ["192.168.1.1"],  the network's own
+ *   "wifi": {"signal_dbm": -62, "frequency_mhz": 5180},
+ *                                     what the radio says, to tell a weak signal from crowded Wi-Fi
+ *   "website": "example.com",         one website to check too
+ *   "config": {...}                   the config for skymux_start with the saved relay, to try Boost
+ * }
+ * If share_learning is true in that config, the result also waits beside lesson_file for the relay:
+ * the name of the worst cause, the fix that was tried and both times, never the website. The file is
+ * called "checkups". Delete it when the person stops sharing, because the engine may be stopped then.
+ *
+ * Returns a newly allocated UTF-8 JSON string, or NULL for invalid arguments:
+ * {
+ *   "findings": [{"cause": "wifi", "page_seconds": 2.5, "title": "...", "explanation": "...",
+ *                 "you": "..."}],     worst first; "you" is what only the person can do
+ *   "is_complete": true,              false when the network blocks part of the check
+ *   "download_mbps": 80.1, "upload_mbps": 9.5, "wifi_ms": 3.1, "internet_ms": 20.4,
+ *   "busy_ms": 310.0,                 each may be null
+ *   "tried": "turn_on_boost",         or "fast_names", "turn_on" or null
+ *   "boost_may_help": false,          Boost fits, but couldn't be tried
+ *   "page_without": 4.2,              seconds, null when no page was opened
+ *   "page_with": 1.1,                 null when nothing was tried
+ *   "is_better": true
+ * }
+ * or {"error": "<code>"} with stopped, busy or failed. Free with skymux_free_string().
+ */
+char *skymux_fix(const char *options_json);
+
+/** Which step of 1 to 5 skymux_fix() is at (reach, wait, download, upload, try), or 0. */
+int32_t skymux_fix_step(void);
+
+/** Stop skymux_fix(). */
+void skymux_fix_stop(void);
+
+/**
+ * Tell skymux_fix() how many bytes this device has received and sent in all, as the system counts
+ * them. Call it several times a second while that runs. Without it, a busy app isn't noticed on
+ * phones.
+ */
+void skymux_fix_traffic(uint64_t received, uint64_t sent);
+
+/**
  * Stop the embedded SkyMux daemon and release all carrier connections.
  */
 void skymux_stop(void);
@@ -292,7 +398,8 @@ void skymux_stop(void);
 /**
  * Free a string returned by skymux_status_json(), skymux_diagnostics_json(),
  * skymux_run_ab_probe(), skymux_saved_pages_json(), skymux_saved_page_json(),
- * skymux_pack_json(), skymux_pack(), skymux_record_wifi(), or skymux_last_error().
+ * skymux_receive_pages(), skymux_pack_json(), skymux_pack(), skymux_record_wifi(), skymux_fix(),
+ * or skymux_last_error().
  */
 void skymux_free_string(char *ptr);
 

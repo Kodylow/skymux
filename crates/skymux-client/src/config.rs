@@ -1,4 +1,5 @@
 use crate::auth::ProxyAuth;
+use crate::learning::LearningConfig;
 use crate::saved::SavedPages;
 use rustls::ServerConfig;
 use skymux_net::{EgressPolicy, EnclaveTrust};
@@ -45,8 +46,13 @@ pub struct ClientListenConfig {
     /// Let the HTTP proxy connect directly whenever the relay is down or doesn't carry the port.
     /// For phones, where the proxy serves every app and a dead relay would cut them all off.
     pub http_falls_back: bool,
+    /// Sites that someone chose to open without the relay, with their subdomains. They see this
+    /// device's own address.
+    pub direct_sites: Vec<String>,
     /// Where pages saved for the flight are kept. `None` turns saving off.
     pub saved_pages: Option<SavedPages>,
+    /// How SkyMux gets better by comparing settings, which takes a relay.
+    pub learning: LearningConfig,
     /// Who may load Express pages.
     pub express_loader: ExpressLoader,
     /// Optional username/password credentials protecting SOCKS5 (RFC 1929), HTTP CONNECT,
@@ -100,7 +106,9 @@ impl Default for ClientListenConfig {
             accel_listen: Some("127.0.0.1:8081".to_string()),
             control_listen: Some("127.0.0.1:19840".to_string()),
             http_falls_back: false,
+            direct_sites: Vec::new(),
             saved_pages: None,
+            learning: LearningConfig::default(),
             express_loader: ExpressLoader::default(),
             proxy_auth: None,
             lan_share: false,

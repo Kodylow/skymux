@@ -1,5 +1,8 @@
 package dev.skymux.screens
 
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -11,6 +14,8 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.ImageButton
 import android.widget.TextView
+import android.widget.Toast
+import androidx.core.content.FileProvider
 import dev.skymux.R
 import dev.skymux.background.Components
 import dev.skymux.background.PackJobs
@@ -23,6 +28,7 @@ import dev.skymux.state.Engine
 import dev.skymux.state.Express
 import dev.skymux.state.PackChoices
 import dev.skymux.state.PackList
+import dev.skymux.state.ReceivedPages
 import dev.skymux.state.SavedPage
 import dev.skymux.state.SavedPages
 
@@ -51,6 +57,8 @@ class SavedPagesActivity : Page() {
         setPage(R.layout.activity_saved, R.string.express)
         onTap(R.id.update_all) { SavedPages.updateAll(this) }
         onTap(R.id.load_later) { loadLater() }
+        onTap(R.id.send_pages) { choosePagesToSend() }
+        onTap(R.id.receive_pages) { chooseFile() }
         onTap(R.id.packed_row) {
             showsPacked = !showsPacked
             render()
@@ -60,7 +68,20 @@ class SavedPagesActivity : Page() {
                 SavedPages.removePacked(this, ::arrangeJobs)
             }
         }
-        if (savedInstanceState == null) SavedPages.forgetResult()
+        if (savedInstanceState == null) {
+            SavedPages.forgetResult()
+            SavedPages.forgetSent(this)
+        }
+        val file = intent.data.takeIf { intent.action == Intent.ACTION_VIEW }
+        // Any app can send a file here, so the person decides.
+        if (file != null && savedInstanceState == null) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.receive_pages)
+                .setMessage(R.string.receive_pages_text)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.receive_add) { _, _ -> SavedPages.receive(this, file) }
+                .show()
+        }
         val isShare = intent.action == Intent.ACTION_SEND
         link = when {
             savedInstanceState != null -> savedInstanceState.getString(KEY_LINK)
@@ -117,6 +138,47 @@ class SavedPagesActivity : Page() {
         SavedPages.loadLater(this, wanted, onChanged = ::arrangeJobs)
     }
 
+    /** One page or all of them, then Android's own list with Quick Share and the rest. */
+    private fun choosePagesToSend() {
+        val pages = SavedPages.pages.orEmpty().filter { !it.isPacked }
+        if (pages.size < 2) return send(pages.firstOrNull())
+        val names = listOf(getString(R.string.send_all)) + pages.map { it.title }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.send_pages)
+            .setItems(names.toTypedArray()) { _, chosen -> send(pages.getOrNull(chosen - 1)) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun send(page: SavedPage?) = SavedPages.send(this, page) { file ->
+        if (!visible) return@send
+        val uri = FileProvider.getUriForFile(this, "$packageName.sent", file)
+        val send = Intent(Intent.ACTION_SEND)
+            .setType(PAGES_TYPE)
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        // The chooser passes the permission on only for what is in the clip.
+        send.clipData = ClipData.newRawUri(null, uri)
+        startActivity(Intent.createChooser(send, getString(R.string.send_pages)))
+    }
+
+    private fun chooseFile() {
+        // Not by type: a file that came over AirDrop or a cable often has none.
+        val choose = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(choose, REQUEST_FILE)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.no_file_picker, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @Deprecated("The replacement needs AndroidX's activity library")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        val file = data?.data
+        if (requestCode == REQUEST_FILE && resultCode == RESULT_OK && file != null) SavedPages.receive(this, file)
+    }
+
     private fun arrangeJobs(list: PackList) = PackJobs.arrange(this, list, soon = true)
 
     private fun render() {
@@ -131,6 +193,7 @@ class SavedPagesActivity : Page() {
         findViewById<TextView>(R.id.about).setTextOrHide(
             when {
                 state == SavedPages.State.Saving -> getString(R.string.saving)
+                state == SavedPages.State.Receiving -> getString(R.string.receiving)
                 state is SavedPages.State.Updating -> getString(R.string.updating, state.done, state.total)
                 !connected && link != null -> getString(R.string.save_needs_boost)
                 connected && !prefs.expressNoticeAccepted -> getString(R.string.express_notice)
@@ -144,6 +207,8 @@ class SavedPagesActivity : Page() {
         findViewById<View>(R.id.saved_title).show(pages != null)
         findViewById<View>(R.id.saved_help).show(pages != null && !hasAsked)
         findViewById<View>(R.id.update_all).show(connected && !pages.isNullOrEmpty() && !SavedPages.isBusy)
+        findViewById<View>(R.id.send_pages).show(hasAsked && !SavedPages.isBusy)
+        findViewById<View>(R.id.receive_pages).show(pages != null && !SavedPages.isBusy)
         if (pages != null && pages != shownPages) {
             shownPages = pages
             val (packed, others) = pages.partition { it.isPacked }
@@ -231,6 +296,8 @@ class SavedPagesActivity : Page() {
         message.setTextOrHide(
             when {
                 problem != null -> getString(problem.text)
+                state == SavedPages.State.NotReceived -> getString(R.string.not_received)
+                state == SavedPages.State.NotSent -> getString(R.string.not_sent)
                 state is SavedPages.State.Updated && state.failed > 0 ->
                     getString(R.string.updated_some, state.total - state.failed, state.total)
                 else -> null
@@ -240,9 +307,20 @@ class SavedPagesActivity : Page() {
             when (state) {
                 SavedPages.State.Saved -> getString(R.string.saved)
                 is SavedPages.State.Updated -> if (state.failed == 0) getString(R.string.updated_all) else null
+                is SavedPages.State.Received -> describe(state.pages)
                 else -> null
             },
         )
+    }
+
+    private fun describe(received: ReceivedPages): String {
+        val parts = listOf(
+            R.plurals.received_added to received.added,
+            R.plurals.received_had to received.had,
+            R.plurals.received_left_out to received.leftOut,
+        )
+        return parts.filter { (text, count) -> count > 0 || text == R.plurals.received_added }
+            .joinToString(" ") { (text, count) -> resources.getQuantityString(text, count, count) }
     }
 
     private fun showMainButton(hasPages: Boolean) {
@@ -274,7 +352,7 @@ class SavedPagesActivity : Page() {
             val row = layoutInflater.inflate(R.layout.saved_page_row, list, false) as RowView
             row.setTitle(page.title)
             row.summary = getString(
-                R.string.saved_page_summary,
+                if (page.isUnchecked) R.string.unchecked_page_summary else R.string.saved_page_summary,
                 page.site,
                 DateUtils.getRelativeTimeSpanString(page.savedAtMs),
                 size(page.bytes),
@@ -297,5 +375,7 @@ class SavedPagesActivity : Page() {
     private companion object {
         const val KEY_LINK = "link"
         const val REFRESH_MS = 1_000L
+        const val REQUEST_FILE = 1
+        const val PAGES_TYPE = "application/vnd.skymux.pages"
     }
 }

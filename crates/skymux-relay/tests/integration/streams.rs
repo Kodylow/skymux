@@ -4,13 +4,18 @@ use crate::common::MtlsRelay;
 use bytes::Bytes;
 use skymux_net::EgressPolicy;
 use skymux_proto::flow::{Received, RecvHalf};
-use skymux_proto::{read_frame, write_frame, Frame, FrameType, Join, Network, MAX_CHUNK_LEN};
+use skymux_proto::session::is_counted;
+use skymux_proto::{
+    read_frame, write_frame, Frame, FrameType, Join, Network, Purpose, MAX_CHUNK_LEN,
+};
 use skymux_relay::RelayConfig;
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::sync::Mutex;
 use tokio_rustls::client::TlsStream;
 
 fn loopback_config() -> RelayConfig {
@@ -53,8 +58,33 @@ async fn next_frame(rd: &mut (impl AsyncRead + Unpin)) -> Frame {
     }
 }
 
+/// Acknowledges what arrives on a carrier, as a device does. Without that, the relay stops sending
+/// once enough is on the way.
+struct Acks {
+    lane: u32,
+    received: u64,
+}
+
+impl Acks {
+    fn on(lane: u32) -> Self {
+        Self { lane, received: 0 }
+    }
+
+    async fn answer(&mut self, frame: &Frame, wr: &mut (impl AsyncWrite + Unpin)) {
+        if is_counted(frame.frame_type) {
+            self.received += 1;
+            send(wr, Frame::ack(self.lane, self.received)).await;
+        }
+    }
+}
+
 fn open_frame(sid: u32, target: SocketAddr) -> Frame {
-    Frame::open(sid, &target.ip().to_string(), target.port())
+    Frame::open(
+        sid,
+        &target.ip().to_string(),
+        target.port(),
+        Purpose::Ordinary,
+    )
 }
 
 fn payload_for(sid: u32) -> Vec<u8> {
@@ -70,12 +100,15 @@ async fn concurrent_streams_keep_their_own_bytes_in_order_through_half_close() {
     const STREAMS: u32 = 16;
     let origin = start_echo_after_eof_origin().await;
     let relay = MtlsRelay::start(loopback_config()).await;
-    let (mut rd, mut wr) = tokio::io::split(relay.carrier().await);
+    let (mut rd, wr) = tokio::io::split(relay.carrier().await);
+    let wr = Arc::new(Mutex::new(wr));
+    let mut acks = Acks::on(0);
 
+    let requests = wr.clone();
     let writer = tokio::spawn(async move {
         let payloads: Vec<Vec<u8>> = (1..=STREAMS).map(payload_for).collect();
         for sid in 1..=STREAMS {
-            write_frame(&mut wr, &open_frame(sid, origin))
+            write_frame(&mut *requests.lock().await, &open_frame(sid, origin))
                 .await
                 .unwrap();
         }
@@ -86,22 +119,27 @@ async fn concurrent_streams_keep_their_own_bytes_in_order_through_half_close() {
                 let data = payload.chunks(MAX_CHUNK_LEN).nth(chunk).unwrap();
                 let offset = (chunk * MAX_CHUNK_LEN) as u64;
                 let frame = Frame::data(sid, offset, Bytes::copy_from_slice(data));
-                write_frame(&mut wr, &frame).await.unwrap();
+                write_frame(&mut *requests.lock().await, &frame)
+                    .await
+                    .unwrap();
             }
         }
         for sid in 1..=STREAMS {
-            write_frame(&mut wr, &Frame::fin(sid, payloads[0].len() as u64))
-                .await
-                .unwrap();
+            write_frame(
+                &mut *requests.lock().await,
+                &Frame::fin(sid, payloads[0].len() as u64),
+            )
+            .await
+            .unwrap();
         }
-        wr.flush().await.unwrap();
-        wr
+        requests.lock().await.flush().await.unwrap();
     });
 
     let mut received: HashMap<u32, Vec<u8>> = HashMap::new();
     let mut finished = 0;
     while finished < STREAMS {
         let frame = next_frame(&mut rd).await;
+        acks.answer(&frame, &mut *wr.lock().await).await;
         match frame.frame_type {
             FrameType::OpenOk => {
                 let earlier = received.insert(frame.stream_id, Vec::new());
@@ -142,7 +180,7 @@ async fn refused_streams_are_reset_without_disturbing_the_carrier() {
         listener.local_addr().unwrap()
     };
     for refused in [
-        Frame::open(1, "10.0.0.1", 80),
+        Frame::open(1, "10.0.0.1", 80, Purpose::Ordinary),
         open_frame(2, closed_port),
         Frame::new(FrameType::Open, 3, Bytes::from_static(b"no-port")),
     ] {
@@ -209,7 +247,7 @@ async fn resetting_a_stream_closes_its_origin_connection() {
 
 const SESSION: [u8; 16] = [7; 16];
 
-async fn send(carrier: &mut (impl tokio::io::AsyncWrite + Unpin), frame: Frame) {
+async fn send(carrier: &mut (impl AsyncWrite + Unpin), frame: Frame) {
     write_frame(carrier, &frame).await.unwrap();
     carrier.flush().await.unwrap();
 }
@@ -227,10 +265,16 @@ async fn joined(relay: &MtlsRelay, session: [u8; 16], lane: u32) -> TlsStream<Tc
 }
 
 /// Feed stream data to `recv` until `len` bytes or the end arrived.
-async fn read_data(rd: &mut (impl AsyncRead + Unpin), recv: &RecvHalf, len: usize) -> usize {
+async fn read_data(
+    carrier: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    acks: &mut Acks,
+    recv: &RecvHalf,
+    len: usize,
+) -> usize {
     let mut got = 0;
     while got < len {
-        let frame = next_frame(rd).await;
+        let frame = next_frame(carrier).await;
+        acks.answer(&frame, carrier).await;
         match frame.frame_type {
             FrameType::Data => {
                 got += frame.payload.len();
@@ -284,15 +328,16 @@ async fn stream_continues_on_another_carrier_after_losing_its_own() {
     }
     send(&mut second, Frame::fin(1, body.len() as u64)).await;
     let reply = RecvHalf::new(1 << 24);
-    let got = read_data(&mut second, &reply, 60_000).await;
+    let got = read_data(&mut second, &mut Acks::on(2), &reply, 60_000).await;
     assert!(got < body.len());
 
     // What was on its way over the second carrier comes again on the third.
     let mut third = joined(&relay, SESSION, 3).await;
     drop(second);
+    let mut acks = Acks::on(3);
     let mut rest = 0;
     while rest + got < body.len() {
-        rest += read_data(&mut third, &reply, usize::MAX).await;
+        rest += read_data(&mut third, &mut acks, &reply, usize::MAX).await;
     }
     assert!(whole(&reply).await == body, "bytes were lost or changed");
 }
@@ -342,6 +387,78 @@ async fn streams_end_when_the_device_does_not_come_back() {
         .unwrap();
 }
 
+/// An earlier absence must not shorten the time a device gets now.
+#[tokio::test]
+async fn every_absence_gets_the_whole_grace_period() {
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = MtlsRelay::start(RelayConfig {
+        stream_grace: Duration::from_millis(1000),
+        ..loopback_config()
+    })
+    .await;
+    let mut carrier = joined(&relay, SESSION, 1).await;
+    let target = origin.local_addr().unwrap();
+    send(&mut carrier, open_frame(1, target)).await;
+    let (mut accepted, _) = origin.accept().await.unwrap();
+    drop(carrier);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut carrier = joined(&relay, SESSION, 2).await;
+    send(&mut carrier, Frame::ping(1, 1)).await;
+    next_frame(&mut carrier).await;
+    drop(carrier);
+    let mut buf = [0; 1];
+    let early = tokio::time::timeout(Duration::from_millis(750), accepted.read(&mut buf)).await;
+    assert!(early.is_err(), "closed because of the first absence");
+}
+
+/// Servers give up on a download that takes nothing for a while.
+#[tokio::test]
+async fn a_download_keeps_moving_while_the_device_is_away() {
+    const LEN: usize = 24 * 1024 * 1024;
+    // Room for a write shows once a third of this is gone, so a small one keeps the test short.
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_send_buffer_size(64 * 1024).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let origin = socket.listen(1).unwrap();
+    let relay = MtlsRelay::start(RelayConfig {
+        away_after: Duration::from_millis(200),
+        ..loopback_config()
+    })
+    .await;
+    let mut carrier = joined(&relay, SESSION, 1).await;
+    send(&mut carrier, open_frame(1, origin.local_addr().unwrap())).await;
+    let (mut accepted, _) = origin.accept().await.unwrap();
+    let body: Vec<u8> = (0..LEN).map(|i| (i / 7 % 251) as u8).collect();
+    let mut sent = 0;
+    // Fill everything between the origin and the device.
+    while let Ok(n) =
+        tokio::time::timeout(Duration::from_millis(500), accepted.write(&body[sent..])).await
+    {
+        sent += n.unwrap();
+    }
+    drop(carrier);
+    let more = tokio::time::timeout(Duration::from_secs(60), accepted.write(&body[sent..])).await;
+    sent += more.expect("the origin is stuck").unwrap();
+
+    let mut carrier = joined(&relay, SESSION, 2).await;
+    let rest = body[sent..].to_vec();
+    tokio::spawn(async move { accepted.write_all(&rest).await });
+    let reply = RecvHalf::new(LEN as u64);
+    send(&mut carrier, Frame::window_update(1, 2 * LEN as u64)).await;
+    let mut arrived = 0;
+    loop {
+        let frame = next_frame(&mut carrier).await;
+        arrived += u64::from(is_counted(frame.frame_type));
+        match frame.frame_type {
+            FrameType::Data => reply.data(frame.offset, frame.payload).unwrap(),
+            FrameType::Fin => break reply.fin(frame.offset).unwrap(),
+            _ => {}
+        }
+        send(&mut carrier, Frame::ack(2, arrived)).await;
+    }
+    assert!(whole(&reply).await == body, "bytes were lost or changed");
+}
+
 /// Streams belong to whoever knows the session's secret id.
 #[tokio::test]
 async fn another_session_cannot_take_over_a_stream() {
@@ -356,11 +473,11 @@ async fn another_session_cannot_take_over_a_stream() {
     send(&mut other, open_frame(1, origin)).await;
     send(&mut other, Frame::fin(1, 0)).await;
     let stolen = RecvHalf::new(1 << 20);
-    read_data(&mut other, &stolen, usize::MAX).await;
+    read_data(&mut other, &mut Acks::on(1), &stolen, usize::MAX).await;
     assert!(whole(&stolen).await.is_empty());
 
     send(&mut owner, Frame::fin(1, 6)).await;
     let reply = RecvHalf::new(1 << 20);
-    read_data(&mut owner, &reply, usize::MAX).await;
+    read_data(&mut owner, &mut Acks::on(1), &reply, usize::MAX).await;
     assert_eq!(whole(&reply).await, b"secret");
 }

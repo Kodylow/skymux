@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test as nodeTest } from "node:test";
-import { chromePath, sleep, start, until } from "./browser.mjs";
+import { readFileSync } from "node:fs";
+import { chromePath, ID, SITE, sleep, start, until } from "./browser.mjs";
 
 const story = (title, more = "") =>
   `<!doctype html><title>${title}</title><main><h1>${title}</h1><p>Text.</p>${more}</main>`;
@@ -13,7 +14,31 @@ const HOME = story(
     headline("/third-story", "A third story further down", 24) +
     `<p><a id="small" href="/small-link">a small link in the text</a></p>`,
 );
+const SLOW = 2500;
+const slow = (type, body) => ({ body, wait: SLOW, headers: { "content-type": type } });
+const long = (head) =>
+  `<!doctype html><html><head><title>Long</title>${head}</head><body><nav><p>${"A menu nobody came for. ".repeat(5)}</p></nav>` +
+  `<h1>Long story</h1><p id="first">${"What the story says. ".repeat(20)}</p></body></html>`;
+const STRICT = "default-src 'none'; script-src 'self'; style-src 'self'; require-trusted-types-for 'script'";
 const PAGES = {
+  "/style": { body: long(`<link rel="stylesheet" href="/slow.css">`), headers: { vary: "Accept" } },
+  "/script": {
+    body: long(`<script src="/slow.js"></script><link rel="stylesheet" href="/slow.css">`).replaceAll(/(<\/?)p\b/g, "$1div"),
+    headers: { vary: "Cookie", "set-cookie": "seen=1" },
+  },
+  "/both": { body: long(`<link rel="stylesheet" href="/slow.css"><script src="/slow.js"></script>`), headers: { "content-security-policy": STRICT } },
+  "/frame": long(`<script src="/adds-frame.js"></script><link rel="stylesheet" href="/slow.css">`),
+  "/adds-frame.js": {
+    body: `if (document.body) document.body.append(Object.assign(document.createElement("iframe"), { src: "/framed" }));`,
+    headers: { "content-type": "text/javascript" },
+  },
+  "/framed": story("Framed"),
+  "/late": { body: long(`<link rel="stylesheet" href="/slow.css">`), wait: 600 },
+  "/no-styles": { body: long(`<link rel="stylesheet" href="/slow.css">`), headers: { "content-security-policy": "default-src 'self'; report-uri /report" } },
+  "/no-html": { body: long(`<link rel="stylesheet" href="/slow.css">`), headers: { "content-security-policy-report-only": `${STRICT}; report-uri /report` } },
+  "/report": story("Thanks"),
+  "/slow.css": slow("text/css", "#first { color: rgb(1, 2, 3) }"),
+  "/slow.js": slow("text/javascript", "document.documentElement.dataset.styles = document.styleSheets.length"),
   "/": HOME,
   "/strict": { body: HOME, headers: { "content-security-policy": "default-src 'none'; script-src 'self'" } },
   "/form": HOME + "<input type=password>",
@@ -22,6 +47,95 @@ const PAGES = {
   "/second-story": story("Second story"),
   "/third-story": story("Third story"),
   "/small-link": { body: story("Small link"), wait: 1500 },
+};
+
+// A mail app that swaps its own screens. Every screen takes ANSWER_MS to come from the server.
+const ANSWER_MS = 1500;
+const MESSAGES = [...Array(30).keys()].map((id) => ({ id, title: `Message number ${id}` }));
+const MAIL = {
+  body: `<!doctype html><html class="theme"><head><title>Mail</title><link rel="stylesheet" href="/mail.css"></head>
+    <body><nav><a id="home" href="/mail/inbox">All my mail</a></nav><main></main><form hidden><input type="password"></form><script src="/mail.js"></script></body></html>`,
+  headers: { "content-security-policy": "default-src 'self'" },
+};
+const answer = (value) => ({ body: JSON.stringify(value), wait: ANSWER_MS, headers: { "content-type": "application/json" } });
+Object.assign(PAGES, {
+  "/mail.css": {
+    body: `body { margin: 0; display: flex; } .theme main { flex: 1; height: 100vh; overflow: auto; color: rgb(10, 90, 60); }
+      a { display: block; padding: 20px; } x-badge:not(:defined) { display: none; }`,
+    headers: { "content-type": "text/css" },
+  },
+  "/mail.js": {
+    body: `
+      window.made = 0;
+      customElements.define("x-badge", class extends HTMLElement {
+        constructor() { super(); made += 1; this.attachShadow({ mode: "closed" }).innerHTML = "<b>30 unread</b>"; }
+      });
+      const main = document.querySelector("main");
+      async function draw() {
+        const path = location.pathname;
+        const data = await (await fetch(path.replace("/mail", "/mail-data"))).json();
+        if (path !== location.pathname) return;
+        main.innerHTML = data.list
+          ? "<h1>Inbox</h1><x-badge></x-badge>" + data.list.map((one) => '<a href="/mail/' + one.id + '">' + one.title + "</a>").join("")
+          : "<h1>" + data.title + "</h1><p>Dear all,</p><p>this is what " + data.id + " says.</p><p>Best, Ann</p><button id=delete>Delete</button><button id=star>Star</button>";
+      }
+      addEventListener("click", (event) => {
+        const link = event.target.closest("a");
+        if (link) event.preventDefault(), history.pushState(0, "", link.href), draw();
+      });
+      addEventListener("popstate", draw);
+      draw();`,
+    headers: { "content-type": "text/javascript" },
+  },
+  "/mail/inbox": MAIL,
+  "/mail-data/inbox": answer({ list: MESSAGES }),
+});
+for (const message of MESSAGES) Object.assign(PAGES, { [`/mail/${message.id}`]: MAIL, [`/mail-data/${message.id}`]: answer(message) });
+
+// Two frames of 16 by 16 pixels.
+const VIDEO = Buffer.from("GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAITEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggEeTbuMU6uEHFO7a1OsggH97AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjAuMTYuMTAwV0GNTGF2ZjYwLjE2LjEwMESJiECPQAAAAAAAFlSua8GuAQAAAAAAADjXgQFzxYi4r8fioXwiEpyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhB3NZQDgibCBELqBEJqBAhJUw2f8c3OgY8CAZ8iaRaOHRU5DT0RFUkSHjUxhdmY2MC4xNi4xMDBzc9ZjwItjxYi4r8fioXwiEmfIoUWjh0VOQ09ERVJEh5RMYXZjNjAuMzEuMTAyIGxpYnZweGfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDEuMDAwMDAwMDAwAB9DtnXZ54EAo72BAACA8AIAnQEqEAAQAABHCIWFiIWEiAICAnWqA/gD+gINTRgA/v1u8//jmTcwxP+Obf/xYTwOKMj/8VEAo5WBAfQAsQEAARAQABgAGFgv9AAIAAAcU7trkbuPs4EAt4r3gQHxggGf8IED", "base64");
+Object.assign(PAGES, {
+  "/clip.webm": VIDEO,
+  "/whole.webm": VIDEO,
+  "/videos": `<!doctype html><title>Videos</title>
+    <video id="tag" autoplay muted poster="/p.png" src="/clip.webm?tag" width="200" height="100"></video>
+    <video id="script" muted width="200" height="100" poster="/p.png"></video>
+    <video id="live" autoplay muted width="200" height="100"></video>
+    <video id="whole" muted width="200" height="100"></video>
+    <script>
+      const clip = document.querySelector("#script");
+      clip.src = "/clip.webm?script";
+      clip.play().catch((error) => (clip.title = error.name));
+      const canvas = document.createElement("canvas");
+      const drawing = canvas.getContext("2d");
+      setInterval(() => drawing.fillRect(0, 0, 9, 9), 50);
+      document.addEventListener("DOMContentLoaded", () => (document.querySelector("#live").srcObject = canvas.captureStream()));
+      fetch("/whole.webm").then((answer) => answer.blob()).then((blob) => {
+        const whole = document.querySelector("#whole");
+        whole.src = URL.createObjectURL(blob);
+        URL.revokeObjectURL(whole.src);
+      });
+    </script>`,
+});
+
+// Breaks off halfway, and stays out of reach until `online`.
+const FILE = Buffer.alloc(200_000, "SkyMux");
+const HALF = FILE.length / 2;
+const file = { online: true };
+PAGES["/file.bin"] = {
+  serve({ headers: { range }, socket }, reply) {
+    if (!file.online) return socket.destroy();
+    const headers = { "content-type": "application/octet-stream", "accept-ranges": "bytes", etag: '"1"', "cache-control": "no-store" };
+    if (range) {
+      const from = Number(range.match(/\d+/)[0]);
+      const about = { "content-length": FILE.length - from, "content-range": `bytes ${from}-${FILE.length - 1}/${FILE.length}` };
+      reply.writeHead(206, { ...headers, ...about });
+      return reply.end(FILE.subarray(from));
+    }
+    reply.writeHead(200, { ...headers, "content-length": FILE.length });
+    file.online = false;
+    reply.write(FILE.subarray(0, HALF), () => setTimeout(() => socket.destroy(), 500));
+  },
 };
 
 const options = { skip: !chromePath() && "set CHROME to a Chromium that accepts --load-extension", timeout: 60_000 };
@@ -59,6 +173,33 @@ describe("in Chromium", { concurrency: 3 }, () => {
     assert.deepEqual(browser.early().slice(2), ["/second-story", "/third-story"]);
   });
 
+  test("finishes a download that broke off once SkyMux is connected again, unless told not to", async (browser) => {
+    const newest = () => browser.inWorker("chrome.downloads.search({ orderBy: ['-startTime'] }).then(([item]) => item)");
+    const reaches = (state) => until(async () => (await newest())?.state === state, `a download that is ${state}`);
+    const breakOff = async () => {
+      browser.skymux.on = false;
+      file.online = true;
+      await browser.inWorker(`chrome.downloads.download({ url: "${SITE}/file.bin" })`);
+      await reaches("interrupted");
+      await sleep(2000);
+      file.online = true;
+    };
+
+    await breakOff();
+    await sleep(2000);
+    assert.equal((await newest()).state, "interrupted", "SkyMux is not connected yet");
+    browser.skymux.on = true;
+    await reaches("complete");
+    assert.equal(browser.requests.at(-1).range, `bytes=${HALF}-`, "only the rest");
+    assert.ok(readFileSync((await newest()).filename).equals(FILE), "the file is whole");
+
+    await browser.inWorker("chrome.storage.local.set({ finishDownloads: false })");
+    await breakOff();
+    browser.skymux.on = true;
+    await sleep(3000);
+    assert.equal((await newest()).state, "interrupted", "left alone");
+  });
+
   test("works on a site that allows no scripts but its own", async (browser) => {
     await browser.open("/strict");
     await until(() => browser.early().includes("/big-story"), "a page");
@@ -72,6 +213,13 @@ describe("in Chromium", { concurrency: 3 }, () => {
     browser.skymux.busy = false;
     await until(() => browser.early().length, "a page once the connection is quiet");
 
+    browser.skymux.more = { extra_network: { on: true } };
+    const free = browser.early().length;
+    await browser.open("/strict?mobile-data");
+    await sleep(4000);
+    assert.ok(browser.early().length <= free + 1, "nothing new over mobile data");
+    browser.skymux.more = {};
+
     await browser.inWorker("chrome.storage.local.set({ on: false })");
     const before = browser.early().length;
     await browser.open("/?off");
@@ -84,6 +232,30 @@ describe("in Chromium", { concurrency: 3 }, () => {
     const settled = browser.early().length;
     await sleep(1000);
     assert.equal(browser.early().length, settled);
+  });
+
+  test("keeps silent videos from loading until they are pressed, and only while SkyMux is on", async (browser) => {
+    const clips = () => browser.requests.filter(({ path }) => path.startsWith("/clip.webm")).map(({ path }) => path);
+    const isHeld = "chrome.scripting.getRegisteredContentScripts({ ids: ['words'] }).then((scripts) => scripts.length)";
+    await until(() => browser.inWorker(isHeld), "the script to be ready");
+    await browser.open("/videos");
+    await until(() => browser.evaluate("document.querySelector('#script')?.title === 'NotAllowedError'"), "the refusal");
+    await sleep(500);
+    assert.deepEqual(clips(), []);
+    // As for a camera or a call, which arrives anyway.
+    await until(() => browser.evaluate("(({ paused, controls }) => !paused && !controls)(document.querySelector('#live'))"), "the live picture");
+
+    await browser.press("#whole");
+    await until(() => browser.evaluate("document.querySelector('#whole').played.length > 0"), "the file whose address is gone");
+    await browser.press("#script");
+    await until(() => browser.evaluate("document.querySelector('#script').played.length > 0"), "the pressed video");
+    assert.deepEqual([...new Set(clips())], ["/clip.webm?script"]);
+
+    browser.skymux.on = false;
+    await browser.open("/form");
+    await until(async () => !(await browser.inWorker(isHeld)), "the script to be gone");
+    await browser.open("/videos");
+    await until(() => clips().includes("/clip.webm?tag"), "the video that starts by itself");
   });
 
   test("loads the link under the pointer, and leaves pages with a password box alone", async (browser) => {
@@ -105,6 +277,15 @@ describe("in Chromium", { concurrency: 3 }, () => {
     assert.equal((await browser.totals()).loaded, 1);
   });
 
+  test("still guesses when SkyMux now and then answers late", async (browser) => {
+    browser.skymux.late = 3;
+    for (let visit = 0; visit < 3; visit++) {
+      const before = browser.early().length;
+      await browser.open(`/?visit=${visit}`);
+      await until(() => browser.early().length > before, `visit ${visit}`);
+    }
+  });
+
   test("stops guessing on a site where guesses keep being wrong, or that swaps pages itself", async (browser) => {
     for (let visit = 0; visit < 4; visit++) {
       const before = browser.early().length;
@@ -122,5 +303,172 @@ describe("in Chromium", { concurrency: 3 }, () => {
     await until(() => browser.early().length > before, "a guess on the page that swaps itself");
     await browser.click('a[href="/third-story"]');
     await until(() => browser.inWorker("chrome.storage.session.get('swaps').then(({ swaps }) => swaps?.['news.test'])"), "the site to be noticed");
+  });
+
+  const isDone = "document.readyState === 'complete' && performance.getEntriesByName('first-contentful-paint').length > 0";
+  const firstText = "performance.getEntriesByName('first-contentful-paint')[0].startTime";
+  const wordsAreOn = (browser) => browser.inWorker("chrome.scripting.getRegisteredContentScripts({ ids: ['words'] }).then((all) => all.length)");
+
+  test("shows the words before styles and scripts on a slow connection, then the untouched page", async (browser) => {
+    await browser.open("/");
+    await until(() => wordsAreOn(browser), "words first to be on");
+    for (const path of ["/style", "/script", "/both", "/frame"]) {
+      browser.requests.length = 0;
+      await browser.open(path);
+      await until(() => browser.evaluate(`location.pathname === "${path}" && ${isDone}`), path);
+      await sleep(300);
+      const text = await browser.evaluate(firstText);
+      assert.ok(text < SLOW / 2, `${path}: first text after ${text} ms`);
+      const page = await browser.evaluate(`({
+        parts: [...document.documentElement.children].map((part) => part.localName).join(),
+        color: getComputedStyle(document.querySelector("#first")).color,
+        text: document.body.innerText.length,
+      })`);
+      assert.deepEqual({ ...page, text: page.text > 400 }, { parts: "head,body", color: "rgb(1, 2, 3)", text: true });
+      const asked = browser.requests.map((request) => request.path);
+      assert.deepEqual(asked, [...new Set(asked)], `${path} and its files asked for once`);
+      if (path === "/both") {
+        assert.equal(await browser.evaluate("document.documentElement.dataset.styles"), "1", "the script ran after the styles");
+      }
+      if (path === "/frame") assert.ok(asked.includes("/framed"), "the frame loaded");
+    }
+  });
+
+  test("leaves pages as they are on a fast connection or when turned off", async (browser) => {
+    await browser.open("/");
+    await until(() => wordsAreOn(browser), "words first to be on");
+    await browser.inWorker("chrome.storage.local.set({ wordsFirst: false })");
+    await until(async () => !(await wordsAreOn(browser)), "words first to be off");
+    await browser.open("/style");
+    await until(() => browser.evaluate(isDone), "the page");
+    assert.ok((await browser.evaluate(firstText)) >= SLOW);
+
+    browser.skymux.rtt = 30;
+    await browser.inWorker("chrome.storage.local.set({ wordsFirst: true })");
+    await sleep(500);
+    await browser.open("/");
+    await sleep(1000);
+    assert.equal(await wordsAreOn(browser), 0);
+  });
+
+  // The Android app runs the same script without an extension's rights, so a site's rules hold for it.
+  test("keeps to a site's rules in the Android app, so nothing is blocked and reported", async (browser) => {
+    await browser.inWorker("chrome.storage.local.set({ wordsFirst: false })");
+    await browser.open("/form");
+    await until(async () => !(await wordsAreOn(browser)), "the extension's own to be off");
+    await browser.inWorker(`chrome.scripting.registerContentScripts([{ id: "app", js: ["words.js"], matches: ["https://*/*"],
+      runAt: "document_start", world: "MAIN", persistAcrossSessions: false }])`);
+    for (const [path, isEarly] of [["/style", true], ["/script", true], ["/no-styles", true], ["/no-html", false]]) {
+      browser.requests.length = 0;
+      await browser.open(path);
+      await until(() => browser.evaluate(`location.pathname === "${path}" && ${isDone}`), path);
+      await sleep(300);
+      const text = await browser.evaluate(firstText);
+      assert.equal(text < SLOW / 2, isEarly, `${path}: first text after ${text} ms`);
+      assert.equal(await browser.evaluate("[...document.documentElement.children].map((part) => part.localName).join()"), "head,body");
+      const asked = browser.requests.map((request) => request.path);
+      assert.deepEqual(asked, [...new Set(asked)], `${path} and its files asked for once`);
+      assert.ok(!asked.includes("/report"), `${path}: nothing was blocked`);
+    }
+  });
+
+  test("shows the words of the first page after SkyMux is turned on", async (browser) => {
+    browser.skymux.on = false;
+    await browser.open("/form");
+    await until(async () => !(await wordsAreOn(browser)), "words first to be off");
+    browser.skymux.on = true;
+    await browser.open("/late");
+    await until(() => browser.evaluate(`location.pathname === "/late" && ${isDone}`), "the page");
+    const answered = await browser.evaluate("performance.getEntriesByType('navigation')[0].responseStart");
+    const text = (await browser.evaluate(firstText)) - answered;
+    assert.ok(text < SLOW / 2, `first text ${text} ms after the site answered`);
+  });
+
+  test("opens this page in Express when there is a server for it", async (browser) => {
+    const popup = (target) => target.url === `${ID}/popup.html`;
+    const openPopup = async () => {
+      await browser.inWorker("chrome.tabs.create({ url: 'popup.html', active: false }).then(({ id }) => id)");
+      await until(() => browser.evaluate("document.querySelector('#loaded')?.textContent !== ''", popup).catch(() => false), "the popup");
+      await sleep(300);
+    };
+    await browser.open("/form?a=1&b=2");
+    await until(() => browser.evaluate("location.pathname === '/form' && document.readyState === 'complete'", (target) => target.url.startsWith(SITE)), "the page");
+    await openPopup();
+    assert.equal(await browser.evaluate("document.querySelector('#express').hidden", popup), true, "no server");
+    await browser.evaluate("void setTimeout(close)", popup);
+
+    browser.skymux.more = { mode: "relay", lan_share: { http_port: browser.skymux.port, proxy_auth_enabled: false } };
+    await sleep(500);
+    await openPopup();
+    assert.equal(await browser.evaluate("document.querySelector('#express').hidden", popup), false);
+    await browser.evaluate("void setTimeout(() => document.querySelector('#open-express').click())", popup);
+    const wanted = `/page?url=${encodeURIComponent(`${SITE}/form?a=1&b=2`)}`;
+    await until(() => browser.skymux.asked.includes(wanted), "the Express page");
+  });
+
+  // What is on top: a saved copy or the app itself.
+  const onTop = `(() => {
+    const host = document.documentElement.lastElementChild;
+    if (host.localName !== "div" || host.style.visibility !== "visible") return { copy: false, title: document.querySelector("h1")?.textContent };
+    const inside = chrome.dom.openOrClosedShadowRoot(host);
+    const view = inside.querySelector("iframe").contentWindow;
+    const [main, badge] = [view.document.querySelector("main"), view.document.querySelector("x-badge")];
+    return {
+      copy: true, title: main.querySelector("h1").textContent, label: inside.querySelector(".label").textContent,
+      color: view.getComputedStyle(main).color, scroll: main.scrollTop, badge: badge && view.getComputedStyle(badge).display + " " + badge.shadowRoot.textContent,
+    };
+  })()`;
+  async function openMail(browser) {
+    await browser.inWorker("chrome.storage.local.set({ on: false })");
+    await until(() => browser.inWorker("chrome.scripting.getRegisteredContentScripts({ ids: ['screens'] }).then((all) => all.length)"), "saved screens to be on");
+    await browser.open("/mail/inbox");
+    await until(() => browser.evaluate("document.querySelectorAll('main a').length === 30"), "the inbox");
+    await sleep(1500);
+    await browser.evaluate("document.querySelector('main').scrollTop = 200");
+    await sleep(1500);
+  }
+  const real = (browser, title) =>
+    until(async () => ((top) => !top.copy && top.title === title)(await browser.inExtension(onTop)), `the real "${title}"`);
+
+  test("shows a screen of a web app from a copy when it is opened again, until the real one is there", async (browser) => {
+    await openMail(browser);
+    await browser.press('a[href="/mail/5"]');
+    await sleep(400);
+    assert.equal((await browser.inExtension(onTop)).copy, false, "nothing to show the first time");
+    await real(browser, "Message number 5");
+    await sleep(3500);
+
+    const made = await browser.evaluate("made");
+    await browser.evaluate("history.back()");
+    await sleep(400);
+    assert.deepEqual(await browser.inExtension(onTop), {
+      copy: true, title: "Inbox", label: "Saved copy from less than a minute ago. Updating…", color: "rgb(10, 90, 60)", scroll: 200, badge: "inline 30 unread",
+    });
+    assert.equal(await browser.evaluate("document.querySelector('h1').textContent"), "Message number 5", "the app itself isn't touched");
+    assert.equal(await browser.evaluate("made"), made, "nothing of the app runs in the copy");
+    await real(browser, "Inbox");
+    const asked = browser.requests.map(({ path }) => path).filter((path) => path.startsWith("/mail"));
+    // The page asks for its style and its script side by side, so either can arrive first.
+    assert.deepEqual([asked[0], ...asked.slice(1, 3).sort(), ...asked.slice(3)], ["/mail/inbox", "/mail.css", "/mail.js", "/mail-data/inbox", "/mail-data/5", "/mail-data/inbox"], "no request more than without");
+  });
+
+  test("shows no copy after something was deleted, and none of a screen that was changed", async (browser) => {
+    await openMail(browser);
+    await browser.press('a[href="/mail/5"]');
+    await real(browser, "Message number 5");
+    await sleep(3500);
+    await browser.press("#star");
+    await browser.press("#home");
+    await sleep(400);
+    assert.equal((await browser.inExtension(onTop)).title, "Inbox", "a copy of the other screen");
+    await real(browser, "Inbox");
+    await browser.press('a[href="/mail/5"]');
+    await sleep(400);
+    assert.equal((await browser.inExtension(onTop)).copy, false, "no copy of the starred message");
+    await real(browser, "Message number 5");
+    await browser.press("#delete");
+    await browser.press("#home");
+    await sleep(400);
+    assert.equal((await browser.inExtension(onTop)).copy, false, "no copy after deleting");
   });
 });

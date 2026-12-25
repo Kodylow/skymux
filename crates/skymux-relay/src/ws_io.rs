@@ -22,10 +22,11 @@ pub(crate) struct WsIo<S> {
 }
 
 impl<S> WsIo<S> {
-    pub(crate) fn new(ws: S, max_ctrl_per_sec: u32) -> Self {
+    /// `early` holds what arrived ahead of the first message.
+    pub(crate) fn new(ws: S, early: Vec<u8>, max_ctrl_per_sec: u32) -> Self {
         Self {
             ws,
-            pending: Vec::new(),
+            pending: early,
             consumed: 0,
             ctrl_limiter: WindowCounter::new(max_ctrl_per_sec),
         }
@@ -142,7 +143,7 @@ mod tests {
         let (a, b) = tokio::io::duplex(1024 * 1024);
         let client = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
         let server = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
-        (client, WsIo::new(server, max_ctrl_per_sec))
+        (client, WsIo::new(server, Vec::new(), max_ctrl_per_sec))
     }
 
     #[tokio::test]

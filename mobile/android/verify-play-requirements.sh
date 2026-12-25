@@ -8,7 +8,7 @@ set -euo pipefail
 MIN_TARGET_SDK=36
 # People install this over plane Wi-Fi. If something worth its size goes over the limit, raise the
 # limit in the same change.
-MAX_APK_BYTES=3000000
+MAX_APK_BYTES=3200000
 FILE="${1:?usage: verify-play-requirements.sh <app.apk|app.aab>}"
 [ -f "$FILE" ] || { echo "ERROR: not found: $FILE" >&2; exit 1; }
 

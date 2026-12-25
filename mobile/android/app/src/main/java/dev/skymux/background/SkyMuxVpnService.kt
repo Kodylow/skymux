@@ -7,12 +7,14 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import dev.skymux.engine.EngineStatus
@@ -21,9 +23,11 @@ import dev.skymux.engine.VpnRoutes
 import dev.skymux.engine.VpnState
 import dev.skymux.flight.FlightDetector
 import dev.skymux.state.AppLogBuffer
+import dev.skymux.state.AppPrefs
 import dev.skymux.state.CredentialStore
 import dev.skymux.state.EngineConfig
 import dev.skymux.state.LastTrip
+import dev.skymux.state.RealNetwork
 import dev.skymux.state.TripMeter
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -45,6 +49,20 @@ class SkyMuxVpnService : VpnService() {
     private lateinit var mobileData: MobileData
 
     /**
+     * Keeps the interface in use open until the next one exists. Otherwise the next one can get the
+     * same name before Android has noticed that the first is gone. Android then sees no change,
+     * sets up no routes, and every app that ignores the proxy is offline until SkyMux restarts.
+     */
+    private var openInterface: ParcelFileDescriptor? = null
+
+    @Synchronized
+    private fun keepOpen(next: ParcelFileDescriptor?) {
+        val last = openInterface
+        openInterface = next
+        last?.close()
+    }
+
+    /**
      * Follows the best network beneath the VPN, the real cabin Wi-Fi or cellular link. The app's
      * default network is no help: although the app is excluded from its own VPN, Android names the
      * VPN there while it is up. Callbacks arrive one at a time on a system thread.
@@ -54,6 +72,20 @@ class SkyMuxVpnService : VpnService() {
         var current: Network? = null
             private set
         private var wasValidated = false
+        private var link: LinkProperties? = null
+
+        /** Also called once the engine runs, because it ignores this before and forgets it after. */
+        @Synchronized
+        fun chooseNames(link: LinkProperties? = this.link) {
+            this.link = link
+            try {
+                SkyMuxBridge.useFastNames(RealNetwork.wantsFastNames(this@SkyMuxVpnService, link))
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to choose who looks names up", t)
+            }
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) = chooseNames(link)
 
         override fun onAvailable(network: Network) {
             Log.i(TAG, "The phone uses network $network")
@@ -61,12 +93,18 @@ class SkyMuxVpnService : VpnService() {
             if (current != null && current != network) {
                 notifyEngine(SkyMuxBridge.NETWORK_CHANGED)
             }
-            if (current != network) wasValidated = false
+            if (current != network) {
+                wasValidated = false
+                // Android describes the new one right after this.
+                chooseNames(null)
+            }
             current = network
         }
 
         override fun onLost(network: Network) {
-            if (current == network) notifyEngine(SkyMuxBridge.NETWORK_LOST)
+            if (current != network) return
+            chooseNames(null)
+            notifyEngine(SkyMuxBridge.NETWORK_LOST)
         }
 
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
@@ -188,6 +226,9 @@ class SkyMuxVpnService : VpnService() {
             return
         }
         AppLogBuffer.log("VPN", "SkyMuxBridge.start succeeded (rc=0)")
+        // The person may have answered while the engine started with the old answer.
+        SkyMuxBridge.shareLearning(AppPrefs(this).shareLearning == true)
+        networkCallback.chooseNames()
 
         if (stopping.get()) {
             stopSkyMux(clearError = true)
@@ -223,10 +264,13 @@ class SkyMuxVpnService : VpnService() {
         }
 
         val attached = try {
-            // From here the engine owns the interface and closes it when it stops or restarts.
+            keepOpen(established.dup())
+            // The engine closes its own handle when it stops or restarts.
             SkyMuxBridge.attachTun(established.detachFd(), tunOptions())
         } catch (t: Throwable) {
             Log.e(TAG, "Could not hand the VPN interface to the engine", t)
+            // Does nothing if the engine has it already.
+            established.close()
             failAndStop("Native engine error: ${t.message ?: t.javaClass.simpleName}")
             return
         }
@@ -281,6 +325,8 @@ class SkyMuxVpnService : VpnService() {
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to stop native SkyMux engine cleanly", t)
         }
+        // The VPN lasts as long as any handle to its interface.
+        keepOpen(null)
         if (clearError) {
             VpnState.current = VpnState.State.DISCONNECTED
             VpnState.lastError = null

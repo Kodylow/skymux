@@ -96,11 +96,20 @@ impl RelayCarrier {
 struct ScriptedRelay {
     listener: TcpListener,
     acceptor: TlsAcceptor,
+    /// How long it takes to answer a handshake.
+    answers_in: Duration,
 }
 
 impl ScriptedRelay {
     /// Start a relay and a pool that dials it, returning once every carrier is connected.
     async fn with_pool(
+        configure: impl FnOnce(&mut PoolConfig),
+    ) -> (Self, Arc<CarrierPool>, Vec<RelayCarrier>) {
+        Self::answering_in(Duration::ZERO, configure).await
+    }
+
+    async fn answering_in(
+        answers_in: Duration,
         configure: impl FnOnce(&mut PoolConfig),
     ) -> (Self, Arc<CarrierPool>, Vec<RelayCarrier>) {
         static NEXT_DIR: AtomicU32 = AtomicU32::new(0);
@@ -120,6 +129,7 @@ impl ScriptedRelay {
         let relay = Self {
             listener: TcpListener::bind("127.0.0.1:0").await.unwrap(),
             acceptor: TlsAcceptor::from(server_tls),
+            answers_in,
         };
         let mut config = PoolConfig::default();
         config.relay_addr = relay.listener.local_addr().unwrap().to_string();
@@ -154,6 +164,7 @@ impl ScriptedRelay {
     }
 
     async fn handshake(&self, tcp: TcpStream) -> std::io::Result<RelayCarrier> {
+        tokio::time::sleep(self.answers_in).await;
         let mut tls = self.acceptor.accept(tcp).await?;
         let mut magic = [0u8; 4];
         tls.read_exact(&mut magic).await?;
@@ -424,18 +435,26 @@ async fn a_relay_that_restarted_ends_the_old_streams() {
 }
 
 #[tokio::test]
-async fn a_stream_without_any_carrier_ends_after_a_while() {
+async fn without_any_carrier_answers_are_given_up_before_quiet_connections() {
     let (relay, pool, mut carriers) = ScriptedRelay::with_pool(|_| {}).await;
-    let mut stream = pool.open_stream("a.example", 443).await.unwrap();
+    let mut page = pool.open_stream("a.example", 443).await.unwrap();
+    page.send_data(b"GET /").await.unwrap();
     carriers[0].expect_open().await;
+    let mut quiet = pool.open_stream("b.example", 443).await.unwrap();
     drop((relay, carriers));
     wait_until(&pool, |c| c.is_empty()).await;
 
     tokio::time::pause();
     let lost_at = Instant::now();
-    let event = tokio::time::timeout(Duration::from_secs(120), stream.recv()).await;
-    assert!(matches!(event, Ok(Some(StreamEvent::Rst))));
-    assert!(lost_at.elapsed() >= Duration::from_secs(55));
+    for (stream, minutes) in [(&mut page, 1), (&mut quiet, 15)] {
+        let event = tokio::time::timeout(Duration::from_secs(1200), stream.recv()).await;
+        assert!(matches!(event, Ok(Some(StreamEvent::Rst))));
+        let waited = lost_at.elapsed().as_secs();
+        assert!(
+            (60 * minutes - 5..60 * minutes + 60).contains(&waited),
+            "{waited} s"
+        );
+    }
 }
 
 #[tokio::test]
@@ -527,6 +546,35 @@ async fn reconnect_delay_grows_on_repeated_failure_and_resets_after_a_stable_con
     for delay in &delays[3..] {
         assert!(*delay <= Duration::from_millis(350), "{delays:?}");
     }
+}
+
+/// Whether a pool sends padding in its first seconds without traffic, when pings take `answers_in`.
+async fn sends_padding_when_quiet(answers_in: Duration) -> bool {
+    let watched = |cfg: &mut PoolConfig| cfg.blackhole_watchdog = true;
+    let (_relay, _pool, mut carriers) = ScriptedRelay::answering_in(answers_in, watched).await;
+    let carrier = &mut carriers[0];
+    let until = Instant::now() + Duration::from_secs(5);
+    while let Ok(frame) = tokio::time::timeout_at(until, carrier.recv_silently()).await {
+        match frame.frame_type {
+            FrameType::Ping => {
+                tokio::time::sleep(answers_in).await;
+                carrier.send_frame(Frame::pong(frame.payload)).await;
+            }
+            FrameType::Padding => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_quiet_pool_far_from_its_relay_finds_out_how_fast_uploads_are() {
+    let (far, near) = tokio::join!(
+        sends_padding_when_quiet(Duration::from_millis(300)),
+        sends_padding_when_quiet(Duration::ZERO),
+    );
+    assert!(far);
+    assert!(!near);
 }
 
 #[cfg(target_os = "linux")]

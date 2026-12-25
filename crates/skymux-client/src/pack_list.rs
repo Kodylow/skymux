@@ -58,6 +58,9 @@ pub struct PackChoices {
     pub mobile_data: bool,
     /// Load kept pages over mobile data too. Works while `is_on` is false.
     pub kept_on_mobile_data: bool,
+    /// While someone reads an Express page, load the pages they may open next. Has nothing to do
+    /// with packing, so it works without `is_on`.
+    pub next_pages: bool,
 }
 
 impl PackChoices {

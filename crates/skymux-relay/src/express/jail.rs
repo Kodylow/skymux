@@ -1,6 +1,7 @@
-//! Starts the browser so that a page which takes it over gains next to nothing.
+//! Starts a program that reads what strangers wrote, so that one which is taken over gains next to
+//! nothing.
 //!
-//! The browser runs a stranger's code next to the relay's secrets. It cannot open a socket of any
+//! A page's browser and `ffmpeg` run a stranger's code or read a stranger's file next to the relay's secrets. It cannot open a socket of any
 //! kind, so it reaches no network and no local service. It can read only programs, libraries and
 //! fonts, and write only to a folder of its own. It cannot see, signal or trace other processes.
 //! The kernel enforces all of it, for the browser and everything it starts, and without privileges.
@@ -11,6 +12,7 @@ use landlock::{
     Access, AccessFs, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset, RulesetAttr,
     RulesetCreated, RulesetCreatedAttr, RulesetStatus, ABI,
 };
+use ring::rand::{SecureRandom, SystemRandom};
 use rustix::fs::StatVfs;
 use rustix::process::{Pid, Resource, Rlimit, Signal};
 use rustix::thread::{set_capabilities, CapabilitySet, CapabilitySets};
@@ -25,7 +27,9 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+use tokio::sync::Semaphore;
 
 /// What a browser needs to read besides its own folder. Missing ones are skipped.
 const READABLE: [&str; 6] = [
@@ -155,14 +159,57 @@ const MAX_THREADS: u64 = 400;
 /// Private and shared memory of all the browser's processes. Shared memory is also measured for the
 /// whole machine, like the disk below, because a process can hold it without it showing as its own.
 /// A browser is ended above this, and one may run for each time the machine has it.
-pub(super) const BROWSER_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// How far free space may fall on the disk that holds the folder. Measured on the disk, because
 /// deleted files that are still open take space without showing in the folder. Something else that
 /// fills the disk this fast also ends the browser, and the page opens without it.
 const MAX_DISK_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_NEW_FILES: u64 = 20_000;
 
-/// A running browser. Dropping it ends every process it started and deletes its folder.
+/// The programs that may run at once, of all kinds together.
+pub(super) static PLACES: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(places())));
+
+/// How many programs may run at once: one per 512 MB of memory, at least one, at most one
+/// per core.
+pub(super) fn places() -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let by_memory = usize::try_from(memory_limit() / MAX_BYTES).unwrap_or(cores);
+    by_memory.clamp(1, cores)
+}
+
+/// What this machine or container may use, or 0 when that is unknown.
+fn memory_limit() -> u64 {
+    let read = |path| std::fs::read_to_string(path).unwrap_or_default();
+    let machine = read("/proc/meminfo")
+        .split_whitespace()
+        .nth(1)
+        .and_then(|kb| kb.parse::<u64>().ok())
+        .map_or(0, |kb| kb * 1024);
+    let container = read("/sys/fs/cgroup/memory.max").trim().parse();
+    container.unwrap_or(machine).min(machine)
+}
+
+pub(super) fn new_folder() -> Result<PathBuf> {
+    let mut id = [0u8; 8];
+    if SystemRandom::new().fill(&mut id).is_err() {
+        bail!("no random numbers available");
+    }
+    let name = format!("skymux-express-{:016x}", u64::from_ne_bytes(id));
+    Ok(std::env::temp_dir().join(name))
+}
+
+/// What a program may do with its folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Files {
+    /// Keep files there.
+    Write,
+    /// Not write at all, there or anywhere else. Nothing else on the machine that fills the disk or
+    /// its shared memory can then end the program, which matters for one that runs for hours.
+    ReadOnly,
+}
+
+/// A running program. Dropping it ends every process it started and deletes its folder.
 pub(super) struct Jailed {
     /// Nothing is sent. Closing it tells the thread that watches the browser to end it.
     _running: Sender<()>,
@@ -176,13 +223,16 @@ impl Jailed {
         folder: PathBuf,
         commands: PipeReader,
         answers: PipeWriter,
+        files: Files,
     ) -> Result<Self> {
         // Canonical, because the rules apply to where a link leads.
-        let program = program.canonicalize().context("no browser there")?;
-        std::fs::create_dir(&folder).context("no folder for the browser")?;
+        let program = program.canonicalize().context("no such program")?;
+        std::fs::create_dir(&folder).context("no folder for the program")?;
         let folder = Folder(folder);
-        let disk = rustix::fs::statvfs(&folder.0)?;
-        let shared = shared_memory()?;
+        let before = match files {
+            Files::Write => Some((rustix::fs::statvfs(&folder.0)?, shared_memory()?)),
+            Files::ReadOnly => None,
+        };
         let mut command = Command::new(&program);
         command
             .args(args)
@@ -204,10 +254,13 @@ impl Jailed {
                     child_fd: 4,
                 },
             ])?;
-        let rules = file_rules(&program, &folder.0)?;
-        let filters = system_call_filters()?;
+        let rules = file_rules(&program, &folder.0, files)?;
+        let filters = system_call_filters(files)?;
         // Where the machine allows less already, raising it would be refused.
         let limits = LIMITS.map(|(resource, most)| {
+            // This covers files in memory too, which would show in no measurement.
+            let writes_nothing = resource == Resource::Fsize && files == Files::ReadOnly;
+            let most = if writes_nothing { 0 } else { most };
             let allowed = rustix::process::getrlimit(resource).maximum;
             let limit = Some(allowed.map_or(most, |allowed| allowed.min(most)));
             let limit = Rlimit {
@@ -248,12 +301,11 @@ impl Jailed {
         });
         let child = started
             .join()
-            .map_err(|_| anyhow!("the browser's thread failed"))??;
+            .map_err(|_| anyhow!("the program's thread failed"))??;
         let pid = Pid::from_child(&child);
         let running = Running {
             child,
-            disk,
-            shared,
+            before,
             folder,
         };
         rustix::process::setpriority_process(Some(pid), NICENESS)?;
@@ -268,7 +320,9 @@ impl Jailed {
                 // What cannot be measured is not left running.
                 let excess = running.excess().unwrap_or(Some("measurements"));
                 if let Some(what) = excess {
-                    tracing::warn!("ended a page's browser, because it went over its {what} limit");
+                    tracing::warn!(
+                        "ended a program of Express, because it went over its {what} limit"
+                    );
                     return;
                 }
             }
@@ -280,10 +334,8 @@ impl Jailed {
 /// The browser's processes. Dropping this ends them, which takes a few milliseconds.
 struct Running {
     child: Child,
-    /// The disk as it was before the browser started.
-    disk: StatVfs,
-    /// Shared memory on the machine before the browser started.
-    shared: u64,
+    /// The disk and the machine's shared memory before the program started, if it can use any.
+    before: Option<(StatVfs, u64)>,
     /// Last, so that it is deleted once the processes are gone.
     folder: Folder,
 }
@@ -291,26 +343,31 @@ struct Running {
 impl Running {
     /// The limit that the browser has gone over, if any.
     fn excess(&self) -> Result<Option<&'static str>> {
+        let (threads, bytes) = group_use(self.child.id())?;
+        if threads == 0 {
+            // Until it is waited for, even an ended program shows.
+            bail!("the program cannot be seen");
+        }
+        if threads > MAX_THREADS {
+            return Ok(Some("process"));
+        }
+        if bytes > MAX_BYTES {
+            return Ok(Some("memory"));
+        }
+        let Some((disk_before, shared_before)) = &self.before else {
+            return Ok(None);
+        };
         let disk = rustix::fs::statvfs(&self.folder.0)?;
         let free = |disk: &StatVfs| disk.f_bfree * disk.f_frsize;
         // Not the free ones, which some file systems work out from the free space.
         let files = |disk: &StatVfs| disk.f_files.saturating_sub(disk.f_ffree);
-        if free(&self.disk).saturating_sub(free(&disk)) > MAX_DISK_BYTES
-            || files(&disk).saturating_sub(files(&self.disk)) > MAX_NEW_FILES
+        if free(disk_before).saturating_sub(free(&disk)) > MAX_DISK_BYTES
+            || files(&disk).saturating_sub(files(disk_before)) > MAX_NEW_FILES
         {
             return Ok(Some("disk"));
         }
-        let (threads, bytes) = group_use(self.child.id())?;
-        if threads == 0 {
-            // Until it is waited for, even an ended browser shows.
-            bail!("the browser cannot be seen");
-        }
-        let shared = shared_memory()?.saturating_sub(self.shared);
-        Ok(match () {
-            () if threads > MAX_THREADS => Some("process"),
-            () if bytes.max(shared) > BROWSER_BYTES => Some("memory"),
-            () => None,
-        })
+        let shared = shared_memory()?.saturating_sub(*shared_before);
+        Ok((shared > MAX_BYTES).then_some("memory"))
     }
 }
 
@@ -376,18 +433,18 @@ impl Drop for Folder {
     }
 }
 
-fn file_rules(program: &Path, folder: &Path) -> Result<RulesetCreated> {
+fn file_rules(program: &Path, folder: &Path, files: Files) -> Result<RulesetCreated> {
     let abi = ABI::V3;
     let read = AccessFs::from_read(abi);
     let mut rules = Ruleset::default()
         .set_compatibility(CompatLevel::HardRequirement)
         .handle_access(AccessFs::from_all(abi))?
         .create()?;
-    let own = program.parent().context("the browser has no folder")?;
+    let own = program.parent().context("the program has no folder")?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let relay_folders = [std::env::current_dir().ok(), home];
     if relay_folders.iter().flatten().any(|f| f.starts_with(own)) {
-        bail!("the browser needs a folder of its own, because it can read all of that folder");
+        bail!("the program needs a folder of its own, because it can read all of that folder");
     }
     let readable = READABLE.iter().map(Path::new).chain([own]);
     for path in readable {
@@ -403,7 +460,10 @@ fn file_rules(program: &Path, folder: &Path) -> Result<RulesetCreated> {
         let access = AccessFs::ReadFile | AccessFs::WriteFile;
         rules = rules.add_rule(PathBeneath::new(PathFd::new(path)?, access))?;
     }
-    // Nothing the browser writes can be run.
+    if files == Files::ReadOnly {
+        return Ok(rules);
+    }
+    // Nothing the program writes can be run.
     let write = AccessFs::from_all(abi) & !AccessFs::Execute;
     Ok(rules.add_rule(PathBeneath::new(PathFd::new(folder)?, write))?)
 }
@@ -414,7 +474,7 @@ fn numbers(call: i64) -> impl Iterator<Item = i64> {
     std::iter::once(call).chain(alias)
 }
 
-fn system_call_filters() -> Result<[BpfProgram; 2]> {
+fn system_call_filters(files: Files) -> Result<[BpfProgram; 2]> {
     let on_argument = |argument, op, value| -> Result<SeccompRule> {
         let condition = SeccompCondition::new(argument, SeccompCmpArgLen::Dword, op, value)?;
         Ok(SeccompRule::new(vec![condition])?)
@@ -482,6 +542,14 @@ fn system_call_filters() -> Result<[BpfProgram; 2]> {
     // Calls that programs with 32-bit pointers make under numbers of their own, `ptrace` among them.
     if cfg!(target_arch = "x86_64") {
         refused.extend((0x4000_0000 + 512..0x4000_0000 + 548).map(|n| (n, vec![])));
+    }
+    if files == Files::ReadOnly {
+        // Memory that programs share. One can hold it without it showing as its own, and here
+        // nothing measures the machine's.
+        let shared = libc::MAP_SHARED | libc::MAP_ANONYMOUS;
+        let shared = u64::from(shared.cast_unsigned());
+        let rule = on_argument(3, SeccompCmpOp::MaskedEq(shared), shared)?;
+        refused.extend(numbers(libc::SYS_mmap).map(|n| (n, vec![rule.clone()])));
     }
     // Its flags are out of a filter's reach. Reported as missing, so that callers use `clone`.
     let missing = numbers(libc::SYS_clone3).map(|n| (n, vec![])).collect();

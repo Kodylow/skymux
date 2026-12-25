@@ -9,6 +9,7 @@ use crate::saved::{self, SavedRelay};
 use crate::whole_mac::WholeMac;
 use anyhow::{anyhow, Context, Result};
 use skymux_client::direct::DirectAccelerator;
+use skymux_client::doctor::PUBLIC_NAME_SERVER;
 use skymux_client::{detect_lan_ipv4_candidates, ClientListenConfig, Engine};
 use skymux_core::{CarrierPool, ConnectFailureReason, ExtraNetwork, PoolConfig};
 use skymux_net::{build_client_tls_config, DeviceNetwork};
@@ -64,8 +65,13 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
     let running = async {
         match plan {
             Plan::Direct => {
-                let accel = Arc::new(DirectAccelerator::new());
+                let accel = Arc::new(if args.fast_names {
+                    DirectAccelerator::with_name_server(PUBLIC_NAME_SERVER)
+                } else {
+                    DirectAccelerator::new()
+                });
                 let mut engine = Engine::start(accel, listen).await?;
+                engine.watch_device();
                 tokio::select! {
                     err = engine.stopped() => Err(err),
                     never = announce_direct(&args) => match never {},
@@ -75,8 +81,19 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
                 run_token_relay(&args, listen, url, token, is_new).await
             }
             Plan::CertRelay { address, tls } => {
-                let pool = CarrierPool::start(pool_config(&args, address.clone(), None), tls)?;
+                let pool = CarrierPool::start(
+                    pool_config(
+                        args.carriers,
+                        args.server_name.clone(),
+                        address.clone(),
+                        None,
+                        args.relay_ports.clone(),
+                    ),
+                    tls,
+                )?;
                 let mut engine = Engine::start(pool.clone(), listen).await?;
+                engine.watch_device();
+                engine.follow_sharing(saved::shares);
                 use_extra_network(&args, &pool).await;
                 let announce = async {
                     println!("Connecting to {address}…");
@@ -114,25 +131,33 @@ async fn use_extra_network(args: &ConnectArgs, pool: &CarrierPool) {
     }
 }
 
-fn pool_config(args: &ConnectArgs, relay_addr: String, auth_token: Option<String>) -> PoolConfig {
+pub(crate) fn pool_config(
+    carriers: usize,
+    server_name: String,
+    relay_addr: String,
+    auth_token: Option<String>,
+    relay_ports: Vec<u16>,
+) -> PoolConfig {
     PoolConfig {
         relay_addr,
-        server_name: args.server_name.clone(),
-        num_carriers: args.carriers,
+        server_name,
+        num_carriers: carriers,
         optimistic_open: true,
         priority_scheduling: true,
         blackhole_watchdog: true,
-        mss: Some(1280),
         auth_token,
         // `require_private` already limits plain ws:// to this computer.
         allow_insecure_ws: true,
         relay_spki_pin_sha256: None,
+        relay_ports,
+        sister_of: None,
+        relay_addr_file: saved::relay_addr_file(),
     }
 }
 
 /// Works out what the person means from what they typed and what is saved.
 async fn choose(args: &ConnectArgs) -> Result<Plan> {
-    if args.direct {
+    if args.direct || args.fast_names {
         return Ok(Plan::Direct);
     }
     if let Some(certs) = args.certs.get() {
@@ -236,42 +261,31 @@ async fn run_token_relay(
     is_new: bool,
 ) -> Result<Infallible> {
     url.require_private()?;
-    let at = url.authority();
-    if is_new {
-        // Ask once before starting: many connections with a wrong token would get this address
-        // blocked by the relay for a while.
-        match check_token(&url, &token).await {
-            Ok(TokenVerdict::Rejected) => return Err(rejected(&at)),
-            Ok(TokenVerdict::Accepted) if args.save => {
-                saved::save(&SavedRelay {
-                    relay: url.ws_url(),
-                    auth_token: token.clone(),
-                })?;
-                println!("Saved. Next time, run `skymux connect`.");
-            }
-            Ok(TokenVerdict::Unexpected(status)) => return Err(not_a_relay(&at, status)),
-            Ok(TokenVerdict::Accepted) => {}
-            // The Wi-Fi may come back, so keep going and let the engine retry.
-            Err(e) if args.save => eprintln!("Not saved yet: {e}."),
-            Err(_) => {}
-        }
-    }
-
-    let pool = CarrierPool::start_ws(pool_config(args, url.ws_url(), Some(token.clone())))?;
+    let pool = CarrierPool::start_ws(pool_config(
+        args.carriers,
+        args.server_name.clone(),
+        url.ws_url(),
+        Some(token.clone()),
+        args.relay_ports.clone(),
+    ))?;
     let mut engine = Engine::start(pool.clone(), listen).await?;
+    engine.watch_device();
+    engine.follow_sharing(saved::shares);
     use_extra_network(args, &pool).await;
     tokio::select! {
         err = engine.stopped() => Err(err),
-        err = announce_relay(args, &pool, &url, &token) => Err(err),
+        err = announce_relay(args, &pool, &url, &token, is_new && args.save) => Err(err),
     }
 }
 
-/// Reports when the relay connection is up. Returns only when it can never come up.
+/// Reports when the relay connection is up, and then remembers it if `save` is set. Returns only
+/// when it can never come up.
 async fn announce_relay(
     args: &ConnectArgs,
     pool: &Arc<CarrierPool>,
     url: &RelayUrl,
     token: &str,
+    save: bool,
 ) -> anyhow::Error {
     let at = url.authority();
     println!("Connecting to {at}…");
@@ -298,12 +312,28 @@ async fn announce_relay(
     if !connected(pool).await {
         return rejected(&at);
     }
+    if save {
+        let saved = saved::save(&SavedRelay {
+            relay: url.ws_url(),
+            auth_token: token.to_string(),
+        });
+        match saved {
+            Ok(()) => println!("Saved. Next time, run `skymux connect`."),
+            Err(e) => return e,
+        }
+    }
     match announce_on(args, pool, &at).await {}
 }
 
 async fn announce_on(args: &ConnectArgs, pool: &CarrierPool, at: &str) -> Infallible {
     let delay = pool.avg_rtt_ms().await;
     println!("SkyMux is on, through {at} ({delay:.0} ms delay).");
+    if !args.without_relay.is_empty() {
+        println!("Without the relay, so they see this device's own address:");
+        for site in &args.without_relay {
+            println!("  {site} and every site whose name ends in .{site}");
+        }
+    }
     let whole_mac = turn_on_whole_mac(args);
     print_usage(args, whole_mac.is_some());
     report_outages(pool, at).await
@@ -312,9 +342,19 @@ async fn announce_on(args: &ConnectArgs, pool: &CarrierPool, at: &str) -> Infall
 /// Says when the relay stops answering, and when it is back.
 async fn report_outages(pool: &CarrierPool, at: &str) -> Infallible {
     let mut reported = None;
+    let mut at = at.to_string();
+    let mut relay = pool.metrics().await.relay_addr;
     loop {
         tokio::time::sleep(WATCH).await;
         let now = pool.metrics().await;
+        if now.relay_addr != relay && now.healthy_carriers > 0 {
+            at = RelayUrl::parse(&now.relay_addr).map_or(at, |url| url.authority());
+            println!(
+                "Now through {at}, which is nearer ({:.0} ms delay).",
+                now.avg_rtt_ms
+            );
+            relay = now.relay_addr;
+        }
         let failure = match now.last_failure {
             Some(failure) if now.healthy_carriers == 0 => Some(failure.reason),
             // Between losing the last connection and the first failed try, nothing is certain.
@@ -327,7 +367,7 @@ async fn report_outages(pool: &CarrierPool, at: &str) -> Infallible {
         reported = failure;
         match failure {
             None => println!("Back on, through {at}."),
-            Some(ConnectFailureReason::PassRejected) => println!("{}", rejected(at)),
+            Some(ConnectFailureReason::PassRejected) => println!("{}", rejected(&at)),
             Some(ConnectFailureReason::RelayUnreachable) => {
                 println!("Can't reach {at}. Still trying…");
             }
@@ -383,6 +423,8 @@ fn turn_on_whole_mac(args: &ConnectArgs) -> Option<WholeMac> {
     }
 }
 
+const EXTENSION: &str = "https://github.com/Kodylow/skymux/blob/main/docs/read-ahead.md#install";
+
 fn print_usage(args: &ConnectArgs, is_whole_mac: bool) {
     println!();
     println!("  HTTP proxy   {}", args.http_listen);
@@ -395,6 +437,7 @@ fn print_usage(args: &ConnectArgs, is_whole_mac: bool) {
         }
     }
     println!();
+    println!("Chrome and Edge show pages sooner with the SkyMux extension: {EXTENSION}");
     if is_whole_mac {
         println!("Press Ctrl-C to turn SkyMux off and put this Mac's proxy settings back.");
         return;

@@ -18,6 +18,7 @@ private final class FakeTunnel: SkyMuxTunnelControlling {
     var targets: [SkyMuxTunnelTarget] = []
     var connectError: Error?
     var answers: [SkyMuxProviderMessage: Data] = [:]
+    var sent: [SkyMuxProviderMessage] = []
 
     func move(to status: SkyMuxTunnelStatus) {
         self.status = status
@@ -44,6 +45,7 @@ private final class FakeTunnel: SkyMuxTunnelControlling {
     }
 
     func send(_ message: SkyMuxProviderMessage, completion: @escaping (Data?) -> Void) {
+        sent.append(message)
         completion(answers[message])
     }
 }
@@ -73,7 +75,37 @@ private final class FakeNetwork: SkyMuxNetworkChecking {
     }
 }
 
+/// Holds each check open until a test ends it.
+private final class FakeCauseFinder: SkyMuxCauseFinding {
+    var configs: [[String: Any]?] = []
+    var step: ((Int) -> Void)?
+    var finish: ((SkyMuxCheckupAnswer) -> Void)?
+    var stops = 0
+
+    func find(
+        config: [String: Any]?,
+        onStep: @escaping (Int) -> Void,
+        completion: @escaping (SkyMuxCheckupAnswer) -> Void
+    ) {
+        configs.append(config)
+        step = onStep
+        finish = completion
+    }
+
+    func stop() { stops += 1 }
+
+    func find(tried: String, better: Bool = true, page: Double = 4.2) {
+        finish?(SkyMuxCheckupAnswer(json: Data("""
+        {"findings":[{"cause":"wifi","page_seconds":2.5,"title":"Your Wi-Fi","explanation":"It is slow.",
+        "you":"Move closer."}],"is_complete":true,"download_mbps":null,"upload_mbps":4.8,"wifi_ms":3.2,
+        "internet_ms":24.0,"busy_ms":null,"tried":"\(tried)","boost_may_help":false,
+        "page_without":\(page),"page_with":1.4,"is_better":\(better)}
+        """.utf8)))
+    }
+}
+
 final class SkyMuxCompanionViewModelTests: XCTestCase {
+    private let finder = FakeCauseFinder()
     private var suiteName = ""
     private var pkiURL: URL!
     private var store: SkyMuxCredentialStore!
@@ -116,6 +148,7 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
                 self.expressChecks.append(relay)
                 completion(true)
             },
+            causeFinder: finder,
             now: { [unowned self] in self.clock }
         )
         model.loadInitialState()
@@ -128,6 +161,81 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
             authTokenRaw: "token"
         )
         makeModel()
+    }
+
+    private var foundCause: SkyMuxCheckup? {
+        guard case .done(let found, _, _)? = model.checkup?.state else { return nil }
+        return found
+    }
+
+    func testACheckNamesTheCauseAndOffersWhatHelped() throws {
+        try saveServer()
+        model.setBoost(false)
+        model.findCause()
+        XCTAssertEqual(finder.configs.last??["relay"] as? String, "wss://relay.example.com/mux")
+        finder.step?(3)
+        XCTAssertEqual(model.checkup?.state, .checking(step: "Timing downloads…"))
+
+        finder.find(tried: "turn_on_boost")
+        XCTAssertEqual(foundCause?.findings.first?.title, "Your Wi‑Fi")
+        XCTAssertEqual(foundCause?.verdict, "Pages start 3.0× sooner with SkyMux.")
+        XCTAssertEqual(model.offeredFix, .turnOnBoost)
+
+        tunnel.status = .disconnected
+        model.loadInitialState()
+        model.keep(.turnOnBoost)
+        XCTAssertTrue(model.isBoostOn)
+        XCTAssertTrue(model.isSwitchOn)
+        XCTAssertNil(model.offeredFix)
+    }
+
+    func testAFasterLookupIsLeftToThePerson() {
+        makeModel()
+        model.findCause()
+        XCTAssertEqual(finder.configs.count, 1)
+        XCTAssertNil(finder.configs[0])
+        finder.find(tried: "fast_names")
+        XCTAssertNil(model.offeredFix)
+        XCTAssertEqual(foundCause?.verdict, "Pages start 3.0× sooner with a faster lookup.")
+    }
+
+    func testNothingIsOfferedWhenItDidNotHelp() {
+        makeModel()
+        model.findCause()
+        finder.find(tried: "turn_on", better: false)
+        XCTAssertNil(model.offeredFix)
+        XCTAssertEqual(foundCause?.verdict, "SkyMux isn't helping on this Wi‑Fi right now.")
+    }
+
+    func testAStoppedCheckCannotAnswerForTheNext() {
+        makeModel()
+        model.findCause()
+        let late = finder.finish
+        model.checkup?.leaveScreen()
+        XCTAssertEqual(finder.stops, 1)
+        XCTAssertEqual(model.checkup?.state, .left)
+
+        model.findCause()
+        late?(SkyMuxCheckupAnswer(json: nil))
+        XCTAssertEqual(model.checkup?.state, .checking(step: "Timing the Wi‑Fi and the internet…"))
+        finder.finish?(SkyMuxCheckupAnswer(json: nil))
+        XCTAssertEqual(model.checkup?.state, .failed)
+        model.checkup?.stop()
+        XCTAssertEqual(finder.stops, 1)
+    }
+
+    func testTheNextCheckShowsTheOneBeforeUntilItIsOld() {
+        makeModel()
+        func check(page: Double) -> Double? {
+            model.findCause()
+            finder.find(tried: "turn_on", page: page)
+            guard case .done(_, let before, _)? = model.checkup?.state else { return nil }
+            return before
+        }
+        XCTAssertNil(check(page: 5))
+        XCTAssertEqual(check(page: 2), 5)
+        clock += 3 * 3600
+        XCTAssertNil(check(page: 3))
     }
 
     func testSwitchesBackToTheEarlierServerAndForgetsBothOnRemoval() throws {
@@ -160,7 +268,7 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
     }
 
     func testListsAndRemovesSavedPagesOnlyWhileOn() {
-        let page = #"{"url":"https://www.example.com/a?b=1","title":"A","kind":"picked","saved_at":1766400000,"bytes":9}"#
+        let page = #"{"url":"https://www.example.com/a?b=1","title":"A","kind":"picked","saved_at":1766400000,"is_unchecked":false,"bytes":9}"#
         tunnel.answers[.savedPages] = Data("[\(page)]".utf8)
         tunnel.answers[.removePage("https://www.example.com/a?b=1")] = Data("[]".utf8)
         model.loadSavedPages()
@@ -175,6 +283,33 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         model.loadSavedPages()
         tunnel.move(to: .disconnected)
         XCTAssertEqual(model.savedPages, [])
+    }
+
+    func testPagesFromAnotherDeviceWaitUntilOn() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let model = SkyMuxCompanionViewModel(
+            store: store, tunnelController: tunnel, checkExpress: { _, _ in }, sharedFolder: folder
+        )
+        tunnel.answers[.receivePages] = Data(#"{"added":2,"had":1,"left_out":0}"#.utf8)
+        tunnel.answers[.sendPages(nil)] = Data("sent".utf8)
+        let file = folder.appendingPathComponent("from AirDrop.skymuxpages")
+        try Data("pages".utf8).write(to: file)
+
+        model.open(file)
+        XCTAssertFalse(model.isConnectingServer, "a file is not a pairing link")
+        XCTAssertEqual(model.sentPagesMessage, "Turn on SkyMux to add the pages from the other device.")
+        XCTAssertEqual(try Data(contentsOf: SkyMuxSentPages.incoming(in: folder)), Data("pages".utf8))
+
+        tunnel.move(to: .connected)
+        model.addReceivedPages()
+        XCTAssertEqual(model.sentPagesMessage, "2 pages added. You had 1 already.")
+        model.sendPages()
+        XCTAssertEqual(model.fileToSend, SkyMuxSentPages.outgoing(in: folder))
+        tunnel.answers[.sendPages(nil)] = nil
+        model.sendPages()
+        XCTAssertEqual(model.sentPagesMessage, "The pages couldn't be sent. Try again.")
     }
 
     func testPacksOnlyWithAServerAndWhileOn() throws {
@@ -215,6 +350,29 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         XCTAssertNil(model.packList)
     }
 
+    func testAsksOnceToShareAndPassesTheAnswerOn() throws {
+        try saveServer()
+        XCTAssertFalse(model.asksToShare)
+        answerStatus(healthy: 8)
+        tunnel.move(to: .connected)
+        model.refreshEngineStatus()
+        XCTAssertTrue(model.asksToShare)
+        XCTAssertFalse(tunnel.sent.contains(.shareLearning(false)), "nothing was chosen yet")
+
+        model.chooseSharing(true)
+        XCTAssertFalse(model.asksToShare)
+        XCTAssertEqual(tunnel.sent.last, .shareLearning(true))
+
+        // Chosen while the extension was starting with the old answer.
+        tunnel.move(to: .connecting)
+        model.chooseSharing(false)
+        XCTAssertEqual(tunnel.sent.filter { $0 == .shareLearning(false) }.count, 0)
+        tunnel.move(to: .connected)
+        XCTAssertEqual(tunnel.sent.filter { $0 == .shareLearning(false) }.count, 1)
+        makeModel()
+        XCTAssertEqual(model.sharesLearning, false)
+    }
+
     func testShowsTheLastTripOnlyWhileOffAndForADay() {
         let end = clock
         XCTAssertNil(SkyMuxTrip(started: end.addingTimeInterval(-540), ended: end, status: nil))
@@ -233,7 +391,9 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
     func testEveryMessageReachesTheExtensionWhole() {
         let messages: [SkyMuxProviderMessage] = [
             .status, .diagnostics, .speedCheck, .savedPages, .removePage("https://example.com/a b?c=d"),
+            .sendPages(nil), .sendPages("https://example.com/a b?c=d"), .receivePages,
             .packList, .changePackList("\"remove_packed\""),
+            .shareLearning(true), .shareLearning(false),
         ]
         XCTAssertEqual(messages.map { SkyMuxProviderMessage(text: $0.text) }, messages)
         XCTAssertNil(SkyMuxProviderMessage(text: "unknown"))

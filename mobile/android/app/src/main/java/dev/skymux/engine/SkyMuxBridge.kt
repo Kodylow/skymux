@@ -35,6 +35,21 @@ object SkyMuxBridge {
      */
     external fun useExtraNetwork(optionsJson: String?): Int
 
+    /** Replaces the sites that skip the server, as a JSON array of names. Returns 0 on success. */
+    external fun setDirectSites(sitesJson: String): Int
+
+    /** Starts or stops asking Cloudflare for website addresses without Boost. Off after every [start]. */
+    external fun useFastNames(on: Boolean)
+
+    /** Starts or stops trying settings and sharing how they did, in the running engine. */
+    external fun shareLearning(share: Boolean)
+
+    /** Where the engine keeps what the server found to work best. Android leaves it out of backups. */
+    fun lessonFile(context: Context): String = File(context.noBackupFilesDir, "lesson").path
+
+    /** Where the engine keeps what checks found until it reaches the server. */
+    fun waitingResults(context: Context): File = File(context.noBackupFilesDir, "checkups")
+
     /**
      * Saves the page at [url] for the flight, or loads what changed in it. Returns one of the
      * `SKYMUX_SAVE_*` values in skymux.h, where 0 is success. Needs Boost on. Blocks for seconds
@@ -51,6 +66,15 @@ object SkyMuxBridge {
 
     /** A saved page as `{"html": ...}`, or null when it is not on this phone. Needs no engine. */
     external fun savedPageJson(dir: String, url: String): String?
+
+    /**
+     * Writes the page at [url], or all that someone asked for if it is null, to the file [path] for another device.
+     * Returns 0 on success. This and the next one need no engine.
+     */
+    external fun sendPages(dir: String, url: String?, path: String): Int
+
+    /** Keeps the pages in the file [path]. The answer is described at `skymux_receive_pages` in skymux.h. */
+    external fun receivePages(dir: String, path: String): String?
 
     /** What SkyMux packs by itself in the folder [dir]. This and the next one need no engine. */
     external fun packJson(dir: String): String?
@@ -74,4 +98,12 @@ object SkyMuxBridge {
     external fun recordWifi(dir: String, contextJson: String): String?
     external fun recordStep(): Int
     external fun stopRecording()
+
+    /** Blocks for up to a minute. Options and answer are described at `skymux_fix` in skymux.h. */
+    external fun fix(optionsJson: String): String?
+    external fun fixStep(): Int
+    external fun stopFixing()
+
+    /** All bytes this phone has moved so far, so that [fix] notices apps that load in the background. */
+    external fun fixTraffic(received: Long, sent: Long)
 }

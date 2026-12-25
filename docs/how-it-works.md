@@ -21,14 +21,36 @@ SkyMux runs a small proxy on your device and keeps several encrypted connections
 | --- | --- |
 | Connecting to each site costs a round trip | It sends the request to connect and the site's first encrypted message together. The relay looks up the address and connects from the ground. |
 | Downloads hold up small requests | The start of every reply goes ahead of large transfers, and large transfers send only as much as the link can take. |
+| Updates and photo backups compete with pages | Transfers with iCloud, OneDrive and Apple, Google and Windows updates wait while a page loads, for at most 20 seconds at a time. |
 | A lost packet slows a download | Each download uses all relay connections at once, so a loss on one of them does not slow the others. |
 | A connection freezes silently | It checks each carrier every 750 ms while something is loading, and every 20 seconds when nothing is. If answers stop, what was on that carrier is sent again over the others, and a replacement is opened. Downloads and uploads continue from the last byte that arrived. |
 | A new request gets stuck | It sends the site's first encrypted message on two carriers and uses whichever answers first. |
+| Other people's downloads keep the access point's queue full | A relay normally keeps little on the way, because that is best on links that lose data. In a full queue that would bring almost nothing. If answers take at least three times as long as usual for 1.5 seconds and hardly anything is lost, the relay competes for room like everyone else, until the queue is gone. This needs a relay on Linux that devices reach directly, not through another web server. |
+| The device's Wi-Fi radio naps while it waits for an answer | Just before an answer can arrive, and until it does, it sends an empty packet every 30 ms. That keeps the radio awake. The first router throws these packets away, so they never use the plane's internet. Direct Mode does this too. |
+
+### When the connection is gone for longer
+
+Satellites leave gaps, laptops sleep and Wi-Fi drops out. SkyMux and the relay keep what was open for 15 minutes. When many people are gone at once and the relay runs out of room, it lets go of some after the first minute.
+
+- **A download** continues where it stopped. Web servers give up on one in which nothing moves, some after a minute, so the relay keeps reading a little of it and saves that for you. Of 21 public download sites, 10 still had the download after 5 silent minutes, and all 21 when it was read that slowly (HTTP/1.1, from a GitHub machine, 2026-12-24). After 15 minutes it was 2 of 20 and 16 of 21. With HTTP/2, which browsers use for most sites, the browser itself limits how far ahead a site may send, so the site may still give up. The [browser extension](read-ahead.md#finish-downloads) covers those. The relay also can't do this for a website that it reaches through another relay.
+- **An upload** continues if the site is still waiting. Many servers wait only a minute. Nothing can keep them waiting longer, because there is nothing new to send them.
+- **A page or message** that waits for an answer fails after a minute, so that you or the app can try again.
+- **A connection that nobody is using**, such as one an app keeps open for notifications, stays.
 
 There are two kinds of relay connection:
 
 - **WebSocket** (`wss://`), signed in with a token. It looks like ordinary HTTPS on port 443 and works behind any web host.
 - **mTLS**, signed in with certificates you generate. It needs a server where you control the port.
+
+**A relay in several places.** Every trip goes through the relay, so a far one makes good connections slower. [Several relays](../deploy/README.md#several-places) work together. Your device measures the round trip to each and uses the nearest. It measures again when the network changes, when no relay answers, and every ten minutes while in use, because a plane changes the place where its signal comes to the ground. When a website is more than 30 ms from that relay, the relay asks the others to connect too, and the first to reach the website carries the connection.
+
+### Sites that turn the relay away
+
+Some sites refuse or test visitors who come from a data centre, which is where a relay runs. SkyMux doesn't hide that it is a relay and doesn't answer such tests for you. Instead you can open a site without the relay: in the menu of the Android browser, under "Sites without Boost" in Android's settings, or with `skymux connect --without-relay example.com`. The choice covers the site and its subdomains, in every app that SkyMux carries.
+
+That site then sees your own address, and the Wi-Fi's owner sees its name, as without SkyMux. It gets none of the relay's speed. Other sites that the page loads things from still go through the relay, so a test that another site runs may go on failing. Express pages, saved pages and the edge proxy always use the relay.
+
+SkyMux never adds a site by itself. The Mac and iPhone apps have no such list yet.
 
 ## Direct Mode
 
@@ -52,12 +74,15 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 ## What the relay can see
 
 - Website encryption runs from your browser to the site. The relay passes the encrypted data along and does not decrypt it.
+- With relays in several places, the ones that are asked to reach a site see its name too. All of them share their keys, so run all of them yourself.
 - The relay does see each site's name and port, the timing and the amount of data. With default settings it does not log them.
 - By default it connects only to port 443 on public addresses. It refuses private networks, loopback and cloud metadata addresses.
 
 **Edge mode is the exception.** An optional faster path (`--accel-listen` on the client, `--allow-edge-tls` on the relay) has the relay fetch pages itself, so the relay can read those requests and replies. It is off by default. `--allow-edge-tls` also lifts the port limit, lets the relay remember site addresses for 60 seconds, and allows logging of addresses. Use it only on a relay you run yourself.
 
-**Express pages are the other exception**: pages you open or save that way and, if you turn on packing, pages SkyMux picks by the rules you allow. See below.
+**Express pages are the other exception**: pages you open or save that way and, if you turn on packing or loading the next pages, pages SkyMux picks by the rules you allow. See below.
+
+**[Answers](answers.md) are the third exception**, off by default: the relay reads the questions you ask that way, and so does the AI company that answers them.
 
 ## Express pages
 
@@ -65,20 +90,42 @@ A normal page needs many round trips and hundreds of files, and each one crosses
 
 [Saved pages](#save-pages-for-the-flight) and [sealed Express](sealed-express.md) carry every picture inside the page instead: a saved page must work offline, and what a browser asks for would tell whoever counts bytes more about the page.
 
-Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address. Links inside an Express page open in Express too, and every page has a link to the full one. The relay must run with `--express-pages`, which is off by default.
+Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address. Links inside an Express page open in Express too, and every page has a link to the full one. The relay must offer it: the SkyMux server does, and so does a relay set up with [the install script](../deploy/README.md) on a server with 1 GB of memory. One that you start yourself needs `--express-pages`.
 
-- The relay can read the pages you open, save or [let SkyMux pack](#pack-before-a-flight) this way, and nothing else. It gets the address, your browser's name and your languages. It never gets cookies, so you see the page as if signed out.
+- The relay can read the pages you open, save, or let SkyMux [pack](#pack-before-a-flight) or [load while you read](#load-the-next-pages-while-you-read) this way, and nothing else. It gets the address, your browser's name and your languages. It never gets cookies, so you see the page as if signed out.
 - An address that may hold a secret, such as a password reset link, opens directly and the relay never sees it. SkyMux recognizes these by field names and by long random text in the address, so it can miss one. Don't open private links in Express.
 - If the local proxy has a password, as it does with `--lan-share`, Express pages do not open.
 - Scripts never run on your device. If a page shows little without them, the relay can run them first and send you the result. That needs a browser on the relay: see [Self-hosting](self-hosting.md#pages-that-need-scripts). Without one, such a page opens directly.
 - You can search a site from its Express page, in the box under the bar. Many sites whose own box needs scripts get one too. The relay can read what you search for, as it can read the answer. Something that looks like an email address or a card number goes straight to the site instead, encrypted.
 - Other forms do nothing here, and each says so. That covers signing in, paying, and any form that asks for a password, an email address or a phone number. A page that is mainly for signing in opens directly. SkyMux recognizes these by names, so think before you type something private into a search.
-- Expect to read, not to use an app. Video and anything that needs you to sign in work only on the full page.
+- Expect to read, not to use an app. Anything that needs you to sign in works only on the full page. So does video, unless the relay has [a video encoder](#videos).
 - The relay keeps a page in memory while it is being sent and for 30 seconds after, so that a dropped connection can pick up where it stopped. It does not log the address, and writes no page to disk. A browser on the relay uses a temporary folder of its own, which is deleted with it a few seconds later.
+
+### Videos
+
+This is a test version, and off unless [the relay has an encoder](self-hosting.md#videos-in-express). Express pages then show **Play video** where the page has one. The relay loads the video, shrinks it while you watch, and sends at most about 180 kbps, which fits a link of 0.36 Mbps.
+
+- The copy is 640 pixels wide at 15 pictures a second. You can follow a talk or a news clip, but small text and fine detail can be wrong or missing. The player always has a link to the original.
+- The site gets no request until you press **Play video**. The relay then sees which video you watch, and keeps no copy.
+- It works for videos that a page names as a file, such as an MP4. YouTube, live video and most players that load in pieces work only on the full page.
+- You can't jump ahead of what has loaded.
+- Chrome, Edge, Firefox and the Android app's browser can play it. Safari needs a recent device.
 
 A [test version](sealed-express.md) loads these pages inside a sealed part of a server, where not even its owner can read them.
 
 The next page of a site usually repeats much of the last one. SkyMux remembers pieces of recent Express pages for up to an hour, in memory only, and tells the relay which of them it has, as short fingerprints. The relay skips those and keeps nothing itself. This is off for [sealed Express](sealed-express.md), where a smaller page would show that someone had been on the site before.
+
+### Load the next pages while you read
+
+Over a satellite, a tap waits at least half a second for the page to come down. On a computer, SkyMux can load the pages you are likely to open next while you still read. It is off until you turn on **Load the next pages while I read** on the Express page.
+
+- **What it loads:** up to 6 pages that the one you are on links to, from the same site only, by the same rules as [packing](#pack-before-a-flight). Opening a page stops what still loads for the last one.
+- **Who sees it:** the relay can read these pages, and the site sees them loaded, whether or not you open them.
+- **What it brings:** on recordings of real plane Wi-Fi, 47 of 84 stories picked from the front pages of 15 news sites opened at once after ten seconds of reading. The others took about 1.2 seconds, as before.
+- **What it costs:** more data: 1.4 MB instead of 0.6 MB for a front page and one story in that test. SkyMux waits on an iPhone's hotspot, and while it adds mobile data to weak Wi-Fi, unless you allow **Use a phone's mobile data too**. Other hotspots look like Wi-Fi.
+- **What is kept:** up to 16 MB, in memory only. After five minutes a tap loads the page again. Pages load signed out, like every Express page.
+
+This is off for [sealed Express](sealed-express.md), where the sizes of those pages would say something about the one you read.
 
 ### Save pages for the flight
 
@@ -91,6 +138,15 @@ On good Wi-Fi before you board, tap **Save for the flight** on an Express page, 
 - **Limits:** 100 pages, at most 4 MB each to download. The oldest is never removed for you.
 - **Load it later:** when a page can't load, you can ask for it. SkyMux loads it as soon as there is a connection and keeps it on your device. It stops trying after two weeks.
 - **Load it when I'm online:** the Android app's browser offers this when a page or search can't open for lack of a connection. SkyMux loads it once there is one, also when the app is closed, and sends one notification that opens the page without turning SkyMux on. Only addresses that show something are taken: nothing sent with an order or a sign-up form, no address that may hold a secret, an email address or a card number, and none that says it does something, such as unsubscribe. The relay loads the page without your sign-ins and can read it. It waits for Wi-Fi, or uses mobile data if you allow it, never while roaming. What waits, and a way to cancel it, is under **Express pages** and in the browser's menu. Pages loaded this way go after a week. You can turn it on for every page that fails while you are offline; that is off by default.
+
+### Send saved pages to a device nearby
+
+A page you saved on one device can go to another without using the plane's Wi-Fi again: from your laptop to your phone, or to the person next to you. Press **Send** on the local page of a computer, or **Send to another device** in the phone apps, and pick AirDrop, Quick Share, a cable or anything else that moves a file. The other device opens the file in SkyMux, or adds it with **Add pages**.
+
+- **What is in the file:** the pages, their addresses and when each was saved. Not why it was saved, and never the pages that SkyMux packed by itself unless you send one of them on purpose, because those show which sites you open often. Whoever gets the file can read all of it.
+- **Changed pages:** the sender could have changed a page, so SkyMux does not trust it. When you open one, the relay loads the same page itself and sends only what differs from your copy, as short references for the rest. You see the relay's version. Without a connection, SkyMux says that nobody has checked the page, and opens it only if you ask. Forms in an unchecked page do not work.
+- **Nothing is found or offered by itself:** SkyMux does not look for devices nearby and does not answer them. It shares pages, never an internet connection, so it does not extend a Wi-Fi pass to a second device.
+- **Your own copy wins:** a page that you have already is left as it is. A file holds up to 64 MB, and a device keeps up to 50 pages that nobody has checked yet.
 
 ### Pack before a flight
 
@@ -107,6 +163,8 @@ Packed pages have their own limit of 100 pages and about 50 MB. When it is reach
 ## Read ahead
 
 An optional [extension for Chrome and Edge](read-ahead.md), and the browser inside the Android app, load the page you are likely to open next while you read. The browser loads it through SkyMux with its encryption intact, so the relay learns the same as for any visit: the site's name and the amount of data.
+
+On a slow connection the extension also shows a page's headings and paragraphs before its styles and scripts have arrived. It takes them from the reply the browser is receiving anyway, so nobody learns anything more.
 
 ## What is stored on your device
 
