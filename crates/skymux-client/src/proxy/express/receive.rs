@@ -67,6 +67,15 @@ impl ExpressRoute {
         })
     }
 
+    /// Whether SkyMux adds a second network, such as mobile data, to the Wi-Fi now.
+    pub(super) fn uses_extra_network(&self) -> bool {
+        match self {
+            Self::Relay(pool) | Self::SealedIfOffered(pool, _) => pool.uses_extra_network(),
+            // Loads nothing ahead.
+            Self::Sealed(_) => false,
+        }
+    }
+
     async fn load(&self, request: &ExpressRequest) -> Result<PageStream, SealedError> {
         let pool = match self {
             Self::Relay(pool) => pool,

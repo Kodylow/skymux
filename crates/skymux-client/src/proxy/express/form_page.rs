@@ -169,3 +169,17 @@ pub(super) fn describe_received(received: ReceivedPages) -> String {
     }
     text
 }
+
+/// Before saving from a link, which another site could have made.
+pub(super) fn ask_to_save(typed: &str, is_sealed: bool) -> String {
+    FormPage {
+        status: "200 OK",
+        title: "Save this page for the flight?",
+        message: "It will open at once, even without Wi-Fi. This device keeps the copy.",
+        typed,
+        can_save: true,
+        is_sealed,
+        ..FormPage::default()
+    }
+    .render()
+}

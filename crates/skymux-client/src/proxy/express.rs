@@ -9,9 +9,11 @@
 //! be asked for, and loads once there is a connection.
 
 mod address;
+mod ahead;
 mod ask;
 mod find;
 mod form_page;
+mod links;
 mod pack_page;
 mod page;
 mod pictures;
@@ -26,15 +28,18 @@ use crate::pack_list::{pack_status, public_site, remove_packed, remove_page, Bro
 use crate::questions::Questions;
 use crate::saved::{PageKind, SavedPage, SavedPages, StoredPiece};
 use address::{read_address, relay_address, Address};
+pub(crate) use ahead::NextPages;
+use ahead::{Reader, Turn};
 use anyhow::Result;
 use ask::QuestionPages;
 use form_page::{
-    describe_received, find_field, open_button, receive_section, saved_list, search_button,
-    FormPage,
+    ask_to_save, describe_received, find_field, open_button, receive_section, saved_list,
+    search_button, FormPage,
 };
-use pack_page::{later_list, pack_section, read_choices};
+pub(crate) use links::{story_links, take_turns};
+use pack_page::{later_list, pack_section, read_choices, saved_choices};
 use page::{live_bar, local_link, notice, page_head, post_button, saved_bar, send_stored};
-use page::{unchecked_head, KnownPieces, Output, PageWriter};
+use page::{redirect, unchecked_head, KnownPieces, Output, PageWriter};
 pub(crate) use pictures::Pictures;
 pub(crate) use receive::ExpressRoute;
 use receive::{receive_page, serve_picture};
@@ -124,10 +129,6 @@ fn full_page_button(url: &Url) -> String {
     open_button(url.as_str(), "Open the full page")
 }
 
-fn redirect(to: &Url) -> String {
-    format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-}
-
 /// What answers requests for the local proxy's own address.
 #[derive(Clone, Default)]
 pub(crate) struct LocalPages {
@@ -137,6 +138,7 @@ pub(crate) struct LocalPages {
     /// Kept where the saved pages are.
     pub(crate) questions: Option<Questions>,
     pub(crate) recent: RecentPages,
+    pub(crate) next: NextPages,
     pub(crate) pictures: Arc<Pictures>,
     pub(crate) videos: Arc<Videos>,
     /// Told when there may be something new to load.
@@ -526,12 +528,8 @@ impl LocalPages {
                 let choices = read_choices(|name| find_field(form, name).is_some());
                 self.change_list(saved, browser, move |list| list.choose(choices))
                     .await?;
-                let message = if choices.is_on {
-                    "SkyMux packs whenever the connection is good and it is on."
-                } else {
-                    "SkyMux no longer packs by itself. Pages it packed stay until you remove them."
-                };
-                self.home("Choices saved", message).await
+                self.next.clear();
+                self.home("Choices saved", saved_choices(choices)).await
             }
             ("/receive", _) if saved.is_listed() => {
                 let Some(file) = file_in_form(form).map(<[u8]>::to_vec) else {
@@ -578,6 +576,7 @@ impl LocalPages {
             Address::Express(url) => url,
         };
         let browser = browser(headers);
+        let turn = self.next.turn();
         if let Some(saved) = &self.saved {
             if let Err(e) = self.note_visit(saved, &url, &browser).await {
                 tracing::debug!(error = %e, "a visit was not counted");
@@ -593,8 +592,10 @@ impl LocalPages {
             }
             if let Some(copy) = copy {
                 let head = page_head(header(headers, "host"));
+                let page = copy.1.clone();
                 self.open_saved(local, head, saved, &url, copy, &browser)
                     .await?;
+                self.load_next(turn, &url, &browser, page);
                 return Ok(None);
             }
         }
@@ -617,12 +618,18 @@ impl LocalPages {
             return Ok(Some(page.render()));
         };
         let bar = live_bar(&url, self.saved.is_some());
+        let address = relay_address(&url);
+        let head = page_head(header(headers, "host"));
+        if let Some(page) = self.next.get(&address, &browser) {
+            send_stored(local, head, &page, &bar).await?;
+            self.load_next(turn, &url, &browser, page.to_vec());
+            return Ok(None);
+        }
         // A sealed server's own operator sees sizes, which would show who has been on a site before.
         let recent = (!route.is_sealed()).then_some(&self.recent);
         let site = url.host_str().unwrap_or("");
         let had = recent.map_or(Vec::new(), |recent| recent.of(site));
         let known = KnownPieces::of(&had);
-        let head = page_head(header(headers, "host"));
         let output = Output::Browser {
             local,
             head,
@@ -631,10 +638,14 @@ impl LocalPages {
             seen: Vec::new(),
         };
         let mut page = PageWriter::new(output, known)?;
-        let address = relay_address(&url);
         let received = receive_page(&mut page, route, &address, &browser, GIVE_UP).await;
+        let seen = page.into_seen();
+        if matches!(received, Ok(None)) {
+            let page = seen.iter().cloned().map(Some).collect();
+            self.load_next(turn, &url, &browser, page);
+        }
         if let Some(recent) = recent {
-            recent.add(site, page.into_seen());
+            recent.add(site, seen);
         }
         Ok(received?.as_ref().map(|reply| match reply {
             ExpressReply::OpenOriginal { url: to } => {
@@ -654,6 +665,19 @@ impl LocalPages {
                 page.render()
             }
         }))
+    }
+
+    /// Load what the reader may open next, if they chose that.
+    fn load_next(&self, turn: Turn, url: &Url, browser: &Browser, page: Vec<StoredPiece>) {
+        if let (Some(route), Some(saved)) = (&self.route, &self.saved) {
+            let reader = Reader {
+                route: route.clone(),
+                saved: saved.clone(),
+                recent: self.recent.clone(),
+                browser: browser.clone(),
+            };
+            self.next.load_after(turn, reader, relay_address(url), page);
+        }
     }
 
     /// Show the saved copy at once. Then load what changed, and say under the page how that went.
@@ -683,20 +707,6 @@ impl LocalPages {
         sent?;
         Ok(local.write_all(text.as_bytes()).await?)
     }
-}
-
-/// Before saving from a link, which another site could have made.
-fn ask_to_save(typed: &str, is_sealed: bool) -> String {
-    FormPage {
-        status: "200 OK",
-        title: "Save this page for the flight?",
-        message: "It will open at once, even without Wi-Fi. This device keeps the copy.",
-        typed,
-        can_save: true,
-        is_sealed,
-        ..FormPage::default()
-    }
-    .render()
 }
 
 #[cfg(test)]
