@@ -154,7 +154,7 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
         let key = resolve_secret_value(None, args.sister_key_file.clone(), "sister-key")?;
         config.sister_key = key.map(|key| SisterKey::new(key, &token)).transpose()?;
         (listen, {
-            let service = Service::from_env(&token);
+            let service = Service::from_env(&token, config.has_visitors());
             run_ws_relay(prepare_express(config).await, token, service).await
         })
     };

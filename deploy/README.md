@@ -16,7 +16,7 @@ curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.
 
 ## Express pages
 
-With Express, the relay loads a page on the ground and sends one small version of it. You choose it one page at a time, and the relay can read those pages and no others. A new relay offers it if the server has 1 GB of memory. To leave it out, add `--no-express`:
+With Express, the relay loads a page on the ground and sends one small version of it. You choose it one page at a time, and the relay can read those pages. On a computer it also loads the text of up to 12 pages that each one links to, unless the reader turns that off, and it can read those too. It can read no others. A new relay offers it if the server has 1 GB of memory. To leave it out, add `--no-express`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.sh | sudo sh -s -- --no-express

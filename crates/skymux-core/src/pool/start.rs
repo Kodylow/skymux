@@ -15,6 +15,7 @@ use tokio::time::Instant;
 
 use crate::activity::{Activity, Demand};
 use crate::config::{is_ws_url, validate_ws_transport_security, PoolConfig};
+use crate::pages::PageCount;
 use crate::stream::StreamTable;
 
 use super::addrs::Relay;
@@ -88,6 +89,7 @@ impl CarrierPool {
             carriers: Arc::new(RwLock::new(HashMap::new())),
             rr: AtomicU64::new(0),
             total_streams_opened: AtomicU64::new(0),
+            pages: PageCount::default(),
             blackhole_evictions: Arc::new(AtomicU64::new(0)),
             hedged_failovers: Arc::new(AtomicU64::new(0)),
             edge_requests: AtomicU64::new(0),
@@ -110,6 +112,7 @@ impl CarrierPool {
             ports_learned: Notify::new(),
             carriers_changed: Notify::new(),
             redial: watch::Sender::new(0),
+            dials: AtomicU32::new(0),
             network_epoch: watch::Sender::new(0),
             heartbeat_wake: Notify::new(),
             stalled,

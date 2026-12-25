@@ -15,7 +15,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// unauthenticated peer hold a connection slot for hours by sending a byte at a time.
 const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 const CHUNK_BYTES: usize = 64 * 1024;
-const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct HttpRequest {
     /// The client's address, behind any trusted proxy.
@@ -24,6 +24,8 @@ pub struct HttpRequest {
     pub method: String,
     /// Without the query.
     pub path: String,
+    /// What follows the `?`, or an empty string.
+    pub query: String,
     /// Names are lower case.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
@@ -61,7 +63,8 @@ impl HttpRequest {
         };
         let (method, target) = head.request()?;
         let method = method.to_ascii_uppercase();
-        let path = target.split('?').next()?.to_string();
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let (path, query) = (path.to_string(), query.to_string());
         let headers: Vec<(String, String)> = head
             .headers()
             .map(|(k, v)| (k.to_ascii_lowercase(), v.to_string()))
@@ -84,6 +87,7 @@ impl HttpRequest {
             peer,
             method,
             path,
+            query,
             headers,
             body,
         })
@@ -140,7 +144,7 @@ impl HttpResponse {
     /// A failed write means the client left, so there is nobody to tell.
     pub(crate) async fn write(self, tcp: &mut TcpStream, is_head: bool) {
         let csp = if self.content_type.starts_with("text/html") {
-            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         } else {
             "default-src 'none'; frame-ancestors 'none'"
         };

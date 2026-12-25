@@ -376,6 +376,16 @@ pub(crate) struct RelayArgs {
         requires = "express_pages"
     )]
     pub(crate) express_video_encoder: Option<PathBuf>,
+    /// Pages that anyone may read on this relay's website in a day (UTC), at /read, without
+    /// SkyMux or a pass. One address gets at most a quarter. Needs --express-pages; 0 is off
+    #[arg(
+        long,
+        env = "SKYMUX_VISITOR_PAGES_PER_DAY",
+        help_heading = "Access",
+        value_name = "COUNT",
+        default_value_t = 0
+    )]
+    pub(crate) visitor_pages_per_day: u32,
     /// UDP address to carry calls on, such as 0.0.0.0:8446. Open that port in the firewall too
     #[arg(
         long,

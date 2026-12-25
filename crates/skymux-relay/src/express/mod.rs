@@ -7,6 +7,7 @@
 //! Each page is built once into memory by a task of its own, and streams read from there. A client
 //! whose stream broke off reads on from where it was.
 
+mod ahead;
 mod answers;
 #[cfg_attr(not(target_os = "linux"), path = "no_browser.rs")]
 mod browser;
@@ -31,6 +32,7 @@ mod sources;
 mod tests;
 mod text_length;
 mod videos;
+mod website;
 
 use crate::config::RelayConfig;
 use crate::edge::OriginFetcher;
@@ -42,13 +44,13 @@ pub(crate) use reply::Answer;
 use reply::{send_reply, too_busy};
 use sink::{PageSink, PageState, MAX_UNREAD};
 use skymux_proto::express::{ExpressReply, ExpressRequest, DOCUMENT};
+use skymux_proto::Purpose;
 use skymux_proto::{Frame, MAX_CHUNK_LEN};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::watch;
 
-const BUILD_DEADLINE: Duration = Duration::from_secs(20);
 /// Ends a page whose reader has stopped reading. A whole page needs under a third of this at
 /// 0.36 Mbps.
 const MAX_PAGE_LIFETIME: Duration = Duration::from_secs(5 * 60);
@@ -56,6 +58,9 @@ const MAX_PAGE_LIFETIME: Duration = Duration::from_secs(5 * 60);
 const MAX_PAGES: usize = 32;
 /// Pages one person can have in progress, so that nobody can take them all.
 const MAX_PAGES_PER_OWNER: usize = 4;
+/// The same for all visitors of the website together, which leaves most places to people with a
+/// device or a pass.
+const MAX_PAGES_OF_VISITORS: usize = 12;
 
 type PageId = [u8; 16];
 
@@ -102,6 +107,7 @@ fn open_page(
     req: ExpressRequest,
     origin: OriginFetcher,
     owner: Owner,
+    home: Option<String>,
 ) -> Result<(Arc<PageSink>, watch::Receiver<PageState>), ExpressReply> {
     let id = req.page_id;
     let mut pages = pages();
@@ -113,7 +119,14 @@ fn open_page(
             reason: "The SkyMux server no longer has the rest of this page.".to_string(),
         });
     }
-    if !make_room(&mut pages, MAX_PAGES_PER_OWNER, |p| p.owner == owner) {
+    let most = match owner {
+        Owner::Visitors => MAX_PAGES_OF_VISITORS,
+        _ => MAX_PAGES_PER_OWNER,
+    };
+    if !make_room(&mut pages, most, |p| p.owner == owner) {
+        if owner == Owner::Visitors {
+            return Err(too_busy());
+        }
         return Err(ExpressReply::Failed {
             reason: "Several pages are already loading. Try again when one is done.".to_string(),
         });
@@ -124,12 +137,21 @@ fn open_page(
     let (sink, rx) = PageSink::new(owner);
     let sink = Arc::new(sink);
     let opened = sink.clone();
+    let is_ahead = !req.ahead.is_empty();
     pages.insert(id, sink.clone());
     drop(pages);
     tokio::spawn(async move {
         let building = async {
-            let built =
-                tokio::time::timeout(BUILD_DEADLINE, build::build(req, origin, &sink)).await;
+            if is_ahead {
+                ahead::build(req, origin, &sink).await;
+                sink.page.send_modify(|page| page.done = true);
+                return std::future::pending::<()>().await;
+            }
+            let built = tokio::time::timeout(
+                build::BUILD_DEADLINE,
+                build::build(req, origin, &sink, home),
+            )
+            .await;
             // The pictures go at the pace of the link, however slow.
             let built = match built {
                 Ok(Ok(Some(pictures))) => {
@@ -154,7 +176,7 @@ fn open_page(
         };
         tokio::select! {
             () = building => {}
-            () = sink.abandoned() => {}
+            () = sink.abandoned(is_ahead) => {}
             // Already out of the map, where a new page may have taken this one's id.
             () = sink.evicted.notified() => return,
             () = tokio::time::sleep(MAX_PAGE_LIFETIME) => {}
@@ -166,16 +188,27 @@ fn open_page(
 
 /// Answers one request for a page, or for the rest of one. Fails if the document broke off. The
 /// client hears why when it asks for the rest.
+///
+/// `home` is where links and searches go for a reader who has no client: an address on this relay.
 pub(crate) async fn answer(
     mut out: impl Answer,
     request: ExpressRequest,
     origin: OriginFetcher,
     owner: Owner,
+    home: Option<String>,
 ) -> Result<()> {
     let offset = request.offset;
-    match open_page(request, origin, owner) {
+    match open_page(request, origin, owner, home) {
         Ok((sink, page)) => send_page(&mut out, &sink, page, offset).await,
         Err(reply) => send_reply(&mut out, &reply).await,
+    }
+}
+
+/// What the stream with this request is for.
+pub(crate) fn purpose(request: &[u8]) -> Purpose {
+    match serde_json::from_slice::<ExpressRequest>(request) {
+        Ok(request) if !request.ahead.is_empty() => Purpose::Background,
+        _ => Purpose::Ordinary,
     }
 }
 
@@ -189,7 +222,8 @@ pub(crate) async fn serve(
     let mut out = &stream.send;
     let request = serde_json::from_slice::<ExpressRequest>(&request);
     let plays = matches!(&request, Ok(request) if request.plays_video);
-    if !plays {
+    let is_ahead = matches!(&request, Ok(request) if !request.ahead.is_empty());
+    if !plays && !is_ahead {
         stream.send.mark_as_page();
     }
     let sent = if !origin.config.express_pages {
@@ -204,7 +238,7 @@ pub(crate) async fn serve(
         } else if plays {
             player::play(out, request, origin, owner).await
         } else {
-            answer(out, request, origin, owner).await
+            answer(out, request, origin, owner, None).await
         }
     } else {
         let reason = "The SkyMux server could not read the request.".to_string();

@@ -21,15 +21,26 @@ Chrome will say the extension can read your data on all websites. It needs that 
 
 ## What it loads
 
-- At most 2 pages at a time, and only from the site you are on.
+- At most 2 whole pages at a time, and only from the site you are on.
 - A "next page" link or the largest headline on the screen. Pointing at a link for a moment loads that one instead.
 - Only once this page has finished and the connection has gone quiet. A download or a video makes it wait.
 - Not while SkyMux [adds mobile data](two-networks.md) to weak Wi-Fi, because a wrong guess would cost some of it. Pointing at a link still works.
+- Not again on a site that refused it twice in a row, until you restart the browser. Some sites answer only real clicks.
 - Not again on a site where 4 pages in a row went by with no right guess, until you restart the browser. Pointing at a link still works.
+
+### The words of more pages
+
+On a slow connection, where a round trip takes 200 ms or more, the extension also loads only the words of up to 12 pages that the links on your screen lead to, and of up to 36 as you scroll. That is each page itself, without its pictures, styles and scripts. When you open one, [Words first](#words-first) shows its text right away while the rest loads, so a guess needn't be the best one to help.
+
+- It follows the same rules as above: only this site, never links that look like they do something, not over mobile data that SkyMux added, and not where guesses keep being wrong.
+- It starts once the page has loaded and the connection is quiet, or 6 seconds later, because some pages never go quiet.
+- Not on pages where you seem to be signed in: ones that offer to sign out, or link to your account without offering to sign in. There, opening a page can mark a message as read. Some sites hide all that until you open a menu, and then the extension can't tell. So it never does this for messages, inboxes, mail, notifications and chats.
+- The browser keeps them for 5 minutes.
+- It is off while **Read ahead** or **Words first on slow Wi-Fi** is off.
 
 ## Open a page in Express
 
-With Boost on, the extension has a button that opens the page you are on [in Express](how-it-works.md#express-pages): the relay loads it on the ground and sends one small copy. **The relay can read that page**, so it is never done for you, and don't use it for private links. The button is there while SkyMux goes through a relay.
+With Boost on, the extension has a button that opens the page you are on [in Express](how-it-works.md#express-pages): the relay loads it on the ground and sends one small copy. **The relay can read that page** and up to 12 that it links to, which it [loads while you read](how-it-works.md#load-the-next-pages-while-you-read). So it is never done for you, and don't use it for private links. The button is there while SkyMux goes through a relay.
 
 ## Videos wait for you
 
@@ -39,7 +50,7 @@ Sites see a browser that doesn't allow videos to start by themselves. One that l
 
 ## What it leaves alone
 
-Opening some links changes something, so these are never loaded early: sign-in and sign-out, carts and payment, deleting, voting, subscribing, confirmation links, downloads, and links with a one-time code. Pages with a password or card field are skipped entirely.
+Opening some links changes something, so these are never loaded early: sign-in and sign-out, carts and payment, deleting, voting, subscribing, confirmation links, restarting or stopping something, downloads, and links with a one-time code. Nothing is loaded early from devices at home, such as a router or a printer. Pages with a password or card field are skipped entirely.
 
 This goes by the words in the address and on the link, mostly in English with some other European languages. A badly built site could still have a link that acts when it is loaded and doesn't look like it. If a site misbehaves, open the extension and turn it off for that site.
 
@@ -55,7 +66,7 @@ When a download breaks off because the connection was lost, the extension waits 
 
 ## What it costs
 
-A wrong guess costs that page's data, up to about 8 MB for one page. The extension shows how much it has used today, how many pages it loaded and how many of those you opened. If your Wi-Fi plan is limited by data, turn it off.
+A wrong guess costs that page's data, up to about 8 MB for one page. The words of 12 pages are usually well under 1 MB together, and the extension stops at about 3 MB. The extension shows how much it has used today, how many pages it loaded and how many of those you opened. If your Wi-Fi plan is limited by data, turn it off.
 
 Websites see a visit when a page is loaded early, even if you never open it. The request is marked as early, and good analytics tools leave it out.
 

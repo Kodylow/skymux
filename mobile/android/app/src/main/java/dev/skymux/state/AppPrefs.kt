@@ -20,6 +20,11 @@ internal class AppPrefs(context: Context) {
         get() = prefs.getBoolean("express_notice_accepted", false)
         set(value) = prefs.edit().putBoolean("express_notice_accepted", value).apply()
 
+    /** Keep every page that doesn't open for lack of a connection, without a tap each time. */
+    var keepsFailedPages: Boolean
+        get() = prefs.getBoolean("keeps_failed_pages", false)
+        set(value) = prefs.edit().putBoolean("keeps_failed_pages", value).apply()
+
     /** Whether this phone may try settings and share how they did, or null until the person chose. */
     var shareLearning: Boolean?
         get() = if (prefs.contains("share_learning")) prefs.getBoolean("share_learning", false) else null

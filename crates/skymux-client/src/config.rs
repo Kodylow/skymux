@@ -57,6 +57,9 @@ pub struct ClientListenConfig {
     pub express_loader: ExpressLoader,
     /// More certificate authorities to trust for package registries, for tests.
     pub packages_trust: Option<RootCertStore>,
+    /// How many files this program may open, if it runs nothing but SkyMux. Sets how many app
+    /// connections it takes at once. `None` inside someone's app, which needs files of its own.
+    pub open_files: Option<u64>,
     /// Optional username/password credentials protecting SOCKS5 (RFC 1929), HTTP CONNECT,
     /// and 1-RTT Edge proxy listeners. Required whenever any proxy listener binds to a
     /// non-loopback address.
@@ -113,6 +116,7 @@ impl Default for ClientListenConfig {
             learning: LearningConfig::default(),
             express_loader: ExpressLoader::default(),
             packages_trust: None,
+            open_files: None,
             proxy_auth: None,
             lan_share: false,
             lan_share_ips_override: None,

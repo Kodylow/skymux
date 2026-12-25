@@ -5,7 +5,10 @@ use skymux_client::{ClientListenConfig, Engine, Mode};
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::net::TcpListener;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::{timeout, Instant};
 
 fn on_free_ports() -> ClientListenConfig {
     ClientListenConfig {
@@ -105,4 +108,49 @@ async fn the_edge_proxy_needs_a_relay() {
     };
     let err = Engine::start(direct(), cfg).await.err().unwrap();
     assert!(err.to_string().contains("needs a relay"), "{err}");
+}
+
+/// What the proxy at `addr` answers to `request` before it closes the connection.
+async fn ask(addr: SocketAddr, request: &[u8]) -> Vec<u8> {
+    let mut app = TcpStream::connect(addr).await.unwrap();
+    app.write_all(request).await.unwrap();
+    let mut answer = Vec::new();
+    let read = timeout(Duration::from_secs(5), app.read_to_end(&mut answer));
+    read.await.expect("the app was left waiting").unwrap();
+    answer
+}
+
+#[tokio::test]
+async fn a_full_proxy_says_so_at_once_and_recovers() {
+    let cfg = ClientListenConfig {
+        // Room for a single connection beside what the dashboard needs.
+        open_files: Some(66),
+        control_listen: Some(free_addr().await.to_string()),
+        ..on_free_ports()
+    };
+    let control = cfg.control_listen.clone().unwrap().parse().unwrap();
+    let engine = Engine::start(direct(), cfg).await.unwrap();
+    let (http, socks) = (engine.proxies().http, engine.proxies().socks);
+    // Direct Mode refuses this device, so a request that got in is answered with 502.
+    let request = b"CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: x\r\n\r\n";
+
+    let first = TcpStream::connect(http).await.unwrap();
+    let refused = ask(http, request).await;
+    assert!(refused.starts_with(b"HTTP/1.1 503 "), "{refused:?}");
+    let refused = ask(
+        socks,
+        b"\x05\x01\x00\x05\x01\x00\x01\x7f\x00\x00\x01\x00\x09",
+    )
+    .await;
+    assert_eq!(refused, [5, 0, 5, 1, 0, 1, 0, 0, 0, 0, 0, 0]);
+    assert!(get(control, "/status").await.contains("direct"));
+
+    drop(first);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ask(http, request).await.starts_with(b"HTTP/1.1 502 ") {
+        assert!(
+            Instant::now() < deadline,
+            "the closed connection still counts"
+        );
+    }
 }

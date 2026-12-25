@@ -15,6 +15,7 @@ use tokio::net::TcpStream;
 pub(crate) const PROXY_AUTH_REQUIRED: &[u8] = b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"SkyMux Proxy\"\r\nContent-Length: 30\r\nConnection: close\r\n\r\nProxy authentication required\n";
 pub(crate) const BAD_GATEWAY: &[u8] =
     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+const FULL: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Type: text/plain\r\nContent-Length: 37\r\nConnection: close\r\n\r\nSkyMux has too many open connections\n";
 const BAD_REQUEST: &[u8] =
     b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const CONNECTED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
@@ -90,6 +91,15 @@ pub(crate) async fn handle_http<R: Route>(
     };
     let conn = dial(&route, &mut client, &request.host, request.port).await?;
     route.plain_http(client, request, conn).await
+}
+
+/// Tell an app that there is no room for its connection.
+pub(crate) async fn refuse_http(app: TcpStream) {
+    let mut app = BufReader::new(app);
+    // Closing with its request unread would reset the connection before it sees the answer.
+    if let Ok(Some(_)) = read_proxy_head(&mut app).await {
+        let _ = app.write_all(FULL).await;
+    }
 }
 
 /// Dial through `route`, telling the app if that fails.

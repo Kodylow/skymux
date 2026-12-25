@@ -7,7 +7,6 @@ use url::Url;
 const MIN_HEADLINE_CHARS: usize = 25;
 /// For languages that put several words into each character.
 const MIN_HEADLINE_BYTES: usize = 45;
-const MAX_PER_PAGE: usize = 12;
 /// Sites name a story's address after its headline or give it a number. Menus lead to short names.
 const MIN_STORY_WORDS: usize = 5;
 const MIN_STORY_DIGITS: usize = 3;
@@ -49,6 +48,8 @@ const ACTIONS: [&str; 16] = [
 const ACTION_KEYS: &str = "
     action act do op cmd command method _method task token _token nonce _wpnonce sig signature key
     code state ticket sid sessionid add-to-cart replytocom";
+/// Longer addresses carry something about the reader's visit, and would make the request too long.
+const MAX_ADDRESS_BYTES: usize = 2048;
 /// How the relay writes a link in an Express page.
 const HREF: &str = "href=\"/page?url=";
 
@@ -81,7 +82,7 @@ fn names_action(part: &str) -> bool {
 }
 
 /// Whether opening `url` may do more than show a page, going by its words.
-fn is_action(url: &Url) -> bool {
+pub(crate) fn is_action(url: &Url) -> bool {
     // A site reads `%6Cike` as `like`. An `&` or a `+` in a path is only a character.
     let path = url.path().replace('&', "%26").replace('+', "%2B");
     let path = url::form_urlencoded::parse(path.as_bytes())
@@ -112,6 +113,12 @@ fn has_number(url: &Url) -> bool {
     let is_number =
         |part: &str| part.bytes().filter(u8::is_ascii_digit).count() >= MIN_STORY_DIGITS;
     url.path().split('/').any(is_number) || url.query_pairs().any(|(_, value)| is_number(&value))
+}
+
+/// What stands before the last part of the path. `None` if that is nothing, where any page can be.
+fn folder(url: &Url) -> Option<String> {
+    let (folder, _) = url.path().trim_end_matches('/').rsplit_once('/')?;
+    (!folder.is_empty()).then(|| format!("{}{folder}", host(url)))
 }
 
 /// The parts of a page that a reader is in, outermost first.
@@ -176,19 +183,23 @@ fn links(html: &str) -> Vec<(Url, String)> {
 
 /// Links in an Express page to stories of the same site, in the order of the page. The relay wrote
 /// `html`, so `accept` must check each address as if someone had typed it. It returns the address
-/// to use, or `None` to pass over the link.
+/// to use, or `None` to pass over the link. Returns at most `most`.
 pub(crate) fn story_links(
     page: &str,
     html: &str,
+    most: usize,
     accept: impl Fn(&str) -> Option<String>,
 ) -> Vec<String> {
     let Ok(page) = Url::parse(page) else {
         return Vec::new();
     };
     let mut seen = HashSet::new();
-    let (mut stories, mut others) = (Vec::new(), Vec::new());
+    let mut found = Vec::new();
     for (mut url, headline) in links(html) {
         if headline.chars().count() < MIN_HEADLINE_CHARS && headline.len() < MIN_HEADLINE_BYTES {
+            continue;
+        }
+        if url.as_str().len() > MAX_ADDRESS_BYTES {
             continue;
         }
         let is_other_page = (url.path(), url.query()) != (page.path(), page.query());
@@ -205,20 +216,22 @@ pub(crate) fn story_links(
         if has_headline {
             url.set_query(None);
         }
-        if seen.insert(url) {
-            let list = if has_headline || has_number {
-                &mut stories
-            } else {
-                &mut others
-            };
-            list.push(address);
+        if seen.insert(url.clone()) {
+            found.push((folder(&url), has_headline || has_number, address));
         }
     }
+    // Next to a story there are more, whatever they are called.
+    let named = found.iter().filter(|(_, is_story, _)| *is_story);
+    let folders: HashSet<_> = named.filter_map(|(folder, ..)| folder.clone()).collect();
+    let is_story = |folder: &Option<String>| folder.as_ref().is_some_and(|f| folders.contains(f));
+    let (mut stories, others): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .partition(|(folder, named, _)| *named || is_story(folder));
     if stories.len() < MIN_STORIES {
-        stories.append(&mut others);
+        stories.extend(others);
     }
-    stories.truncate(MAX_PER_PAGE);
-    stories
+    let addresses = stories.into_iter().map(|(.., address)| address);
+    addresses.take(most).collect()
 }
 
 /// The first of every list, then the second of every list, and so on.
@@ -268,7 +281,7 @@ mod tests {
             (!url.ends_with("/removed")).then(|| url.to_string())
         };
         assert_eq!(
-            story_links("https://www.news.example/front", &html.concat(), accept),
+            story_links("https://www.news.example/front", &html.concat(), 12, accept),
             [
                 "https://www.news.example/a?id=1",
                 "https://news.example/a?id=1",
@@ -300,12 +313,15 @@ mod tests {
             story(903),
         );
         let stories = |html: &str| {
-            let all = story_links("https://news.example/", html, |url| Some(url.to_string()));
+            let all = story_links("https://news.example/", html, 12, |url| {
+                Some(url.to_string())
+            });
             let name = |url: &String| url.rsplit('/').next().unwrap().to_string();
             all.iter().map(name).collect::<Vec<_>>()
         };
         assert_eq!(stories(&html), ["article-903", "partners"]);
 
+        html += &link("https://news.example/world/cmvggevxrdzno", long);
         html += &link(&format!("{slug}?from=top"), long);
         html += &link(&format!("{slug}?from=list"), long);
         html += &format!("</main><footer>{}</footer>{}", story(904), story(905));
@@ -313,6 +329,7 @@ mod tests {
             stories(&html),
             [
                 "article-903",
+                "cmvggevxrdzno",
                 "how-the-storm-closed-airports?from=top",
                 "article-905"
             ]

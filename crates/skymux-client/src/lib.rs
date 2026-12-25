@@ -42,7 +42,9 @@ pub use engine::Engine;
 pub use lan_share::detect_lan_ipv4_candidates;
 pub use learning::{forget_checkups, share_checkup, LearningConfig, Pace};
 pub use mode::{Diagnostics, Mode, Proxies, Status};
-pub use pack_list::{pack_status, remove_page, LaterPage, PackChange, PackChoices, PackStatus};
+pub use pack_list::{
+    pack_status, remove_page, ArrivedPage, LaterPage, PackChange, PackChoices, PackStatus,
+};
 pub use packages::{Installed, PipRequest, Prepared, RUN_HEADER};
 pub use packing::{change_pack_list, pack_once, wants_packing, PackReport};
 pub use probe::{
@@ -52,6 +54,6 @@ pub use probe::{
     run_ab_probe_with_policy_and_deadline, validate_egress_addrs, ParsedProbeUrl, ProbeError,
 };
 pub use proxy::express::{is_page_saved, receive_pages, send_pages, ReceivedPages, SaveError};
-pub use saved::{PageKind, SavedPage, SavedPages};
+pub use saved::{PageCopy, PageKind, SavedPage, SavedPages};
 pub use skymux_core::CallFlow;
 pub use skymux_proto::calls::is_call_server_port;

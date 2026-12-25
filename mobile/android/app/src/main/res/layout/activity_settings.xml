@@ -130,6 +130,14 @@
             app:opensScreen="true" />
 
         <dev.skymux.screens.RowView
+            android:id="@+id/phone_test_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/phone_test"
+            android:summary="@string/phone_test_summary"
+            app:opensScreen="true" />
+
+        <dev.skymux.screens.RowView
             android:id="@+id/shake_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

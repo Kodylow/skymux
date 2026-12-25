@@ -15,9 +15,7 @@ import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import android.os.SystemClock
 import android.util.Log
-import dev.skymux.engine.EngineStatus
 import dev.skymux.engine.SkyMuxBridge
 import dev.skymux.engine.VpnRoutes
 import dev.skymux.engine.VpnState
@@ -26,9 +24,7 @@ import dev.skymux.state.AppLogBuffer
 import dev.skymux.state.AppPrefs
 import dev.skymux.state.CredentialStore
 import dev.skymux.state.EngineConfig
-import dev.skymux.state.LastTrip
 import dev.skymux.state.RealNetwork
-import dev.skymux.state.TripMeter
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
@@ -45,8 +41,8 @@ import org.json.JSONObject
 class SkyMuxVpnService : VpnService() {
     private val worker = Executors.newSingleThreadExecutor()
     private val stopping = AtomicBoolean(false)
-    private val trip = TripMeter()
     private lateinit var mobileData: MobileData
+    private lateinit var trip: TripRecorder
 
     /**
      * Keeps the interface in use open until the next one exists. Otherwise the next one can get the
@@ -104,14 +100,20 @@ class SkyMuxVpnService : VpnService() {
         override fun onLost(network: Network) {
             if (current != network) return
             chooseNames(null)
+            trip.networkLost()
+            KeptWhileOn.networkChanged(this@SkyMuxVpnService, null)
             notifyEngine(SkyMuxBridge.NETWORK_LOST)
         }
 
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
             val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             // Turns true when the cabin login page has been completed.
-            if (validated && !wasValidated) notifyEngine(SkyMuxBridge.DEVICE_WOKE)
+            if (validated && !wasValidated) {
+                trip.networkBack(isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+                notifyEngine(SkyMuxBridge.DEVICE_WOKE)
+            }
             wasValidated = validated
+            KeptWhileOn.networkChanged(this@SkyMuxVpnService, caps)
         }
     }
 
@@ -123,6 +125,7 @@ class SkyMuxVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
+        trip = TripRecorder(this).apply { attach() }
         try {
             // Unless told otherwise, a request leaves out VPNs. Whatever network the phone uses
             // anyway answers this one, so it keeps no other network awake.
@@ -203,7 +206,7 @@ class SkyMuxVpnService : VpnService() {
         }
 
         // Starting again replaces an engine that is already running, and its numbers with it.
-        countTrip()
+        trip.engineStopping()
         mobileData.engineStopping()
 
         val rc = try {
@@ -285,15 +288,11 @@ class SkyMuxVpnService : VpnService() {
             return
         }
 
-        trip.start(SystemClock.elapsedRealtime())
+        trip.engineStarted()
         VpnState.current = VpnState.State.CONNECTED
         VpnState.lastError = null
         // Without a relay, nothing could put the two networks together.
         if (!isDirectMode) mobileData.engineStarted()
-    }
-
-    private fun countTrip() {
-        if (trip.isRunning) trip.add(EngineStatus.parse(SkyMuxBridge.statusJson()))
     }
 
     private fun tunOptions(): String {
@@ -317,9 +316,8 @@ class SkyMuxVpnService : VpnService() {
 
     private fun stopSkyMux(clearError: Boolean) {
         stopping.set(true)
-        countTrip()
+        trip.stop()
         mobileData.engineStopping()
-        trip.finish(SystemClock.elapsedRealtime())?.let { LastTrip(this).save(it) }
         try {
             SkyMuxBridge.stop()
         } catch (t: Throwable) {
@@ -357,6 +355,8 @@ class SkyMuxVpnService : VpnService() {
         }
         unregisterReceiver(screenOnReceiver)
         mobileData.detach()
+        trip.detach()
+        KeptWhileOn.networkChanged(this, null)
         PackJobs.finishLater(this)
         worker.shutdownNow()
         super.onDestroy()

@@ -26,6 +26,22 @@ internal object CabinNetworks {
         NetworkCapabilities.NET_CAPABILITY_VALIDATED,
     ) != null
 
+    /** Whether a network beneath the VPN reaches the internet, as far as Android knows. */
+    fun hasInternet(context: Context): Boolean = hasNetwork(context, NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+
+    /** Whether there is a network at all, such as Wi-Fi that still needs a sign-in. */
+    fun isConnected(context: Context): Boolean = hasNetwork(context, NetworkCapabilities.NET_CAPABILITY_INTERNET)
+
+    private fun hasNetwork(context: Context, capability: Int): Boolean {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val transports = listOf(
+            NetworkCapabilities.TRANSPORT_WIFI,
+            NetworkCapabilities.TRANSPORT_CELLULAR,
+            NetworkCapabilities.TRANSPORT_ETHERNET,
+        )
+        return transports.any { findNetwork(cm, it, capability) != null }
+    }
+
     @Suppress("DEPRECATION") // allNetworks is the only way to look without registering a callback.
     private fun findNetwork(cm: ConnectivityManager, transport: Int, capability: Int): Network? =
         cm.allNetworks.firstOrNull { network ->

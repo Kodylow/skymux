@@ -1,15 +1,22 @@
 name: Android browser
 
-# Runs the browser screen on an emulator against a public website, so only changes to it start this.
+# Runs the browser screen on an emulator against public websites, with and without a connection, so
+# only changes to it start this.
 on:
   pull_request:
     paths:
+      - ".github/batch.txt"
       - "extension/links.js"
       - "extension/words.js"
       - "mobile/android/app/build.gradle.kts"
       - "mobile/android/app/src/androidTest/**"
+      - "mobile/android/app/src/main/java/dev/skymux/background/PackJobs.kt"
+      - "mobile/android/app/src/main/java/dev/skymux/background/PageNotifications.kt"
       - "mobile/android/app/src/main/java/dev/skymux/screens/BrowserActivity.kt"
+      - "mobile/android/app/src/main/java/dev/skymux/screens/SavedPage*.kt"
+      - "mobile/android/app/src/main/java/dev/skymux/state/KeptPages.kt"
       - "mobile/android/app/src/main/java/dev/skymux/state/ReadAhead.kt"
+      - "mobile/android/test-waiting.py"
       - ".github/workflows/android-browser.yml"
   workflow_dispatch:
 
@@ -32,7 +39,7 @@ jobs:
   android-browser:
     name: Browser on an emulator
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,7 +82,8 @@ jobs:
             # wrong graphics code, and Android's display crashes again and again.
             grep -r '^target=' "$ANDROID_AVD_HOME"
             sed -i 's/^target=.*/target=android-37.2/' "$ANDROID_AVD_HOME/skymux.ini"
-            "$ANDROID_HOME/emulator/emulator" -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -partition-size 8192 -gpu swiftshader_indirect -memory 4096 >emulator.log 2>&1 &
+            # android-vpn.yml says why Wi-Fi stays out of netsimd.
+            "$ANDROID_HOME/emulator/emulator" -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -partition-size 8192 -gpu swiftshader_indirect -memory 4096 -feature -WiFiPacketStream >emulator.log 2>&1 &
             sleep 5 && kill -0 $! # Stops here when the emulator can't start.
           }
           (yes || true) | "$tools/sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" >/dev/null
@@ -91,6 +99,7 @@ jobs:
           wait "$kotlin" || { cat ../../kotlin.log; exit 1; }
           "${gradle[@]}" assembleDebug assembleDebugAndroidTest
           cd ../..
+          cargo build -p skymux
           wait "$emulator" || { cat emulator-setup.log emulator.log; exit 1; }
 
       - name: Read a website on the emulator
@@ -103,14 +112,19 @@ jobs:
           adb install mobile/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           adb logcat -c
           # Each in a process of its own, so that neither finds what the other left in the browser.
-          for test in opensThePageItLoadedEarly showsTheWordsBeforeTheRestOfThePage; do
-            adb shell am instrument -w -e class "dev.skymux.screens.BrowserLiveTest#$test" \
+          for test in Browser#opensThePageItLoadedEarly Browser#showsTheWordsBeforeTheRestOfThePage Keep#offersToRepeatASearchButNeverAnOrder; do
+            adb shell am instrument -w -e class "dev.skymux.screens.${test/\#/LiveTest#}" \
               dev.skymux.test/androidx.test.runner.AndroidJUnitRunner | tee -a result.txt
           done
           mkdir -p screenshots
           adb pull /sdcard/Android/data/dev.skymux/files/. screenshots/ || true
           adb logcat -d -s BrowserLiveTest SkyMux AndroidRuntime chromium | tail -200
-          test "$(grep -c '^OK (' result.txt)" = 2
+          test "$(grep -c '^OK (' result.txt)" = 3
+
+      - name: Lose the connection and get it back
+        if: ${{ !cancelled() }}
+        run: |
+          PATH="$ANDROID_HOME/platform-tools:$PATH" python3 -u mobile/android/test-waiting.py target/debug/skymux screenshots
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
