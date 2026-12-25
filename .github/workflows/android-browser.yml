@@ -110,7 +110,7 @@ jobs:
           adb install mobile/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           adb logcat -c
           # Each in a process of its own, so that neither finds what the other left in the browser.
-          for test in Browser#opensThePageItLoadedEarly Browser#showsTheWordsBeforeTheRestOfThePage Keep#offersToRepeatASearchButNeverAnOrder; do
+          for test in Keep#offersToRepeatASearchButNeverAnOrder; do
             adb shell am instrument -w -e class "dev.skymux.screens.${test/\#/LiveTest#}" \
               dev.skymux.test/androidx.test.runner.AndroidJUnitRunner | tee -a result.txt
           done

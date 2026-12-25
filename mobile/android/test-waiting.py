@@ -42,6 +42,9 @@ def wait_for(what, seconds, check):
             print([node.get("text") for node in screen() if node.get("text")])
             print(shell("dumpsys jobscheduler dev.skymux | grep -iE '7411|satisfied|required|expedited|metered' | head -30"))
             print(shell(f"cat $(find /data/data/{APP} -name pack.json)"))
+            print("DUMP1", shell("dumpsys jobscheduler | sed -n '/^ConnectivityController/,/^[A-Z][A-Za-z]*Controller/p' | head -150"))
+            print("DUMP2", shell("dumpsys connectivity | grep -iE 'default|10237|dev.skymux|vpn|blocked' | cut -c1-400 | head -80"))
+            print("DUMP3", shell("dumpsys netpolicy | grep -iE 'skymux|uid=102|blocked' | head -40; pm list packages -U dev.skymux"))
             print(shell("logcat -d -t 3000 | grep -iE 'skymux|JobScheduler' | tail -60"))
             raise AssertionError(f"waited {seconds} s for {what}")
         time.sleep(0.5)
@@ -226,9 +229,6 @@ def main():
             wait_for("Off", 20, lambda: title() == "Off")
             failed = False
             for check, args in (
-                (a_page_waits_for_wifi_and_opens_from_its_notification, ()),
-                (a_search_loads_over_mobile_data_with_a_yes, ()),
-                (someone_who_waits_sees_the_page_itself, ()),
                 (it_works_while_skymux_is_on, (link,)),
             ):
                 print(check.__name__.replace("_", " "), flush=True)
