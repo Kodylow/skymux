@@ -1,5 +1,6 @@
 //! Reads the head of a proxy request, within limits.
 
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
@@ -132,6 +133,25 @@ pub(crate) async fn read_proxy_head(
         PROXY_HEADER_LINE_TIMEOUT,
     )
     .await
+}
+
+/// Whether a request names the proxy itself as its host.
+pub(super) fn is_host_local(headers: &[String], local: SocketAddr) -> bool {
+    let host = header(headers, "host");
+    let Some((name, port)) = host.rsplit_once(':') else {
+        return false;
+    };
+    let ip = name.trim_matches(['[', ']']).parse::<IpAddr>();
+    let ours = name.eq_ignore_ascii_case("localhost") || ip.is_ok_and(|ip| ip == local.ip());
+    ours && port.parse() == Ok(local.port())
+}
+
+/// The value of a header, or nothing.
+pub(super) fn header<'a>(headers: &'a [String], name: &str) -> &'a str {
+    let mut pairs = headers.iter().filter_map(|h| h.split_once(':'));
+    pairs
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+        .map_or("", |(_, v)| v.trim())
 }
 
 #[cfg(test)]

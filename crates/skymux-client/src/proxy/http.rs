@@ -3,7 +3,7 @@
 use crate::auth::ProxyAuth;
 use crate::packages;
 use crate::proxy::express::{self, LocalPages, LocalRequest};
-use crate::proxy::head::read_proxy_head;
+use crate::proxy::head::{is_host_local, read_proxy_head};
 use crate::proxy::request::{parse_host_port, HttpClient, PlainRequest};
 use crate::proxy::route::Route;
 use anyhow::{anyhow, Result};
@@ -21,7 +21,7 @@ const CONNECTED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
 /// Whether npm or pip asks for something, because of `skymux run`.
 fn is_for_packages(target: &str, headers: &[String], local: SocketAddr) -> bool {
-    packages::is_for_packages(target) && express::is_host_local(headers, local)
+    packages::is_for_packages(target) && is_host_local(headers, local)
 }
 
 pub(crate) async fn handle_http<R: Route>(

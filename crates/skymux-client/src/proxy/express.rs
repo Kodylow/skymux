@@ -24,6 +24,7 @@ mod sealed;
 mod send;
 mod watch;
 
+use super::head::{header, is_host_local};
 use crate::pack_list::{pack_status, public_site, remove_packed, remove_page, Browser, PackList};
 use crate::packages::Packages;
 use crate::questions::Questions;
@@ -51,7 +52,7 @@ pub(crate) use save::{read_page_address, save_page};
 use send::{file_in_form, MAX_FILE_BYTES};
 pub use send::{receive_pages, send_pages, ReceivedPages};
 use skymux_proto::express::ExpressReply;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -101,24 +102,6 @@ pub(super) fn is_for_us(target: &str, headers: &[String], local: SocketAddr) -> 
         "/unask",
     ];
     ours.contains(&path) && is_host_local(headers, local)
-}
-
-/// Whether a request names the proxy itself as its host.
-pub(super) fn is_host_local(headers: &[String], local: SocketAddr) -> bool {
-    let host = header(headers, "host");
-    let Some((name, port)) = host.rsplit_once(':') else {
-        return false;
-    };
-    let ip = name.trim_matches(['[', ']']).parse::<IpAddr>();
-    let ours = name.eq_ignore_ascii_case("localhost") || ip.is_ok_and(|ip| ip == local.ip());
-    ours && port.parse() == Ok(local.port())
-}
-
-fn header<'a>(headers: &'a [String], name: &str) -> &'a str {
-    let mut pairs = headers.iter().filter_map(|h| h.split_once(':'));
-    pairs
-        .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
-        .map_or("", |(_, v)| v.trim())
 }
 
 fn browser(headers: &[String]) -> Browser {
