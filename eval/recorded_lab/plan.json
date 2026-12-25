@@ -30,6 +30,7 @@
   "plain",
   "skymux",
   "skymux/d",
+  "skymux/dq",
   "skymux/dg",
   "skymux/do"
  ],
@@ -81,6 +82,9 @@
   },
   "do": {
    "SKV": "do"
+  },
+  "dq": {
+   "SKV": "dq"
   }
  },
  "carriers": {},
@@ -89,6 +93,7 @@
   "": "--always-relay",
   "d": "--always-relay",
   "dg": "--always-relay",
-  "do": "--always-relay"
+  "do": "--always-relay",
+  "dq": "--always-relay"
  }
 }

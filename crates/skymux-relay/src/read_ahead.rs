@@ -27,7 +27,7 @@ const ROUND: Duration = Duration::from_millis(100);
 
 /// Connects to a site for a [`ReadAhead`]. The size can't be small unless it was from the start.
 pub(crate) async fn connect(site: SocketAddr) -> io::Result<TcpStream> {
-    connect_holding_back(site, LEAST).await
+    connect_holding_back(site, least()).await
 }
 
 /// Sizes the receive buffer of one connection to a site to twice what the link takes in one round
@@ -124,10 +124,23 @@ pub(crate) fn lab_state(target: &TcpStream) -> String {
     format!("{size} {waiting} {:?}", min_round_trip(target))
 }
 
+fn least() -> usize {
+    if skymux_proto::trace::on('q') {
+        6 * 1024
+    } else {
+        LEAST
+    }
+}
+
 fn first_size(round_trip: Duration) -> usize {
-    ((FIRST_SPEED * round_trip.as_secs_f64()) as usize)
+    let speed = if skymux_proto::trace::on('q') {
+        FIRST_SPEED / 4.0
+    } else {
+        FIRST_SPEED
+    };
+    ((speed * round_trip.as_secs_f64()) as usize)
         .next_power_of_two()
-        .clamp(LEAST, MOST_FIRST)
+        .clamp(least(), MOST_FIRST)
 }
 
 /// The size to use after one of `size` let this much through per round trip. A power of two, so that
