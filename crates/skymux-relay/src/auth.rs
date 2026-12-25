@@ -156,6 +156,11 @@ impl Handshakes {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn free(&self) -> usize {
+        self.slots.available_permits()
+    }
+
     fn lock(&self) -> MutexGuard<'_, Unfinished> {
         self.unfinished
             .lock()
