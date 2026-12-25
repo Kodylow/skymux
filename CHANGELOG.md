@@ -280,6 +280,7 @@ downloads are not faster there.
 
 ### Fixed
 
+- On Android, SkyMux comes back by itself when Android ends the app to free memory.
 - On Android, an update of the app no longer turns SkyMux off.
 - On Android, apps' connections are no longer cut after a quiet minute, so messages arrive, chat
   apps stop reconnecting, and a paused download can continue.
