@@ -219,6 +219,9 @@ impl AppTraffic {
     ) -> Result<AppConn> {
         let (direct, name, patience) = (self.direct.clone(), host.to_string(), trial.patience);
         let mut dialing = Box::pin(async move {
+            // The way to the name server says nothing about the way to the site.
+            let lookup = tokio::time::timeout(patience, direct.look_up_public(&name, port));
+            lookup.await.ok()?.ok()?;
             let dialed = tokio::time::timeout(patience, direct.dial_public(&name, port));
             dialed.await.ok()?.ok()
         });

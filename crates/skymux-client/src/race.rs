@@ -2,8 +2,9 @@
 //!
 //! The app hears at once that it is connected, as always with a relay, so its first message is here
 //! before anyone knows which way is better. If that message starts encryption, it can safely go both
-//! ways: a site answers it, but does nothing because of it. So a site far away loses no time, and one
-//! close by answers as soon as without SkyMux. Anything else goes one way only, once that is chosen.
+//! ways: a site answers it, but does nothing because of it. So a site far away loses no time once
+//! its address is known, and one close by answers as soon as without SkyMux. Anything else goes one
+//! way only, once that is chosen.
 
 use crate::app_stream::AppStream;
 use skymux_core::MuxStream;

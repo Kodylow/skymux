@@ -70,7 +70,17 @@ impl DirectAccelerator {
     /// The same, but only to a site on the internet. A name that leads to a private address belongs to
     /// a service on this network, or to a site for which the network made an answer up.
     pub(crate) async fn dial_public(self: &Arc<Self>, host: &str, port: u16) -> Result<TcpStream> {
-        let is_private = |ip: IpAddr| is_private_network(embedded_ipv4(ip));
+        self.look_up_public(host, port).await?;
+        let site = self.dial_hedged(host, port).await?;
+        // The name may have been looked up again.
+        if is_private_network(embedded_ipv4(site.peer_addr()?.ip())) {
+            return Err(anyhow!("{host}:{port} is on this network"));
+        }
+        Ok(site)
+    }
+
+    /// Remembers the address for [`dial_public`](Self::dial_public), and fails if that would.
+    pub(crate) async fn look_up_public(self: &Arc<Self>, host: &str, port: u16) -> Result<()> {
         let addrs = match host.parse() {
             Ok(ip) => vec![ip],
             Err(_) => {
@@ -78,15 +88,11 @@ impl DirectAccelerator {
                 self.resolve_allowed(&host, port).await?
             }
         };
+        let is_private = |ip| is_private_network(embedded_ipv4(ip));
         if addrs.into_iter().any(is_private) {
             return Err(anyhow!("{host}:{port} is on this network"));
         }
-        let site = self.dial_hedged(host, port).await?;
-        // The name may have been looked up again.
-        if is_private(site.peer_addr()?.ip()) {
-            return Err(anyhow!("{host}:{port} is on this network"));
-        }
-        Ok(site)
+        Ok(())
     }
 
     async fn resolve_and_race(self: &Arc<Self>, host: &str, port: u16) -> Result<Dialed> {
