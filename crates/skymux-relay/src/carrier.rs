@@ -32,9 +32,9 @@ use tracing::{debug, info, warn};
 const EDGE_QUEUE_FRAMES: usize = 64;
 /// Carrier read buffer. TLS yields at most one 16 KiB record per read.
 const READ_BUFFER_LEN: usize = 32 * 1024;
-/// Connections the system holds until the relay takes them. Tokio asks for 1,024, which a full plane
-/// that reconnects at once goes over, and those left out wait a second or more to try again. Linux
-/// itself allows 4,096 unless told otherwise.
+/// Connections the system holds until the relay takes them. Tokio asks for 128, which a full plane that
+/// reconnects at once goes over, and those left out wait a second or more to try again. Linux itself
+/// allows 4,096 unless told otherwise.
 const ACCEPT_QUEUE: i32 = 4096;
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
@@ -65,12 +65,7 @@ pub(crate) fn report_congestion_control(behind_proxy: bool) -> HostCongestionCon
 pub(crate) async fn listen(config: &RelayConfig) -> Result<Vec<TcpListener>> {
     let addrs = std::iter::once(&config.listen_addr).chain(&config.also_listen);
     try_join_all(addrs.map(|addr| async move {
-        let bound = async {
-            let listener = TcpListener::bind(addr).await?;
-            SockRef::from(&listener).listen(ACCEPT_QUEUE)?;
-            Ok::<_, std::io::Error>(listener)
-        };
-        bound
+        TcpListener::bind(addr)
             .await
             .with_context(|| format!("cannot listen on {addr}"))
     }))
@@ -169,6 +164,9 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Result<()> {
     let listeners = listen(&config).await?;
+    for listener in &listeners {
+        SockRef::from(listener).listen(ACCEPT_QUEUE)?;
+    }
     let acceptor = TlsAcceptor::from(tls_config);
     let edge_tls = build_edge_tls_config(if config.zero_knowledge {
         None

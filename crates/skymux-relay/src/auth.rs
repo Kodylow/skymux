@@ -274,6 +274,12 @@ mod tests {
         (0..count).map(|_| relay.begin(ip).unwrap()).collect()
     }
 
+    impl Handshake {
+        fn is_evicted(&mut self) -> bool {
+            self.evicted.try_recv() == Err(oneshot::error::TryRecvError::Closed)
+        }
+    }
+
     /// How many of these were not evicted.
     fn finish(handshakes: Vec<Handshake>) -> usize {
         let done = handshakes.into_iter().filter_map(Handshake::finish);
@@ -334,5 +340,81 @@ mod tests {
         assert!(relay.begin(PLANE).is_none(), "someone lost a connection");
         devices.pop();
         assert!(relay.begin(PLANE).is_some());
+    }
+
+    /// Any order of new, finished, given up and cancelled handshakes keeps the promises of [`Handshakes`].
+    #[tokio::test(start_paused = true)]
+    async fn random_handshakes_keep_every_promise() {
+        for seed in 1..=100u64 {
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut random = |below: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 33) as usize % below
+            };
+            let slots = [1, 2, 31, 32, 33, 64, 100, 256][random(8)];
+            let relay = relay(slots);
+            let addresses = 1 + random(12);
+            // Some runs mostly open handshakes, others mostly end them.
+            let opens = 3 + random(6);
+            // Oldest first, as in the relay.
+            let mut waiting: Vec<(IpAddr, Instant, Handshake)> = Vec::new();
+            let mut connected = Vec::new();
+            for _ in 0..1500 {
+                let free = slots - waiting.len() - connected.len();
+                assert_eq!(relay.slots.available_permits(), free, "seed {seed}");
+                assert_eq!(relay.lock().all.len(), waiting.len(), "seed {seed}");
+                if random(10) >= opens {
+                    match random(4) {
+                        0 => tokio::time::advance(Duration::from_millis(random(3000) as u64)).await,
+                        1 if !connected.is_empty() => {
+                            drop(connected.swap_remove(random(connected.len())));
+                        }
+                        2 if !waiting.is_empty() => {
+                            drop(waiting.remove(random(waiting.len())));
+                        }
+                        3 if !waiting.is_empty() => {
+                            let (.., handshake) = waiting.remove(random(waiting.len()));
+                            connected.push(handshake.finish().expect("not evicted"));
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                // Half of all are from one address.
+                let ip = IpAddr::from([198, 51, 100, (random(2) * random(addresses)) as u8]);
+                let here = waiting.iter().filter(|(other, ..)| *other == ip).count();
+                let Some(new) = relay.begin(ip) else {
+                    assert_eq!((free, waiting.len()), (0, 0), "seed {seed}: turned away");
+                    continue;
+                };
+                let mut evicted: Vec<_> = (0..waiting.len())
+                    .filter(|at| waiting[*at].2.is_evicted())
+                    .collect();
+                let gone = evicted.pop();
+                assert!(evicted.is_empty(), "seed {seed}: more than one gave way");
+                assert_eq!(
+                    gone.is_some(),
+                    free == 0 || here >= free.max(32),
+                    "seed {seed}"
+                );
+                if let Some(at) = gone {
+                    let (address, since, handshake) = waiting.remove(at);
+                    assert!(handshake.finish().is_none(), "seed {seed}");
+                    let is_oldest_here = waiting[..at].iter().all(|(other, ..)| *other != address);
+                    assert!(is_oldest_here, "seed {seed}: a newer one gave way");
+                    if address != ip {
+                        assert_eq!((free, at), (0, 0), "seed {seed}: took from a neighbor");
+                        let is_stuck = since.elapsed() > STUCK_HANDSHAKE;
+                        assert!(here < 32 || is_stuck, "seed {seed}: over its share");
+                    }
+                }
+                waiting.push((ip, Instant::now(), new));
+            }
+            drop((waiting, connected));
+            assert_eq!(relay.slots.available_permits(), slots, "seed {seed}");
+            assert!(relay.lock().by_address.is_empty(), "seed {seed}");
+        }
     }
 }
