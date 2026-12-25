@@ -27,10 +27,9 @@ pub(super) struct Release {
     version: Version,
     is_deprecated: bool,
     node: Option<Text>,
-    /// What npm installs with it.
     pub(super) needs: Dependencies,
-    /// What it only works with, if something else brings that along.
-    pub(super) works_with: Dependencies,
+    /// What npm looks at even if it doesn't install this release: the packages that it goes with.
+    pub(super) peers: Dependencies,
 }
 
 /// Pairs of texts, or nothing if a registry entry holds something else. Old ones do.
@@ -113,15 +112,14 @@ impl RawRelease {
         for Pairs(pairs) in [self.dependencies, self.optional_dependencies] {
             needs.extend(pairs.into_iter().map(|(n, r)| (keep(n), keep(r))));
         }
-        let mut works_with = Vec::new();
+        let mut peers = Vec::new();
         for (peer, range) in self.peer_dependencies.0 {
-            let is_optional = self.peer_dependencies_meta[&peer]["optional"] == true;
-            let list = if is_optional {
-                &mut works_with
-            } else {
-                &mut needs
-            };
-            list.push((keep(peer), keep(range)));
+            let (peer, range) = (keep(peer), keep(range));
+            // npm installs the others too.
+            if self.peer_dependencies_meta[&*peer]["optional"] != true {
+                needs.push((peer.clone(), range.clone()));
+            }
+            peers.push((peer, range));
         }
         let node = self.engines["node"].as_str().map(|n| keep(n.to_string()));
         Release {
@@ -131,7 +129,7 @@ impl RawRelease {
                 && self.deprecated != "",
             node,
             needs,
-            works_with,
+            peers,
         }
     }
 
@@ -149,7 +147,7 @@ impl PackageList {
         let raw = serde_json::from_slice::<RawList>(json)?;
         let mut releases = raw.versions.0;
         releases.sort_by(|a, b| b.version.cmp_precedence(&a.version));
-        let pairs = |r: &Release| r.needs.len() + r.works_with.len();
+        let pairs = |r: &Release| r.needs.len() + r.peers.len();
         let bytes = releases.iter().map(|r| 200 + 32 * pairs(r)).sum();
         Ok(Self {
             releases,
@@ -262,6 +260,6 @@ mod tests {
         assert_eq!(pairs(&old.needs), r#"[("a", "^1")]"#);
         let new = list.at(list.release("2.2.0").unwrap());
         assert_eq!(pairs(&new.needs), r#"[("b", "1")]"#);
-        assert_eq!(pairs(&new.works_with), r#"[("c", "2")]"#);
+        assert_eq!(pairs(&new.peers), r#"[("b", "1"), ("c", "2")]"#);
     }
 }

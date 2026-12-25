@@ -18,7 +18,7 @@ use skymux_proto::packages::{
     Need, PackageVersions, PackagesReply, PackagesRequest, MAX_REQUEST_BYTES, PACKAGES, WANTED,
 };
 use skymux_proto::{EdgeRequest, Frame, MAX_CHUNK_LEN};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -45,7 +45,6 @@ const MAX_UNPACKED_BYTES: u64 = 96 * 1024 * 1024;
 const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 const MAX_KEPT_BYTES: usize = 64 * 1024 * 1024;
 
-const BUSY: &str = "The SkyMux server is looking up other packages. Try again in a moment.";
 const UNREADABLE: &str = "The SkyMux server could not read the request.";
 const TOO_LATE: &str = "Looking up the packages took too long.";
 const TOO_MANY: &str = "That is more packages than the SkyMux server looks up at once.";
@@ -54,33 +53,17 @@ static SLOTS: Semaphore = Semaphore::const_new(PARALLEL);
 /// Unpacking a list takes up to 100 MB for a moment.
 static UNPACKING: Semaphore = Semaphore::const_new(2);
 
-/// How many installs each person has under way.
-static PEOPLE: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(Mutex::default);
+/// The places of everyone who has an install under way.
+static PEOPLE: LazyLock<Mutex<HashMap<String, Arc<Semaphore>>>> = LazyLock::new(Mutex::default);
 
-struct Place(String);
-
-impl Place {
-    fn take(person: String) -> Option<Self> {
-        let mut people = lock(&PEOPLE);
-        let taken = people.entry(person.clone()).or_default();
-        if *taken >= PARALLEL_PER_PERSON {
-            return None;
-        }
-        *taken += 1;
-        Some(Self(person))
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        let mut people = lock(&PEOPLE);
-        if let Some(taken) = people.get_mut(&self.0) {
-            *taken -= 1;
-            if *taken == 0 {
-                people.remove(&self.0);
-            }
-        }
-    }
+fn places_of(person: String) -> Arc<Semaphore> {
+    let mut people = lock(&PEOPLE);
+    // Nobody waits for these.
+    people.retain(|_, places| Arc::strong_count(places) > 1);
+    let places = people.entry(person);
+    places
+        .or_insert_with(|| Arc::new(Semaphore::new(PARALLEL_PER_PERSON)))
+        .clone()
 }
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -190,83 +173,91 @@ async fn load_list(origin: &OriginFetcher, name: &str) -> Result<Arc<PackageList
     Ok(list)
 }
 
+/// What npm does with a package that something asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Use {
+    /// It only checks which version goes with another package.
+    LooksAt,
+    Installs,
+}
+
 /// Follows the dependencies from what is wanted.
 struct Search {
     node: Option<Version>,
     /// `None` for a package that the registry doesn't have, or doesn't show to everyone.
     lists: HashMap<String, Option<Arc<PackageList>>>,
     /// What to choose once a list is here.
-    waiting: HashMap<String, Vec<String>>,
+    waiting: HashMap<String, BTreeSet<(String, Use)>>,
     /// What counts only if something else needs the package.
     if_needed: HashMap<String, BTreeSet<String>>,
-    seen: HashSet<(String, String)>,
-    chosen: BTreeMap<String, BTreeSet<usize>>,
+    chosen: BTreeMap<String, BTreeMap<usize, Use>>,
     to_load: Vec<String>,
 }
 
 impl Search {
-    fn new(node: &str) -> Self {
-        Self {
-            node: range::read_version(node),
+    fn new(request: &PackagesRequest) -> Self {
+        let mut search = Self {
+            node: range::read_version(&request.node),
             lists: HashMap::new(),
             waiting: HashMap::new(),
             if_needed: HashMap::new(),
-            seen: HashSet::new(),
             chosen: BTreeMap::new(),
             to_load: Vec::new(),
+        };
+        for need in &request.if_needed {
+            let (name, range) = resolve_alias(&need.name, &need.range);
+            let ranges = search.if_needed.entry(name.to_string()).or_default();
+            ranges.insert(range.to_string());
         }
+        for Need { name, range } in &request.wanted {
+            search.need(name, range, Use::Installs);
+        }
+        search
     }
 
-    fn need(&mut self, name: &str, range: &str) {
+    fn need(&mut self, name: &str, range: &str, how: Use) {
         let (name, range) = resolve_alias(name, range);
-        if !is_name(name) || !self.seen.insert((name.to_string(), range.to_string())) {
+        if !is_name(name) {
             return;
         }
         if let Some(list) = self.lists.get(name) {
             if let Some(list) = list.clone() {
-                self.choose(name, &list, range);
+                self.choose(name, &list, range, how);
             }
             return;
         }
         if !self.waiting.contains_key(name) {
             self.to_load.push(name.to_string());
-            let others = self.if_needed.remove(name).unwrap_or_default();
-            for other in &others {
-                self.seen.insert((name.to_string(), other.clone()));
-            }
-            self.waiting.insert(name.to_string(), others.into_iter().collect());
+            let installed = self.if_needed.remove(name).unwrap_or_default();
+            let ranges = installed.into_iter().map(|range| (range, Use::Installs));
+            self.waiting.insert(name.to_string(), ranges.collect());
         }
         if let Some(ranges) = self.waiting.get_mut(name) {
-            ranges.push(range.to_string());
+            ranges.insert((range.to_string(), how));
         }
     }
 
-    fn need_if_needed(&mut self, name: &str, range: &str) {
-        let (name, range) = resolve_alias(name, range);
-        if self.lists.contains_key(name) || self.waiting.contains_key(name) {
-            self.need(name, range);
-        } else {
-            let ranges = self.if_needed.entry(name.to_string()).or_default();
-            ranges.insert(range.to_string());
-        }
-    }
-
-    fn choose(&mut self, name: &str, list: &Arc<PackageList>, range: &str) {
+    /// Takes every release that npm may choose, and what those need in turn. A release that was taken
+    /// already ends it, so circles do no harm.
+    fn choose(&mut self, name: &str, list: &Arc<PackageList>, range: &str, how: Use) {
         for place in list.choose(range, self.node.as_ref()) {
-            self.take(name, list, place);
-        }
-    }
-
-    fn take(&mut self, name: &str, list: &Arc<PackageList>, place: usize) {
-        if !self.chosen.entry(name.to_string()).or_default().insert(place) {
-            return;
-        }
-        let release = list.at(place);
-        for (name, range) in &release.needs {
-            self.need(name, range);
-        }
-        for (name, range) in &release.works_with {
-            self.need_if_needed(name, range);
+            let taken = self.chosen.entry(name.to_string()).or_default();
+            let before = taken.get(&place).copied();
+            if before >= Some(how) {
+                continue;
+            }
+            taken.insert(place, how);
+            let release = list.at(place);
+            if how == Use::Installs {
+                for (name, range) in &release.needs {
+                    self.need(name, range, how);
+                }
+            }
+            if before.is_none() {
+                for (name, range) in &release.peers {
+                    self.need(name, range, Use::LooksAt);
+                }
+            }
         }
     }
 
@@ -274,8 +265,8 @@ impl Search {
         let ranges = self.waiting.remove(&name).unwrap_or_default();
         self.lists.insert(name.clone(), list.clone());
         let Some(list) = list else { return };
-        for range in ranges {
-            self.choose(&name, &list, &range);
+        for (range, how) in ranges {
+            self.choose(&name, &list, &range, how);
         }
     }
 
@@ -286,8 +277,8 @@ impl Search {
             let Some(Some(list)) = self.lists.get(&name) else {
                 continue;
             };
-            let latest = list.latest().filter(|latest| places.contains(latest));
-            let others = places.into_iter().filter(|place| Some(*place) != latest);
+            let latest = list.latest().filter(|latest| places.contains_key(latest));
+            let others = places.into_keys().filter(|place| Some(*place) != latest);
             let all = latest.into_iter().chain(others);
             found.push(PackageVersions {
                 starts_with_latest: latest.is_some(),
@@ -300,13 +291,7 @@ impl Search {
 }
 
 async fn search(request: PackagesRequest, origin: &OriginFetcher) -> PackagesReply {
-    let mut search = Search::new(&request.node);
-    for Need { name, range } in &request.if_needed {
-        search.need_if_needed(name, range);
-    }
-    for Need { name, range } in &request.wanted {
-        search.need(name, range);
-    }
+    let mut search = Search::new(&request);
     let mut loading = JoinSet::new();
     loop {
         if search.lists.len() + search.waiting.len() > MAX_PACKAGES {
@@ -355,10 +340,14 @@ async fn reply(payload: Bytes, origin: &OriginFetcher, owner: &Owner) -> Package
     let Ok(request) = read_request(&payload) else {
         return failed(UNREADABLE);
     };
-    let (Some(_place), Ok(_slot)) = (Place::take(person), SLOTS.try_acquire()) else {
-        return failed(BUSY);
+    let places = places_of(person);
+    let work = async {
+        // These fail only for a closed semaphore, and nobody closes them.
+        let _place = places.acquire().await;
+        let _slot = SLOTS.acquire().await;
+        search(request, origin).await
     };
-    let found = tokio::time::timeout(DEADLINE, search(request, origin)).await;
+    let found = tokio::time::timeout(DEADLINE, work).await;
     found.unwrap_or_else(|_| failed(TOO_LATE))
 }
 

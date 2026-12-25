@@ -6,13 +6,18 @@ fn list(json: &str) -> Option<Arc<PackageList>> {
 
 /// Runs a search against a registry in memory, and returns `name@version` for all it found.
 fn found(registry: &[(&str, &str)], wanted: &[(&str, &str)], if_needed: &[(&str, &str)]) -> String {
-    let mut search = Search::new("v22.1.0");
-    for (name, range) in if_needed {
-        search.need_if_needed(name, range);
-    }
-    for (name, range) in wanted {
-        search.need(name, range);
-    }
+    let needs = |pairs: &[(&str, &str)]| {
+        let need = |(name, range): &(&str, &str)| Need {
+            name: name.to_string(),
+            range: range.to_string(),
+        };
+        pairs.iter().map(need).collect()
+    };
+    let mut search = Search::new(&PackagesRequest {
+        wanted: needs(wanted),
+        if_needed: needs(if_needed),
+        node: "v22.1.0".to_string(),
+    });
     while let Some(name) = search.to_load.pop() {
         let json = registry.iter().find(|(n, _)| *n == name);
         search.loaded(name, json.and_then(|(_, json)| list(json)));
@@ -30,14 +35,16 @@ fn follows_dependencies_to_the_end() {
             "optionalDependencies": {"native": "*"}}}}"#),
         ("loop", r#"{"dist-tags": {"latest": "1.2.0"}, "versions": {"0.9.1": {}, "1.0.0": {},
             "1.2.0": {"dependencies": {"app": "*"}}}}"#),
-        ("native", r#"{"versions": {"0.1.0": {"peerDependencies": {"unused": "1", "loop": "1.0.0"},
-            "peerDependenciesMeta": {"unused": {"optional": true}, "loop": {"optional": true}}}}}"#),
-        ("unused", r#"{"versions": {"1.0.0": {}}}"#),
+        ("native", r#"{"versions": {"0.1.0": {"peerDependencies": {"tool": "1"},
+            "peerDependenciesMeta": {"tool": {"optional": true}}}}}"#),
+        ("tool", r#"{"versions": {"1.0.0": {"dependencies": {"left-out": "1"},
+            "peerDependencies": {"loop": "1.0.0"}}}}"#),
+        ("left-out", r#"{"versions": {"1.0.0": {}}}"#),
     ];
-    // `loop` 1.0.0 is there because npm may have to look at it for `native`.
+    // npm looks at `tool` and what goes with it, but installs neither it nor what it needs.
     assert_eq!(
         found(&registry, &[("app", "")], &[]),
-        "app@1.0.0 loop@1.2.0,1.0.0,0.9.1 native@0.1.0"
+        "app@1.0.0 loop@1.2.0,1.0.0,0.9.1 native@0.1.0 tool@1.0.0"
     );
 }
 
@@ -63,9 +70,12 @@ fn only_real_names_become_addresses() {
 
 #[test]
 fn one_person_gets_two_places() {
-    let me = || Place::take("pass:places-test".to_string());
-    let (one, two) = (me(), me());
-    assert!(one.is_some() && two.is_some() && me().is_none());
-    drop(one);
-    assert!(me().is_some());
+    let me = || places_of("pass:places-test".to_string());
+    let first = me();
+    let taken = first.clone().try_acquire_many_owned(2).unwrap();
+    assert!(me().try_acquire().is_err());
+    let other = places_of("pass:places-test-2".to_string());
+    assert!(other.try_acquire().is_ok());
+    drop((taken, first));
+    assert!(me().try_acquire().is_ok());
 }
