@@ -157,6 +157,8 @@ impl<'a> KnownPieces<'a> {
     }
 }
 
+/// Told a page's text once the browser has all of it.
+pub(super) type OnText = oneshot::Sender<Vec<StoredPiece>>;
 /// The text of a page that nobody has opened yet.
 pub(super) type EarlyText = Arc<Vec<StoredPiece>>;
 
@@ -172,7 +174,7 @@ pub(super) enum Output<'a> {
         /// The text of the page, if it was loaded before the reader asked for it.
         early: Option<EarlyText>,
         /// Told the text once the browser has all of it.
-        text: Option<oneshot::Sender<Vec<StoredPiece>>>,
+        on_text: Option<OnText>,
     },
     Keep(Vec<StoredPiece>),
     /// Only the text, whose pictures will have names under this key.
@@ -242,10 +244,10 @@ impl<'a> PageWriter<'a> {
 
     /// The browser has all the text.
     pub(super) fn tell_text(&mut self) {
-        if let Output::Browser { seen, text, .. } = &mut self.output {
-            if let Some(text) = text.take() {
+        if let Output::Browser { seen, on_text, .. } = &mut self.output {
+            if let Some(on_text) = on_text.take() {
                 // Nobody may want it.
-                let _ = text.send(seen.iter().cloned().map(Some).collect());
+                let _ = on_text.send(seen.iter().cloned().map(Some).collect());
             }
         }
     }

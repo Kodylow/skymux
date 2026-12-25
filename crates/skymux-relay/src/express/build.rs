@@ -45,7 +45,11 @@ pub(super) async fn build(
     let known = Arc::new(Known::new(&req));
     let previews = !req.is_for_later;
     let url = Url::parse(&req.url).map_err(|_| failed("That address is not valid."))?;
-    let has_player = !req.is_for_later && origin.config.express_video_encoder.is_some();
+    let abilities = Abilities {
+        has_player: !req.is_for_later && origin.config.express_video_encoder.is_some(),
+        // Browsers are few and costly, so they are for pages that someone asked for.
+        may_run_scripts: !req.is_ahead,
+    };
     let loader = Loader::new(
         origin,
         &sink.owner,
@@ -62,7 +66,7 @@ pub(super) async fn build(
         debug!("a page opens directly: {} {content_type}", resp.status);
         return Err(original);
     }
-    let page = readable_page(url, resp, content_type, &loader, has_player).await;
+    let page = readable_page(url, resp, content_type, &loader, abilities).await;
     let Some(mut page) = page.filter(|page| !page.is_sign_in()) else {
         return Err(original);
     };
@@ -176,19 +180,26 @@ pub(super) async fn build(
     Ok(None)
 }
 
+/// What the relay may do for a page.
+#[derive(Clone, Copy)]
+pub(super) struct Abilities {
+    pub(super) has_player: bool,
+    pub(super) may_run_scripts: bool,
+}
+
 /// The page in a form that shows without scripts, or `None` when there is no such form.
 pub(super) async fn readable_page(
     url: Url,
     resp: Response,
     content_type: String,
     loader: &Loader,
-    has_player: bool,
+    abilities: Abilities,
 ) -> Option<Page> {
     let (address, body) = (url.clone(), resp.body.clone());
     let sought = sought_word(&url);
     // The page, and what it says about the word if it answers a search.
     let simplify = move |body: &[u8], content_type: &str, address: &Url| {
-        let page = html::simplify(body, content_type, address, has_player)?;
+        let page = html::simplify(body, content_type, address, abilities.has_player)?;
         let answer = sought.as_ref().map(|word| Answer::read(&page.html, word));
         Some((page, answer))
     };
@@ -204,6 +215,9 @@ pub(super) async fn readable_page(
     let Some(program) = program.filter(|_| lacks_results || plain.wants_scripts()) else {
         return (!plain.needs_scripts()).then_some(plain);
     };
+    if !abilities.may_run_scripts {
+        return None;
+    }
     let loader = loader.for_scripts();
     let render = browser::render(&program, &url, resp, &loader);
     let may_be_done = lacks_results && plain_answer.is_some_and(Answer::may_have_results);

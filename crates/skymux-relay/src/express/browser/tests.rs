@@ -4,7 +4,7 @@
 use super::*;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::OriginFetcher;
-use crate::express::build::readable_page;
+use crate::express::build::{readable_page, Abilities};
 use skymux_net::EgressPolicy;
 use std::collections::HashMap;
 use std::io::{PipeReader, PipeWriter, Read};
@@ -14,6 +14,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{RwLock, RwLockReadGuard};
 
+const SCRIPTS: Abilities = Abilities {
+    has_player: false,
+    may_run_scripts: true,
+};
 /// Held alone by the test that fills the disk, which would end every other browser as well.
 static DISK: RwLock<()> = RwLock::const_new(());
 
@@ -188,7 +192,7 @@ async fn scripts_get_no_private_answers_even_where_the_relay_may() {
     let (url, log) = site(&[("/", "text/html", &page)]).await;
     let loader = loader(&program);
     let (url, page) = loader.load(url, usize::MAX).await.unwrap();
-    let page = readable_page(url, page, "text/html".into(), &loader, false).await;
+    let page = readable_page(url, page, "text/html".into(), &loader, SCRIPTS).await;
     let html = String::from_utf8(page.unwrap().html).unwrap();
     assert!(html.contains("and it was refused."), "{html}");
     assert_eq!(log.lock().unwrap().len(), 1);
@@ -441,7 +445,7 @@ async fn the_answer_to_a_search_waits_for_its_results() {
     let url = url.join("/search?q=Airplane").unwrap();
     let loader = loader(&program);
     let (url, answer) = loader.load(url, usize::MAX).await.unwrap();
-    let page = readable_page(url, answer, "text/html".into(), &loader, false).await;
+    let page = readable_page(url, answer, "text/html".into(), &loader, SCRIPTS).await;
     let html = String::from_utf8(page.unwrap().html).unwrap();
     assert_eq!(html.matches("An airplane").count(), 5, "{html}");
 }

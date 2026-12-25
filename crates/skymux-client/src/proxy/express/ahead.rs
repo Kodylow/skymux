@@ -6,14 +6,14 @@
 //! for a few minutes and are never written to its disk.
 
 use super::links::story_links;
-use super::page::{EarlyText, Output};
+use super::page::{EarlyText, OnText, Output};
 use super::receive::ExpressRoute;
 use super::recent::RecentPages;
 use super::save::{load_into, on_disk, read_page_address};
 use crate::lan_share::is_on_iphone_hotspot;
 use crate::pack_list::{Browser, PackList};
 use crate::saved::{SavedPages, StoredPiece};
-use skymux_proto::express::read_picture_piece;
+use skymux_proto::express::{read_picture_piece, MAX_KNOWN_PIECES};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -27,9 +27,6 @@ const PARALLEL: usize = 2;
 /// After this long the page may have changed, so a tap loads it again.
 const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 const MAX_BYTES: usize = 16 * 1024 * 1024;
-
-/// Brings a page once the browser has all its text.
-pub(super) type OnText = oneshot::Receiver<Vec<StoredPiece>>;
 
 struct NextPage {
     address: String,
@@ -104,22 +101,30 @@ impl NextPages {
         page.map(|page| page.pieces.clone())
     }
 
-    /// Load what the page at `address` links to, unless the reader has moved on. `page` comes once
-    /// they have all its text.
-    pub(super) fn load_after(&self, turn: Turn, reader: Reader, address: String, page: OnText) {
+    /// Load what the page at `address` links to, once the answer is told its text, unless the
+    /// reader has moved on.
+    pub(super) fn load_after(&self, turn: Turn, reader: Reader, address: String) -> OnText {
+        let (on_text, text) = oneshot::channel();
+        let mut state = lock(&self.0);
         // The sizes of what follows a page would tell whoever counts bytes on the way to a sealed
         // server more about it.
-        if !reader.saved.is_listed() || reader.route.is_sealed() {
-            return;
-        }
-        let mut state = lock(&self.0);
-        if state.turn == turn.0 {
+        let may_load = reader.saved.is_listed() && !reader.route.is_sealed();
+        if may_load && state.turn == turn.0 {
             let pages = Arc::downgrade(&self.0);
             state
                 .loading
-                .spawn(load(pages, turn, reader, address, page));
+                .spawn(load(pages, turn, reader, address, text));
         }
+        on_text
     }
+}
+
+/// The pieces that the relay need not send again. Those of the `early` text come first, because
+/// only so many may be named.
+pub(super) fn with_early(early: Option<&EarlyText>, recent: Vec<Arc<[u8]>>) -> Vec<Arc<[u8]>> {
+    let early = early.into_iter().flat_map(|page| page.iter().flatten());
+    let pieces = early.map(|piece| piece[..].into()).chain(recent);
+    pieces.take(MAX_KNOWN_PIECES).collect()
 }
 
 /// Whether the reader still wants this. They can turn it off, or walk away from the Wi-Fi.
@@ -155,9 +160,9 @@ async fn load(
     turn: Turn,
     reader: Reader,
     address: String,
-    page: OnText,
+    text: oneshot::Receiver<Vec<StoredPiece>>,
 ) {
-    let Ok(page) = page.await else {
+    let Ok(page) = text.await else {
         // It never came.
         return;
     };
