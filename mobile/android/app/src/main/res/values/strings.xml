@@ -341,8 +341,6 @@
     <string name="shake">Shake to report a problem</string>
     <string name="shake_text">Turbulence can set this off.</string>
     <string name="advanced">Advanced</string>
-    <string name="edge">Edge listener</string>
-    <string name="edge_text">For developers. Opens 127.0.0.1:8081 with Boost, from the next time you turn SkyMux on.</string>
     <string name="version">Version %1$s</string>
 
     <!-- Report a problem -->

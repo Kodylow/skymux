@@ -1,10 +1,10 @@
 use crate::auth::{Handshakes, WindowCounter};
 use crate::config::RelayConfig;
 use crate::detour::{DetourVia, Detours};
-use crate::dns::{build_edge_tls_config, DnsCache};
-use crate::edge::{edge_error_frame, run_edge_request, OriginFetcher};
+use crate::dns::{web_upstream, DnsCache};
 use crate::express;
-use crate::origin::EdgeUpstream;
+use crate::fetcher::OriginFetcher;
+use crate::origin::Upstream;
 use crate::owner::Owner;
 use crate::packages;
 use crate::session::{Membership, Opened, Sessions};
@@ -23,12 +23,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::Semaphore;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
-/// Edge responses waiting to be written.
-const EDGE_QUEUE_FRAMES: usize = 64;
 /// Carrier read buffer. TLS yields at most one 16 KiB record per read.
 const READ_BUFFER_LEN: usize = 32 * 1024;
 /// Connections the system holds until the relay takes them. Tokio asks for 128, which a full plane that
@@ -167,11 +165,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
         SockRef::from(listener).listen(ACCEPT_QUEUE)?;
     }
     let acceptor = TlsAcceptor::from(tls_config);
-    let edge_tls = build_edge_tls_config(if config.zero_knowledge {
-        None
-    } else {
-        config.edge_ca_cert.as_ref()
-    })?;
+    let upstream = web_upstream()?;
     let dns_ttl = if config.zero_knowledge {
         0
     } else {
@@ -207,7 +201,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
             continue;
         };
         let acceptor = acceptor.clone();
-        let edge_tls = edge_tls.clone();
+        let upstream = upstream.clone();
         let config = config.clone();
         let dns_cache = dns_cache.clone();
         let sessions = sessions.clone();
@@ -235,7 +229,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
                     handle_carrier(
                         tls,
                         Some(crowd),
-                        edge_tls,
+                        upstream,
                         config.clone(),
                         dns_cache,
                         sessions,
@@ -259,7 +253,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
 pub(crate) async fn handle_carrier<S>(
     stream: S,
     crowd: Option<CrowdWatch>,
-    edge_tls: Arc<EdgeUpstream>,
+    upstream: Arc<Upstream>,
     config: Arc<RelayConfig>,
     dns_cache: Arc<DnsCache>,
     sessions: Arc<Sessions>,
@@ -333,25 +327,12 @@ where
         }
     });
 
-    // Edge responses belong to this carrier.
-    let (edge_tx, mut edge_rx) = mpsc::channel::<Frame>(EDGE_QUEUE_FRAMES);
-    let edge_out = outbox.clone();
-    let edge_forward = tokio::spawn(async move {
-        while let Some(frame) = edge_rx.recv().await {
-            edge_out.send_on(lane, frame);
-        }
-    });
-
-    let edge_sem = Arc::new(Semaphore::new(
-        config.effective_max_edge_requests_per_carrier(),
-    ));
     let origin = OriginFetcher {
         config: config.clone(),
         dns_cache: dns_cache.clone(),
-        upstream: edge_tls,
+        upstream,
         owner: Some(owner.clone()),
     };
-    let mut edge_tasks = tokio::task::JoinSet::new();
     let mut ping_limiter = WindowCounter::new(config.max_pings_per_sec);
     let mut frame_pacer = FramePacer::new(config.max_frames_per_sec);
 
@@ -447,29 +428,6 @@ where
                     }
                 }
                 FrameType::Rst => session.end(frame.stream_id),
-                FrameType::EdgeReq => {
-                    let sid = frame.stream_id;
-                    if config.zero_knowledge {
-                        outbox.send_on(lane, Frame::rst(sid));
-                        continue;
-                    }
-                    // Reap completed Edge workers so JoinSet never accumulates finished handles.
-                    while edge_tasks.try_join_next().is_some() {}
-                    let Ok(edge_permit) = edge_sem.clone().try_acquire_owned() else {
-                        outbox.send_on(
-                            lane,
-                            edge_error_frame(sid, 503, "too many concurrent edge requests"),
-                        );
-                        continue;
-                    };
-                    let payload = frame.payload;
-                    let origin = origin.clone();
-                    let hi = edge_tx.clone();
-                    edge_tasks.spawn(async move {
-                        let _edge_permit = edge_permit;
-                        run_edge_request(sid, payload, origin, hi).await;
-                    });
-                }
                 FrameType::ExpressReq => {
                     let sid = frame.stream_id;
                     if frame.payload.len() > MAX_REQUEST_BYTES {
@@ -506,11 +464,6 @@ where
 
     // Streams stay in the session for the device's other carriers.
     drop(membership);
-    // Cancel and join all in-flight Edge workers before returning so sockets, buffers, and
-    // permits are reclaimed before the carrier connection permit is released.
-    edge_forward.abort();
-    edge_tasks.abort_all();
-    while edge_tasks.join_next().await.is_some() {}
     writer_task.abort();
     if !writer_task.is_finished() {
         let _ = writer_task.await;

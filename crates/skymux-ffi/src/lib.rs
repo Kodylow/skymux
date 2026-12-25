@@ -77,12 +77,6 @@ mod tests {
                 "relay": "wss://relay.example.com/ws",
                 "socks_listen": "127.0.0.1:1080",
                 "http_listen": "127.0.0.1:8080",
-                "accel_listen": "0.0.0.0:8081"
-            }),
-            serde_json::json!({
-                "relay": "wss://relay.example.com/ws",
-                "socks_listen": "127.0.0.1:1080",
-                "http_listen": "127.0.0.1:8080",
                 "control_listen": "0.0.0.0:19840"
             }),
         ];

@@ -2,7 +2,6 @@
 
 pub mod app_stream;
 pub mod app_traffic;
-pub mod cache;
 pub mod config;
 pub mod control;
 mod device_watch;

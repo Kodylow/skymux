@@ -7,19 +7,17 @@ use skymux_net::{
     build_client_tls_config, build_server_tls_config, generate_mtls_pki, EgressPolicy,
 };
 use skymux_relay::{run_relay, RelayConfig};
-use std::sync::atomic::Ordering;
 
 #[tokio::test]
-async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
+async fn downloads_stay_whole_and_the_local_pages_answer() {
     let tmp = std::env::temp_dir().join(format!("skymux-int-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     generate_mtls_pki(&tmp, &["127.0.0.1".to_string(), "localhost".to_string()]).unwrap();
 
-    let (origin_addr, origin_hits) = start_test_origin().await;
+    let (origin_addr, _) = start_test_origin().await;
     let relay_addr = free_addr().await;
     let socks_addr = free_addr().await;
     let http_addr = free_addr().await;
-    let accel_addr = free_addr().await;
     let ctrl_addr = free_addr().await;
 
     let srv_tls = build_server_tls_config(
@@ -38,7 +36,6 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
         dns_cache_ttl_secs: 60,
         priority_scheduling: true,
         max_streams_per_carrier: 256,
-        edge_ca_cert: None,
         zero_knowledge: false,
         ..RelayConfig::default()
     };
@@ -74,7 +71,6 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
         ClientListenConfig {
             socks_listen: socks_addr.to_string(),
             http_listen: http_addr.to_string(),
-            accel_listen: Some(accel_addr.to_string()),
             control_listen: Some(ctrl_addr.to_string()),
             ..ClientListenConfig::default()
         },
@@ -97,44 +93,7 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
         assert_eq!(b, (i % 251) as u8, "FIFO byte mismatch at offset {i}");
     }
 
-    // 2) 1-RTT Zstd Edge Gateway + RFC Cache-Control: max-age=60 hit
-    let cache_url = format!("http://{origin_addr}/cacheable");
-    let req_edge = format!(
-        "GET /fetch?url={cache_url} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-    );
-    let r1 = http_get_raw(accel_addr, &req_edge).await;
-    assert!(String::from_utf8_lossy(&r1).contains("\"flight\":\"SKYMUX\""));
-    let hits_after_miss = origin_hits.load(Ordering::Relaxed);
-
-    let r2 = http_get_raw(accel_addr, &req_edge).await;
-    assert_eq!(r1, r2, "cached response must match verbatim");
-    assert_eq!(
-        origin_hits.load(Ordering::Relaxed),
-        hits_after_miss,
-        "fresh cache hit must not touch origin"
-    );
-
-    let metrics = pool.metrics().await;
-    assert!(
-        metrics.edge_cache_hits >= 1,
-        "expected edge_cache_hits >= 1"
-    );
-    assert!(
-        metrics.zstd_wire_bytes < metrics.zstd_raw_bytes / 10,
-        "expected >10x Zstd compression on repetitive JSON, got {} -> {}",
-        metrics.zstd_raw_bytes,
-        metrics.zstd_wire_bytes
-    );
-
-    // 3) Cache-Control: no-store must NEVER be cached
-    let ns_url = format!("http://{origin_addr}/nostore");
-    let req_ns =
-        format!("GET /fetch?url={ns_url} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-    let ns1 = http_get_raw(accel_addr, &req_ns).await;
-    let ns2 = http_get_raw(accel_addr, &req_ns).await;
-    assert_ne!(ns1, ns2, "no-store response must never be cached");
-
-    // 4) Universal /proxy.pac auto-bypasses airline captive portals & points to HTTP proxy port
+    // 2) Universal /proxy.pac auto-bypasses airline captive portals & points to HTTP proxy port
     let pac_resp = http_get_raw(
         ctrl_addr,
         "GET /proxy.pac HTTP/1.1\r\nHost: localhost:19840\r\nConnection: close\r\n\r\n",
@@ -146,7 +105,7 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
     assert!(pac_str.contains("gogoinflight.com"));
     assert!(pac_str.contains(&format!("PROXY localhost:{}", http_addr.port())));
 
-    // 5) The other routes answer too
+    // 3) The other routes answer too
     for route in ["/", "/health", "/status", "/diagnostics/bundle"] {
         let resp = http_get_raw(
             ctrl_addr,

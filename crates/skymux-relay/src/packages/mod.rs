@@ -7,7 +7,7 @@ mod range;
 mod search;
 
 use crate::cores::CpuShare;
-use crate::edge::{build_edge_http_request, check_allowed_addrs, OriginFetcher};
+use crate::fetcher::{build_http_request, check_allowed_addrs, OriginFetcher, WebRequest};
 use crate::owner::Owner;
 use crate::session::RelayStream;
 use anyhow::{ensure, Context, Result};
@@ -18,7 +18,7 @@ use skymux_net::Head;
 use skymux_proto::packages::{
     PackageVersions, PackagesReply, PackagesRequest, MAX_REQUEST_BYTES, PACKAGES, WANTED,
 };
-use skymux_proto::{EdgeRequest, Frame, MAX_CHUNK_LEN};
+use skymux_proto::{Frame, MAX_CHUNK_LEN};
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -134,13 +134,13 @@ async fn load_list(loader: &Loader, name: &str) -> Result<Arc<PackageList>> {
     if let Some(list) = lock(&KEPT).get(name) {
         return Ok(list);
     }
-    let request = EdgeRequest {
+    let request = WebRequest {
         method: "GET".to_string(),
         url: format!("https://registry.npmjs.org/{}", name.replace('/', "%2f")),
         headers: vec![("Accept".to_string(), SHORT_LIST.to_string())],
         body: Vec::new(),
     };
-    let mut request = build_edge_http_request(&request)?.accepting_gzip();
+    let mut request = build_http_request(&request)?.accepting_gzip();
     request.read_timeout = LIST_TIMEOUT;
     let lookup = origin.dns_cache.resolve(&request.host, request.port);
     let addrs = tokio::time::timeout(LOOKUP_TIMEOUT, lookup).await??;

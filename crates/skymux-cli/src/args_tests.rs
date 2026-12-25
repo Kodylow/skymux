@@ -73,11 +73,6 @@ fn relay_limits_reject_zero_and_out_of_range() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for (flag, max) in [
         ("--max-connections", MAX_ALLOWED_CONNECTIONS),
-        (
-            "--max-edge-requests-per-carrier",
-            MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER,
-        ),
-        ("--max-edge-response-bytes", MAX_ALLOWED_EDGE_RESPONSE_BYTES),
         ("--dns-cache-max-entries", MAX_ALLOWED_DNS_CACHE_ENTRIES),
     ] {
         for bad in ["0", "-1", "abc", &(max + 1).to_string()] {
@@ -94,8 +89,6 @@ fn relay_limits_respect_env_vars_and_flag_override() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _env = EnvGuard::set(&[
         ("SKYMUX_MAX_CONNECTIONS", "400"),
-        ("SKYMUX_MAX_EDGE_REQUESTS_PER_CARRIER", "24"),
-        ("SKYMUX_MAX_EDGE_RESPONSE_BYTES", "262144"),
         ("SKYMUX_DNS_CACHE_MAX_ENTRIES", "256"),
     ]);
     let limits = |line: &[&str]| match Cli::try_parse_from(line).unwrap().cmd {
@@ -105,8 +98,6 @@ fn relay_limits_respect_env_vars_and_flag_override() {
 
     let from_env = limits(&["skymux", "relay"]);
     assert_eq!(from_env.max_connections, 400);
-    assert_eq!(from_env.max_edge_requests_per_carrier, 24);
-    assert_eq!(from_env.max_edge_response_bytes, 262_144);
     assert_eq!(from_env.dns_cache_max_entries, 256);
     let flag = limits(&["skymux", "relay", "--max-connections", "500"]);
     assert_eq!(flag.max_connections, 500);

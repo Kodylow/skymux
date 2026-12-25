@@ -34,7 +34,7 @@ mod text_length;
 mod website;
 
 use crate::config::RelayConfig;
-use crate::edge::OriginFetcher;
+use crate::fetcher::OriginFetcher;
 use crate::owner::Owner;
 use crate::session::RelayStream;
 use anyhow::{ensure, Result};

@@ -11,8 +11,6 @@ use std::sync::Arc;
 pub struct Proxies {
     pub socks: SocketAddr,
     pub http: SocketAddr,
-    /// The edge proxy, which only relays offer.
-    pub accel: Option<SocketAddr>,
 }
 
 #[derive(Clone)]

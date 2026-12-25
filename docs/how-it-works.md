@@ -49,7 +49,7 @@ There are two kinds of relay connection:
 
 Some sites refuse or test visitors who come from a data centre, which is where a relay runs. SkyMux doesn't hide that it is a relay and doesn't answer such tests for you. Instead you can open a site without the relay: in the menu of the Android browser, under "Sites without Boost" in Android's settings, or with `skymux connect --without-relay example.com`. The choice covers the site and its subdomains, in every app that SkyMux carries.
 
-That site then sees your own address, and the Wi-Fi's owner sees its name, as without SkyMux. It gets none of the relay's speed. Other sites that the page loads things from still go through the relay, so a test that another site runs may go on failing. Express pages, saved pages and the edge proxy always use the relay.
+That site then sees your own address, and the Wi-Fi's owner sees its name, as without SkyMux. It gets none of the relay's speed. Other sites that the page loads things from still go through the relay, so a test that another site runs may go on failing. Express pages and saved pages always use the relay.
 
 SkyMux never adds a site by itself. The Mac and iPhone apps have no such list yet.
 
@@ -77,13 +77,11 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 - Website encryption runs from your browser to the site. The relay passes the encrypted data along and does not decrypt it.
 - With relays in several places, the ones that are asked to reach a site see its name too. All of them share their keys, so run all of them yourself.
 - The relay does see each site's name and port, the timing and the amount of data. With default settings it does not log them.
-- By default it connects only to port 443 on public addresses. It refuses private networks, loopback and cloud metadata addresses.
+- By default it connects only to port 443 on public addresses. It refuses private networks, loopback and cloud metadata addresses. `--allow-all-ports` lifts the port limit, lets the relay remember site addresses for 60 seconds, and logs addresses. Use it only on a relay you run yourself.
 
-**Edge mode is the exception.** An optional faster path (`--accel-listen` on the client, `--allow-edge-tls` on the relay) has the relay fetch pages itself, so the relay can read those requests and replies. It is off by default. `--allow-edge-tls` also lifts the port limit, lets the relay remember site addresses for 60 seconds, and allows logging of addresses. Use it only on a relay you run yourself.
+**Express pages are the exception**: pages you open or save that way, on a computer, or if you turn it on in the Android app, also [some that they link to](#load-the-next-pages-while-you-read) and, if you turn on packing, pages SkyMux picks by the rules you allow. See below.
 
-**Express pages are the other exception**: pages you open or save that way, on a computer, or if you turn it on in the Android app, also [some that they link to](#load-the-next-pages-while-you-read) and, if you turn on packing, pages SkyMux picks by the rules you allow. See below.
-
-**[`skymux run npm install`](coding.md#npm) is the third**: the relay learns which packages you install, but can't change them.
+**[`skymux run npm install`](coding.md#npm) is another**: the relay learns which packages you install, but can't change them.
 
 ## Express pages
 

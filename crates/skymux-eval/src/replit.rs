@@ -7,14 +7,14 @@ use tokio::process::Command;
 
 /// Arguments for the supervised relay. The auth token is deliberately not among them: any
 /// local user can read a process's arguments, so it travels in the environment instead.
-fn build_relay_args(port: u16, allow_edge_tls: bool, express_pages: bool) -> Vec<String> {
+fn build_relay_args(port: u16, allow_all_ports: bool, express_pages: bool) -> Vec<String> {
     let mut args = vec![
         "relay".to_string(),
         "--listen".to_string(),
         format!("0.0.0.0:{port}"),
     ];
-    if allow_edge_tls {
-        args.push("--allow-edge-tls".to_string());
+    if allow_all_ports {
+        args.push("--allow-all-ports".to_string());
     }
     if express_pages {
         args.push("--express-pages".to_string());
@@ -52,18 +52,18 @@ pub async fn run(port: u16) -> Result<()> {
         }
     };
     skymux_relay::validate_auth_token(&token)?;
-    let allow_edge_tls = std::env::var("SKYMUX_ALLOW_EDGE_TLS")
+    let allow_all_ports = std::env::var("SKYMUX_ALLOW_ALL_PORTS")
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false);
     // On unless it is turned off, because people choose Express one page at a time.
     let express_pages = std::env::var("SKYMUX_EXPRESS_PAGES").map_or(true, |v| !is_off(&v));
-    let args = build_relay_args(port, allow_edge_tls, express_pages);
+    let args = build_relay_args(port, allow_all_ports, express_pages);
     println!("SkyMux WebSocket relay listening on 0.0.0.0:{port}");
     if express_pages {
         println!("It can read the pages that people open in Express, and no others");
     }
-    if allow_edge_tls {
-        println!("Edge TLS is on: it can read requests that come that way");
+    if allow_all_ports {
+        println!("Every port is allowed, and the log names devices and websites");
     }
     let status = Command::new(skymux_path()?)
         .args(&args)
@@ -83,13 +83,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn relay_args_stay_blind_and_require_opt_in_for_edge() {
+    fn relay_args_allow_only_what_was_asked_for() {
         let default_args = build_relay_args(8080, false, false);
         assert!(!default_args.iter().any(|arg| arg.contains("token")));
-        assert!(!default_args.contains(&"--allow-edge-tls".to_string()));
+        assert!(!default_args.contains(&"--allow-all-ports".to_string()));
 
         let opt_in_args = build_relay_args(8080, true, false);
-        assert!(opt_in_args.contains(&"--allow-edge-tls".to_string()));
+        assert!(opt_in_args.contains(&"--allow-all-ports".to_string()));
         assert!(!opt_in_args.contains(&"--express-pages".to_string()));
         assert!(build_relay_args(8080, false, true).contains(&"--express-pages".to_string()));
     }

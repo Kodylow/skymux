@@ -16,7 +16,6 @@ async fn control_server_blocks_dns_rebinding_hosts_and_cross_site_csrf() {
         ClientListenConfig {
             socks_listen: socks_addr.to_string(),
             http_listen: http_addr.to_string(),
-            accel_listen: None,
             control_listen: Some(ctrl_addr.to_string()),
             ..ClientListenConfig::default()
         },
@@ -121,7 +120,6 @@ async fn control_server_enforces_rate_limit_connection_cap_and_total_header_dead
         ClientListenConfig {
             socks_listen: socks_addr.to_string(),
             http_listen: http_addr.to_string(),
-            accel_listen: None,
             control_listen: Some(ctrl_addr.to_string()),
             control_header_timeout: Duration::from_millis(100),
             ..ClientListenConfig::default()
@@ -194,7 +192,6 @@ async fn control_server_enforces_rate_limit_connection_cap_and_total_header_dead
         ClientListenConfig {
             socks_listen: free_addr().await.to_string(),
             http_listen: free_addr().await.to_string(),
-            accel_listen: None,
             control_listen: Some(ctrl_addr.to_string()),
             control_max_concurrent_connections: 2,
             control_rate_limit_max_requests: 3,
@@ -268,7 +265,6 @@ async fn nothing_listens_where_other_devices_reach_it() {
     let closed = || ClientListenConfig {
         socks_listen: "127.0.0.1:0".to_string(),
         http_listen: "127.0.0.1:0".to_string(),
-        accel_listen: None,
         control_listen: None,
         ..ClientListenConfig::default()
     };
@@ -284,10 +280,6 @@ async fn nothing_listens_where_other_devices_reach_it() {
         },
         ClientListenConfig {
             http_listen: "[::]:0".to_string(),
-            ..closed()
-        },
-        ClientListenConfig {
-            accel_listen: Some(open()),
             ..closed()
         },
         ClientListenConfig {

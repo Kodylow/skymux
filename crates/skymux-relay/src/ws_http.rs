@@ -5,10 +5,10 @@ use crate::auth::IpAuthRateLimiter;
 use crate::carrier::{accept_carrier, handle_carrier, listen, report_congestion_control};
 use crate::config::{validate_auth_token, RelayConfig};
 use crate::device_token::DeviceTokens;
-use crate::dns::{build_edge_tls_config, DnsCache};
-use crate::edge::OriginFetcher;
+use crate::dns::{web_upstream, DnsCache};
+use crate::fetcher::OriginFetcher;
 use crate::http::{HttpRequest, HttpResponse};
-use crate::origin::EdgeUpstream;
+use crate::origin::Upstream;
 use crate::owner::Owner;
 use crate::pairing::PairingCodeStore;
 use crate::session::Sessions;
@@ -91,7 +91,7 @@ struct WsRelay {
     /// Separate, so a client retrying a wrong token does not stop others from pairing.
     claim_limiter: IpAuthRateLimiter,
     pair_store: PairingCodeStore,
-    edge_tls: Arc<EdgeUpstream>,
+    upstream: Arc<Upstream>,
     dns_cache: Arc<DnsCache>,
     sessions: Arc<Sessions>,
     congestion_control: HostCongestionControl,
@@ -109,11 +109,7 @@ pub async fn run_ws_relay(
 ) -> Result<()> {
     validate_auth_token(&auth_token)?;
     let listeners = listen(&config).await?;
-    let edge_tls = build_edge_tls_config(if config.zero_knowledge {
-        None
-    } else {
-        config.edge_ca_cert.as_ref()
-    })?;
+    let upstream = web_upstream()?;
     let dns_ttl = if config.zero_knowledge {
         0
     } else {
@@ -143,7 +139,7 @@ pub async fn run_ws_relay(
     let visitors = Visitors::new(&OriginFetcher {
         config: config.clone(),
         dns_cache: dns_cache.clone(),
-        upstream: edge_tls.clone(),
+        upstream: upstream.clone(),
         owner: None,
     })?;
     let relay = Arc::new(WsRelay {
@@ -154,7 +150,7 @@ pub async fn run_ws_relay(
         auth_limiter: IpAuthRateLimiter::from_config(&config),
         claim_limiter: IpAuthRateLimiter::from_config(&config),
         pair_store: PairingCodeStore::new(),
-        edge_tls,
+        upstream,
         dns_cache,
         sessions,
         congestion_control: report_congestion_control(true),
@@ -358,7 +354,7 @@ impl WsRelay {
         let carrier = handle_carrier(
             WsIo::new(ws, early, self.config.max_pings_per_sec),
             Some(crowd),
-            self.edge_tls.clone(),
+            self.upstream.clone(),
             self.config.clone(),
             self.dns_cache.clone(),
             self.sessions.clone(),

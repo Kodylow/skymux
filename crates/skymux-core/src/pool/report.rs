@@ -64,12 +64,7 @@ impl CarrierPool {
             unanswered_streams,
             total_streams_opened: self.total_streams_opened.load(Ordering::Relaxed),
             blackhole_evictions: self.blackhole_evictions.load(Ordering::Relaxed),
-            hedged_failovers: self.hedged_failovers.load(Ordering::Relaxed)
-                + self.streams.outbox.rescued(),
-            edge_requests: self.edge_requests.load(Ordering::Relaxed),
-            edge_cache_hits: self.edge_cache_hits.load(Ordering::Relaxed),
-            zstd_raw_bytes: self.zstd_raw_bytes.load(Ordering::Relaxed),
-            zstd_wire_bytes: self.zstd_wire_bytes.load(Ordering::Relaxed),
+            hedged_failovers: self.streams.outbox.rescued(),
             bytes_tx: self.bytes_tx.load(Ordering::Relaxed),
             bytes_rx: self.bytes_rx.load(Ordering::Relaxed),
             avg_rtt_ms: if live > 0 {
@@ -85,20 +80,6 @@ impl CarrierPool {
             extra_network: self.extra_use().await,
             radio_nudges: self.radio.nudges(),
         }
-    }
-
-    pub fn record_hedged_failover(&self) {
-        self.hedged_failovers.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn record_edge_compression(&self, raw_bytes: u64, wire_bytes: u64) {
-        self.zstd_raw_bytes.fetch_add(raw_bytes, Ordering::Relaxed);
-        self.zstd_wire_bytes
-            .fetch_add(wire_bytes, Ordering::Relaxed);
-    }
-
-    pub fn record_edge_cache_hit(&self) {
-        self.edge_cache_hits.fetch_add(1, Ordering::Relaxed);
     }
 
     pub async fn avg_rtt_ms(&self) -> f64 {

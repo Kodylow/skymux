@@ -1,7 +1,6 @@
 //! SkyMux running on this device: the local proxies and the dashboard, in either [`Mode`].
 
 use crate::app_traffic::AppTraffic;
-use crate::cache::EdgeCache;
 use crate::config::{is_loopback_ip, ClientListenConfig};
 use crate::control::{run_control_server, ControlServerState};
 use crate::device_watch::DeviceWatch;
@@ -13,7 +12,6 @@ use crate::pack_list::Browser;
 use crate::packages::AskRelay;
 use crate::packing::{keep_packed, Packer};
 use crate::page_times::{self, PageTimes};
-use crate::proxy::edge::handle_accel_edge;
 use crate::proxy::express::{
     save_page, ExpressRoute, LocalPages, NextPages, RecentPages, SaveError,
 };
@@ -55,9 +53,6 @@ impl Engine {
     pub async fn start(mode: impl Into<Mode>, cfg: ClientListenConfig) -> Result<Self> {
         let mode = mode.into();
         check_limits(&cfg)?;
-        if cfg.accel_listen.is_some() && matches!(mode, Mode::Direct(_)) {
-            return Err(anyhow!("the edge proxy (accel_listen) needs a relay"));
-        }
 
         let control = match &cfg.control_listen {
             Some(addr) => Some(bind(addr).await?),
@@ -65,21 +60,15 @@ impl Engine {
         };
         let (socks, socks_addr) = bind(&cfg.socks_listen).await?;
         let (http, http_addr) = bind(&cfg.http_listen).await?;
-        let accel = match &cfg.accel_listen {
-            Some(addr) => Some(bind(addr).await?),
-            None => None,
-        };
         let proxies = Proxies {
             socks: socks_addr,
             http: http_addr,
-            accel: accel.as_ref().map(|(_, addr)| *addr),
         };
 
         info!(
             mode = mode.name(),
             socks = %proxies.socks,
             http = %proxies.http,
-            accel = ?proxies.accel,
             control = ?control.as_ref().map(|(_, addr)| addr),
             "skymux is listening"
         );
@@ -140,12 +129,6 @@ impl Engine {
                     spawn_http(&mut servers, &traffic, http, &slots, &pages);
                 } else {
                     spawn_http(&mut servers, &relay_only, http, &slots, &pages);
-                }
-                if let Some((listener, _)) = accel {
-                    let cache = Arc::new(EdgeCache::new(4096));
-                    let handle = move |app, pool| handle_accel_edge(app, pool, cache.clone());
-                    let http = Protocol::Http;
-                    servers.spawn(accept_loop(listener, http, slots, pool.clone(), handle));
                 }
             }
             Mode::Direct(accel) => {

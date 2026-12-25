@@ -11,7 +11,6 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<ClientLis
     Ok(ClientListenConfig {
         socks_listen: args.socks_listen.clone(),
         http_listen: args.http_listen.clone(),
-        accel_listen: args.accel_listen.clone(),
         control_listen: Some(args.control_listen.clone()),
         direct_sites: args.without_relay.clone(),
         saved_pages: saved::pages(),

@@ -40,8 +40,6 @@ pub(crate) struct FfiConfig {
     #[serde(default = "default_http")]
     pub(crate) http_listen: String,
     #[serde(default)]
-    pub(crate) accel_listen: Option<String>,
-    #[serde(default)]
     pub(crate) control_listen: Option<String>,
     #[serde(default)]
     pub(crate) direct_sites: Vec<String>,
@@ -160,9 +158,6 @@ impl FfiConfig {
     fn validate_listeners(&self) -> anyhow::Result<()> {
         validate_loopback_listen("socks_listen", &self.socks_listen)?;
         validate_loopback_listen("http_listen", &self.http_listen)?;
-        if let Some(ref accel) = self.accel_listen {
-            validate_loopback_listen("accel_listen", accel)?;
-        }
         if let Some(ref ctrl) = self.control_listen {
             validate_loopback_listen("control_listen", ctrl)?;
         }
@@ -194,7 +189,6 @@ impl FfiConfig {
         let listen = ClientListenConfig {
             socks_listen: self.socks_listen.clone(),
             http_listen: self.http_listen.clone(),
-            accel_listen: self.accel_listen.take(),
             control_listen: self.control_listen.take(),
             http_falls_back: true,
             // One wrong entry must not leave a phone without SkyMux. Its site stays on the relay.

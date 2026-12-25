@@ -1,21 +1,15 @@
 use crate::trusted_proxy::TrustedProxies;
 use anyhow::{anyhow, Result};
 use skymux_net::{raise_open_file_limit, EgressPolicy};
-use skymux_proto::MAX_FRAME_LEN;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
-pub const DEFAULT_MAX_EDGE_RESPONSE_BYTES: usize = MAX_FRAME_LEN;
-pub const DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER: usize = 64;
 pub const DEFAULT_DNS_CACHE_MAX_ENTRIES: usize = 1024;
 /// Room for 512 devices with 8 connections each. An idle device costs about half a megabyte.
 pub const DEFAULT_MAX_CONNECTIONS: usize = 4096;
-pub const MAX_ALLOWED_EDGE_RESPONSE_BYTES: usize = MAX_FRAME_LEN;
-pub const MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER: usize = 1024;
 pub const MAX_ALLOWED_DNS_CACHE_ENTRIES: usize = 65_536;
 pub const MAX_ALLOWED_CONNECTIONS: usize = 65_536;
-pub const DEFAULT_EDGE_REQUEST_TIMEOUT_SECS: u64 = 15;
 pub const MIN_AUTH_TOKEN_LEN: usize = 32;
 pub const DEFAULT_AUTH_FAILURE_THRESHOLD: u32 = 5;
 pub const DEFAULT_AUTH_BACKOFF_BASE_MS: u64 = 1_000;
@@ -41,13 +35,8 @@ pub struct RelayConfig {
     pub dns_cache_max_entries: usize,
     pub priority_scheduling: bool,
     pub max_streams_per_carrier: usize,
-    pub max_edge_requests_per_carrier: usize,
-    pub max_edge_response_bytes: usize,
-    pub edge_request_timeout_secs: u64,
     pub max_connections: usize,
-    pub edge_ca_cert: Option<PathBuf>,
-    /// Blind zero-knowledge mode: hard-disables 1-RTT Edge TLS termination,
-    /// suppresses all peer-IP / destination-host logs, and avoids DNS hostname caching.
+    /// Write no addresses of devices or websites to the log, and remember no website's address.
     pub zero_knowledge: bool,
     /// Load Express pages for clients that ask. The relay reads those pages and nothing else, so
     /// this does not depend on `zero_knowledge`.
@@ -103,11 +92,7 @@ impl Default for RelayConfig {
             dns_cache_max_entries: DEFAULT_DNS_CACHE_MAX_ENTRIES,
             priority_scheduling: true,
             max_streams_per_carrier: 256,
-            max_edge_requests_per_carrier: DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER,
-            max_edge_response_bytes: DEFAULT_MAX_EDGE_RESPONSE_BYTES,
-            edge_request_timeout_secs: DEFAULT_EDGE_REQUEST_TIMEOUT_SECS,
             max_connections: DEFAULT_MAX_CONNECTIONS,
-            edge_ca_cert: None,
             zero_knowledge: true,
             express_pages: false,
             visitor_pages_per_day: 0,
@@ -164,16 +149,6 @@ impl RelayConfig {
 
     pub fn effective_max_connections(&self) -> usize {
         self.max_connections.clamp(1, MAX_ALLOWED_CONNECTIONS)
-    }
-
-    pub fn effective_max_edge_requests_per_carrier(&self) -> usize {
-        self.max_edge_requests_per_carrier
-            .clamp(1, MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER)
-    }
-
-    pub fn effective_max_edge_response_bytes(&self) -> usize {
-        self.max_edge_response_bytes
-            .clamp(1, MAX_ALLOWED_EDGE_RESPONSE_BYTES)
     }
 
     pub fn effective_dns_cache_max_entries(&self) -> usize {
@@ -319,48 +294,26 @@ mod tests {
             DEFAULT_MAX_CONNECTIONS
         );
         assert_eq!(
-            defaults.effective_max_edge_requests_per_carrier(),
-            DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER
-        );
-        assert_eq!(
-            defaults.effective_max_edge_response_bytes(),
-            DEFAULT_MAX_EDGE_RESPONSE_BYTES
-        );
-        assert_eq!(
             defaults.effective_dns_cache_max_entries(),
             DEFAULT_DNS_CACHE_MAX_ENTRIES
         );
 
         let zeroed = RelayConfig {
             max_connections: 0,
-            max_edge_requests_per_carrier: 0,
-            max_edge_response_bytes: 0,
             dns_cache_max_entries: 0,
             ..RelayConfig::default()
         };
         assert_eq!(zeroed.effective_max_connections(), 1);
-        assert_eq!(zeroed.effective_max_edge_requests_per_carrier(), 1);
-        assert_eq!(zeroed.effective_max_edge_response_bytes(), 1);
         assert_eq!(zeroed.effective_dns_cache_max_entries(), 0);
 
         let oversized = RelayConfig {
             max_connections: usize::MAX,
-            max_edge_requests_per_carrier: usize::MAX,
-            max_edge_response_bytes: usize::MAX,
             dns_cache_max_entries: usize::MAX,
             ..RelayConfig::default()
         };
         assert_eq!(
             oversized.effective_max_connections(),
             MAX_ALLOWED_CONNECTIONS
-        );
-        assert_eq!(
-            oversized.effective_max_edge_requests_per_carrier(),
-            MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER
-        );
-        assert_eq!(
-            oversized.effective_max_edge_response_bytes(),
-            MAX_ALLOWED_EDGE_RESPONSE_BYTES
         );
         assert_eq!(
             oversized.effective_dns_cache_max_entries(),

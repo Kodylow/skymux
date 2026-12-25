@@ -6,13 +6,13 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
-use skymux_proto::{Frame, FrameType, Purpose};
-use tokio::sync::{mpsc, oneshot};
+use skymux_proto::{Frame, Purpose};
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use crate::background::purpose_of;
 use crate::carrier::Carrier;
-use crate::stream::{MuxStream, StreamEvent};
+use crate::stream::MuxStream;
 
 use super::state::CarrierPool;
 
@@ -63,7 +63,7 @@ impl CarrierPool {
 
     /// Whether anything can be sent now.
     pub async fn has_carrier(&self) -> bool {
-        match self.pick_carrier(None).await {
+        match self.pick_carrier().await {
             Some(best) => best.is_let_in() && !self.is_stalled(&best).await,
             None => false,
         }
@@ -90,7 +90,7 @@ impl CarrierPool {
             let ready = self.carriers_changed.notified();
             tokio::pin!(ready);
             ready.as_mut().enable();
-            if let Some(c) = self.pick_carrier(None).await {
+            if let Some(c) = self.pick_carrier().await {
                 return Ok(c);
             }
             if self.last_failure.is_rejected() {
@@ -124,33 +124,5 @@ impl CarrierPool {
         stream.asks();
         self.total_streams_opened.fetch_add(1, Ordering::Relaxed);
         Ok(stream)
-    }
-
-    /// Send a 1-RTT Ground-Side Edge HTTP/HTTPS request on a carrier and return (carrier_id, rx).
-    pub async fn send_edge_request(
-        &self,
-        payload: Bytes,
-        exclude_carrier: Option<usize>,
-    ) -> Result<(usize, mpsc::Receiver<StreamEvent>)> {
-        let carrier = match exclude_carrier {
-            // A backup leg is only worth sending now.
-            Some(_) => self
-                .pick_carrier(exclude_carrier)
-                .await
-                .ok_or_else(|| anyhow!("no healthy carrier available for edge request"))?,
-            None => self.wait_for_carrier().await?,
-        };
-        let id = self.streams.next_id();
-        let (tx, rx) = mpsc::channel(4);
-        carrier.edge_requests.lock().await.insert(id, tx);
-        let request = Frame::new(FrameType::EdgeReq, id, payload);
-        if let Err(e) = carrier.send_frame(request) {
-            self.retire(&carrier).await;
-            return Err(e);
-        }
-        if exclude_carrier.is_none() {
-            self.edge_requests.fetch_add(1, Ordering::Relaxed);
-        }
-        Ok((carrier.id, rx))
     }
 }

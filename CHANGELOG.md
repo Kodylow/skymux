@@ -35,6 +35,8 @@ downloads are not faster there.
 - SkyMux listens only on the device it runs on. The dashboard is now a small status page, and sharing
   a computer's SkyMux with other devices is gone, along with its passwords, tokens and certificates.
 - The speed check is gone. Fix slow internet compares pages with and without SkyMux, and finds the cause.
+- Edge mode is gone, with `--accel-listen`. `--allow-edge-tls` is now `--allow-all-ports`, because it
+  only lifts the port limit, remembers site addresses for a minute and logs addresses.
 - Relays no longer connect to port 25, which is for sending mail between servers.
 - The Android download no longer installs on Chromebooks or emulators with Intel or AMD chips.
 - Building from source needs Rust 1.88 or newer, and 1.91 for the phone library.
@@ -442,8 +444,6 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 
 ### Security
 
-- The optional page cache (`--accel-listen`) could give one person's copy of a page to another. It now
-  skips anything that may be personal.
 - One expired pass, or one person sending junk, can no longer lock out everyone on the same Wi-Fi.
 - A website could use Direct Mode to reach services on your own device. It can't any more.
 - Problem reports leave out pass codes, addresses, relay names and your flight.

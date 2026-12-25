@@ -42,20 +42,13 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
     let plan = choose(&args).await?;
     let mut listen = build_client_listen_config(&args)?;
     listen.open_files = raise_open_file_limit();
-    if matches!(plan, Plan::Direct) && listen.accel_listen.is_some() {
-        return Err(anyhow!(
-            "--accel-listen only works with a relay. Add --relay"
-        ));
-    }
     let control = listen.control_listen.clone().unwrap_or_default();
     let (socks, http) = (listen.socks_listen.clone(), listen.http_listen.clone());
-    let accel = listen.accel_listen.clone();
-    let mut listens = vec![
+    let listens = [
         ("--socks-listen", socks.as_str()),
         ("--http-listen", http.as_str()),
         ("--control-listen", control.as_str()),
     ];
-    listens.extend(accel.as_deref().map(|a| ("--accel-listen", a)));
 
     let running = async {
         match plan {

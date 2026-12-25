@@ -10,7 +10,7 @@ use super::pieces::{Compressor, Known};
 use super::sink::PageSink;
 use super::styles::{self, Stylesheets};
 use super::{browser, described, website};
-use crate::edge::OriginFetcher;
+use crate::fetcher::OriginFetcher;
 use anyhow::anyhow;
 use skymux_proto::express::{picture_address, picture_name, ExpressReply, ExpressRequest};
 use std::collections::VecDeque;

@@ -94,7 +94,6 @@ impl Device {
         ClientListenConfig {
             socks_listen: free_addr().await.to_string(),
             http_listen: self.http.to_string(),
-            accel_listen: None,
             control_listen: None,
             saved_pages: Some(if is_listed { saved } else { saved.unlisted() }),
             ..ClientListenConfig::default()
@@ -459,7 +458,6 @@ async fn a_phones_engine_packs_only_once_it_knows_that_data_is_free() {
     let config = ClientListenConfig {
         socks_listen: free_addr().await.to_string(),
         http_listen: free_addr().await.to_string(),
-        accel_listen: None,
         control_listen: None,
         saved_pages: Some(saved.clone()),
         ..ClientListenConfig::default()

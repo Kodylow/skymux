@@ -4,8 +4,8 @@ use super::sink::PageSink;
 use super::{make_room, MAX_PAGES_PER_OWNER};
 use crate::carrier::handle_carrier;
 use crate::config::RelayConfig;
-use crate::dns::{build_edge_tls_config, DnsCache};
-use crate::origin::EdgeUpstream;
+use crate::dns::{web_upstream, DnsCache};
+use crate::origin::Upstream;
 use crate::owner::Owner;
 use skymux_net::EgressPolicy;
 use skymux_proto::express::{
@@ -53,7 +53,7 @@ impl Carrier {
 }
 
 /// Connect a carrier whose relay may reach this machine.
-async fn express_carrier(upstream: Arc<EdgeUpstream>, express_pages: bool) -> Carrier {
+async fn express_carrier(upstream: Arc<Upstream>, express_pages: bool) -> Carrier {
     let (mut client_io, server_io) = tokio::io::duplex(8 * 1024 * 1024);
     let config = RelayConfig {
         egress_policy: EgressPolicy {
@@ -135,7 +135,7 @@ async fn express_page_respects_credit_and_resumes_on_another_carrier() {
         }
     });
 
-    let upstream = build_edge_tls_config(None).unwrap();
+    let upstream = web_upstream().unwrap();
     let mut first = express_carrier(upstream.clone(), true).await;
     first.send(&express_request(1, 7, &url, 0)).await;
     let mut document = Vec::new();
@@ -171,7 +171,7 @@ async fn express_page_respects_credit_and_resumes_on_another_carrier() {
 
 #[tokio::test]
 async fn express_is_refused_unless_the_relay_allows_it() {
-    let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), false).await;
+    let mut carrier = express_carrier(web_upstream().unwrap(), false).await;
     let request = express_request(3, 7, "http://127.0.0.1:1/", 0);
     carrier.send(&request).await;
     let frame = carrier.next_soon().await.unwrap();
@@ -183,7 +183,7 @@ async fn express_is_refused_unless_the_relay_allows_it() {
 
 #[tokio::test]
 async fn a_very_long_request_is_refused_unread() {
-    let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
+    let mut carrier = express_carrier(web_upstream().unwrap(), true).await;
     let url = format!("http://127.0.0.1:1/{}", "a".repeat(MAX_REQUEST_BYTES));
     carrier.send(&express_request(3, 7, &url, 0)).await;
     let frame = carrier.next_soon().await.unwrap();
@@ -195,7 +195,7 @@ async fn one_person_cannot_take_every_page_but_can_move_on() {
     // A site that accepts connections and never answers.
     let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", site.local_addr().unwrap());
-    let upstream = build_edge_tls_config(None).unwrap();
+    let upstream = web_upstream().unwrap();
     let mut greedy = express_carrier(upstream.clone(), true).await;
     let max = MAX_PAGES_PER_OWNER as u8;
     for n in 1..=max + 1 {
@@ -268,7 +268,7 @@ async fn images_show_small_first_unless_the_page_is_for_later() {
             let _ = sock.write_all(&[head.as_bytes(), body].concat()).await;
         }
     });
-    let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
+    let mut carrier = express_carrier(web_upstream().unwrap(), true).await;
     for (sid, is_for_later) in [(1, false), (3, true)] {
         let request = ExpressRequest {
             page_id: [200 + sid as u8; 16],
@@ -338,7 +338,7 @@ async fn a_page_gets_the_search_that_its_site_describes() {
             let _ = sock.write_all((head + &body).as_bytes()).await;
         }
     });
-    let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
+    let mut carrier = express_carrier(web_upstream().unwrap(), true).await;
     carrier.send(&express_request(1, 210, &url, 0)).await;
     let mut document = Vec::new();
     loop {
@@ -373,7 +373,7 @@ async fn a_busy_site_is_worth_another_try_when_nobody_waits() {
             let _ = sock.write_all(head.as_bytes()).await;
         }
     });
-    let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
+    let mut carrier = express_carrier(web_upstream().unwrap(), true).await;
     for (sid, path, is_for_later, expected) in [
         (1, "", false, "original"),
         (3, "", true, "too busy"),
@@ -432,7 +432,7 @@ async fn text_does_not_wait_long_for_a_late_stylesheet() {
             });
         }
     });
-    let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
+    let mut carrier = express_carrier(web_upstream().unwrap(), true).await;
     let all = ["p{a:import}", "p{b:late}", "p{b:soon}", "p{c:own}"].concat();
     // Pictures apart, pictures inside the page, a page to save, and one that nobody asked for yet.
     let modes = [
@@ -473,7 +473,7 @@ async fn text_does_not_wait_long_for_a_late_stylesheet() {
         }
         if picture_key.is_some() {
             // The connection breaks before the style is there, and the client comes back on another.
-            carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
+            carrier = express_carrier(web_upstream().unwrap(), true).await;
             request.offset = document.len() - 1;
             let payload = serde_json::to_vec(&request).unwrap();
             carrier.send(&Frame::express(sid, payload.into())).await;
@@ -525,7 +525,7 @@ async fn pictures_that_never_answer_do_not_hold_up_the_others() {
             });
         }
     });
-    let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
+    let mut carrier = express_carrier(web_upstream().unwrap(), true).await;
     for (sid, picture_key) in [(1, None), (3, Some([1; 16]))] {
         let request = ExpressRequest {
             page_id: [240 + sid as u8; 16],

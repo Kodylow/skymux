@@ -1,7 +1,7 @@
 use crate::config::RelayConfig;
 use crate::detour::{self, Detours, Exit};
 use crate::dns::DnsCache;
-use crate::edge::check_allowed_addrs;
+use crate::fetcher::check_allowed_addrs;
 use crate::origin::connect_first_by;
 use crate::owner::Owner;
 use crate::read_ahead::{self, ReadAhead};

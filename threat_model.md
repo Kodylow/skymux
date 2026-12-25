@@ -15,8 +15,7 @@ Cargo workspace:
   performs the actual egress to the public internet.
 - `skymux-service` — the website, paid passes and problem reports that `skymux relay` adds to it.
   The relay checks the operator token before it hands over an operator-only request.
-- `skymux-client` — local SOCKS5 (`:1080`), HTTP CONNECT (`:8080`), 1-RTT Zstd
-  "Edge" accelerator, and a local **control API** (`:19840`) for the
+- `skymux-client` — local SOCKS5 (`:1080`), HTTP CONNECT (`:8080`), and a local **control API** (`:19840`) for the
   apps, the browser extension and a small status page.
 - `skymux-eval` — starts the relay on Replit. Also the GEO simulator, benchmarks, and the
   `security-check` gate.
@@ -46,8 +45,7 @@ makes a random one for the run and shows it to nobody, so only the website works
   otherwise in memory. Deleted after 30 days, and only the 500 newest are kept.
 - **mTLS PKI** — CA + relay/client key pairs generated privately in `.cache/`.
 - **User tunneled traffic** — end-to-end TLS is preserved for `:1080`/`:8080`;
-  the relay sees destination host/port (and, for Edge mode, terminates TLS to the
-  origin, which only happens with `--allow-edge-tls`).
+  the relay sees destination host/port.
 - **The relay host's own network** — loopback / RFC1918 / link-local / cloud
   metadata reachable from the relay or client host; protected by `EgressPolicy`.
 - **Operational telemetry** — metrics, carrier state, and the
@@ -118,8 +116,8 @@ makes a random one for the run and shows it to nobody, so only the website works
   uses only ports given with `--relay-ports`.
 - **Relay → origin servers** — the SSRF boundary. `EgressPolicy` must block
   loopback, RFC1918, CGNAT, link-local/metadata, IPv6 ULA/link-local, and
-  IPv4-mapped-IPv6 on both tunnel opens (`run_target_stream`) and edge requests
-  (`run_edge_request`).
+  IPv4-mapped-IPv6 on both tunnel opens (`run_target_stream`) and page loads
+  (`OriginFetcher`).
 
 ## Scan Anchors
 
@@ -129,7 +127,7 @@ makes a random one for the run and shows it to nobody, so only the website works
   `skymux-service`.
 - UDP relay for calls: `crates/skymux-relay/src/calls.rs`.
 - SSRF enforcement: `crates/skymux-net/src/egress.rs`, applied by
-  `select_allowed_addr` in the relay's `stream.rs` and `edge.rs`.
+  `select_allowed_addr` in the relay's `stream.rs` and `fetcher.rs`.
 - Control API: `crates/skymux-client/src/control/`.
 - Android link handling: `SetupLink` in `ServerCode.kt`.
 - Dev/sim-only (ignore unless proven reachable): `skymux-eval` GEO simulator,
@@ -161,8 +159,8 @@ redacts bug reports before showing and sending them, and the relay scrubs them a
 A report still contains device model, airline, satellite provider and a free-text note.
 
 The relay sees each destination host and port, when it was opened and how much was
-sent. With `--allow-edge-tls` and an Edge listener it also sees those requests in
-clear text. That mode is off by default.
+sent. With `--allow-all-ports`, off by default, it also logs those hosts and the addresses
+of devices.
 
 A client that was asked to use a second network joins it to the same session, so the relay learns
 the device's address on both, and that they belong together. The client ties those connections to
@@ -325,7 +323,7 @@ the relay does what it would do:
 
 - **Not an open proxy.** Only `GET` of a web page, which comes back rewritten and without scripts,
   through an `EgressPolicy` of its own: public addresses, port 443, whatever `--allow-private`,
-  `--allow-loopback` or `--allow-edge-tls` allow devices. No cookies, no headers but the browser's name
+  `--allow-loopback` or `--allow-all-ports` allow devices. No cookies, no headers but the browser's name
   and languages, no scripts and no videos run on the relay. Limits count per browser, address
   (IPv6: /64) and website for ten minutes, and per address and in all for a day. A program can throw
   away the browser's id and claim to be a browser, so only the limits per address, per website and per

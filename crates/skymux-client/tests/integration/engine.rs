@@ -14,7 +14,6 @@ fn on_free_ports() -> ClientListenConfig {
     ClientListenConfig {
         socks_listen: "127.0.0.1:0".to_string(),
         http_listen: "127.0.0.1:0".to_string(),
-        accel_listen: None,
         control_listen: None,
         ..ClientListenConfig::default()
     }
@@ -98,16 +97,6 @@ async fn dropping_the_engine_closes_its_ports() {
     for port in ports {
         TcpListener::bind(port).await.unwrap();
     }
-}
-
-#[tokio::test]
-async fn the_edge_proxy_needs_a_relay() {
-    let cfg = ClientListenConfig {
-        accel_listen: Some("127.0.0.1:0".to_string()),
-        ..on_free_ports()
-    };
-    let err = Engine::start(direct(), cfg).await.err().unwrap();
-    assert!(err.to_string().contains("needs a relay"), "{err}");
 }
 
 /// What the proxy at `addr` answers to `request` before it closes the connection.

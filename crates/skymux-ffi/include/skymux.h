@@ -25,7 +25,6 @@ extern "C" {
  *   "carriers": 8,
  *   "socks_listen": "127.0.0.1:1080",
  *   "http_listen": "127.0.0.1:8080",
- *   "accel_listen": "127.0.0.1:8081",
  *   "direct_sites": ["example.com"],   optional, see skymux_set_direct_sites()
  *   "saved_pages_dir": "/path/to/a/private/folder",
  *   "lesson_file": "/path/to/a/private/file",

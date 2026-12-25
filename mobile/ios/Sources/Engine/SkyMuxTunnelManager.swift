@@ -117,8 +117,7 @@ public enum SkyMuxProviderConfigurationBuilder {
             keyMode: SkyMuxConnectionMode.relay.rawValue,
             "relay": relay,
             "server_name": serverName,
-            "pki_dir": config.pkiDir,
-            "edge_enabled": config.edgeEnabled
+            "pki_dir": config.pkiDir
         ]
 
         if let appGroup = appGroupIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),

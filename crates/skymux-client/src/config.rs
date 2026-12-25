@@ -15,7 +15,6 @@ pub const DEFAULT_CONTROL_HEADER_TIMEOUT: Duration = Duration::from_secs(3);
 pub struct ClientListenConfig {
     pub socks_listen: String,
     pub http_listen: String,
-    pub accel_listen: Option<String>,
     pub control_listen: Option<String>,
     /// Let the HTTP proxy connect directly whenever the relay is down or doesn't carry the port.
     /// For phones, where the proxy serves every app and a dead relay would cut them all off.
@@ -47,7 +46,6 @@ impl Default for ClientListenConfig {
         Self {
             socks_listen: "127.0.0.1:1080".to_string(),
             http_listen: "127.0.0.1:8080".to_string(),
-            accel_listen: Some("127.0.0.1:8081".to_string()),
             control_listen: Some("127.0.0.1:19840".to_string()),
             http_falls_back: false,
             direct_sites: Vec::new(),

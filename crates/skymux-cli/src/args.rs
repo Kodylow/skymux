@@ -1,9 +1,8 @@
 use crate::secret::resolve_secret_value;
 use clap::{Parser, Subcommand};
 use skymux_relay::{
-    DEFAULT_DNS_CACHE_MAX_ENTRIES, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER,
-    DEFAULT_MAX_EDGE_RESPONSE_BYTES, MAX_ALLOWED_CONNECTIONS, MAX_ALLOWED_DNS_CACHE_ENTRIES,
-    MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER, MAX_ALLOWED_EDGE_RESPONSE_BYTES,
+    DEFAULT_DNS_CACHE_MAX_ENTRIES, DEFAULT_MAX_CONNECTIONS, MAX_ALLOWED_CONNECTIONS,
+    MAX_ALLOWED_DNS_CACHE_ENTRIES,
 };
 use std::path::{Path, PathBuf};
 
@@ -84,22 +83,6 @@ fn parse_max_connections(raw: &str) -> std::result::Result<usize, String> {
     parse_bounded_usize(raw, "--max-connections", MAX_ALLOWED_CONNECTIONS)
 }
 
-fn parse_max_edge_requests_per_carrier(raw: &str) -> std::result::Result<usize, String> {
-    parse_bounded_usize(
-        raw,
-        "--max-edge-requests-per-carrier",
-        MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER,
-    )
-}
-
-fn parse_max_edge_response_bytes(raw: &str) -> std::result::Result<usize, String> {
-    parse_bounded_usize(
-        raw,
-        "--max-edge-response-bytes",
-        MAX_ALLOWED_EDGE_RESPONSE_BYTES,
-    )
-}
-
 fn parse_dns_cache_max_entries(raw: &str) -> std::result::Result<usize, String> {
     parse_bounded_usize(
         raw,
@@ -120,26 +103,6 @@ pub(crate) struct RelayLimitsArgs {
         hide_short_help = true,
     )]
     pub(crate) max_connections: usize,
-
-    /// Maximum concurrent 1-RTT Edge HTTP requests per carrier
-    #[arg(
-        long,
-        env = "SKYMUX_MAX_EDGE_REQUESTS_PER_CARRIER",
-        default_value_t = DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER,
-        value_parser = parse_max_edge_requests_per_carrier,
-        hide_short_help = true,
-    )]
-    pub(crate) max_edge_requests_per_carrier: usize,
-
-    /// Maximum 1-RTT Edge HTTP response size in bytes (capped at protocol frame limit)
-    #[arg(
-        long,
-        env = "SKYMUX_MAX_EDGE_RESPONSE_BYTES",
-        default_value_t = DEFAULT_MAX_EDGE_RESPONSE_BYTES,
-        value_parser = parse_max_edge_response_bytes,
-        hide_short_help = true,
-    )]
-    pub(crate) max_edge_response_bytes: usize,
 
     /// Maximum entries retained in the relay DNS cache (when DNS caching is enabled)
     #[arg(
@@ -249,9 +212,6 @@ pub(crate) struct ConnectArgs {
     /// How many connections to keep open to the relay
     #[arg(long, default_value_t = 8, value_parser = parse_carriers, hide_short_help = true)]
     pub(crate) carriers: usize,
-    /// Address for the edge proxy, which lets the relay read plain requests (off by default)
-    #[arg(long, hide_short_help = true)]
-    pub(crate) accel_listen: Option<String>,
     /// Extra certificate authority for package registries (testing only)
     #[arg(long, hide = true)]
     pub(crate) packages_ca_cert: Option<PathBuf>,
@@ -274,14 +234,15 @@ pub(crate) struct RelayArgs {
     pub(crate) token: TokenArgs,
     #[command(flatten)]
     pub(crate) certs: CertArgs,
-    /// Let the relay read edge requests, log hosts, and reach ports other than 443
+    /// Let devices reach every port, not only 443. The relay then also logs addresses of devices and
+    /// websites, and remembers DNS answers
     #[arg(
         long,
-        env = "SKYMUX_ALLOW_EDGE_TLS",
+        env = "SKYMUX_ALLOW_ALL_PORTS",
         help_heading = "Access",
         hide_short_help = true
     )]
-    pub(crate) allow_edge_tls: bool,
+    pub(crate) allow_all_ports: bool,
     /// Load Express pages for devices that ask. The relay can read those pages, and only those
     #[arg(
         long,
@@ -346,16 +307,13 @@ pub(crate) struct RelayArgs {
         requires = "sister_key_file"
     )]
     pub(crate) sisters: Vec<String>,
-    /// Extra certificate authority for edge requests (needs --allow-edge-tls)
-    #[arg(long, help_heading = "Access", hide_short_help = true)]
-    pub(crate) edge_ca_cert: Option<PathBuf>,
     /// Let devices reach the relay's private network
     #[arg(long, help_heading = "Access", hide_short_help = true)]
     pub(crate) allow_private: bool,
     /// Let devices reach the relay's own localhost (testing only)
     #[arg(long, help_heading = "Access", hide_short_help = true)]
     pub(crate) allow_loopback: bool,
-    /// Seconds to remember DNS answers (needs --allow-edge-tls)
+    /// Seconds to remember DNS answers (needs --allow-all-ports)
     #[arg(
         long,
         default_value_t = 60,
@@ -503,8 +461,7 @@ pub(crate) enum Cmd {
     /// Start a relay for your devices
     ///
     /// With a token, serves WebSockets over plain HTTP; put an HTTPS proxy or host in front.
-    /// With certificates, serves TLS itself. Either way it can't read your traffic unless you
-    /// add --allow-edge-tls.
+    /// With certificates, serves TLS itself. Either way it can't read your traffic.
     Relay(RelayArgs),
 
     /// Get a 6-digit code to connect a device

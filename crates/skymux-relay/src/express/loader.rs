@@ -1,12 +1,11 @@
 //! Loads the parts of a page through the relay's egress policy.
 
 use crate::cores::CpuShare;
-use crate::edge::OriginFetcher;
+use crate::fetcher::{OriginFetcher, WebRequest};
 use crate::owner::Owner;
 use crate::places::Place;
 use bytes::Bytes;
 use skymux_net::{EgressPolicy, Head};
-use skymux_proto::EdgeRequest;
 use std::io::Read;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -182,7 +181,7 @@ impl Loader {
     ) -> Result<Response, String> {
         url.set_fragment(None);
         prefer_allowed_port(url, &self.origin.config.egress_policy);
-        let req = EdgeRequest {
+        let req = WebRequest {
             method: method.to_string(),
             url: url.to_string(),
             headers,

@@ -13,7 +13,6 @@ public final class SkyMuxCompanionViewModel {
     @Published public private(set) var savedConfig: SkyMuxPairingConfig?
     /// The server used before this one.
     @Published public private(set) var previousServer: SkyMuxPairingConfig?
-    @Published public private(set) var edgeEnabled = false
     @Published public private(set) var engine: SkyMuxEngineStatus?
     @Published public private(set) var lastFailureDetail: String?
     /// The server in use offers Express pages.
@@ -243,14 +242,6 @@ public final class SkyMuxCompanionViewModel {
         }
     }
 
-    public func setEdgeEnabled(_ enabled: Bool) {
-        store.setEdgeEnabled(enabled)
-        reloadSettings()
-        if isBoostOn {
-            applySettings(startIfOff: false)
-        }
-    }
-
     /// Forget a typed code when the app leaves the screen.
     public func clearSensitiveInput() {
         serverCode = ""
@@ -412,7 +403,6 @@ public final class SkyMuxCompanionViewModel {
     // MARK: - Private
 
     private func reloadSettings() {
-        edgeEnabled = store.isEdgeEnabled()
         mode = store.connectionMode()
         previousServer = store.previousServer()
         sharesLearning = store.sharesLearning()

@@ -2,9 +2,9 @@
 //! that variable they pass without checking anything.
 
 use super::*;
-use crate::dns::{build_edge_tls_config, DnsCache};
-use crate::edge::OriginFetcher;
+use crate::dns::{web_upstream, DnsCache};
 use crate::express::build::{readable_page, Abilities};
+use crate::fetcher::OriginFetcher;
 use skymux_net::EgressPolicy;
 use std::collections::HashMap;
 use std::io::{PipeReader, PipeWriter, Read};
@@ -77,7 +77,7 @@ fn loader(program: &Path) -> Loader {
     Loader::for_tests(OriginFetcher {
         config: Arc::new(config),
         dns_cache: Arc::new(DnsCache::new(0, 16)),
-        upstream: build_edge_tls_config(None).unwrap(),
+        upstream: web_upstream().unwrap(),
         owner: None,
     })
 }

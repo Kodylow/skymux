@@ -1,7 +1,7 @@
 //! What someone without SkyMux gets, and what neither they nor a hostile page can do.
 
 use super::*;
-use crate::dns::{build_edge_tls_config, DnsCache};
+use crate::dns::{web_upstream, DnsCache};
 use std::io::Read;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,7 +11,7 @@ fn origin(config: RelayConfig) -> OriginFetcher {
     OriginFetcher {
         config: Arc::new(config),
         dns_cache: Arc::new(DnsCache::new(0, 16)),
-        upstream: build_edge_tls_config(None).unwrap(),
+        upstream: web_upstream().unwrap(),
         owner: None,
     }
 }

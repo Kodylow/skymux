@@ -79,7 +79,7 @@ There is no App Store version yet. To run it on your own iPhone you need a Mac w
 ## Privacy
 
 - Websites stay encrypted between your device and the site. SkyMux never installs a certificate on your device.
-- The relay sees which sites you connect to, when, and how much data moves. It does not see what you send, except on pages you open in Express and those it loads ahead for them, or if its operator turns on Edge TLS.
+- The relay sees which sites you connect to, when, and how much data moves. It does not see what you send, except on pages you open in Express and those it loads ahead for them.
 - The Mac and Android apps ask five airline pages whether you are on a flight. Settings stops them asking in the background.
 - The Android app asks ipinfo.io which network you are on. Bug reports you send go to your relay, or to `skymux.replit.app` if you have none.
 

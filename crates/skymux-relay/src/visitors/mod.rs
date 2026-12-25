@@ -13,8 +13,8 @@ mod limits;
 mod unpacked;
 
 use crate::config::RelayConfig;
-use crate::edge::OriginFetcher;
 use crate::express;
+use crate::fetcher::OriginFetcher;
 use crate::http::{HttpRequest, HttpResponse};
 use crate::owner::Owner;
 use anyhow::{anyhow, Result};

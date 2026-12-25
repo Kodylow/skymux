@@ -308,7 +308,6 @@ class CredentialStoreTest {
             serverName = "relay.example.com",
             authToken = "valid-token-123",
             pkiDir = dir,
-            edgeEnabled = false,
         )
         CredentialStore.validateForVpnStart(config)
     }

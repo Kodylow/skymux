@@ -1,4 +1,4 @@
-//! Origin-side HTTP/1.1 exchange for the opt-in edge gateway: connection reuse, address racing,
+//! Origin-side HTTP/1.1 exchange for the pages the relay loads: connection reuse, address racing,
 //! and response framing.
 
 use crate::places::Place;
@@ -47,7 +47,7 @@ struct IdleConn {
     since: Instant,
 }
 
-/// One edge request, serialized and ready to send.
+/// One request, serialized and ready to send.
 pub(crate) struct OriginRequest {
     pub(crate) https: bool,
     pub(crate) host: String,
@@ -76,7 +76,7 @@ impl OriginRequest {
     }
 }
 
-pub(crate) struct EdgeUpstream {
+pub(crate) struct Upstream {
     tls: Arc<ClientConfig>,
     idle: Mutex<HashMap<OriginKey, Vec<IdleConn>>>,
 }
@@ -97,7 +97,7 @@ impl From<anyhow::Error> for ExchangeError {
     }
 }
 
-impl EdgeUpstream {
+impl Upstream {
     pub(crate) fn new(tls: Arc<ClientConfig>) -> Self {
         Self {
             tls,
@@ -609,8 +609,8 @@ mod tests {
         }
     }
 
-    fn upstream() -> Arc<EdgeUpstream> {
-        crate::dns::build_edge_tls_config(None).unwrap()
+    fn upstream() -> Arc<Upstream> {
+        crate::dns::web_upstream().unwrap()
     }
 
     #[tokio::test]

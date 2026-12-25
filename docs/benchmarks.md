@@ -387,7 +387,6 @@ On a link that adds 600 ms per round trip, a letter typed in `skymux run ssh` sh
 | Direct Mode, first visit | 1,850, 1,849, 1,840 ms |
 | Relay, website encryption untouched | 1,233, 1,222, 1,241 ms |
 | Relay, after two connections freeze | 1,222, 1,234, 1,222 ms |
-| Edge mode, where the relay can read the request | 610, 625, 615 ms |
 
 All requests succeeded. The command does not report a failure when some don't, so check that every `ok` says `4/4`.
 

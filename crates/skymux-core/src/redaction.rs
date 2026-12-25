@@ -184,8 +184,8 @@ mod tests {
         );
         // Preserves benign operational metrics and messages.
         assert_eq!(
-            scrub_endpoint_identifiers("direct=12.5ms socks=4.2ms edge=0.0ms"),
-            "direct=12.5ms socks=4.2ms edge=0.0ms"
+            scrub_endpoint_identifiers("direct=12.5ms socks=4.2ms"),
+            "direct=12.5ms socks=4.2ms"
         );
         assert_eq!(
             scrub_endpoint_identifiers("watchdog evicted stalled carrier"),

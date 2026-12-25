@@ -8,8 +8,6 @@ import SkyMuxFFI
 /// while automatically bypassing airline Wi-Fi captive portals.
 ///
 /// Security defaults:
-/// - The local TLS-terminating 1-RTT Edge listener (`accel_listen`) is omitted unless
-///   explicitly enabled by user preference (`edge_enabled == true`).
 /// - Plaintext `ws://` relay URLs and missing/malformed required fields are rejected
 ///   before starting the embedded engine.
 /// - Relay auth tokens are loaded exclusively from iOS Keychain; plaintext `auth_token`

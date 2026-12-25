@@ -155,8 +155,6 @@ fn a_code_pairs_once_and_is_remembered_until_forgotten() {
         .unwrap_or_else(|| panic!("no code in {text}{}", stderr(&issued)))
         .trim();
 
-    // Development servers often use this port. It must not stop SkyMux from starting.
-    let _dev_server = std::net::TcpListener::bind("127.0.0.1:8081");
     let (first, seen) = connect(&home, &[code, "--relay", &relay]);
     assert!(seen.contains(&format!("through {addr}")), "{seen}");
     drop(first);

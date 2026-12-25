@@ -214,7 +214,7 @@ pub(super) async fn run_transport_checks(
             "--key",
             &pki_good.join("relay.key").to_string_lossy(),
             "--allow-loopback",
-            "--allow-edge-tls",
+            "--allow-all-ports",
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
