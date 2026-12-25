@@ -144,7 +144,10 @@ class BrowserActivity : Page() {
         openBrowsers += this
         findViewById<FrameLayout>(R.id.web).addView(view, 0, ViewGroup.LayoutParams(MATCH, MATCH))
         // Android can end the app without telling it, so what it left behind goes now.
-        if (savedInstanceState == null) forget(view)
+        if (savedInstanceState == null) {
+            forgetPages(view)
+            forgetSites()
+        }
         if (savedInstanceState == null || view.restoreState(savedInstanceState) == null) {
             showMessage(R.string.browser_start)
             address.requestFocus()
@@ -172,18 +175,29 @@ class BrowserActivity : Page() {
         super.onStop()
     }
 
+    override fun onPause() {
+        super.onPause()
+        // onDestroy can come seconds later. Until then the page could store its sign-in again, after a
+        // browser opened since has cleared everything.
+        if (isFinishing) close()
+    }
+
     override fun onDestroy() {
-        readAhead.stop()
-        web?.let {
-            openBrowsers -= this
-            // Android can take seconds to get here. What every browser shares would by then be missing
-            // from one opened since, and clearing the cache also drops the page it loaded early.
-            if (isFinishing && openBrowsers.isEmpty()) forget(it)
-            (it.parent as? ViewGroup)?.removeView(it)
-            it.destroy()
-        }
-        web = null
+        close()
         super.onDestroy()
+    }
+
+    /** Ends the page. The last browser also clears what they all share, so none signs another out. */
+    private fun close() {
+        val view = web ?: return
+        web = null
+        readAhead.stop()
+        openBrowsers -= this
+        val isLast = isFinishing && openBrowsers.isEmpty()
+        if (isLast) forgetPages(view)
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.destroy()
+        if (isLast) forgetSites() // After the page's end, when it can store nothing more.
     }
 
     /** From Android 13 the system calls the callback set in onCreate; older versions call this. */
@@ -269,10 +283,13 @@ class BrowserActivity : Page() {
         pickedFiles = null
     }
 
-    private fun forget(view: WebView) {
+    private fun forgetPages(view: WebView) {
         view.clearHistory()
         view.clearCache(true)
         view.clearFormData()
+    }
+
+    private fun forgetSites() {
         CookieManager.getInstance().removeAllCookies(null)
         WebStorage.getInstance().deleteAllData()
     }
