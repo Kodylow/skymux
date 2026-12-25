@@ -34,7 +34,7 @@ On a slow connection, where a round trip takes 200 ms or more, the extension als
 
 - It follows the same rules as above: only this site, never links that look like they do something, not over mobile data that SkyMux added, and not where guesses keep being wrong.
 - It starts once the page has loaded and the connection is quiet, or 6 seconds later, because some pages never go quiet.
-- Not on pages that offer to sign out. There, opening a page can mark a message as read. Some sites hide that link until you open a menu, and then the extension can't tell.
+- Not on pages where you seem to be signed in: ones that offer to sign out, or link to your account without offering to sign in. There, opening a page can mark a message as read. Some sites hide all that until you open a menu, and then the extension can't tell. So it never does this for messages, inboxes, mail, notifications and chats.
 - The browser keeps them for 5 minutes.
 - It is off while **Read ahead** or **Words first on slow Wi-Fi** is off.
 
@@ -50,7 +50,7 @@ Sites see a browser that doesn't allow videos to start by themselves. One that l
 
 ## What it leaves alone
 
-Opening some links changes something, so these are never loaded early: sign-in and sign-out, carts and payment, deleting, voting, subscribing, confirmation links, downloads, and links with a one-time code. Pages with a password or card field are skipped entirely.
+Opening some links changes something, so these are never loaded early: sign-in and sign-out, carts and payment, deleting, voting, subscribing, confirmation links, restarting or stopping something, downloads, and links with a one-time code. Nothing is loaded early from devices at home, such as a router or a printer. Pages with a password or card field are skipped entirely.
 
 This goes by the words in the address and on the link, mostly in English with some other European languages. A badly built site could still have a link that acts when it is loaded and doesn't look like it. If a site misbehaves, open the extension and turn it off for that site.
 

@@ -42,7 +42,8 @@ const PAGES = {
   "/": HOME,
   "/strict": { body: HOME, headers: { "content-security-policy": "default-src 'none'; script-src 'self'" } },
   "/form": HOME + "<input type=password>",
-  "/list": story("List", ["style", "script", "both"].map((name) => `<p><a href="/${name}">read</a></p>`).join("") + `<p><a href="/settings">read</a></p>`),
+  "/list": story("List", ["style", "script", "both"].map((name) => `<p><a href="/${name}">read</a></p>`).join("") +
+    `<p><a href="/settings">read</a></p><p><a href="/message/5">Lunch?</a></p><p><a href="/x"><img alt="Delete" width="9" height="9"></a></p>`),
   "/refusing": story("List", `<p><a href="/refused">read</a></p>`),
   "/refused": {
     async serve(request, reply) {
@@ -51,7 +52,15 @@ const PAGES = {
       reply.end(story("Refused"));
     },
   },
-  "/signed-in": story("List", `<p><a href="/style">read</a></p><button>Sign out</button>`),
+  ...Object.fromEntries(
+    Object.entries({
+      "/signed-in": "<button>Sign out</button>",
+      "/signed-in-icon": '<button aria-label="Log out"><svg width="9" height="9"></svg></button>',
+      "/signed-in-form": '<form method="post" action="/logout"><button>Bye</button></form>',
+      "/signed-in-polish": '<div role="menuitem">Wyloguj</div>',
+      "/signed-in-account": '<a href="/me">My account</a>',
+    }).map(([path, sign]) => [path, story("List", `<p><a href="/style">read</a></p>${sign}`)]),
+  ),
   "/swaps": HOME + `<script>document.addEventListener("click", (e) => { e.preventDefault(); history.pushState(0, "", e.target.href); });</script>`,
   "/big-story": story("Big story"),
   "/second-story": story("Second story"),
@@ -345,9 +354,11 @@ describe("in Chromium", { concurrency: 3 }, () => {
 
   test("loads the words of the links on the screen, and shows them at once when one is opened", async (browser) => {
     const words = () => browser.requests.filter((request) => request.words).map(({ path }) => path).sort();
-    await browser.open("/signed-in");
-    await sleep(4000);
-    assert.deepEqual(words(), [], "opening a page could mark something as read");
+    for (const path of ["/signed-in", "/signed-in-icon", "/signed-in-form", "/signed-in-polish", "/signed-in-account"]) {
+      await browser.open(path);
+      await sleep(2500);
+      assert.deepEqual(words(), [], `${path}: opening a page could mark something as read`);
+    }
     for (const path of ["/style", "/script", "/both"]) {
       await browser.inWorker("chrome.storage.session.clear()");
       browser.requests.length = 0;

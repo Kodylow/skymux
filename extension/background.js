@@ -247,7 +247,7 @@ async function loadWords(port, urls) {
   const tab = port.sender.tab.id;
   const fresh = urls.filter((url) => !read.includes(url) && !ready.some((page) => page.tab === tab && page.url === url));
   if (!fresh.length || (wrong[site] ?? 0) >= WRONG_GUESSES_ALLOWED) return;
-  if (!(await quiet(WORDS_WAIT_MS, async () => ports.has(port) && port.words === mine && (await allowed(site)), undefined, true))) return;
+  if (!(await quiet(WORDS_WAIT_MS, async () => ports.has(port) && port.words === mine && (await settings()).wordsFirst && (await allowed(site)), undefined, true))) return;
   const page = { words: fresh, tab, port, bytes: 0, size: 0, since: now(), heard: now(), loadedAt: 0 };
   loading.add(page);
   setTimeout(() => (page.loadedAt = now()), 3 * state.avg_rtt_ms);
@@ -340,6 +340,7 @@ chrome.runtime.onMessage.addListener(async (message, sender) => {
 chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area !== "local") return;
   if (changes.wordsFirst || changes.savedScreens || changes.holdVideos || changes.offSites) updateScripts();
+  if (changes.wordsFirst?.newValue === false) for (const page of [...loading]) if (page.words) cancel(page);
   if (!(changes.on || changes.offSites)) return;
   for (const port of ports) {
     if (await allowed(siteOf(port.sender.url))) continue;
