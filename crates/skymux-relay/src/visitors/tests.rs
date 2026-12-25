@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::dns::{web_upstream, DnsCache};
+use crate::http::LargeRequests;
 use std::io::Read;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -41,7 +42,9 @@ async fn website(visitors: Visitors) -> SocketAddr {
         while let Ok((mut tcp, peer)) = listener.accept().await {
             let visitors = visitors.clone();
             tokio::spawn(async move {
-                let request = HttpRequest::read(&mut tcp, peer.ip()).await.unwrap();
+                let large = LargeRequests::default();
+                let request = HttpRequest::read(&mut tcp, peer.ip(), &large).await;
+                let (request, _place) = request.unwrap();
                 let _ = visitors.serve(&mut tcp, &request).await;
             });
         }

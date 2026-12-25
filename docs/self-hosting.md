@@ -156,7 +156,7 @@ Run `skymux relay --help` for every option.
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `--max-connections` | 4096 | Each phone or computer uses 8. Never more than half of the open files the system allows |
+| `--max-connections` | 16384 | Each phone or computer uses 8. Never more than half of the open files the system allows, or one for each 128 KB of memory |
 | `--allow-all-ports` | off | [Lets devices reach every port, and logs addresses](how-it-works.md#what-the-relay-can-see) |
 | `--express-pages` | off | [Loads Express pages](how-it-works.md#express-pages). The relay can read those pages, and only those. On computers they include up to 12 that each page links to. Also `SKYMUX_EXPRESS_PAGES=true` |
 | `--visitor-pages-per-day` | 0 (off) | [Lets anyone read pages on the relay's website](#reading-without-skymux), up to this many a day. Also `SKYMUX_VISITOR_PAGES_PER_DAY` |
