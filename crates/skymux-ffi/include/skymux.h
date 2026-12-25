@@ -320,6 +320,15 @@ void skymux_set_metered(int32_t is_metered);
 void skymux_load_next_pages(int32_t on);
 
 /**
+ * Tell the engine which DNS servers the network has now, as a JSON array of addresses. Call it when
+ * the device moves to another network, because those given to skymux_attach_tun() often answer only on
+ * the one before. They are asked for unusual record types only. Does nothing without a VPN interface.
+ *
+ * Returns 0 on success, non-zero when the list can't be read.
+ */
+int32_t skymux_use_dns_servers(const char *servers_json);
+
+/**
  * Start or stop looking websites up at Cloudflare while there is no relay (non-zero to start), for
  * networks that are slow at it. Cloudflare then learns which sites are opened, and filters in the
  * network's own name server are skipped, so call it only with what the person chose. It is off after

@@ -268,6 +268,17 @@ Java_dev_skymux_engine_SkyMuxBridge_useExtraNetwork(JNIEnv *env, jobject thiz, j
 }
 
 JNIEXPORT jint JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_useDnsServers(JNIEnv *env, jobject thiz, jstring servers_json) {
+    (void)thiz;
+    if (!servers_json) return -1;
+    const char *servers = (*env)->GetStringUTFChars(env, servers_json, NULL);
+    if (!servers) return -1;
+    int32_t rc = skymux_use_dns_servers(servers);
+    (*env)->ReleaseStringUTFChars(env, servers_json, servers);
+    return (jint)rc;
+}
+
+JNIEXPORT jint JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_setDirectSites(JNIEnv *env, jobject thiz, jstring sites_json) {
     (void)thiz;
     if (!sites_json) return -1;
