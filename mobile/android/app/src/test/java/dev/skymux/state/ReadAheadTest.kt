@@ -206,6 +206,12 @@ class ReadAheadTest {
         arrive(home)
         tick(bytes = 1_600_000, times = 2)
         assertEquals(3, browser.ended.size)
+        offer(3, "more")
+        readAhead.scrolled()
+        tick(times = 3)
+        assertEquals("the limit is for the whole page", 1, browser.asked.size)
+        arrive("${home}next")
+        assertEquals(2, browser.asked.size)
     }
 
     @Test

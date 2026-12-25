@@ -595,6 +595,10 @@ carrier as while connected.
   where someone seems to be signed in, since opening a page may mark something as read there, and for
   addresses of messages and the like. They can't tell on sites that hide signing out in a menu. Nothing is
   loaded early from IP addresses and local names, where a plain request often does something.
+- In the Android app's browser, the app itself asks for a page that was loaded early, as if someone had
+  typed its address. A hostile page can name up to 20 of its own addresses for that, and those can lead
+  on to another site. That site may then get its `SameSite=Strict` cookies, which a link never brings.
+  It matters where a site changes something on a plain request and relies on those cookies alone.
 - The mTLS relay does not slow down failed handshakes, because that would lock out everyone at the
   same address. Each address can have 32 unfinished ones, and a newer one ends the oldest. A
   flood of junk handshakes still costs the relay processor time, and a fast enough one can push out

@@ -241,8 +241,9 @@ class BrowserLiveTest {
                 js("scrollBy(0, innerHeight)") // The top of a page is often mostly menus.
                 val found = ReadAhead.parse(js(script))!!
                 val next = found.words.last { it != found.next.firstOrNull() }
-                SystemClock.sleep(10_000) // Someone reads.
-                assertEquals("words only while it is on", on, prefs.today.loaded >= 2)
+                if (on) waitFor("words", 40) { prefs.today.loaded >= 2 }
+                SystemClock.sleep(8_000) // Someone reads.
+                if (!on) assertEquals("words while it is off", 0, prefs.today.loaded)
                 val tapped = js("window.tapped = Date.now(), [...document.links].find((link) => link.href === ${JSONObject.quote(next)}).click(), window.tapped")
                 waitFor(next, 60) { js("location.href.startsWith('http') && location.href !== 'https://$start' && document.readyState") == "\"complete\"" }
                 val how = js("performance.getEntriesByType('navigation')[0].deliveryType")
@@ -302,7 +303,7 @@ class BrowserLiveTest {
         const val TAG = "BrowserLiveTest"
         const val SITE = "hacks.mozilla.org"
         const val ENGINE_PORT = 8090
-        val STARTS = listOf("hacks.mozilla.org/", "en.wikipedia.org/wiki/Airplane")
+        val STARTS = listOf("hacks.mozilla.org/", "www.gov.uk/browse/abroad")
         val PAGES = listOf("hacks.mozilla.org/", "en.wikipedia.org/wiki/Airplane", "www.gov.uk/browse/abroad", "www.python.org/", "web.dev/articles/vitals")
     }
 }

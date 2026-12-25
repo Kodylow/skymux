@@ -137,6 +137,7 @@ internal class ReadAhead(private val browser: Browser) {
     fun stop() {
         stopWords()
         words.clear()
+        wordsBytes = 0
         if (ahead != null) browser.stopLoading()
         ahead = null
         guessed = false
@@ -156,7 +157,6 @@ internal class ReadAhead(private val browser: Browser) {
             if (fresh.isNotEmpty()) {
                 words += fresh
                 awaited += fresh
-                wordsBytes = 0
                 wordsHeardAt = now
                 countsWords = true
                 browser.count(loaded = fresh.size)
@@ -175,7 +175,7 @@ internal class ReadAhead(private val browser: Browser) {
     }
 
     private fun wantsWords(from: String) =
-        helpsWithWords && words.size < MOST_WORDS && (refusals[siteOf(from)] ?: 0) < REFUSALS_ALLOWED
+        helpsWithWords && words.size < MOST_WORDS && wordsBytes <= WORDS_LIMIT_BYTES && (refusals[siteOf(from)] ?: 0) < REFUSALS_ALLOWED
 
     /**
      * Called every [TICK_MS] with the bytes SkyMux has received, or null while it can't be used.
