@@ -134,6 +134,7 @@ class MainActivity : Page() {
         if (prefs.shakeToReport) shake.start()
         showCrash()
         showPlace()
+        FlightAssist.forgetEnded(this)
         // The person is most likely back from the sign-in page.
         if (FlightMemory.isWaitingForSignIn(this)) FlightAlarm.checkNow(this)
         BoostSetup.listen(this) { if (it == BoostSetup.State.Done) boostIsReady() }

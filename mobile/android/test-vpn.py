@@ -578,6 +578,25 @@ def it_comes_back(what):
     every_app_is_online()
 
 
+def it_stays_off_after_androids_stop_button(_):
+    # The button in Android's list of active apps. Android doesn't tell the app, and still runs its jobs.
+    shell("input keyevent HOME")
+    print("    " + shell(f"cmd activity stop-app {APP}").strip())
+    wait_for("it is gone", 10, lambda: not vpn_is_up())
+    try:
+        until = time.monotonic() + 90
+        while time.monotonic() < until:
+            assert not vpn_is_up(), "SkyMux turned itself on again"
+            time.sleep(1)
+        assert loads(), "other apps are offline"
+    finally:
+        print(shell(f"dumpsys activity exit-info {APP} | grep -m 3 reason="))
+        open_app()
+    if not vpn_is_up():
+        tap("main_switch")
+    wait_for("it is on again", 40, vpn_is_up)
+
+
 def it_comes_back_when_android_ends_it(_):
     # What Android does when it needs the memory.
     shell("input keyevent HOME")
@@ -663,6 +682,8 @@ PARTS = {
         saving_battery_or_data_stops_nothing,
         pages_load_at_once_after_sleeping(20),
         pages_load_at_once_after_sleeping(100),
+        # Before the next two: SkyMux turns itself on only once a minute, which would hide a fault here.
+        it_stays_off_after_androids_stop_button,
         it_comes_back_when_android_ends_it,
         it_comes_back_after_an_update,
     ],

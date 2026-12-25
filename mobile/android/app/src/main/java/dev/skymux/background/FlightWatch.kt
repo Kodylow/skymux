@@ -89,7 +89,7 @@ class FlightReceiver : BroadcastReceiver() {
         when (intent.action) {
             Components.ACTION_WIFI_READY -> FlightAlarm.checkNow(context)
             Intent.ACTION_BOOT_COMPLETED -> {
-                AppPrefs(context).endedOn = false // After a restart, SkyMux waits for the switch.
+                AppPrefs(context).onSince = 0 // After a restart, SkyMux waits for the switch.
                 FlightAlarm.rearmAfterRestart(context)
             }
             Intent.ACTION_MY_PACKAGE_REPLACED -> {

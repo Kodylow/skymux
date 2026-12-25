@@ -360,7 +360,11 @@ def run_checks(apk):
     installed = adb("install", "-r", apk, timeout=180)
     say(installed.strip())
     assert "Success" in installed, "The app was not installed. If an older SkyMux is on the phone, remove it first."
-    shell(f"svc power stayon usb; pm grant {APP} android.permission.POST_NOTIFICATIONS")
+    before = {
+        radio: shell(f"settings get global {setting}").strip() != "0"
+        for radio, setting in (("wifi", "wifi_on"), ("data", "mobile_data"))
+    }
+    shell(f"svc wifi enable; svc data enable; svc power stayon usb; pm grant {APP} android.permission.POST_NOTIFICATIONS")
     adb("logcat", "-G", "16M")
     try:
         for check in checks:
@@ -384,7 +388,9 @@ def run_checks(apk):
             )
             adb("logcat", "-c")
     finally:
-        shell("svc wifi enable; svc data enable; svc power stayon false; dumpsys battery reset")
+        for radio, was_on in before.items():
+            shell(f"svc {radio} {'enable' if was_on else 'disable'}")
+        shell("svc power stayon false; dumpsys battery reset")
         shell(f"rm -f {SCREEN_FILE}")
     say("")
     for result, name in RESULTS:
