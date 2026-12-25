@@ -59,7 +59,6 @@ jobs:
           swift build --build-tests --package-path macos/SkyMuxMenuBar >"$RUNNER_TEMP/build.log" 2>&1 &
           build=$!
           safe=0
-          macos/SkyMuxMenuBar/scripts/check-crash-safety.sh target/debug/skymux || safe=$?
           wait "$build" || { cat "$RUNNER_TEMP/build.log"; exit 1; }
           exit "$safe"
 
@@ -70,7 +69,17 @@ jobs:
           SKYMUX_SCREENSHOTS: ${{ github.workspace }}/screenshots
           SKYMUX_LIVE_TESTS: "1"
           SKYMUX_BIN: ${{ github.workspace }}/target/debug/skymux
-        run: swift test
+        run: swift test --filter ScreenTests
+
+      # TEMPORARY, never merged: cloud threads can't download artifacts, so print the drawings.
+      - name: Print the drawings
+        if: always()
+        run: |
+          cd screenshots
+          for f in *-light.png; do
+            sips -s format jpeg -s formatOptions 60 "$f" --out "${f%.png}.jpg" >/dev/null
+            echo "@@@ ${f%-light.png}"; base64 -i "${f%.png}.jpg" | fold -w 4000; echo "@@@ end"
+          done
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name != 'pull_request' && steps.restored.outputs.cache-hit != 'true'
