@@ -533,12 +533,12 @@ carrier as while connected.
   be triggered.
 - The mTLS relay does not slow down failed handshakes, because that would lock out everyone at the
   same address. An address can have as many unfinished ones as the relay has connections free, and
-  always 32, so a stranger at one address leaves room for the others. Over that, or on a full relay,
-  a new one ends another: the oldest of all if it is over five seconds old, otherwise the oldest at
-  that address. With the default limit of 4,096 connections, one address can hold about 2,000 for up
-  to 12 seconds each. A flood of junk handshakes still costs the relay processor time, and a fast
-  enough one can push out a neighbor's handshake: about 2,000 new ones within a round trip from the
-  same address.
+  always 32, so a stranger at one address leaves room for the others. Over that, a new one ends the
+  oldest at its own address. Only on a full relay can it end one of another address, and first one
+  that is over five seconds old. With the default limit of 4,096 connections, one address can hold
+  about 2,000 for up to 12 seconds each. A flood of junk handshakes still costs the relay processor
+  time, and a fast enough one can push out a neighbor's handshake: about 2,000 new ones within a round
+  trip from the same address.
 - mTLS client certificates cannot be revoked individually, and generated certificates
   effectively never expire. Losing one means generating a new CA.
 - Direct Mode never connects to this device. It does follow a site name to a private address on

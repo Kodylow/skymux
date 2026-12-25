@@ -165,13 +165,15 @@ impl Handshakes {
     /// Finds a slot for a new connection, or `None` if finished ones hold them all.
     ///
     /// One address may hold as many as are still free, so it always leaves room for others. Over
-    /// that, a stuck handshake makes room before a recent one at the same address does.
+    /// that, its own oldest one makes room. On a full relay a stuck one anywhere goes first.
     pub(crate) fn begin(self: &Arc<Self>, ip: IpAddr) -> Option<Handshake> {
         let address = rate_limit_key(ip);
         let mut unfinished = self.lock();
-        let share = FEW_HANDSHAKES.max(self.slots.available_permits());
+        let free = self.slots.available_permits();
+        let share = FEW_HANDSHAKES.max(free);
         let oldest = unfinished.all.first_key_value();
-        let stuck = oldest.filter(|(_, oldest)| oldest.since.elapsed() > STUCK_HANDSHAKE);
+        let stuck =
+            oldest.filter(|(_, oldest)| free == 0 && oldest.since.elapsed() > STUCK_HANDSHAKE);
         let (oldest, stuck) = (oldest.map(|(id, _)| *id), stuck.map(|(id, _)| *id));
         let here = unfinished.by_address.get(&address);
         let over_share = here
@@ -295,6 +297,16 @@ mod tests {
         // Half of the 320 slots that were left.
         assert_eq!(finish(junk), 160);
         assert_eq!(relay.slots.available_permits(), 400);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stranger_cannot_end_slow_handshakes_elsewhere_while_there_is_room() {
+        let relay = relay(1000);
+        let slow = begin(&relay, PLANE, 5);
+        tokio::time::advance(Duration::from_secs(6)).await;
+
+        let _junk = begin(&relay, STRANGER, 600);
+        assert_eq!(finish(slow), 5);
     }
 
     #[tokio::test(start_paused = true)]
