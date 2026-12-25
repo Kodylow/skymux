@@ -61,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false # Each part finds other faults.
       matrix:
-        part: [first-use, two-networks, changes]
+        part: [first-use, two-networks, changes, phone]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,7 +111,9 @@ jobs:
           adb shell 'getprop sys.boot_completed; getprop sys.system_server.start_count; uptime'
 
       - name: Use the VPN
-        run: python3 -u mobile/android/test-vpn.py vpn-test/skymux screenshots "$PART" || { tail -30 emulator.log; exit 1; }
+        run: |
+          if [ "$PART" = phone ]; then python3 -u mobile/android/test-phone.py checks vpn-test/app-debug.apk screenshots; exit; fi
+          python3 -u mobile/android/test-vpn.py vpn-test/skymux screenshots "$PART" || { tail -30 emulator.log; exit 1; }
         env:
           PART: ${{ matrix.part }}
 
