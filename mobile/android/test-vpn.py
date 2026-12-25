@@ -66,12 +66,12 @@ def wait_for(what, seconds, check):
 
 
 class Screen:
-    """Screen.java on the phone, which answers every line with the views that are visible."""
+    """Screen.java on the phone, which answers every line."""
 
     def __init__(self):
         self.process = None
 
-    def read(self):
+    def ask(self, line=""):
         for _ in range(3):
             if self.process is None or self.process.poll() is not None:
                 command = f"CLASSPATH={HELPERS} app_process / Screen"
@@ -79,7 +79,7 @@ class Screen:
                     ["adb", "shell", "-T", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE
                 )
             try:
-                self.process.stdin.write(b"\n")
+                self.process.stdin.write(f"{line}\n".encode())
                 self.process.stdin.flush()
                 if select.select([self.process.stdout], [], [], 20)[0]:
                     return json.loads(self.process.stdout.readline())
@@ -100,13 +100,16 @@ SCREEN = Screen()
 
 
 def screen():
-    return SCREEN.read()
+    return SCREEN.ask()
+
+
+def full_id(name):
+    """An id such as `state_title`, or `package:id/name` for other apps."""
+    return name if ":" in name else f"{APP}:id/{name}"
 
 
 def find(name):
-    """A view by its id, such as `state_title`, or `package:id/name` for other apps."""
-    wanted = name if ":" in name else f"{APP}:id/{name}"
-    return next((node for node in screen() if node.get("resource-id") == wanted), None)
+    return next((node for node in screen() if node.get("resource-id") == full_id(name)), None)
 
 
 def title():
@@ -125,6 +128,10 @@ def settled_title():
 
 
 def tap(name, seconds=20):
+    wait_for(f"button {name}", seconds, lambda: SCREEN.ask(full_id(name)))
+
+
+def old_tap(name, seconds=20):
     def at_rest():
         before = find(name)
         time.sleep(0.1)
@@ -537,30 +544,35 @@ def explain_failure():
     print("::endgroup::", flush=True)
 
 
-def switching_lab(relay):
+def lab(tap):
     bad = 0
-    for n in range(25):
+    for n in range(30):
         adb("logcat", "-c")
-        stamps = []
+        tops = []
         for _ in range(3):
-            tap("main_switch"); stamps.append(shell("date +%T.%N").strip()[:12])
+            tap("main_switch"); tops.append(find("main_switch")["bounds"][1])
             time.sleep(0.5)
-            tap("main_switch"); stamps.append(shell("date +%T.%N").strip()[:12])
+            tops.append(find("main_switch")["bounds"][1]); tap("main_switch"); tops.append(find("main_switch")["bounds"][1])
         time.sleep(3)
         said = settled_title()
-        print(f"LAB {n} {said}", flush=True)
+        print(f"LAB {tap.__name__} {n} {said} {tops}", flush=True)
         if said != "Off":
             bad += 1
-            print("taps", stamps)
-            print(adb("logcat", "-d", "-s", "LAB", "SkyMuxVpnService", "AndroidRuntime", "Choreographer"))
+            print(adb("logcat", "-d", "-s", "LAB", "SkyMuxVpnService", "AndroidRuntime"))
             for _ in range(5):
                 if settled_title() == "Off": break
                 tap("main_switch"); time.sleep(3)
-    print(f"LAB bad {bad}", flush=True)
+    print(f"LAB {tap.__name__} bad {bad}", flush=True)
+
+
+def switching_lab(relay):
+    print("LAB", [n.get("text") for n in screen() if n.get("text")])
+    lab(old_tap)
+    lab(tap)
 
 
 for part in PARTS:
-    PARTS[part] = [the_phone_works_without_skymux, it_turns_on, boost_turns_on_from_a_link, turning_it_off_restores_the_network, switching_lab]
+    PARTS[part] = [the_phone_works_without_skymux, it_turns_on, boost_turns_on_from_a_link, apps_stay_online_after_a_crash, turning_it_off_restores_the_network, switching_lab]
 
 
 def main():
