@@ -10,7 +10,7 @@ class FlightDayTest {
         testedAtMs = hoursAgo(1),
         hasBoost = true,
         passEndsAtMs = 0,
-        pages = listOf(page(savedAtMs = hoursAgo(2))),
+        saved = listOf(page(savedAtMs = hoursAgo(2))),
         pack = null,
         canAskInCabin = true,
     )
@@ -20,14 +20,14 @@ class FlightDayTest {
     private fun page(savedAtMs: Long) = SavedPage("https://example.com/", "Example", savedAtMs, bytes = 1)
 
     private fun packed(atMs: Long, isOn: Boolean = true, problem: String? = null) =
-        PackList(PackChoices(isOn = isOn), emptyList(), atMs, problem, bytes = 1)
+        PackList(PackChoices(isOn = isOn), emptyList(), emptyList(), atMs, problem, bytes = 1)
 
     @Test
     fun nothingIsLeftWhenEverythingIsDone() = assertEquals(emptySet<FlightTask>(), ready.left(now))
 
     @Test
     fun aNewPhoneHasToBeTestedAndPacked() {
-        val new = ready.copy(testedAtMs = 0, pages = emptyList())
+        val new = ready.copy(testedAtMs = 0, saved = emptyList())
         assertEquals(setOf(FlightTask.TEST, FlightTask.PAGES), new.left(now))
     }
 
@@ -40,7 +40,7 @@ class FlightDayTest {
 
     @Test
     fun oldPagesNeedAnUpdateUnlessPackingLookedAtThem() {
-        val old = ready.copy(pages = listOf(page(hoursAgo(1)), page(hoursAgo(30))))
+        val old = ready.copy(saved = listOf(page(hoursAgo(1)), page(hoursAgo(30))))
         assertEquals(setOf(FlightTask.PAGES), old.left(now))
         assertEquals(emptySet<FlightTask>(), old.copy(pack = packed(hoursAgo(1))).left(now))
         assertEquals(setOf(FlightTask.PAGES), old.copy(pack = packed(hoursAgo(1), isOn = false)).left(now))
@@ -48,8 +48,15 @@ class FlightDayTest {
     }
 
     @Test
+    fun pagesKeptAfterTheyFailedToOpenAreNotPacked() {
+        val kept = page(hoursAgo(30)).copy(isKept = true)
+        assertEquals(emptySet<FlightTask>(), ready.copy(saved = ready.saved + kept).left(now))
+        assertEquals(setOf(FlightTask.PAGES), ready.copy(saved = listOf(kept.copy(savedAtMs = now))).left(now))
+    }
+
+    @Test
     fun withoutBoostThereAreNoPagesToPackAndNoPassToRenew() {
-        val direct = ready.copy(hasBoost = false, pages = emptyList(), passEndsAtMs = 1)
+        val direct = ready.copy(hasBoost = false, saved = emptyList(), passEndsAtMs = 1)
         assertEquals(emptySet<FlightTask>(), direct.left(now))
     }
 

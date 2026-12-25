@@ -129,7 +129,7 @@ class FlightDayActivity : Page() {
             testedAtMs = day.testedAtMs,
             hasBoost = CredentialStore(this).hasRelay(),
             passEndsAtMs = TimeUnit.SECONDS.toMillis(prefs.passEndsAt),
-            pages = SavedPages.pages.orEmpty(),
+            saved = SavedPages.pages.orEmpty(),
             pack = SavedPages.packList,
             canAskInCabin = FlightMemory.mode(this) != FlightMode.ASK || mayNotify(),
         )

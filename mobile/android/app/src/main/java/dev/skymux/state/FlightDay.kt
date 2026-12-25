@@ -12,12 +12,15 @@ internal data class FlightFacts(
     val hasBoost: Boolean,
     /** Zero when there is no pass, such as with someone's own server. */
     val passEndsAtMs: Long,
-    val pages: List<SavedPage>,
+    val saved: List<SavedPage>,
     val pack: PackList?,
     /** False when SkyMux should ask in the cabin but may not show notifications. */
     val canAskInCabin: Boolean,
 ) {
-    /** When the saved pages were last brought up to date, or null without pages. */
+    /** The pages packed for a flight. Kept ones are for reading once, and nothing brings them up to date. */
+    val pages: List<SavedPage> get() = saved.filterNot { it.isKept }
+
+    /** When the pages were last brought up to date, or null without pages. */
     val pagesUpdatedAtMs: Long?
         get() {
             val oldest = pages.minOfOrNull { it.savedAtMs } ?: return null
