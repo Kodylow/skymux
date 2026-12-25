@@ -329,7 +329,7 @@ mod tests {
     use skymux_core::PoolConfig;
     use std::net::SocketAddr;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpSocket};
 
     async fn site() -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -362,9 +362,15 @@ mod tests {
         reply
     }
 
-    async fn dead_relay() -> Arc<CarrierPool> {
-        let nobody = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        relay_at(nobody.local_addr().unwrap())
+    /// The pool keeps calling this address until the test program ends, so the port stays taken.
+    /// Once free, it could go to a server in another test, which would get those calls.
+    fn dead_relay() -> Arc<CarrierPool> {
+        let nobody = TcpSocket::new_v4().unwrap();
+        nobody.bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let address = nobody.local_addr().unwrap();
+        // It never listens, so every connection is refused.
+        std::mem::forget(nobody);
+        relay_at(address)
     }
 
     fn relay_at(address: SocketAddr) -> Arc<CarrierPool> {
@@ -390,7 +396,7 @@ mod tests {
     async fn without_the_fallback_only_a_chosen_site_leaves_the_relay_out() {
         let direct = Arc::new(DirectAccelerator::new().allow_loopback());
         let sites = Arc::new(DirectSites::new(&["127.0.0.1"]).unwrap());
-        let traffic = AppTraffic::new(Some(dead_relay().await), direct);
+        let traffic = AppTraffic::new(Some(dead_relay()), direct);
         let traffic = Arc::new(traffic.with_direct_sites(sites).only_chosen_go_direct());
         let site = site().await;
         let chosen = format!("GET http://{site}/ HTTP/1.1\r\n\r\n");
@@ -412,7 +418,7 @@ mod tests {
         let site = listener.local_addr().unwrap();
         let direct = Arc::new(DirectAccelerator::new().allow_loopback());
         let sites = Arc::new(DirectSites::new(&["127.0.0.1"]).unwrap());
-        let traffic = AppTraffic::new(Some(dead_relay().await), direct);
+        let traffic = AppTraffic::new(Some(dead_relay()), direct);
         let traffic = Arc::new(traffic.with_direct_sites(sites).only_chosen_go_direct());
 
         let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -496,7 +502,7 @@ mod tests {
 
     #[tokio::test]
     async fn apps_that_use_the_proxy_stay_online_without_the_relay() {
-        assert_online_with(dead_relay().await).await;
+        assert_online_with(dead_relay()).await;
     }
 
     /// The web server in front of a relay answers even while the relay is down.
