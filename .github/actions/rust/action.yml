@@ -30,7 +30,7 @@ runs:
           TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
         fi
         # Flags for the compiler are part of what Cargo compares, so they are part of the name.
-        flags="$(env | grep -E '^(CARGO_|RUSTFLAGS=)' | sort | cksum | cut -d' ' -f1)"
+        flags="$( (env | grep -E '^(CARGO_|RUSTFLAGS=)' || true) | sort | cksum | cut -d' ' -f1)"
         echo "toolchain=$TOOLCHAIN" >> "$GITHUB_OUTPUT"
         echo "prefix=rust-$KEY-$RUNNER_OS-$RUNNER_ARCH-$TOOLCHAIN-$flags-" >> "$GITHUB_OUTPUT"
         {
