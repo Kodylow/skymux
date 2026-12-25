@@ -213,7 +213,7 @@ impl Session {
         let stream = Arc::new(RelayStream {
             id: sid,
             send: self.outbox.stream_for(purpose, sid, limit, None),
-            recv: RecvHalf::sharing(DEFAULT_STREAM_WINDOW.into(), self.person.memory.clone()),
+            recv: RecvHalf::sharing(DEFAULT_STREAM_WINDOW.into(), self.person.uploads.clone()),
             outbox: self.outbox.clone(),
         });
         let live = Live {
@@ -237,6 +237,20 @@ impl Session {
             session.end(sid);
         });
         live.task = Some(task.abort_handle());
+    }
+
+    /// The stream to end before more of an upload is taken, if the person has too much waiting for
+    /// websites: the one with the most. On a session of a sister relay it may be somebody else's.
+    pub(crate) fn upload_to_end(&self, stream: &RelayStream) -> Option<u32> {
+        if !stream.recv.is_full() {
+            return None;
+        }
+        let streams = self.lock();
+        let most = streams
+            .live
+            .values()
+            .max_by_key(|l| l.stream.recv.buffered());
+        most.map(|live| live.stream.id)
     }
 
     /// Ends a stream and closes its connection to the destination.
@@ -518,13 +532,48 @@ mod tests {
             taken += 1;
         }
         assert_eq!(taken, 6, "half of what there is");
-        assert!(greedy[0].1.recv.is_full(), "what they send counts too");
+        assert!(!greedy[0].1.recv.is_full(), "downloads end no upload");
 
         let (_member, other) = open(3, "other");
         assert!(may_write(&other).await);
         assert!(!other.recv.is_full());
         greedy[0].0.session.end(1);
         assert!(may_write(&greedy[1].1).await);
+    }
+
+    #[tokio::test]
+    async fn a_full_person_loses_the_largest_upload_and_no_other_stream() {
+        const CHUNK: usize = 1000;
+        let sessions = Arc::new(Sessions {
+            people: People::with(
+                Budget::new(12 * CHUNK, usize::MAX, 0),
+                Budget::new(1000, 1000, 0),
+            ),
+            ..Sessions::default()
+        });
+        let config = Arc::new(RelayConfig::default());
+        let owner = Owner::Sister;
+        let member = sessions.join(JOIN, Some(&owner), &config).unwrap();
+        let session = &member.session;
+        let [stuck, click] = [1, 2].map(|sid| {
+            let opened = session.open(sid, 1 << 20, Purpose::Ordinary, &config);
+            let Opened::New(stream) = opened else {
+                panic!("refused");
+            };
+            stream
+        });
+        let chunk = || Bytes::from(vec![0; CHUNK]);
+        click.recv.data(0, chunk()).unwrap();
+        let mut taken = 0;
+        while session.upload_to_end(&click).is_none() {
+            assert!(taken < 12, "never full");
+            stuck.recv.data((taken * CHUNK) as u64, chunk()).unwrap();
+            taken += 1;
+        }
+        assert_eq!(session.upload_to_end(&click), Some(1));
+        session.end(1);
+        drop(stuck);
+        assert_eq!(session.upload_to_end(&click), None, "there is room again");
     }
 
     #[tokio::test(start_paused = true)]
