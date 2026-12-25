@@ -325,8 +325,10 @@ downloads are not faster there.
 - **A lost name lookup costs a website 0.7 seconds instead of 5.** The relay asks again sooner.
 - One device whose name lookups get no answer can no longer hold up everyone else's on a relay.
 - A relay ran out of connections at 32 devices, and its own website stopped answering. It now has
-  room for about 500 devices. On Linux it raises its own limit on open files, and takes fewer devices
-  where the system allows fewer than 8,192.
+  room for about 2,000 devices. On Linux it raises its own limit on open files, and takes fewer devices
+  where the system allows fewer than 32,768.
+- Strangers who hold connections to a relay without signing in can no longer lock devices out. When the
+  relay is full, the oldest of theirs ends.
 - On Android, SkyMux needs less of the processor when apps keep many connections open. With 800
   open, a download took 3.5 times as much work as with none, and now takes the same.
 - An Express page could end early after a dropped connection while the server was busy, because the

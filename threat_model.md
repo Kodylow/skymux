@@ -609,8 +609,9 @@ gets four per connection, so such clients can still use up all 32 and deny Expre
 not tunnels, to others.
 
 Request sizes, connection counts and the total time to send a request are bounded.
-Unauthenticated callers still share the relay's connection cap with signed-in users. On a relay with
-certificates they can only use what connected devices leave free.
+Unauthenticated callers share the relay's connection cap, but only get what connected devices leave
+free. When a new connection finds none left, the oldest one that has not signed in ends, whether it
+is silent or a visitor reading a page.
 When a device disappears, its streams stay open for 15 minutes so that it can continue them. After the
 first minute the relay keeps at most 4,096 streams, or a quarter of the files it may open if that is
 less, and 256 MiB of their data, over all devices. A person gets at most a quarter of both. Everyone
@@ -646,14 +647,15 @@ operator's token is exempt from the last, and counts by session.
   on to another site. That site may then get its `SameSite=Strict` cookies, which a link never brings.
   It matters where a site changes something on a plain request and relies on those cookies alone.
 - The mTLS relay does not slow down failed handshakes, because that would lock out everyone at the
-  same address. An address can have as many unfinished ones as the relay has connections free, and
+  same address. The same goes for the WebSocket relay until a device has signed in, and there a front
+  end can make everyone look like one address. An address can have as many unfinished ones as the relay has connections free, and
   always 32, so a stranger at one address leaves room for the others. Over that, a new one ends the
   oldest at its own address. Only on a full relay can it end one of another address, and first one
-  that is over five seconds old. With the default limit of 4,096 connections, one address can hold
-  about 2,000 for up to 12 seconds each. Eight that fill up one after the other can take every
-  connection that is free for that long, and about 128 can keep it so. Devices still get in then,
+  that is over five seconds old. With the default limit of 16,384 connections, one address can hold
+  about 8,000 for up to 12 seconds each. Nine that fill up one after the other can take nearly every
+  connection that is free for that long, and about 512 can keep it so. Devices still get in then,
   but not if their handshakes take longer than five seconds. A flood of junk handshakes still costs
-  the relay processor time, and a fast enough one can push out a neighbor's handshake: about 2,000
+  the relay processor time, and a fast enough one can push out a neighbor's handshake: about 8,000
   new ones within a round trip from the same address.
 - mTLS client certificates cannot be revoked individually, and generated certificates
   effectively never expire. Losing one means generating a new CA.

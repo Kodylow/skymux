@@ -10,7 +10,8 @@ pub const DEFAULT_MAX_EDGE_RESPONSE_BYTES: usize = MAX_FRAME_LEN;
 pub const DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER: usize = 64;
 pub const DEFAULT_DNS_CACHE_MAX_ENTRIES: usize = 1024;
 /// Room for 512 devices with 8 connections each. An idle device costs about half a megabyte.
-pub const DEFAULT_MAX_CONNECTIONS: usize = 4096;
+/// Room for about 2,000 devices, which keep up to eight each.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 16 * 1024;
 pub const MAX_ALLOWED_EDGE_RESPONSE_BYTES: usize = MAX_FRAME_LEN;
 pub const MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER: usize = 1024;
 pub const MAX_ALLOWED_DNS_CACHE_ENTRIES: usize = 65_536;
