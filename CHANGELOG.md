@@ -17,6 +17,9 @@ command-line options, the relay protocol or the C interface; a patch version won
   plane Wi-Fi, 44 of 53 stories showed their text at once, for 14% more data than Express alone. In 0.9.0
   it was 47 of 84, for about twice the data. It now loads the text of up to 12 pages, and a page's
   pictures when you open it.
+- **It is now on by default on computers.** While you read an Express page, your server loads and can read
+  the text of up to 12 pages that it links to, and the site sees those visits. To stop that, turn off
+  **Load the next pages while I read** on the Express page.
 
 ## [0.9.0] - 2026-12-24
 

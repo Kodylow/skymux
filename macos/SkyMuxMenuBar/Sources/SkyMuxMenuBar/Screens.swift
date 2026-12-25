@@ -189,7 +189,7 @@ struct MainPage: View {
     private var expressRow: some View {
         RowButton(
             icon: "hare", title: "Open a page in Express",
-            detail: "Sends one page as a small copy. Your Boost server can read it.",
+            detail: "A small copy of the page, and the text of stories it links to. Your Boost server can read them.",
             action: model.openExpress
         ) { Image(systemName: "arrow.up.right").foregroundStyle(.secondary).accessibilityHidden(true) }
         .accessibilityHint("Opens in your browser")

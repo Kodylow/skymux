@@ -26,7 +26,7 @@ SkyMux works at three levels, and you choose how far to go:
 
 - **On** needs no server and no account. It remembers site addresses and retries connections that are slow to open.
 - **Boost** also sends your traffic through a relay on the ground, over several connections at once. Use a pass, or [run your own relay](docs/self-hosting.md) for free.
-- **Express** is for one page at a time, when Boost is on and you want to read it soon. The relay loads the page on the ground and sends one small copy. It can read the pages you open this way, and no others, and it never gets your sign-ins.
+- **Express** is for one page at a time, when Boost is on and you want to read it soon. The relay loads the page on the ground and sends one small copy. It can read the pages you open this way and, on a computer, up to 12 that each of them links to, which it [loads while you read](docs/how-it-works.md#load-the-next-pages-while-you-read) unless you turn that off. It never gets your sign-ins.
 
 Sign in to the airline's Wi-Fi page before you turn SkyMux on.
 
@@ -81,7 +81,7 @@ Run `cargo build --release --bin skymux --bin skymux-dev`, then `./target/releas
 ## Privacy
 
 - Websites stay encrypted between your device and the site. SkyMux never installs a certificate on your device.
-- The relay sees which sites you connect to, when, and how much data moves. It does not see what you send, except on pages you open in Express, or if its operator turns on Edge TLS.
+- The relay sees which sites you connect to, when, and how much data moves. It does not see what you send, except on pages you open in Express and those it loads ahead for them, or if its operator turns on Edge TLS.
 - The Mac and Android apps ask five airline pages whether you are on a flight. Settings stops them asking in the background.
 - The Android app asks ipinfo.io which network you are on. Bug reports you send go to your relay, or to `skymux.replit.app` if you have none.
 

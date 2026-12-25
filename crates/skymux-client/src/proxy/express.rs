@@ -1,7 +1,7 @@
 //! Express pages: the relay loads a page on the ground and sends one small document, which this
 //! serves to the browser at `/page?url=…` on the local HTTP proxy's own address.
 //!
-//! The relay can read a page opened this way, so it happens only when the reader asks for it. It
+//! The relay can read a page opened this way, so it happens only when the reader asks for it, or for what such a page links to (see [`ahead`]). It
 //! gets the address, the browser's name and its languages, and never a cookie.
 //!
 //! A page can also be saved on this device. It then opens from here at once, with or without a

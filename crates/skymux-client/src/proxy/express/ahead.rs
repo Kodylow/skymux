@@ -2,7 +2,7 @@
 //! shows one at once instead of after a trip over the satellite. The pictures follow after the tap.
 //!
 //! The relay can read these pages as it can read any Express page, and their site sees them being
-//! loaded, so nothing loads this way until someone turns it on. They stay in this device's memory
+//! loaded. People can turn this off beside the address box for Express pages. They stay in this device's memory
 //! for a few minutes and are never written to its disk.
 
 use super::links::story_links;

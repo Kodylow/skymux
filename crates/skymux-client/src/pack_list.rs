@@ -45,8 +45,8 @@ const PRIVATE_ENDINGS: [&str; 9] = [
 /// Protects the file from two changes at once in this process.
 static CHANGING: Mutex<()> = Mutex::new(());
 
-/// Everything is off until someone turns it on.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Packing is off until someone turns it on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PackChoices {
     /// Keep picked pages current, and pack what the other choices allow.
@@ -61,7 +61,25 @@ pub struct PackChoices {
     pub next_pages: bool,
 }
 
+impl Default for PackChoices {
+    fn default() -> Self {
+        Self {
+            next_pages: true,
+            ..Self::NONE
+        }
+    }
+}
+
 impl PackChoices {
+    /// SkyMux loads nothing by itself.
+    const NONE: Self = Self {
+        is_on: false,
+        links: false,
+        sites: false,
+        mobile_data: false,
+        next_pages: false,
+    };
+
     /// Whether opened sites are counted. Their choice is out of sight while packing is off.
     fn counts_sites(self) -> bool {
         self.is_on && self.sites
@@ -136,10 +154,18 @@ fn path(saved: &SavedPages) -> PathBuf {
 }
 
 impl PackList {
-    /// A damaged or missing file is an empty list, with everything off.
+    /// Without a file, nobody has chosen anything yet. A file that can't be read is an empty list with
+    /// everything off, because it may have said so.
     pub(crate) fn read(saved: &SavedPages) -> Self {
-        let file = fs::read(path(saved)).unwrap_or_default();
-        serde_json::from_slice(&file).unwrap_or_default()
+        let list = match fs::read(path(saved)) {
+            Ok(file) => serde_json::from_slice(&file).ok(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Some(Self::default()),
+            Err(_) => None,
+        };
+        list.unwrap_or_else(|| Self {
+            choices: PackChoices::NONE,
+            ..Self::default()
+        })
     }
 
     pub(crate) fn change<T>(
@@ -451,7 +477,7 @@ mod tests {
     #[test]
     fn a_damaged_file_turns_everything_off() {
         let saved = temp("damaged");
-        assert!(!PackList::read(&saved).choices.is_on);
+        assert_eq!(PackList::read(&saved).choices, PackChoices::default());
         let on = PackChoices {
             is_on: true,
             ..PackChoices::default()
@@ -459,7 +485,7 @@ mod tests {
         PackList::change(&saved, |list| list.choose(on)).unwrap();
         assert!(PackList::read(&saved).choices.is_on);
         fs::write(path(&saved), "{").unwrap();
-        assert!(!PackList::read(&saved).choices.is_on);
+        assert_eq!(PackList::read(&saved).choices, PackChoices::NONE);
         let _ = fs::remove_dir_all(saved.dir());
     }
 }

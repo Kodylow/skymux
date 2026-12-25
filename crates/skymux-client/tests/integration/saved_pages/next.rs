@@ -14,15 +14,10 @@ async fn wait_for_stories(asked: &Mutex<Vec<String>>, count: usize) {
 }
 
 #[tokio::test]
-async fn the_next_pages_load_while_someone_reads_once_they_turn_it_on() {
+async fn the_next_pages_load_while_someone_reads_until_they_turn_it_off() {
     let (front, asked) = start_paper(20).await;
     let (device, _pool) = Device::boosted("next-pages", true).await;
     let saved = SavedPages::new(&device.dir);
-    device.open(&front).await;
-    let answer = device.press_own("/pack", "next_pages=on").await;
-    assert!(answer.contains("name=\"next_pages\" checked>"), "{answer}");
-    assert_eq!(*asked.lock().unwrap(), ["/"], "loaded without being asked");
-
     device.open(&front).await;
     wait_for_stories(&asked, 12).await;
     let story = format!("{front}story/3");
@@ -34,7 +29,8 @@ async fn the_next_pages_load_while_someone_reads_once_they_turn_it_on() {
 
     let stories = || asked.lock().unwrap().iter().filter(|p| *p != "/").count();
     let before = stories();
-    device.press_own("/pack", "").await;
+    let answer = device.press_own("/pack", "").await;
+    assert!(answer.contains("name=\"next_pages\">"), "{answer}");
     device.open(&front).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(stories(), before, "went on after it was turned off");

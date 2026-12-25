@@ -330,14 +330,14 @@ website can choose which of its own pages are packed, within 12 per page and the
 size. On a phone, another app could ask for a page to be loaded later, as it could already ask for one
 to be saved; the choices, the list and the space used are shown only in the SkyMux app.
 
-On a computer, a reader can also let the client load the text of up to 12 pages that the open one
-links to, while they read. This is off until they turn it on, and never happens with sealed Express,
-where the sizes of those pages would tell more about the open one. The relay can read them. The site
-sees a visit to each from the relay, without cookies and without its pictures or scripts. A tap
-shows the text that is here and opens the page as usual, so the relay and the site see that as they
-would without this. Someone who counts bytes on the way sees more of them. The relay packs these
-pages together, so their total size also depends on how much they have in common. The links pass the
-same checks as those that packing follows, so the same limits hold: words can miss a link that does
+On a computer, the client also loads the text of up to 12 pages that the open one links to, while
+someone reads. This is on until they turn it off, and never happens with sealed Express, where the
+sizes of those pages would tell more about the open one. The relay can read them. The site sees a
+visit to each from the relay, without cookies and without its pictures or scripts. A tap shows the
+text that is here and opens the page as usual, so the relay and the site see that as they would
+without this. Someone who counts bytes on the way sees more of them. The relay packs these pages
+together, so their total size also depends on how much they have in common. The links pass the same
+checks as those that packing follows, so the same limits hold: words can miss a link that does
 something, and a website can choose which of its own pages are loaded. The client reads the choice
 again whenever a page arrives. When it is off, or the reader opens another page, the client hangs up
 and the relay stops at once, with at most two pages half loaded. The client drops the pages when the
