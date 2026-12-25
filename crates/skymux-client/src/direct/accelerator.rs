@@ -1,5 +1,6 @@
 //! What Direct Mode knows: the network it is on, and what it counted.
 
+use super::far::Answers;
 use crate::names::{look_up_here, FastNames};
 use serde::Serialize;
 use skymux_core::{DiagnosticBundle, PoolMetrics};
@@ -53,6 +54,8 @@ pub(super) struct NetworkState {
     /// How long websites take to answer the start of encryption. Most planes with a high satellite
     /// answer a connection themselves within milliseconds, so opening one says nothing there.
     pub(super) answer_ewma: Option<Duration>,
+    /// The same answers, to tell how far away the internet is.
+    pub(super) answers: Answers,
     pub(super) prefer_v4_until: Option<Instant>,
     /// The radio has been told whether this network is Wi-Fi.
     radio_told: bool,
@@ -91,6 +94,8 @@ pub struct DirectAccelerator {
     /// Whether `resolver` may believe a public server over this device's own.
     uses_public_names: AtomicBool,
     pub(super) allow_loopback: bool,
+    /// Whether browsers are better off without Direct Mode here.
+    pub(super) is_far: watch::Sender<bool>,
     pub(super) network: Mutex<NetworkState>,
     pub(super) max_hedge_delay: Duration,
     pub(super) started_at: Instant,
@@ -156,12 +161,17 @@ impl DirectAccelerator {
     /// Answers are kept apart, so none of the public server's are used after a stop.
     pub fn use_public_names(&self, on: bool) {
         self.uses_public_names.store(on, Ordering::Relaxed);
+        self.judge_distance();
+    }
+
+    pub(super) fn uses_public_names(&self) -> bool {
+        self.uses_public_names.load(Ordering::Relaxed)
     }
 
     pub(super) fn name(&self, host: &str, port: u16) -> Name {
         Name {
             host: host.to_string(),
-            is_local: port == 80 || !self.uses_public_names.load(Ordering::Relaxed),
+            is_local: port == 80 || !self.uses_public_names(),
         }
     }
 
@@ -170,6 +180,7 @@ impl DirectAccelerator {
             resolver,
             uses_public_names: AtomicBool::new(false),
             allow_loopback: false,
+            is_far: watch::Sender::new(false),
             network: Mutex::new(NetworkState::default()),
             max_hedge_delay,
             started_at: Instant::now(),
@@ -230,6 +241,8 @@ impl DirectAccelerator {
             generation: net.generation + 1,
             ..NetworkState::default()
         };
+        drop(net);
+        self.judge_distance();
         self.radio.set_network(None);
     }
 

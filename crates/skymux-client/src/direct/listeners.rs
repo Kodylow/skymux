@@ -142,11 +142,14 @@ impl FirstAnswer {
 
 impl DirectAccelerator {
     /// Ignores what was measured on a network that the device has left.
-    fn learn_round_trip(&self, took: Duration, generation: u64) {
+    pub(super) fn learn_round_trip(&self, took: Duration, generation: u64) {
         let mut net = self.network();
         if net.generation == generation {
             net.answer_ewma = Some(smoothed(net.answer_ewma, took));
+            net.answers.add(took);
         }
+        drop(net);
+        self.judge_distance();
     }
 
     fn count_sent(&self, bytes: usize) {

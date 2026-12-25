@@ -187,7 +187,7 @@ where
             write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
         }
         "/proxy.pac" => {
-            let pac = proxy_pac(&validated_host.host, state.proxies.http.port());
+            let pac = proxy_pac(&validated_host.host, state.proxies.optional.port());
             write_control_response(
                 &mut stream,
                 "200 OK",

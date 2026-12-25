@@ -23,6 +23,7 @@ use anyhow::{anyhow, Context, Result};
 use skymux_core::{DeviceEvent, ExtraNetwork};
 use skymux_net::PerIpRateLimiter;
 use skymux_proto::packages::MAX_REPLY_BYTES;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,9 +61,14 @@ impl Engine {
         };
         let (socks, socks_addr) = bind(&cfg.socks_listen).await?;
         let (http, http_addr) = bind(&cfg.http_listen).await?;
+        let optional = match &mode {
+            Mode::Direct(_) => Some(bind(&SocketAddr::new(http_addr.ip(), 0).to_string()).await?),
+            Mode::Relay(_) => None,
+        };
         let proxies = Proxies {
             socks: socks_addr,
             http: http_addr,
+            optional: optional.as_ref().map_or(http_addr, |(_, addr)| *addr),
         };
 
         info!(
@@ -134,6 +140,11 @@ impl Engine {
             Mode::Direct(accel) => {
                 spawn_socks(&mut servers, accel, socks, &slots);
                 spawn_http(&mut servers, accel, http, &slots, &pages);
+                if let Some((listener, at)) = optional {
+                    let (route, slots, pages) = (accel.clone(), slots.clone(), pages.clone());
+                    let serve = move |listener| serve_http(listener, &route, &slots, &pages);
+                    servers.spawn(accel.clone().serve_while_near(listener, at, serve));
+                }
             }
         }
         if let Some((listener, _)) = control {
@@ -370,9 +381,17 @@ fn spawn_http<R: Route>(
     slots: &Arc<Semaphore>,
     pages: &LocalPages,
 ) {
+    servers.spawn(serve_http(listener, route, slots, pages));
+}
+
+fn serve_http<R: Route>(
+    listener: TcpListener,
+    route: &Arc<R>,
+    slots: &Arc<Semaphore>,
+    pages: &LocalPages,
+) -> impl Future<Output = ()> + Send + use<R> {
     let (slots, route) = (slots.clone(), route.clone());
     let pages = pages.clone();
     let handle = move |app, route| handle_http(app, route, pages.clone());
-    let http = Protocol::Http;
-    servers.spawn(accept_loop(listener, http, slots, route, handle));
+    accept_loop(listener, Protocol::Http, slots, route, handle)
 }

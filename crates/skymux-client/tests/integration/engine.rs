@@ -66,7 +66,7 @@ async fn direct_mode_has_the_dashboard_and_the_proxy_file() {
     let status = get(control, "/status").await;
     assert!(status.contains(r#""mode": "direct""#), "{status}");
     let pac = get(control, "/proxy.pac").await;
-    let proxy = format!("PROXY 127.0.0.1:{}", engine.proxies().http.port());
+    let proxy = format!("PROXY 127.0.0.1:{}", engine.proxies().optional.port());
     assert!(pac.contains(&proxy), "{pac}");
     let page = get(control, "/").await;
     assert!(page.starts_with("HTTP/1.1 200 OK"), "{page}");

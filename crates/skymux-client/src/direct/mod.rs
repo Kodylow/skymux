@@ -4,6 +4,7 @@ mod accelerator;
 mod destination;
 mod dial;
 mod dns;
+mod far;
 mod listeners;
 #[cfg(test)]
 mod tests;

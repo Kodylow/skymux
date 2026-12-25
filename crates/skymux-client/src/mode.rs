@@ -11,6 +11,9 @@ use std::sync::Arc;
 pub struct Proxies {
     pub socks: SocketAddr,
     pub http: SocketAddr,
+    /// The HTTP proxy in the automatic setup file, for programs that can do without it. In Direct
+    /// Mode it closes where they are better off that way.
+    pub optional: SocketAddr,
 }
 
 #[derive(Clone)]
