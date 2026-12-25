@@ -1,5 +1,6 @@
 import android.app.UiAutomation;
 import android.graphics.Rect;
+import android.os.Build;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -46,7 +47,12 @@ public final class Screen {
     }
 
     private static JSONArray read(UiAutomation automation) throws Exception {
-        automation.clearCache();
+        if (Build.VERSION.SDK_INT >= 34) {
+            automation.clearCache();
+        } else {
+            Class<?> client = Class.forName("android.view.accessibility.AccessibilityInteractionClient");
+            client.getMethod("clearCache").invoke(client.getMethod("getInstance").invoke(null));
+        }
         JSONArray views = new JSONArray();
         AccessibilityNodeInfo root = automation.getRootInActiveWindow();
         if (root != null) {

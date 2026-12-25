@@ -451,10 +451,12 @@ where
                     };
                     let taken = if frame.frame_type == FrameType::Data {
                         // Websites that take nothing must not fill the memory that all share.
-                        if stream.recv.is_full() {
-                            session.end(sid);
-                            outbox.send(Frame::rst(sid));
-                            continue;
+                        if let Some(worst) = session.upload_to_end(&stream) {
+                            session.end(worst);
+                            outbox.send(Frame::rst(worst));
+                            if worst == sid {
+                                continue;
+                            }
                         }
                         stream.recv.data(frame.offset, frame.payload)
                     } else {
