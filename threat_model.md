@@ -183,8 +183,9 @@ Someone who needs that uses `--always-relay`, or the same setting on Android. Th
 relay that is down still connects directly.
 
 - **What the network learns.** Nearness is found out by trying, so with a relay up to 150 ms away the
-  network sees the lookup of, and a connection to, nearly every site on port 443. That is what it sees
-  without SkyMux. With `--always-relay` nothing is looked up or tried for this.
+  network sees the lookup of, and a connection to, nearly every site on port 443, and a site that then
+  goes through the relay may have seen the device's address in the connection that lost. That is what
+  both see without SkyMux. With `--always-relay` nothing is looked up or tried for this.
 - **What a network can do with it.** It can answer a lookup wrongly or accept connections itself, and so
   draw any site to the direct way. Website encryption is untouched, so it can block or delay but not read
   or change. If the site refuses, stays silent for a second or sends a TLS alert before it answers, the
