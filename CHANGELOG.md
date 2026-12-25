@@ -7,6 +7,12 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ## [Unreleased]
 
+### Fixed
+
+- **Links open sooner on slow plane Wi-Fi.** After a click, the new page waited behind what was left of the
+  old one, which the relay had taken from the site before it knew how slow the link was. It takes no
+  more than the link can carry now.
+
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and
