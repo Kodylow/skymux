@@ -62,6 +62,10 @@ downloads are not faster there.
 - **Faster website lookup on Android and Mac**, in Settings. Without Boost, SkyMux then asks Cloudflare for
   website addresses, for networks that are slow at it. It is off by default.
 - `skymux connect --fast-names` looks websites up at Cloudflare, for networks that are slow at it.
+- **Load the next pages while you read.** Express can load the pages you are likely to open next, so a
+  tap shows one at once. On recordings of real plane Wi-Fi, 47 of 84 news stories did, and the rest took
+  as long as before. On computers, off until you turn it on, and it uses about twice the data. See
+  [How SkyMux works](docs/how-it-works.md#load-the-next-pages-while-you-read).
 - **Put your relay in several places.** Devices use the nearest one, and change by themselves when you
   travel, also in the middle of a flight. A website far away is reached through the relay close to it.
   `sudo docker exec skymux-relay add-location` prints what to run on the new server. See
@@ -152,6 +156,9 @@ downloads are not faster there.
   a download showed its first text about a quarter sooner, while downloads were about as fast as before.
   On an uplink of 0.2 Mbps, small requests during an upload took 2.8 s instead of 10.7. On cafe Wi-Fi
   they took 60 ms instead of 50. The relay and the apps need the same version.
+- **The first photo or file you send on a plane with a high satellite arrives sooner.** SkyMux finds out how
+  fast the way up is while nothing else is going on, instead of during the upload. That sends 42 KB once
+  after starting, or 84 KB if a lost packet spoils it, and only where a round trip takes 0.2 s or more.
 - **Pages no longer wait for updates and photo backups.** Transfers with iCloud, OneDrive and Apple,
   Google and Windows updates pause while a page loads, for at most 20 seconds at a time, and run at
   full speed otherwise. On a simulated satellite link, a page beside a photo backup finished in 7.8 s
@@ -162,6 +169,8 @@ downloads are not faster there.
   simulated satellite links the first text of a heavy page appeared after 1.5 s instead of 3.4 s, and
   after 2.5 s instead of 28 s at 0.36 Mbps. The whole page can finish one to three seconds later. You can
   turn it off in the extension.
+  The browser in the Android app does it too, with a switch in its menu. That needs Android System
+  WebView 146 or newer, which Google Play installs by itself on most phones.
 - **The first reply of a page arrives sooner after a pause.** Its last part no longer waits on one
   connection while the others have nothing to do. On two simulated satellite links with a round trip
   of about 600 ms, a page's HTML took 0.67 s instead of 0.87 s when no packet was lost.

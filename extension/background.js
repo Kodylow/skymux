@@ -206,11 +206,13 @@ async function guess(port, urls) {
 
   const giveUp = now() + WAIT_FOR_QUIET_MS;
   let before = await received();
-  while (before !== null && now() < giveUp) {
+  while (now() < giveUp) {
     await sleep(QUIET_MS);
     const after = await received();
-    if (after === null || !stillWanted() || !(await allowed(site))) return;
-    if (after - before < QUIET_BYTES && !loading.size) return load(port, url, true);
+    if (!stillWanted() || !(await allowed(site))) return;
+    // One late answer happens on a busy computer. After two, SkyMux is off.
+    if (after === null && before === null) return;
+    if (after !== null && before !== null && after - before < QUIET_BYTES && !loading.size) return load(port, url, true);
     before = after;
   }
 }

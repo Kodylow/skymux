@@ -11,8 +11,10 @@ FROM rust:1.97-alpine3.23 AS relay
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN cargo build --release --locked --bin skymux \
-    && install -s -m 0755 target/release/skymux /skymux
+# relay-image.yml sets this to dev on pull requests, which only test that the image builds and starts.
+ARG PROFILE=release
+RUN cargo build --profile "$PROFILE" --locked --bin skymux \
+    && install -s -m 0755 target/*/skymux /skymux
 
 # The official binary may bind low ports through a file capability, and Linux refuses to start it
 # once that capability is dropped. This image uses high ports, so a plain copy sheds it.

@@ -98,7 +98,8 @@ mode from `SKYMUX_MODE`/deployment env:
   from the control API. On slow connections it also shows a page's words before the page is
   drawn. It parses the page's own reply in a document where nothing runs or loads, asks only the
   browser's cache for it, and copies text alone, never markup, into a closed shadow root that the
-  page can remove but not read. `screens.js` keeps copies of a web app's screens in the memory of
+  page can remove but not read. In the Android app's browser it runs in an isolated world with no way to
+  reach the app, and the site's content security policy binds it. `screens.js` keeps copies of a web app's screens in the memory of
   that page alone and shows them over it, in a frame without scripts or forms. A copy can be out of
   date: it is labelled with its age, never handed to the app, and thrown away in every tab of the
   site after signs that something was sent, deleted or signed out, or when a sign-in page or password
@@ -328,6 +329,17 @@ so what such a link can do is limited to what its address alone allows. A
 website can choose which of its own pages are packed, within 12 per page and the limits on number and
 size. On a phone, another app could ask for a page to be loaded later, as it could already ask for one
 to be saved; the choices, the list and the space used are shown only in the SkyMux app.
+
+On a computer, a reader can also let the client load up to 6 pages that the open one links to, while
+they read. This is off until they turn it on, and never happens with sealed Express, where the sizes
+of those pages would tell more about the open one. The relay can read them.
+The site sees a visit to each from the relay, without cookies. A page that is on the device opens
+without a request, but the links of that page load next, and from this the relay and the site can
+tell that the reader opened it. Without this feature they would see the opening itself. Someone who
+counts bytes on the way sees more of them. The links pass the same checks as those that packing follows, so the
+same limits hold: words can miss a link that does something, and a website can choose which of its
+own pages are loaded. The client reads the choice again before each page, and drops the pages when
+the choices change. They stay in memory, at most 16 MB, and a tap after five minutes loads anew.
 
 The client also keeps pieces of recent Express pages, in memory only and for up to an hour, and
 names them to the relay when the next page of the same site is opened. The relay stores nothing for

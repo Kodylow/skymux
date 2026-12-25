@@ -1,5 +1,6 @@
 use super::link::{FIRST_WINDOW, START_PIECE};
 use super::schedule::EAGER_BYTES;
+use super::schedule::MAX_QUEUED;
 use super::schedule::PAGE_LEVELS;
 use super::schedule::PROBE_PIECES;
 use super::*;

@@ -146,7 +146,7 @@ pub(super) async fn refresh(
 }
 
 /// The page as it is now, put together from `old` and what the relay sends.
-async fn load_changes(
+pub(super) async fn load_changes(
     route: &ExpressRoute,
     url: &str,
     browser: &Browser,

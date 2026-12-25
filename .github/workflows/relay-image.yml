@@ -2,7 +2,7 @@ name: Relay image
 
 # Builds and starts the self-hosted relay's container. release.yml also calls this, then publishes
 # the same images. Other changes to crates/ or Cargo.lock don't run it: ci.yml
-# covers that code, and this takes about five minutes. The page browser's jail is here because
+# covers that code, and this takes about three minutes. The page browser's jail is here because
 # system constants have other types in Alpine's C library, and the command's Cargo.toml because C
 # code it brings in, such as its allocator, has to build there too.
 on:
@@ -45,10 +45,13 @@ jobs:
       - name: Check the setup scripts
         if: matrix.arch == 'amd64'
         run: shellcheck deploy/*.sh deploy/image/*
+      # Optimizing takes four of the five minutes and only matters for images that are published.
       - name: Build the image
+        env:
+          PROFILE: ${{ inputs.release && 'release' || 'dev' }}
         run: |
-          docker build -f deploy/Dockerfile -t skymux-relay .
-          docker build -f deploy/Dockerfile -t skymux-relay:express --target express .
+          docker build -f deploy/Dockerfile --build-arg PROFILE -t skymux-relay .
+          docker build -f deploy/Dockerfile --build-arg PROFILE -t skymux-relay:express --target express .
 
       # For localhost, Caddy makes its own certificate, so this needs no domain name. The flags are
       # the ones deploy/install.sh uses.

@@ -142,9 +142,9 @@ android {
     }
 }
 
-// The browser screen picks links and holds videos with the same scripts as the desktop extension.
+// The browser screen uses some of the scripts of the desktop extension.
 val copyBrowserJs = tasks.register<Copy>("copyBrowserJs") {
-    from(rootProject.layout.projectDirectory.dir("../../extension")) { include("links.js", "videos.js") }
+    from(rootProject.layout.projectDirectory.dir("../../extension")) { include("links.js", "videos.js", "words.js") }
     into(layout.buildDirectory.dir("generated/browser"))
 }
 tasks.named("preBuild") { dependsOn(copyBrowserJs) }

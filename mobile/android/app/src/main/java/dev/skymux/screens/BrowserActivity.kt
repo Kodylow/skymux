@@ -43,6 +43,7 @@ import androidx.webkit.PrerenderException
 import androidx.webkit.PrerenderOperationCallback
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import dev.skymux.BuildConfig
@@ -71,6 +72,10 @@ class BrowserActivity : Page() {
     private val linkScript by lazy {
         ReadAhead.script(assets.open("links.js").bufferedReader().use { it.readText() })
     }
+    private val wordsScript by lazy {
+        // WebView can't be told "every https address", only "every address".
+        "if (location.protocol === 'https:') {\n${assets.open("words.js").bufferedReader().use { it.readText() }}\n}"
+    }
     private lateinit var address: EditText
     private var web: WebView? = null
     private var visible = false
@@ -88,6 +93,11 @@ class BrowserActivity : Page() {
     private var pickedFiles: ValueCallback<Array<Uri>>? = null
     private var loading: CancellationSignal? = null
     private var aheadUrl: String? = null
+    private var delayMs = 0.0
+    private var receivedBefore = 0L
+
+    /** Shows the words of every page first, while it is there. */
+    private var wordsFirst: ScriptHandler? = null
 
     private val readAhead = ReadAhead(object : ReadAhead.Browser {
         override fun findLinks() {
@@ -132,9 +142,13 @@ class BrowserActivity : Page() {
             return
         }
         web = view
+        openBrowsers += this
         findViewById<FrameLayout>(R.id.web).addView(view, 0, ViewGroup.LayoutParams(MATCH, MATCH))
         // Android can end the app without telling it, so what it left behind goes now.
-        if (savedInstanceState == null) forget(view)
+        if (savedInstanceState == null) {
+            forgetPages(view)
+            forgetSites()
+        }
         if (savedInstanceState == null || view.restoreState(savedInstanceState) == null) {
             showMessage(R.string.browser_start)
             address.requestFocus()
@@ -151,6 +165,7 @@ class BrowserActivity : Page() {
     override fun onStart() {
         super.onStart()
         visible = true
+        proxied = null // SkyMux may have been off for a while without anyone looking.
         web?.onResume()
         tick()
     }
@@ -162,15 +177,29 @@ class BrowserActivity : Page() {
         super.onStop()
     }
 
+    override fun onPause() {
+        super.onPause()
+        // onDestroy can come seconds later. Until then the page could store its sign-in again, after a
+        // browser opened since has cleared everything.
+        if (isFinishing) close()
+    }
+
     override fun onDestroy() {
-        readAhead.stop()
-        web?.let {
-            if (isFinishing) forget(it)
-            (it.parent as? ViewGroup)?.removeView(it)
-            it.destroy()
-        }
-        web = null
+        close()
         super.onDestroy()
+    }
+
+    /** Ends the page. The last browser also clears what they all share, so none signs another out. */
+    private fun close() {
+        val view = web ?: return
+        web = null
+        readAhead.stop()
+        openBrowsers -= this
+        val isLast = isFinishing && openBrowsers.isEmpty()
+        if (isLast) forgetPages(view)
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.destroy()
+        if (isLast) forgetSites() // After the page's end, when it can store nothing more.
     }
 
     /** From Android 13 the system calls the callback set in onCreate; older versions call this. */
@@ -256,10 +285,13 @@ class BrowserActivity : Page() {
         pickedFiles = null
     }
 
-    private fun forget(view: WebView) {
+    private fun forgetPages(view: WebView) {
         view.clearHistory()
         view.clearCache(true)
         view.clearFormData()
+    }
+
+    private fun forgetSites() {
         CookieManager.getInstance().removeAllCookies(null)
         WebStorage.getInstance().deleteAllData()
     }
@@ -275,11 +307,41 @@ class BrowserActivity : Page() {
         view.loadUrl(url)
     }
 
+    /** Chooses for the pages opened from now on. */
+    private fun arrangeWords() {
+        val view = web ?: return
+        val wanted = canShowWords && prefs.wordsFirst && proxied == true && delayMs >= slowMs
+        if (wanted == (wordsFirst != null)) return
+        // Adding or removing a script makes the WebView drop a page loaded early, which is worth more. The
+        // delay often changes while someone reads. What a person chooses counts at once.
+        if (readAhead.hasPage && prefs.wordsFirst && proxied == true) return
+        wordsFirst?.remove()
+        // In a world of its own, so the page and the script can't change each other's code.
+        // From there its request also skips the site's service worker, which could answer with other words or ask twice.
+        wordsFirst = if (!wanted) null else WebViewCompat.addJavaScriptOnEvent(
+            view, wordsScript, WebViewCompat.INJECTION_EVENT_DOCUMENT_START, setOf("*"),
+            WebViewCompat.getExecutionWorld(view, "skymux"),
+        )
+    }
+
+    private val canShowWords by lazy { WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD) }
+
     private fun tick() {
         main.removeCallbacks(tick)
         useSkyMux(VpnState.isOn)
         Engine.read { engine ->
             if (!visible) return@read
+            if (engine == null) {
+                receivedBefore = Long.MAX_VALUE
+            } else {
+                if (engine.receivedBytes < receivedBefore) { // SkyMux started again.
+                    proxied = null
+                    useSkyMux(VpnState.isOn)
+                }
+                receivedBefore = engine.receivedBytes
+            }
+            delayMs = engine?.takeIf { it.healthy > 0 }?.delayMs ?: 0.0
+            arrangeWords()
             canExpress = engine.canReachServer && Express.isAllowed(CredentialStore(this).relayAddress())
             // A guess isn't worth mobile data, also when that only helps weak Wi-Fi out.
             val usable = engine != null && engine.healthy > 0 && !engine.addsMobileData &&
@@ -297,6 +359,9 @@ class BrowserActivity : Page() {
         val proxy = ProxyController.getInstance()
         if (!on) return proxy.clearProxyOverride(mainExecutor) {}
         val config = ProxyConfig.Builder().addProxyRule("127.0.0.1:8080").addDirect()
+            // After one failed request the WebView goes around SkyMux for five minutes, even if SkyMux is
+            // back at once. It forgets that when the settings change, so they are never the same twice.
+            .addBypassRule("${++proxyChanges}.skymux.invalid")
         FlightDetector.PORTAL_BYPASS_HOSTS.forEach(config::addBypassRule)
         proxy.setProxyOverride(config.build(), mainExecutor) {}
     }
@@ -452,6 +517,12 @@ class BrowserActivity : Page() {
         } else {
             menu.add(R.string.read_ahead_unsupported).isEnabled = false
         }
+        if (canShowWords) {
+            add(R.string.words_first) {
+                prefs.wordsFirst = !prefs.wordsFirst
+                arrangeWords()
+            }.setCheckable(true).isChecked = prefs.wordsFirst
+        }
         if (url != null) {
             add(R.string.reload) { reload() }
             DirectSites.siteOf(url)?.let { addDirectChoice(menu, it) }
@@ -516,11 +587,19 @@ class BrowserActivity : Page() {
         Intent(this, screen).setAction(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url),
     )
 
-    private companion object {
-        const val TAG = "SkyMux"
-        const val PICK_FILES = 1
-        const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
-        val APP_SCHEMES = setOf("mailto", "tel", "sms", "geo", "market")
-        val PAGE_SCHEMES = setOf("about", "blob", "data")
+    companion object {
+        /** Round trip from which words are worth showing before the rest of a page, as in background.js. */
+        internal var slowMs = 200.0
+
+        private var proxyChanges = 0
+
+        /** Browsers that haven't been destroyed yet. */
+        private val openBrowsers = mutableSetOf<BrowserActivity>()
+
+        private const val TAG = "SkyMux"
+        private const val PICK_FILES = 1
+        private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        private val APP_SCHEMES = setOf("mailto", "tel", "sms", "geo", "market")
+        private val PAGE_SCHEMES = setOf("about", "blob", "data")
     }
 }
