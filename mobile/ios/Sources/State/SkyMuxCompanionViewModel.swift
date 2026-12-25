@@ -24,7 +24,6 @@ public final class SkyMuxCompanionViewModel {
     @Published public private(set) var packList: SkyMuxPackList?
     /// `nil` until this person has chosen.
     @Published public private(set) var sharesLearning: Bool?
-    @Published private var lastTrip: SkyMuxTrip?
 
     /// Shown before iOS asks for VPN permission, so the system prompt is not a surprise.
     @Published public var isExplainingPermission = false
@@ -419,11 +418,6 @@ public final class SkyMuxCompanionViewModel {
         tunnelController.send(.shareLearning(share)) { _ in }
     }
 
-    /// One line about the last time SkyMux was on, while it is off.
-    public var lastTripSummary: String? {
-        state == .off ? lastTrip?.summary(now: now()) : nil
-    }
-
     /// The engine's redacted report, for sharing. `nil` when SkyMux is off.
     public func loadReport(completion: @escaping (String?) -> Void) {
         tunnelController.send(.diagnostics) { data in
@@ -437,7 +431,6 @@ public final class SkyMuxCompanionViewModel {
         edgeEnabled = store.isEdgeEnabled()
         mode = store.connectionMode()
         previousServer = store.previousServer()
-        lastTrip = store.lastTrip()
         sharesLearning = store.sharesLearning()
         do {
             savedConfig = try store.loadConfig()
@@ -568,7 +561,6 @@ public final class SkyMuxCompanionViewModel {
             resetEngine()
             savedPages = []
             packList = nil
-            lastTrip = store.lastTrip()
             if restartAfterStop {
                 start()
                 return

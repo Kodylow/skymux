@@ -390,4 +390,9 @@
     <string name="words_first">Words first on slow Wi‑Fi</string>
     <string name="read_ahead_unsupported">Update Android System WebView to read ahead</string>
     <string name="reload">Reload</string>
+
+    <!-- The notification after leaving a plane. -->
+    <string name="landed">SkyMux is off</string>
+    <string name="landed_text">You\'ve left the cabin Wi‑Fi</string>
+    <string name="turn_back_on">Turn back on</string>
 </resources>

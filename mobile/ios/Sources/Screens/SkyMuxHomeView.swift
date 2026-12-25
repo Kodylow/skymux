@@ -28,12 +28,6 @@ public struct SkyMuxHomeView: View {
                 VStack(spacing: 24) {
                     mainSwitch
                     stateText
-                    if let summary = model.lastTripSummary {
-                        Text(summary)
-                            .font(.subheadline)
-                            .foregroundColor(SkyColor.inkMuted)
-                            .multilineTextAlignment(.center)
-                    }
                     stateAction
                 }
                 .padding(.vertical, 32)

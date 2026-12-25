@@ -346,21 +346,6 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         XCTAssertEqual(model.sharesLearning, false)
     }
 
-    func testShowsTheLastTripOnlyWhileOffAndForADay() {
-        let end = clock
-        XCTAssertNil(SkyMuxTrip(started: end.addingTimeInterval(-540), ended: end, status: nil))
-        let trip = SkyMuxTrip(
-            started: end.addingTimeInterval(-130 * 60), ended: end, status: #"{"blackhole_evictions":14}"#
-        )!
-        tunnel.move(to: .connected)
-        store.recordTrip(trip)
-        XCTAssertNil(model.lastTripSummary)
-        tunnel.move(to: .disconnected)
-        XCTAssertEqual(model.lastTripSummary, "Last time on: 2 hr 10 min · 14 stuck connections replaced")
-        clock += 25 * 3600
-        XCTAssertNil(model.lastTripSummary)
-    }
-
     func testEveryMessageReachesTheExtensionWhole() {
         let messages: [SkyMuxProviderMessage] = [
             .status, .diagnostics, .speedCheck, .savedPages, .removePage("https://example.com/a b?c=d"),

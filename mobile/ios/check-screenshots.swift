@@ -25,7 +25,6 @@ let expected: [String: [String]] = [
     "share-question": ["On with Boost", "faster for everyone", "Never which sites you visit", "No thanks"],
     "fix": ["Fix slow internet", "Finds out what slows you down", "Find the cause", "Speed check"],
     "fixed": ["Fix slow internet", "Your router's queue", "sooner with SkyMux", "Turn on Boost", "Check again"],
-    "last-trip": ["Last time on", "14 stuck connections replaced"],
 ]
 
 func plain(_ text: String) -> String {

@@ -13,7 +13,6 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 - Site addresses SkyMux has looked up, kept for a short time to avoid repeating the lookup.
 - Pages and searches that the Android app's browser couldn't open and that you had SkyMux load later. An address stays until its page has loaded, you cancel it or two weeks have passed. The page then stays for a week. You can remove both sooner under Express pages.
 - The browser's cookies, history and stored files, until you close it. If Android ends the app first, they are cleared the next time you open the browser.
-- A recap of your last flight or other use of SkyMux in the Android app: the times, how much data arrived, about how many pages were opened, and the airline and route if the Wi-Fi told them. It names no sites or pages. It leaves your phone only if you share its picture.
 - A log of recent app events, and details of the last crash.
 
 ## What leaves your device

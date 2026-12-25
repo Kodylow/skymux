@@ -64,12 +64,6 @@ downloads are not faster there.
   with a link to the source. The same screen tests SkyMux on your phone, packs pages to read offline
   and shows whether your pass is still good. It knows 37 airlines, and says so when it doesn't know
   yours.
-- **See how your flight went.** After landing, the Android app shows a recap: about how much less you
-  waited, how many pages and screens opened, how much data arrived and which rough patches SkyMux got
-  through. You can share it as a picture, which never names a site and shows the flight only if you
-  turn that on. The recap stays on your phone. To estimate the time saved, SkyMux asks a well-known
-  site for an answer with and without itself every 10 minutes while Boost and the screen are on. When
-  there is no honest number, it says so instead.
 - **A two-minute test for your phone.** In the Android app, Settings > Phone test checks that your
   browser, calls and other apps work through SkyMux, and that it copes with moving between Wi-Fi and
   mobile data and with waking up. It ends in a report that you can copy.
@@ -134,8 +128,6 @@ downloads are not faster there.
   counts too. See [How SkyMux learns from everyday use](docs/learning.md).
 - When an Express page can't load, "Load it later" fetches it as soon as there is a connection.
 - Switch back to the Boost server you used before, on Android and Mac, without a new code.
-- After a trip, Android and Mac show how long SkyMux was on and how many stuck connections it
-  replaced. This stays on your device.
 - The Mac app says so when you join plane Wi-Fi, and turns SkyMux on with one click. It asks five
   airline pages whether you are on a flight. You can turn this off in Settings.
 - The Mac app opens your saved pages without Boost and without internet.
@@ -147,8 +139,8 @@ downloads are not faster there.
 - That search box also works on sites that build their own with scripts, such as GitHub, MDN and the
   BBC, and the answer waits for its results.
 - Express opens sites whose program is one very large file, such as Bluesky.
-- On iPhone, save Express pages for the flight, open them without internet, switch back to an earlier
-  server, and see a line about the last trip.
+- On iPhone, save Express pages for the flight, open them without internet, and switch back to an
+  earlier server.
 - **Your own relay can carry calls from Android phones and repair their sound.** Voice packets travel
   twice while packets are getting lost. On a simulated satellite link that loses 6% of packets, a
   voice call lost 5% of its sound before, and now none. It needs an open UDP port: add `--calls` to

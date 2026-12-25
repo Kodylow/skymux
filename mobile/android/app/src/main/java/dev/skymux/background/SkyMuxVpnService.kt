@@ -42,7 +42,6 @@ class SkyMuxVpnService : VpnService() {
     private val worker = Executors.newSingleThreadExecutor()
     private val stopping = AtomicBoolean(false)
     private lateinit var mobileData: MobileData
-    private lateinit var trip: TripRecorder
 
     /**
      * Keeps the interface in use open until the next one exists. Otherwise the next one can get the
@@ -100,7 +99,6 @@ class SkyMuxVpnService : VpnService() {
         override fun onLost(network: Network) {
             if (current != network) return
             chooseNames(null)
-            trip.networkLost()
             KeptWhileOn.networkChanged(this@SkyMuxVpnService, null)
             notifyEngine(SkyMuxBridge.NETWORK_LOST)
         }
@@ -109,7 +107,6 @@ class SkyMuxVpnService : VpnService() {
             val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             // Turns true when the cabin login page has been completed.
             if (validated && !wasValidated) {
-                trip.networkBack(isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
                 notifyEngine(SkyMuxBridge.DEVICE_WOKE)
             }
             wasValidated = validated
@@ -125,7 +122,6 @@ class SkyMuxVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
-        trip = TripRecorder(this).apply { attach() }
         try {
             // Unless told otherwise, a request leaves out VPNs. Whatever network the phone uses
             // anyway answers this one, so it keeps no other network awake.
@@ -206,7 +202,6 @@ class SkyMuxVpnService : VpnService() {
         }
 
         // Starting again replaces an engine that is already running, and its numbers with it.
-        trip.engineStopping()
         mobileData.engineStopping()
 
         val rc = try {
@@ -289,7 +284,6 @@ class SkyMuxVpnService : VpnService() {
             return
         }
 
-        trip.engineStarted()
         VpnState.current = VpnState.State.CONNECTED
         VpnState.lastError = null
         // Without a relay, nothing could put the two networks together.
@@ -317,7 +311,6 @@ class SkyMuxVpnService : VpnService() {
 
     private fun stopSkyMux(clearError: Boolean) {
         stopping.set(true)
-        trip.stop()
         mobileData.engineStopping()
         try {
             SkyMuxBridge.stop()
@@ -356,7 +349,6 @@ class SkyMuxVpnService : VpnService() {
         }
         unregisterReceiver(screenOnReceiver)
         mobileData.detach()
-        trip.detach()
         KeptWhileOn.ended(this)
         PackJobs.finishLater(this)
         worker.shutdownNow()

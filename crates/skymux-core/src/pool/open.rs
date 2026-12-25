@@ -54,9 +54,6 @@ impl CarrierPool {
             // They all are, and now someone is waiting.
             self.redial_now();
         }
-        if purpose == Purpose::Ordinary {
-            self.pages.connection();
-        }
         let opened = self
             .streams
             .open(purpose, |id| Frame::open(id, host, port, purpose));

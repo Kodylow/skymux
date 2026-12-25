@@ -88,7 +88,6 @@ impl CarrierPool {
             active_streams,
             unanswered_streams,
             total_streams_opened: self.total_streams_opened.load(Ordering::Relaxed),
-            pages_opened: self.pages.get(),
             blackhole_evictions: self.blackhole_evictions.load(Ordering::Relaxed),
             hedged_failovers: self.hedged_failovers.load(Ordering::Relaxed)
                 + self.streams.outbox.rescued(),

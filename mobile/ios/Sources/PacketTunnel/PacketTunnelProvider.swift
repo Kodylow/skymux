@@ -25,7 +25,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let sharingQueue = DispatchQueue(label: "dev.skymux.PacketTunnel.sharing", qos: .userInitiated)
     private var pathMonitor: NWPathMonitor?
     private var store: SkyMuxCredentialStore?
-    private var started: Date?
 
     /// Only this extension can read the folder, so nothing else learns which pages are in it.
     private static let savedPagesDir = FileManager.default
@@ -59,7 +58,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 skymux_stop()
                 store.recordTunnelFailure(error)
             } else {
-                self?.started = Date()
                 self?.watchNetwork()
             }
             completionHandler(error)
@@ -69,11 +67,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         pathMonitor?.cancel()
         pathMonitor = nil
-        if let started = started,
-           let trip = SkyMuxTrip(started: started, ended: Date(), status: Self.takeString(skymux_status_json())) {
-            store?.recordTrip(trip)
-        }
-        started = nil
         skymux_stop()
         completionHandler()
     }

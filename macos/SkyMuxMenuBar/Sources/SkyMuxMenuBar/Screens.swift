@@ -91,12 +91,6 @@ struct MainPage: View {
                 }
                 .multilineTextAlignment(.center)
                 .accessibilityElement(children: .combine)
-                if model.state == .off, let summary = model.lastTrip?.summary(now: Date()) {
-                    Text(summary)
-                        .font(.callout).foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
                 if offersBoost {
                     Button("Try Boost") { model.setBoost(true) }.buttonStyle(MainButtonStyle())
                 }

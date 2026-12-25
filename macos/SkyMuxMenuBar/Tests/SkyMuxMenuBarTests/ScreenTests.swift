@@ -72,9 +72,6 @@ final class ScreenTests: XCTestCase {
         XCTAssertTrue(offline.offersSavedPages)
         screens.append(("saved-pages", offline))
 
-        let landed = model(.off)
-        landed.previewLastTrip(Trip(minutes: 130, stuckReplaced: 14, ended: Date()))
-        screens.append(("last-trip", landed))
         let onPlane = model(.off)
         onPlane.offer(on: Flight(airline: "Southwest", number: "WN 1234"))
         XCTAssertEqual(onPlane.notice, .onPlane(airline: "Southwest"))

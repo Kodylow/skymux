@@ -515,7 +515,6 @@ public final class SkyMuxCredentialStore {
     static let keyPreviousRelay = "previous_relay"
     static let keyPreviousServerName = "previous_server_name"
     static let keyPreviousSpkiPin = "previous_relay_spki_pin_sha256"
-    static let keyLastTrip = "last_trip"
     static let keySharesLearning = "shares_learning"
     public static let keyTunnelFailureCode = "tunnel_failure_code"
     public static let keyTunnelFailureDetail = "tunnel_failure_detail"
@@ -905,17 +904,6 @@ public final class SkyMuxCredentialStore {
             defaults.removeObject(forKey: key)
         }
         try previousTokenStore?.deleteAuthToken()
-    }
-
-    // MARK: - The last trip
-
-    /// Left by the tunnel extension when it stops, because the app may not be running then.
-    public func recordTrip(_ trip: SkyMuxTrip) {
-        defaults.set(try? JSONEncoder().encode(trip), forKey: Self.keyLastTrip)
-    }
-
-    public func lastTrip() -> SkyMuxTrip? {
-        defaults.data(forKey: Self.keyLastTrip).flatMap { try? JSONDecoder().decode(SkyMuxTrip.self, from: $0) }
     }
 
     private func clearMtlsKeyMaterial() {

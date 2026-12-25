@@ -70,7 +70,6 @@ final class AppModel: ObservableObject {
     /// The server used before this one. Its secret is still in the Keychain.
     @Published private(set) var previousServer: BoostServer?
     @Published private(set) var pass: Pass?
-    @Published private(set) var lastTrip: Trip?
     @Published var passCodeDraft = ""
     @Published var serverDraft = ""
     @Published var codeDraft = "" {
@@ -115,7 +114,6 @@ final class AppModel: ObservableObject {
     private var paymentCheck: Task<Void, Never>?
     private var flightCheck: Task<Void, Never>?
     private var sharingChange: Task<Void, Never>?
-    private var trip = TripMeter()
     private let network = NWPathMonitor()
     private var lastPath: String?
 
@@ -123,7 +121,6 @@ final class AppModel: ObservableObject {
         static let server = "boostServer"
         static let previousServer = "previousBoostServer"
         static let pass = "pass"
-        static let lastTrip = "lastTrip"
         static let offersOnFlights = "offersOnFlights"
         static let lastFlightOffer = "lastFlightOffer"
         static let hasWorked = "hasWorked"
@@ -146,7 +143,6 @@ final class AppModel: ObservableObject {
         offersOnFlights = defaults.object(forKey: Key.offersOnFlights) as? Bool ?? true
         boostServer = Self.decode(defaults.data(forKey: Key.server))
         previousServer = Self.decode(defaults.data(forKey: Key.previousServer))
-        lastTrip = Self.decode(defaults.data(forKey: Key.lastTrip))
         pass = Self.decode(defaults.data(forKey: Key.pass))
     }
 
@@ -238,10 +234,6 @@ final class AppModel: ObservableObject {
             notice = .boostUnavailable
             Task { await checkPass() }
         }
-        if !session.isActive, let finished = trip.finish(now: Date()) {
-            lastTrip = finished
-            defaults.set(try? JSONEncoder().encode(finished), forKey: Key.lastTrip)
-        }
         refreshState()
         updateTicker()
     }
@@ -323,7 +315,6 @@ final class AppModel: ObservableObject {
                 let report = await self.helper.status()
                 guard !Task.isCancelled else { return }
                 self.send { $0.helperReported(report, now: $1) }
-                self.trip.helperReported(report, isWorking: self.isWorking, now: Date())
                 if self.session.boost { self.endPassIfNeeded() }
                 let seconds: Double = self.state.isWaiting ? 0.5 : self.isVisible ? 1.5 : 5
                 try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
@@ -809,7 +800,6 @@ extension AppModel {
     }
 
     func previewBoost(_ server: BoostServer) { useBoost(server, pass: nil) }
-    func previewLastTrip(_ trip: Trip) { lastTrip = trip }
     func previewSavedPages() { hasSavedPages = true }
     func previewExpress() { expressServer = boostServer?.url }
     func previewCheckup(_ result: CheckupState) { checkup = result }
