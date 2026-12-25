@@ -8,7 +8,9 @@ use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::origin::EdgeUpstream;
 use crate::owner::Owner;
 use skymux_net::EgressPolicy;
-use skymux_proto::express::{ExpressReply, ExpressRequest, Piece, PieceReader, DOCUMENT, REPLY};
+use skymux_proto::express::{
+    ExpressReply, ExpressRequest, Piece, PieceReader, DOCUMENT, MAX_REQUEST_BYTES, REPLY,
+};
 use skymux_proto::session::is_counted;
 use skymux_proto::{
     read_frame, write_frame, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN, PROTO_MAGIC,
@@ -178,6 +180,15 @@ async fn express_is_refused_unless_the_relay_allows_it() {
     assert_eq!(frame.payload[0], REPLY);
     let reply: ExpressReply = serde_json::from_slice(&frame.payload[1..]).unwrap();
     assert_eq!(reply, ExpressReply::TurnedOff);
+}
+
+#[tokio::test]
+async fn a_very_long_request_is_refused_unread() {
+    let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
+    let url = format!("http://127.0.0.1:1/{}", "a".repeat(MAX_REQUEST_BYTES));
+    carrier.send(&express_request(3, 7, &url, 0)).await;
+    let frame = carrier.next_soon().await.unwrap();
+    assert_eq!((frame.frame_type, frame.stream_id), (FrameType::Rst, 3));
 }
 
 #[tokio::test]

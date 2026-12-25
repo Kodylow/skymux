@@ -24,6 +24,9 @@ pub const REPLY: u8 = 1;
 /// First byte of an answer that is a video, in WebM. The rest comes for as long as it plays.
 pub const VIDEO: u8 = 2;
 
+/// Longest request in an `ExpressReq` frame. A full list of pages and known pieces takes about 40 KB,
+/// and the relay can keep this much for as long as someone reads.
+pub const MAX_REQUEST_BYTES: usize = 128 * 1024;
 /// Most addresses a request may name in [`ExpressRequest::ahead`].
 pub const MAX_AHEAD: usize = 12;
 /// Most pieces a request may name.

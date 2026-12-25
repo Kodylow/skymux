@@ -48,6 +48,8 @@ const ACTIONS: [&str; 16] = [
 const ACTION_KEYS: &str = "
     action act do op cmd command method _method task token _token nonce _wpnonce sig signature key
     code state ticket sid sessionid add-to-cart replytocom";
+/// Longer addresses carry something about the reader's visit, and would make the request too long.
+const MAX_ADDRESS_BYTES: usize = 2048;
 /// How the relay writes a link in an Express page.
 const HREF: &str = "href=\"/page?url=";
 
@@ -195,6 +197,9 @@ pub(crate) fn story_links(
     let mut found = Vec::new();
     for (mut url, headline) in links(html) {
         if headline.chars().count() < MIN_HEADLINE_CHARS && headline.len() < MIN_HEADLINE_BYTES {
+            continue;
+        }
+        if url.as_str().len() > MAX_ADDRESS_BYTES {
             continue;
         }
         let is_other_page = (url.path(), url.query()) != (page.path(), page.query());
