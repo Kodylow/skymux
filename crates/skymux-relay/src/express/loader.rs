@@ -3,6 +3,7 @@
 use crate::cores::CpuShare;
 use crate::edge::OriginFetcher;
 use crate::owner::Owner;
+use crate::places::Place;
 use bytes::Bytes;
 use skymux_net::{EgressPolicy, Head};
 use skymux_proto::EdgeRequest;
@@ -108,6 +109,8 @@ pub(super) struct Loader {
     pub(super) origin: OriginFetcher,
     pub(super) headers: Vec<(String, String)>,
     pub(super) cpu: CpuShare,
+    /// Lent to others while an answer is overdue.
+    place: Option<Arc<Place>>,
 }
 
 impl Loader {
@@ -131,6 +134,7 @@ impl Loader {
             origin,
             headers,
             cpu: CpuShare::of(owner),
+            place: None,
         }
     }
 
@@ -141,6 +145,7 @@ impl Loader {
             origin,
             headers,
             cpu: CpuShare::of(&Owner::Session(0)),
+            place: None,
         }
     }
 
@@ -186,7 +191,11 @@ impl Loader {
             headers,
             body,
         };
-        let raw = self.origin.fetch_gzip(&req, max_bytes).await;
+        let fetch = self.origin.fetch_gzip(&req, max_bytes, self.place.clone());
+        let raw = match &self.place {
+            Some(place) => place.during(fetch).await,
+            None => fetch.await,
+        };
         // Here and below, reasons go without the address, which is the reader's business.
         let raw = raw.map_err(|(status, problem)| {
             debug!("part of a page did not load: {problem}");
@@ -215,6 +224,12 @@ impl Loader {
         let mut public = self.clone();
         public.origin.config = Arc::new(config);
         public
+    }
+
+    /// The same loader for one load that has a `place`.
+    pub(super) fn at(mut self, place: Arc<Place>) -> Self {
+        self.place = Some(place);
+        self
     }
 
     /// Load something the page can do without.

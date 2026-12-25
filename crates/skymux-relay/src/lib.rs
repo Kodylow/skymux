@@ -21,6 +21,7 @@ mod origin;
 mod owner;
 mod packages;
 mod pairing;
+mod places;
 mod read_ahead;
 mod room;
 mod savings;

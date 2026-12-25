@@ -237,7 +237,7 @@ async fn refund_and_dispute_end_the_pass_and_reloading_does_not_restore_it() {
 
         assert_eq!(shop.event(event, object).await, "200");
         assert_eq!(shop.seconds_left(&code).await, 0);
-        assert!(shop.svc.admit(&code).await.is_none());
+        assert!(shop.svc.admit(&code).await.is_err());
 
         // Stripe still reports a refunded session as paid.
         shop.put("/v1/checkout/sessions/cs_test_one", paid);

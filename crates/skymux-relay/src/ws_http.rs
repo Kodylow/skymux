@@ -288,6 +288,7 @@ impl WsRelay {
                 Admission::Admitted(guest) => (Some(guest), StatusCode::UNAUTHORIZED),
                 Admission::Refused => (None, StatusCode::UNAUTHORIZED),
                 Admission::Throttled => (None, StatusCode::TOO_MANY_REQUESTS),
+                Admission::Unavailable => (None, StatusCode::SERVICE_UNAVAILABLE),
             }
         };
         let device = self.device_tokens.device_id(&token);

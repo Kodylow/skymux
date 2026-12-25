@@ -81,7 +81,11 @@ impl MtlsRelay {
     }
 
     pub async fn handshake(&self) -> std::io::Result<TlsStream<TcpStream>> {
-        let tcp = TcpStream::connect(self.addr).await?;
+        self.handshake_on(TcpStream::connect(self.addr).await?)
+            .await
+    }
+
+    pub async fn handshake_on(&self, tcp: TcpStream) -> std::io::Result<TlsStream<TcpStream>> {
         self.connector
             .connect(parse_server_name("localhost").unwrap(), tcp)
             .await

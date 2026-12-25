@@ -42,6 +42,7 @@ impl App for TestApp {
                     })
                 }
                 "eager" => Admission::Throttled,
+                "unlucky" => Admission::Unavailable,
                 _ => Admission::Refused,
             }
         })
@@ -105,6 +106,7 @@ async fn an_app_lets_guests_in_and_closes_their_tunnels() {
     let app = Arc::new(TestApp::default());
     let addr = start(app.clone()).await;
     assert!(tunnel(addr, "eager").await.1.contains("429"));
+    assert!(tunnel(addr, "unlucky").await.1.contains("503"));
     assert!(tunnel(addr, "stranger").await.1.contains("401"));
 
     let (mut socket, status) = tunnel(addr, "guest").await;

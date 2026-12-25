@@ -14,17 +14,27 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::Notify;
+use tokio::time::Instant;
+
+#[cfg(test)]
+mod tests;
 
 /// Per connection, from the app and to it. The app is on the same phone, so there is no round
 /// trip to cover and more would only add memory. Pages are touched only as data arrives.
 const FROM_APP: usize = 64 * 1024;
 const TO_APP: usize = 128 * 1024;
 const MAX_CONNECTIONS: usize = 1024;
-/// Gives up on an app that stops acknowledging. Paused apps still acknowledge.
-const DEAD_APP: SmolDuration = SmolDuration::from_secs(60);
+/// Connections beyond this many take the place of one that is `QUIET`. A relay carries 256 streams on
+/// each carrier, and a phone may have only one.
+const CROWDED: usize = 192;
+/// How long an app has been silent when its idle connection may be closed to make room.
+const QUIET: SmolDuration = SmolDuration::from_secs(60);
+/// Gives up on an app that owes an answer and stays silent. An app that has stopped reading is
+/// asked again only once a minute, so this leaves room for a lost question.
+const DEAD_APP: SmolDuration = SmolDuration::from_secs(180);
 /// How long a finished connection waits for the app to close its side.
 const CLOSE_WAIT: Duration = Duration::from_secs(30);
 
@@ -101,6 +111,10 @@ struct Entry {
     handle: SocketHandle,
     pair: Pair,
     phase: Phase,
+    /// When the app last sent a packet.
+    heard: SmolInstant,
+    /// While the app owes an acknowledgement: since when, or its last packet if that is later.
+    asked: Option<SmolInstant>,
     /// Its place in `Inner::timers`.
     timer: Option<SmolInstant>,
     /// It is already in `Inner::ready`.
@@ -114,6 +128,25 @@ impl Entry {
 
     fn state(&self) -> State {
         self.sockets.get::<Socket>(self.handle).state()
+    }
+
+    /// Whether the app still has to acknowledge data, or the start or end of the connection.
+    fn owes_answer(&self) -> bool {
+        let socket = self.sockets.get::<Socket>(self.handle);
+        match socket.state() {
+            State::SynReceived | State::FinWait1 | State::Closing | State::LastAck => true,
+            State::Established | State::CloseWait => socket.send_queue() > 0,
+            _ => false,
+        }
+    }
+
+    /// Whether nothing is under way and the stream would notice at once if the socket closed.
+    fn is_idle(&self) -> bool {
+        let socket = self.sockets.get::<Socket>(self.handle);
+        matches!(self.phase, Phase::Open)
+            && matches!(socket.state(), State::Established | State::FinWait2)
+            && socket.send_queue() == 0
+            && socket.recv_queue() == 0
     }
 }
 
@@ -173,7 +206,25 @@ impl Inner {
         socket.remote_endpoint().is_some().then_some(id)
     }
 
-    fn listen(&mut self, pair: Pair) -> Option<Id> {
+    /// Reset the connection that has been quiet the longest, if one has been quiet long enough.
+    fn make_room(&mut self, now: SmolInstant) {
+        let idle = self.entries.iter().filter(|(_, entry)| entry.is_idle());
+        let Some((&id, entry)) = idle.min_by_key(|(_, entry)| entry.heard) else {
+            return;
+        };
+        if now < entry.heard + QUIET {
+            return;
+        }
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.socket().abort();
+        }
+        self.touch(id);
+    }
+
+    fn listen(&mut self, pair: Pair, now: SmolInstant) -> Option<Id> {
+        if self.entries.len() >= CROWDED {
+            self.make_room(now);
+        }
         if self.entries.len() >= MAX_CONNECTIONS {
             return None;
         }
@@ -184,7 +235,6 @@ impl Inner {
         socket.set_nagle_enabled(false);
         // Packets are handled in batches, which already groups acknowledgements.
         socket.set_ack_delay(None);
-        socket.set_timeout(Some(DEAD_APP));
         socket.listen(endpoint(pair.1)).ok()?;
         let mut sockets = SocketSet::new(Vec::with_capacity(1));
         let handle = sockets.add(socket);
@@ -197,6 +247,8 @@ impl Inner {
                 handle,
                 pair,
                 phase: Phase::Opening,
+                heard: now,
+                asked: None,
                 timer: None,
                 ready: false,
             },
@@ -220,6 +272,15 @@ impl Inner {
                 socket.abort();
             }
         }
+        // smoltcp's own timeout also ends connections on which nothing is under way.
+        entry.asked = entry
+            .owes_answer()
+            .then(|| entry.asked.unwrap_or(now).max(entry.heard));
+        let mut give_up = entry.asked.map(|asked| asked + DEAD_APP);
+        if give_up.is_some_and(|at| at <= now) {
+            entry.socket().abort();
+            give_up = None;
+        }
         self.interface
             .poll(now, &mut self.queues, &mut entry.sockets);
 
@@ -231,7 +292,10 @@ impl Inner {
         let mut due = self
             .interface
             .poll_delay(now, &entry.sockets)
-            .map(|delay| now + delay);
+            .map(|delay| now + delay)
+            .into_iter()
+            .chain(give_up)
+            .min();
         if let (Phase::Closing(since), State::FinWait2) = (&entry.phase, state) {
             let left = CLOSE_WAIT.saturating_sub(since.elapsed());
             let end = now + SmolDuration::from_micros(left.as_micros() as u64);
@@ -301,12 +365,12 @@ impl TcpStack {
         let opens = ip.opens_connection();
         let mut guard = self.lock();
         let inner = &mut *guard;
+        let now = inner.now();
         let id = match inner.find(pair) {
-            None if opens && accept => inner.listen(pair),
+            None if opens && accept => inner.listen(pair, now),
             known => known,
         };
         inner.queues.incoming = Some(packet);
-        let now = inner.now();
         let Some(id) = id else {
             // With no socket to take it, the stack answers that the connection is refused.
             let mut nobody = SocketSet::new(Vec::new());
@@ -317,6 +381,7 @@ impl TcpStack {
         };
         inner.touch(id);
         let entry = inner.entries.get_mut(&id)?;
+        entry.heard = now;
         inner
             .interface
             .poll_ingress_single(now, &mut inner.queues, &mut entry.sockets);

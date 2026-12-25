@@ -2,6 +2,7 @@ use crate::config::RelayConfig;
 use crate::dns::DnsCache;
 use crate::origin::{EdgeUpstream, OriginRequest, Way, READ_TIMEOUT};
 use crate::owner::Owner;
+use crate::places::Place;
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use skymux_net::{EgressPolicy, Head};
@@ -184,6 +185,7 @@ pub(crate) fn build_edge_http_request(req: &EdgeRequest) -> Result<OriginRequest
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("authorization")),
         read_timeout: READ_TIMEOUT,
+        place: None,
     })
 }
 
@@ -219,13 +221,15 @@ impl OriginFetcher {
         self.send(origin_req, max_bytes).await
     }
 
-    /// The same for a caller that unpacks gzip.
+    /// The same for a caller that unpacks gzip. The `place`, if any, hears when the answer begins.
     pub(crate) async fn fetch_gzip(
         &self,
         req: &EdgeRequest,
         max_bytes: usize,
+        place: Option<Arc<Place>>,
     ) -> Result<Bytes, (u16, String)> {
-        let origin_req = build_edge_http_request(req).map_err(|e| (400, e.to_string()))?;
+        let mut origin_req = build_edge_http_request(req).map_err(|e| (400, e.to_string()))?;
+        origin_req.place = place;
         self.send(origin_req.accepting_gzip(), max_bytes).await
     }
 

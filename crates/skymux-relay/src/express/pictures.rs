@@ -2,32 +2,14 @@
 //! satellite, so the relay starts with its best guess. What the browser asks for goes first.
 
 use super::html::Slot;
-use super::images;
+use super::images::Shrunk;
 use super::loader::Loader;
+use super::picture_loads::PictureLoads;
 use super::pieces::{Compressor, Known};
 use super::sink::PageSink;
-use futures_util::stream::FuturesUnordered;
-use futures_util::StreamExt;
 use skymux_proto::express::{picture_name, picture_piece};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
-use url::Url;
-
-const PARALLEL_FETCHES: usize = 8;
-
-/// A picture's type, a line break and the picture, or nothing if it did not load.
-pub(super) async fn load(loader: Loader, url: Url) -> Vec<u8> {
-    let load = async {
-        let cpu = loader.cpu.clone();
-        let resp = loader.load_part(url, usize::MAX).await?;
-        cpu.run(move || {
-            let content_type = resp.header("content-type").to_ascii_lowercase();
-            Some(images::shrink(&content_type, resp.body)?.full.into_answer())
-        })
-        .await?
-    };
-    load.await.unwrap_or_default()
-}
 
 /// When a picture goes. The smallest goes first.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -63,11 +45,11 @@ impl PictureQueue {
         let name = |slot: &Slot| picture_name(&self.key, slot.number());
         let names: Vec<u64> = self.slots.iter().map(name).collect();
         let slots = std::mem::take(&mut self.slots);
-        // Always in the same order, or a site could learn from it what the browser asks for.
         let mut waiting: Vec<_> = slots.into_iter().map(|slot| slot.url).enumerate().collect();
         waiting.sort_by_key(|(i, _)| turn(*i, false, None, hints[*i]));
-        let mut waiting = waiting.into_iter();
-        let mut loading = FuturesUnordered::new();
+        let answer = |_, picture: Shrunk| picture.full.into_answer();
+        let mut loads = PictureLoads::new(waiting, self.loader, answer);
+        // A picture's type, a line break and the picture, or nothing if it did not load.
         let mut ready: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
         let mut news = sink.asked.subscribe();
         loop {
@@ -76,19 +58,13 @@ impl PictureQueue {
             let turn = |i: usize| turn(i, asked.contains(&names[i]), last_asked, hints[i]);
             // What is ready counts too, or pictures that nobody reads would fill the memory.
             let held = ready.values().map(Vec::len).sum();
-            while loading.len() < PARALLEL_FETCHES && sink.has_room(held) {
-                let Some((i, url)) = waiting.next() else {
-                    break;
-                };
-                let loader = self.loader.clone();
-                loading.push(async move { (i, load(loader, url).await) });
-            }
-            if loading.is_empty() && ready.is_empty() {
+            let has_room = sink.has_room(held);
+            if loads.is_done(has_room) && ready.is_empty() {
                 break;
             }
             tokio::select! {
-                Some((i, picture)) = loading.next(), if !loading.is_empty() => {
-                    ready.insert(i, picture);
+                Some((i, picture)) = loads.next(has_room) => {
+                    ready.insert(i, picture.unwrap_or_default());
                 }
                 () = sink.drained(), if !ready.is_empty() => {
                     let next = ready.keys().copied().min_by_key(|i| turn(*i));

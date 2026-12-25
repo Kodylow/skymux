@@ -1,6 +1,6 @@
 use super::code::{hash_anon_code, is_valid_anon_code_format};
 use super::ledger::AnonAccountRecord;
-use super::state::BillingService;
+use super::state::{Access, BillingService};
 use crate::clock::now_unix_secs;
 use anyhow::Result;
 use futures_util::future::FutureExt;
@@ -12,6 +12,14 @@ const LEASE_RECHECK: Duration = Duration::from_secs(30);
 /// Connections one code may hold at once. A client opens 12, and dropped ones can linger for
 /// 90 seconds, so this leaves room for several devices on a bad link but stops public sharing.
 pub(crate) const MAX_CONNECTIONS_PER_CODE: usize = 96;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassDenied {
+    Rejected,
+    /// The database didn't answer, so the pass may be fine. Worth retrying shortly.
+    Unchecked,
+}
+
 /// Permission for one relay connection, bought with a pass. Dropping it frees its slot.
 pub struct PassLease {
     billing: Arc<BillingService>,
@@ -27,7 +35,7 @@ impl PassLease {
     pub async fn ended(&self) {
         loop {
             tokio::time::sleep(LEASE_RECHECK).await;
-            if !self.billing.is_active_hash(&self.anon_id_hash).await {
+            if self.billing.access(&self.anon_id_hash).await != Access::Active {
                 return;
             }
         }
@@ -56,33 +64,35 @@ impl BillingService {
     }
 
     /// Admits one relay connection if `raw_token` is an account code with time left on it.
-    pub async fn admit(self: &Arc<Self>, raw_token: &str) -> Option<PassLease> {
+    pub async fn admit(self: &Arc<Self>, raw_token: &str) -> Result<PassLease, PassDenied> {
         if !is_valid_anon_code_format(raw_token) {
-            return None;
+            return Err(PassDenied::Rejected);
         }
         let anon_id_hash = hash_anon_code(raw_token);
-        if !self.is_active_hash(&anon_id_hash).await {
-            return None;
+        match self.access(&anon_id_hash).await {
+            Access::Active => {}
+            Access::Inactive => return Err(PassDenied::Rejected),
+            Access::Unknown => return Err(PassDenied::Unchecked),
         }
         {
             let mut open = lock(&self.open_connections);
             let count = open.entry(anon_id_hash.clone()).or_insert(0);
             if *count >= MAX_CONNECTIONS_PER_CODE {
-                return None;
+                return Err(PassDenied::Rejected);
             }
             *count += 1;
         }
-        Some(PassLease {
+        Ok(PassLease {
             billing: self.clone(),
             anon_id_hash,
         })
     }
 
-    async fn is_active_hash(self: &Arc<Self>, anon_id_hash: &str) -> bool {
+    async fn access(self: &Arc<Self>, anon_id_hash: &str) -> Access {
         let lookup = {
             let mut cache = lock(&self.access_cache);
             if let Some(active) = cache.fresh(anon_id_hash, now_unix_secs()) {
-                return active;
+                return Access::known(active);
             }
             match cache.lookups.get(anon_id_hash) {
                 Some((_, lookup)) => lookup.clone(),
@@ -102,7 +112,7 @@ impl BillingService {
         lookup.await
     }
 
-    async fn look_up(self: Arc<Self>, anon_id_hash: String, id: u64) -> bool {
+    async fn look_up(self: Arc<Self>, anon_id_hash: String, id: u64) -> Access {
         let now = now_unix_secs();
         let answer = self.ledger.account(&anon_id_hash).await;
         let mut cache = lock(&self.access_cache);
@@ -118,13 +128,17 @@ impl BillingService {
                 if current {
                     cache.insert(anon_id_hash, until, now);
                 }
-                until > now as i64
+                Access::known(until > now as i64)
             }
             Err(e) => {
                 // A database hiccup must not cut off someone whose paid time we already saw.
                 warn!(error = %e, "could not check a pass; using the last known expiry");
                 let known = cache.entries.get(&anon_id_hash);
-                known.is_some_and(|&(until, _)| until > now as i64)
+                if known.is_some_and(|&(until, _)| until > now as i64) {
+                    Access::Active
+                } else {
+                    Access::Unknown
+                }
             }
         }
     }
@@ -197,9 +211,9 @@ mod tests {
         for _ in 0..MAX_CONNECTIONS_PER_CODE {
             leases.push(svc.admit(&code).await.expect("within the limit"));
         }
-        assert!(svc.admit(&code).await.is_none());
+        assert_eq!(svc.admit(&code).await.err(), Some(PassDenied::Rejected));
         leases.pop();
-        assert!(svc.admit(&code).await.is_some());
+        assert!(svc.admit(&code).await.is_ok());
         drop(leases);
         assert!(lock(&svc.open_connections).is_empty());
     }
@@ -231,7 +245,7 @@ mod tests {
         let svc = Arc::new(BillingService::new_with_db_url(None));
         let code = svc.sell_test_pass().await;
         let leases = futures_util::future::join_all((0..12).map(|_| svc.admit(&code))).await;
-        assert!(leases.iter().all(Option::is_some));
+        assert!(leases.iter().all(Result::is_ok));
         assert_eq!(svc.ledger.lookups(), 1);
         assert!(lock(&svc.access_cache).lookups.is_empty());
     }
@@ -242,11 +256,14 @@ mod tests {
         let (_, hash) = svc.generate_anon_code().unwrap();
         lock(&svc.access_cache).lookups.insert(
             hash.clone(),
-            (1, futures_util::future::ready(true).boxed().shared()),
+            (
+                1,
+                futures_util::future::ready(Access::Active).boxed().shared(),
+            ),
         );
         // The payment lets go of lookup 1, which is still running.
         svc.forget_cached_access(&hash);
-        assert!(!svc.clone().look_up(hash.clone(), 1).await);
+        assert_eq!(svc.clone().look_up(hash.clone(), 1).await, Access::Inactive);
         let cache = lock(&svc.access_cache);
         assert_eq!(cache.fresh(&hash, now_unix_secs()), None);
     }
@@ -257,9 +274,9 @@ mod tests {
         let url = "postgres://x@127.0.0.1:1/x?sslmode=disable".to_string();
         let svc = Arc::new(BillingService::new_with_db_url(Some(url)));
         let (code, hash) = svc.generate_anon_code().unwrap();
-        assert!(svc.admit(&code).await.is_none());
+        assert_eq!(svc.admit(&code).await.err(), Some(PassDenied::Unchecked));
         let now = now_unix_secs();
         lock(&svc.access_cache).insert(hash, now as i64 + 600, now - 120);
-        assert!(svc.admit(&code).await.is_some());
+        assert!(svc.admit(&code).await.is_ok());
     }
 }
