@@ -5,6 +5,19 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
+## [Unreleased]
+
+### Before you update
+
+- **Update your relay and all your devices together.** A device with another version can't connect.
+
+### Changed
+
+- **Load the next pages while you read** finds more of them and uses far less data. On recordings of real
+  plane Wi-Fi, 44 of 53 stories showed their text at once, for 14% more data than Express alone. In 0.9.0
+  it was 47 of 84, for about twice the data. It now loads the text of up to 12 pages, and a page's
+  pictures when you open it.
+
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and
