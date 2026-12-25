@@ -144,6 +144,8 @@
     </plurals>
 
     <!-- Packing for a flight by itself, and pages that load later -->
+    <string name="next_pages">Load the next stories while I read</string>
+    <string name="next_pages_text">The words of up to 12 stories an Express page links to, so a tap shows them at once. Your server can read them. Only on Wi‑Fi.</string>
     <string name="pack_title">Pack before a flight</string>
     <string name="pack">Pack for me</string>
     <string name="pack_text">Keeps saved pages current on good Wi‑Fi, even while SkyMux is off. Your server loads them and can read them.</string>

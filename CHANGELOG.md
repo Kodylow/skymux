@@ -7,6 +7,12 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ## [Unreleased]
 
+### Added
+
+- **Load the next stories while you read, on Android.** While an Express page is open, the app can load
+  the words of up to 12 stories it links to, so a tap shows them at once. Your server can read them, and
+  the site sees those visits. Off until you turn it on under **Express pages**, and only on Wi-Fi.
+
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and

@@ -44,7 +44,8 @@ impl NextPage {
 struct State {
     /// The oldest first.
     pages: VecDeque<NextPage>,
-    /// Someone turned this off since SkyMux started. Holds even if the choice can't be stored.
+    /// Someone turned this off since SkyMux started, which holds even if the choice can't be stored.
+    /// Also on a phone until the app says that they turned it on.
     is_off: bool,
     /// Counts the pages that the reader opened.
     turn: u64,
@@ -76,6 +77,22 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 }
 
 impl NextPages {
+    pub(crate) fn new(is_on: bool) -> Self {
+        let state = State {
+            is_off: !is_on,
+            ..State::default()
+        };
+        Self(Arc::new(Mutex::new(state)))
+    }
+
+    /// Like [`Self::allow`], but keeps what is here if this is no change.
+    pub(crate) fn switch(&self, is_on: bool) {
+        let was_off = lock(&self.0).is_off;
+        if was_off == is_on {
+            self.allow(is_on);
+        }
+    }
+
     /// The reader opens a page, so what still loads for the last one stops and leaves the
     /// connection to it.
     pub(super) fn turn(&self) -> Turn {
@@ -111,7 +128,7 @@ impl NextPages {
         let mut state = lock(&self.0);
         // The sizes of what follows a page would tell whoever counts bytes on the way to a sealed
         // server more about it.
-        let may_load = reader.saved.is_listed() && !reader.route.is_sealed();
+        let may_load = !reader.route.is_sealed();
         if may_load && !state.is_off && state.turn == turn.0 {
             let pages = Arc::downgrade(&self.0);
             state
@@ -133,6 +150,10 @@ pub(super) fn with_early(early: Option<&EarlyText>, recent: Vec<Arc<[u8]>>) -> V
 /// Whether the reader still wants this. They can turn it off, or walk away from the Wi-Fi.
 async fn is_wanted(reader: &Reader) -> bool {
     let adds_mobile_data = reader.route.uses_extra_network();
+    if !reader.saved.is_listed() {
+        // A phone's app follows the choice and the network, and says when to stop.
+        return !adds_mobile_data;
+    }
     let choices = on_disk(&reader.saved, move |saved| {
         let choices = PackList::read(saved).choices;
         let costs = || adds_mobile_data || is_on_iphone_hotspot();
