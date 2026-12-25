@@ -294,7 +294,12 @@ impl State {
         let first = stream.first;
         self.asked_at = Some(now);
         stream.recent = 0;
-        stream.old = stream.queue.len() as u64 + OLD_ELSEWHERE;
+        stream.old = stream.queue.len() as u64
+            + if crate::trace::on('o') {
+                4 * OLD_ELSEWHERE
+            } else {
+                OLD_ELSEWHERE
+            };
         let rtt = self.networks.get(Network::Main).link.min_rtt();
         if first && crate::trace::on('h') && rtt > Duration::from_millis(150) {
             self.click = Some((key, now + (rtt / 2).min(Duration::from_millis(400))));

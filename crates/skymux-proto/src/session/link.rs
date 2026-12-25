@@ -208,7 +208,11 @@ impl Link {
             behind: Duration::ZERO,
             round_full: false,
             rates: VecDeque::new(),
-            gain: tuning.get(Setting::FirstGain),
+            gain: if crate::trace::on('g') {
+                1.3
+            } else {
+                tuning.get(Setting::FirstGain)
+            },
             tuning,
             share: Share::new(),
             call: false,
@@ -595,7 +599,12 @@ impl Link {
             self.gain = cut.max(self.tuning.get(Setting::MinGain)).max(least);
         } else if self.round_full && !self.starting {
             let raised = self.gain + self.tuning.get(Setting::GainStep);
-            self.gain = raised.min(self.tuning.get(Setting::MaxGain));
+            let most = if crate::trace::on('g') {
+                1.3
+            } else {
+                self.tuning.get(Setting::MaxGain)
+            };
+            self.gain = raised.min(most);
         }
         self.draining = false;
         if let Some(trip) = self.round_trip {

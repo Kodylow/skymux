@@ -39,6 +39,8 @@ pub(crate) struct ReadAhead {
     round_trip: Option<Duration>,
     round_start: Instant,
     round_bytes: usize,
+    /// The link took less than the site sent in this round.
+    full: bool,
 }
 
 impl ReadAhead {
@@ -49,6 +51,7 @@ impl ReadAhead {
             round_trip,
             round_start: Instant::now(),
             round_bytes: 0,
+            full: false,
         };
         this.resize(
             target,
@@ -59,6 +62,11 @@ impl ReadAhead {
             },
         );
         this
+    }
+
+    /// Call when the link had no room for more.
+    pub(crate) fn link_is_full(&mut self) {
+        self.full = true;
     }
 
     /// Call after every read.
@@ -81,6 +89,9 @@ impl ReadAhead {
             self.round_bytes as f64 * round_trip.as_secs_f64() / elapsed.as_secs_f64();
         self.round_bytes = 0;
         if skymux_proto::trace::on('c') {
+            return;
+        }
+        if std::mem::take(&mut self.full) && skymux_proto::trace::on('d') {
             return;
         }
         self.resize(target, size_for(per_round_trip, self.size));

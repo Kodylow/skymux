@@ -164,7 +164,11 @@ pub(crate) async fn run_target_stream(
         loop {
             // Reading only with room in the window leaves the excess with the origin, not in our
             // memory.
+            let asked = tokio::time::Instant::now();
             let ready = tokio::time::timeout(SAVE_EVERY, stream.send.ready()).await;
+            if asked.elapsed().as_micros() > 500 {
+                ahead.link_is_full();
+            }
             if ready.is_err() {
                 if session.is_away() && savings.make_room() {
                     read_len = MAX_CHUNK_LEN;
