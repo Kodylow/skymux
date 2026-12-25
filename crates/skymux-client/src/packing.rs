@@ -372,13 +372,16 @@ pub fn change_pack_list(saved: &SavedPages, change: PackChange) -> Result<()> {
 fn read_kept_address(address: &str) -> Option<String> {
     let address = read_page_address(address)?;
     let url = Url::parse(&address).ok()?;
-    // What someone searches for names nothing to do, as in "cancel flight".
-    let mut without_search = url.clone();
-    without_search
-        .query_pairs_mut()
-        .clear()
-        .extend_pairs(url.query_pairs().filter(|(name, _)| name != "q"));
-    let does_nothing = !is_action(&without_search) && !holds_private_text(&url);
+    // What someone searches for names nothing to do, as in "cancel flight". Elsewhere `q` can hold
+    // anything, and some sites put a path there.
+    let page = url.path().rsplit('/').next().unwrap_or("");
+    let is_search = page.contains("search") || url.as_str().starts_with("https://duckduckgo.com/?");
+    let is_words =
+        |name: &str, value: &str| is_search && name == "q" && !value.contains(['/', '\\']);
+    let mut judged = url.clone();
+    let others = url.query_pairs().filter(|(n, v)| !is_words(n, v));
+    judged.query_pairs_mut().clear().extend_pairs(others);
+    let does_nothing = !is_action(&judged) && !holds_private_text(&url);
     let is_plain = public_site(&url).is_some() && does_nothing;
     is_plain.then_some(address)
 }
@@ -495,7 +498,7 @@ mod tests {
     fn only_plain_pages_and_searches_are_kept() {
         for page in [
             "https://a.b/news/senate-to-vote-on-aid-package",
-            "https://duckduckgo.com/?q=how+to+cancel+a+flight+online",
+            "https://duckduckgo.com/?q=cancel+flight",
             "https://a.b/search?q=cancel+flight&page=2",
         ] {
             assert_eq!(read_kept_address(page).as_deref(), Some(page));
@@ -503,7 +506,10 @@ mod tests {
         for other in [
             "https://a.b/cart/delete?item=5",
             "https://a.b/newsletter?unsubscribe=1",
-            "https://a.b/item?id=5&action=delete&q=5",
+            "https://a.b/search?id=5&action=delete&q=5",
+            "https://a.b/?q=logout",
+            "https://a.b/search?q=node/5/delete",
+            "https://a.b/do.php?q=vote&id=55",
             "https://a.b/search?q=me%40example.com",
             "https://a.b/search?q=4111+1111+1111+1111",
             "https://a.b/reset?token=1",

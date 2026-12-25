@@ -58,6 +58,19 @@ internal data class SavedPage(
     }
 }
 
+/** What is in a saved page. */
+internal data class SavedCopy(val html: String, val savedAtMs: Long, val isUnchecked: Boolean) {
+    companion object {
+        fun parse(json: String?): SavedCopy? = try {
+            JSONObject(json ?: "").run {
+                SavedCopy(getString("html"), getLong("saved_at") * 1000, getBoolean("is_unchecked"))
+            }
+        } catch (_: JSONException) {
+            null
+        }
+    }
+}
+
 /** What became of the pages in a file from another device. */
 internal data class ReceivedPages(val added: Int, val had: Int, val leftOut: Int) {
     companion object {
@@ -350,16 +363,12 @@ internal object SavedPages : LongTask<SavedPages.State>(State.Idle) {
         return engine(null) { PackList.parse(SkyMuxBridge.packJson(dir)) }
     }
 
-    /** Passes the saved page at [url] as HTML to [onRead] on the main thread, or null when it is gone. */
-    fun readPage(context: Context, url: String, onRead: (String?) -> Unit) {
+    /** Passes the saved page at [url] to [onRead] on the main thread, or null when it is gone. */
+    fun readPage(context: Context, url: String, onRead: (SavedCopy?) -> Unit) {
         val dir = SkyMuxBridge.savedPagesDir(context)
         Background.execute {
-            val html = try {
-                engine(null) { SkyMuxBridge.savedPageJson(dir, url) }?.let { JSONObject(it).getString("html") }
-            } catch (_: JSONException) {
-                null
-            }
-            main.post { onRead(html) }
+            val copy = SavedCopy.parse(engine(null) { SkyMuxBridge.savedPageJson(dir, url) })
+            main.post { onRead(copy) }
         }
     }
 

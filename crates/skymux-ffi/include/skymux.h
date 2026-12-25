@@ -147,12 +147,16 @@ int32_t skymux_save_page(const char *url, const char *user_agent, const char *ac
 char *skymux_saved_pages_json(const char *dir);
 
 /**
- * Returns the page whose "url" is `url` from the folder `dir` as {"html": "..."}, a newly allocated
+ * Returns the page whose "url" is `url` from the folder `dir` as
+ * {"html": "...", "saved_at": <seconds since 1970>, "is_unchecked": false}, a newly allocated
  * string, or NULL when it is not saved. Works whether or not the engine runs. Free with
  * skymux_free_string().
  *
  * The page comes from a website. Show it with scripts and network access off. Its links lead to
  * /page?url=<address>, and its search forms to /find?url=<address>&<fields>.
+ *
+ * "is_unchecked" is as in skymux_saved_pages_json(). Ask before showing such a copy, and let none
+ * of its forms send anything: whoever sent it could have written a false sign-in page.
  */
 char *skymux_saved_page_json(const char *dir, const char *url);
 

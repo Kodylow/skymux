@@ -20,7 +20,7 @@ import dev.skymux.state.SavedPages
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** Has Android wake SkyMux to pack pages for a flight, on Wi-Fi unless mobile data is allowed. */
+/** Has Android wake SkyMux to pack pages for a flight, on Wi-Fi unless mobile data is allowed, and never while roaming. */
 internal object PackJobs {
     private const val JOB_SOON = 7411
     private const val JOB_REPEAT = 7412
@@ -39,7 +39,7 @@ internal object PackJobs {
             jobs.cancel(JOB_REPEAT)
             return
         }
-        val network = if (list.choices.mobileData) JobInfo.NETWORK_TYPE_ANY else JobInfo.NETWORK_TYPE_UNMETERED
+        val network = if (list.choices.mobileData) JobInfo.NETWORK_TYPE_NOT_ROAMING else JobInfo.NETWORK_TYPE_UNMETERED
         // Scheduling a job again would start its wait over.
         @Suppress("DEPRECATION")
         if (jobs.getPendingJob(JOB_REPEAT)?.networkType != network) {
@@ -49,10 +49,7 @@ internal object PackJobs {
     }
 
     private fun scheduleSoon(context: Context, jobs: JobScheduler, list: PackList, usual: Int) {
-        val network = when {
-            usual == JobInfo.NETWORK_TYPE_ANY || !list.hasKept || !list.choices.keptOnMobileData -> usual
-            else -> JobInfo.NETWORK_TYPE_NOT_ROAMING
-        }
+        val network = if (list.hasKept && list.choices.keptOnMobileData) JobInfo.NETWORK_TYPE_NOT_ROAMING else usual
         val job = { job(context, JOB_SOON, network).setBackoffCriteria(RETRY_MS, JobInfo.BACKOFF_POLICY_LINEAR) }
         // Someone waits for a kept page, and Android holds other jobs back while the phone is idle. It
         // refuses when SkyMux has had its share of these for the day.

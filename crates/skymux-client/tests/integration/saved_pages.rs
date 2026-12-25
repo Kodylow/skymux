@@ -764,7 +764,11 @@ async fn a_kept_page_loads_by_the_rules_for_mobile_data_and_is_news() {
     assert_eq!(status.arrived[0].url, front);
     assert_eq!(status.later.len(), 1);
     assert_eq!(count(&saved, PageKind::Kept), 1);
-    assert!(saved.html(&front).unwrap().contains("href=\"/page?url="));
+    assert!(saved
+        .copy(&front)
+        .unwrap()
+        .html
+        .contains("href=\"/page?url="));
     change(format!(r#"{{"seen": "{front}"}}"#)).unwrap();
     assert!(pack_status(&saved).unwrap().arrived.is_empty());
 

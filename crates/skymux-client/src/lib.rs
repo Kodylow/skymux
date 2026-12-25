@@ -52,6 +52,6 @@ pub use probe::{
     run_ab_probe_with_policy_and_deadline, validate_egress_addrs, ParsedProbeUrl, ProbeError,
 };
 pub use proxy::express::{is_page_saved, receive_pages, send_pages, ReceivedPages, SaveError};
-pub use saved::{PageKind, SavedPage, SavedPages};
+pub use saved::{PageCopy, PageKind, SavedPage, SavedPages};
 pub use skymux_core::CallFlow;
 pub use skymux_proto::calls::is_call_server_port;

@@ -32,6 +32,16 @@ class KeptPagesTest {
     }
 
     @Test
+    fun aCopyNobodyCheckedHasNoFormsThatSend() {
+        val json = """{"html":"<!doctype html><form>","saved_at":5,"is_unchecked":true}"""
+        val copy = SavedCopy.parse(json)!!
+        assertEquals(SavedCopy("<!doctype html><form>", 5_000, true), copy)
+        assertTrue(KeptPages.content(copy).substringBefore("<form>").contains("form-action 'none'"))
+        assertTrue(KeptPages.content(copy.copy(isUnchecked = false)).contains("form-action https://saved.invalid/"))
+        assertNull(SavedCopy.parse(null))
+    }
+
+    @Test
     fun keptPagesUseMobileDataOnlyWithTheirOwnPermission() {
         val kept = LaterPage("https://a.b/", null, isKept = true)
         fun list(page: LaterPage, choices: PackChoices) = PackList(choices, listOf(page), emptyList(), 0, null, 0)

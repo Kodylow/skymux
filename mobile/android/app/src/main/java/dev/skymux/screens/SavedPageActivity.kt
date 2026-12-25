@@ -2,6 +2,7 @@ package dev.skymux.screens
 
 import android.content.Intent
 import android.os.Bundle
+import android.text.format.DateUtils
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -14,6 +15,7 @@ import android.widget.TextView
 import dev.skymux.R
 import dev.skymux.background.Components
 import dev.skymux.state.KeptPages
+import dev.skymux.state.SavedCopy
 import dev.skymux.state.SavedPages
 
 /**
@@ -49,15 +51,34 @@ class SavedPageActivity : Page() {
 
     private fun show(intent: Intent) {
         val url = intent.getStringExtra(Components.EXTRA_URL) ?: return finish()
-        findViewById<TextView>(R.id.address).text = url.substringAfter("://")
+        val address = findViewById<TextView>(R.id.address)
+        address.text = url.substringAfter("://")
+        // What was open before must not stay under the new address.
+        web?.show(false)
+        findViewById<View>(R.id.unchecked).show(false)
         onTap(R.id.full_page) { browse(url) }
         SavedPages.seen(this, url)
-        SavedPages.readPage(this, url) { html ->
-            if (isDestroyed) return@readPage
-            val view = if (html == null) null else web ?: createWebView()
-            findViewById<View>(R.id.missing).show(view == null)
-            view?.loadDataWithBaseURL(KeptPages.SAVED_BASE, html.orEmpty(), "text/html", "UTF-8", null)
+        SavedPages.readPage(this, url) { copy ->
+            if (isDestroyed || getIntent() !== intent) return@readPage
+            findViewById<View>(R.id.missing).show(copy == null)
+            if (copy == null) return@readPage
+            address.text = getString(
+                R.string.saved_page_from, DateUtils.getRelativeTimeSpanString(copy.savedAtMs), url.substringAfter("://"),
+            )
+            findViewById<View>(R.id.unchecked).show(copy.isUnchecked)
+            onTap(R.id.open_unchecked) {
+                findViewById<View>(R.id.unchecked).show(false)
+                show(copy)
+            }
+            if (!copy.isUnchecked) show(copy)
         }
+    }
+
+    private fun show(copy: SavedCopy) {
+        val view = web ?: createWebView()
+        view?.show(true)
+        findViewById<View>(R.id.missing).show(view == null)
+        view?.loadDataWithBaseURL(KeptPages.SAVED_BASE, KeptPages.content(copy), "text/html", "UTF-8", null)
     }
 
     private fun createWebView(): WebView? {

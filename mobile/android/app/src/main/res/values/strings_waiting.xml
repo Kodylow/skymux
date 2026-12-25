@@ -19,6 +19,9 @@
     <string name="kept_help">These didn\'t open while you were offline. They go after a week.</string>
     <string name="saved_page">Saved page</string>
     <string name="saved_page_missing">This page is no longer on your phone, or your phone can\'t show it.</string>
+    <string name="saved_page_from">Saved %1$s\n%2$s</string>
+    <string name="unchecked_page">This copy came from another device, and your server hasn\'t checked it yet. Whoever sent it could have changed anything in it. Don\'t trust it with passwords or payments.</string>
+    <string name="open_unchecked">Open it anyway</string>
     <string name="full_page">Full page</string>
     <string name="pages_ready_channel">Pages that loaded for you</string>
     <plurals name="pages_ready">

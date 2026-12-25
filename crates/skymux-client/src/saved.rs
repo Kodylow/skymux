@@ -101,9 +101,23 @@ pub struct SavedPage {
     pub bytes: u64,
 }
 
+/// A saved page and what its reader should know about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PageCopy {
+    pub html: String,
+    /// As in [`SavedPage`].
+    pub saved_at: u64,
+    /// As in [`SavedPage`]. Whoever sent it could have written anything.
+    pub is_unchecked: bool,
+}
+
 impl SavedPage {
     pub(crate) fn age(&self) -> Duration {
         Duration::from_secs(now().saturating_sub(self.saved_at))
+    }
+
+    fn has_expired(&self) -> bool {
+        self.kind == PageKind::Kept && self.age() > KEPT_FOR
     }
 }
 
@@ -155,13 +169,14 @@ impl SavedPages {
         Ok(files.filter(is_page).collect())
     }
 
-    /// Every saved page, newest first. Skips damaged files.
+    /// Every saved page, newest first. Skips damaged files, and removes kept pages that are too old.
     pub fn list(&self) -> io::Result<Vec<SavedPage>> {
         let files = self.files()?;
         let mut pages: Vec<_> = files
             .iter()
             .filter_map(|path| Some(open(path).ok()?.0))
             .collect();
+        pages.retain(|page| !page.has_expired() || self.remove(&page.url).is_err());
         pages.sort_by(|a, b| (b.saved_at, &a.url).cmp(&(a.saved_at, &b.url)));
         Ok(pages)
     }
@@ -192,24 +207,29 @@ impl SavedPages {
         Ok(MAX_UNCHECKED.saturating_sub(unchecked))
     }
 
-    /// Remove kept pages that are old, and the oldest ones when there are too many.
+    /// Remove the oldest kept pages when there are too many, and all that are too old.
     pub(crate) fn drop_old_kept(&self) -> io::Result<()> {
         let pages = self.list()?.into_iter();
-        // The newest come first.
-        let kept = pages.filter(|page| page.kind == PageKind::Kept).enumerate();
-        for (n, page) in kept {
-            if n >= MAX_KEPT || page.age() > KEPT_FOR {
-                self.remove(&page.url)?;
-            }
+        let kept = pages.filter(|page| page.kind == PageKind::Kept);
+        for page in kept.skip(MAX_KEPT) {
+            self.remove(&page.url)?;
         }
         Ok(())
     }
 
-    /// The whole page as HTML, for an app that shows it without the engine.
-    pub fn html(&self, url: &str) -> Option<String> {
-        let (_, pieces) = self.load(url)?;
+    /// The whole page, for an app that shows it without the engine.
+    pub fn copy(&self, url: &str) -> Option<PageCopy> {
+        let (info, pieces) = self.load(url)?;
+        if info.has_expired() {
+            let _ = self.remove(url);
+            return None;
+        }
         let html = pieces.into_iter().flatten().collect::<Vec<_>>().concat();
-        Some(String::from_utf8_lossy(&html).into_owned())
+        Some(PageCopy {
+            html: String::from_utf8_lossy(&html).into_owned(),
+            saved_at: info.saved_at,
+            is_unchecked: info.is_unchecked,
+        })
     }
 
     /// `None` when the page is not saved or its file is damaged.
@@ -496,8 +516,9 @@ mod tests {
         for n in 0..=MAX_KEPT {
             store(&format!("https://a.b/{n}"), PageKind::Kept);
         }
-        saved.drop_old_kept().unwrap();
+        assert_eq!(saved.copy("https://a.b/old"), None, "nothing else runs");
         assert!(!saved.contains("https://a.b/old"));
+        saved.drop_old_kept().unwrap();
         assert!(saved.contains("https://a.b/asked"));
         assert_eq!(saved.list().unwrap().len(), MAX_KEPT + 1);
         fs::remove_dir_all(&saved.dir).unwrap();

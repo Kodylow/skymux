@@ -225,8 +225,7 @@ pub unsafe extern "C" fn skymux_saved_page_json(
         let (Some(dir), Some(url)) = (read_arg("dir", dir), read_arg("url", url)) else {
             return std::ptr::null_mut();
         };
-        let html = SavedPages::new(dir).html(url);
-        let page = html.map(|html| serde_json::json!({ "html": html }));
+        let page = SavedPages::new(dir).copy(url);
         json_answer("cannot open the page", page.context("it is not saved"))
     })
 }

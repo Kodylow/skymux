@@ -29,7 +29,7 @@
             android:layout_marginEnd="8dp"
             android:layout_weight="1"
             android:ellipsize="end"
-            android:maxLines="1"
+            android:maxLines="2"
             android:textDirection="ltr" />
 
         <Button
@@ -53,5 +53,26 @@
             android:padding="24dp"
             android:text="@string/saved_page_missing"
             android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/unchecked"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="24dp"
+            android:visibility="gone">
+
+            <TextView
+                style="@style/Text.Body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/unchecked_page" />
+
+            <Button
+                android:id="@+id/open_unchecked"
+                style="@style/Button.Quiet"
+                android:layout_marginTop="24dp"
+                android:text="@string/open_unchecked" />
+        </LinearLayout>
     </FrameLayout>
 </LinearLayout>

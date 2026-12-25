@@ -24,6 +24,8 @@ const OFTEN: usize = 3;
 const MAX_OFTEN: usize = 10;
 const MAX_SITES: usize = 300;
 const MAX_LATER: usize = 100;
+/// Kept pages have places of their own, so that they never push out one that someone asked for.
+const MAX_KEPT_LATER: usize = 50;
 const MAX_SKIPPED: usize = 500;
 /// A page that did not load for this long is no longer wanted.
 const LATER_FOR: u64 = 14 * DAY;
@@ -218,8 +220,13 @@ impl PackList {
     fn add(&mut self, url: String, is_kept: bool) {
         self.forget_later(&url);
         self.skipped.retain(|skipped| *skipped != url);
-        let len = self.later.len();
-        self.later.drain(..len.saturating_sub(MAX_LATER - 1));
+        let max = if is_kept { MAX_KEPT_LATER } else { MAX_LATER };
+        let alike = self.later.iter().filter(|page| page.is_kept == is_kept);
+        if alike.count() >= max {
+            // The oldest comes first.
+            let oldest = self.later.iter().position(|page| page.is_kept == is_kept);
+            oldest.map(|n| self.later.remove(n));
+        }
         self.later.push(LaterPage {
             url,
             problem: None,
@@ -232,6 +239,17 @@ impl PackList {
 
     pub(crate) fn forget_later(&mut self, url: &str) {
         self.later.retain(|page| page.url != url);
+    }
+
+    /// Forget kept pages that nobody wants any longer or that are gone. Returns whether there were any.
+    fn forget_old(&mut self, pages: &[SavedPage]) -> bool {
+        let before = self.later.len() + self.arrived.len();
+        let oldest = now().saturating_sub(LATER_FOR);
+        self.later
+            .retain(|page| !page.is_kept || page.added_at >= oldest);
+        self.arrived
+            .retain(|url| pages.iter().any(|page| page.url == *url));
+        self.later.len() + self.arrived.len() < before
     }
 
     /// Note that a kept page is here now. It is no news to someone who took it off the list meanwhile,
@@ -406,8 +424,11 @@ pub(crate) fn public_site(url: &Url) -> Option<String> {
 
 /// What the folder `saved` holds, and what SkyMux packs there.
 pub fn pack_status(saved: &SavedPages) -> io::Result<PackStatus> {
-    let list = PackList::read(saved);
+    let mut list = PackList::read(saved);
     let pages = saved.list()?;
+    if list.forget_old(&pages) {
+        PackList::change(saved, |list| list.forget_old(&pages))?;
+    }
     Ok(PackStatus {
         choices: list.choices,
         arrived: list
@@ -489,6 +510,41 @@ mod tests {
         list.choose(choices);
         assert!(list.sites.is_empty(), "kept after packing was turned off");
         assert!(!list.skips("https://a.b/removed"));
+    }
+
+    #[test]
+    fn addresses_of_kept_pages_leave_the_device() {
+        let saved = temp("old");
+        PackList::change(&saved, |list| {
+            list.keep("https://a.b/kept".to_string());
+            list.keep("https://a.b/gone".to_string());
+            list.arrive("https://a.b/gone".to_string());
+            list.add_later("https://a.b/asked".to_string());
+            for page in &mut list.later {
+                page.added_at -= LATER_FOR + 60;
+            }
+        })
+        .unwrap();
+        assert_eq!(pack_status(&saved).unwrap().later.len(), 1);
+        let file = fs::read_to_string(path(&saved)).unwrap();
+        assert!(file.contains("https://a.b/asked"), "{file}");
+        assert!(
+            !file.contains("a.b/kept") && !file.contains("gone"),
+            "{file}"
+        );
+        fs::remove_dir_all(saved.dir()).unwrap();
+    }
+
+    #[test]
+    fn kept_pages_take_no_place_of_one_that_someone_asked_for() {
+        let mut list = PackList::default();
+        list.add_later("https://a.b/asked".to_string());
+        for n in 0..=MAX_LATER {
+            list.keep(format!("https://a.b/{n}"));
+        }
+        assert_eq!(list.later.len(), MAX_KEPT_LATER + 1);
+        assert_eq!(list.later[0].url, "https://a.b/asked");
+        assert_eq!(list.later[1].url, "https://a.b/51");
     }
 
     #[test]
