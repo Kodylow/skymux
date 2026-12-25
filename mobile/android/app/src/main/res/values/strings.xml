@@ -256,6 +256,11 @@
     <string name="fix_before">Last check: %1$s without SkyMux. Now: %2$s.</string>
     <string name="fix_boost_may_help">Boost may help with this. SkyMux couldn\'t try it here.</string>
     <string name="fix_use_fast_names">Turn on faster lookup</string>
+    <string name="fix_better">Pages start %1$s× sooner with SkyMux</string>
+    <string name="fix_same">SkyMux isn\'t helping on this Wi‑Fi right now</string>
+    <string name="fix_without">Without SkyMux</string>
+    <string name="fix_with">With SkyMux</string>
+    <string name="fix_note">Middle result of %1$d page loads each way.</string>
     <string name="fix_wifi_delay">Delay to the router</string>
     <string name="fix_internet_delay">Delay to the internet</string>
     <string name="fix_busy_delay">Delay when busy</string>
