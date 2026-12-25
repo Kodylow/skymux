@@ -44,6 +44,8 @@ impl NextPage {
 struct State {
     /// The oldest first.
     pages: VecDeque<NextPage>,
+    /// Someone turned this off since SkyMux started. Holds even if the choice can't be stored.
+    is_off: bool,
     /// Counts the pages that the reader opened.
     turn: u64,
     /// Ends when this is dropped or replaced.
@@ -84,9 +86,11 @@ impl NextPages {
     }
 
     /// The reader changed what may load, so stop, and forget what is here.
-    pub(super) fn clear(&self) {
+    pub(super) fn allow(&self, is_on: bool) {
         self.turn();
-        lock(&self.0).pages.clear();
+        let mut state = lock(&self.0);
+        state.pages.clear();
+        state.is_off = !is_on;
     }
 
     /// The page at `address`, if it is here. It stays, because readers go back and forth.
@@ -108,7 +112,7 @@ impl NextPages {
         // The sizes of what follows a page would tell whoever counts bytes on the way to a sealed
         // server more about it.
         let may_load = reader.saved.is_listed() && !reader.route.is_sealed();
-        if may_load && state.turn == turn.0 {
+        if may_load && !state.is_off && state.turn == turn.0 {
             let pages = Arc::downgrade(&self.0);
             state
                 .loading

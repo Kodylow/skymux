@@ -526,9 +526,9 @@ impl LocalPages {
             }
             ("/pack", _) if saved.is_listed() => {
                 let choices = read_choices(|name| find_field(form, name).is_some());
+                self.next.allow(choices.next_pages);
                 self.change_list(saved, browser, move |list| list.choose(choices))
                     .await?;
-                self.next.clear();
                 self.home("Choices saved", saved_choices(choices)).await
             }
             ("/receive", _) if saved.is_listed() => {

@@ -37,6 +37,19 @@ async fn the_next_pages_load_while_someone_reads_until_they_turn_it_off() {
 }
 
 #[tokio::test]
+async fn turning_it_off_holds_even_if_the_choice_cannot_be_stored() {
+    let (front, asked) = start_paper(5).await;
+    let (device, _pool) = Device::boosted("next-full", true).await;
+    // Nothing can replace a folder with a file.
+    std::fs::create_dir_all(device.dir.join("pack.json/x")).unwrap();
+    device.press_own("/pack", "").await;
+    std::fs::remove_dir_all(device.dir.join("pack.json")).unwrap();
+    device.open(&front).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(*asked.lock().unwrap(), ["/"]);
+}
+
+#[tokio::test]
 async fn mobile_data_beside_the_wifi_is_not_spent_on_the_next_pages() {
     let (front, asked) = start_slow_paper(8, Arc::new(Semaphore::new(8))).await;
     let (device, pool) = Device::boosted("next-mobile", true).await;
