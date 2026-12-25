@@ -1,7 +1,8 @@
 //! What someone without SkyMux gets, and what neither they nor a hostile page can do.
 
 use super::*;
-use crate::dns::{build_edge_tls_config, DnsCache};
+use crate::dns::{web_upstream, DnsCache};
+use crate::http::LargeRequests;
 use std::io::Read;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,7 +12,7 @@ fn origin(config: RelayConfig) -> OriginFetcher {
     OriginFetcher {
         config: Arc::new(config),
         dns_cache: Arc::new(DnsCache::new(0, 16)),
-        upstream: build_edge_tls_config(None).unwrap(),
+        upstream: web_upstream().unwrap(),
         owner: None,
     }
 }
@@ -41,7 +42,9 @@ async fn website(visitors: Visitors) -> SocketAddr {
         while let Ok((mut tcp, peer)) = listener.accept().await {
             let visitors = visitors.clone();
             tokio::spawn(async move {
-                let request = HttpRequest::read(&mut tcp, peer.ip()).await.unwrap();
+                let large = LargeRequests::default();
+                let request = HttpRequest::read(&mut tcp, peer.ip(), &large).await;
+                let (request, _place) = request.unwrap();
                 let _ = visitors.serve(&mut tcp, &request).await;
             });
         }

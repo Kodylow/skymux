@@ -1,4 +1,6 @@
-use crate::config::{parse_extra_network, parse_start_plan, parse_tun_options, Route, StartPlan};
+use crate::config::{
+    dns_servers, parse_extra_network, parse_start_plan, parse_tun_options, Route, StartPlan,
+};
 use skymux_client::{Engine, Mode, SaveError};
 use skymux_core::{CarrierPool, DeviceEvent};
 use skymux_tun::{Names, Tun, TunConfig};
@@ -84,7 +86,7 @@ pub(crate) fn attach_tun(fd: OwnedFd, options: &str) -> anyhow::Result<()> {
     let traffic = running.engine.app_traffic().clone();
     let config = TunConfig {
         mtu: options.mtu,
-        dns_servers: options.dns_servers,
+        dns_servers: dns_servers(options.dns_servers),
         names: NAMES.clone(),
     };
     let _runtime = running.rt.enter();
@@ -102,10 +104,10 @@ pub(crate) fn diagnostics_json() -> Option<String> {
     serde_json::to_string_pretty(&handle.block_on(engine.diagnostics())).ok()
 }
 
-pub(crate) fn speed_test_json(url: &str, rounds: usize) -> anyhow::Result<String> {
+pub(crate) fn page_times_json(rounds: u32) -> anyhow::Result<String> {
     let (handle, engine) = running().ok_or_else(|| anyhow::anyhow!("SkyMux is not running"))?;
-    let run = handle.block_on(engine.speed_test(url, rounds))?;
-    Ok(serde_json::to_string_pretty(&run)?)
+    let times = handle.block_on(engine.page_times(rounds))?;
+    Ok(serde_json::to_string(&times)?)
 }
 
 pub(crate) fn save_page(
@@ -140,6 +142,15 @@ pub(crate) fn load_next_pages(on: bool) {
     if let Some((_, engine)) = running() {
         engine.load_next_pages(on);
     }
+}
+
+/// Does nothing without a VPN interface, which gets its servers when it is attached.
+pub(crate) fn use_dns_servers(servers: &str) -> anyhow::Result<()> {
+    let servers = dns_servers(serde_json::from_str(servers)?);
+    if let Some(tun) = state_lock().as_ref().and_then(|r| r.tun.as_ref()) {
+        tun.use_dns_servers(servers);
+    }
+    Ok(())
 }
 
 pub(crate) fn use_fast_names(on: bool) {

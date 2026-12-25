@@ -507,7 +507,7 @@ describe("in Chromium", { concurrency: 3 }, () => {
     assert.equal(await browser.evaluate("document.querySelector('#express').hidden", popup), true, "no server");
     await browser.evaluate("void setTimeout(close)", popup);
 
-    browser.skymux.more = { mode: "relay", lan_share: { http_port: browser.skymux.port, proxy_auth_enabled: false } };
+    browser.skymux.more = { mode: "relay", http_port: browser.skymux.port };
     await sleep(500);
     await openPopup();
     assert.equal(await browser.evaluate("document.querySelector('#express').hidden", popup), false);

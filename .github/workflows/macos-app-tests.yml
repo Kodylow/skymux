@@ -8,9 +8,8 @@ on:
     paths:
       - "macos/**"
       # Rust with code of its own for the Mac.
-      - "crates/skymux-cli/src/doctor.rs"
+      - "crates/skymux-cli/src/setup.rs"
       - "crates/skymux-cli/src/macos_proxy.rs"
-      - "crates/skymux-client/src/cache.rs"
       - "crates/skymux-net/src/socket.rs"
       # The crash-safety check also kills `skymux connect --whole-mac`.
       - "crates/skymux-cli/src/whole_mac.rs"

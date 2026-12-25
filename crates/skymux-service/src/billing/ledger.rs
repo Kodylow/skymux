@@ -5,11 +5,13 @@
 //! `refunded_payments`, which makes a refund stick even if it arrives before the grant or the buyer
 //! reloads the success page afterwards. `anon_accounts` holds the result of replaying the grants.
 
+use super::together::Together;
 use crate::clock::now_unix_secs;
-use crate::db::{with_timeout, Database, SharedClient};
+use crate::db::{with_timeout, Database, SharedClient, DB_TIMEOUT};
 use anyhow::{anyhow, Context, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{Mutex, OnceCell};
 use tokio_postgres::types::Type;
 use tokio_postgres::{Client, Row, Transaction};
@@ -138,8 +140,12 @@ impl MemoryLedger {
     }
 }
 
+/// How long a new tunnel waits to hear about its pass. Devices give up after 12 seconds.
+const LOOKUP_PATIENCE: Duration = Duration::from_secs(10);
+
 struct PgLedger {
     db: Database,
+    lookups: Together<AnonAccountRecord>,
     schema: OnceCell<()>,
 }
 
@@ -159,6 +165,7 @@ impl Ledger {
         let backend = match db_url {
             Some(url) => Backend::Postgres(PgLedger {
                 db: Database::new(url),
+                lookups: Together::default(),
                 schema: OnceCell::new(),
             }),
             None => Backend::Memory(Mutex::default()),
@@ -193,7 +200,7 @@ impl Ledger {
         self.lookups
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match &self.backend {
-            Backend::Postgres(pg) => pg.db.in_time(pg.account(anon_id_hash)).await,
+            Backend::Postgres(pg) => pg.account(anon_id_hash).await,
             Backend::Memory(mem) => Ok(mem.lock().await.account(anon_id_hash)),
         }
     }
@@ -227,7 +234,7 @@ impl Ledger {
         match &self.backend {
             Backend::Postgres(pg) => {
                 pg.db
-                    .in_time(pg.active_subscription(anon_id_hash, now))
+                    .in_time(DB_TIMEOUT, pg.active_subscription(anon_id_hash, now))
                     .await
             }
             Backend::Memory(mem) => Ok(mem
@@ -283,25 +290,37 @@ impl PgLedger {
     }
 
     async fn account(&self, anon_id_hash: &str) -> Result<AnonAccountRecord> {
+        let query = |hashes| self.db.in_time(LOOKUP_PATIENCE, self.accounts(hashes));
+        self.lookups.ask(anon_id_hash.to_string(), query).await
+    }
+
+    async fn accounts(&self, hashes: Vec<String>) -> Result<HashMap<String, AnonAccountRecord>> {
         // Naming the types saves the round trips that would ask the database for them. Every new
         // tunnel waits for this answer.
-        let row = self
+        let rows = self
             .reader()
             .await?
-            .query_typed_opt(
-                "SELECT plan_tier, EXTRACT(EPOCH FROM active_until)::BIGINT
-                 FROM public.anon_accounts WHERE anon_id_hash = $1",
-                &[(&anon_id_hash, Type::TEXT)],
+            .query_typed(
+                "SELECT anon_id_hash, plan_tier, EXTRACT(EPOCH FROM active_until)::BIGINT
+                 FROM public.anon_accounts WHERE anon_id_hash = ANY($1)",
+                &[(&hashes, Type::TEXT_ARRAY)],
             )
             .await?;
-        Ok(match row {
-            Some(row) => AnonAccountRecord {
-                anon_id_hash: anon_id_hash.to_string(),
-                plan_tier: row.get(0),
-                active_until_unix: row.get(1),
-            },
-            None => AnonAccountRecord::free(anon_id_hash),
-        })
+        let free = hashes.into_iter().map(|hash| {
+            let account = AnonAccountRecord::free(&hash);
+            (hash, account)
+        });
+        let mut accounts: HashMap<_, _> = free.collect();
+        for row in rows {
+            let hash: String = row.get(0);
+            let account = AnonAccountRecord {
+                anon_id_hash: hash.clone(),
+                plan_tier: row.get(1),
+                active_until_unix: row.get(2),
+            };
+            accounts.insert(hash, account);
+        }
+        Ok(accounts)
     }
 
     async fn active_subscription(&self, anon_id_hash: &str, now: i64) -> Result<Option<String>> {

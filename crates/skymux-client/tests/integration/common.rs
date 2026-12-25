@@ -2,8 +2,7 @@ use anyhow::Result;
 use skymux_client::{ClientListenConfig, Engine, Mode};
 use skymux_core::{CarrierPool, PoolConfig};
 use skymux_net::{
-    build_client_tls_config, build_server_tls_config, generate_mtls_pki, parse_server_name,
-    EgressPolicy,
+    build_client_tls_config, build_server_tls_config, generate_mtls_pki, EgressPolicy,
 };
 use skymux_relay::{run_relay, RelayConfig};
 use std::future::{poll_fn, Future};
@@ -169,76 +168,11 @@ pub async fn start_test_origin() -> (SocketAddr, Arc<AtomicUsize>) {
     (addr, hits)
 }
 
-/// Start an in-process HTTP/1.1 origin server that records every raw request head it receives
-/// so tests can assert that proxy credentials and `Proxy-*` headers never leak upstream.
-pub async fn start_header_inspecting_origin() -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let captured: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let captured_bg = captured.clone();
-
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut s, _)) = listener.accept().await else {
-                break;
-            };
-            let log = captured_bg.clone();
-            tokio::spawn(async move {
-                let mut raw = Vec::new();
-                let mut chunk = [0u8; 1024];
-                loop {
-                    let Ok(n) = s.read(&mut chunk).await else {
-                        return;
-                    };
-                    if n == 0 {
-                        break;
-                    }
-                    raw.extend_from_slice(&chunk[..n]);
-                    if raw.windows(4).any(|w| w == b"\r\n\r\n") || raw.len() >= 16 * 1024 {
-                        break;
-                    }
-                }
-                if raw.is_empty() {
-                    return;
-                }
-                let text = String::from_utf8_lossy(&raw).into_owned();
-                log.lock().unwrap().push(text);
-                let body = r#"{"ok":true}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = s.write_all(resp.as_bytes()).await;
-                let _ = s.shutdown().await;
-            });
-        }
-    });
-
-    (addr, captured)
-}
-
 pub async fn http_get_raw(addr: SocketAddr, req_raw: impl AsRef<[u8]>) -> Vec<u8> {
     let mut s = connect(addr).await;
     s.write_all(req_raw.as_ref()).await.unwrap();
     let mut out = Vec::new();
     s.read_to_end(&mut out).await.unwrap();
-    out
-}
-
-pub async fn https_request_raw(
-    addr: SocketAddr,
-    tls_cfg: Arc<rustls::ClientConfig>,
-    server_name: &str,
-    req_raw: &str,
-) -> Vec<u8> {
-    let tcp = connect(addr).await;
-    let connector = tokio_rustls::TlsConnector::from(tls_cfg);
-    let sname = parse_server_name(server_name).unwrap();
-    let mut tls = connector.connect(sname, tcp).await.unwrap();
-    tls.write_all(req_raw.as_bytes()).await.unwrap();
-    tls.flush().await.unwrap();
-    let mut out = Vec::new();
-    tls.read_to_end(&mut out).await.unwrap();
     out
 }
 
@@ -269,25 +203,6 @@ pub fn loopback_egress_policy() -> EgressPolicy {
         allow_private: false,
         allowed_ports: None,
     }
-}
-
-pub fn start_unconnected_test_pool(tag: &str) -> (std::path::PathBuf, Arc<CarrierPool>) {
-    let tmp = std::env::temp_dir().join(format!("skymux-int-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    generate_mtls_pki(&tmp, &["127.0.0.1".to_string(), "localhost".to_string()]).unwrap();
-
-    let cli_tls = build_client_tls_config(
-        &tmp.join("ca.crt"),
-        &tmp.join("client.crt"),
-        &tmp.join("client.key"),
-    )
-    .unwrap();
-    let mut pool_cfg = PoolConfig::default();
-    pool_cfg.relay_addr = "127.0.0.1:1".to_string();
-    pool_cfg.server_name = "localhost".to_string();
-    pool_cfg.num_carriers = 1;
-    let pool = CarrierPool::start(pool_cfg, cli_tls).unwrap();
-    (tmp, pool)
 }
 
 pub async fn start_test_pool_with_addr(

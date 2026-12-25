@@ -11,7 +11,6 @@ import android.content.Intent
 internal object Components {
     const val HOME = "dev.skymux.screens.MainActivity"
     const val BOOST = "dev.skymux.screens.BoostActivity"
-    const val TRIP = "dev.skymux.screens.TripActivity"
     const val QUICK_CONNECT = "dev.skymux.background.QuickConnectActivity"
     const val VPN_SERVICE = "dev.skymux.background.SkyMuxVpnService"
     const val FLIGHT_CHECK = "dev.skymux.background.FlightCheckService"

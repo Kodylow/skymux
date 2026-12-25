@@ -6,6 +6,8 @@ Satellite Wi-Fi is slow mostly because every request waits about 0.6 seconds for
 
 SkyMux is open source and runs on Android, macOS and Linux. The iOS app is source code only for now.
 
+So far the Android app has run only on emulators, and the Mac app only on GitHub's test Macs. If something breaks on your device, [please tell us](https://github.com/Kodylow/skymux/issues).
+
 ## Does it work?
 
 We opened 24 public websites over recordings of real connections, most of them measured on planes. This is how long a page took to show its first text, as the median:
@@ -40,11 +42,11 @@ Needs Android 10 or newer.
 
 **Browse** in the app opens a small browser that [loads the next page while you read](docs/read-ahead.md#on-android).
 
-Before a trip, tap **Get ready to fly**. It says what Wi-Fi your airline offers, tests SkyMux and packs pages to read offline.
+Before a trip, turn on **Pack for me** under **Express pages** to have pages to read offline.
 
 ### Mac
 
-Needs macOS 13 or newer on Apple silicon.
+Made for macOS 13 or newer on Apple silicon. We test it on macOS 26.
 
 1. Download `skymux-macos-arm64.zip` from the [latest release](https://github.com/Kodylow/skymux/releases/latest), unzip it and move SkyMux to Applications.
 2. Open it. The app is not notarized yet, so macOS will block it the first time. Allow it in System Settings, under Privacy & Security.
@@ -70,20 +72,16 @@ This works without a relay. If you have one, connect to it once with a 6-digit c
 
 The [latest release](https://github.com/Kodylow/skymux/releases/latest) also has finished programs for Linux and Mac.
 
-Set your system or browser proxy to HTTP `127.0.0.1:8080`, or SOCKS5 `127.0.0.1:1080`. On a Mac, `skymux connect --whole-mac` does this for you. Open <http://127.0.0.1:19840> to see whether SkyMux is helping. If something doesn't work, run `skymux doctor`.
+Set your system or browser proxy to HTTP `127.0.0.1:8080`, or SOCKS5 `127.0.0.1:1080`. On a Mac, `skymux connect --whole-mac` does this for you. Open <http://127.0.0.1:19840> to see whether SkyMux is helping. If something doesn't work, run `skymux fix`.
 
 ### iOS
 
 There is no App Store version yet. To run it on your own iPhone you need a Mac with Xcode, Rust, XcodeGen and a paid Apple developer account. Run `./mobile/ios/build-app.sh project`, then open `mobile/ios/SkyMux.xcodeproj`.
 
-### Just looking?
-
-Run `cargo build --release --bin skymux --bin skymux-dev`, then `./target/release/skymux-dev replit-run`. This runs SkyMux over a simulated satellite link. Open <http://127.0.0.1:5000/flight-deck> to watch it.
-
 ## Privacy
 
 - Websites stay encrypted between your device and the site. SkyMux never installs a certificate on your device.
-- The relay sees which sites you connect to, when, and how much data moves. It does not see what you send, except on pages you open in Express and those it loads ahead for them, or if its operator turns on Edge TLS.
+- The relay sees which sites you connect to, when, and how much data moves. It does not see what you send, except on pages you open in Express and those it loads ahead for them.
 - The Mac and Android apps ask five airline pages whether you are on a flight. Settings stops them asking in the background.
 - The Android app asks ipinfo.io which network you are on. Bug reports you send go to your relay, or to `skymux.replit.app` if you have none.
 

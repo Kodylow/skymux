@@ -118,7 +118,6 @@ async fn a_device_reports_only_while_its_owner_shares() {
     let listen = ClientListenConfig {
         socks_listen: "127.0.0.1:0".to_string(),
         http_listen: "127.0.0.1:0".to_string(),
-        accel_listen: None,
         control_listen: None,
         learning: LearningConfig {
             pace: Pace {

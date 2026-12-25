@@ -9,7 +9,7 @@ use tokio::net::TcpStream;
 const STRONG_TEST_TOKEN: &str = "9f4c2a8b7e1d6f0a3c5e8b2d4a7f9c1e7b0d5a3f";
 
 #[tokio::test]
-async fn ws_relay_enforces_max_connections_cap() {
+async fn a_full_relay_ends_strangers_connections_and_never_devices() {
     let addr = free_addr();
 
     let cfg = RelayConfig {
@@ -24,18 +24,31 @@ async fn ws_relay_enforces_max_connections_cap() {
     ))
     .await;
 
-    // First connection holds the single permit (doesn't send anything yet, stays in peek timeout).
-    // Connections are accepted in the order they were made, so no wait is needed.
-    let _conn1 = TcpStream::connect(addr).await.unwrap();
+    // A stranger who stays silent has the only slot, until a device comes.
+    let mut stranger = TcpStream::connect(addr).await.unwrap();
+    let mut device = TcpStream::connect(addr).await.unwrap();
+    let request = format!(
+        "GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+         Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Authorization: Bearer {STRONG_TEST_TOKEN}\r\n\r\n"
+    );
+    device.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = [0; 12];
+    device.read_exact(&mut answer).await.unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 101");
+    assert!(read_all(&mut stranger).await.is_empty());
 
-    // Second connection should be dropped immediately because max_connections == 1
-    let mut conn2 = TcpStream::connect(addr).await.unwrap();
-    let mut buf = [0u8; 64];
-    let n = tokio::time::timeout(Duration::from_millis(500), conn2.read(&mut buf))
-        .await
-        .expect("excess connection should close promptly")
-        .unwrap();
-    assert_eq!(n, 0, "excess connection must be closed immediately");
+    // A device that is in keeps its slot, so whoever comes next is turned away.
+    let mut next = TcpStream::connect(addr).await.unwrap();
+    assert!(read_all(&mut next).await.is_empty());
+    let mut rest = vec![0; 4096];
+    loop {
+        let more = tokio::time::timeout(Duration::from_millis(200), device.read(&mut rest));
+        match more.await {
+            Ok(read) => assert_ne!(read.unwrap(), 0, "the device was thrown out"),
+            Err(_) => break,
+        }
+    }
 }
 
 #[tokio::test]

@@ -3,7 +3,6 @@
 use super::measure::{in_order, millis, round};
 use super::packets::{resolve, PacketRun};
 use super::targets::{Plan, Targets};
-use crate::probe::{header, parse_status};
 use serde::{Deserialize, Serialize};
 use skymux_net::{parse_server_name, tcp_counters, SendQueue, TcpCounters};
 use std::io::{self, ErrorKind};
@@ -99,6 +98,20 @@ fn parse_head(received: &[u8]) -> Option<Head> {
         length: header(&text, "content-length").and_then(|v| v.parse().ok()),
         extra: (received.len() - end - 4) as u64,
     })
+}
+
+/// The status code in the first line of a response head.
+pub(crate) fn parse_status(head: &str) -> Option<u16> {
+    head.lines().next()?.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The first header called `name`, whatever its capitals.
+pub(crate) fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines()
+        .skip(1)
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.trim())
 }
 
 fn require_ok(head: &Head) -> io::Result<()> {

@@ -8,11 +8,6 @@
 //! that saved the page earlier names the pieces it still has, and the relay refers to those instead
 //! of sending them again, so an update costs what changed. If the stream breaks off, the client
 //! asks again with the same `page_id` and the number of bytes it already has.
-//!
-//! A relay can also pass these requests on to a sealed service that its operator cannot look into.
-//! The client then opens an ordinary stream to [`SEALED_HOST`] and speaks TLS on it, so the relay
-//! carries bytes it cannot read. Inside, the client sends [`SealedRequest`]s, each in JSON after its
-//! length as a little-endian `u32`.
 
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
@@ -21,8 +16,6 @@ use serde::{Deserialize, Serialize};
 pub const DOCUMENT: u8 = 0;
 /// First byte of an answer that is an [`ExpressReply`] in JSON.
 pub const REPLY: u8 = 1;
-/// First byte of an answer that is a video, in WebM. The rest comes for as long as it plays.
-pub const VIDEO: u8 = 2;
 
 /// Longest request in an `ExpressReq` frame. A full list of pages and known pieces takes about 40 KB,
 /// and the relay can keep this much for as long as someone reads.
@@ -55,8 +48,6 @@ pub struct ExpressRequest {
     /// The browser wants the picture with this name, which moves to the front if the page `page_id`
     /// still has to send it. There is no answer, and nothing is loaded that the page does not list.
     pub wanted_picture: Option<u64>,
-    /// `url` is a video. The answer is [`VIDEO`] and then a small copy of it, made as it is read.
-    pub plays_video: bool,
 }
 
 /// First byte of a piece that is a picture. No UTF-8 text contains it.
@@ -97,21 +88,6 @@ pub fn read_picture_address(key: &[u8; 16], query: &str) -> Option<u64> {
 }
 
 pub const PICTURE_PATH: &str = "/picture";
-
-/// The destination that means the relay's sealed Express service. No real host can have this name.
-pub const SEALED_HOST: &str = "sealed-express.invalid";
-pub const SEALED_PORT: u16 = 443;
-/// Longest [`SealedRequest`], which holds one address and a full list of known pieces.
-pub const MAX_SEALED_REQUEST_BYTES: usize = 64 * 1024;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum SealedRequest {
-    /// Prove which program is running, and that the TLS certificate of this connection is its own.
-    /// The answer is an attestation document after its length. More requests may follow.
-    Prove { challenge: [u8; 32] },
-    /// Load a page. The answer is the one that an open relay gives, and ends the connection.
-    Load(ExpressRequest),
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExpressReply {

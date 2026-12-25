@@ -59,7 +59,6 @@ data class PairingConfig(
     val serverName: String,
     val authToken: String?,
     val pkiDir: File,
-    val edgeEnabled: Boolean,
     val relaySpkiPinSha256: String? = null,
 ) {
     val isWss: Boolean
@@ -104,12 +103,6 @@ class CredentialStore internal constructor(
     fun setMode(mode: String) {
         val normalized = if (mode == MODE_RELAY) MODE_RELAY else MODE_DIRECT
         prefs.edit().putString(KEY_MODE, normalized).apply()
-    }
-
-    fun isEdgeEnabled(): Boolean = prefs.getBoolean(KEY_EDGE_ENABLED, false)
-
-    fun setEdgeEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_EDGE_ENABLED, enabled).apply()
     }
 
     /**
@@ -235,7 +228,6 @@ class CredentialStore internal constructor(
             serverName = serverName,
             authToken = authToken,
             pkiDir = pkiDir,
-            edgeEnabled = isEdgeEnabled(),
             relaySpkiPinSha256 = spkiPin,
         )
     }
@@ -275,7 +267,6 @@ class CredentialStore internal constructor(
             serverName = serverName,
             authToken = null,
             pkiDir = pkiDir,
-            edgeEnabled = isEdgeEnabled(),
             relaySpkiPinSha256 = null,
         )
     }
@@ -294,7 +285,6 @@ class CredentialStore internal constructor(
             serverName = serverName,
             authToken = authToken,
             pkiDir = pkiDir,
-            edgeEnabled = isEdgeEnabled(),
             relaySpkiPinSha256 = spkiPin,
         )
     }
@@ -335,7 +325,6 @@ class CredentialStore internal constructor(
         internal const val KEY_PREVIOUS_SERVER_NAME = "previous_server_name"
         internal const val KEY_PREVIOUS_TOKEN_ENC = "previous_auth_token_enc"
         internal const val KEY_PREVIOUS_SPKI_PIN = "previous_relay_spki_pin_sha256"
-        internal const val KEY_EDGE_ENABLED = "edge_enabled"
         internal const val KEY_MODE = "connection_mode"
         internal const val KEY_PENDING_PASS_ENC = "pending_pass_enc"
         const val MODE_DIRECT = "direct"

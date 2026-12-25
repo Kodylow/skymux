@@ -1,7 +1,6 @@
 package dev.skymux.state
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -51,20 +50,5 @@ class ServerCodeTest {
         assertEquals(SetupLink.Pass("SKYMUX-1"), parse("activate", "code" to "SKYMUX-1"))
         assertNull(parse("other"))
         assertNull(SetupLink.parse("https", "pair") { null })
-    }
-
-    @Test
-    fun speedIsOnlyClaimedFromCompleteChecks() {
-        fun run(without: String, with: String) =
-            SpeedResult.parse("""{"rounds":3,"baseline_direct":$without,"skymux_socks_e2e":$with}""")
-        val slow = """{"ok":3,"total":3,"bytes":900,"p50_ms":2900.0}"""
-        val fast = """{"ok":3,"total":3,"bytes":900,"p50_ms":1400.0}"""
-        assertTrue(run(slow, fast)!!.isBetter)
-        assertTrue(!run(fast, slow)!!.isBetter)
-        assertTrue("5% is noise", !run("""{"ok":3,"total":3,"bytes":9,"p50_ms":105}""", """{"ok":3,"total":3,"bytes":9,"p50_ms":100}""")!!.isBetter)
-        assertNull("closed connections", run(slow, """{"ok":3,"total":3,"bytes":0,"p50_ms":0.7}"""))
-        assertNull("one load failed", run(slow, """{"ok":2,"total":3,"bytes":600,"p50_ms":1400.0}"""))
-        assertNull(SpeedResult.parse(null))
-        assertNotNull(run(slow, slow))
     }
 }

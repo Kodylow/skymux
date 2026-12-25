@@ -18,7 +18,6 @@ async fn main() -> anyhow::Result<()> {
     let listen = ClientListenConfig {
         socks_listen: socks,
         http_listen: http,
-        accel_listen: None,
         control_listen: None,
         ..ClientListenConfig::default()
     };

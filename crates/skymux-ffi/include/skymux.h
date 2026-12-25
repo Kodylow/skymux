@@ -25,7 +25,6 @@ extern "C" {
  *   "carriers": 8,
  *   "socks_listen": "127.0.0.1:1080",
  *   "http_listen": "127.0.0.1:8080",
- *   "accel_listen": "127.0.0.1:8081",
  *   "direct_sites": ["example.com"],   optional, see skymux_set_direct_sites()
  *   "saved_pages_dir": "/path/to/a/private/folder",
  *   "lesson_file": "/path/to/a/private/file",
@@ -72,22 +71,19 @@ char *skymux_status_json(void);
 
 /**
  * Returns a newly allocated UTF-8 JSON string containing the redacted
- * Flight Recorder DiagnosticBundle (metrics + A/B probe history + events),
+ * Flight Recorder DiagnosticBundle (metrics + events),
  * or NULL if the daemon is not running. Free with skymux_free_string().
  */
 char *skymux_diagnostics_json(void);
 
 /**
- * Run an interleaved Direct vs SkyMux SOCKS5 vs optional 1-RTT Edge A/B probe
- * directly in-process without opening a local control HTTP server.
+ * Loads a small page `rounds` times (1 to 5) with and without SkyMux, in turns.
  *
- * target_url: optional UTF-8 URL (pass NULL or "" for default probe target).
- * rounds: number of interleaved rounds (pass 0 to default to 3).
- *
- * Returns a newly allocated UTF-8 JSON string containing AbProbeRun, or NULL
- * on failure (call skymux_last_error() for details). Free with skymux_free_string().
+ * Returns the middle times as newly allocated JSON, {"without_ms":2100.0,"with_ms":1000.0},
+ * or NULL if SkyMux is not running or a load failed (call skymux_last_error() for details).
+ * Takes up to 30 seconds. Free with skymux_free_string().
  */
-char *skymux_run_ab_probe(const char *target_url, uint32_t rounds);
+char *skymux_page_times(uint32_t rounds);
 
 /**
  * Returns the last error message (UTF-8), or NULL if none. Free with skymux_free_string().
@@ -134,29 +130,23 @@ int32_t skymux_save_page(const char *url, const char *user_agent, const char *ac
  * NULL on error. Works whether or not the engine runs. Free with skymux_free_string().
  *
  * [{"url": "https://...", "title": "...", "kind": "picked", "saved_at": <seconds since 1970>,
- *   "is_unchecked": false, "bytes": <size>}]
+ *   "bytes": <size>}]
  *
  * "kind" says why the page is here: "picked" (someone saved it, and it is kept current), "later"
  * (someone asked for it once, when it could not load), "kept" (it did not open for lack of a
  * connection and loaded afterwards; it goes after a week), or one that SkyMux packed by itself:
  * "visited" (a site opened often) or "linked" (a story on a page that is kept current).
- *
- * "is_unchecked" is true for a copy that came from another device until the relay has loaded the
- * same page. Say so next to it: whoever sent it could have changed anything in it.
  */
 char *skymux_saved_pages_json(const char *dir);
 
 /**
  * Returns the page whose "url" is `url` from the folder `dir` as
- * {"html": "...", "saved_at": <seconds since 1970>, "is_unchecked": false}, a newly allocated
+ * {"html": "...", "saved_at": <seconds since 1970>}, a newly allocated
  * string, or NULL when it is not saved. Works whether or not the engine runs. Free with
  * skymux_free_string().
  *
  * The page comes from a website. Show it with scripts and network access off. Its links lead to
  * /page?url=<address>, and its search forms to /find?url=<address>&<fields>.
- *
- * "is_unchecked" is as in skymux_saved_pages_json(). Ask before showing such a copy, and let none
- * of its forms send anything: whoever sent it could have written a false sign-in page.
  */
 char *skymux_saved_page_json(const char *dir, const char *url);
 
@@ -172,24 +162,6 @@ int32_t skymux_is_page_saved(const char *dir, const char *url);
  * SkyMux packed by itself is not packed again.
  */
 int32_t skymux_remove_saved_page(const char *dir, const char *url);
-
-/**
- * Write saved pages from the folder `dir` to the file `path`, for another device. `url` is the
- * "url" of one page, or NULL for all that someone asked for, without those that SkyMux packed by
- * itself. Name the file *.skymuxpages. Works whether or not the engine runs. Returns 0, or non-zero
- * on error, also when there is no such page.
- */
-int32_t skymux_send_pages(const char *dir, const char *url, const char *path);
-
-/**
- * Keep the pages in the file `path`, which another device sent, in the folder `dir`. A page that is
- * there already stays as it is. Opening one asks the relay for the same page first. Removes the
- * file before reading it, also when it holds no pages. Works whether
- * or not the engine runs. Returns {"added": <pages>, "had": <pages>, "left_out": <pages>} as a
- * newly allocated JSON object, or NULL when the file holds no pages or they could not be stored.
- * Free with skymux_free_string().
- */
-char *skymux_receive_pages(const char *dir, const char *path);
 
 /**
  * Returns what SkyMux packs in the folder `dir` by itself, as a newly allocated JSON object, or
@@ -320,6 +292,15 @@ void skymux_set_metered(int32_t is_metered);
 void skymux_load_next_pages(int32_t on);
 
 /**
+ * Tell the engine which DNS servers the network has now, as a JSON array of addresses. Call it when
+ * the device moves to another network, because those given to skymux_attach_tun() often answer only on
+ * the one before. They are asked for unusual record types only. Does nothing without a VPN interface.
+ *
+ * Returns 0 on success, non-zero when the list can't be read.
+ */
+int32_t skymux_use_dns_servers(const char *servers_json);
+
+/**
  * Start or stop looking websites up at Cloudflare while there is no relay (non-zero to start), for
  * networks that are slow at it. Cloudflare then learns which sites are opened, and filters in the
  * network's own name server are skipped, so call it only with what the person chose. It is off after
@@ -409,8 +390,8 @@ void skymux_stop(void);
 
 /**
  * Free a string returned by skymux_status_json(), skymux_diagnostics_json(),
- * skymux_run_ab_probe(), skymux_saved_pages_json(), skymux_saved_page_json(),
- * skymux_receive_pages(), skymux_pack_json(), skymux_pack(), skymux_record_wifi(), skymux_fix(),
+ * skymux_page_times(), skymux_saved_pages_json(), skymux_saved_page_json(),
+ * skymux_pack_json(), skymux_pack(), skymux_record_wifi(), skymux_fix(),
  * or skymux_last_error().
  */
 void skymux_free_string(char *ptr);

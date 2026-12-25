@@ -137,14 +137,6 @@ final class SetupTests: XCTestCase {
         XCTAssertNil(HelperLaunch.sharing(in: ""))
     }
 
-    func testSpeedCheckClaimsOnlyWhatItMeasured() {
-        let faster = SpeedCheck(without: [2100, 2000, 2200], with: [1000, 990, 1010])
-        XCTAssertEqual(faster?.sentence, "Pages start 2.1× sooner with SkyMux.")
-        let same = SpeedCheck(without: [100, 105, 98], with: [100, 99, 101])
-        XCTAssertEqual(same?.isFaster, false)
-        XCTAssertNil(SpeedCheck(without: [100, nil, nil], with: [90, 91, 92]))
-    }
-
     func testEveryStateHasShortPlainWords() {
         let states: [ConnectionState] = [
             .off, .signIn, .noInternet, .failed(.noConnection), .failed(.helperMissing), .connecting,

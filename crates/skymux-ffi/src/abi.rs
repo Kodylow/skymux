@@ -9,8 +9,7 @@ use crate::runtime;
 use anyhow::Context;
 use serde::Serialize;
 use skymux_client::{
-    change_pack_list, is_page_saved, pack_status, receive_pages, remove_page, send_pages,
-    SaveError, SavedPages, DEFAULT_PROBE_URL,
+    change_pack_list, is_page_saved, pack_status, remove_page, SaveError, SavedPages,
 };
 use skymux_core::DeviceEvent;
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -93,8 +92,8 @@ pub extern "C" fn skymux_status_json() -> *mut c_char {
 }
 
 /// Return the redacted Flight Recorder DiagnosticBundle (`skymux-diagnostics-v1`) as a newly
-/// allocated UTF-8 JSON string containing live metrics, paired Baseline-vs-SkyMux A/B probe
-/// history, and recent structured events (free with `skymux_free_string`).
+/// allocated UTF-8 JSON string containing live metrics and recent structured
+/// events (free with `skymux_free_string`).
 #[no_mangle]
 pub extern "C" fn skymux_diagnostics_json() -> *mut c_char {
     ffi_guard("skymux_diagnostics_json", std::ptr::null_mut(), || {
@@ -104,44 +103,23 @@ pub extern "C" fn skymux_diagnostics_json() -> *mut c_char {
     })
 }
 
-/// Run an interleaved Direct vs SkyMux SOCKS5 vs optional 1-RTT Edge A/B probe directly
-/// in-process without opening a local cleartext control HTTP server.
-///
-/// `target_url` may be NULL or empty to use `DEFAULT_PROBE_URL`.
-/// `rounds` may be 0 to default to 3 interleaved rounds.
-/// Returns a newly allocated UTF-8 JSON string (free with `skymux_free_string`), or NULL on error.
-///
-/// # Safety
-/// `target_url` must be either NULL or a valid, NUL-terminated UTF-8 C string
-/// readable for the duration of this call.
+/// Load a small page `rounds` times (1 to 5) with and without SkyMux, in turns, and return the
+/// middle times as JSON: `{"without_ms":2100.0,"with_ms":1000.0}`. Free it with
+/// `skymux_free_string`. Returns NULL if SkyMux is not running or if a load failed. Takes up to
+/// 30 seconds.
 #[no_mangle]
-pub unsafe extern "C" fn skymux_run_ab_probe(
-    target_url: *const c_char,
-    rounds: u32,
-) -> *mut c_char {
-    ffi_guard("skymux_run_ab_probe", std::ptr::null_mut(), || {
-        let url = if target_url.is_null() {
-            DEFAULT_PROBE_URL.to_string()
-        } else {
-            match c_str_to_str(target_url) {
-                Ok(s) if s.trim().is_empty() => DEFAULT_PROBE_URL.to_string(),
-                Ok(s) => s.trim().to_string(),
-                Err(e) => {
-                    set_last_error(format!("invalid UTF-8 target_url: {e}"));
-                    return std::ptr::null_mut();
-                }
-            }
-        };
-        let rounds = if rounds == 0 { 3usize } else { rounds as usize };
-
-        match runtime::speed_test_json(&url, rounds) {
+pub extern "C" fn skymux_page_times(rounds: u32) -> *mut c_char {
+    ffi_guard(
+        "skymux_page_times",
+        std::ptr::null_mut(),
+        || match runtime::page_times_json(rounds) {
             Ok(json) => into_raw_c_string(json),
             Err(e) => {
-                set_last_error(e.to_string());
+                set_last_error(format!("{e:#}"));
                 std::ptr::null_mut()
             }
-        }
-    })
+        },
+    )
 }
 
 /// Read a string argument, noting an error when it is NULL or not UTF-8.
@@ -343,68 +321,6 @@ pub unsafe extern "C" fn skymux_is_page_saved(dir: *const c_char, url: *const c_
     })
 }
 
-/// Write the page at `url`, or every page that someone asked for if `url` is NULL, from the folder
-/// `dir` to the file `path`. Returns 0, or non-zero on error. Works without a running engine.
-///
-/// # Safety
-/// `url` may be NULL. Every other argument must be NULL or a valid, NUL-terminated C string readable
-/// for the duration of this call.
-#[no_mangle]
-pub unsafe extern "C" fn skymux_send_pages(
-    dir: *const c_char,
-    url: *const c_char,
-    path: *const c_char,
-) -> i32 {
-    ffi_guard("skymux_send_pages", -99, || {
-        let (Some(dir), Some(path)) = (read_arg("dir", dir), read_arg("path", path)) else {
-            return -1;
-        };
-        let url = if url.is_null() {
-            None
-        } else {
-            let Some(url) = read_arg("url", url) else {
-                return -1;
-            };
-            Some(url)
-        };
-        let file = std::fs::File::create(path).map(std::io::BufWriter::new);
-        let sent = file.and_then(|mut file| send_pages(&SavedPages::new(dir), url, &mut file));
-        match sent {
-            Ok(()) => 0,
-            Err(e) => {
-                set_last_error(format!("cannot send saved pages: {e}"));
-                -2
-            }
-        }
-    })
-}
-
-/// Keep the pages in the file `path`, which another device sent, in the folder `dir`. Removes the
-/// file, also when it holds no pages. Returns what
-/// became of them as a newly allocated JSON object (free with `skymux_free_string`), or NULL on
-/// error. Works without a running engine.
-///
-/// # Safety
-/// Both arguments must be NULL or valid, NUL-terminated C strings readable for the duration of
-/// this call.
-#[no_mangle]
-pub unsafe extern "C" fn skymux_receive_pages(
-    dir: *const c_char,
-    path: *const c_char,
-) -> *mut c_char {
-    ffi_guard("skymux_receive_pages", std::ptr::null_mut(), || {
-        let (Some(dir), Some(path)) = (read_arg("dir", dir), read_arg("path", path)) else {
-            return std::ptr::null_mut();
-        };
-        let file = std::fs::File::open(path);
-        // Before it is read: if a file ever ends the process, it must not be there the next time.
-        let _ = std::fs::remove_file(path);
-        let received = file
-            .and_then(|file| receive_pages(&SavedPages::new(dir), std::io::BufReader::new(file)));
-        json_answer("cannot add these pages", received)
-    })
-}
-
 /// Remove a saved page from the folder `dir`. Returns 0, also when it was not there, or non-zero
 /// on error. Works without a running engine.
 ///
@@ -512,6 +428,27 @@ pub extern "C" fn skymux_load_next_pages(on: i32) {
     ffi_guard("skymux_load_next_pages", (), || {
         runtime::load_next_pages(on != 0);
     });
+}
+
+/// Tell the engine which DNS servers the network has now. Returns 0 on success, -1 for a missing or
+/// unreadable argument and -3 for anything but a list of addresses.
+///
+/// # Safety
+/// `servers_json` must be null or point to a NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_use_dns_servers(servers_json: *const c_char) -> i32 {
+    ffi_guard("skymux_use_dns_servers", -99, || {
+        let Some(servers) = read_arg("servers_json", servers_json) else {
+            return -1;
+        };
+        match runtime::use_dns_servers(servers) {
+            Ok(()) => 0,
+            Err(e) => {
+                set_last_error(e.to_string());
+                -3
+            }
+        }
+    })
 }
 
 /// Start or stop looking websites up at Cloudflare while there is no relay. Off after every start.
@@ -641,7 +578,7 @@ pub extern "C" fn skymux_stop() {
 }
 
 /// Free a string returned by `skymux_status_json`, `skymux_diagnostics_json`,
-/// `skymux_run_ab_probe`, `skymux_saved_pages_json`, `skymux_saved_page_json`, `skymux_receive_pages`, `skymux_pack_json`, `skymux_pack`, `skymux_record_wifi`, `skymux_fix`, or `skymux_last_error`.
+/// `skymux_page_times`, `skymux_saved_pages_json`, `skymux_saved_page_json`, `skymux_pack_json`, `skymux_pack`, `skymux_record_wifi`, `skymux_fix`, or `skymux_last_error`.
 ///
 /// # Safety
 /// `ptr` must be NULL or a pointer previously returned by this library

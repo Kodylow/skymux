@@ -51,7 +51,7 @@ shoot() {
   done
 }
 
-scenes=(off permission declined connecting on slow sign-in no-internet boost boost-away reconnecting failed server server-error settings saved-pages packing last-trip share-question fix fixed)
+scenes=(off permission declined connecting on slow sign-in no-internet boost boost-away reconnecting failed server server-error settings saved-pages packing share-question fix fixed)
 appearances=(light dark)
 [ "${SKYMUX_SCREENSHOTS:-}" != once ] || appearances=(light)
 for appearance in "${appearances[@]}"; do

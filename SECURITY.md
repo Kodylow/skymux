@@ -32,7 +32,6 @@ Examples of what we want to hear about:
 These are known limits rather than vulnerabilities:
 
 - A relay operator can see which hosts and ports you connect to, though not the contents of HTTPS.
-- The optional Edge mode lets the relay read the requests sent through it. It is off by default.
 - Someone who already controls your unlocked device can read what SkyMux stores there.
 
 [threat_model.md](threat_model.md) has the full picture.
