@@ -7,6 +7,7 @@ use skymux_proto::{Frame, Network};
 use tokio::time::Instant;
 
 use crate::carrier::Carrier;
+use crate::stream::StreamWatch;
 
 use super::stall::{stall_limits, Stall};
 use super::state::CarrierPool;
@@ -17,6 +18,8 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 /// How long everything else waits: transfers, and connections that nobody is using. The relay gives
 /// up on them after as long.
 const CUT_OFF_LIMIT: Duration = Duration::from_secs(900);
+/// How often to look whether an app waits, while the relay is away.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// Hedged requests need two carriers that answer.
 const MIN_ANSWERING: usize = 2;
 /// Between pings on an extra network that nothing else is on.
@@ -204,7 +207,8 @@ impl CarrierPool {
 
     /// End streams after too long without any carrier.
     async fn give_up_when_cut_off(&self) {
-        let connected = !self.carriers.read().await.is_empty();
+        // What answers for the relay may accept connections while the relay itself is down.
+        let connected = self.is_let_in().await;
         let mut since = self.cut_off_since.lock().await;
         if connected {
             *since = None;
@@ -222,6 +226,27 @@ impl CarrierPool {
         }
     }
 
+    /// Returns once an app waits for an answer on this stream and the relay has been away for `time`.
+    /// Without an app waiting, or for a transfer, that is never.
+    pub async fn left_waiting(&self, stream: &StreamWatch, time: Duration) {
+        let mut away_since = None;
+        loop {
+            let changed = self.carriers_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.is_let_in().await {
+                away_since = None;
+                changed.await;
+                continue;
+            }
+            let away = away_since.get_or_insert_with(Instant::now).elapsed();
+            if away >= time && stream.awaits_answer() {
+                return;
+            }
+            tokio::time::sleep(LOOK_AGAIN).await;
+        }
+    }
+
     /// Give up on a dead carrier.
     async fn evict_stalled(&self, c: &Arc<Carrier>) {
         let drained = self.draining.lock().await.iter().any(|d| Arc::ptr_eq(d, c));
@@ -236,6 +261,24 @@ impl CarrierPool {
 mod tests {
     use super::*;
     use crate::PoolConfig;
+
+    #[tokio::test]
+    async fn connections_that_the_relay_never_let_in_are_no_connection() {
+        let front = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = PoolConfig::default();
+        config.relay_addr = format!("ws://{}/mux", front.local_addr().unwrap());
+        config.allow_insecure_ws = true;
+        config.auth_token = Some("a-token-for-this-test".into());
+        let pool = CarrierPool::start_ws(config).unwrap();
+        // It accepts them and says nothing.
+        let mut accepted = Vec::new();
+        while pool.carriers.read().await.is_empty() {
+            let wait = Duration::from_millis(20);
+            accepted.extend(tokio::time::timeout(wait, front.accept()).await);
+        }
+        pool.give_up_when_cut_off().await;
+        assert!(pool.cut_off_since.lock().await.is_some());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn carriers_that_connect_while_a_heartbeat_starts_freeze_nothing() {

@@ -6,7 +6,7 @@ use crate::direct_sites::DirectSites;
 use crate::pac::SIGN_IN_HOSTS;
 use crate::proxy::{HttpClient, OneRequest, PlainRequest, Route};
 use anyhow::{anyhow, Result};
-use skymux_core::{CallFlow, CarrierPool, MuxStream};
+use skymux_core::{CallFlow, CarrierPool, MuxStream, StreamWatch};
 use skymux_net::EgressPolicy;
 use skymux_proto::calls::is_call_port;
 use std::collections::HashSet;
@@ -24,6 +24,9 @@ use tokio::net::TcpStream;
 const RELAY_WAIT: Duration = Duration::from_secs(2);
 /// The same, once a wait has been in vain, so that a dead relay delays only the first connections.
 const RELAY_RETRY_WAIT: Duration = Duration::from_millis(50);
+/// How long an app may wait for an answer from a relay that is away, before it is told to ask again.
+/// Most gaps are shorter, and the relay continues after those.
+const LEFT_WAITING: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// The only port a relay allows by default. It refuses others, and an app would see that as the
 /// site being down, so they go directly.
 const RELAY_PORT: u16 = 443;
@@ -158,6 +161,26 @@ impl AppTraffic {
         self.direct.network_changed();
     }
 
+    /// Returns once an app has waited in vain for the relay while the site can be reached directly.
+    /// Without an internet connection it can't, and then the relay is still the best hope.
+    async fn works_directly_instead(
+        &self,
+        pool: &CarrierPool,
+        stream: StreamWatch,
+        host: &str,
+        port: u16,
+    ) {
+        if !self.falls_back {
+            return std::future::pending().await;
+        }
+        loop {
+            pool.left_waiting(&stream, LEFT_WAITING).await;
+            if self.direct.dial(host, port).await.is_ok() {
+                return;
+            }
+        }
+    }
+
     fn goes_direct(&self, host: &str) -> bool {
         let signs_in = SIGN_IN_HOSTS.iter().any(|known| {
             host.strip_suffix(known)
@@ -227,10 +250,16 @@ impl Route for AppTraffic {
                     app,
                     replied: replied.clone(),
                 };
+                let watch = stream.watch();
                 let result = tokio::select! {
                     result = pool.clone().tunnel(app, early, stream, host, port) => result,
                     // Browsers keep connections, so without this the choice would seem to do nothing.
                     () = self.chosen.until(host, true) => return Err(anyhow!("now goes directly")),
+                    // Browsers also keep using a connection that nobody answers. When it closes,
+                    // they ask again on a new one.
+                    () = self.works_directly_instead(pool, watch, host, port) => {
+                        return Err(anyhow!("the relay is away"));
+                    }
                 };
                 if self.falls_back && !replied.load(Ordering::Relaxed) {
                     self.check_if_on_board(host).await;
@@ -327,6 +356,7 @@ mod tests {
     use crate::proxy::express::LocalPages;
     use crate::proxy::http::handle_http;
     use skymux_core::PoolConfig;
+    use skymux_relay::{run_ws_relay, NoApp, RelayConfig};
     use std::net::SocketAddr;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpSocket};
@@ -382,7 +412,7 @@ mod tests {
             optimistic_open: true,
             priority_scheduling: true,
             blackhole_watchdog: true,
-            auth_token: Some("a-token-for-this-test".into()),
+            auth_token: Some("a-token-for-this-test-of-32-or-more".into()),
             allow_insecure_ws: true,
             relay_spki_pin_sha256: None,
             relay_ports: Vec::new(),
@@ -390,6 +420,100 @@ mod tests {
             relay_addr_file: None,
         })
         .unwrap()
+    }
+
+    /// Stands in front of a relay, as a hosting service does: while the relay is away it still
+    /// accepts connections, and closes them after a moment.
+    async fn front_of(relay: SocketAddr, away: tokio::sync::watch::Receiver<bool>) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut device, _)) = listener.accept().await {
+                let mut away = away.clone();
+                tokio::spawn(async move {
+                    if *away.borrow() {
+                        return tokio::time::sleep(Duration::from_millis(300)).await;
+                    }
+                    let mut relay = TcpStream::connect(relay).await.unwrap();
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut device, &mut relay) => {}
+                        _ = away.wait_for(|away| *away) => {}
+                    }
+                });
+            }
+        });
+        address
+    }
+
+    #[tokio::test]
+    async fn an_open_site_is_let_go_when_the_relay_goes_away() {
+        let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay_addr = relay.local_addr().unwrap();
+        drop(relay);
+        let config = RelayConfig {
+            listen_addr: relay_addr.to_string(),
+            egress_policy: EgressPolicy {
+                allow_loopback: true,
+                allow_private: false,
+                allowed_ports: None,
+            },
+            ..RelayConfig::default()
+        };
+        let token = "a-token-for-this-test-of-32-or-more".to_string();
+        tokio::spawn(run_ws_relay(config, token, Arc::new(NoApp)));
+        let (go_away, away) = tokio::sync::watch::channel(false);
+        let pool = relay_at(front_of(relay_addr, away).await);
+        tokio::time::timeout(Duration::from_secs(5), pool.connected())
+            .await
+            .unwrap();
+
+        // A site that keeps connections and answers every request.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut app, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut request = [0; 1024];
+                    while let Ok(1..) = app.read(&mut request).await {
+                        let _ = app.write_all(b"page").await;
+                    }
+                });
+            }
+        });
+        let direct = Arc::new(DirectAccelerator::new().allow_loopback());
+        let traffic = Arc::new(AppTraffic::new(Some(pool), direct).relay_any_port());
+        let open = async || {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let app = TcpStream::connect(listener.local_addr().unwrap());
+            let (app, accepted) = tokio::join!(app, listener.accept());
+            tokio::spawn(
+                traffic
+                    .clone()
+                    .carry(accepted.unwrap().0, "127.0.0.1", site.port()),
+            );
+            app.unwrap()
+        };
+        let ask = async |app: &mut TcpStream| {
+            let mut page = [0; 4];
+            app.write_all(b"GET").await.unwrap();
+            app.read(&mut page).await.unwrap_or(0)
+        };
+        let (mut asking, mut quiet) = (open().await, open().await);
+        assert_eq!(ask(&mut asking).await, 4);
+        assert_eq!(ask(&mut quiet).await, 4);
+
+        go_away.send(true).unwrap();
+        let told = tokio::time::timeout(Duration::from_secs(10), ask(&mut asking)).await;
+        assert_eq!(told, Ok(0), "the app still waits for the relay");
+        assert_eq!(
+            ask(&mut open().await).await,
+            4,
+            "asking again goes directly"
+        );
+        // Nobody waits for this one, so it continues when the relay is back.
+        go_away.send(false).unwrap();
+        let answered = tokio::time::timeout(Duration::from_secs(20), ask(&mut quiet)).await;
+        assert_eq!(answered, Ok(4));
     }
 
     #[tokio::test]

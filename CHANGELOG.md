@@ -315,6 +315,9 @@ downloads are not faster there.
   doesn't need the lookup.
 - On computers, SkyMux notices by itself when you change network or wake the computer.
 - After a long sleep, the first page no longer fails and has to be loaded again.
+- **Sites you have open keep working when the relay goes down.** On Android they hung until the relay was
+  back, for up to 15 minutes, while new sites opened directly. Now a page that waits 10 seconds for a
+  relay that is gone is asked for again directly. Downloads still wait for the relay.
 - A site whose first address is down opens through its next one.
 - On Android, SkyMux now notices at once when the phone moves between Wi-Fi and mobile data. While it was
   on, Android told it only about its own VPN, so it had to find out from connections that stopped working.
