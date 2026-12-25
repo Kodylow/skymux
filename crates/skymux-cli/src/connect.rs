@@ -302,6 +302,9 @@ async fn announce_relay(
     match verdict {
         Ok(TokenVerdict::Accepted) => {}
         Ok(TokenVerdict::Rejected) => return rejected(&at),
+        Ok(TokenVerdict::Later(_)) => {
+            eprintln!("{at} can't check your pass or token right now. Still trying…");
+        }
         Ok(TokenVerdict::Unexpected(status)) => return not_a_relay(&at, status),
         Err(HttpError::Closed { .. }) => eprintln!(
             "{at} is hanging up. It does that for a while after wrong tokens, so your pass or \

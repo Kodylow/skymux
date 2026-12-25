@@ -386,7 +386,9 @@ fn dechunk(mut raw: &[u8]) -> Vec<u8> {
 pub(crate) enum TokenVerdict {
     Accepted,
     Rejected,
-    /// Not a relay, or a relay that is failing.
+    /// Not checked now, because of too many tries or a relay that is failing. Worth another try.
+    Later(u16),
+    /// Not a relay.
     Unexpected(u16),
 }
 
@@ -410,6 +412,7 @@ pub(crate) async fn check_token(url: &RelayUrl, token: &str) -> Result<TokenVerd
     Ok(match resp.status {
         101 => TokenVerdict::Accepted,
         401 | 403 => TokenVerdict::Rejected,
+        429 | 503 => TokenVerdict::Later(resp.status),
         other => TokenVerdict::Unexpected(other),
     })
 }

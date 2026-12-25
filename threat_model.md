@@ -155,7 +155,9 @@ Operator and device tokens are compared in constant time and carry at least 128 
 from a random generator or MAC, so online guessing is not practical and a valid one is
 always accepted. Passengers share an address, so a rejected credential must never
 close that address to others: a failing pass backs off by pass and address together,
-and an address has a refilling budget of *different* unknown passes.
+and an address has a refilling budget of *different* unknown passes. While the database can't
+answer, a pass it hasn't confirmed opens no tunnel. The answer is then 503 instead of 401, and the
+try counts against neither the pass nor the address.
 
 Six-digit pairing codes are the weak secret. Each is random, single use, lives five
 minutes and dies after twenty wrong guesses, a 1 in 50,000 chance per code. Guesses are

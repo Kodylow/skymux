@@ -6,7 +6,7 @@
 //! reloads the success page afterwards. `anon_accounts` holds the result of replaying the grants.
 
 use crate::clock::now_unix_secs;
-use crate::db::{with_timeout, Database};
+use crate::db::{with_timeout, Database, SharedClient};
 use anyhow::{anyhow, Context, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -178,7 +178,7 @@ impl Ledger {
     /// Creates the tables if needed, which also proves that the database can be reached.
     pub(crate) async fn ensure_ready(&self) -> Result<()> {
         match &self.backend {
-            Backend::Postgres(pg) => with_timeout(async { pg.reader().await.map(|_| ()) }).await,
+            Backend::Postgres(pg) => pg.db.in_time(async { pg.reader().await.map(|_| ()) }).await,
             Backend::Memory(_) => Ok(()),
         }
     }
@@ -193,7 +193,7 @@ impl Ledger {
         self.lookups
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match &self.backend {
-            Backend::Postgres(pg) => with_timeout(pg.account(anon_id_hash)).await,
+            Backend::Postgres(pg) => pg.db.in_time(pg.account(anon_id_hash)).await,
             Backend::Memory(mem) => Ok(mem.lock().await.account(anon_id_hash)),
         }
     }
@@ -225,7 +225,11 @@ impl Ledger {
     pub(crate) async fn active_subscription(&self, anon_id_hash: &str) -> Result<Option<String>> {
         let now = now_unix_secs() as i64;
         match &self.backend {
-            Backend::Postgres(pg) => with_timeout(pg.active_subscription(anon_id_hash, now)).await,
+            Backend::Postgres(pg) => {
+                pg.db
+                    .in_time(pg.active_subscription(anon_id_hash, now))
+                    .await
+            }
             Backend::Memory(mem) => Ok(mem
                 .lock()
                 .await
@@ -273,7 +277,7 @@ impl PgLedger {
             .copied()
     }
 
-    async fn reader(&self) -> Result<Arc<Client>> {
+    async fn reader(&self) -> Result<Arc<SharedClient>> {
         self.ensure_schema().await?;
         self.db.shared().await
     }

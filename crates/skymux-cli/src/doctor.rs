@@ -312,6 +312,11 @@ async fn check_token_relay(url: RelayUrl, token: Option<String>) -> Vec<Check> {
         Ok(TokenVerdict::Rejected) => {
             Check::problem(TOKEN, "not accepted, or your pass has ended", get_new)
         }
+        Ok(TokenVerdict::Later(status)) => Check::problem(
+            TOKEN,
+            format!("the relay can't check it right now (HTTP {status})"),
+            "Run `skymux doctor` again in a minute",
+        ),
         Ok(TokenVerdict::Unexpected(status)) => Check::problem(
             TOKEN,
             format!("the relay refused a WebSocket (HTTP {status})"),

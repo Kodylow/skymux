@@ -38,6 +38,8 @@ pub enum Admission {
     Refused,
     /// Too many tries. Worth another one shortly.
     Throttled,
+    /// The token could not be checked, so it may be fine. Worth another try shortly.
+    Unavailable,
 }
 
 /// Someone the app let in.

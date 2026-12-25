@@ -65,12 +65,17 @@ fn is_relay(addr: &str) -> bool {
 }
 
 fn start_relay(home: &Home) -> (Running, String) {
+    start_relay_with(home, &[])
+}
+
+fn start_relay_with(home: &Home, env: &[(&str, &str)]) -> (Running, String) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let addr = free_addr();
         let child = home
             .skymux(&["relay", "--listen", &addr])
             .env("SKYMUX_AUTH_TOKEN", TOKEN)
+            .envs(env.iter().copied())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -211,4 +216,35 @@ fn doctor_reports_the_relay_and_token_as_json() {
         // The exit code follows the report, whatever this machine's network is like.
         assert_eq!(out.status.success(), report["ok"] == true);
     }
+}
+
+#[test]
+fn connect_keeps_trying_while_the_relay_cannot_check_a_pass() {
+    let home = Home::new("outage");
+    // Nothing listens on port 1.
+    let database = ("DATABASE_URL", "postgres://x@127.0.0.1:1/x?sslmode=disable");
+    let (_relay, addr) = start_relay_with(&home, &[database]);
+    let relay = format!("http://{addr}");
+    let pass = "SKYMUX-1234-5678-9ABC-DEF0-1234-5678-9ABC-DEF0";
+    let [socks, http, control] = std::array::from_fn(|_| free_addr());
+    let mut child = home
+        .skymux(&["connect", "--relay", &relay, "--auth-token", pass])
+        .args(["--socks-listen", &socks, "--http-listen", &http])
+        .args(["--control-listen", &control])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut errors = BufReader::new(child.stderr.take().unwrap());
+    let mut running = Running(child);
+    let mut said = String::new();
+    errors.read_line(&mut said).unwrap();
+    assert!(said.contains("Still trying"), "{said}");
+
+    let mut status = TcpStream::connect(&control).unwrap();
+    write!(status, "GET /status HTTP/1.1\r\nHost: {control}\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    let _ = status.read_to_string(&mut answer);
+    assert!(!answer.contains("pass_rejected"), "{answer}");
+    assert!(running.0.try_wait().unwrap().is_none(), "connect stopped");
 }
