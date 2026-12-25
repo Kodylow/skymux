@@ -1,6 +1,8 @@
 //! Hours pass at once here, on Tokio's paused clock. A second TCP stack stands in for the phone's
 //! kernel, with an interface of its own for each app.
 
+mod model;
+
 use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -205,6 +207,33 @@ async fn a_connection_whose_app_vanished_before_the_end_is_forgotten() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_connection_that_only_the_server_ended_is_given_up_on() {
+    let mut phone = Phone::new();
+    let (mut reader, mut writer) = phone.connect().unwrap().into_halves();
+    writer.shutdown().await.unwrap();
+    phone.wait(MINUTE / 2).await;
+    phone.apps[0].socket().send_slice(b"more").unwrap();
+    phone.run_app(0);
+    assert_eq!(reader.read(&mut [0; 16]).await.unwrap(), 4);
+    phone.wait(2 * MINUTE).await;
+    assert!(reader.read(&mut [0; 16]).await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_waited_while_the_engine_was_stopped_still_counts() {
+    let mut phone = Phone::new();
+    let (_reader, mut writer) = phone.connect().unwrap().into_halves();
+    writer.write_all(b"news").await.unwrap();
+    phone.deliver();
+    tokio::time::advance(5 * MINUTE).await;
+    // On waking, the engine looks at its timers before it reads the interface.
+    phone.deliver();
+    phone.run_app(0);
+    assert_eq!(phone.apps[0].read(), b"news");
+    assert_eq!(phone.state(0), State::Established);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_new_connection_takes_the_place_of_the_quietest_idle_one() {
     let mut phone = Phone::new();
     let (_reader, mut writer) = phone.connect().unwrap().into_halves();
@@ -216,15 +245,20 @@ async fn a_new_connection_takes_the_place_of_the_quietest_idle_one() {
     streams.extend(std::iter::from_fn(|| phone.connect()));
     assert_eq!(streams.len() + 1, MAX_CONNECTIONS, "closed one in use");
 
-    // Half of the spare places are free again.
-    streams.truncate(CROWDED + 32);
-    phone.deliver();
     tokio::time::advance(MINUTE - Duration::from_secs(1)).await;
-    assert!(phone.connect().is_some());
+    let _new = phone.connect().expect("refused a new one");
     phone.deliver();
     assert_eq!(phone.state(1), State::Closed, "the quietest was kept");
     assert_eq!(phone.state(0), State::Established);
     assert_eq!(phone.state(2), State::Established);
     let mut quietest = streams.remove(0).into_halves().0;
     assert!(quietest.read(&mut [0; 16]).await.is_err(), "never told");
+
+    // Places are lent only until the quiet ones have left.
+    tokio::time::advance(MINUTE).await;
+    let more = Vec::from_iter(std::iter::from_fn(|| phone.connect()));
+    assert_eq!(more.len(), LEAVING - 1, "one was taken before");
+    streams.clear();
+    phone.deliver();
+    assert!(phone.connect().is_some());
 }
