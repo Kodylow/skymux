@@ -64,6 +64,9 @@ object SkyMuxBridge {
     external fun isPageSaved(dir: String, url: String): Int
     external fun removeSavedPage(dir: String, url: String): Int
 
+    /** A saved page as described at `skymux_saved_page_json` in skymux.h, or null when it is gone. Needs no engine. */
+    external fun savedPageJson(dir: String, url: String): String?
+
     /**
      * Writes the page at [url], or all that someone asked for if it is null, to the file [path] for another device.
      * Returns 0 on success. This and the next one need no engine.

@@ -1,7 +1,7 @@
 //! Loads a page and everything it shows, and assembles the document.
 
 use super::answers::{sought_word, Answer};
-use super::html::{self, Page};
+use super::html::{self, Page, Slot};
 use super::loader::{Loader, Response};
 use super::pictures::PictureQueue;
 use super::pieces::{Compressor, Known};
@@ -18,12 +18,14 @@ use std::time::Duration;
 use tracing::debug;
 use url::Url;
 
-const ACCEPT: &str = "text/html,application/xhtml+xml,image/webp,*/*;q=0.8";
+pub(super) const ACCEPT: &str = "text/html,application/xhtml+xml,image/webp,*/*;q=0.8";
 /// Nobody vouches for a visitor of the website, so a page can make the relay ask for less.
 const MAX_VISITOR_IMAGES: usize = 30;
 const MAX_STYLESHEETS: usize = 16;
 /// Imports stand at the start of a stylesheet.
 const IMPORT_SCAN_BYTES: usize = 8 * 1024;
+/// For one page, without its pictures.
+pub(super) const BUILD_DEADLINE: Duration = Duration::from_secs(20);
 const PARALLEL_FETCHES: usize = 8;
 /// Wait for another preview before sending a full image, which on a slow link would delay it.
 const PREVIEW_WAIT: Duration = Duration::from_millis(300);
@@ -34,6 +36,12 @@ const RENDERED_TYPE: &str = "text/html; charset=utf-8";
 /// How long scripts may take to add results to an answer that may already have them.
 const DOUBTFUL_ANSWER_TIME: Duration = Duration::from_secs(4);
 
+fn failed(reason: &str) -> ExpressReply {
+    ExpressReply::Failed {
+        reason: reason.to_string(),
+    }
+}
+
 /// Build the page into `sink`. Returns the pictures that are still to be sent, if the client wants
 /// them by themselves. An error is the reply to send instead of a document.
 pub(super) async fn build(
@@ -42,13 +50,13 @@ pub(super) async fn build(
     sink: &PageSink,
     home: Option<String>,
 ) -> Result<Option<PictureQueue>, ExpressReply> {
-    let failed = |reason: &str| ExpressReply::Failed {
-        reason: reason.to_string(),
-    };
     let known = Arc::new(Known::new(&req));
     let previews = !req.is_for_later;
-    let url = Url::parse(&req.url).map_err(|_| failed("That address is not valid."))?;
-    let has_player = !req.is_for_later && origin.config.express_video_encoder.is_some();
+    let abilities = Abilities {
+        has_player: !req.is_for_later && origin.config.express_video_encoder.is_some(),
+        may_run_scripts: true,
+        has_reader: !req.is_for_later,
+    };
     let loader = Loader::new(
         origin,
         &sink.owner,
@@ -56,57 +64,10 @@ pub(super) async fn build(
         req.accept_language,
         ACCEPT,
     );
-    let (url, resp) = loader.load(url, usize::MAX).await.map_err(|e| failed(&e))?;
-    let original = ExpressReply::OpenOriginal {
-        url: url.to_string(),
-    };
-    let content_type = resp.header("content-type").to_ascii_lowercase();
-    if resp.status != 200 || !content_type.contains("html") {
-        debug!("a page opens directly: {} {content_type}", resp.status);
-        return Err(original);
-    }
-    let page = readable_page(url, resp, content_type, &loader, has_player).await;
-    let Some(mut page) = page.filter(|page| !page.is_sign_in()) else {
-        return Err(original);
-    };
-
-    let mut slots = std::mem::take(&mut page.parts.images);
-    if home.is_some() {
-        slots.truncate(MAX_VISITOR_IMAGES);
-    }
-    if let Some(key) = req.picture_key {
-        for slot in &slots {
-            let (id, address) = (slot.id(), picture_address(&key, slot.number()));
-            let uses = [
-                (slot.content, "i", "content"),
-                (slot.background, "b", "background-image"),
-            ];
-            for (_, kind, property) in uses.into_iter().filter(|(is_used, ..)| *is_used) {
-                let class = format!("skymux-{kind}{id}");
-                page.parts.inline_css += &format!(".{class}{{{property}:url({address})}}");
-                page.parts.names.insert(class);
-            }
-        }
-        page.parts.inline_css += UNLOADED_CSS;
-        *sink.pictures() = slots
-            .iter()
-            .map(|slot| picture_name(&key, slot.number()))
-            .collect();
-    }
-    let stylesheets = std::mem::take(&mut page.parts.stylesheets);
-    let description = page.missing_description();
-    let search = async { described::load(loader.clone(), description?).await };
-    let (stylesheets, search) = tokio::join!(load_stylesheets(&loader, stylesheets), search);
-    page.add_search(search);
-    let text_known = known.clone();
+    let text = load_text(&req.url, &loader, abilities, req.picture_key, &known, home).await?;
+    let Text { pieces, slots } = text;
     let compressed = loader.cpu.run(move || {
-        add_styles(&mut page, &stylesheets);
-        if let Some(home) = home {
-            page.html = website::lead_through(&page.html, &home);
-        }
         let mut out = Compressor::new()?;
-        let mut pieces = Vec::new();
-        text_known.write_page(&page.html, &mut pieces);
         let text = out.add(&pieces)?;
         std::io::Result::Ok((out, text))
     });
@@ -115,7 +76,11 @@ pub(super) async fn build(
     };
     // Scripts can make a page far larger than anything the relay would load.
     if !sink.has_room(text.len()) {
-        return Err(original);
+        return Err(ExpressReply::OpenOriginal { url: req.url });
+    }
+    if let Some(key) = req.picture_key {
+        let names = slots.iter().map(|slot| picture_name(&key, slot.number()));
+        *sink.pictures() = names.collect();
     }
     sink.push(text);
     sink.text_done();
@@ -179,19 +144,105 @@ pub(super) async fn build(
     Ok(None)
 }
 
+/// A page without its pictures.
+pub(super) struct Text {
+    /// Ready to be compressed.
+    pub(super) pieces: Vec<u8>,
+    slots: Vec<Slot>,
+}
+
+/// Load the page at `address` with its styles. Its pictures get names under `picture_key`, if there
+/// is one, and its links lead to `home` on the website, if that is where someone reads it. An error is
+/// the reply to send instead of the page.
+pub(super) async fn load_text(
+    address: &str,
+    loader: &Loader,
+    abilities: Abilities,
+    picture_key: Option<[u8; 16]>,
+    known: &Arc<Known>,
+    home: Option<String>,
+) -> Result<Text, ExpressReply> {
+    let url = Url::parse(address).map_err(|_| failed("That address is not valid."))?;
+    let (url, resp) = loader.load(url, usize::MAX).await.map_err(|e| failed(&e))?;
+    let original = ExpressReply::OpenOriginal {
+        url: url.to_string(),
+    };
+    // The address itself is fine, so a page that is wanted later is worth another try.
+    if matches!(resp.status, 429 | 500..=599) && !abilities.has_reader {
+        debug!("a site turned a page down for now: {}", resp.status);
+        return Err(failed("The site is too busy. Try again in a minute."));
+    }
+    let content_type = resp.header("content-type").to_ascii_lowercase();
+    if resp.status != 200 || !content_type.contains("html") {
+        debug!("a page opens directly: {} {content_type}", resp.status);
+        return Err(original);
+    }
+    let page = readable_page(url, resp, content_type, loader, abilities).await;
+    let Some(mut page) = page.filter(|page| !page.is_sign_in()) else {
+        return Err(original);
+    };
+
+    let mut slots = std::mem::take(&mut page.parts.images);
+    if home.is_some() {
+        slots.truncate(MAX_VISITOR_IMAGES);
+    }
+    if let Some(key) = picture_key {
+        for slot in &slots {
+            let (id, address) = (slot.id(), picture_address(&key, slot.number()));
+            let uses = [
+                (slot.content, "i", "content"),
+                (slot.background, "b", "background-image"),
+            ];
+            for (_, kind, property) in uses.into_iter().filter(|(is_used, ..)| *is_used) {
+                let class = format!("skymux-{kind}{id}");
+                page.parts.inline_css += &format!(".{class}{{{property}:url({address})}}");
+                page.parts.names.insert(class);
+            }
+        }
+        page.parts.inline_css += UNLOADED_CSS;
+    }
+    let stylesheets = std::mem::take(&mut page.parts.stylesheets);
+    let description = page.missing_description();
+    let search = async { described::load(loader.clone(), description?).await };
+    let (stylesheets, search) = tokio::join!(load_stylesheets(loader, stylesheets), search);
+    page.add_search(search);
+    let known = known.clone();
+    let pieces = loader.cpu.run(move || {
+        add_styles(&mut page, &stylesheets);
+        if let Some(home) = home {
+            page.html = website::lead_through(&page.html, &home);
+        }
+        let mut pieces = Vec::new();
+        known.write_page(&page.html, &mut pieces);
+        pieces
+    });
+    let pieces = pieces.await;
+    let pieces = pieces.ok_or_else(|| failed("The SkyMux server could not prepare this page."))?;
+    Ok(Text { pieces, slots })
+}
+
+/// What the relay may do for a page.
+#[derive(Clone, Copy)]
+pub(super) struct Abilities {
+    pub(super) has_player: bool,
+    pub(super) may_run_scripts: bool,
+    /// Someone waits for the page, and their browser can open it directly instead.
+    pub(super) has_reader: bool,
+}
+
 /// The page in a form that shows without scripts, or `None` when there is no such form.
 pub(super) async fn readable_page(
     url: Url,
     resp: Response,
     content_type: String,
     loader: &Loader,
-    has_player: bool,
+    abilities: Abilities,
 ) -> Option<Page> {
     let (address, body) = (url.clone(), resp.body.clone());
     let sought = sought_word(&url);
     // The page, and what it says about the word if it answers a search.
     let simplify = move |body: &[u8], content_type: &str, address: &Url| {
-        let page = html::simplify(body, content_type, address, has_player)?;
+        let page = html::simplify(body, content_type, address, abilities.has_player)?;
         let answer = sought.as_ref().map(|word| Answer::read(&page.html, word));
         Some((page, answer))
     };
@@ -207,6 +258,9 @@ pub(super) async fn readable_page(
     let Some(program) = program.filter(|_| lacks_results || plain.wants_scripts()) else {
         return (!plain.needs_scripts()).then_some(plain);
     };
+    if !abilities.may_run_scripts {
+        return None;
+    }
     let loader = loader.for_scripts();
     let render = browser::render(&program, &url, resp, &loader);
     let may_be_done = lacks_results && plain_answer.is_some_and(Answer::may_have_results);

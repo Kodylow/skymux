@@ -14,6 +14,7 @@ test("ordinary pages of the same site can be loaded early", () => {
     "/how-to-cancel-a-flight-and-get-your-money-back",
     "/news/law-order/a-long-trial-ends",
     "/wiki/Satellite_internet_access",
+    "/magazine/archive/2026/12/a-story/68/",
     "https://news.example/sport#latest",
   ]) {
     assert.ok(safeUrl(href, PAGE), href);
@@ -43,6 +44,11 @@ test("links that could change something are never loaded early", () => {
     "/abmelden",
     "/cerrar-sesion",
     "/verify-email?u=4",
+    "/reboot.cgi",
+    "/item/7/trash",
+    "/item/8/archive",
+    "/mark-read?id=5",
+    "/clear-history",
     "/invite?x=9f8e7d6c5b4a39281706f5e4",
   ]) {
     assert.equal(safeUrl(href, PAGE), null, href);
@@ -67,6 +73,12 @@ test("only other https pages of this site count", () => {
     "https://[",
   ]) {
     assert.equal(safeUrl(href, PAGE), null, href);
+  }
+});
+
+test("nothing is loaded early from routers and other devices at home", () => {
+  for (const page of ["https://192.168.1.1/", "https://[fe80::1]/", "https://nas/", "https://printer.local/", "https://box.lan/", "https://hub.home.arpa/"]) {
+    assert.equal(safeUrl("/status", page), null, page);
   }
 });
 

@@ -13,6 +13,8 @@ internal data class EngineStatus(
     val stuckReplaced: Long,
     val lookupsSaved: Long,
     val opened: Long,
+    /** About how many pages and app screens were opened. */
+    val pagesOpened: Long,
     val sentBytes: Long,
     val receivedBytes: Long,
     /** Sent and received over mobile data beside Wi-Fi. */
@@ -38,6 +40,7 @@ internal data class EngineStatus(
                 stuckReplaced = m.optLong("blackhole_evictions"),
                 lookupsSaved = m.optLong("dns_cache_hits"),
                 opened = m.optLong("total_streams_opened"),
+                pagesOpened = m.optLong("pages_opened"),
                 sentBytes = m.optLong("bytes_tx"),
                 receivedBytes = m.optLong("bytes_rx"),
                 mobileBytes = m.optJSONObject("extra_network")?.optLong("used_bytes") ?: 0L,

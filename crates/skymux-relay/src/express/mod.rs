@@ -7,6 +7,7 @@
 //! Each page is built once into memory by a task of its own, and streams read from there. A client
 //! whose stream broke off reads on from where it was.
 
+mod ahead;
 mod answers;
 #[cfg_attr(not(target_os = "linux"), path = "no_browser.rs")]
 mod browser;
@@ -43,13 +44,13 @@ pub(crate) use reply::Answer;
 use reply::{send_reply, too_busy};
 use sink::{PageSink, PageState, MAX_UNREAD};
 use skymux_proto::express::{ExpressReply, ExpressRequest, DOCUMENT};
+use skymux_proto::Purpose;
 use skymux_proto::{Frame, MAX_CHUNK_LEN};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::watch;
 
-const BUILD_DEADLINE: Duration = Duration::from_secs(20);
 /// Ends a page whose reader has stopped reading. A whole page needs under a third of this at
 /// 0.36 Mbps.
 const MAX_PAGE_LIFETIME: Duration = Duration::from_secs(5 * 60);
@@ -136,12 +137,21 @@ fn open_page(
     let (sink, rx) = PageSink::new(owner);
     let sink = Arc::new(sink);
     let opened = sink.clone();
+    let is_ahead = !req.ahead.is_empty();
     pages.insert(id, sink.clone());
     drop(pages);
     tokio::spawn(async move {
         let building = async {
-            let built =
-                tokio::time::timeout(BUILD_DEADLINE, build::build(req, origin, &sink, home)).await;
+            if is_ahead {
+                ahead::build(req, origin, &sink).await;
+                sink.page.send_modify(|page| page.done = true);
+                return std::future::pending::<()>().await;
+            }
+            let built = tokio::time::timeout(
+                build::BUILD_DEADLINE,
+                build::build(req, origin, &sink, home),
+            )
+            .await;
             // The pictures go at the pace of the link, however slow.
             let built = match built {
                 Ok(Ok(Some(pictures))) => {
@@ -166,7 +176,7 @@ fn open_page(
         };
         tokio::select! {
             () = building => {}
-            () = sink.abandoned() => {}
+            () = sink.abandoned(is_ahead) => {}
             // Already out of the map, where a new page may have taken this one's id.
             () = sink.evicted.notified() => return,
             () = tokio::time::sleep(MAX_PAGE_LIFETIME) => {}
@@ -194,6 +204,14 @@ pub(crate) async fn answer(
     }
 }
 
+/// What the stream with this request is for.
+pub(crate) fn purpose(request: &[u8]) -> Purpose {
+    match serde_json::from_slice::<ExpressRequest>(request) {
+        Ok(request) if !request.ahead.is_empty() => Purpose::Background,
+        _ => Purpose::Ordinary,
+    }
+}
+
 /// Answers a request that arrived in a frame.
 pub(crate) async fn serve(
     stream: Arc<RelayStream>,
@@ -204,7 +222,8 @@ pub(crate) async fn serve(
     let mut out = &stream.send;
     let request = serde_json::from_slice::<ExpressRequest>(&request);
     let plays = matches!(&request, Ok(request) if request.plays_video);
-    if !plays {
+    let is_ahead = matches!(&request, Ok(request) if !request.ahead.is_empty());
+    if !plays && !is_ahead {
         stream.send.mark_as_page();
     }
     let sent = if !origin.config.express_pages {

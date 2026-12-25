@@ -62,15 +62,13 @@
         android:gravity="center"
         android:text="@string/state_off_text" />
 
-    <TextView
+    <Button
         android:id="@+id/last_trip"
-        style="@style/Text.Small"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:gravity="center"
+        style="@style/Button.Text"
+        android:layout_width="wrap_content"
+        android:layout_marginTop="12dp"
         android:visibility="gone"
-        tools:text="Last time on: 2 hr, 10 min · 340 MB received · 14 stuck connections replaced" />
+        tools:text="Your last flight: about 14 min less waiting" />
 
     <Button
         android:id="@+id/state_action"

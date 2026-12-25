@@ -1,7 +1,7 @@
 import Foundation
 
 /// Express pages: the Boost server loads one page and sends it as a single small copy.
-/// The server can read that page, so one opens only when the person asks for it.
+/// The server can read that page and the stories it links to, so one opens only when the person asks.
 public enum Express {
     /// The page with an address box, served by the helper on this Mac.
     public static func addressBox(httpPort: UInt16) -> URL {

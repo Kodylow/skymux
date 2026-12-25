@@ -101,6 +101,23 @@ Java_dev_skymux_engine_SkyMuxBridge_savedPagesJson(JNIEnv *env, jobject thiz, js
 }
 
 JNIEXPORT jstring JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_savedPageJson(JNIEnv *env, jobject thiz, jstring dir, jstring url) {
+    (void)thiz;
+    char *json = NULL;
+    const char *c_dir = (*env)->GetStringUTFChars(env, dir, NULL);
+    const char *c_url = c_dir ? (*env)->GetStringUTFChars(env, url, NULL) : NULL;
+    if (c_url) {
+        json = skymux_saved_page_json(c_dir, c_url);
+        (*env)->ReleaseStringUTFChars(env, url, c_url);
+    }
+    if (c_dir) (*env)->ReleaseStringUTFChars(env, dir, c_dir);
+    if (!json) return NULL;
+    jstring out = (*env)->NewStringUTF(env, json);
+    skymux_free_string(json);
+    return out;
+}
+
+JNIEXPORT jstring JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_packJson(JNIEnv *env, jobject thiz, jstring dir) {
     (void)thiz;
     const char *c_dir = (*env)->GetStringUTFChars(env, dir, NULL);

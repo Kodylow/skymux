@@ -56,6 +56,7 @@ Chrome opened 24 public websites on GitHub's machines, over [recordings of real 
 - **On the ground** (Starlink in a car, restaurant Wi-Fi, 4G and a fast train, 20 comparisons) Boost showed text 1.2 times sooner and Express 1.6 times. SkyMux without a relay changed nothing.
 - **The whole page** finished 1.8 times sooner with Boost on high satellites, and 1.6 times where the site asked for about the same number of files both times. The extension did not change that. Without a relay it was 1.4 and 1.2 times.
 - **The next page:** after 20 seconds of reading, the test opened the link that the extension would guess. On 17 pages over high satellites the extension with Boost had it ready. Its text showed after 0.06 seconds instead of 1.4. This holds only if the guess is right, and the extension found something to guess on 8 of the 24 sites.
+- **The words of more pages** (added after 0.9.0, 25 December 2026, GitHub run 51704570850): the same 24 sites over 14 recordings of high satellites, with Boost. After 20 seconds of reading the test pointed at a random link on the screen for 0.3 seconds and clicked it. On 49 clicks the next page's first text took 1.6 seconds without SkyMux, 1.4 with the extension from 0.9.0 and 0.7 with the new one (medians). Its words were ready on 28 clicks, which took 0.2 seconds instead of 0.9. On the other 21 it made no clear difference. People don't click at random, so their share of ready pages will differ. Sites that change pages without a real page load, such as react.dev and aljazeera.com, are not in these numbers, and neither is the first page of a visit, which is no faster. The extension used about 0.3 MB more. After this run it became stricter about links that act and about pages where someone is signed in. The addresses of all links that were ready still pass, but how often a page is skipped now was not measured again.
 
 What this does not show:
 
@@ -65,6 +66,36 @@ What this does not show:
 - The Android app's browser was not part of it. It now has [Words first](read-ahead.md#words-first) too. On an emulator with WebView 149, over a link with 600 ms of delay and no other limit, five public pages showed text after 0.86 seconds instead of 1.47 (medians of 20 pairs, 1.7 times sooner, `BrowserLiveTest`, 24 December 2026). No phone and no plane recording was tried.
 
 Measured on 24 December 2026 at `a597782`, before the Express page work was shared out between people. The older test below started a new browser for each page, which makes the wait without SkyMux longer.
+
+## The race on the website
+
+The website's `/race` page shows one page loading without SkyMux, with Boost and in Express. The pages are drawn, and the times are from one real load of each, over a recording from a plane with a high satellite.
+
+Chrome opened five public pages on GitHub's machines, with a phone's screen size and browser name, over the same 14 recordings and in the same way as in [the whole-product test](#the-whole-product-over-recorded-connections), twice each. These are medians in seconds, first text and then the end of loading. "Sooner" is the average ratio (geometric mean) for first text.
+
+| Page | Comparisons | Without | Boost | Express | Boost sooner | Express sooner |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Wikipedia, "Airplane" | 27 | 3.8, 7.5 | 2.7, 4.4 | 1.1, 2.0 | 1.6× | 3.5× |
+| GOV.UK, living abroad | 28 | 3.9, 5.0 | 2.6, 3.5 | 1.1, 1.1 | 1.6× | 3.8× |
+| weather.gov | 28 | 4.9, 11.4 | 3.4, 9.4 | 1.0, 1.1 | 1.5× | 5.0× |
+| nasa.gov | 24 | 4.9, 19.3 | 3.5, 12.0 | 1.1, 2.8 | 1.4× | 4.8× |
+| tsa.gov, what you can bring | 26 | 4.1, 20.0 | 2.7, 13.3 | 1.0, 1.2 | 1.6× | 4.2× |
+
+The race uses the first three, because loading ends within about ten seconds. For each it shows the load whose six times are closest to these medians:
+
+| Page | Recording | Without | Boost | Express |
+| --- | --- | ---: | ---: | ---: |
+| Wikipedia | `geo-64294-1702583497` | 3.763, 6.660 | 2.780, 4.259 | 1.172, 1.529 |
+| GOV.UK | `geo-64294-1702583497` | 3.764, 4.809 | 2.692, 3.603 | 1.060, 1.041 |
+| weather.gov | `geo-64294-1741353143` | 4.740, 10.737 | 3.515, 9.036 | 1.064, 1.126 |
+
+- These pages were picked because they are in the public domain or openly licensed, before they were timed. All five work in Express, which not every site does, so Express gains a little more here than over 24 sites.
+- The browser also filmed its screen, in all three ways alike.
+- An Express page is simpler than the page it copies. The race draws both the same.
+- Seven of the 140 comparisons are left out: Wikipedia refused one load, and in six a load didn't end within 45 seconds. Those were NASA's and TSA's pages without SkyMux, once also with Boost, so the real gap there is a little wider.
+- SkyMux without a relay was not part of it.
+
+Measured on 25 December 2026 at `d760ed4`.
 
 ## Real websites over recorded connections
 

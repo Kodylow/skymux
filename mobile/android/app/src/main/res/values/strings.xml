@@ -23,13 +23,6 @@
     <string name="state_permission_action">Allow</string>
     <string name="state_off">Off</string>
     <string name="state_off_text">Turn on for steadier Wi‑Fi.</string>
-    <!-- Shown when off, joined with " · ". %1$s is a time such as "2 hr, 10 min", or a size such as "340 MB". -->
-    <string name="last_trip_time">Last time on: %1$s</string>
-    <string name="last_trip_received">%1$s received</string>
-    <plurals name="last_trip_replaced">
-        <item quantity="one">%1$d stuck connection replaced</item>
-        <item quantity="other">%1$d stuck connections replaced</item>
-    </plurals>
     <string name="state_taken_over">SkyMux was turned off</string>
     <string name="state_taken_over_text">Another VPN may have taken over. Only one can be on.</string>
     <string name="state_taken_over_action">Turn back on</string>
@@ -109,7 +102,6 @@
     <string name="express_no_link">There\'s no link in what you shared.</string>
     <string name="express_ready">Opens as one small copy, text first.</string>
     <string name="express_open">Open in Express</string>
-    <string name="express_saved_needs_on">This page is saved on your phone. Turn on SkyMux to open it.</string>
     <string name="express_enter_address">Enter an address</string>
     <string name="express_full_page">Open the full page</string>
 
@@ -117,10 +109,9 @@
     <string name="save_share">Save for the flight</string>
     <string name="saved_title">Saved for your flight</string>
     <string name="saved_help">Share a link to SkyMux and choose “Save for the flight” while you have good Wi‑Fi. Saved pages open even with no internet.</string>
-    <string name="saved_needs_on">Turn on SkyMux to open your saved pages.</string>
     <string name="saved_page_summary">%1$s · %2$s · %3$s</string>
     <string name="saving">Saving… This can take up to a minute.</string>
-    <string name="saved">Saved. It opens even with no internet, while SkyMux is on.</string>
+    <string name="saved">Saved. It opens even with no internet.</string>
     <string name="update_all">Update all</string>
     <string name="updating">Updating… %1$d of %2$d done.</string>
     <string name="updated_all">Every saved page is up to date.</string>

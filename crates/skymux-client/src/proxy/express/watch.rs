@@ -134,6 +134,7 @@ impl Videos {
             user_agent: browser.user_agent,
             accept_language: browser.accept_language,
             is_for_later: false,
+            ahead: Vec::new(),
             known: Vec::new(),
             picture_key: None,
             wanted_picture: None,

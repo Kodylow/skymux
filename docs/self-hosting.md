@@ -170,7 +170,7 @@ Run `skymux relay --help` for every option.
 | --- | --- | --- |
 | `--max-connections` | 4096 | Each phone or computer uses 8. Never more than half of the open files the system allows |
 | `--allow-edge-tls` | off | [Lets the relay read Edge requests](how-it-works.md#what-the-relay-can-see) |
-| `--express-pages` | off | [Loads Express pages](how-it-works.md#express-pages). The relay can read those pages, and only those. Also `SKYMUX_EXPRESS_PAGES=true` |
+| `--express-pages` | off | [Loads Express pages](how-it-works.md#express-pages). The relay can read those pages, and only those. On computers they include up to 12 that each page links to. Also `SKYMUX_EXPRESS_PAGES=true` |
 | `--visitor-pages-per-day` | 0 (off) | [Lets anyone read pages on the relay's website](#reading-without-skymux), up to this many a day. Also `SKYMUX_VISITOR_PAGES_PER_DAY` |
 | `--express-browser` | none | [Runs the scripts of pages that need them](#pages-that-need-scripts). Also `SKYMUX_EXPRESS_BROWSER` |
 | `--express-video-encoder` | none | [Plays videos in Express](#videos-in-express). Also `SKYMUX_EXPRESS_VIDEO_ENCODER`. Test version |

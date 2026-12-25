@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SkyMux race: one page, three ways to load it</title>
+<meta name="description" content="See the same page load over recorded plane Wi-Fi, with and without SkyMux.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ef5429' d='M1 5L31 3L17 30L15 17L5 19L11 14Z'/%3E%3C/svg%3E">
+<style>
+/* Shared by every page on the site. Each page carries a copy so it needs one request on slow Wi-Fi. */
+@font-face{font-family:Archivo;font-weight:100 900;font-display:swap;src:url("/archivo.woff2") format("woff2")}
+:root{color-scheme:light dark;--bg:#faf6eb;--soft:#f0e8d6;--field:#fffdf7;--ink:#102742;--muted:#3d4e66;--edge:#647187;--main:#ef5429;--on-main:#08192c;--warn:#fff1d9;--bad:#fce8e6;--danger:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#102742;--soft:#1b3a5f;--field:#102742;--ink:#faf6eb;--muted:#c9d8e6;--edge:#8499b3;--warn:#4a3a16;--bad:#4b262c;--danger:#ffb4ab}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.5 Archivo,system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+a{color:inherit;text-underline-offset:.2em}:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+h1,h2,h3,p,ul,ol{margin:0}h1{font-size:clamp(2.25rem,5vw,3.75rem);line-height:1.05;font-weight:800;letter-spacing:-.035em;text-wrap:balance}
+h2{font-size:1.5rem;line-height:1.25;font-weight:750;letter-spacing:-.02em}
+.muted{color:var(--muted)}
+.wrap{max-width:1120px;margin:0 auto;padding:0 24px 64px}
+header,nav{display:flex;align-items:center}header{justify-content:space-between;min-height:72px}nav{gap:16px}nav a,.brand{display:flex;align-items:center;min-height:44px;text-decoration:none;font-weight:650}nav a:hover{text-decoration:underline}
+.brand{gap:10px;font-size:1.5rem;font-weight:800;letter-spacing:-.04em}svg{width:24px;height:24px;fill:currentColor;flex:none}nav svg{margin:0 10px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:52px;padding:8px 24px;border:0;border-radius:10px;font:inherit;font-weight:700;text-align:center;text-decoration:none;cursor:pointer;background:var(--soft);color:var(--ink)}
+.btn:hover{text-decoration:underline}.btn.main{background:var(--main);color:var(--on-main)}.btn[aria-busy=true]{cursor:wait}
+summary{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:48px;font-weight:650;cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary::after{content:"+";font-size:1.5rem;font-weight:400}details[open]>summary::after{content:"\2212"}summary:hover{text-decoration:underline}details>p{color:var(--muted);padding-bottom:16px}
+.qa{margin-top:64px}.qa h2{margin-bottom:8px}
+footer{display:flex;flex-wrap:wrap;gap:0 24px;margin-top:48px}footer a{display:flex;align-items:center;min-height:44px}
+main{padding-top:16px;text-align:center}.lead{font-size:1.25rem;margin:12px auto 24px;max-width:34em}
+.pick{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-bottom:24px}
+.pick button{min-height:44px;padding:8px 16px;border:1px solid var(--edge);border-radius:22px;background:none;color:inherit;font:inherit;cursor:pointer}.pick button:hover{text-decoration:underline}
+.pick [aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--bg);font-weight:650}
+#lanes{display:grid;grid-template-columns:repeat(3,minmax(0,min(250px,19vh)));justify-content:center;gap:48px;margin:0;padding:0;list-style:none}
+.phone{padding:3%;border-radius:12%/6%;background:#08192c;box-shadow:0 0 0 1px var(--edge)}
+.screen{position:relative;overflow:hidden;aspect-ratio:1/2;border-radius:9% / 4.5%;background:#fff}
+.screen svg{display:block;width:100%;height:100%;font:700 9px Archivo,system-ui,sans-serif;fill:#102742}
+.words,.rest{opacity:0;transition:opacity .15s}.has-words .words,.has-rest .rest{opacity:1}
+.ready .screen svg{opacity:.3}.ready use{opacity:1!important}
+li.loading .screen::before{content:"";position:absolute;z-index:1;top:0;left:0;width:40%;height:3px;background:var(--main);animation:go 1.2s linear infinite}@keyframes go{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
+#lanes h2{margin-top:16px;font-size:1.125rem}#lanes b{display:block;font-size:2.5rem;line-height:1.2;font-weight:800;letter-spacing:-.04em}
+/* Grows until the first words. */
+.trail{display:flex;align-items:center;height:20px;margin:4px 0}.trail i{height:6px;width:0;background:linear-gradient(90deg,transparent,var(--main) 60%)}.trail svg{width:20px;height:20px;margin-left:-6px;transform:rotate(12deg)}
+.small{font-size:.875rem;min-height:1.5em}
+#says{min-height:3.5rem;margin:24px auto 16px;font-size:1.25rem;font-weight:650;max-width:30em}
+.go{display:flex;flex-wrap:wrap;justify-content:center;gap:12px}.go .btn{min-width:220px}
+.qa{text-align:left}
+@media(max-width:767px){h1{font-size:2rem}.lead{font-size:1rem;margin:8px 0 16px}.pick{margin-bottom:16px}.pick button{padding:8px 12px}#lanes{gap:12px}#lanes h2{font-size:1rem;margin-top:8px}#lanes b{font-size:1.75rem}#says{margin:12px 0;font-size:1.125rem}.go .btn{width:100%}}
+@media(prefers-reduced-motion:reduce){li.loading .screen::before{animation:none;width:100%}.words,.rest{transition:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><a class="brand" href="/"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M1 5L31 3L17 30L15 17L5 19L11 14Z"/></svg>SkyMux</a>
+<nav aria-label="Main"><a href="/pricing">Pricing</a></nav></header>
+<svg hidden><defs>
+<g id="wiki-words"><path fill="#f1f2f4" d="M0 0h100v16H0z"/><path stroke="#333" stroke-width="2.6" d="M8 8h30"/><text x="8" y="31">Airplane</text><path stroke="#c8ccd1" stroke-width="0.7" d="M8 38h84"/><path stroke="#5b6675" stroke-width="2.6" d="M8 110h84M8 116h78M8 122h82M8 128h70M8 134h84M8 140h60"/><path stroke="#222" stroke-width="4" d="M8 152h46"/><path stroke="#5b6675" stroke-width="2.6" d="M8 162h84M8 168h76M8 174h80M8 180h66M8 186h84M8 192h72"/></g>
+<g id="wiki-rest"><path fill="#5b9bc8" d="M8 44h84v56H8z"/><path fill="#1b4f80" d="M8 100V88l18-16 14 12 20-20 32 26v10z"/><path fill="#fff" d="M30 62l26-3 13-9 5 1-9 9 9 2-1 3-14 1-10 9-4 0 5-8-16-2z"/></g>
+<g id="gov-words"><path fill="#1d70b8" d="M0 0h100v17H0z"/><path stroke="#fff" stroke-width="3.4" d="M8 9h26"/><text x="8" y="33">Passports,</text><text x="8" y="44">travel and</text><text x="8" y="55">living abroad</text><path stroke="#1d70b8" stroke-width="4" d="M8 72h52"/><path stroke="#5b6675" stroke-width="2.6" d="M8 79h80M8 85h58"/><path stroke="#1d70b8" stroke-width="4" d="M8 97h64"/><path stroke="#5b6675" stroke-width="2.6" d="M8 104h80M8 110h58"/><path stroke="#1d70b8" stroke-width="4" d="M8 122h44"/><path stroke="#5b6675" stroke-width="2.6" d="M8 129h80"/><path stroke="#1d70b8" stroke-width="4" d="M8 141h60"/><path stroke="#5b6675" stroke-width="2.6" d="M8 148h80M8 154h58"/><path stroke="#1d70b8" stroke-width="4" d="M8 166h38"/><path stroke="#5b6675" stroke-width="2.6" d="M8 173h80M8 179h58"/></g>
+<g id="gov-rest"><path fill="#fff" d="M86 5h6v7h-6z"/></g>
+<g id="sun-words"><path fill="#0a4595" d="M0 0h100v18H0z"/><path stroke="#fff" stroke-width="3.4" d="M8 9h48"/><text x="8" y="32">Weather today</text><path stroke="#5b6675" stroke-width="2.6" d="M8 112h84M8 118h70"/><path stroke="#222" stroke-width="3" d="M8 158h22"/><path stroke="#222" stroke-width="3" d="M39 158h22"/><path stroke="#222" stroke-width="3" d="M70 158h22"/><path stroke="#5b6675" stroke-width="2.6" d="M8 170h84M8 176h78M8 182h60M8 188h72"/></g>
+<g id="sun-rest"><path fill="#d7e9f5" d="M8 40h84v62H8z"/><path fill="#7fb77e" d="M14 58l18-9 30 3 22-5 4 14-9 12-6 20-13-7-18 6-12-14-14-4z"/><path fill="#f2b632" d="M34 60l16-4 6 12-12 9z"/><path fill="#d9534f" d="M60 62l12-3 3 10-12 5z"/><circle cx="19" cy="138" r="9" fill="#f2b632"/><path fill="#8fa9bf" d="M42 144a6 6 0 0 1 1-12 8 8 0 0 1 15 2 5 5 0 0 1 1 10zM73 144a6 6 0 0 1 1-12 8 8 0 0 1 15 2 5 5 0 0 1 1 10z"/><path stroke="#2673ab" stroke-width="1.6" d="M76 147l-2 4M82 147l-2 4M88 147l-2 4"/></g>
+</defs></svg>
+<main>
+<h1>One page, three ways to load it</h1>
+<p class="lead muted">The times are measured, over Wi‑Fi recorded on flights. The pages are drawn.</p>
+<div class="pick" role="group" aria-label="Page to load"><button aria-pressed="true">Wikipedia</button><button aria-pressed="false">Travel advice</button><button aria-pressed="false">Weather</button></div>
+<ul id="lanes" class="ready">
+<li><div class="phone"><div class="screen"><svg viewBox="0 0 100 200" aria-hidden="true"><use class="words" data-part="-words"/><use class="rest" data-part="-rest"/></svg></div></div><h2>Without</h2><b>0.0 s</b><div class="trail"><i></i><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M1 5L31 3L17 30L15 17L5 19L11 14Z"/></svg></div><p class="small muted"></p></li>
+<li><div class="phone"><div class="screen"><svg viewBox="0 0 100 200" aria-hidden="true"><use class="words" data-part="-words"/><use class="rest" data-part="-rest"/></svg></div></div><h2>Boost</h2><b>0.0 s</b><div class="trail"><i></i><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M1 5L31 3L17 30L15 17L5 19L11 14Z"/></svg></div><p class="small muted"></p></li>
+<li><div class="phone"><div class="screen"><svg viewBox="0 0 100 200" aria-hidden="true"><use class="words" data-part="-words"/><use class="rest" data-part="-rest"/></svg></div></div><h2>Express</h2><b>0.0 s</b><div class="trail"><i></i><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M1 5L31 3L17 30L15 17L5 19L11 14Z"/></svg></div><p class="small muted"></p></li>
+</ul>
+<p id="says" role="status">Which phone shows the first words soonest?</p>
+<div class="go"><button class="btn main" id="start">Start the race</button><a class="btn main" id="get" href="/#download" hidden>Get SkyMux</a></div>
+<section class="qa">
+<h2>Questions</h2>
+<details><summary>Is this a real flight?</summary><p><span id="flight"></span> Researchers recorded it. We played it back while a phone-sized browser opened the page each way. Nobody has timed SkyMux on a plane yet.</p></details>
+<details><summary>Is this race typical?</summary><p>For high satellites, yes. We opened each page 28 times over 14 recorded connections and show the time closest to the middle. Over 24 sites, text showed after 4.9 seconds without SkyMux, 3.6 with Boost and 1.2 in Express. Starlink planes are quick either way. Large downloads take as long as before.</p></details>
+<details><summary>What are Boost and Express?</summary><p><a href="/pricing">Boost</a> sends your traffic over several connections through our server. It includes Express: the server opens a page you choose and sends a small, simpler copy. The server can read that page, so keep private ones out of it. A few sites are slower in Express.</p></details>
+<details><summary>Why are the pages drawn?</summary><p>So this page opens fast on slow Wi‑Fi. Words appear when the first text did, pictures when everything had loaded. Some really came sooner.</p></details>
+</section>
+</main>
+<footer><!--privacy-link--><a href="/">Home</a><a href="https://github.com/Kodylow/skymux/blob/main/docs/benchmarks.md">All measurements</a></footer>
+</div>
+<script>
+// For each phone, milliseconds to the first words and to the end of loading. Measured: see
+// "The race on the website" in docs/benchmarks.md.
+const RACES = [
+  { id: 'wiki', times: [[3763, 6660], [2780, 4259], [1172, 1529]],
+    flight: 'The Wi‑Fi was recorded on a flight in December 2023, over a high satellite, at 7.3 Mbps.' },
+  { id: 'gov', times: [[3764, 4809], [2692, 3603], [1060, 1060]],
+    flight: 'The Wi‑Fi was recorded on a flight in December 2023, over a high satellite, at 7.3 Mbps.' },
+  { id: 'sun', times: [[4740, 10737], [3515, 9036], [1064, 1126]],
+    flight: 'The Wi‑Fi was recorded on a flight in March 2025, over a high satellite, at 5.2 Mbps.' },
+];
+const $ = id => document.getElementById(id), lanes = [...$('lanes').children];
+const picks = [...document.querySelectorAll('.pick button')], sec = ms => (ms / 1000).toFixed(1);
+let race, run = 0;
+
+function draw(lane, [words, all], t) {
+  const list = lane.classList, waited = Math.min(t, words);
+  list.toggle('loading', t < all);
+  list.toggle('has-words', t >= words);
+  list.toggle('has-rest', t >= all);
+  lane.querySelector('b').textContent = `${sec(waited)} s`;
+  lane.querySelector('i').style.width = `${84 * waited / race.times[0][0]}%`;
+  lane.querySelector('.small').textContent = t < words ? '' : t < all ? 'Still loading' : `All loaded: ${sec(all)} s`;
+}
+function choose(i) {
+  race = RACES[i];
+  picks.forEach((p, k) => p.setAttribute('aria-pressed', k === i));
+  $('flight').textContent = race.flight;
+  for (const use of document.querySelectorAll('.screen use')) use.setAttribute('href', '#' + race.id + use.dataset.part);
+}
+function start() {
+  const me = ++run, b = $('start'), t0 = performance.now(), end = Math.max(...race.times.flat());
+  $('lanes').className = '';
+  $('get').hidden = true;
+  b.className = 'btn main';
+  b.textContent = 'Start over';
+  $('says').textContent = 'All three asked for the page at the same moment.';
+  requestAnimationFrame(function tick(now) {
+    if (me !== run) return;
+    const t = Math.max(0, now - t0);
+    lanes.forEach((lane, i) => draw(lane, race.times[i], t));
+    if (t < end) return requestAnimationFrame(tick);
+    const [[no], [boost], [express]] = race.times;
+    $('says').textContent = `The first words came ${sec(no - express)} seconds sooner in Express, ${sec(no - boost)} with Boost.`;
+    b.textContent = 'Race again';
+    b.className = 'btn';
+    $('get').hidden = false;
+  });
+}
+$('start').onclick = start;
+picks.forEach((p, i) => p.onclick = () => { choose(i); start(); });
+choose(0);
+</script>
+</body>
+</html>

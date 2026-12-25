@@ -1,7 +1,13 @@
 //! Turns a search that was typed into an Express page into the address of its answer.
 
 use super::page::{escape, local_link};
-use skymux_net::{read_search, Address};
+use skymux_net::{looks_private, read_search, Address};
+use url::Url;
+
+/// Whether the query of `url` holds something private, as the address of a search can.
+pub(crate) fn holds_private_text(url: &Url) -> bool {
+    url.query_pairs().any(|(_, value)| looks_private(&value))
+}
 
 /// Read what an Express page's form sent: first the address of the search, as the relay wrote it,
 /// and then the fields. The answer opens in Express, or directly when the relay must not see it.

@@ -93,7 +93,7 @@ mode from `SKYMUX_MODE`/deployment env:
   and stored files are cleared when the browser closes, and page addresses are kept out of the logs
   that problem reports include.
 - **Web page → read-ahead extension** — every page can choose its links, so a page can make
-  the browser load another page of the same site, which it could already do itself. The
+  the browser load other pages of the same site, which it could already do itself. The
   extension never runs a page's code, and reads only the byte counter and the round-trip time
   from the control API. On slow connections it also shows a page's words before the page is
   drawn. It parses the page's own reply in a document where nothing runs or loads, asks only the
@@ -210,7 +210,8 @@ token and the sister key, so they are one trust domain: whoever controls one con
   devices. Otherwise timing would tell one person what another opened.
 
 With `--express-pages`, which the hosted server and `deploy/install.sh` set, the relay loads pages that a person opens or saves
-in Express, or that they let the client pack, and can read those pages. The client sends the address, `User-Agent`
+in Express, that they let the client pack, or that failed on Android and that they let it load
+later, and can read those pages. The client sends the address, `User-Agent`
 and `Accept-Language`, never cookies or the part after `#`, and withholds addresses that
 look like they hold a secret: user info, telling field names, or a long random run in the
 path. That check goes by names and shapes, so it can miss one. Pages are
@@ -330,16 +331,18 @@ website can choose which of its own pages are packed, within 12 per page and the
 size. On a phone, another app could ask for a page to be loaded later, as it could already ask for one
 to be saved; the choices, the list and the space used are shown only in the SkyMux app.
 
-On a computer, a reader can also let the client load up to 6 pages that the open one links to, while
-they read. This is off until they turn it on, and never happens with sealed Express, where the sizes
-of those pages would tell more about the open one. The relay can read them.
-The site sees a visit to each from the relay, without cookies. A page that is on the device opens
-without a request, but the links of that page load next, and from this the relay and the site can
-tell that the reader opened it. Without this feature they would see the opening itself. Someone who
-counts bytes on the way sees more of them. The links pass the same checks as those that packing follows, so the
-same limits hold: words can miss a link that does something, and a website can choose which of its
-own pages are loaded. The client reads the choice again before each page, and drops the pages when
-the choices change. They stay in memory, at most 16 MB, and a tap after five minutes loads anew.
+On a computer, the client also loads the text of up to 12 pages that the open one links to, while
+someone reads. This is on until they turn it off, and never happens with sealed Express, where the
+sizes of those pages would tell more about the open one. The relay can read them. The site sees a
+visit to each from the relay, without cookies and without its pictures or scripts. A tap shows the
+text that is here and opens the page as usual, so the relay and the site see that as they would
+without this. Someone who counts bytes on the way sees more of them. The relay packs these pages
+together, so their total size also depends on how much they have in common. The links pass the same
+checks as those that packing follows, so the same limits hold: words can miss a link that does
+something, and a website can choose which of its own pages are loaded. The client reads the choice
+again whenever a page arrives. When it is off, or the reader opens another page, the client hangs up
+and the relay stops at once, with at most two pages half loaded. The client drops the pages when the
+choices change. They stay in memory, at most 16 MB, and a tap after five minutes loads anew.
 
 The client also keeps pieces of recent Express pages, in memory only and for up to an hour, and
 names them to the relay when the next page of the same site is opened. The relay stores nothing for
@@ -521,8 +524,9 @@ The path must not get around an airline's block on calls (`Proof` in `skymux-tun
 that begin with STUN, as call apps do, use the relay at all. Their first datagrams go out both ways, and
 what the relay brings counts only after an answer came directly. Servers on the usual ports of call
 apps must each answer directly. From then on, one question goes out directly every 5 seconds, and the
-call leaves the relay after 5 of them in a row stay unanswered. After a change of network it starts over
-directly. Three gaps remain. The other person's phone often can't answer directly, because its router
+call leaves the relay after 5 of them in a row stay unanswered. They don't count while the relay has
+been silent for 3 seconds too, because then the whole network is gone and nothing gets around anything.
+After a change of network it starts over directly. Three gaps remain. The other person's phone often can't answer directly, because its router
 expects only the relay, so the server where the two met has to stand in for it. A server
 that ignores SkyMux's own questions is checked only while the app asks it something. And a network
 that recognizes calls only by the amount of sound and pictures sees too little of them. This is a promise
@@ -582,7 +586,10 @@ carrier as while connected.
 
 - The read-ahead extension loads links before a person clicks them. It skips addresses and labels
   that suggest an action, but a site that changes something on a plain, innocent-looking link would
-  be triggered.
+  be triggered. On slow connections it asks for up to 36 pages from each page read. It leaves that out
+  where someone seems to be signed in, since opening a page may mark something as read there, and for
+  addresses of messages and the like. It can't tell on sites that hide signing out in a menu. Nothing is
+  loaded early from IP addresses and local names, where a plain request often does something.
 - The mTLS relay does not slow down failed handshakes, because that would lock out everyone at the
   same address. Each address can have 32 unfinished ones, and a newer one ends the oldest. A
   flood of junk handshakes still costs the relay processor time, and a fast enough one can push out

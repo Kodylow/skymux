@@ -7,12 +7,6 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ## [Unreleased]
 
-### Added
-
-- **Read a page without installing anything.** Someone on slow Wi-Fi opens `/read` on a relay's website
-  in any browser, types an address or a search, and gets one small copy of the page. The relay can
-  read those pages. It is off until the relay's owner sets `--visitor-pages-per-day`.
-
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and
@@ -45,6 +39,28 @@ downloads are not faster there.
 
 ### Added
 
+- **Read a page without installing anything.** Someone on slow Wi-Fi opens `/read` on a relay's website
+  in any browser, types an address or a search, and gets one small copy of the page. The relay can
+  read those pages. It is off until the relay's owner sets `--visitor-pages-per-day`.
+- **Pages load when the signal returns, on Android.** When a page or search in SkyMux's browser can't
+  open, tap "Load it when I'm online". SkyMux loads it by itself, even after you close the app, and one
+  notification opens it. You can have it do this for every page. It never repeats an order or another
+  form, and waits for Wi-Fi unless you allow mobile data. It needs Boost, and the server can read these
+  pages.
+- Saved pages on Android open without turning SkyMux on.
+- **Get ready to fly, on Android.** Type your flight or airline and SkyMux says what Wi-Fi to expect,
+  with a link to the source. The same screen tests SkyMux on your phone, packs pages to read offline
+  and shows whether your pass is still good. It knows 37 airlines, and says so when it doesn't know
+  yours.
+- **See how your flight went.** After landing, the Android app shows a recap: about how much less you
+  waited, how many pages and screens opened, how much data arrived and which rough patches SkyMux got
+  through. You can share it as a picture, which never names a site and shows the flight only if you
+  turn that on. The recap stays on your phone. To estimate the time saved, SkyMux asks a well-known
+  site for an answer with and without itself every 10 minutes while Boost and the screen are on. When
+  there is no honest number, it says so instead.
+- **A two-minute test for your phone.** In the Android app, Settings > Phone test checks that your
+  browser, calls and other apps work through SkyMux, and that it copes with moving between Wi-Fi and
+  mobile data and with waking up. It ends in a report that you can copy.
 - **Downloads finish after a gap in the connection.** SkyMux and the relay now keep what was open for
   15 minutes instead of one, and the relay keeps the website from giving up on HTTP/1.1 downloads. See
   [How SkyMux works](docs/how-it-works.md#when-the-connection-is-gone-for-longer).
@@ -71,8 +87,10 @@ downloads are not faster there.
   website addresses, for networks that are slow at it. It is off by default.
 - `skymux connect --fast-names` looks websites up at Cloudflare, for networks that are slow at it.
 - **Load the next pages while you read.** Express can load the pages you are likely to open next, so a
-  tap shows one at once. On recordings of real plane Wi-Fi, 47 of 84 news stories did, and the rest took
-  as long as before. On computers, off until you turn it on, and it uses about twice the data. See
+  tap shows one at once. On recordings of real plane Wi-Fi, 44 of 53 news stories showed their text at
+  once, for 14% more data than Express alone. It loads the text of up to 12 pages, and a page's pictures
+  when you open it. Your server can read them, and the sites see those visits. On by default on
+  computers; to stop it, turn off **Load the next pages while I read** on the Express page. See
   [How SkyMux works](docs/how-it-works.md#load-the-next-pages-while-you-read).
 - **Put your relay in several places.** Devices use the nearest one, and change by themselves when you
   travel, also in the middle of a flight. A website far away is reached through the relay close to it.
@@ -132,7 +150,9 @@ downloads are not faster there.
   twice while packets are getting lost. On a simulated satellite link that loses 6% of packets, a
   voice call lost 5% of its sound before, and now none. It needs an open UDP port: add `--calls` to
   the install command, or start the relay with `--calls-listen`. SkyMux uses it only where the
-  network lets the call through by itself too, so an airline's block stays in force. See [Calls and video on bad Wi-Fi](docs/calls.md).
+  network lets the call through by itself too, so an airline's block stays in force. A call
+  through a meeting server goes on after a gap of up to about 15 seconds.
+  See [Calls and video on bad Wi-Fi](docs/calls.md).
 - One person can no longer use up all of a sealed service: a relay gives each pass and
   each paired device at most six connections.
 - Ask a question at `http://127.0.0.1:8080/ask`, and an AI model searches the web on the ground (test
@@ -158,6 +178,9 @@ downloads are not faster there.
 
 ### Faster
 
+- Downloads and small requests go on sooner after your connection was gone for a few seconds, as in a tunnel. In our
+  tests, a download went on after 0.2 seconds instead of 0.7 on mobile data, and after 2.8 instead of 3.9
+  on a high satellite. The connections were simulated.
 - **Pages open sooner while something large downloads or uploads.** SkyMux now measures the link by when
   data arrives there, sends large files at a steady pace instead of in bursts, and reports arrivals for
   all connections at once. Over 12 simulated links, from hotel Wi-Fi to satellites, a page opened during
@@ -171,6 +194,10 @@ downloads are not faster there.
   Google and Windows updates pause while a page loads, for at most 20 seconds at a time, and run at
   full speed otherwise. On a simulated satellite link, a page beside a photo backup finished in 7.8 s
   instead of 9.4, about as fast as with no backup at all.
+- **The Chrome extension has the words of up to 12 linked pages ready while you read.** In a test over
+  recordings of planes with high satellites, the next page showed its first text after 0.7 seconds
+  instead of 1.4. It uses about 0.3 MB more for each page you read, and skips links that do something,
+  such as signing out.
 - **Read a page before it has finished loading.** On a slow connection, the browser extension shows a
   page's headings and paragraphs as soon as they arrive, instead of a white page until all styles and
   scripts are there. The site gets no extra request, and the relay still can't read the page. On

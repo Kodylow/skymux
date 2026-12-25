@@ -93,6 +93,48 @@
                     android:layout_marginTop="12dp"
                     android:text="@string/express_share"
                     android:visibility="gone" />
+
+                <Button
+                    android:id="@+id/saved_copy"
+                    style="@style/Button.Quiet"
+                    android:layout_marginTop="12dp"
+                    android:text="@string/open_saved_copy"
+                    android:visibility="gone" />
+
+                <Button
+                    android:id="@+id/keep"
+                    style="@style/Button.Quiet"
+                    android:layout_marginTop="12dp"
+                    android:text="@string/keep_page"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/keep_text"
+                    style="@style/Text.Small"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:accessibilityLiveRegion="polite"
+                    android:visibility="gone" />
+
+                <LinearLayout
+                    android:id="@+id/kept"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <Button
+                        android:id="@+id/kept_cancel"
+                        style="@style/Button.Text"
+                        android:text="@string/kept_cancel" />
+
+                    <include
+                        layout="@layout/keep_choices"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp" />
+                </LinearLayout>
             </LinearLayout>
         </ScrollView>
     </FrameLayout>

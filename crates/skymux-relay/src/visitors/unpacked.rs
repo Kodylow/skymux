@@ -148,6 +148,7 @@ impl<W: AsyncWrite + Unpin + Send> UnpackedPage<W> {
                 Piece::New(content) => self.packer.add(&content)?,
                 Piece::Bar => self.packer.add(self.bar.as_bytes())?,
                 Piece::Known(_) => bail!("a page for a browser named an earlier piece"),
+                Piece::EndOf(_) => bail!("a page for a browser came with others"),
             }
         }
         Ok(())

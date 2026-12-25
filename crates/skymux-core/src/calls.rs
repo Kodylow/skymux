@@ -18,8 +18,8 @@ const RETRIES: [Duration; 4] = [
     Duration::from_secs(4),
     Duration::from_secs(8),
 ];
-/// The path counts as broken when nothing came back for this long while a call was sending.
-const SILENCE: Duration = Duration::from_secs(5);
+/// After sending nothing for this long, a call waits anew for the relay.
+const PAUSE: Duration = Duration::from_secs(5);
 /// Datagrams waiting for an app. Half a second of a video call.
 const QUEUE: usize = 128;
 const PACKET_BUFFER: usize = 2048;
@@ -190,14 +190,10 @@ impl CallFlow {
         let Some(socket) = state.socket.clone() else {
             return false;
         };
-        if now - state.sent >= SILENCE {
+        if now - state.sent >= PAUSE {
             state.heard = now;
         }
         state.sent = now;
-        if now - state.heard >= SILENCE {
-            state.stop();
-            return false;
-        }
         let datagram = Datagram {
             flow: self.id,
             peer,
@@ -206,6 +202,18 @@ impl CallFlow {
         let packet = state.end.send(&datagram, now);
         let _ = socket.try_send(&packet);
         true
+    }
+
+    /// How long the call has been sending without hearing from the relay, which answers four times a
+    /// second.
+    pub fn silence(&self) -> Duration {
+        let state = lock(&self.state);
+        state.sent.saturating_duration_since(state.heard)
+    }
+
+    /// Takes all calls off the path, because it is broken although the network works.
+    pub fn give_up(&self) {
+        lock(&self.state).stop();
     }
 
     /// The next datagram for the app and who sent it. `None` once the path is closed, broken or on

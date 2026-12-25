@@ -431,6 +431,7 @@ impl Visitors {
             user_agent: header("user-agent"),
             accept_language: header("accept-language"),
             is_for_later: false,
+            ahead: Vec::new(),
             known: Vec::new(),
             picture_key: None,
             wanted_picture: None,
