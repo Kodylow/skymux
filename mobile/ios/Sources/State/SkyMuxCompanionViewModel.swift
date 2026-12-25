@@ -20,10 +20,6 @@ public final class SkyMuxCompanionViewModel {
     @Published public private(set) var offersExpress = false
     /// Pages that open without internet, newest first. Known only while SkyMux is on.
     @Published public private(set) var savedPages: [SkyMuxSavedPage] = []
-    /// A file with saved pages, ready for AirDrop.
-    @Published public var fileToSend: URL?
-    /// What became of pages on their way to or from another device.
-    @Published public private(set) var sentPagesMessage: String?
     /// `nil` until the running tunnel extension has answered.
     @Published public private(set) var packList: SkyMuxPackList?
     /// `nil` until this person has chosen.
@@ -57,8 +53,6 @@ public final class SkyMuxCompanionViewModel {
     private let networkCheck: SkyMuxNetworkChecking
     private let checkExpress: (String, @escaping (Bool) -> Void) -> Void
     private let now: () -> Date
-    /// Where files with pages pass between the app and the extension.
-    private let sharedFolder: URL?
 
     // Published because the switch and status polling depend on them even when `state` stays the same.
     @Published private var tunnel: SkyMuxTunnelStatus
@@ -86,8 +80,7 @@ public final class SkyMuxCompanionViewModel {
         networkCheck: SkyMuxNetworkChecking = SkyMuxNetworkCheck(),
         checkExpress: @escaping (String, @escaping (Bool) -> Void) -> Void = SkyMuxExpress.check,
         causeFinder: SkyMuxCauseFinding? = nil,
-        now: @escaping () -> Date = Date.init,
-        sharedFolder: URL? = nil
+        now: @escaping () -> Date = Date.init
     ) {
         self.store = store
         self.tunnelController = tunnelController
@@ -96,12 +89,7 @@ public final class SkyMuxCompanionViewModel {
         self.checkExpress = checkExpress
         self.checkup = causeFinder.map { SkyMuxCheckupModel(finder: $0, now: now) }
         self.now = now
-        self.sharedFolder = sharedFolder
         self.tunnel = tunnelController.status
-        // Whatever was sent before the app last closed has arrived by now.
-        if let folder = sharedFolder {
-            try? FileManager.default.removeItem(at: SkyMuxSentPages.outgoing(in: folder))
-        }
 
         tunnelController.onStatusChange = { [weak self] status in
             self?.tunnelDidChange(to: status)
@@ -126,8 +114,7 @@ public final class SkyMuxCompanionViewModel {
                 keychainAccessGroup: keychainGroup,
                 tunnelBundleIdentifier: SkyMuxAppConstants.resolvedTunnelBundleIdentifier(bundle: bundle)
             ),
-            causeFinder: causeFinder,
-            sharedFolder: SkyMuxSentPages.folder(appGroup: appGroup)
+            causeFinder: causeFinder
         )
     }
     #endif
@@ -202,10 +189,6 @@ public final class SkyMuxCompanionViewModel {
     /// Fill in the server form from a link. Never connects by itself: a link on any web page could
     /// otherwise route this phone's traffic through a stranger's server.
     public func open(_ url: URL) {
-        if url.isFileURL {
-            receivePages(from: url)
-            return
-        }
         isConnectingServer = true
         guard case .link(let host, let code)? = SkyMuxPairingInput.parse(url: url) else {
             serverMessage = "That link can't be used on iPhone. Enter your server's address and a 6-digit code."
@@ -388,52 +371,6 @@ public final class SkyMuxCompanionViewModel {
             guard let self = self, self.isEngineRunning,
                   let pages = data.flatMap(SkyMuxSavedPage.decodeList) else { return }
             self.savedPages = pages
-        }
-    }
-
-    // MARK: - Saved pages to and from another device
-
-    /// Get `page`, or every page that the person saved, ready to send.
-    public func sendPages(_ page: SkyMuxSavedPage? = nil) {
-        guard isEngineRunning, let folder = sharedFolder else { return }
-        sentPagesMessage = nil
-        tunnelController.send(.sendPages(page?.url)) { [weak self] data in
-            if data == Data("sent".utf8) {
-                self?.fileToSend = SkyMuxSentPages.outgoing(in: folder)
-            } else {
-                self?.sentPagesMessage = "The pages couldn't be sent. Try again."
-            }
-        }
-    }
-
-    private func receivePages(from file: URL) {
-        guard let folder = sharedFolder else { return }
-        let isScoped = file.startAccessingSecurityScopedResource()
-        defer { if isScoped { file.stopAccessingSecurityScopedResource() } }
-        let incoming = SkyMuxSentPages.incoming(in: folder)
-        do {
-            try? FileManager.default.removeItem(at: incoming)
-            try FileManager.default.copyItem(at: file, to: incoming)
-        } catch {
-            sentPagesMessage = "That file couldn't be read."
-            return
-        }
-        if isEngineRunning {
-            addReceivedPages()
-        } else {
-            sentPagesMessage = "Turn on SkyMux to add the pages from the other device."
-        }
-    }
-
-    /// Add what another device sent, if anything is waiting. The extension keeps the pages, and it
-    /// runs only while SkyMux is on.
-    public func addReceivedPages() {
-        guard isEngineRunning, let folder = sharedFolder,
-              FileManager.default.fileExists(atPath: SkyMuxSentPages.incoming(in: folder).path) else { return }
-        tunnelController.send(.receivePages) { [weak self] data in
-            let received = data.flatMap(SkyMuxReceivedPages.decode)
-            self?.sentPagesMessage = received?.summary ?? "That file holds no saved pages."
-            self?.loadSavedPages()
         }
     }
 

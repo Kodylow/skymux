@@ -70,15 +70,6 @@ object SkyMuxBridge {
     /** A saved page as described at `skymux_saved_page_json` in skymux.h, or null when it is gone. Needs no engine. */
     external fun savedPageJson(dir: String, url: String): String?
 
-    /**
-     * Writes the page at [url], or all that someone asked for if it is null, to the file [path] for another device.
-     * Returns 0 on success. This and the next one need no engine.
-     */
-    external fun sendPages(dir: String, url: String?, path: String): Int
-
-    /** Keeps the pages in the file [path]. The answer is described at `skymux_receive_pages` in skymux.h. */
-    external fun receivePages(dir: String, path: String): String?
-
     /** What SkyMux packs by itself in the folder [dir]. This and the next one need no engine. */
     external fun packJson(dir: String): String?
 

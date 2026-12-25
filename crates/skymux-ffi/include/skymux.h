@@ -134,29 +134,23 @@ int32_t skymux_save_page(const char *url, const char *user_agent, const char *ac
  * NULL on error. Works whether or not the engine runs. Free with skymux_free_string().
  *
  * [{"url": "https://...", "title": "...", "kind": "picked", "saved_at": <seconds since 1970>,
- *   "is_unchecked": false, "bytes": <size>}]
+ *   "bytes": <size>}]
  *
  * "kind" says why the page is here: "picked" (someone saved it, and it is kept current), "later"
  * (someone asked for it once, when it could not load), "kept" (it did not open for lack of a
  * connection and loaded afterwards; it goes after a week), or one that SkyMux packed by itself:
  * "visited" (a site opened often) or "linked" (a story on a page that is kept current).
- *
- * "is_unchecked" is true for a copy that came from another device until the relay has loaded the
- * same page. Say so next to it: whoever sent it could have changed anything in it.
  */
 char *skymux_saved_pages_json(const char *dir);
 
 /**
  * Returns the page whose "url" is `url` from the folder `dir` as
- * {"html": "...", "saved_at": <seconds since 1970>, "is_unchecked": false}, a newly allocated
+ * {"html": "...", "saved_at": <seconds since 1970>}, a newly allocated
  * string, or NULL when it is not saved. Works whether or not the engine runs. Free with
  * skymux_free_string().
  *
  * The page comes from a website. Show it with scripts and network access off. Its links lead to
  * /page?url=<address>, and its search forms to /find?url=<address>&<fields>.
- *
- * "is_unchecked" is as in skymux_saved_pages_json(). Ask before showing such a copy, and let none
- * of its forms send anything: whoever sent it could have written a false sign-in page.
  */
 char *skymux_saved_page_json(const char *dir, const char *url);
 
@@ -172,24 +166,6 @@ int32_t skymux_is_page_saved(const char *dir, const char *url);
  * SkyMux packed by itself is not packed again.
  */
 int32_t skymux_remove_saved_page(const char *dir, const char *url);
-
-/**
- * Write saved pages from the folder `dir` to the file `path`, for another device. `url` is the
- * "url" of one page, or NULL for all that someone asked for, without those that SkyMux packed by
- * itself. Name the file *.skymuxpages. Works whether or not the engine runs. Returns 0, or non-zero
- * on error, also when there is no such page.
- */
-int32_t skymux_send_pages(const char *dir, const char *url, const char *path);
-
-/**
- * Keep the pages in the file `path`, which another device sent, in the folder `dir`. A page that is
- * there already stays as it is. Opening one asks the relay for the same page first. Removes the
- * file before reading it, also when it holds no pages. Works whether
- * or not the engine runs. Returns {"added": <pages>, "had": <pages>, "left_out": <pages>} as a
- * newly allocated JSON object, or NULL when the file holds no pages or they could not be stored.
- * Free with skymux_free_string().
- */
-char *skymux_receive_pages(const char *dir, const char *path);
 
 /**
  * Returns what SkyMux packs in the folder `dir` by itself, as a newly allocated JSON object, or
@@ -410,7 +386,7 @@ void skymux_stop(void);
 /**
  * Free a string returned by skymux_status_json(), skymux_diagnostics_json(),
  * skymux_run_ab_probe(), skymux_saved_pages_json(), skymux_saved_page_json(),
- * skymux_receive_pages(), skymux_pack_json(), skymux_pack(), skymux_record_wifi(), skymux_fix(),
+ * skymux_pack_json(), skymux_pack(), skymux_record_wifi(), skymux_fix(),
  * or skymux_last_error().
  */
 void skymux_free_string(char *ptr);

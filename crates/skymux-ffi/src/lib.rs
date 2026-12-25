@@ -11,11 +11,10 @@ pub use abi::{
     skymux_attach_tun, skymux_diagnostics_json, skymux_fix, skymux_fix_step, skymux_fix_stop,
     skymux_fix_traffic, skymux_free_string, skymux_is_page_saved, skymux_last_error,
     skymux_load_next_pages, skymux_network_event, skymux_pack, skymux_pack_change,
-    skymux_pack_json, skymux_pack_stop, skymux_receive_pages, skymux_record_step,
-    skymux_record_stop, skymux_record_wifi, skymux_remove_saved_page, skymux_run_ab_probe,
-    skymux_save_page, skymux_saved_page_json, skymux_saved_pages_json, skymux_send_pages,
-    skymux_set_direct_sites, skymux_set_metered, skymux_share_learning, skymux_start,
-    skymux_status_json, skymux_stop, skymux_use_fast_names,
+    skymux_pack_json, skymux_pack_stop, skymux_record_step, skymux_record_stop, skymux_record_wifi,
+    skymux_remove_saved_page, skymux_run_ab_probe, skymux_save_page, skymux_saved_page_json,
+    skymux_saved_pages_json, skymux_set_direct_sites, skymux_set_metered, skymux_share_learning,
+    skymux_start, skymux_status_json, skymux_stop, skymux_use_fast_names,
 };
 
 #[cfg(test)]
@@ -306,18 +305,6 @@ mod tests {
             assert!(skymux_saved_page_json(c_dir.as_ptr(), url.as_ptr()).is_null());
             let saved = skymux_save_page(url.as_ptr(), empty.as_ptr(), empty.as_ptr());
             assert_eq!(saved, 1, "nothing is running");
-            let path = CString::new(dir.join("file").to_str().unwrap()).unwrap();
-            // The page above is only its first line, so there is nothing to send or receive.
-            assert_ne!(
-                skymux_send_pages(c_dir.as_ptr(), url.as_ptr(), path.as_ptr()),
-                0
-            );
-            assert!(skymux_receive_pages(c_dir.as_ptr(), path.as_ptr()).is_null());
-            std::fs::write(dir.join("file"), "SKYMUX PAGES\n").unwrap();
-            let received = skymux_receive_pages(c_dir.as_ptr(), path.as_ptr());
-            let json = CStr::from_ptr(received).to_str().unwrap().to_string();
-            skymux_free_string(received);
-            assert_eq!(json, r#"{"added":0,"had":0,"left_out":0}"#);
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

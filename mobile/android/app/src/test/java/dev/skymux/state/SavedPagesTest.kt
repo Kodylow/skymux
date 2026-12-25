@@ -20,17 +20,6 @@ class SavedPagesTest {
     }
 
     @Test
-    fun knowsWhichPagesNobodyChecked() {
-        val pages = SavedPage.parse(
-            """[{"url":"https://a.b/","title":"A","kind":"picked","saved_at":1,"is_unchecked":true,"bytes":1},
-                {"url":"https://c.d/","title":"C","kind":"picked","saved_at":1,"is_unchecked":false,"bytes":1}]""",
-        )!!
-        assertEquals(listOf(true, false), pages.map { it.isUnchecked })
-        assertEquals(ReceivedPages(3, 1, 0), ReceivedPages.parse("""{"added":3,"had":1,"left_out":0}"""))
-        assertNull("a file without pages", ReceivedPages.parse(null))
-    }
-
-    @Test
     fun everyResultIsExplained() {
         assertNull(SaveProblem.of(0))
         for (code in 1..8) assertEquals(code, SaveProblem.of(code)?.code)

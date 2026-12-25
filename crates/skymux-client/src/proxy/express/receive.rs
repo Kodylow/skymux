@@ -39,11 +39,6 @@ impl ExpressRoute {
         self.tell_relay(serde_json::to_vec(request)?).await
     }
 
-    /// Returns once the relay can be reached.
-    pub(crate) async fn connected(&self) {
-        self.0.connected().await;
-    }
-
     /// Send the relay a request that it can read.
     pub(crate) async fn tell_relay(&self, request: Vec<u8>) -> Result<MuxStream> {
         self.0.open_express(request.into()).await

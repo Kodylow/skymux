@@ -132,9 +132,6 @@ downloads are not faster there.
   `skymux share on` does the same in a terminal. It shares how the two compared and roughly how fast
   the network is, never sites, pages or places. What `skymux fix` finds slow, and whether a fix helped,
   counts too. See [How SkyMux learns from everyday use](docs/learning.md).
-- **Send saved pages to a device nearby.** Pass pages from your laptop to your phone, or to the person
-  next to you, with AirDrop, Quick Share or a cable, without using the plane's Wi-Fi again. SkyMux
-  checks each page with the server when it is opened, so nobody can slip in a changed one.
 - When an Express page can't load, "Load it later" fetches it as soon as there is a connection.
 - Switch back to the Boost server you used before, on Android and Mac, without a new code.
 - After a trip, Android and Mac show how long SkyMux was on and how many stuck connections it

@@ -119,29 +119,6 @@
     <string name="remove_page">Remove %1$s</string>
     <string name="remove_page_title">Remove this page?</string>
     <string name="remove_page_text">To get it back, you\'ll need a connection.</string>
-    <!-- Saved pages between devices, over Quick Share, AirDrop or a cable -->
-    <string name="send_pages">Send to another device</string>
-    <string name="send_all">All of them</string>
-    <string name="not_sent">The pages couldn\'t be sent. Try again.</string>
-    <string name="receive_pages">Add pages from another device</string>
-    <string name="receive_pages_text">SkyMux checks each page with your server before it opens. Add only files you were expecting.</string>
-    <string name="receive_add">Add</string>
-    <string name="receiving">Adding pages…</string>
-    <string name="not_received">That file holds no saved pages.</string>
-    <string name="no_file_picker">This phone has no app for picking files.</string>
-    <string name="unchecked_page_summary">%1$s · %2$s · %3$s · From another device, not checked yet</string>
-    <plurals name="received_added">
-        <item quantity="one">%1$d page added.</item>
-        <item quantity="other">%1$d pages added.</item>
-    </plurals>
-    <plurals name="received_had">
-        <item quantity="one">You had %1$d already.</item>
-        <item quantity="other">You had %1$d already.</item>
-    </plurals>
-    <plurals name="received_left_out">
-        <item quantity="one">%1$d was damaged or didn\'t fit.</item>
-        <item quantity="other">%1$d were damaged or didn\'t fit.</item>
-    </plurals>
 
     <!-- Packing for a flight by itself, and pages that load later -->
     <string name="next_pages">Load the next stories while I read</string>

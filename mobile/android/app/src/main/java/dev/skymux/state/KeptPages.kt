@@ -20,14 +20,11 @@ internal object KeptPages {
         failed.startsWith("https://") && ReadAhead.withoutHash(failed) == ReadAhead.withoutHash(last.url)
 
     /**
-     * What to show of a saved page. The rules come before anything the page says, so nothing in it can lift
-     * them. A copy that nobody has checked could hold a false sign-in page, so its forms send nothing.
+     * What to show of a saved page. The rules come before anything the page says, so nothing in it can lift them.
      */
-    fun content(copy: SavedCopy): String {
-        val forms = if (copy.isUnchecked) "'none'" else SAVED_BASE
-        return "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; " +
-            "img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action $forms\">" + copy.html
-    }
+    fun content(copy: SavedCopy): String =
+        "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; " +
+            "img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action $SAVED_BASE\">" + copy.html
 
     /** The web address behind a link or search form of a saved page, or null when it leads nowhere. */
     fun target(link: String): String? {

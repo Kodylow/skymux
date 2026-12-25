@@ -143,10 +143,7 @@ impl Packer {
         let changes = list.changes;
         // The front pages come first, because the stories are found on them.
         let have: HashSet<&str> = pages.iter().map(|page| &*page.url).collect();
-        // Whoever sent an unchecked page could have written its links.
-        let picked = pages
-            .iter()
-            .filter(|p| p.kind == PageKind::Picked && !p.is_unchecked);
+        let picked = pages.iter().filter(|p| p.kind == PageKind::Picked);
         let mut fronts: Vec<_> = picked
             .filter(|page| needs_update(page))
             .map(|page| (page.url.clone(), PageKind::Picked))
@@ -202,10 +199,7 @@ impl Packer {
         let (list, often) = (list.clone(), often.to_vec());
         self.on_disk(move |saved| {
             let pages = saved.list()?;
-            // Whoever sent an unchecked page could have written its links.
-            let picked = pages
-                .iter()
-                .filter(|p| p.kind == PageKind::Picked && !p.is_unchecked);
+            let picked = pages.iter().filter(|p| p.kind == PageKind::Picked);
             let fronts = picked.map(|p| &p.url).chain(&often);
             let mut seen: HashSet<String> = fronts.clone().cloned().collect();
             let per_page: Vec<Vec<String>> = fronts

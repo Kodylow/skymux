@@ -2,7 +2,6 @@
 
 use super::pack_page::megabytes;
 use super::page::{describe_age, escape, local_link, post_button};
-use super::send::ReceivedPages;
 use crate::saved::SavedPage;
 
 /// How the proxy's own pages look.
@@ -85,15 +84,7 @@ pub(super) fn saved_list(pages: &[SavedPage]) -> String {
     if !asked_for.is_empty() {
         let update = post_button("/update", "", "Update all", "Update all saved pages");
         let rows = rows(&asked_for);
-        list = format!(
-            "<h2>Saved for your flight</h2><ul>{rows}</ul>{update}{}",
-            post_button(
-                "/send",
-                "",
-                "Send all to another device",
-                "Send all saved pages to another device"
-            )
-        );
+        list = format!("<h2>Saved for your flight</h2><ul>{rows}</ul>{update}");
     }
     if !packed.is_empty() {
         let bytes = megabytes(packed.iter().map(|page| page.bytes).sum());
@@ -110,17 +101,6 @@ fn rows(pages: &[&SavedPage]) -> String {
     let rows = pages.iter().map(|page| {
         let (href, title) = (local_link("/page", &page.url), escape(&page.title));
         let (age, kb) = (describe_age(page.age()), page.bytes.div_ceil(1024));
-        let origin = if page.is_unchecked {
-            ", from another device, not checked yet"
-        } else {
-            ""
-        };
-        let send = post_button(
-            "/send",
-            &page.url,
-            "Send",
-            &format!("Send {} to another device", page.title),
-        );
         let remove = post_button(
             "/remove",
             &page.url,
@@ -128,38 +108,11 @@ fn rows(pages: &[&SavedPage]) -> String {
             &format!("Remove {}", page.title),
         );
         format!(
-            "<li><a href=\"{}\">{title}</a><small>Saved {age}, {kb} KB{origin}</small><div>{send}{remove}</div></li>",
+            "<li><a href=\"{}\">{title}</a><small>Saved {age}, {kb} KB</small><div>{remove}</div></li>",
             escape(&href)
         )
     });
     rows.collect()
-}
-
-/// Where someone adds the pages that another device sent.
-pub(super) fn receive_section() -> String {
-    "<h2>Pages from another device</h2>\
-     <p>Send saved pages with AirDrop, Quick Share or a cable, then add the file here. \
-     SkyMux checks each page with the server when you open it.</p>\
-     <form action=\"/receive\" method=\"post\" enctype=\"multipart/form-data\">\
-     <label for=\"file\">File with pages</label>\
-     <input id=\"file\" name=\"file\" type=\"file\" accept=\".skymuxpages\" required>\
-     <button class=\"second\">Add pages</button></form>"
-        .to_string()
-}
-
-pub(super) fn describe_received(received: ReceivedPages) -> String {
-    let pages = |n: usize| format!("{n} page{}", if n == 1 { "" } else { "s" });
-    let mut text = format!("{} added.", pages(received.added));
-    if received.had > 0 {
-        text.push_str(&format!(" {} you had already.", pages(received.had)));
-    }
-    if received.left_out > 0 {
-        let left_out = pages(received.left_out);
-        text.push_str(&format!(
-            " {left_out} left out, because of damage or no room."
-        ));
-    }
-    text
 }
 
 /// Before saving from a link, which another site could have made.
