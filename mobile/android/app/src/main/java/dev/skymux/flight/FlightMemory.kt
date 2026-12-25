@@ -34,10 +34,11 @@ internal object FlightMemory {
     }
 
     /** True when SkyMux is off because the airline's sign-in page has to be completed first. */
-    fun isWaitingForSignIn(context: Context): Boolean {
-        val age = System.currentTimeMillis() - prefs(context).getLong(KEY_WAITING_SINCE, 0L)
-        return !VpnState.isOn && age in 0 until SIGN_IN_WINDOW_MS
-    }
+    fun isWaitingForSignIn(context: Context): Boolean =
+        !VpnState.isOn && msWaitingForSignIn(context) in 0 until SIGN_IN_WINDOW_MS
+
+    fun msWaitingForSignIn(context: Context): Long =
+        System.currentTimeMillis() - prefs(context).getLong(KEY_WAITING_SINCE, 0L)
 
     fun saveMode(context: Context, mode: FlightMode) = prefs(context).edit().putString(KEY_MODE, mode.name).apply()
 

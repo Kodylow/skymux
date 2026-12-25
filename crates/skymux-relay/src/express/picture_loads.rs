@@ -3,14 +3,13 @@
 
 use super::images::{self, Shrunk};
 use super::loader::Loader;
-use crate::places::Place;
+use crate::places::{Place, Places};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesUnordered, Stream};
 use futures_util::FutureExt;
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::Arc;
-use tokio::sync::Semaphore;
 use url::{Origin, Url};
 
 const PARALLEL_FETCHES: usize = 8;
@@ -57,7 +56,7 @@ pub(super) struct PictureLoads<T> {
     /// By number, in the order in which they start if every site answers.
     waiting: VecDeque<(usize, Url)>,
     load: Load<T>,
-    places: Arc<Semaphore>,
+    places: Places,
     under_way: FuturesUnordered<BoxFuture<'static, (usize, Option<T>)>>,
     /// Every load so far, also those that are done.
     started: Vec<Started>,
@@ -71,27 +70,35 @@ impl<T: Send + 'static> PictureLoads<T> {
         finish: impl Fn(usize, Shrunk) -> T + Send + Sync + 'static,
     ) -> Self {
         let finish = Arc::new(finish);
+        let places = Places::new(PARALLEL_FETCHES, loader.cpu.pictures());
         let load = move |i, url, place| {
             let (loader, finish) = (loader.clone(), finish.clone());
             async move {
                 let cpu = loader.cpu.clone();
-                let resp = loader.at(place).load_part(url, usize::MAX).await?;
+                let resp = loader.load_picture(url, place).await?;
                 cpu.run(move || {
                     let content_type = resp.header("content-type").to_ascii_lowercase();
-                    Some(finish(i, images::shrink(&content_type, resp.body)?))
+                    Some(finish(
+                        i,
+                        images::shrink(&content_type, resp.into_picture()?)?,
+                    ))
                 })
                 .await?
             }
             .boxed()
         };
-        Self::with(pictures, Box::new(load))
+        Self::with(pictures, places, Box::new(load))
     }
 
-    fn with(pictures: impl IntoIterator<Item = (usize, Url)>, load: Load<T>) -> Self {
+    fn with(
+        pictures: impl IntoIterator<Item = (usize, Url)>,
+        places: Places,
+        load: Load<T>,
+    ) -> Self {
         Self {
             waiting: pictures.into_iter().collect(),
             load,
-            places: Arc::new(Semaphore::new(PARALLEL_FETCHES)),
+            places,
             under_way: FuturesUnordered::new(),
             started: Vec::new(),
         }
@@ -123,7 +130,7 @@ impl<T: Send + 'static> PictureLoads<T> {
         let Some(next) = self.next_up() else {
             return false;
         };
-        let Some(place) = Place::take(&self.places) else {
+        let Some(place) = self.places.take() else {
             return false;
         };
         let Some((i, url)) = self.waiting.remove(next) else {
@@ -151,7 +158,7 @@ impl<T: Send + 'static> PictureLoads<T> {
     /// Where the next picture to load waits, if one can start: the first of all or, once an answer is
     /// overdue, the first from the site that owes the fewest answers, less those it has given.
     fn next_up(&self) -> Option<usize> {
-        if self.under_way.len() >= MAX_UNDER_WAY || self.places.available_permits() == 0 {
+        if self.under_way.len() >= MAX_UNDER_WAY || self.places.is_full() {
             return None;
         }
         if !self.started.iter().any(|load| load.place.is_overdue()) {
@@ -202,7 +209,7 @@ mod tests {
             }
             .boxed()
         };
-        let mut loads = PictureLoads::with(urls, Box::new(load));
+        let mut loads = PictureLoads::with(urls, Places::new(PARALLEL_FETCHES, []), Box::new(load));
         let mut asked = vec![0; pictures.len()];
         let mut done = asked.clone();
         while let Some((i, at)) = loads.next(true).await {
@@ -251,21 +258,21 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_late_answer_waits_for_a_place() {
-        let places = Arc::new(Semaphore::new(1));
-        let slow = Place::take(&places).unwrap();
+        let places = Places::new(1, []);
+        let slow = places.take().unwrap();
         let answer = slow.during(async {
             tokio::time::sleep(Duration::from_secs(2)).await;
             slow.answered().await;
         });
         let other = async {
             tokio::time::sleep(Duration::from_millis(1_500)).await;
-            let other = Place::take(&places).unwrap();
+            let other = places.take().unwrap();
             tokio::time::sleep(Duration::from_secs(3)).await;
             other.leave();
         };
         let begin = Instant::now();
         tokio::join!(answer, other);
         assert_eq!(begin.elapsed().as_millis(), 4_500);
-        assert!(Place::take(&places).is_none());
+        assert!(places.take().is_none());
     }
 }

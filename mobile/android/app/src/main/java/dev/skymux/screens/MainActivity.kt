@@ -21,6 +21,7 @@ import android.widget.TextView
 import dev.skymux.BuildConfig
 import dev.skymux.R
 import dev.skymux.background.Components
+import dev.skymux.background.FlightAlarm
 import dev.skymux.background.FlightAssist
 import dev.skymux.engine.EngineStatus
 import dev.skymux.engine.VpnState
@@ -130,6 +131,9 @@ class MainActivity : Page() {
         if (prefs.shakeToReport) shake.start()
         showCrash()
         showPlace()
+        FlightAssist.forgetEnded(this)
+        // The person is most likely back from the sign-in page.
+        if (FlightMemory.isWaitingForSignIn(this)) FlightAlarm.checkNow(this)
         BoostSetup.listen(this) { if (it == BoostSetup.State.Done) boostIsReady() }
         // Someone who paid and then came straight here should not have to find the right screen.
         if (store.hasPendingAnonCode()) BoostSetup.checkPurchase(this, quiet = true)

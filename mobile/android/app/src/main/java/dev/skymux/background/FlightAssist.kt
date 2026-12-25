@@ -2,6 +2,8 @@ package dev.skymux.background
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Network
@@ -14,7 +16,10 @@ import dev.skymux.flight.CabinWifi
 import dev.skymux.flight.FlightContext
 import dev.skymux.flight.FlightMemory
 import dev.skymux.flight.FlightMode
+import dev.skymux.state.AppLogBuffer
+import dev.skymux.state.AppPrefs
 import dev.skymux.state.CredentialStore
+import kotlin.math.abs
 
 /**
  * Lets passengers use SkyMux without opening the app: it recognises cabin Wi-Fi, offers to connect
@@ -26,6 +31,9 @@ object FlightAssist {
 
     private const val TAG = "FlightAssist"
     private const val REQUEST_NOTIFICATIONS = 7301
+    private const val LOOK_AGAIN_MS = 60_000L
+    private const val REVIVE_AGAIN_MS = 60_000L
+    private const val UPDATE_MS = 30_000L
 
     /** True while a start that this class made has not been reported as failed. */
     @Volatile
@@ -36,6 +44,7 @@ object FlightAssist {
         if (mode == FlightMode.OFF) {
             FlightNotifications.cancelOffer(context)
             FlightAlarm.disarm(context)
+            if (FlightMemory.isWaitAutomatic(context)) stopWaiting(context)
         } else {
             FlightAlarm.arm(context)
         }
@@ -77,6 +86,44 @@ object FlightAssist {
         }
     }
 
+    /** Turns SkyMux on again if the app ended while it was on. If it keeps ending, it stays off. */
+    internal fun revive(context: Context, afterUpdate: Boolean = false) {
+        if (VpnState.isOn) {
+            FlightAlarm.reviveWhenGone(context, LOOK_AGAIN_MS)
+            return
+        }
+        val prefs = AppPrefs(context)
+        val onSince = prefs.onSince
+        if (onSince == 0L) return
+        // It counts once. Otherwise a start that fails or waits here would happen at a much later update.
+        prefs.onSince = 0
+        val now = System.currentTimeMillis()
+        val isTooSoon = !afterUpdate && now - prefs.revivedAt in 0 until REVIVE_AGAIN_MS
+        val isStopped = wasStoppedInAndroid(context, onSince)
+        AppLogBuffer.log("VPN", "the app ended while SkyMux was on, stopped by the person: $isStopped, too soon: $isTooSoon")
+        if (isTooSoon || isStopped) return
+        prefs.revivedAt = now
+        start(context, FlightMemory.wasAutomatic(context))
+    }
+
+    /** Whether the person ended the app in Android's own screens, which doesn't tell the app or cancel its jobs. */
+    private fun wasStoppedInAndroid(context: Context, since: Long): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        // Android 13 gives an update the same reason.
+        val updatedAt = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        return context.getSystemService(ActivityManager::class.java)
+            .getHistoricalProcessExitReasons(null, 0, 0)
+            .any {
+                it.reason == ApplicationExitInfo.REASON_USER_REQUESTED && it.processName == context.packageName &&
+                    it.timestamp >= since && abs(it.timestamp - updatedAt) > UPDATE_MS
+            }
+    }
+
+    /** Called when the person opens the app. If SkyMux is off and nothing will turn it on, it is meant to be off. */
+    internal fun forgetEnded(context: Context) {
+        if (!VpnState.isOn && !FlightAlarm.isReviving(context)) AppPrefs(context).onSince = 0
+    }
+
     internal fun stop(context: Context) {
         stopWaiting(context)
         if (VpnState.isOn) context.startService(Components.vpn(context, Components.ACTION_STOP))
@@ -100,6 +147,7 @@ object FlightAssist {
         FlightMemory.startWaiting(context, automatic)
         FlightNotifications.showSignIn(context)
         FlightAlarm.listen(context)
+        FlightAlarm.watchSignIn(context)
     }
 
     internal fun stopWaiting(context: Context) {
