@@ -5,11 +5,11 @@ permissions:
 jobs:
   simulator:
     strategy:
-      max-parallel: 2
+      max-parallel: 1
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
+        runtime: [iOS-26-2, iOS-26-5, iOS-26-4]
+    runs-on: macos-26
     timeout-minutes: 14
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -24,10 +24,12 @@ jobs:
           cp HostApp-Info.plist /tmp/w/SkyMux.app/Info.plist; P=/tmp/w/SkyMux.app/Info.plist
           for kv in CFBundleExecutable=SkyMux CFBundleIdentifier=dev.skymux.app CFBundleName=SkyMux CFBundleDevelopmentRegion=en CFBundleShortVersionString=1.0 CFBundleVersion=1; do plutil -replace ${kv%%=*} -string ${kv#*=} $P; done
           time swiftc -o /tmp/w/check check-screenshots.swift
-      - name: Oldest runtime
-        timeout-minutes: 6
+      - name: Photograph
+        timeout-minutes: 11
+        env:
+          RUNTIME: ${{ matrix.runtime }}
         run: |
-          rt=$(xcrun simctl list runtimes | grep -oE 'com.apple.CoreSimulator.SimRuntime.iOS-[0-9-]+' | sort -V | head -1)
+          rt=com.apple.CoreSimulator.SimRuntime.$RUNTIME
           type=$(xcrun simctl list devicetypes | grep -oE 'com.apple.CoreSimulator.SimDeviceType.iPhone-16$|com.apple.CoreSimulator.SimDeviceType.iPhone-16\)' | tr -d ')' | head -1)
           echo "$rt $type"
           u=$(xcrun simctl create lab "$type" "$rt")
@@ -39,34 +41,3 @@ jobs:
             xcrun simctl launch --terminate-running-process $u dev.skymux.app -SkyMuxPreview $s; step "launch $s"
             for _ in {1..20}; do xcrun simctl io $u screenshot /tmp/w/$s-light.png >/dev/null 2>&1; step "shot $s"; /tmp/w/check /tmp/w/$s-light.png && break; sleep 0.5; done; step "seen $s"
           done
-  engine:
-    needs: simulator
-    if: always()
-    runs-on: macos-26
-    timeout-minutes: 14
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust
-        with:
-          cache-key: ios
-          targets: aarch64-apple-ios
-      - run: brew install xcodegen
-      - name: Engine with and without LTO
-        run: |
-          export IPHONEOS_DEPLOYMENT_TARGET=15.0
-          b() { cargo rustc --locked "$@" -p skymux-ffi --lib --crate-type staticlib --target aarch64-apple-ios; }
-          t() { local a=$(date +%s); "${@:2}"; echo "LAB $1 $(( $(date +%s) - a ))"; }
-          t release b --release
-          t dev-cold b
-          touch crates/skymux-net/src/lib.rs crates/skymux-core/src/lib.rs; for f in crates/*/src/lib.rs; do echo >> $f; done
-          t dev-warm b
-          t release-warm b --release
-      - name: Xcode, Release and Debug
-        run: |
-          t() { local a=$(date +%s); "${@:2}"; echo "LAB $1 $(( $(date +%s) - a ))"; }
-          t project ./mobile/ios/build-app.sh check
-          cd mobile/ios
-          t debug xcodebuild -project SkyMux.xcodeproj -scheme SkyMux -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath build/d2 -quiet CODE_SIGNING_ALLOWED=NO build
-          t release-showtime xcodebuild -project SkyMux.xcodeproj -scheme SkyMux -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/d3 -showBuildTimingSummary CODE_SIGNING_ALLOWED=NO build | grep -A40 "Build Timing\|^LAB"
