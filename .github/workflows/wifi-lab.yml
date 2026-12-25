@@ -1,0 +1,34 @@
+name: Emulator Wi-Fi (experiment)
+on: push
+permissions:
+  contents: read
+jobs:
+  lab:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        flags: ["", "-feature -WiFiPacketStream", "-feature -WiFiPacketStream,-BluetoothEmulation"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      FLAGS: ${{ matrix.flags }}
+      SYSTEM_IMAGE: system-images;android-36;google_apis;x86_64
+    steps:
+      - run: |
+          T="$ANDROID_HOME/cmdline-tools/latest/bin"; E="$ANDROID_HOME/emulator"
+          (yes || true) | "$T/sdkmanager" emulator platform-tools "$SYSTEM_IMAGE" >/dev/null
+          "$E/emulator" -version | head -1; grep -iE "wifi|bluetooth|netsim" "$E/lib/advancedFeatures.ini" || true
+          strings "$E/qemu/linux-x86_64/qemu-system-x86_64-headless" | grep -xE "[A-Za-z]*(WiFi|Wifi|Netsim|Bluetooth)[A-Za-z]*" | sort -u | head -40 || true
+          sudo chmod 666 /dev/kvm; export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"; mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$T/avdmanager" create avd -n skymux -k "$SYSTEM_IMAGE" -d pixel_6
+          "$E/emulator" -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 $FLAGS > emulator.log 2>&1 &
+          PATH="$ANDROID_HOME/platform-tools:$PATH"
+          timeout 300 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
+          sleep 30
+          state() { echo "== $1"; adb shell "ip -br addr | grep -E 'wlan|eth|rmnet'; cmd wifi status | head -4; ping -c 2 -W 3 8.8.8.8 | tail -2; curl -s -m 8 -o /dev/null -w '%{http_code}\n' https://www.google.com" || true; pgrep -af netsim | cut -c1-200 || true; }
+          state before
+          pkill -9 netsimd || echo "no netsimd"
+          for n in 5 30 60; do sleep $n; state "after the kill, $n s more"; done
+          adb logcat -d -b crash | grep -E "Hardware Error|FATAL" | head || true
+          tail -30 emulator.log
