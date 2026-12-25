@@ -545,6 +545,7 @@ mod tests {
                 active_streams: 0,
                 unanswered_streams: 0,
                 total_streams_opened: 0,
+                pages_opened: 0,
                 blackhole_evictions: 0,
                 hedged_failovers: 0,
                 edge_requests: 0,

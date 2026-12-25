@@ -13,6 +13,7 @@ import dev.skymux.flight.CabinWifi
 import dev.skymux.flight.FlightMemory
 import dev.skymux.flight.FlightMode
 import dev.skymux.state.CredentialStore
+import dev.skymux.state.TripStore
 import java.util.concurrent.TimeUnit
 
 /** Everything SkyMux says outside the app. */
@@ -30,6 +31,9 @@ internal object FlightNotifications {
 
     private val OFFER_TIMEOUT_MS = TimeUnit.HOURS.toMillis(2)
     private val RESULT_TIMEOUT_MS = TimeUnit.HOURS.toMillis(1)
+
+    /** People look at their phone properly only once they are through the airport. */
+    private val RECAP_TIMEOUT_MS = TimeUnit.HOURS.toMillis(12)
 
     private const val UPDATE_IMMUTABLE = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
@@ -137,15 +141,21 @@ internal object FlightNotifications {
     }
 
     fun showLanded(context: Context) {
-        manager(context).notify(
-            ID_RESULT,
-            builder(context, CHANNEL_ONGOING, "SkyMux is off", "You've left the cabin Wi-Fi")
-                .setContentIntent(openApp(context))
-                .setAutoCancel(true)
-                .setTimeoutAfter(RESULT_TIMEOUT_MS)
-                .button(context, "Turn back on", Components.quickConnectLater(context, always = false))
-                .build(),
-        )
+        val hasRecap = TripStore(context).last()?.flight != null
+        val text = context.getString(if (hasRecap) R.string.landed_text_recap else R.string.landed_text)
+        val builder = builder(context, CHANNEL_ONGOING, context.getString(R.string.landed), text)
+            .setAutoCancel(true)
+            .setTimeoutAfter(RECAP_TIMEOUT_MS)
+        if (hasRecap) {
+            val recap = PendingIntent.getActivity(
+                context, 0, Components.intent(context, Components.TRIP), UPDATE_IMMUTABLE,
+            )
+            builder.setContentIntent(recap).button(context, context.getString(R.string.see_recap), recap)
+        } else {
+            builder.setContentIntent(openApp(context))
+        }
+        builder.button(context, context.getString(R.string.turn_back_on), Components.quickConnectLater(context, always = false))
+        manager(context).notify(ID_RESULT, builder.build())
     }
 
     fun showFailed(context: Context, reason: String?) {

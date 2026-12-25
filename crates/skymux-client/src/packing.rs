@@ -7,7 +7,8 @@ use crate::config::ExpressLoader;
 use crate::lan_share::is_on_iphone_hotspot;
 use crate::pack_list::{public_site, remove_packed, Browser, PackChange, PackList};
 use crate::proxy::express::{
-    read_page_address, save_page, story_links, take_turns, ExpressRoute, SaveError,
+    holds_private_text, is_action, read_page_address, save_page, story_links, take_turns,
+    ExpressRoute, SaveError,
 };
 use crate::saved::{PageKind, SavedPage, SavedPages};
 use anyhow::{anyhow, Result};
@@ -36,6 +37,8 @@ const KEPT_FOR: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 const PARALLEL: usize = 2;
 /// A round trip longer than this is a satellite far away, where every byte is needed for reading.
 const GOOD_LINK_MS: f64 = 350.0;
+/// Stories from each page.
+const MAX_PER_PAGE: usize = 12;
 const MAX_PACKED_PAGES: usize = 100;
 const MAX_PACKED_BYTES: u64 = 50 * 1024 * 1024;
 /// About what one packed page takes, for making room in advance.
@@ -112,7 +115,8 @@ impl Packer {
         let Ok(list) = self.list().await else {
             return false;
         };
-        let is_wanted = kind != PageKind::Later || list.later.iter().any(|page| page.url == url);
+        let is_wanted = !matches!(kind, PageKind::Later | PageKind::Kept)
+            || list.later.iter().any(|page| page.url == url);
         is_wanted && list.choices.allow(kind, *self.is_metered.borrow())
     }
 
@@ -121,11 +125,13 @@ impl Packer {
         Ok(since >= REPEAT.as_secs())
     }
 
-    /// Load the pages that someone asked for while there was no connection.
-    pub(crate) async fn load_later(&self) -> io::Result<PackReport> {
+    /// Load the pages that someone asked for while there was no connection, or `only_kept` ones.
+    async fn load_later(&self, only_kept: bool) -> io::Result<PackReport> {
+        self.on_disk(SavedPages::drop_old_kept).await?;
         let list = self.list().await?;
-        let pages = list.due().into_iter().map(|url| (url, PageKind::Later));
-        self.load(pages.collect(), &list.browser).await
+        let mut due = list.due(*self.is_metered.borrow());
+        due.retain(|(_, kind)| !only_kept || *kind == PageKind::Kept);
+        self.load(due, &list.browser).await
     }
 
     /// Keep picked pages current and add what the choices allow.
@@ -209,7 +215,7 @@ impl Packer {
                     let html: Vec<u8> = pieces.into_iter().flatten().flatten().collect();
                     let accept =
                         |link: &str| read_page_address(link).filter(|link| !list.skips(link));
-                    story_links(url, &String::from_utf8_lossy(&html), accept)
+                    story_links(url, &String::from_utf8_lossy(&html), MAX_PER_PAGE, accept)
                 })
                 .collect();
             let mut stories = take_turns(per_page);
@@ -299,19 +305,25 @@ impl Packer {
             let error = match result {
                 Ok(()) => {
                     report.loaded += 1;
-                    if kind == PageKind::Later {
-                        self.change(move |list| list.forget_later(&url)).await?;
+                    match kind {
+                        PageKind::Later => {
+                            self.change(move |list| list.forget_later(&url)).await?;
+                        }
+                        PageKind::Kept => self.change(move |list| list.arrive(url)).await?,
+                        _ => {}
                     }
                     continue;
                 }
                 Err(error) => error,
             };
             report.failed += 1;
-            let for_good = is_for_good(&error);
+            // Nobody asks again for a kept page, so it must not wait for a server to change its mind.
+            let for_good = is_for_good(&error)
+                || (kind == PageKind::Kept && matches!(error, SaveError::TurnedOff));
             if stops_all(&error) {
                 report.problem = Some(error.to_string());
             }
-            if kind == PageKind::Later {
+            if matches!(kind, PageKind::Later | PageKind::Kept) {
                 let problem = error.to_string();
                 self.change(move |list| list.note_failure(&url, problem, for_good))
                     .await?;
@@ -333,6 +345,16 @@ pub fn change_pack_list(saved: &SavedPages, change: PackChange) -> Result<()> {
             let url = read(&url)?;
             PackList::change(saved, |list| list.add_later(url))?;
         }
+        PackChange::Keep(url) => {
+            let url = read_kept_address(&url)
+                .ok_or_else(|| anyhow!("not a page that SkyMux may load by itself"))?;
+            PackList::change(saved, |list| list.keep(url))?;
+        }
+        PackChange::Seen(url) => {
+            let url = read(&url)?;
+            PackList::change(saved, |list| list.see(&url))?;
+        }
+        PackChange::AllSeen => PackList::change(saved, PackList::see_all)?,
         PackChange::ForgetLater(url) => PackList::change(saved, |list| list.forget_later(&url))?,
         PackChange::Visited(url) => {
             let site = public_site(&Url::parse(&read(&url)?)?);
@@ -346,11 +368,43 @@ pub fn change_pack_list(saved: &SavedPages, change: PackChange) -> Result<()> {
     Ok(())
 }
 
+/// The address of a page or search that SkyMux may load later without anyone watching. `None` for
+/// one that may do something when it is opened, that says something about the reader, or that only
+/// works in a home or an office.
+fn read_kept_address(address: &str) -> Option<String> {
+    let address = read_page_address(address)?;
+    let url = Url::parse(&address).ok()?;
+    // What someone searches for names nothing to do, as in "cancel flight". Elsewhere `q` can hold
+    // anything, and some sites put a path there.
+    let is_duckduckgo = url.as_str().starts_with("https://duckduckgo.com/?");
+    let page = url.path().rsplit('/').next().unwrap_or("");
+    let is_search = is_duckduckgo || page.contains("search");
+    let is_words =
+        |name: &str, value: &str| is_search && name == "q" && !value.contains(['/', '\\']);
+    let mut judged = url.clone();
+    let others = url.query_pairs().filter(|(n, v)| !is_words(n, v));
+    judged.query_pairs_mut().clear().extend_pairs(others);
+    let does_nothing = !is_action(&judged) && !holds_private_text(&url);
+    let is_plain = public_site(&url).is_some() && does_nothing;
+    if !is_plain {
+        return None;
+    }
+    let words = url.query_pairs().find(|(name, _)| name == "q");
+    if let Some((_, words)) = words.filter(|_| is_duckduckgo) {
+        // Its usual results are empty without scripts. This is its own page for browsers without.
+        let mut results = Url::parse("https://html.duckduckgo.com/html/").ok()?;
+        results.query_pairs_mut().append_pair("q", &words);
+        return Some(results.into());
+    }
+    Some(address)
+}
+
 /// Whether [`pack_once`] would load anything on such a connection.
 pub fn wants_packing(saved: &SavedPages, is_metered: bool) -> bool {
     let list = PackList::read(saved);
     let is_allowed = !is_metered || list.choices.mobile_data;
-    is_allowed && (list.choices.is_on || !list.due().is_empty())
+    let mut due = list.due(Some(is_metered)).into_iter();
+    (is_allowed && list.choices.is_on) || due.any(|(_, kind)| is_allowed || kind == PageKind::Kept)
 }
 
 /// One round for an app that is not running SkyMux otherwise: what people asked for, and then, on
@@ -382,7 +436,10 @@ pub async fn pack_once(
     {
         return Err(anyhow!("the SkyMux server could not be reached"));
     }
-    let mut report = packer.load_later().await?;
+    let choices = packer.list().await?.choices;
+    let mut report = packer
+        .load_later(is_metered && !choices.mobile_data)
+        .await?;
     if report.problem.is_none() && packer.is_due().await? && is_good_link(pool).await {
         report.add(packer.pack().await?);
     }
@@ -423,11 +480,11 @@ async fn look(packer: &Packer, pool: &CarrierPool) -> io::Result<Option<Duration
     let list = packer.list().await?;
     let is_metered = *packer.is_metered.borrow();
     let packs = list.choices.allow(PageKind::Picked, is_metered);
-    if !packs && list.next_due().is_none() {
+    if !packs && list.next_due(is_metered).is_none() {
         return Ok(None);
     }
     pool.connected().await;
-    packer.load_later().await?;
+    packer.load_later(false).await?;
     if packs && packer.is_due().await? && is_good_link(pool).await {
         // A computer is not told that a network is a phone sharing its mobile data, but an iPhone
         // gives itself away. Others look like any Wi-Fi.
@@ -436,7 +493,7 @@ async fn look(packer: &Packer, pool: &CarrierPool) -> io::Result<Option<Duration
             packer.pack().await?;
         }
     }
-    let next_later = packer.list().await?.next_due();
+    let next_later = packer.list().await?.next_due(is_metered);
     Ok(match (packs, next_later) {
         (true, Some(wait)) => Some(wait.min(LOOK_AGAIN)),
         (true, None) => Some(LOOK_AGAIN),
@@ -444,4 +501,39 @@ async fn look(packer: &Packer, pool: &CarrierPool) -> io::Result<Option<Duration
     }
     // Several pages can be due at once, and a failure must not turn this into a busy loop.
     .map(|wait| wait.max(Duration::from_secs(1))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_plain_pages_and_searches_are_kept() {
+        for page in [
+            "https://a.b/news/senate-to-vote-on-aid-package",
+            "https://a.b/search?q=cancel+flight&page=2",
+        ] {
+            assert_eq!(read_kept_address(page).as_deref(), Some(page));
+        }
+        assert_eq!(
+            read_kept_address("https://duckduckgo.com/?q=cancel+flight&t=x").as_deref(),
+            Some("https://html.duckduckgo.com/html/?q=cancel+flight")
+        );
+        for other in [
+            "https://a.b/cart/delete?item=5",
+            "https://a.b/newsletter?unsubscribe=1",
+            "https://a.b/search?id=5&action=delete&q=5",
+            "https://a.b/?q=logout",
+            "https://a.b/search?q=node/5/delete",
+            "https://a.b/do.php?q=vote&id=55",
+            "https://a.b/search?q=me%40example.com",
+            "https://a.b/search?q=4111+1111+1111+1111",
+            "https://a.b/reset?token=1",
+            "http://192.168.1.1/",
+            "https://wiki.corp.internal/",
+            "mailto:me@a.b",
+        ] {
+            assert_eq!(read_kept_address(other), None, "{other}");
+        }
+    }
 }

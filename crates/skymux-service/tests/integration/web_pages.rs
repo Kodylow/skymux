@@ -22,7 +22,7 @@ async fn page(path: &str) -> String {
 
 #[tokio::test]
 async fn pages_fit_in_the_first_round_trip_and_load_only_the_poster_and_font() {
-    for path in ["/landing", "/pricing", "/checkout/success"] {
+    for path in ["/landing", "/race", "/pricing", "/checkout/success"] {
         let html = page(path).await;
         let budget = if path == "/landing" {
             MAX_LANDING_BYTES
@@ -54,7 +54,7 @@ async fn pages_fit_in_the_first_round_trip_and_load_only_the_poster_and_font() {
 
 #[tokio::test]
 async fn pages_make_no_unmeasured_speed_claim() {
-    for path in ["/landing", "/pricing", "/checkout/success"] {
+    for path in ["/landing", "/race", "/pricing", "/checkout/success"] {
         let html = page(path).await.to_lowercase();
         for claim in ["8×", "8x", "× faster", "x faster"] {
             assert!(!html.contains(claim), "{path} claims {claim}");

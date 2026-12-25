@@ -2,7 +2,7 @@
 
 use super::address::{read_address, Address};
 use super::page::{escape, local_link};
-use url::form_urlencoded;
+use url::{form_urlencoded, Url};
 
 /// Digits of the shortest payment card number.
 const CARD_DIGITS: usize = 13;
@@ -24,6 +24,11 @@ pub(super) fn looks_private(typed: &str) -> bool {
         digits >= CARD_DIGITS
     });
     has_long_number || typed.split_whitespace().any(is_email)
+}
+
+/// Whether the query of `url` holds such a thing, as the address of a search does.
+pub(crate) fn holds_private_text(url: &Url) -> bool {
+    url.query_pairs().any(|(_, value)| looks_private(&value))
 }
 
 /// Read what an Express page's form sent: first the address of the search, as the relay wrote it,

@@ -164,9 +164,11 @@
   /** The reply that is on its way to this page. Never asks the site for anything. */
   async function onTheWay() {
     // The browser hands it over only if this looks like the request that it sent. Many sites answer by
-    // Accept, which newer versions word differently, and some set a cookie that wasn't sent yet.
-    for (const jxl of ["image/jxl,", ""]) {
-      const accept = `text/html,application/xhtml+xml,application/xml;q=0.9,${jxl}image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7`;
+    // Accept, which newer versions word differently, and some set a cookie that wasn't sent yet. Pages
+    // that were loaded ahead are asked for without signed exchanges.
+    const signed = ",application/signed-exchange;v=b3;q=0.7";
+    for (const [jxl, last] of [["image/jxl,", signed], ["image/jxl,", ""], ["", signed], ["", ""]]) {
+      const accept = `text/html,application/xhtml+xml,application/xml;q=0.9,${jxl}image/avif,image/webp,image/apng,*/*;q=0.8${last}`;
       for (const credentials of ["include", "omit"]) {
         try {
           return await fetch(location.href, { cache: "only-if-cached", mode: "same-origin", credentials, headers: { accept } });

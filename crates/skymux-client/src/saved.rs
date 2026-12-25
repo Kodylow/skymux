@@ -25,6 +25,9 @@ const MAX_HEAD_BYTES: usize = 256 * 1024;
 /// Cap on an unpacked page, on disk or from the relay, so that neither can fill the memory.
 pub(crate) const MAX_PAGE_BYTES: usize = 24 * 1024 * 1024;
 const EXTENSION: &str = "page";
+/// A page that did not open and was kept is news. After this it is only in the way.
+const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const MAX_KEPT: usize = 50;
 
 /// What a page may take up in memory, checked while it is unpacked.
 struct Limits {
@@ -55,6 +58,9 @@ pub enum PageKind {
     Picked,
     /// Someone asked for it once, when it could not load.
     Later,
+    /// It did not open for lack of a connection, and SkyMux loaded it afterwards. It leaves by
+    /// itself.
+    Kept,
     /// SkyMux packed it, because someone opens the site often.
     Visited,
     /// SkyMux packed it, because a page that it keeps current links there.
@@ -64,6 +70,11 @@ pub enum PageKind {
 impl PageKind {
     pub(crate) fn is_packed(self) -> bool {
         matches!(self, Self::Linked | Self::Visited)
+    }
+
+    /// Whether it stays until someone removes it.
+    pub(crate) fn is_asked_for(self) -> bool {
+        matches!(self, Self::Picked | Self::Later)
     }
 }
 
@@ -90,9 +101,23 @@ pub struct SavedPage {
     pub bytes: u64,
 }
 
+/// A saved page and what its reader should know about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PageCopy {
+    pub html: String,
+    /// As in [`SavedPage`].
+    pub saved_at: u64,
+    /// As in [`SavedPage`]. Whoever sent it could have written anything.
+    pub is_unchecked: bool,
+}
+
 impl SavedPage {
     pub(crate) fn age(&self) -> Duration {
         Duration::from_secs(now().saturating_sub(self.saved_at))
+    }
+
+    fn has_expired(&self) -> bool {
+        self.kind == PageKind::Kept && self.age() > KEPT_FOR
     }
 }
 
@@ -144,13 +169,14 @@ impl SavedPages {
         Ok(files.filter(is_page).collect())
     }
 
-    /// Every saved page, newest first. Skips damaged files.
+    /// Every saved page, newest first. Skips damaged files, and removes kept pages that are too old.
     pub fn list(&self) -> io::Result<Vec<SavedPage>> {
         let files = self.files()?;
         let mut pages: Vec<_> = files
             .iter()
             .filter_map(|path| Some(open(path).ok()?.0))
             .collect();
+        pages.retain(|page| !page.has_expired() || self.remove(&page.url).is_err());
         pages.sort_by(|a, b| (b.saved_at, &a.url).cmp(&(a.saved_at, &b.url)));
         Ok(pages)
     }
@@ -169,7 +195,7 @@ impl SavedPages {
     }
 
     pub(crate) fn is_full(&self) -> bool {
-        let is_own = |page: &&SavedPage| !page.kind.is_packed() && !page.is_unchecked;
+        let is_own = |page: &&SavedPage| page.kind.is_asked_for() && !page.is_unchecked;
         self.list()
             .is_ok_and(|pages| pages.iter().filter(is_own).count() >= MAX_PAGES)
     }
@@ -179,6 +205,31 @@ impl SavedPages {
         let pages = self.list()?;
         let unchecked = pages.iter().filter(|page| page.is_unchecked).count();
         Ok(MAX_UNCHECKED.saturating_sub(unchecked))
+    }
+
+    /// Remove the oldest kept pages when there are too many, and all that are too old.
+    pub(crate) fn drop_old_kept(&self) -> io::Result<()> {
+        let pages = self.list()?.into_iter();
+        let kept = pages.filter(|page| page.kind == PageKind::Kept);
+        for page in kept.skip(MAX_KEPT) {
+            self.remove(&page.url)?;
+        }
+        Ok(())
+    }
+
+    /// The whole page, for an app that shows it without the engine.
+    pub fn copy(&self, url: &str) -> Option<PageCopy> {
+        let (info, pieces) = self.load(url)?;
+        if info.has_expired() {
+            let _ = self.remove(url);
+            return None;
+        }
+        let html = pieces.into_iter().flatten().collect::<Vec<_>>().concat();
+        Some(PageCopy {
+            html: String::from_utf8_lossy(&html).into_owned(),
+            saved_at: info.saved_at,
+            is_unchecked: info.is_unchecked,
+        })
     }
 
     /// `None` when the page is not saved or its file is damaged.
@@ -300,7 +351,7 @@ fn unpack(packed: impl BufRead, limits: &Limits) -> Option<Vec<StoredPiece>> {
                 Piece::New(content) => Some(content),
                 Piece::Bar => None,
                 // A saved page has nothing to refer to.
-                Piece::Known(_) => return None,
+                Piece::Known(_) | Piece::EndOf(_) => return None,
             });
         }
         if size > limits.bytes || pieces.len() > limits.pieces {
@@ -443,6 +494,33 @@ mod tests {
         assert!(saved.remove("https://a.b/").unwrap());
         assert!(!saved.remove("https://a.b/").unwrap());
         assert!(saved.load("https://a.b/").is_none());
+        fs::remove_dir_all(&saved.dir).unwrap();
+    }
+
+    #[test]
+    fn kept_pages_leave_by_themselves() {
+        let saved = folder("kept");
+        let store = |url: &str, kind| saved.store(url, kind, &[None]).unwrap();
+        store("https://a.b/old", PageKind::Kept);
+        store("https://a.b/asked", PageKind::Later);
+        for url in ["https://a.b/old", "https://a.b/asked"] {
+            let path = saved.path(url);
+            let content = fs::read(&path).unwrap();
+            let line = content.iter().position(|b| *b == b'\n').unwrap();
+            let mut info: SavedPage = serde_json::from_slice(&content[..line]).unwrap();
+            info.saved_at -= KEPT_FOR.as_secs() + 60;
+            let mut old = serde_json::to_vec(&info).unwrap();
+            old.extend_from_slice(&content[line..]);
+            fs::write(&path, old).unwrap();
+        }
+        for n in 0..=MAX_KEPT {
+            store(&format!("https://a.b/{n}"), PageKind::Kept);
+        }
+        assert_eq!(saved.copy("https://a.b/old"), None, "nothing else runs");
+        assert!(!saved.contains("https://a.b/old"));
+        saved.drop_old_kept().unwrap();
+        assert!(saved.contains("https://a.b/asked"));
+        assert_eq!(saved.list().unwrap().len(), MAX_KEPT + 1);
         fs::remove_dir_all(&saved.dir).unwrap();
     }
 

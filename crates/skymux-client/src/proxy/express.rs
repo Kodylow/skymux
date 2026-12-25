@@ -1,7 +1,7 @@
 //! Express pages: the relay loads a page on the ground and sends one small document, which this
 //! serves to the browser at `/page?url=…` on the local HTTP proxy's own address.
 //!
-//! The relay can read a page opened this way, so it happens only when the reader asks for it. It
+//! The relay can read a page opened this way, so it happens only when the reader asks for it, or for what such a page links to (see [`ahead`]). It
 //! gets the address, the browser's name and its languages, and never a cookie.
 //!
 //! A page can also be saved on this device. It then opens from here at once, with or without a
@@ -29,17 +29,18 @@ use crate::questions::Questions;
 use crate::saved::{PageKind, SavedPage, SavedPages, StoredPiece};
 use address::{read_address, relay_address, Address};
 pub(crate) use ahead::NextPages;
-use ahead::{Reader, Turn};
+use ahead::{with_early, Reader, Turn};
 use anyhow::Result;
 use ask::QuestionPages;
+pub(crate) use find::holds_private_text;
 use form_page::{
     ask_to_save, describe_received, find_field, open_button, receive_section, saved_list,
     search_button, FormPage,
 };
-pub(crate) use links::{story_links, take_turns};
+pub(crate) use links::{is_action, story_links, take_turns};
 use pack_page::{later_list, pack_section, read_choices, saved_choices};
 use page::{live_bar, local_link, notice, page_head, post_button, saved_bar, send_stored};
-use page::{redirect, unchecked_head, KnownPieces, Output, PageWriter};
+use page::{redirect, unchecked_head, KnownPieces, OnText, Output, PageWriter};
 pub(crate) use pictures::Pictures;
 pub(crate) use receive::ExpressRoute;
 use receive::{receive_page, serve_picture};
@@ -526,9 +527,9 @@ impl LocalPages {
             }
             ("/pack", _) if saved.is_listed() => {
                 let choices = read_choices(|name| find_field(form, name).is_some());
+                self.next.allow(choices.next_pages);
                 self.change_list(saved, browser, move |list| list.choose(choices))
                     .await?;
-                self.next.clear();
                 self.home("Choices saved", saved_choices(choices)).await
             }
             ("/receive", _) if saved.is_listed() => {
@@ -592,10 +593,11 @@ impl LocalPages {
             }
             if let Some(copy) = copy {
                 let head = page_head(header(headers, "host"));
-                let page = copy.1.clone();
+                if let Some(on_text) = self.load_next(turn, &url, &browser) {
+                    let _ = on_text.send(copy.1.clone());
+                }
                 self.open_saved(local, head, saved, &url, copy, &browser)
                     .await?;
-                self.load_next(turn, &url, &browser, page);
                 return Ok(None);
             }
         }
@@ -620,15 +622,12 @@ impl LocalPages {
         let bar = live_bar(&url, self.saved.is_some());
         let address = relay_address(&url);
         let head = page_head(header(headers, "host"));
-        if let Some(page) = self.next.get(&address, &browser) {
-            send_stored(local, head, &page, &bar).await?;
-            self.load_next(turn, &url, &browser, page.to_vec());
-            return Ok(None);
-        }
+        let early = self.next.get(&address, &browser);
         // A sealed server's own operator sees sizes, which would show who has been on a site before.
         let recent = (!route.is_sealed()).then_some(&self.recent);
         let site = url.host_str().unwrap_or("");
         let had = recent.map_or(Vec::new(), |recent| recent.of(site));
+        let had = with_early(early.as_ref(), had);
         let known = KnownPieces::of(&had);
         let output = Output::Browser {
             local,
@@ -636,16 +635,16 @@ impl LocalPages {
             bar,
             pictures: &self.pictures,
             seen: Vec::new(),
+            early,
+            on_text: self.load_next(turn, &url, &browser),
         };
         let mut page = PageWriter::new(output, known)?;
         let received = receive_page(&mut page, route, &address, &browser, GIVE_UP).await;
-        let seen = page.into_seen();
         if matches!(received, Ok(None)) {
-            let page = seen.iter().cloned().map(Some).collect();
-            self.load_next(turn, &url, &browser, page);
+            page.tell_text();
         }
         if let Some(recent) = recent {
-            recent.add(site, seen);
+            recent.add(site, page.into_seen());
         }
         Ok(received?.as_ref().map(|reply| match reply {
             ExpressReply::OpenOriginal { url: to } => {
@@ -667,17 +666,18 @@ impl LocalPages {
         }))
     }
 
-    /// Load what the reader may open next, if they chose that.
-    fn load_next(&self, turn: Turn, url: &Url, browser: &Browser, page: Vec<StoredPiece>) {
-        if let (Some(route), Some(saved)) = (&self.route, &self.saved) {
-            let reader = Reader {
-                route: route.clone(),
-                saved: saved.clone(),
-                recent: self.recent.clone(),
-                browser: browser.clone(),
-            };
-            self.next.load_after(turn, reader, relay_address(url), page);
-        }
+    /// Load what the reader may open next, if they chose that, once they have the text of the page
+    /// at `url`. The answer waits to be told that text.
+    fn load_next(&self, turn: Turn, url: &Url, browser: &Browser) -> Option<OnText> {
+        let reader = Reader {
+            route: self.route.clone()?,
+            saved: self.saved.clone()?,
+            recent: self.recent.clone(),
+            browser: browser.clone(),
+            picture_key: self.pictures.key()?,
+        };
+        let address = relay_address(url);
+        Some(self.next.load_after(turn, reader, address))
     }
 
     /// Show the saved copy at once. Then load what changed, and say under the page how that went.

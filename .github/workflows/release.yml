@@ -2,7 +2,8 @@ name: Release
 
 # Builds every download, writes one checksum file and publishes the release. Two things start it:
 # "Run workflow" on main with "Publish" ticked, which also creates the tag, or pushing a version tag.
-# A run without the tick, or a pull request that edits this file or its scripts, publishes nothing.
+# A run without the tick, or a pull request that edits this file, its scripts or the setup that all its
+# builds share, publishes nothing.
 on:
   push:
     tags: ["v*"]
@@ -11,6 +12,7 @@ on:
       - ".github/workflows/release.yml"
       - "scripts/version.sh"
       - "scripts/package-cli.sh"
+      - ".github/actions/rust/**"
   workflow_dispatch:
     inputs:
       publish:

@@ -17,6 +17,8 @@ pub(super) fn read_choices(is_ticked: impl Fn(&str) -> bool) -> PackChoices {
         sites: is_ticked("sites"),
         mobile_data: is_ticked("mobile_data"),
         next_pages: is_ticked("next_pages"),
+        // Only apps keep pages that did not open.
+        ..PackChoices::default()
     }
 }
 
@@ -70,8 +72,9 @@ pub(super) fn pack_section(status: &PackStatus, is_sealed: bool) -> String {
     let next = if is_sealed {
         String::new()
     } else {
-        let hint = "Up to 6 stories from the page you are on, so a tap opens them at once. The \
-            SkyMux server can read them, and they use more data.";
+        let hint =
+            "The words of up to 12 stories from the page you are on, so a tap shows them at \
+            once. The SkyMux server can read them, and they use more data.";
         let label = "Load the next pages while I read";
         format!(
             "<h2>While you read</h2>{}",

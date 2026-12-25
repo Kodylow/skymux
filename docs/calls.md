@@ -41,7 +41,7 @@ If the UDP port can't be reached, calls go straight out as if the relay had none
 
 ## It does not get around a block
 
-SkyMux sends the first packets of a call both ways, directly and through the relay. It uses the relay only once an answer has come directly, and each server that call apps meet at has to answer by itself. During the call it keeps asking directly every few seconds, and stops using the relay when the answers stay away. If the network blocks the call, it stays blocked, as without SkyMux. After you change networks, a call starts over directly.
+SkyMux sends the first packets of a call both ways, directly and through the relay. It uses the relay only once an answer has come directly, and each server that call apps meet at has to answer by itself. During the call it keeps asking directly every few seconds, and stops using the relay when the answers stay away. If the relay is silent too, the whole connection is gone, as in a tunnel. Then the call waits for the relay, because a meeting server knows it by the relay's address. If the network blocks the call, it stays blocked, as without SkyMux. After you change networks, a call starts over directly.
 
 This works with apps that begin calls the standard way (STUN), which covers calls in web browsers and many call apps. Calls of other apps, and games, always go straight out.
 

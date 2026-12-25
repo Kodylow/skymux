@@ -13,7 +13,7 @@ const NOT_FOUND_HTML: &str = include_str!("not_found.html");
 
 /// Pages that are the same for everyone, so browsers and proxies may keep them for a while.
 /// Answers about a payment or a pass must never be listed here.
-const PUBLIC_PAGES: &[&str] = &["/landing", "/pricing", "/privacy"];
+const PUBLIC_PAGES: &[&str] = &["/landing", "/race", "/pricing", "/privacy"];
 
 /// Long enough to save a trip while someone clicks around, short enough for a new version of
 /// the page to show up soon. `/` also answers health checks in JSON, hence `Vary: Accept`.
