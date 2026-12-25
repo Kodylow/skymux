@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use tokio_postgres::{Client, Config, NoTls};
 use tracing::warn;
 
-const DB_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const DB_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long sent data may go unacknowledged. Linux alone waits about 16 minutes.
 const UNACKNOWLEDGED: Duration = Duration::from_secs(10);
 /// How often an idle connection is tested, so that one that died is found before anyone needs it.
@@ -146,8 +146,12 @@ impl Database {
 
     /// Runs `work`, which asks something on the shared connection. If no answer comes in time, the
     /// next caller may get a new connection, because this one may have died without a word.
-    pub(crate) async fn in_time<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
-        let Ok(done) = tokio::time::timeout(DB_TIMEOUT, work).await else {
+    pub(crate) async fn in_time<T>(
+        &self,
+        limit: Duration,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let Ok(done) = tokio::time::timeout(limit, work).await else {
             self.give_up_on_old_connection();
             return Err(anyhow!("PostgreSQL did not answer in time"));
         };
@@ -214,7 +218,9 @@ mod tests {
     async fn ask_in_vain(db: &Database) {
         let client = db.shared().await.unwrap();
         tokio::time::pause();
-        let asked = db.in_time(async { Ok(client.batch_execute("SELECT 1").await?) });
+        let asked = db.in_time(DB_TIMEOUT, async {
+            Ok(client.batch_execute("SELECT 1").await?)
+        });
         assert!(asked.await.is_err());
         tokio::time::resume();
     }
@@ -267,7 +273,7 @@ mod tests {
         assert!((5..=12).contains(&during), "{during} connections");
 
         // After an answer, the next silence is again taken for a dead connection.
-        db.in_time(async { Ok(()) }).await.unwrap();
+        db.in_time(DB_TIMEOUT, async { Ok(()) }).await.unwrap();
         ask_in_vain(&db).await;
         db.shared().await.unwrap();
         ask_in_vain(&db).await;
