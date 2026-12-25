@@ -25,6 +25,9 @@ const PARALLEL: usize = 8;
 /// One person can hold only so many of those places. The holder of the relay's own token can take all.
 const PARALLEL_PER_PERSON: usize = 2;
 const DEADLINE: Duration = Duration::from_secs(4 * 60);
+/// A copy of a question can still be on its way when the device says that it is done. For this long it
+/// is not taken for a new one, which would cost money again.
+const REMEMBERED_FOR: Duration = Duration::from_secs(60);
 const DAY: u64 = 24 * 60 * 60;
 /// How much of a day's questions one person can ask: a quarter.
 const SHARE: u32 = 4;
@@ -33,6 +36,7 @@ const TOO_MANY: &str = "The SkyMux server has answered as many questions as it m
     Ask again tomorrow.";
 const TOO_MANY_OF_YOURS: &str = "You have asked as many questions as one person may in a day. \
     Ask again tomorrow.";
+const FORGOTTEN: &str = "This device has the answer already, or no longer wants one.";
 const TOO_LATE: &str = "Finding an answer took too long. Try a simpler question.";
 
 type AskId = [u8; 16];
@@ -182,6 +186,8 @@ fn ask(
             () = work => {}
             () = forgotten.notified() => {}
         }
+        done.send_replace(Some(failed(FORGOTTEN)));
+        tokio::time::sleep(REMEMBERED_FOR).await;
         self::desk().jobs.remove(&id);
     });
     Ok(reply)
