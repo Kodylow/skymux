@@ -44,7 +44,7 @@ jobs:
         run: (brew install xcodegen; echo $? > "$RUNNER_TEMP/xcodegen.status") >"$RUNNER_TEMP/xcodegen.log" 2>&1 &
       - uses: ./.github/actions/rust
         with:
-          cache-key: ios
+          cache-key: ios-measure
           targets: aarch64-apple-ios
       - name: Wait for XcodeGen
         run: |
