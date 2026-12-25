@@ -481,7 +481,7 @@ mod tests {
             }
         });
         let direct = Arc::new(DirectAccelerator::new().allow_loopback());
-        let traffic = Arc::new(AppTraffic::new(Some(pool), direct).relay_any_port());
+        let traffic = Arc::new(AppTraffic::new(Some(pool.clone()), direct).relay_any_port());
         let open = async || {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let app = TcpStream::connect(listener.local_addr().unwrap());
@@ -512,6 +512,9 @@ mod tests {
         );
         // Nobody waits for this one, so it continues when the relay is back.
         go_away.send(false).unwrap();
+        tokio::time::timeout(Duration::from_secs(20), pool.connected())
+            .await
+            .unwrap();
         let answered = tokio::time::timeout(Duration::from_secs(20), ask(&mut quiet)).await;
         assert_eq!(answered, Ok(4));
     }
