@@ -41,7 +41,7 @@ input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--e
 <nav aria-label="Main"><a href="/pricing">Pricing</a><a href="https://github.com/Kodylow/skymux" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg></a></nav></header>
 <main>
 <h1>Get Boost for your next flight</h1>
-<p class="lead muted">New sites start loading sooner. If one connection freezes, seven others carry on. Boost runs in the <a href="/">SkyMux app</a>.</p>
+<p class="lead muted">New sites start loading sooner. If one connection freezes, seven others carry on. Boost is in the <a href="/">SkyMux app</a>.</p>
 <div class="plans">
 <div class="plan"><h2>Flight Pass</h2><p class="price"><b id="p-flight_pass">$4.99</b> for 24 hours</p><p class="muted">Every flight in that time, on your phone and Mac. Starts when you pay, so try SkyMux free first and buy on board. Does not renew.</p><!--refund--><button class="btn main" data-tier="flight_pass">Buy Flight Pass</button></div>
 <div class="plan"><h2>Monthly</h2><p class="price"><b id="p-pro">$14.99</b> a month</p><p class="muted">Costs less than <span id="passes">4</span> Flight Passes. Renews until you cancel on this page.</p><button class="btn" data-tier="pro">Subscribe to Monthly</button></div>
@@ -75,9 +75,9 @@ const okCode = c => /^SKYMUX-?([0-9A-F]-?){32}$/i.test(c);
 const load = () => { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } };
 const save = c => { try { localStorage.setItem(KEY, c); } catch {} };
 const names = { flight_pass: 'Flight Pass', pro: 'Monthly pass' };
+const retry = ' Check the Wi‑Fi, then try again.';
 let code = load();
 
-// Plane Wi-Fi can hang for good.
 async function api(path, opts = {}) {
   const stop = new AbortController(), t = setTimeout(() => stop.abort(), 30000);
   try {
@@ -87,13 +87,14 @@ async function api(path, opts = {}) {
   finally { clearTimeout(t); }
 }
 function note(kind, text) {
-  $('note').className = 'msg ' + kind;
-  $('note').textContent = text;
-  $('note').hidden = false;
-  $('note').scrollIntoView({ block: 'nearest' });
+  const n = $('note');
+  n.className = 'msg ' + kind;
+  n.textContent = text;
+  n.hidden = false;
+  n.scrollIntoView({ block: 'nearest' });
 }
 
-// Stripe's prices. Buying doesn't wait for them.
+// Stripe's prices.
 api('plans').then(d => {
   if (!d.ok || !d.plans?.length) return;
   const by = {};
@@ -107,7 +108,7 @@ async function check(typed) {
   const d = await api('status', { headers: { 'X-SkyMux-Account': typed } });
   if (!d.ok) throw 0;
   const until = d.active_until_unix && new Date(d.active_until_unix * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-  return { active: d.active, until, monthly: d.active && d.plan_tier === 'pro', text: d.active ? `Your ${names[d.plan_tier] || 'pass'} is on until ${until}.` : until ? `This pass ended ${until}.` : 'No payment found for this code. Check each letter.' };
+  return { active: d.active, until, monthly: d.active && d.plan_tier === 'pro', text: d.active ? `Your ${names[d.plan_tier] || 'pass'} is on until ${until}${d.plan_tier === 'pro' ? ', then renews unless canceled' : ''}.` : until ? `This pass ended ${until}.` : 'No payment found for this code. Check each letter.' };
 }
 const openLink = c => /Android/.test(navigator.userAgent) ? 'skymux://activate?code=' + encodeURIComponent(c) : '';
 
@@ -131,7 +132,7 @@ for (const b of document.querySelectorAll('[data-tier]')) {
       location.href = d.url;
     } catch {
       reset();
-      note('bad', 'Checkout did not open. You were not charged. Check the Wi‑Fi, then try again.');
+      note('bad', 'Checkout did not open. You were not charged.' + retry);
     }
   };
 }
@@ -148,12 +149,12 @@ $('have').onsubmit = async e => {
   e.preventDefault();
   const typed = $('code').value.trim(), says = $('codeSays');
   $('cancel').hidden = true;
-  if (!okCode(typed)) { says.textContent = 'Enter the full code. It starts with SKYMUX-.'; return; }
-  says.textContent = 'Checking…';
-  try { await show(typed, true); } catch { says.textContent = 'Could not check the code. Check the Wi‑Fi, then try again.'; }
+  says.textContent = okCode(typed) ? 'Checking…' : 'Not a whole code. After SKYMUX- come 8 groups of 4, only 0 to 9 and A to F.';
+  says.scrollIntoView({ block: 'nearest' });
+  if (!okCode(typed)) return;
+  try { await show(typed, true); } catch { says.textContent = 'Could not check the code.' + retry; }
 };
 
-// The first tap only explains.
 function offerCancel(c, until) {
   const b = $('cancel'), says = $('codeSays');
   let sure = false;
@@ -175,7 +176,7 @@ function offerCancel(c, until) {
       says.textContent = `Subscription canceled. Boost works until ${until}.`;
       b.hidden = true;
     } catch (e) {
-      says.textContent = e === 404 ? 'There is no subscription on this code.' : 'The subscription was not canceled. Check the Wi‑Fi, then try again.';
+      says.textContent = e === 404 ? 'There is no subscription on this code.' : 'The subscription was not canceled.' + retry;
       b.textContent = 'Cancel subscription';
     } finally { b.removeAttribute('aria-busy'); }
   };
