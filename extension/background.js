@@ -20,6 +20,7 @@ const WRONG_GUESSES_ALLOWED = 4; // Pages in a row on one site where the guess w
 const REMEMBERED_PAGES = 300;
 
 const SLOW_MS = 200; // Round trip from which it is worth showing something before the real page is there.
+const PEEK_MS = 1000; // Long enough for one page without its pictures on a quick connection.
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const now = () => Date.now();
@@ -215,7 +216,25 @@ async function guess(port, urls) {
 }
 
 async function hover(port, url) {
-  if ((await allowed(siteOf(url))) && (await received()) !== null && ports.has(port)) load(port, url, false);
+  if (!(await allowed(siteOf(url))) || (await received()) === null) tell(port, { close: true });
+  else if (ports.has(port)) load(port, url, false);
+}
+
+/** Tells a page whether it may load what the reader points at without asking first. */
+async function describe(port) {
+  const ready = await allowed(siteOf(port.sender.url));
+  const skymux = await status();
+  const quick = skymux?.avg_rtt_ms < SLOW_MS && !skymux.extra_network?.on;
+  tell(port, { state: { ready: ready && skymux !== null, quick } });
+}
+
+/** Counts what a page fetched without its pictures cost. While a page loads, meter() does. */
+async function peeked() {
+  if (metering) return;
+  const before = await received();
+  await sleep(PEEK_MS);
+  const after = await received();
+  if (!metering && before !== null && after > before) count({ bytes: after - before });
 }
 
 /** A tab moved to a new page. Guesses still waiting there were wrong. */
@@ -233,11 +252,13 @@ chrome.runtime.onConnect.addListener((port) => {
   const { tab, url } = port.sender;
   port.onMessage.addListener(async (message) => {
     if (message.arrived) {
+      describe(port);
       await arrived(tab.id, withoutHash(url));
       updateScripts();
     }
     if (message.guess) guess(port, message.guess);
     if (message.hover) hover(port, message.hover);
+    if (message.peek) peeked();
     if (message.swapsPages) {
       tell(port, { close: true });
       changeSession(({ swaps }) => (swaps[siteOf(url)] = true));
