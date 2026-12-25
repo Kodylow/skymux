@@ -178,7 +178,7 @@ impl Ledger {
     /// Creates the tables if needed, which also proves that the database can be reached.
     pub(crate) async fn ensure_ready(&self) -> Result<()> {
         match &self.backend {
-            Backend::Postgres(pg) => pg.db.in_time(async { pg.reader().await.map(|_| ()) }).await,
+            Backend::Postgres(pg) => with_timeout(async { pg.reader().await.map(|_| ()) }).await,
             Backend::Memory(_) => Ok(()),
         }
     }

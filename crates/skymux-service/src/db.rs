@@ -4,6 +4,7 @@ use crate::public_tls;
 use anyhow::{anyhow, Context, Result};
 use std::future::Future;
 use std::ops::Deref;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -19,8 +20,10 @@ const UNACKNOWLEDGED: Duration = Duration::from_secs(10);
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
 /// A connection without answers is replaced only at this age. If the database itself is slow or
-/// stuck, a new connection doesn't help, and the server may keep every old one busy.
+/// stuck, a new connection doesn't help, and the server may keep every old one busy. So the age
+/// doubles, up to 16 minutes, for each replacement that didn't bring an answer either.
 const REPLACE_AFTER: Duration = Duration::from_secs(60);
+const MAX_DOUBLINGS: u32 = 4;
 
 /// The database named by `DATABASE_URL`, if the relay has one.
 pub(crate) fn url_from_env() -> Option<String> {
@@ -30,7 +33,6 @@ pub(crate) fn url_from_env() -> Option<String> {
         .filter(|url| !url.is_empty())
 }
 
-/// For work on a connection of its own. [`Database::in_time`] is for the shared one.
 pub(crate) async fn with_timeout<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
     tokio::time::timeout(DB_TIMEOUT, work)
         .await
@@ -40,13 +42,17 @@ pub(crate) async fn with_timeout<T>(work: impl Future<Output = Result<T>>) -> Re
 /// `url` with limits that notice a dead connection, except where it sets its own.
 fn config(url: &str) -> Result<Config> {
     let mut config: Config = url.parse().context("DATABASE_URL is not valid")?;
-    if !url.contains("tcp_user_timeout") {
+    // The parsed values also show names written with percent signs, and the text shows a 0.
+    if config.get_tcp_user_timeout().is_none() && !url.contains("tcp_user_timeout") {
         config.tcp_user_timeout(UNACKNOWLEDGED);
     }
-    if !url.contains("keepalives_idle") {
+    let default = Config::new();
+    if config.get_keepalives_idle() == default.get_keepalives_idle()
+        && !url.contains("keepalives_idle")
+    {
         config.keepalives_idle(KEEPALIVE_IDLE);
     }
-    if !url.contains("keepalives_interval") {
+    if config.get_keepalives_interval().is_none() && !url.contains("keepalives_interval") {
         config.keepalives_interval(KEEPALIVE_INTERVAL);
     }
     Ok(config)
@@ -77,6 +83,8 @@ pub(crate) struct Database {
     url: String,
     /// Connection for single statements, reopened when it drops or stops answering.
     shared: Mutex<Option<Arc<SharedClient>>>,
+    /// Connections replaced since the last answer.
+    replaced: AtomicU32,
 }
 
 impl Database {
@@ -84,6 +92,7 @@ impl Database {
         Self {
             url,
             shared: Mutex::new(None),
+            replaced: AtomicU32::new(0),
         }
     }
 
@@ -135,13 +144,16 @@ impl Database {
         Ok(client)
     }
 
-    /// Runs `work` on the shared connection. If no answer comes in time, the next caller may get a
-    /// new connection, because this one may have died without a word.
+    /// Runs `work`, which asks something on the shared connection. If no answer comes in time, the
+    /// next caller may get a new connection, because this one may have died without a word.
     pub(crate) async fn in_time<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
         let Ok(done) = tokio::time::timeout(DB_TIMEOUT, work).await else {
             self.give_up_on_old_connection();
             return Err(anyhow!("PostgreSQL did not answer in time"));
         };
+        if done.is_ok() {
+            self.replaced.store(0, Ordering::Relaxed);
+        }
         done
     }
 
@@ -151,10 +163,13 @@ impl Database {
         let Ok(mut slot) = self.shared.try_lock() else {
             return;
         };
+        let replaced = self.replaced.load(Ordering::Relaxed);
+        let patience = REPLACE_AFTER * 2_u32.pow(replaced.min(MAX_DOUBLINGS));
         if slot
             .as_ref()
-            .is_some_and(|c| c.opened.elapsed() >= REPLACE_AFTER)
+            .is_some_and(|c| c.opened.elapsed() >= patience)
         {
+            self.replaced.store(replaced + 1, Ordering::Relaxed);
             warn!("PostgreSQL stopped answering; the next query opens a new connection");
             *slot = None;
         }
@@ -164,7 +179,7 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -238,6 +253,27 @@ mod tests {
             .expect("the old connection stayed open");
     }
 
+    #[tokio::test]
+    async fn a_stuck_database_is_left_with_few_connections() {
+        let (db, opened, _) = silent_server().await;
+        // One minute each: a lock held for two hours.
+        for _ in 0..120 {
+            ask_in_vain(&db).await;
+            tokio::time::pause();
+            tokio::time::advance(REPLACE_AFTER - DB_TIMEOUT).await;
+            tokio::time::resume();
+        }
+        let during = opened.load(Ordering::Relaxed);
+        assert!((5..=12).contains(&during), "{during} connections");
+
+        // After an answer, the next silence is again taken for a dead connection.
+        db.in_time(async { Ok(()) }).await.unwrap();
+        ask_in_vain(&db).await;
+        db.shared().await.unwrap();
+        ask_in_vain(&db).await;
+        assert_eq!(opened.load(Ordering::Relaxed), during + 1);
+    }
+
     #[test]
     fn limits_in_the_url_win() {
         let ours = config("postgres://x@db/x").unwrap();
@@ -252,5 +288,15 @@ mod tests {
             theirs.get_keepalives_interval(),
             Some(Duration::from_secs(3))
         );
+
+        for other_form in [
+            "host=db user=x tcp_user_timeout = 7 keepalives_idle = '8'",
+            "postgres://x@db/x?tcp%5Fuser%5Ftimeout=7&keepalives%5Fidle=8",
+        ] {
+            let theirs = config(other_form).unwrap();
+            assert_eq!(theirs.get_tcp_user_timeout(), Some(&Duration::from_secs(7)));
+            assert_eq!(theirs.get_keepalives_idle(), Duration::from_secs(8));
+            assert_eq!(theirs.get_keepalives_interval(), Some(KEEPALIVE_INTERVAL));
+        }
     }
 }

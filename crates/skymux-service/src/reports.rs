@@ -6,7 +6,7 @@
 //! rate limiting and never stored.
 
 use crate::clock::now_unix_secs;
-use crate::db::{Database, SharedClient};
+use crate::db::{with_timeout, Database, SharedClient};
 use anyhow::{anyhow, Result};
 use ring::rand::SecureRandom;
 use serde_json::json;
@@ -198,9 +198,8 @@ impl ReportStore {
         let report_id = format!("BUG-{:08X}", u32::from_be_bytes(raw));
         match &self.backend {
             Backend::Postgres(pg) => {
-                pg.db
-                    .in_time(async {
-                        pg.client()
+                with_timeout(async {
+                    pg.client()
                         .await?
                         .execute(
                             "INSERT INTO public.problem_reports (report_id, received_at, payload)
@@ -208,9 +207,9 @@ impl ReportStore {
                             &[&report_id, &received_unix_secs, &payload.to_string()],
                         )
                         .await?;
-                        Ok(())
-                    })
-                    .await?;
+                    Ok(())
+                })
+                .await?;
             }
             Backend::Memory(reports) => reports.lock().await.push_front(StoredReport {
                 report_id: report_id.clone(),
@@ -230,21 +229,20 @@ impl ReportStore {
         let oldest = now_unix_secs() as i64 - MAX_AGE_SECS;
         match &self.backend {
             Backend::Postgres(pg) => {
-                pg.db
-                    .in_time(async {
-                        pg.client()
-                            .await?
-                            .execute(
-                                "DELETE FROM public.problem_reports
+                with_timeout(async {
+                    pg.client()
+                        .await?
+                        .execute(
+                            "DELETE FROM public.problem_reports
                              WHERE received_at < $1 OR seq <= (
                                  SELECT seq FROM public.problem_reports
                                  ORDER BY seq DESC OFFSET $2 LIMIT 1)",
-                                &[&oldest, &(MAX_STORED as i64)],
-                            )
-                            .await?;
-                        Ok(())
-                    })
-                    .await
+                            &[&oldest, &(MAX_STORED as i64)],
+                        )
+                        .await?;
+                    Ok(())
+                })
+                .await
             }
             Backend::Memory(reports) => {
                 let mut reports = reports.lock().await;
@@ -274,28 +272,27 @@ impl ReportStore {
     pub(crate) async fn list(&self, limit: usize) -> Result<Vec<StoredReport>> {
         match &self.backend {
             Backend::Postgres(pg) => {
-                pg.db
-                    .in_time(async {
-                        let rows = pg
-                            .client()
-                            .await?
-                            .query(
-                                "SELECT report_id, received_at, payload FROM public.problem_reports
+                with_timeout(async {
+                    let rows = pg
+                        .client()
+                        .await?
+                        .query(
+                            "SELECT report_id, received_at, payload FROM public.problem_reports
                              ORDER BY seq DESC LIMIT $1",
-                                &[&(limit as i64)],
-                            )
-                            .await?;
-                        rows.iter()
-                            .map(|row| {
-                                Ok(StoredReport {
-                                    report_id: row.get(0),
-                                    received_unix_secs: row.get(1),
-                                    payload: serde_json::from_str(row.get(2))?,
-                                })
+                            &[&(limit as i64)],
+                        )
+                        .await?;
+                    rows.iter()
+                        .map(|row| {
+                            Ok(StoredReport {
+                                report_id: row.get(0),
+                                received_unix_secs: row.get(1),
+                                payload: serde_json::from_str(row.get(2))?,
                             })
-                            .collect()
-                    })
-                    .await
+                        })
+                        .collect()
+                })
+                .await
             }
             Backend::Memory(reports) => {
                 Ok(reports.lock().await.iter().take(limit).cloned().collect())
@@ -311,19 +308,18 @@ impl ReportStore {
     pub(crate) async fn delete(&self, report_id: &str) -> Result<bool> {
         match &self.backend {
             Backend::Postgres(pg) => {
-                pg.db
-                    .in_time(async {
-                        let deleted = pg
-                            .client()
-                            .await?
-                            .execute(
-                                "DELETE FROM public.problem_reports WHERE report_id = $1",
-                                &[&report_id],
-                            )
-                            .await?;
-                        Ok(deleted > 0)
-                    })
-                    .await
+                with_timeout(async {
+                    let deleted = pg
+                        .client()
+                        .await?
+                        .execute(
+                            "DELETE FROM public.problem_reports WHERE report_id = $1",
+                            &[&report_id],
+                        )
+                        .await?;
+                    Ok(deleted > 0)
+                })
+                .await
             }
             Backend::Memory(reports) => {
                 let mut reports = reports.lock().await;

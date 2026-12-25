@@ -1,7 +1,7 @@
 //! Keeps what was learned over a restart, if there is a database.
 
 use super::coach::Coach;
-use crate::db::Database;
+use crate::db::{with_timeout, Database};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tokio::sync::OnceCell;
@@ -35,16 +35,15 @@ impl Store {
         let Some((db, schema)) = &self.0 else {
             return Ok(None);
         };
-        let row = db
-            .in_time(async {
-                let client = db.shared().await?;
-                schema
-                    .get_or_try_init(|| async { client.batch_execute(SCHEMA_SQL).await })
-                    .await?;
-                let sql = "SELECT state FROM public.learning WHERE id = 1";
-                Ok(client.query_opt(sql, &[]).await?)
-            })
-            .await?;
+        let row = with_timeout(async {
+            let client = db.shared().await?;
+            schema
+                .get_or_try_init(|| async { client.batch_execute(SCHEMA_SQL).await })
+                .await?;
+            let sql = "SELECT state FROM public.learning WHERE id = 1";
+            Ok(client.query_opt(sql, &[]).await?)
+        })
+        .await?;
         let Some(row) = row else { return Ok(None) };
         let saved: Saved = serde_json::from_str(row.get(0))?;
         if saved.protocol != protocol() {
@@ -61,7 +60,7 @@ impl Store {
             protocol: protocol(),
             coach: serde_json::to_value(coach)?,
         })?;
-        db.in_time(async {
+        with_timeout(async {
             db.shared()
                 .await?
                 .execute(
