@@ -55,7 +55,6 @@
             android:windowSoftInputMode="adjustResize" />
         <activity android:name=".screens.ConsentActivity" android:exported="false" />
         <activity android:name=".screens.DetailsActivity" android:exported="false" />
-        <activity android:name=".screens.FlightDayActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".screens.FixActivity" android:exported="false" />
         <activity android:name=".screens.PhoneTestActivity" android:exported="false" android:launchMode="singleTop" />
         <activity android:name=".screens.RecordActivity" android:exported="false" />

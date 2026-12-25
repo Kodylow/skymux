@@ -60,10 +60,6 @@ downloads are not faster there.
   form, and waits for Wi-Fi unless you allow mobile data. It needs Boost, and the server can read these
   pages.
 - Saved pages on Android open without turning SkyMux on.
-- **Get ready to fly, on Android.** Type your flight or airline and SkyMux says what Wi-Fi to expect,
-  with a link to the source. The same screen tests SkyMux on your phone, packs pages to read offline
-  and shows whether your pass is still good. It knows 37 airlines, and says so when it doesn't know
-  yours.
 - **A two-minute test for your phone.** In the Android app, Settings > Phone test checks that your
   browser, calls and other apps work through SkyMux, and that it copes with moving between Wi-Fi and
   mobile data and with waking up. It ends in a report that you can copy.
