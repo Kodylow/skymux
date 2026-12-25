@@ -611,7 +611,9 @@ not tunnels, to others.
 Request sizes, connection counts and the total time to send a request are bounded.
 Unauthenticated callers share the relay's connection cap, but only get what connected devices leave
 free. When a new connection finds none left, the oldest one that has not signed in ends, whether it
-is silent or a visitor reading a page.
+is silent or a visitor reading a page. A small machine takes at most one connection for each 128 KiB
+of its memory. At most 512 requests over 16 KiB are read or answered at once. The oldest one that is
+still arriving ends when another needs its place.
 When a device disappears, its streams stay open for 15 minutes so that it can continue them. After the
 first minute the relay keeps at most 4,096 streams, or a quarter of the files it may open if that is
 less, and 256 MiB of their data, over all devices. A person gets at most a quarter of both. Everyone

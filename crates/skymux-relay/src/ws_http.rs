@@ -7,7 +7,7 @@ use crate::config::{validate_auth_token, RelayConfig};
 use crate::device_token::DeviceTokens;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::OriginFetcher;
-use crate::http::{HttpRequest, HttpResponse};
+use crate::http::{HttpRequest, HttpResponse, LargeRequests};
 use crate::origin::EdgeUpstream;
 use crate::owner::Owner;
 use crate::pairing::PairingCodeStore;
@@ -102,6 +102,7 @@ struct WsRelay {
     ports_header: Option<HeaderValue>,
     /// Lets people read on the website, if the operator turned that on.
     visitors: Option<Visitors>,
+    large_requests: LargeRequests,
 }
 
 /// A device's connection that was let in.
@@ -162,6 +163,7 @@ pub async fn run_ws_relay(
     let relay = Arc::new(WsRelay {
         app,
         visitors,
+        large_requests: LargeRequests::default(),
         device_tokens: DeviceTokens::from_env(&auth_token),
         auth_token,
         auth_limiter: IpAuthRateLimiter::from_config(&config),
@@ -230,7 +232,8 @@ impl WsRelay {
         if let Some((token, early)) = tunnel_token {
             return self.open_tunnel(tcp, peer, peer_ip, token, early).await;
         }
-        let request = HttpRequest::read(&mut tcp, peer_ip).await;
+        let request = HttpRequest::read(&mut tcp, peer_ip, &self.large_requests).await;
+        let (request, place) = request.unzip();
         if let (Some(request), Some(visitors)) = (&request, &self.visitors) {
             if Visitors::is_for_us(&request.path) {
                 if let Err(e) = visitors.serve(&mut tcp, request).await {
@@ -250,6 +253,7 @@ impl WsRelay {
                 HttpResponse::error("400 Bad Request", "Malformed HTTP request"),
             ),
         };
+        drop(place);
         answer.write(&mut tcp, is_head).await;
         None
     }
