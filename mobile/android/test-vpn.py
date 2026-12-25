@@ -401,7 +401,11 @@ def mobile_data_helps_only_while_it_may(_):
         wait_for("the count starts", 10, lambda: mobile_data_used() is not None)
         screenshot("mobile-data")
         wait_for("mobile data carries a part", 120, used_some)
-        shell("cmd connectivity airplane-mode enable; svc wifi enable")
+        # Flight mode turns Wi-Fi off a moment later. Turned on before that, it would stay off.
+        shell("cmd connectivity airplane-mode enable")
+        wait_for("flight mode turns Wi-Fi off", 20, lambda: "Wifi is disabled" in shell("cmd wifi status"))
+        shell("svc wifi enable")
+        wait_for("Wi-Fi is back in flight mode", 60, loads)
         # The app reads the count every 15 seconds.
         time.sleep(20)
         before = used()
