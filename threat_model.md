@@ -593,7 +593,8 @@ carrier as while connected.
   be triggered. On slow connections it asks for up to 36 pages from each page read, and on
   quick ones for up to 20 that the pointer rested on for 65 ms. It leaves both out
   where someone seems to be signed in, since opening a page may mark something as read there, and for
-  addresses of messages and the like. It can't tell on sites that hide signing out in a menu. Nothing is
+  addresses of messages and the like. It can't tell on sites that hide signing out in a menu, or
+  until a script has added it. Nothing is
   loaded early from IP addresses and local names, where a plain request often does something.
 - The mTLS relay does not slow down failed handshakes, because that would lock out everyone at the
   same address. Each address can have 32 unfinished ones, and a newer one ends the oldest. A
