@@ -332,6 +332,12 @@ async fn announce_relay(
 async fn announce_on(args: &ConnectArgs, pool: &CarrierPool, at: &str) -> Infallible {
     let delay = pool.avg_rtt_ms().await;
     println!("SkyMux is on, through {at} ({delay:.0} ms delay).");
+    if !args.always_relay {
+        println!(
+            "Sites that are closer than the relay open directly and see this device's own address. \
+             To prevent that, add --always-relay."
+        );
+    }
     if !args.without_relay.is_empty() {
         println!("Without the relay, so they see this device's own address:");
         for site in &args.without_relay {

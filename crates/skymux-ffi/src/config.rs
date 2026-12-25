@@ -48,6 +48,8 @@ pub(crate) struct FfiConfig {
     #[serde(default)]
     pub(crate) direct_sites: Vec<String>,
     #[serde(default)]
+    pub(crate) always_relay: bool,
+    #[serde(default)]
     pub(crate) saved_pages_dir: Option<PathBuf>,
     #[serde(default)]
     pub(crate) lesson_file: Option<PathBuf>,
@@ -207,6 +209,7 @@ impl FfiConfig {
                 .into_iter()
                 .filter(|site| site_of(site).is_ok())
                 .collect(),
+            always_relay: self.always_relay,
             saved_pages: self.saved_pages(),
             learning: LearningConfig {
                 file: self.lesson_file.take(),
@@ -317,6 +320,16 @@ mod tests {
         let cfg = r#"{"relay": "wss://relay.example.com/ws", "spki_pin_sha256": "sha256/x"}"#;
         let err = parse_start_plan(cfg).err().expect("unknown key must fail");
         assert!(err.to_string().contains("spki_pin_sha256"), "got: {err}");
+    }
+
+    #[test]
+    fn an_app_can_keep_nearby_sites_on_the_relay() {
+        let always_relay = |more: &str| {
+            let cfg = format!(r#"{{"relay": "wss://relay.example.com/ws"{more}}}"#);
+            parse_start_plan(&cfg).unwrap().listen.always_relay
+        };
+        assert!(!always_relay(""));
+        assert!(always_relay(r#", "always_relay": true"#));
     }
 
     #[test]

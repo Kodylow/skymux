@@ -27,10 +27,15 @@ extern "C" {
  *   "http_listen": "127.0.0.1:8080",
  *   "accel_listen": "127.0.0.1:8081",
  *   "direct_sites": ["example.com"],   optional, see skymux_set_direct_sites()
+ *   "always_relay": false,
  *   "saved_pages_dir": "/path/to/a/private/folder",
  *   "lesson_file": "/path/to/a/private/file",
  *   "share_learning": false
  * }
+ *
+ * always_relay is optional. By default, sites that are closer than the relay are opened directly.
+ * They see this device's own address, and the network can see which sites are opened. true sends them
+ * through the relay too. While no relay answers, sites are opened directly either way.
  *
  * saved_pages_dir is optional. With it, http://<http_listen>/page?url=... opens a page saved there
  * at once, with or without a relay or a connection.

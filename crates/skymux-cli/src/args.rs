@@ -240,6 +240,10 @@ pub(crate) struct ConnectArgs {
     /// sees this device's own address. Repeat it for more sites
     #[arg(long, value_name = "SITE", conflicts_with = "direct", value_parser = skymux_client::site_of)]
     pub(crate) without_relay: Vec<String>,
+    /// Use the relay for sites close to you too. Otherwise SkyMux opens those directly, which is
+    /// faster: they see this device's own address, and the Wi-Fi can see which sites you open
+    #[arg(long, conflicts_with = "direct")]
+    pub(crate) always_relay: bool,
     /// Address for the SOCKS5 proxy
     #[arg(long, default_value = "127.0.0.1:1080")]
     pub(crate) socks_listen: String,

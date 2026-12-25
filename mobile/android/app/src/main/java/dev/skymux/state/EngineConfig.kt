@@ -28,6 +28,7 @@ internal object EngineConfig {
             put("accel_listen", "127.0.0.1:8081")
         }
         put("direct_sites", DirectSites(context).toJson())
+        put("always_relay", AppPrefs(context).alwaysBoost)
         put("saved_pages_dir", SkyMuxBridge.savedPagesDir(context))
         put("lesson_file", SkyMuxBridge.lessonFile(context))
         put("share_learning", AppPrefs(context).shareLearning == true)
