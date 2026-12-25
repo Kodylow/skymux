@@ -362,14 +362,26 @@ async fn a_busy_site_is_worth_another_try_when_nobody_waits() {
     let url = format!("http://{}/", site.local_addr().unwrap());
     tokio::spawn(async move {
         while let Ok((mut sock, _)) = site.accept().await {
-            let _ = sock.read(&mut [0; 1024]).await;
-            let head = "HTTP/1.1 429 Too Many Requests\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n";
+            let mut request = [0; 1024];
+            let n = sock.read(&mut request).await.unwrap_or(0);
+            let status = if request[..n].starts_with(b"GET /search ") {
+                "202 Accepted"
+            } else {
+                "429 Too Many Requests"
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n"
+            );
             let _ = sock.write_all(head.as_bytes()).await;
         }
     });
     let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
-    for (sid, is_for_later, expected) in [(1, false, "original"), (3, true, "too busy")] {
-        let mut frame = express_request(sid, 220 + sid as u8, &url, 0);
+    for (sid, path, is_for_later, expected) in [
+        (1, "", false, "original"),
+        (3, "", true, "too busy"),
+        (5, "search", true, "too busy"),
+    ] {
+        let mut frame = express_request(sid, 220 + sid as u8, &format!("{url}{path}"), 0);
         let mut request: ExpressRequest = serde_json::from_slice(&frame.payload).unwrap();
         request.is_for_later = is_for_later;
         frame.payload = serde_json::to_vec(&request).unwrap().into();

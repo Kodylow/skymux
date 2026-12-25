@@ -214,8 +214,9 @@ pub(super) async fn load_text(
     let original = ExpressReply::OpenOriginal {
         url: url.to_string(),
     };
-    // The address itself is fine, so a page that is wanted later is worth another try.
-    if matches!(resp.status, 429 | 500..=599) && !abilities.has_reader {
+    // The address itself is fine, so a page that is wanted later is worth another try. DuckDuckGo says
+    // 202 when it has had too many searches.
+    if matches!(resp.status, 202 | 429 | 500..=599) && !abilities.has_reader {
         debug!("a site turned a page down for now: {}", resp.status);
         return Err(failed("The site is too busy. Try again in a minute."));
     }

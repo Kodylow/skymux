@@ -145,7 +145,13 @@ def a_page_waits_for_wifi_and_opens_from_its_notification():
     assert not notification()
 
 
-def a_search_loads_over_mobile_data_with_a_yes():
+def a_search_loads_over_mobile_data_with_a_yes(relay_log):
+    def turned_down():
+        """DuckDuckGo may refuse GitHub's machines. Then the app keeps the search for another try."""
+        kept = json.loads(shell(f"cat $(find /data/data/{APP} -name pack.json)") or "{}").get("later", [])
+        if "turned a page down for now: 202" in relay_log.read_text(errors="replace"):
+            return next((page for page in kept if page["tries"] and not page["problem"]), None)
+
     go_offline()
     keep("wright brothers airplane")
     tap("kept_mobile_switch")
@@ -153,7 +159,7 @@ def a_search_loads_over_mobile_data_with_a_yes():
     screenshot("search-kept")
     leave_the_app()
     networks("data")
-    print("   ", wait_for("the notification after mobile data was turned on", 90, notification))
+    print("   ", wait_for("an answer after mobile data was turned on", 90, lambda: notification() or turned_down()))
     open_screen("SavedPagesActivity")
     time.sleep(3)
     screenshot("list")
@@ -263,7 +269,7 @@ def main():
             failed = False
             for check, args in (
                 (a_page_waits_for_wifi_and_opens_from_its_notification, ()),
-                (a_search_loads_over_mobile_data_with_a_yes, ()),
+                (a_search_loads_over_mobile_data_with_a_yes, (relay_log,)),
                 (someone_who_waits_sees_the_page_itself, ()),
                 (it_works_while_skymux_is_on, (link,)),
                 (the_next_stories_load_only_on_wifi_and_with_a_yes, (relay_log,)),

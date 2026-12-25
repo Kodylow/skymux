@@ -128,9 +128,10 @@ pub(super) fn add_keyframes(css: &str, out: &mut String) {
 /// The names of the cascade layers in `css`, as they are first written.
 fn layers(css: &str) -> Vec<&str> {
     let mut found = Vec::new();
+    let mut seen = HashSet::new();
     for part in css.split("@layer").skip(1) {
         let name = part.split('{').next().unwrap_or("").trim();
-        if !found.contains(&name) {
+        if seen.insert(name) {
             found.push(name);
         }
     }
