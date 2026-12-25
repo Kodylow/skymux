@@ -291,9 +291,9 @@ class CredentialStoreTest {
     @Test
     fun pairingConfig_isWssDetectsSchemeCaseInsensitively() {
         val dir = tempFolder.newFolder("pki-wss")
-        val wss = PairingConfig("wss://relay.example.com/ws", "relay.example.com", "tok", dir, false)
-        val upperWss = PairingConfig("WSS://relay.example.com/ws", "relay.example.com", "tok", dir, false)
-        val mtls = PairingConfig("relay.example.com:4433", "relay.example.com", null, dir, false)
+        val wss = PairingConfig("wss://relay.example.com/ws", "relay.example.com", "tok", dir)
+        val upperWss = PairingConfig("WSS://relay.example.com/ws", "relay.example.com", "tok", dir)
+        val mtls = PairingConfig("relay.example.com:4433", "relay.example.com", null, dir)
 
         assertTrue(wss.isWss)
         assertTrue(upperWss.isWss)
@@ -317,17 +317,17 @@ class CredentialStoreTest {
         val dir = tempFolder.newFolder("pki-invalid-wss")
         assertThrowsIllegalArgument("Expected rejection for missing authToken") {
             CredentialStore.validateForVpnStart(
-                PairingConfig("wss://relay.example.com/ws", "relay.example.com", null, dir, false)
+                PairingConfig("wss://relay.example.com/ws", "relay.example.com", null, dir)
             )
         }
         assertThrowsIllegalArgument("Expected rejection for blank authToken") {
             CredentialStore.validateForVpnStart(
-                PairingConfig("wss://relay.example.com/ws", "relay.example.com", "   ", dir, false)
+                PairingConfig("wss://relay.example.com/ws", "relay.example.com", "   ", dir)
             )
         }
         assertThrowsIllegalArgument("Expected rejection for plaintext ws://") {
             CredentialStore.validateForVpnStart(
-                PairingConfig("ws://relay.example.com/ws", "relay.example.com", "tok", dir, false)
+                PairingConfig("ws://relay.example.com/ws", "relay.example.com", "tok", dir)
             )
         }
     }
@@ -335,7 +335,7 @@ class CredentialStoreTest {
     @Test
     fun validateForVpnStart_rejectsMtlsWhenRequiredPkiFilesMissingOrEmpty() {
         val dir = tempFolder.newFolder("pki-missing")
-        val config = PairingConfig("relay.example.com:4433", "relay.example.com", null, dir, false)
+        val config = PairingConfig("relay.example.com:4433", "relay.example.com", null, dir)
 
         // All files missing -> fails on CA cert
         assertThrowsIllegalArgument("Expected rejection when ca.crt is missing") {
