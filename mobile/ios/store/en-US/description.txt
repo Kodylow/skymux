@@ -14,7 +14,7 @@ Run a speed check on the Wi-Fi you are using and compare the results with and wi
 HOW SKYMUX USES THE VPN SETTING
 SkyMux adds a VPN configuration to pass your apps' web traffic through SkyMux on your iPhone.
 • With Boost off, SkyMux connects straight to each site. It does not hide your IP address or add encryption.
-• With Boost on, traffic travels to your server over an encrypted connection. The server can see which sites you connect to and how much data moves, but it cannot read pages that use HTTPS, unless you open one in Express.
+• With Boost on, traffic travels to your server over an encrypted connection. Sites closer to you than your server open directly, so sites may see your own IP address. You can turn that off in Settings. The server can see which sites you connect to and how much data moves, but it cannot read pages that use HTTPS, unless you open one in Express.
 • SkyMux has no ads and needs no account.
 
 SkyMux cannot make a plane's internet connection itself faster, and results depend on the airline and the route. You still need to sign in to the airline's Wi-Fi first.

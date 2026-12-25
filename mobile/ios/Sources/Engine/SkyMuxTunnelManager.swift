@@ -118,7 +118,8 @@ public enum SkyMuxProviderConfigurationBuilder {
             "relay": relay,
             "server_name": serverName,
             "pki_dir": config.pkiDir,
-            "edge_enabled": config.edgeEnabled
+            "edge_enabled": config.edgeEnabled,
+            SkyMuxCredentialStore.keyAlwaysRelay: config.alwaysRelay
         ]
 
         if let appGroup = appGroupIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),

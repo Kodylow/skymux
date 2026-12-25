@@ -37,7 +37,7 @@ final class Helper {
     }
 
     /// Returns false when the helper is missing or could not be launched.
-    func start(server: String?, secret: String?, fastNames: Bool) async -> Bool {
+    func start(server: String?, secret: String?, fastNames: Bool, alwaysRelay: Bool) async -> Bool {
         await stop()
         guard let executable = Self.executable else {
             lastError = "The skymux command was not found inside the app."
@@ -47,7 +47,9 @@ final class Helper {
 
         let process = Process()
         process.executableURL = executable
-        process.arguments = HelperLaunch.arguments(server: server, ports: ports, fastNames: fastNames)
+        process.arguments = HelperLaunch.arguments(
+            server: server, ports: ports, fastNames: fastNames, alwaysRelay: alwaysRelay
+        )
         process.environment = Self.environment(secret: secret)
         process.standardOutput = FileHandle.nullDevice
         let errors = Pipe()

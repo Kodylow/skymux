@@ -16,7 +16,7 @@ command-line options, the relay protocol or the C interface; a patch version won
   **This shows more to others:** those sites see your own internet address instead of the relay's, and
   the Wi-Fi's owner can see which sites you open, as without SkyMux. To send everything through the
   relay, start with `skymux connect --always-relay` or turn on **Use Boost for nearby sites too** in
-  Android's settings. The Mac and iPhone apps have no such setting yet.
+  the app's settings, under Advanced on Mac and iPhone.
   [How it works](docs/how-it-works.md#sites-closer-than-the-relay).
 
 ## [0.9.0] - 2026-12-24

@@ -93,6 +93,12 @@ final class AppModel: ObservableObject {
         didSet { defaults.set(fastNames, forKey: Key.fastNames) }
     }
 
+    /// With Boost, send sites that are closer than the server through it too. Used the next time
+    /// SkyMux starts.
+    @Published var alwaysRelay: Bool {
+        didSet { defaults.set(alwaysRelay, forKey: Key.alwaysRelay) }
+    }
+
     /// Whether to say so when the Mac joins plane Wi-Fi.
     @Published var offersOnFlights: Bool {
         didSet { defaults.set(offersOnFlights, forKey: Key.offersOnFlights) }
@@ -129,6 +135,7 @@ final class AppModel: ObservableObject {
         static let hasWorked = "hasWorked"
         static let managesNetworkSettings = "managesNetworkSettings"
         static let fastNames = "fastNames"
+        static let alwaysRelay = "alwaysRelay"
         static let welcomed = "welcomed"
         static let askedToShare = "askedToShare"
     }
@@ -143,6 +150,7 @@ final class AppModel: ObservableObject {
         self.defaults = defaults
         managesNetworkSettings = defaults.object(forKey: Key.managesNetworkSettings) as? Bool ?? true
         fastNames = defaults.bool(forKey: Key.fastNames)
+        alwaysRelay = defaults.bool(forKey: Key.alwaysRelay)
         offersOnFlights = defaults.object(forKey: Key.offersOnFlights) as? Bool ?? true
         boostServer = Self.decode(defaults.data(forKey: Key.server))
         previousServer = Self.decode(defaults.data(forKey: Key.previousServer))
@@ -262,7 +270,9 @@ final class AppModel: ObservableObject {
             guard session.isActive, session.boost == boost else { return }
             let server = boost ? boostServer : nil
             let secret = server.flatMap { secrets.read($0.secret) }
-            guard await helper.start(server: server?.url, secret: secret, fastNames: fastNames) else {
+            guard await helper.start(
+                server: server?.url, secret: secret, fastNames: fastNames, alwaysRelay: alwaysRelay
+            ) else {
                 send { session, _ in session.helperMissing() }
                 return
             }
