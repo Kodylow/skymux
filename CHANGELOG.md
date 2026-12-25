@@ -35,6 +35,7 @@ downloads are not faster there.
 - SkyMux listens only on the device it runs on. The dashboard is now a small status page, and sharing
   a computer's SkyMux with other devices is gone, along with its passwords, tokens and certificates.
 - The speed check is gone. Fix slow internet compares pages with and without SkyMux, and finds the cause.
+- `skymux doctor` is now part of `skymux fix`. `skymux fix --setup-only` checks just that part.
 - Edge mode is gone, with `--accel-listen`. `--allow-edge-tls` is now `--allow-all-ports`, because it
   only lifts the port limit, remembers site addresses for a minute and logs addresses.
 - Relays no longer connect to port 25, which is for sending mail between servers.
@@ -404,7 +405,6 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 
 **Computers and scripts**
 
-- `skymux doctor` needs no options, and gives a fix for each problem it finds.
 - `skymux keygen` moves old certificates aside instead of overwriting them.
 - The status that apps and scripts read has the same fields in both modes, plus `mode`.
 - The simulator, benchmarks and security checks are no longer in the `skymux` command. Build

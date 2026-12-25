@@ -1,7 +1,7 @@
 //! Pure-Rust Automated Adversarial Security Judge for SkyMux (19 checks):
 //!  1. mTLS enforcement: client with untrusted CA is rejected by relay.
 //!  2. Default-deny SSRF/egress policy: relay without --allow-loopback rejects 127.0.0.1.
-//!  3. `skymux doctor` checks certificates, RTT and the OS congestion controller.
+//!  3. `skymux fix --setup-only` checks certificates, RTT and the OS congestion controller.
 //!  4. End-to-end TLS verification (`curl --cacert`) over SOCKS5 & HTTP CONNECT.
 //!  5. Live JSON telemetry `/status` returns live pool metrics.
 //!  6. Mixed-DNS, NAT64, IPv4-mapped IPv6, CGNAT, and metadata SSRF egress guard.

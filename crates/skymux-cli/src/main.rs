@@ -1,7 +1,6 @@
 mod args;
 mod config;
 mod connect;
-mod doctor;
 mod fix;
 mod listen_error;
 mod macos_proxy;
@@ -12,6 +11,7 @@ mod relay_http;
 mod run;
 mod saved;
 mod secret;
+mod setup;
 mod whole_mac;
 
 use anyhow::{anyhow, Context, Result};
@@ -201,7 +201,6 @@ async fn run(cmd: Cmd) -> Result<()> {
             );
         }
         Cmd::Relay(args) => run_relay_command(&args).await?,
-        Cmd::Doctor(args) => doctor::run_doctor(&args).await?,
         Cmd::MacosProxy { action } => {
             handle_macos_proxy(action)?;
         }

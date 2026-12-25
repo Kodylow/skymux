@@ -53,7 +53,7 @@ fn printed_and_scripted_command_lines_keep_parsing() {
         "skymux pair --relay https://relay.example.com --auth-token-file relay-token",
         "skymux pair --relay http://127.0.0.1:8000 --address 203.0.113.7",
         "skymux pair --bundle --relay r.example:443 --server-name r.example --pki-dir pki --out pair.json",
-        "skymux doctor --relay r.example:443 --server-name r.example --ca-cert a --cert b --key c",
+        "skymux fix --setup-only --relay r.example:443 --server-name r.example --ca-cert a --cert b --key c",
     ] {
         let parsed = Cli::try_parse_from(line.split(' '));
         assert!(parsed.is_ok(), "{line}: {}", parsed.err().unwrap());
@@ -62,7 +62,7 @@ fn printed_and_scripted_command_lines_keep_parsing() {
 
 #[test]
 fn half_a_set_of_certificates_is_refused() {
-    for cmd in ["connect", "relay", "doctor"] {
+    for cmd in ["connect", "relay", "fix"] {
         let line = ["skymux", cmd, "--ca-cert", "ca.crt", "--cert", "x.crt"];
         assert!(Cli::try_parse_from(line).is_err(), "{cmd}");
     }

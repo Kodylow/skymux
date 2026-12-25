@@ -4,7 +4,7 @@
 
 Turn SkyMux and other VPNs off, then run `skymux fix`. Add the address of a website if only that one is slow. It takes about half a minute, longer on a slow connection, and up to 60 MB of data.
 
-It names the slowest part first and says what you can do about it. Then it turns on the SkyMux feature that fits, opens a test page three times with and without it, and shows both times. Nothing stays on afterwards. To try Boost, first [connect a relay](self-hosting.md) with `skymux connect`.
+If SkyMux itself is set up wrong, it says so first. Then it names the slowest part and says what you can do about it. Then it turns on the SkyMux feature that fits, opens a test page three times with and without it, and shows both times. Nothing stays on afterwards. To try Boost, first [connect a relay](self-hosting.md) with `skymux connect`.
 
 Change one thing, such as your place in the room, and run it again within two hours to see both results.
 
@@ -43,7 +43,7 @@ If people are blocked by someone else's mistakes, the relay is counting everyone
 | `Permission denied` when a relay starts | The user running it cannot read `relay.key`, or port 443 needs `sudo` |
 | `… is open to other devices` | Use an address that starts with `127.0.0.1`. SkyMux serves only the device it runs on |
 
-In a terminal, `skymux connect` stops and says so if the relay refuses the token. Run `skymux doctor` to check each step.
+In a terminal, `skymux connect` stops and says so if the relay refuses the token. Run `skymux fix --setup-only` to check each step.
 
 ## An app is not faster
 

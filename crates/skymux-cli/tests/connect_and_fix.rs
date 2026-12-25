@@ -200,12 +200,20 @@ fn a_wrong_token_stops_with_one_line_that_says_what_to_do() {
 }
 
 #[test]
-fn doctor_reports_the_relay_and_token_as_json() {
-    let home = Home::new("doctor");
+fn fix_reports_the_relay_and_token_as_json() {
+    let home = Home::new("setup");
     let (_relay, addr) = start_relay(&home);
     let relay = format!("http://{addr}");
     for (token, expected) in [(TOKEN, "ok"), ("wrong", "problem")] {
-        let out = home.output(&["doctor", "--json", "--relay", &relay, "--auth-token", token]);
+        let out = home.output(&[
+            "fix",
+            "--setup-only",
+            "--json",
+            "--relay",
+            &relay,
+            "--auth-token",
+            token,
+        ]);
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         let outcome = |name: &str| {
             let checks = report["checks"].as_array().unwrap();

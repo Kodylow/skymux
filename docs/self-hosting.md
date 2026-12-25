@@ -105,7 +105,7 @@ The code gives the device your relay's token. To remove a device later, change t
 ./target/release/skymux connect 482-917 --relay https://relay.example.com
 ```
 
-If something doesn't work, run `skymux doctor` on that computer.
+If something doesn't work, run `skymux fix` on that computer.
 
 ## Use certificates instead of a token
 
@@ -122,7 +122,7 @@ Copy only `ca.crt`, `client.crt` and `client.key` to the laptop. Anyone with `ca
 
 ```bash
 # On the laptop: check the connection, then start
-./target/release/skymux doctor --relay relay.example.com:443 \
+./target/release/skymux fix --setup-only --relay relay.example.com:443 \
   --server-name relay.example.com \
   --ca-cert ./pki/ca.crt --cert ./pki/client.crt --key ./pki/client.key
 

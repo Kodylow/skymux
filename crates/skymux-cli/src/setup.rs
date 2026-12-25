@@ -1,12 +1,12 @@
-//! `skymux doctor`: checks each step between this computer and a working SkyMux, in order.
+//! The first part of `skymux fix`: checks each step between this computer and a working SkyMux.
 
-use crate::args::DoctorArgs;
+use crate::args::FixArgs;
 use crate::listen_error::{running_status, DEFAULT_CONTROL_LISTEN};
 use crate::relay_http::{
     check_token, is_relay_health, send, validate_token, HttpError, RelayUrl, TokenVerdict,
 };
 use crate::saved;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result};
 use rustls_pki_types::ServerName;
 use serde::Serialize;
 use skymux_net::{build_client_tls_config, parse_server_name, tune_tcp_stream};
@@ -19,9 +19,6 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
-/// Answers 204 with no body, so anything else means the network stepped in.
-const PORTAL_CHECK_HOST: &str = "http://connectivitycheck.gstatic.com";
-const PORTAL_CHECK_PATH: &str = "/generate_204";
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 const RELAY: &str = "Relay";
 
@@ -81,7 +78,7 @@ enum Target {
     },
 }
 
-fn choose_target(args: &DoctorArgs) -> Result<Target> {
+fn choose_target(args: &FixArgs) -> Result<Target> {
     if let Some(certs) = args.certs.get() {
         return Ok(Target::Certs {
             relay: args
@@ -108,31 +105,33 @@ fn choose_target(args: &DoctorArgs) -> Result<Target> {
     Ok(Target::Token(url, token))
 }
 
-/// Runs every check and prints the results. Fails if any check found a problem.
-pub(crate) async fn run_doctor(args: &DoctorArgs) -> Result<()> {
-    let target = choose_target(args)?;
-    let json = args.json;
+/// Every step that was checked, in order.
+#[derive(Debug, Serialize)]
+pub(crate) struct Setup {
+    pub(crate) ok: bool,
+    checks: Vec<Check>,
+}
 
-    // Independent, and each can take seconds on a satellite link.
-    let (internet, relay, local) = tokio::join!(
-        check_internet(PORTAL_CHECK_HOST),
-        check_relay(target),
-        check_this_computer()
-    );
-    let checks: Vec<Check> = std::iter::once(internet)
-        .chain(relay)
-        .chain(local)
-        .collect();
-    let problems = checks
-        .iter()
-        .filter(|c| c.outcome == Outcome::Problem)
-        .count();
+impl Setup {
+    pub(crate) async fn check(args: &FixArgs) -> Result<Self> {
+        let target = choose_target(args)?;
+        // Independent, and each can take seconds on a satellite link.
+        let (relay, local) = tokio::join!(check_relay(target), check_this_computer());
+        let checks: Vec<Check> = relay.into_iter().chain(local).collect();
+        let ok = checks.iter().all(|c| c.outcome != Outcome::Problem);
+        Ok(Self { ok, checks })
+    }
 
-    if json {
-        let report = serde_json::json!({ "ok": problems == 0, "checks": checks });
-        println!("{}", serde_json::to_string_pretty(&report)?);
-    } else {
-        for c in &checks {
+    pub(crate) fn print(&self) {
+        self.print_those(|_| true);
+    }
+
+    pub(crate) fn print_problems(&self) {
+        self.print_those(|c| c.outcome == Outcome::Problem);
+    }
+
+    fn print_those(&self, wanted: impl Fn(&Check) -> bool) {
+        for c in self.checks.iter().filter(|c| wanted(c)) {
             let mark = match c.outcome {
                 Outcome::Ok => "✓",
                 Outcome::Note => "•",
@@ -143,40 +142,6 @@ pub(crate) async fn run_doctor(args: &DoctorArgs) -> Result<()> {
                 println!("  {:<14} → {fix}", "");
             }
         }
-        println!();
-    }
-    match problems {
-        0 => {
-            if !json {
-                println!("No problems found.");
-            }
-            Ok(())
-        }
-        1 => Err(anyhow!("found 1 problem")),
-        n => Err(anyhow!("found {n} problems")),
-    }
-}
-
-async fn check_internet(probe: &str) -> Check {
-    const NAME: &str = "Internet";
-    let Ok(url) = RelayUrl::parse(probe) else {
-        return Check::note(NAME, "not checked");
-    };
-    match send(&url, "GET", PORTAL_CHECK_PATH, &[], "").await {
-        Ok(r) if r.status == 204 => Check::ok(NAME, "working"),
-        Ok(_) => Check::problem(
-            NAME,
-            "this network answers with its own page",
-            "Sign in to the Wi-Fi: open http://neverssl.com in a browser",
-        ),
-        Err(e) => Check::problem(
-            NAME,
-            match e {
-                HttpError::Lookup { .. } => "can't look up websites",
-                _ => "no answer from the internet",
-            },
-            "Check that Wi-Fi is on and signed in. Open http://neverssl.com in a browser",
-        ),
     }
 }
 
@@ -254,7 +219,7 @@ async fn check_cert_relay(
         Err(_) => Check::problem(
             CERTS,
             "the relay stopped answering",
-            "Run `skymux doctor` again",
+            "Run `skymux fix` again",
         ),
     };
     vec![reached, certs]
@@ -315,7 +280,7 @@ async fn check_token_relay(url: RelayUrl, token: Option<String>) -> Vec<Check> {
         Ok(TokenVerdict::Later(status)) => Check::problem(
             TOKEN,
             format!("the relay can't check it right now (HTTP {status})"),
-            "Run `skymux doctor` again in a minute",
+            "Run `skymux fix` again in a minute",
         ),
         Ok(TokenVerdict::Unexpected(status)) => Check::problem(
             TOKEN,
@@ -327,7 +292,7 @@ async fn check_token_relay(url: RelayUrl, token: Option<String>) -> Vec<Check> {
             "the relay hung up, which it does for a while after wrong tokens",
             get_new,
         ),
-        Err(e) => Check::problem(TOKEN, e.to_string(), "Run `skymux doctor` again"),
+        Err(e) => Check::problem(TOKEN, e.to_string(), "Run `skymux fix` again"),
     };
     vec![reached, verdict]
 }
@@ -466,18 +431,6 @@ mod tests {
             }
         });
         format!("http://{addr}")
-    }
-
-    #[tokio::test]
-    async fn a_sign_in_page_is_told_apart_from_working_internet() {
-        let good = server("HTTP/1.1 204 No Content\r\n\r\n").await;
-        assert_eq!(check_internet(&good).await.outcome, Outcome::Ok);
-        let portal =
-            server("HTTP/1.1 302 Found\r\nLocation: http://wifi/\r\nContent-Length: 0\r\n\r\n")
-                .await;
-        let check = check_internet(&portal).await;
-        assert_eq!(check.outcome, Outcome::Problem);
-        assert!(check.fix.unwrap().contains("Sign in"));
     }
 
     #[tokio::test]

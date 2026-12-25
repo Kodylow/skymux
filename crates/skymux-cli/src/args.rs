@@ -4,13 +4,15 @@ use skymux_relay::{
     DEFAULT_DNS_CACHE_MAX_ENTRIES, DEFAULT_MAX_CONNECTIONS, MAX_ALLOWED_CONNECTIONS,
     MAX_ALLOWED_DNS_CACHE_ENTRIES,
 };
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+mod certs;
 mod fix;
 mod ports;
 mod run;
 mod token;
 
+pub(crate) use certs::CertArgs;
 pub(crate) use fix::FixArgs;
 pub(crate) use ports::PortArgs;
 pub(crate) use run::RunArgs;
@@ -21,8 +23,7 @@ macro_rules! everyday_commands {
         "Use SkyMux
   connect         Turn SkyMux on. Start here
   run             Run a developer tool, such as npm, pip or ssh, faster
-  fix             Find out why the internet is slow, and fix what can be fixed
-  doctor          Find out why SkyMux isn't working
+  fix             Find out why the internet is slow or SkyMux isn't working, and fix it
   record          Measure this Wi-Fi: delay, lost packets, speed and open ports
   macos-proxy     Use SkyMux for the whole Mac, and undo it
   share           Help make SkyMux faster for everyone, or stop helping
@@ -122,37 +123,6 @@ impl TokenArgs {
             self.auth_token_file.clone(),
             "auth-token",
         )
-    }
-}
-
-/// Certificates from `skymux keygen`, for relays that use them instead of a token.
-#[derive(clap::Args)]
-#[command(next_help_heading = "Certificates instead of a token")]
-pub(crate) struct CertArgs {
-    /// Certificate authority file, ca.crt
-    #[arg(long, requires_all = ["cert", "key"], hide_short_help = true)]
-    ca_cert: Option<PathBuf>,
-    /// This side's certificate: relay.crt on the relay, client.crt on a device
-    #[arg(long, requires_all = ["ca_cert", "key"], hide_short_help = true)]
-    cert: Option<PathBuf>,
-    /// This side's key: relay.key on the relay, client.key on a device
-    #[arg(long, requires_all = ["ca_cert", "cert"], hide_short_help = true)]
-    key: Option<PathBuf>,
-}
-
-pub(crate) struct Certs<'a> {
-    pub(crate) ca_cert: &'a Path,
-    pub(crate) cert: &'a Path,
-    pub(crate) key: &'a Path,
-}
-
-impl CertArgs {
-    pub(crate) fn get(&self) -> Option<Certs<'_>> {
-        Some(Certs {
-            ca_cert: self.ca_cert.as_deref()?,
-            cert: self.cert.as_deref()?,
-            key: self.key.as_deref()?,
-        })
     }
 }
 
@@ -363,24 +333,6 @@ pub(crate) struct PairArgs {
     pub(crate) carriers: usize,
 }
 
-/// Options of `skymux doctor`.
-#[derive(clap::Args)]
-pub(crate) struct DoctorArgs {
-    /// Relay to check instead of the saved one
-    #[arg(long)]
-    pub(crate) relay: Option<String>,
-    #[command(flatten)]
-    pub(crate) token: TokenArgs,
-    /// Print the results as JSON
-    #[arg(long)]
-    pub(crate) json: bool,
-    #[command(flatten)]
-    pub(crate) certs: CertArgs,
-    /// Name in the relay's certificate
-    #[arg(long, default_value = "localhost", hide_short_help = true)]
-    pub(crate) server_name: String,
-}
-
 fn parse_carriers(raw: &str) -> std::result::Result<usize, String> {
     parse_bounded_usize(raw, "--carriers", 64)
 }
@@ -466,11 +418,6 @@ pub(crate) enum Cmd {
 
     /// Get a 6-digit code to connect a device
     Pair(PairArgs),
-
-    /// Find out why SkyMux isn't working
-    ///
-    /// Checks the Wi-Fi, the relay, how it lets you in, and this computer's ports and proxy.
-    Doctor(DoctorArgs),
 
     /// Turn macOS proxy settings on, and always restore what was there before
     MacosProxy {
