@@ -16,6 +16,6 @@ for(const [name,dev] of [['chromium'],['firefox'],['webkit','iPhone 15']]){conso
  await q.click('button');await q.waitForSelector('#n');ok('then opens',(await q.textContent('h1')).includes('evil'));
  await p.goto(L+'/read');await p.fill('#url','https://shop.example/reset?token=1');await p.click('button');await p.waitForURL(/shop.example\/reset/);ok('private address goes to the site',true);
  await p.screenshot({path:name+'.png'});
- }catch(x){bad++;console.log('FAIL',String(x).slice(0,500),p.url())}
+ }catch(x){bad++;console.log('FAIL',String(x).slice(0,500),p.url(),(await p.textContent('body').catch(e=>'?')).slice(0,300))}
  await b.close()}
 process.exit(bad?1:0)})()

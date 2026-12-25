@@ -216,7 +216,7 @@ fn page_head(host: &str, home: &str, cookie: &str) -> String {
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
          Cache-Control: private, max-age=600\r\nVary: Accept-Encoding\r\n{cookie}\
          Content-Security-Policy: default-src 'none'; img-src data:; style-src 'unsafe-inline'; \
-         form-action http://{host}{home}/find; base-uri 'none'; frame-ancestors 'none'; \
+         form-action http://{host}{home}/find https://{host}{home}/find; base-uri 'none'; frame-ancestors 'none'; \
          sandbox allow-forms allow-top-navigation-by-user-activation\r\n{SAFE_HEADERS}"
     )
 }
