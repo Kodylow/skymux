@@ -56,6 +56,8 @@ internal object KeptWhileOn {
     @Volatile
     private var beneath: NetworkCapabilities? = null
 
+    private var isFreeWifi = false
+
     @Volatile
     private var isLoading = false
 
@@ -66,10 +68,34 @@ internal object KeptWhileOn {
                 it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING)
         }
         beneath = now
+        // Without a network nothing loads anyway, and stopping would drop the stories that are here.
+        if (network != null) {
+            chooseNextPages(context, network.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !PackRound.isMetered(network))
+        }
         // Android also reports each change of the signal strength.
         if ((before == null) == (now == null) && PackRound.isMetered(before) == PackRound.isMetered(now)) return
         if (isLoading) SkyMuxBridge.stopPacking()
         if (now != null) listChanged(context)
+    }
+
+    /** SkyMux is off now, and the next network may be another one. */
+    fun ended(context: Context) {
+        networkChanged(context, null)
+        chooseNextPages(context, false)
+    }
+
+    /**
+     * Lets the engine load the next stories if the person turned that on, on Wi-Fi that costs nothing.
+     * Called from several threads, so one at a time: the engine must hear the last choice last.
+     */
+    @Synchronized
+    fun chooseNextPages(context: Context, nowOnFreeWifi: Boolean? = null) {
+        isFreeWifi = nowOnFreeWifi ?: isFreeWifi
+        try {
+            SkyMuxBridge.loadNextPages(isFreeWifi && AppPrefs(context).loadsNextPages)
+        } catch (e: LinkageError) {
+            AppLogBuffer.log("PAGES", "Next pages failed: ${e.javaClass.simpleName}")
+        }
     }
 
     /** Loads what may load now, if SkyMux is on. */

@@ -342,7 +342,11 @@ checks as those that packing follows, so the same limits hold: words can miss a 
 something, and a website can choose which of its own pages are loaded. The client reads the choice
 again whenever a page arrives. When it is off, or the reader opens another page, the client hangs up
 and the relay stops at once, with at most two pages half loaded. The client drops the pages when the
-choices change. They stay in memory, at most 16 MB, and a tap after five minutes loads anew.
+choices change. They stay in memory, at most 16 MB, and a tap after five minutes loads anew. In the
+Android app all this is off until the person turns it on, and stops on any network but Wi-Fi that
+costs nothing. While it is on, another app on the phone can open an Express page and so cause these
+visits too, within the relay's limits, and could tell from how fast a page opens that an open one
+links to it.
 
 The client also keeps pieces of recent Express pages, in memory only and for up to an hour, and
 names them to the relay when the next page of the same site is opened. The relay stores nothing for

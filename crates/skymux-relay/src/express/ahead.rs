@@ -8,6 +8,7 @@ use crate::edge::OriginFetcher;
 use futures_util::StreamExt;
 use skymux_proto::express::{write_end_of, ExpressRequest, MAX_AHEAD};
 use std::sync::Arc;
+use tracing::debug;
 
 const PARALLEL: usize = 2;
 /// Browsers and videos are few and costly, so they are for pages that someone asked for.
@@ -19,6 +20,7 @@ const ABILITIES: Abilities = Abilities {
 
 /// Load the pages into `sink`. Those that fail are left out, and a tap on one says why.
 pub(super) async fn build(req: ExpressRequest, origin: OriginFetcher, sink: &PageSink) {
+    debug!("asked for {} pages for later", req.ahead.len());
     let known = Arc::new(Known::new(&req));
     let loader = Loader::new(
         origin,

@@ -18,6 +18,7 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import dev.skymux.R
 import dev.skymux.background.Components
+import dev.skymux.background.KeptWhileOn
 import dev.skymux.background.PackJobs
 import dev.skymux.background.PageNotifications
 import dev.skymux.engine.VpnState
@@ -238,6 +239,10 @@ class SavedPagesActivity : Page() {
         shownList = list
         if (list.arrived.isNotEmpty()) SavedPages.allSeen(this)
 
+        toggle(R.id.next_row, R.id.next_switch, prefs.loadsNextPages) {
+            prefs.loadsNextPages = it
+            KeptWhileOn.chooseNextPages(this)
+        }
         val choices = list.choices
         toggle(R.id.pack_row, R.id.pack_switch, choices.isOn) { choose(choices.copy(isOn = it)) }
         toggle(R.id.links_row, R.id.links_switch, choices.links) { choose(choices.copy(links = it)) }

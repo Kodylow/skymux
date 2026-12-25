@@ -505,6 +505,15 @@ pub extern "C" fn skymux_set_metered(is_metered: i32) {
     });
 }
 
+/// Start or stop loading the pages that an open Express page links to. Off after every start.
+/// Returns without blocking, and does nothing when the engine is stopped.
+#[no_mangle]
+pub extern "C" fn skymux_load_next_pages(on: i32) {
+    ffi_guard("skymux_load_next_pages", (), || {
+        runtime::load_next_pages(on != 0);
+    });
+}
+
 /// Start or stop looking websites up at Cloudflare while there is no relay. Off after every start.
 /// Returns without blocking, and does nothing when the engine is stopped.
 #[no_mangle]

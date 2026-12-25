@@ -136,6 +136,12 @@ pub(crate) fn set_metered(is_metered: bool) {
     }
 }
 
+pub(crate) fn load_next_pages(on: bool) {
+    if let Some((_, engine)) = running() {
+        engine.load_next_pages(on);
+    }
+}
+
 pub(crate) fn use_fast_names(on: bool) {
     if let Some((_, engine)) = running() {
         engine.use_public_names(on);

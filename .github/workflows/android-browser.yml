@@ -1,7 +1,7 @@
 name: Android browser
 
 # Runs the browser screen on an emulator against public websites, with and without a connection, so
-# only changes to it start this.
+# only changes to it start this. One machine builds while the emulators start on three others.
 on:
   pull_request:
     paths:
@@ -16,7 +16,11 @@ on:
       - "mobile/android/app/src/main/java/dev/skymux/screens/SavedPage*.kt"
       - "mobile/android/app/src/main/java/dev/skymux/state/KeptPages.kt"
       - "mobile/android/app/src/main/java/dev/skymux/state/ReadAhead.kt"
+      - "mobile/android/Screen.java"
+      - "mobile/android/phone.py"
       - "mobile/android/test-waiting.py"
+      - "scripts/ci-wait-for-artifact.sh"
+      - ".github/actions/android-emulator-build/**"
       - ".github/workflows/android-browser.yml"
   workflow_dispatch:
 
@@ -36,10 +40,33 @@ env:
   SYSTEM_IMAGE: system-images;android-37.2;google_apis;x86_64
 
 jobs:
-  android-browser:
-    name: Browser on an emulator
+  build:
+    name: Build for the browser test
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/android-emulator-build
+        with:
+          artifact: browser-test
+          with-tests: true
+
+  android-browser:
+    name: Browser on an emulator (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false # Each part finds other faults.
+      matrix:
+        include:
+          # Each test runs in a process of its own, so that neither finds what the other left in the browser.
+          - part: read-ahead
+            tests: BrowserLiveTest#opensThePageItLoadedEarly KeepLiveTest#offersToRepeatASearchButNeverAnOrder
+          - part: words-first
+            tests: BrowserLiveTest#showsTheWordsBeforeTheRestOfThePage
+          - part: no-connection
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,86 +77,68 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ hashFiles('mobile/android/**/*.gradle.kts', 'mobile/android/gradle.properties', 'mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: gradle-
-
-      - uses: ./.github/actions/rust
-        with:
-          targets: x86_64-linux-android
-          # devices.yml saves this on main, from the VPN test.
-          cache-key: android-emulator
-
-      - run: cargo install cargo-ndk --locked --version "$CARGO_NDK_VERSION"
-
-      # The emulator downloads and starts while everything else builds.
-      - name: Start the emulator and build the app and the test
+      - name: Start the emulator
         run: |
           set -euo pipefail
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
-          start_emulator() {
-            set -e
-            (yes || true) | "$tools/sdkmanager" emulator platform-tools "$SYSTEM_IMAGE" >/dev/null
-            sudo chmod 666 /dev/kvm
-            export ANDROID_AVD_HOME="$RUNNER_TEMP/avd" # The two tools below have different defaults.
-            mkdir -p "$ANDROID_AVD_HOME"
-            echo no | "$tools/avdmanager" create avd -n skymux -k "$SYSTEM_IMAGE" -d pixel_6
-            # This version of avdmanager can't read "37.2" and writes android-0. The emulator then runs the
-            # wrong graphics code, and Android's display crashes again and again.
-            grep -r '^target=' "$ANDROID_AVD_HOME"
-            sed -i 's/^target=.*/target=android-37.2/' "$ANDROID_AVD_HOME/skymux.ini"
-            # android-vpn.yml says why Wi-Fi stays out of netsimd.
-            "$ANDROID_HOME/emulator/emulator" -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -partition-size 8192 -gpu swiftshader_indirect -memory 4096 -feature -WiFiPacketStream >emulator.log 2>&1 &
-            sleep 5 && kill -0 $! # Stops here when the emulator can't start.
-          }
-          (yes || true) | "$tools/sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" >/dev/null
-          start_emulator >emulator-setup.log 2>&1 &
-          emulator=$!
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
-          cd mobile/android
-          gradle=(./gradlew --build-cache --parallel -Pskymux.abis=x86_64)
-          # The Kotlin half. Packing it below needs the engine too.
-          "${gradle[@]}" mergeProjectDexDebug mergeExtDexDebug mergeLibDexDebug processDebugResources >../../kotlin.log 2>&1 &
-          kotlin=$!
-          SKYMUX_ABIS=x86_64 ./build-android-lib.sh
-          wait "$kotlin" || { cat ../../kotlin.log; exit 1; }
-          "${gradle[@]}" assembleDebug assembleDebugAndroidTest
-          cd ../..
-          cargo build -p skymux
-          wait "$emulator" || { cat emulator-setup.log emulator.log; exit 1; }
+          (yes || true) | "$tools/sdkmanager" emulator platform-tools "$SYSTEM_IMAGE" >/dev/null
+          sudo chmod 666 /dev/kvm
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd" # The two tools below have different defaults.
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$tools/avdmanager" create avd -n skymux -k "$SYSTEM_IMAGE" -d pixel_6
+          # This version of avdmanager can't read "37.2" and writes android-0. The emulator then runs the
+          # wrong graphics code, and Android's display crashes again and again.
+          grep -r '^target=' "$ANDROID_AVD_HOME"
+          sed -i 's/^target=.*/target=android-37.2/' "$ANDROID_AVD_HOME/skymux.ini"
+          # android-vpn.yml says why Wi-Fi stays out of netsimd.
+          "$ANDROID_HOME/emulator/emulator" -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -partition-size 8192 -gpu swiftshader_indirect -memory 4096 -feature -WiFiPacketStream >emulator.log 2>&1 &
+          sleep 5 && kill -0 $! || { cat emulator.log; exit 1; }
 
-      - name: Read a website on the emulator
+      - name: Wait for the app
+        run: scripts/ci-wait-for-artifact.sh browser-test "Build for the browser test"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: browser-test
+          path: browser-test
+
+      - name: Install the app
         run: |
           set -euo pipefail
-          PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
-          trap 'grep -v INFO emulator.log | tail -40; timeout 60 adb logcat -d -b crash,system -v brief *:E | tail -150' ERR
-          timeout 420 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
-          adb install mobile/android/app/build/outputs/apk/debug/app-debug.apk
-          adb install mobile/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          chmod +x browser-test/skymux
+          mkdir screenshots
+          # Installing fails for a while even after Android says that it has started.
+          timeout 420 bash -c 'until adb install -r browser-test/app-debug.apk; do sleep 5; done' \
+            || { adb devices; adb logcat -d -b crash,system -t 200 "*:E" | cut -c1-300; tail -30 emulator.log; exit 1; }
+          timeout 420 adb shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
+
+      - name: Read websites
+        if: matrix.tests
+        run: |
+          set -euo pipefail
+          adb install browser-test/app-debug-androidTest.apk
           adb logcat -c
-          # Each in a process of its own, so that neither finds what the other left in the browser.
-          for test in Browser#opensThePageItLoadedEarly Browser#showsTheWordsBeforeTheRestOfThePage Keep#offersToRepeatASearchButNeverAnOrder; do
-            adb shell am instrument -w -e class "dev.skymux.screens.${test/\#/LiveTest#}" \
+          for test in $TESTS; do
+            adb shell am instrument -w -e class "dev.skymux.screens.$test" \
               dev.skymux.test/androidx.test.runner.AndroidJUnitRunner | tee -a result.txt
           done
-          mkdir -p screenshots
           adb pull /sdcard/Android/data/dev.skymux/files/. screenshots/ || true
           adb logcat -d -s BrowserLiveTest SkyMux AndroidRuntime chromium | tail -200
-          test "$(grep -c '^OK (' result.txt)" = 3
+          [ "$(grep -c '^OK (' result.txt)" = "$(wc -w <<<"$TESTS")" ] \
+            || { grep -v INFO emulator.log | tail -40; adb logcat -d -b crash,system -v brief '*:E' | tail -150; exit 1; }
+        env:
+          TESTS: ${{ matrix.tests }}
 
       - name: Lose the connection and get it back
-        if: ${{ !cancelled() }}
-        run: |
-          PATH="$ANDROID_HOME/platform-tools:$PATH" python3 -u mobile/android/test-waiting.py target/debug/skymux screenshots
+        if: ${{ !matrix.tests }}
+        run: python3 -u mobile/android/test-waiting.py browser-test/skymux screenshots || { tail -30 emulator.log; exit 1; }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: android-browser-screenshots
+          name: android-browser-${{ matrix.part }}
           path: |
             screenshots/
             emulator.log

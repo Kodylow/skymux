@@ -1,12 +1,13 @@
 name: Express on live websites
 
 # Opens public pages, so its result depends on other people's sites. It reports, and fails only when
-# SkyMux itself does not start.
+# SkyMux itself does not start. The tests beside it use pages of their own, and must pass.
 on:
   pull_request:
     paths:
       - "crates/skymux-relay/src/express/**"
       - "eval/express_live.py"
+      - "scripts/ci-get-browser.sh"
       - ".github/workflows/express-live.yml"
   workflow_dispatch:
 
@@ -17,9 +18,15 @@ concurrency:
 permissions:
   contents: read
 
+# The same as in ci.yml, or its cache doesn't fit: the action puts these into the name.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
-  live:
-    name: Open live pages
+  tests:
+    name: Browser and video tests
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -28,18 +35,10 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust
         with:
-          # ci.yml saves this on main. No job on main builds the quick-release profile, so its
-          # dependencies compiled from nothing every time.
+          # ci.yml saves this on main, which has the dependencies of these tests.
           cache-key: test-tools
-      - run: cargo build --locked --bin skymux
       - name: Get the browser
-        run: |
-          VERSION="$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/LATEST_RELEASE_STABLE)"
-          curl -fsSL -o shell.zip "https://storage.googleapis.com/chrome-for-testing-public/$VERSION/linux64/chrome-headless-shell-linux64.zip"
-          unzip -q shell.zip -d "$RUNNER_TEMP"
-          SHELL_PATH="$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell"
-          "$SHELL_PATH" --version
-          echo "SHELL_PATH=$SHELL_PATH" >> "$GITHUB_ENV"
+        run: scripts/ci-get-browser.sh
       - name: Browser tests
         run: SKYMUX_TEST_BROWSER="$SHELL_PATH" cargo test --locked -p skymux-relay --lib express
       - name: Video tests
@@ -47,13 +46,33 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ffmpeg
           SKYMUX_TEST_VIDEO_ENCODER=/usr/bin/ffmpeg cargo test --locked -p skymux-client --test integration express_videos
+
+  live:
+    name: Open live pages (${{ matrix.part }} of 2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false # Each half opens other pages.
+      matrix:
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: test-tools
+      - run: cargo build --locked --bin skymux
+      - name: Get the browser
+        run: scripts/ci-get-browser.sh
       - name: Open the pages
-        if: ${{ !cancelled() }}
         run: |
-          ./eval/express_live.py target/debug/skymux "$SHELL_PATH" "$RUNNER_TEMP/report"
+          ./eval/express_live.py target/debug/skymux "$SHELL_PATH" "$RUNNER_TEMP/report" "$PART/2"
           cat "$RUNNER_TEMP/report/report.md" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          PART: ${{ matrix.part }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: express-live
+          name: express-live-${{ matrix.part }}
           path: ${{ runner.temp }}/report
           retention-days: 1
