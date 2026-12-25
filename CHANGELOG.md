@@ -5,15 +5,6 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
-## [Unreleased]
-
-### Added
-
-- Express can load the pages you are likely to open next while you read. On recordings of real plane
-  Wi-Fi, 47 of 84 news stories then opened at once, and the rest took as long as before. On
-  computers, off until you turn it on. It used about twice the data of Express without it. See
-  [Load the next pages while you read](docs/how-it-works.md#load-the-next-pages-while-you-read).
-
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and
@@ -71,6 +62,10 @@ downloads are not faster there.
 - **Faster website lookup on Android and Mac**, in Settings. Without Boost, SkyMux then asks Cloudflare for
   website addresses, for networks that are slow at it. It is off by default.
 - `skymux connect --fast-names` looks websites up at Cloudflare, for networks that are slow at it.
+- **Load the next pages while you read.** Express can load the pages you are likely to open next, so a
+  tap shows one at once. On recordings of real plane Wi-Fi, 47 of 84 news stories did, and the rest took
+  as long as before. On computers, off until you turn it on, and it uses about twice the data. See
+  [How SkyMux works](docs/how-it-works.md#load-the-next-pages-while-you-read).
 - **Put your relay in several places.** Devices use the nearest one, and change by themselves when you
   travel, also in the middle of a flight. A website far away is reached through the relay close to it.
   `sudo docker exec skymux-relay add-location` prints what to run on the new server. See
