@@ -31,7 +31,7 @@ mkdir -p "$stage/$name" dist
 install -m 0755 "$binary" "$stage/$name/skymux"
 install -m 0644 LICENSE README.md CHANGELOG.md THIRD_PARTY_LICENSES.md "$stage/$name/"
 
-tar -C "$stage" -czf "dist/$name.tar.gz" "$name"
+tar -C "$stage" -cf - "$name" | gzip -9 >"dist/$name.tar.gz"
 cd dist
 # People download this over plane Wi-Fi, where a megabyte can take ten seconds. If something worth
 # its size goes over the limit, raise the limit in the same change.

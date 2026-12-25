@@ -5,7 +5,6 @@ pub(crate) use client::build_client_listen_config;
 pub(crate) use relay::build_relay_config;
 
 use anyhow::{anyhow, Result};
-use std::net::{IpAddr, SocketAddr};
 
 pub(crate) const DEFAULT_CERT_RELAY_LISTEN: &str = "0.0.0.0:8444";
 pub(crate) const DEFAULT_RELAY_WS_LISTEN: &str = "0.0.0.0:8080";
@@ -54,48 +53,6 @@ pub(crate) fn resolve_relay_ws_listen(
         Some(port) => Ok(format!("0.0.0.0:{port}")),
         None => Ok(DEFAULT_RELAY_WS_LISTEN.to_string()),
     }
-}
-
-fn is_loopback_host_str(host: &str) -> bool {
-    let bare = host
-        .trim()
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host.trim());
-    if bare.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    if let Ok(ip) = bare.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => v4.is_loopback(),
-            IpAddr::V6(v6) => {
-                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-            }
-        };
-    }
-    false
-}
-
-pub(crate) fn is_non_loopback_listen_addr(addr: &str) -> bool {
-    let trimmed = addr.trim();
-    if let Ok(sa) = trimmed.parse::<SocketAddr>() {
-        return match sa.ip() {
-            IpAddr::V4(v4) => !v4.is_loopback(),
-            IpAddr::V6(v6) => {
-                !(v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()))
-            }
-        };
-    }
-    if let Some(after_open) = trimmed.strip_prefix('[') {
-        if let Some(close_idx) = after_open.find(']') {
-            return !is_loopback_host_str(&after_open[..close_idx]);
-        }
-    }
-    if let Some((host, _port)) = trimmed.rsplit_once(':') {
-        return !is_loopback_host_str(host);
-    }
-    // Fail closed if address cannot be verified as loopback.
-    true
 }
 
 #[cfg(test)]

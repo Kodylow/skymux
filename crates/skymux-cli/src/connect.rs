@@ -10,7 +10,7 @@ use crate::whole_mac::WholeMac;
 use anyhow::{anyhow, Context, Result};
 use skymux_client::direct::DirectAccelerator;
 use skymux_client::doctor::PUBLIC_NAME_SERVER;
-use skymux_client::{detect_lan_ipv4_candidates, ClientListenConfig, Engine};
+use skymux_client::{ClientListenConfig, Engine};
 use skymux_core::{CarrierPool, ConnectFailureReason, ExtraNetwork, PoolConfig};
 use skymux_net::{build_client_tls_config, raise_open_file_limit, DeviceNetwork};
 use std::convert::Infallible;
@@ -40,29 +40,16 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
         return Err(anyhow!("--whole-mac only works on a Mac"));
     }
     let plan = choose(&args).await?;
-    let (mut listen, is_login_generated) = build_client_listen_config(&args)?;
+    let mut listen = build_client_listen_config(&args)?;
     listen.open_files = raise_open_file_limit();
-    if matches!(plan, Plan::Direct) && listen.accel_listen.is_some() {
-        return Err(anyhow!(
-            "--accel-listen only works with a relay. Add --relay"
-        ));
-    }
     let control = listen.control_listen.clone().unwrap_or_default();
     let (socks, http) = (listen.socks_listen.clone(), listen.http_listen.clone());
-    let accel = listen.accel_listen.clone();
-    let mut listens = vec![
+    let listens = [
         ("--socks-listen", socks.as_str()),
         ("--http-listen", http.as_str()),
         ("--control-listen", control.as_str()),
     ];
-    listens.extend(accel.as_deref().map(|a| ("--accel-listen", a)));
 
-    if let Some(auth) = listen.proxy_auth.as_ref().filter(|_| is_login_generated) {
-        println!(
-            "Proxy login for other devices: {} / {}",
-            auth.username, auth.password
-        );
-    }
     let running = async {
         match plan {
             Plan::Direct => {
@@ -434,12 +421,7 @@ fn print_usage(args: &ConnectArgs, is_whole_mac: bool) {
     println!("  HTTP proxy   {}", args.http_listen);
     println!("  SOCKS5 proxy {}", args.socks_listen);
     println!("  Auto setup   http://{}/proxy.pac", args.control_listen);
-    println!("  Dashboard    http://{}", args.control_listen);
-    if args.sharing.lan_share {
-        for ip in detect_lan_ipv4_candidates(&[]) {
-            println!("  Other devices use {ip} with the same ports");
-        }
-    }
+    println!("  Status       http://{}", args.control_listen);
     println!();
     println!("Chrome and Edge show pages sooner with the SkyMux extension: {EXTENSION}");
     if is_whole_mac {

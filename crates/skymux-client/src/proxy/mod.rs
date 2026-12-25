@@ -4,7 +4,6 @@
 mod accept;
 mod body;
 mod bridge;
-pub(crate) mod edge;
 pub(crate) mod express;
 mod head;
 pub(crate) mod http;

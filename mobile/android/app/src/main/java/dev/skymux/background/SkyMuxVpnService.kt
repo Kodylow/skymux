@@ -42,7 +42,6 @@ class SkyMuxVpnService : VpnService() {
     private val worker = Executors.newSingleThreadExecutor()
     private val stopping = AtomicBoolean(false)
     private lateinit var mobileData: MobileData
-    private lateinit var trip: TripRecorder
 
     /**
      * Keeps the interface in use open until the next one exists. Otherwise the next one can get the
@@ -81,7 +80,24 @@ class SkyMuxVpnService : VpnService() {
             }
         }
 
-        override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) = chooseNames(link)
+        override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) {
+            chooseNames(link)
+            nameServers()
+        }
+
+        /**
+         * Tells the engine who looks names up here, or nobody between two networks: the servers of the last
+         * one often answer only there. Also called once the engine has the VPN, because it ignores this before.
+         */
+        @Synchronized
+        fun nameServers() {
+            if (current == null) return
+            try {
+                SkyMuxBridge.useDnsServers(dnsServers(link).toString())
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to name the network's DNS servers", t)
+            }
+        }
 
         override fun onAvailable(network: Network) {
             Log.i(TAG, "The phone uses network $network")
@@ -91,16 +107,17 @@ class SkyMuxVpnService : VpnService() {
             }
             if (current != network) {
                 wasValidated = false
+                current = network
                 // Android describes the new one right after this.
                 chooseNames(null)
+                nameServers()
             }
-            current = network
         }
 
         override fun onLost(network: Network) {
             if (current != network) return
             chooseNames(null)
-            trip.networkLost()
+            nameServers()
             KeptWhileOn.networkChanged(this@SkyMuxVpnService, null)
             notifyEngine(SkyMuxBridge.NETWORK_LOST)
         }
@@ -109,7 +126,6 @@ class SkyMuxVpnService : VpnService() {
             val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             // Turns true when the cabin login page has been completed.
             if (validated && !wasValidated) {
-                trip.networkBack(isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
                 notifyEngine(SkyMuxBridge.DEVICE_WOKE)
             }
             wasValidated = validated
@@ -125,7 +141,6 @@ class SkyMuxVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
-        trip = TripRecorder(this).apply { attach() }
         try {
             // Unless told otherwise, a request leaves out VPNs. Whatever network the phone uses
             // anyway answers this one, so it keeps no other network awake.
@@ -206,7 +221,6 @@ class SkyMuxVpnService : VpnService() {
         }
 
         // Starting again replaces an engine that is already running, and its numbers with it.
-        trip.engineStopping()
         mobileData.engineStopping()
 
         val rc = try {
@@ -284,12 +298,17 @@ class SkyMuxVpnService : VpnService() {
             failAndStop(nativeErr?.takeIf { it.isNotBlank() } ?: "Engine failed to start (code $attached)")
             return
         }
+        // The network may have changed since tunOptions().
+        networkCallback.nameServers()
+
+        AppPrefs(this).onSince = System.currentTimeMillis()
+        FlightAlarm.reviveWhenGone(this)
+        // Checked after the two lines above, so that a stop at the same moment also undoes them.
         if (stopping.get()) {
             stopSkyMux(clearError = true)
             return
         }
 
-        trip.engineStarted()
         VpnState.current = VpnState.State.CONNECTED
         VpnState.lastError = null
         // Without a relay, nothing could put the two networks together.
@@ -300,13 +319,15 @@ class SkyMuxVpnService : VpnService() {
         val connectivity = getSystemService(ConnectivityManager::class.java)
         // While the VPN is up, the active network is the VPN, and its server is this engine.
         val link = connectivity?.run { getLinkProperties(networkCallback.current) ?: getLinkProperties(activeNetwork) }
-        val dns = link?.dnsServers.orEmpty()
         return JSONObject().apply {
             put("mtu", VPN_MTU)
-            // Link-local servers need an interface name, which the engine doesn't take.
-            put("dns_servers", JSONArray(dns.filterNot { it.isLinkLocalAddress }.map { it.hostAddress }))
+            put("dns_servers", dnsServers(link))
         }.toString()
     }
+
+    /** Without link-local ones, which need an interface name that the engine doesn't take. */
+    private fun dnsServers(link: LinkProperties?) =
+        JSONArray(link?.dnsServers.orEmpty().filterNot { it.isLinkLocalAddress }.map { it.hostAddress })
 
     private fun failAndStop(reason: String) {
         AppLogBuffer.log("VPN", "ERROR: $reason")
@@ -317,7 +338,8 @@ class SkyMuxVpnService : VpnService() {
 
     private fun stopSkyMux(clearError: Boolean) {
         stopping.set(true)
-        trip.stop()
+        AppPrefs(this).onSince = 0
+        FlightAlarm.stopReviving(this)
         mobileData.engineStopping()
         try {
             SkyMuxBridge.stop()
@@ -356,7 +378,6 @@ class SkyMuxVpnService : VpnService() {
         }
         unregisterReceiver(screenOnReceiver)
         mobileData.detach()
-        trip.detach()
         KeptWhileOn.ended(this)
         PackJobs.finishLater(this)
         worker.shutdownNow()

@@ -13,14 +13,13 @@ use tokio::time::Instant;
 use tracing::warn;
 
 use crate::carrier::{Carrier, LoadState};
-use crate::stream::StreamEvent;
 
 use super::state::CarrierPool;
 
 /// Whether a website sees it, so that an answer takes longer than the relay's own.
 fn reaches_site(frame: FrameType) -> bool {
-    use FrameType::{Data, EdgeReq, ExpressReq, Fin, Open};
-    matches!(frame, Open | Data | Fin | EdgeReq | ExpressReq)
+    use FrameType::{Data, ExpressReq, Fin, Open};
+    matches!(frame, Open | Data | Fin | ExpressReq)
 }
 
 impl CarrierPool {
@@ -64,7 +63,6 @@ impl CarrierPool {
             lane,
             network,
             outbox: outbox.clone(),
-            edge_requests: Mutex::default(),
             load: Mutex::new(LoadState {
                 ewma_rtt_ms: initial_rtt,
                 rtt_var_ms: initial_rtt / 2.0,
@@ -212,17 +210,6 @@ impl CarrierPool {
                             outbox.send(Frame::rst(id));
                         }
                     }
-                    FrameType::EdgeResp | FrameType::EdgeRespZstd => {
-                        let waiting = c_rd.edge_requests.lock().await.remove(&frame.stream_id);
-                        if let Some(waiting) = waiting {
-                            let ev = if frame.frame_type == FrameType::EdgeRespZstd {
-                                StreamEvent::EdgeRespZstd(frame.payload)
-                            } else {
-                                StreamEvent::EdgeResp(frame.payload)
-                            };
-                            let _ = waiting.send(ev).await;
-                        }
-                    }
                     FrameType::Rst => {
                         if frame.is_refusal() {
                             if let Some(stream) = self.streams.get(frame.stream_id) {
@@ -230,10 +217,6 @@ impl CarrierPool {
                             }
                         }
                         self.streams.reset(frame.stream_id);
-                        let waiting = c_rd.edge_requests.lock().await.remove(&frame.stream_id);
-                        if let Some(waiting) = waiting {
-                            let _ = waiting.try_send(StreamEvent::Rst);
-                        }
                     }
                     _ => {}
                 }

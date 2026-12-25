@@ -19,8 +19,7 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use skymux_net::{tune_tcp_stream, DeviceNetwork, PacketSize, RadioNudge, SendQueue};
 use skymux_proto::api::{
-    tunnel_authorization, EARLY_HEADER, FROM_SISTER_HEADER, PORTS_HEADER, SEALED_HEADER,
-    SISTERS_HEADER,
+    tunnel_authorization, EARLY_HEADER, FROM_SISTER_HEADER, PORTS_HEADER, SISTERS_HEADER,
 };
 use skymux_proto::Network;
 use tokio::io::BufReader;
@@ -245,7 +244,7 @@ impl CarrierPool {
                     pool.ports_learned.notify_one();
                 }
             }
-            pool.relay_let_us_in(answer.headers().contains_key(SEALED_HEADER));
+            pool.relay_let_us_in();
             io::Result::Ok(ws)
         };
         let sends_early =

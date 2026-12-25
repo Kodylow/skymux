@@ -90,44 +90,6 @@ struct BoostService {
         let second = try? await session.data(from: URL(string: "https://www.cloudflare.com/cdn-cgi/trace")!)
         return (second?.1 as? HTTPURLResponse)?.statusCode == 200 ? .online : .offline
     }
-
-    /// Three requests each way, alternating so a passing slowdown hits both. Each uses a
-    /// new connection, because starting one is what satellite Wi-Fi makes slow.
-    static func speedCheck(httpPort: UInt16) async -> SpeedCheck? {
-        var without: [Double?] = [], with: [Double?] = []
-        for round in 0..<3 {
-            for useSkyMux in round.isMultiple(of: 2) ? [false, true] : [true, false] {
-                let time = await timeOnePage(httpPort: useSkyMux ? httpPort : nil)
-                if useSkyMux { with.append(time) } else { without.append(time) }
-            }
-        }
-        return SpeedCheck(without: without, with: with)
-    }
-
-    private static func timeOnePage(httpPort: UInt16?) async -> Double? {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 10
-        // An empty dictionary means "no proxy". Leaving it out would use the Mac's
-        // settings, which point at SkyMux while it is on.
-        config.connectionProxyDictionary = [:]
-        if let httpPort {
-            config.connectionProxyDictionary = [
-                kCFNetworkProxiesHTTPSEnable as String: 1,
-                kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
-                kCFNetworkProxiesHTTPSPort as String: Int(httpPort),
-            ]
-        }
-        let session = URLSession(configuration: config)
-        defer { session.invalidateAndCancel() }
-        let start = ContinuousClock.now
-        let url = URL(string: "https://www.cloudflare.com/cdn-cgi/trace")!
-        // A closed or empty answer is a failure, however quickly it came.
-        guard let (data, response) = try? await session.data(from: url),
-              (response as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty
-        else { return nil }
-        let elapsed = (ContinuousClock.now - start).components
-        return Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
-    }
 }
 
 /// Cabin Wi-Fi answers with a redirect to its sign-in page. Following it would hide that.

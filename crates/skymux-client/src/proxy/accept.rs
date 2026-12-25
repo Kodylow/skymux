@@ -3,7 +3,6 @@
 use super::http::refuse_http;
 use super::route::Route;
 use super::socks5::refuse_socks5;
-use crate::auth::ProxyAuth;
 use anyhow::Result;
 use std::future::Future;
 use std::sync::Arc;
@@ -33,11 +32,10 @@ pub(crate) async fn accept_loop<R, F, Fut>(
     protocol: Protocol,
     slots: Arc<Semaphore>,
     route: Arc<R>,
-    proxy_auth: Option<Arc<ProxyAuth>>,
     handle: F,
 ) where
     R: Route,
-    F: Fn(TcpStream, Arc<R>, Option<Arc<ProxyAuth>>) -> Fut,
+    F: Fn(TcpStream, Arc<R>) -> Fut,
     Fut: Future<Output = Result<()>> + Send + 'static,
 {
     let refusals = Arc::new(Semaphore::new(MAX_REFUSALS));
@@ -58,15 +56,14 @@ pub(crate) async fn accept_loop<R, F, Fut>(
                 error!("too many open connections, so new ones are refused until some close");
             }
             if let Ok(place) = refusals.clone().try_acquire_owned() {
-                let auth = proxy_auth.clone();
                 tokio::spawn(async move {
                     let _place = place;
-                    let _ = timeout(REFUSAL_TIME, refuse(stream, protocol, auth)).await;
+                    let _ = timeout(REFUSAL_TIME, refuse(stream, protocol)).await;
                 });
             }
             continue;
         };
-        let session = handle(stream, route.clone(), proxy_auth.clone());
+        let session = handle(stream, route.clone());
         tokio::spawn(async move {
             let _slot = slot;
             if let Err(e) = session.await {
@@ -76,9 +73,9 @@ pub(crate) async fn accept_loop<R, F, Fut>(
     }
 }
 
-async fn refuse(app: TcpStream, protocol: Protocol, proxy_auth: Option<Arc<ProxyAuth>>) {
+async fn refuse(app: TcpStream, protocol: Protocol) {
     match protocol {
         Protocol::Http => refuse_http(app).await,
-        Protocol::Socks5 => refuse_socks5(app, proxy_auth).await,
+        Protocol::Socks5 => refuse_socks5(app).await,
     }
 }

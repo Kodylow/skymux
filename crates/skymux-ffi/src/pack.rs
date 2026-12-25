@@ -53,7 +53,7 @@ pub(crate) fn run(
         };
         let (agent, language) = (user_agent.to_string(), accept_language.to_string());
         tokio::select! {
-            report = pack_once(&pool, saved, listen.express_loader, agent, language, is_metered) => report,
+            report = pack_once(&pool, saved, agent, language, is_metered) => report,
             () = stopped => Err(anyhow!("stopped")),
         }
     });

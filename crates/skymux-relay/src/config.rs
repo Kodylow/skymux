@@ -1,21 +1,18 @@
+use crate::machine::memory_of_machine;
 use crate::trusted_proxy::TrustedProxies;
 use anyhow::{anyhow, Result};
 use skymux_net::{raise_open_file_limit, EgressPolicy};
-use skymux_proto::MAX_FRAME_LEN;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
-pub const DEFAULT_MAX_EDGE_RESPONSE_BYTES: usize = MAX_FRAME_LEN;
-pub const DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER: usize = 64;
 pub const DEFAULT_DNS_CACHE_MAX_ENTRIES: usize = 1024;
-/// Room for 512 devices with 8 connections each. An idle device costs about half a megabyte.
-pub const DEFAULT_MAX_CONNECTIONS: usize = 4096;
-pub const MAX_ALLOWED_EDGE_RESPONSE_BYTES: usize = MAX_FRAME_LEN;
-pub const MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER: usize = 1024;
+/// Room for about 2,000 devices, which keep up to eight each.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 16 * 1024;
+/// The machine's memory for each connection that it takes at most.
+const CONNECTION_MEMORY: usize = 128 * 1024;
 pub const MAX_ALLOWED_DNS_CACHE_ENTRIES: usize = 65_536;
 pub const MAX_ALLOWED_CONNECTIONS: usize = 65_536;
-pub const DEFAULT_EDGE_REQUEST_TIMEOUT_SECS: u64 = 15;
 pub const MIN_AUTH_TOKEN_LEN: usize = 32;
 pub const DEFAULT_AUTH_FAILURE_THRESHOLD: u32 = 5;
 pub const DEFAULT_AUTH_BACKOFF_BASE_MS: u64 = 1_000;
@@ -41,13 +38,8 @@ pub struct RelayConfig {
     pub dns_cache_max_entries: usize,
     pub priority_scheduling: bool,
     pub max_streams_per_carrier: usize,
-    pub max_edge_requests_per_carrier: usize,
-    pub max_edge_response_bytes: usize,
-    pub edge_request_timeout_secs: u64,
     pub max_connections: usize,
-    pub edge_ca_cert: Option<PathBuf>,
-    /// Blind zero-knowledge mode: hard-disables 1-RTT Edge TLS termination,
-    /// suppresses all peer-IP / destination-host logs, and avoids DNS hostname caching.
+    /// Write no addresses of devices or websites to the log, and remember no website's address.
     pub zero_knowledge: bool,
     /// Load Express pages for clients that ask. The relay reads those pages and nothing else, so
     /// this does not depend on `zero_knowledge`.
@@ -58,20 +50,6 @@ pub struct RelayConfig {
     /// The `chrome-headless-shell` that runs a page's scripts for Express. Without one, pages that need scripts
     /// open directly.
     pub express_browser: Option<PathBuf>,
-    /// The `ffmpeg` that makes small copies of videos for Express while they are watched. Without
-    /// one, Express pages have no videos.
-    pub express_video_encoder: Option<PathBuf>,
-    /// Where the sealed Express service listens, as `host:port`. The relay passes connections on to
-    /// it and cannot read them.
-    pub sealed_express: Option<String>,
-    /// Answer questions with an AI model. `None` keeps that off.
-    pub answers: Option<AnswersConfig>,
-    /// Load nothing over plain HTTP for Express. A sealed service needs this, because the computer
-    /// it runs on carries its traffic.
-    pub https_only: bool,
-    /// This program runs inside an enclave, so it listens for and connects to everything through
-    /// the bridge on the server around it, and `listen_addr` does not count.
-    pub in_enclave: bool,
     /// The key that relays in several places know each other by. Never given to a device. Without
     /// it, this relay works alone.
     pub sister_key: Option<SisterKey>,
@@ -117,20 +95,11 @@ impl Default for RelayConfig {
             dns_cache_max_entries: DEFAULT_DNS_CACHE_MAX_ENTRIES,
             priority_scheduling: true,
             max_streams_per_carrier: 256,
-            max_edge_requests_per_carrier: DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER,
-            max_edge_response_bytes: DEFAULT_MAX_EDGE_RESPONSE_BYTES,
-            edge_request_timeout_secs: DEFAULT_EDGE_REQUEST_TIMEOUT_SECS,
             max_connections: DEFAULT_MAX_CONNECTIONS,
-            edge_ca_cert: None,
             zero_knowledge: true,
             express_pages: false,
             visitor_pages_per_day: 0,
             express_browser: None,
-            express_video_encoder: None,
-            sealed_express: None,
-            answers: None,
-            https_only: false,
-            in_enclave: false,
             sister_key: None,
             sisters: Vec::new(),
             calls_listen: None,
@@ -159,8 +128,11 @@ impl RelayConfig {
     /// How many connections from devices to take at once. Each needs an open file, and so does every
     /// website they open, so strangers who connect and stay silent must not get more than half of those
     /// the system allows. Many systems start programs with 1,024, so this raises the limit first.
+    ///
+    /// A small machine takes fewer, because a stranger's half-sent request takes memory too.
     pub(crate) fn connection_limit(&self) -> usize {
-        let wanted = self.effective_max_connections();
+        let room = memory_of_machine().map_or(usize::MAX, |bytes| bytes / CONNECTION_MEMORY);
+        let wanted = self.effective_max_connections().min(room.max(1));
         let allowed =
             raise_open_file_limit().map_or(wanted, |files| most_connections(wanted, files));
         if allowed < wanted {
@@ -181,18 +153,13 @@ impl RelayConfig {
         })
     }
 
+    /// How many connections to websites there is room for next to those from devices.
+    pub(crate) fn website_limit(&self) -> usize {
+        raise_open_file_limit().map_or(usize::MAX, |files| most_connections(usize::MAX, files))
+    }
+
     pub fn effective_max_connections(&self) -> usize {
         self.max_connections.clamp(1, MAX_ALLOWED_CONNECTIONS)
-    }
-
-    pub fn effective_max_edge_requests_per_carrier(&self) -> usize {
-        self.max_edge_requests_per_carrier
-            .clamp(1, MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER)
-    }
-
-    pub fn effective_max_edge_response_bytes(&self) -> usize {
-        self.max_edge_response_bytes
-            .clamp(1, MAX_ALLOWED_EDGE_RESPONSE_BYTES)
     }
 
     pub fn effective_dns_cache_max_entries(&self) -> usize {
@@ -225,63 +192,6 @@ impl SisterKey {
 impl std::fmt::Debug for SisterKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SisterKey(hidden)")
-    }
-}
-
-pub const DEFAULT_ANSWERS_MODEL: &str = "claude-opus-5-6";
-pub const DEFAULT_ANSWERS_PER_DAY: u32 = 30;
-const ANSWERS_URL: &str = "https://api.anthropic.com/v1/messages";
-
-/// Who answers questions, and how many. Whoever owns the key pays for each.
-#[derive(Clone)]
-pub struct AnswersConfig {
-    key: String,
-    url: String,
-    pub model: String,
-    /// For everyone together. One person gets at most a quarter, except with the relay's own token.
-    pub per_day: u32,
-}
-
-impl AnswersConfig {
-    /// `url` is where requests go in place of Anthropic. The key travels there, so it has to be
-    /// `https`, or this computer.
-    pub fn new(key: String, model: String, per_day: u32, url: Option<String>) -> Result<Self> {
-        if key.is_empty() || !key.chars().all(|c| c.is_ascii_graphic()) {
-            return Err(anyhow!("the key for answers must be printable ASCII"));
-        }
-        let url = url.unwrap_or_else(|| ANSWERS_URL.to_string());
-        let parsed = url::Url::parse(&url)?;
-        let is_here = match parsed.host() {
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            _ => false,
-        };
-        if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_here) {
-            return Err(anyhow!("the address for answers must start with https://"));
-        }
-        Ok(Self {
-            key,
-            url: parsed.into(),
-            model,
-            per_day,
-        })
-    }
-
-    pub(crate) fn key(&self) -> &str {
-        &self.key
-    }
-
-    pub(crate) fn url(&self) -> &str {
-        &self.url
-    }
-}
-
-impl std::fmt::Debug for AnswersConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AnswersConfig")
-            .field("model", &self.model)
-            .field("per_day", &self.per_day)
-            .finish_non_exhaustive()
     }
 }
 
@@ -358,19 +268,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_key_for_answers_never_travels_or_shows_in_the_open() {
-        let config = |url: &str| {
-            let (key, model) = ("sk-test".to_string(), "m".to_string());
-            AnswersConfig::new(key, model, 1, Some(url.to_string()))
-        };
-        assert!(config("http://api.example.com/v1").is_err());
-        assert!(config("http://localhost.example.com/").is_err());
-        assert!(config("http://127.0.0.1:9/v1").is_ok());
-        let shown = format!("{:?}", config("https://api.example.com/v1").unwrap());
-        assert!(!shown.contains("sk-test"), "{shown}");
-    }
-
-    #[test]
     fn devices_get_at_most_half_of_the_open_files() {
         assert_eq!(most_connections(4096, 1024), 512);
         assert_eq!(most_connections(4096, 20_000), 4096);
@@ -408,48 +305,26 @@ mod tests {
             DEFAULT_MAX_CONNECTIONS
         );
         assert_eq!(
-            defaults.effective_max_edge_requests_per_carrier(),
-            DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER
-        );
-        assert_eq!(
-            defaults.effective_max_edge_response_bytes(),
-            DEFAULT_MAX_EDGE_RESPONSE_BYTES
-        );
-        assert_eq!(
             defaults.effective_dns_cache_max_entries(),
             DEFAULT_DNS_CACHE_MAX_ENTRIES
         );
 
         let zeroed = RelayConfig {
             max_connections: 0,
-            max_edge_requests_per_carrier: 0,
-            max_edge_response_bytes: 0,
             dns_cache_max_entries: 0,
             ..RelayConfig::default()
         };
         assert_eq!(zeroed.effective_max_connections(), 1);
-        assert_eq!(zeroed.effective_max_edge_requests_per_carrier(), 1);
-        assert_eq!(zeroed.effective_max_edge_response_bytes(), 1);
         assert_eq!(zeroed.effective_dns_cache_max_entries(), 0);
 
         let oversized = RelayConfig {
             max_connections: usize::MAX,
-            max_edge_requests_per_carrier: usize::MAX,
-            max_edge_response_bytes: usize::MAX,
             dns_cache_max_entries: usize::MAX,
             ..RelayConfig::default()
         };
         assert_eq!(
             oversized.effective_max_connections(),
             MAX_ALLOWED_CONNECTIONS
-        );
-        assert_eq!(
-            oversized.effective_max_edge_requests_per_carrier(),
-            MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER
-        );
-        assert_eq!(
-            oversized.effective_max_edge_response_bytes(),
-            MAX_ALLOWED_EDGE_RESPONSE_BYTES
         );
         assert_eq!(
             oversized.effective_dns_cache_max_entries(),

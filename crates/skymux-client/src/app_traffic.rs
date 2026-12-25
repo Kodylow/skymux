@@ -383,7 +383,6 @@ mod tests {
         tokio::spawn(handle_http(
             proxy_side,
             traffic.clone(),
-            None,
             LocalPages::default(),
         ));
         app.write_all(request.as_bytes()).await.unwrap();
@@ -553,12 +552,7 @@ mod tests {
             .await
             .unwrap();
         let (proxy_side, _) = proxy.accept().await.unwrap();
-        tokio::spawn(handle_http(
-            proxy_side,
-            traffic,
-            None,
-            LocalPages::default(),
-        ));
+        tokio::spawn(handle_http(proxy_side, traffic, LocalPages::default()));
         let first = first.replace("SITE", &format!("http://{site}"));
         app.write_all(first.as_bytes()).await.unwrap();
         let (mut conn, _) = listener.accept().await.unwrap();

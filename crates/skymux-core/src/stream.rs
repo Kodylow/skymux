@@ -16,8 +16,6 @@ use crate::tally::{Asking, Counter, Tally};
 #[derive(Debug)]
 pub enum StreamEvent {
     Data(Bytes),
-    EdgeResp(Bytes),
-    EdgeRespZstd(Bytes),
     Fin,
     Rst,
 }

@@ -3,8 +3,8 @@
 //! are left out.
 
 use super::evidence::{Evidence, Load, NameServer, Point, Span, Track};
+use crate::radio_info::RadioInfo;
 use crate::recorder::measure::round;
-use crate::wifi_hop::RadioInfo;
 use serde::{Deserialize, Serialize};
 use skymux_proto::checkup::Cause;
 
