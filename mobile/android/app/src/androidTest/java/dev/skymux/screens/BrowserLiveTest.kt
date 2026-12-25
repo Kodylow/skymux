@@ -21,8 +21,14 @@ import dev.skymux.engine.VpnState
 import dev.skymux.state.ReadAhead
 import dev.skymux.state.ReadAheadPrefs
 import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -32,12 +38,13 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Reads a public site through the real engine in Direct Mode, and opens the page loaded early. */
+/** Reads public sites through the real engine in Direct Mode. */
 @RunWith(AndroidJUnit4::class)
 class BrowserLiveTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val app: Context = instrumentation.targetContext
     private lateinit var activity: BrowserActivity
+    private lateinit var link: SlowLink
 
     @Before
     fun startEngine() {
@@ -45,33 +52,45 @@ class BrowserLiveTest {
         val config = JSONObject()
             .put("mode", "direct")
             .put("socks_listen", "127.0.0.1:1080")
-            .put("http_listen", "127.0.0.1:8080")
+            .put("http_listen", "127.0.0.1:$ENGINE_PORT")
         assertEquals(0, SkyMuxBridge.start(config.toString()))
+        link = SlowLink(8080, ENGINE_PORT)
         // The browser only looks at the state, so the test needs no VPN permission.
         VpnState.current = VpnState.State.CONNECTED
     }
 
     @After
     fun stopEngine() {
+        if (::activity.isInitialized) {
+            instrumentation.runOnMainSync {
+                web().clearCache(true)
+                activity.finish()
+            }
+            instrumentation.waitForIdleSync()
+        }
         VpnState.current = VpnState.State.DISCONNECTED
         SkyMuxBridge.stop()
+        link.close()
+        BrowserActivity.slowMs = 200.0
     }
 
     @Test
     fun opensThePageItLoadedEarly() {
+        readAheadOnce()
+        // Again after closing the browser, with the app still running, and now with words first as well.
+        stopEngine()
+        startEngine()
+        BrowserActivity.slowMs = 0.0
+        readAheadOnce()
+    }
+
+    private fun readAheadOnce() {
         Log.i(TAG, "WebView ${WebViewCompat.getCurrentWebViewPackage(app)?.versionName}")
         assertTrue("this WebView can't read ahead", WebViewFeature.isFeatureSupported(WebViewFeature.PRERENDER_WITH_URL))
-        activity = instrumentation.startActivitySync(
-            Intent(app, BrowserActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        ) as BrowserActivity
+        startBrowser()
         val prefs = ReadAheadPrefs(app)
 
-        instrumentation.runOnMainSync {
-            activity.findViewById<EditText>(R.id.address).run {
-                setText(SITE)
-                onEditorAction(EditorInfo.IME_ACTION_GO)
-            }
-        }
+        open(SITE)
         waitFor("the page to load", 60) { js("document.readyState") == "\"complete\"" && js("location.host") == "\"$SITE\"" }
         saveScreenshot("page")
         waitFor("a page to load early", 60) { prefs.today.loaded == 1 }
@@ -96,11 +115,71 @@ class BrowserLiveTest {
         waitFor("the first page again", 30) { js("location.pathname") == "\"/\"" }
     }
 
+    /** Over a link with a satellite's delay, on public pages whose styles are files of their own. */
+    @Test
+    fun showsTheWordsBeforeTheRestOfThePage() {
+        assertTrue("this WebView can't show words first", WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD))
+        val prefs = ReadAheadPrefs(app)
+        prefs.isOn = false
+        BrowserActivity.slowMs = 0.0
+        link.delayMs = 300
+        startBrowser()
+        instrumentation.runOnMainSync {
+            // The script leaves nothing behind, so note when its box is there. Sites add boxes to the root too,
+            // but not with its place above everything.
+            val script = "new MutationObserver((all) => all.forEach(({ target, addedNodes }) => addedNodes.forEach((node) => " +
+                "{ if (target === document.documentElement && node.style?.zIndex === '2147483647') window.sawWords = true; })))" +
+                ".observe(document, { childList: true, subtree: true })"
+            WebViewCompat.addDocumentStartJavaScript(web(), script, setOf("*"))
+        }
+        val shown = mutableSetOf<String>()
+        for (page in PAGES) {
+            // The first round only warms up name lookups and connections, for both alike.
+            for ((round, on) in listOf(false, false, true, false, true).withIndex()) {
+                // The same address again would count as loading the page anew.
+                instrumentation.runOnMainSync { web().loadUrl("about:blank") }
+                waitFor("an empty page", 30) { js("location.href") == "\"about:blank\"" }
+                prefs.wordsFirst = on
+                SystemClock.sleep(2 * ReadAhead.TICK_MS) // The browser looks at its settings now and then.
+                instrumentation.runOnMainSync { web().clearCache(true) }
+                open(page)
+                waitFor(page, 90) { js("location.href.startsWith('https://$page') && document.readyState") == "\"complete\"" }
+                SystemClock.sleep(500)
+                val text = js("Math.round(performance.getEntriesByName('first-contentful-paint')[0]?.startTime)")
+                val saw = js("window.sawWords === true") == "true"
+                Log.i(
+                    TAG,
+                    "$page round $round, words first ${if (on) "on" else "off"}: first text after $text ms, " +
+                        "saw words: $saw, service worker: ${js("navigator.serviceWorker.controller !== null")}",
+                )
+                assertTrue("words only when they are on", on || !saw)
+                assertEquals("nothing is left behind", "false", js("[...document.documentElement.children].some((part) => part.style.zIndex === '2147483647')"))
+                if (saw) shown += page
+            }
+            saveScreenshot("words-${page.substringBefore('/')}")
+        }
+        assertTrue("words first showed only on $shown", shown.size >= 2)
+    }
+
+    private fun startBrowser() {
+        activity = instrumentation.startActivitySync(
+            Intent(app, BrowserActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as BrowserActivity
+    }
+
+    private fun open(address: String) = instrumentation.runOnMainSync {
+        activity.findViewById<EditText>(R.id.address).run {
+            setText(address)
+            onEditorAction(EditorInfo.IME_ACTION_GO)
+        }
+    }
+
+    private fun web() = activity.findViewById<FrameLayout>(R.id.web).getChildAt(0) as WebView
+
     private fun js(script: String): String {
         val result = CompletableFuture<String>()
         instrumentation.runOnMainSync {
-            val web = activity.findViewById<FrameLayout>(R.id.web).getChildAt(0) as WebView
-            web.evaluateJavascript(script) { result.complete(it) }
+            web().evaluateJavascript(script) { result.complete(it) }
         }
         return result.get(20, TimeUnit.SECONDS)
     }
@@ -122,5 +201,59 @@ class BrowserLiveTest {
     private companion object {
         const val TAG = "BrowserLiveTest"
         const val SITE = "hacks.mozilla.org"
+        const val ENGINE_PORT = 8090
+        val PAGES = listOf("hacks.mozilla.org/", "en.wikipedia.org/wiki/Airplane", "www.gov.uk/browse/abroad", "www.python.org/", "web.dev/articles/vitals")
     }
+}
+
+/** Passes connections on, each piece [delayMs] later in both directions. */
+private class SlowLink(port: Int, private val to: Int) : AutoCloseable {
+    @Volatile var delayMs = 0L
+    private val server = ServerSocket(port, 50, InetAddress.getByName("127.0.0.1"))
+
+    init {
+        thread(isDaemon = true) {
+            try {
+                while (true) {
+                    val near = server.accept()
+                    val far = Socket("127.0.0.1", to)
+                    pass(near, far)
+                    pass(far, near)
+                }
+            } catch (_: IOException) {
+                // Closed.
+            }
+        }
+    }
+
+    private fun pass(from: Socket, onward: Socket) {
+        val pieces = LinkedBlockingQueue<Pair<Long, ByteArray?>>()
+        thread(isDaemon = true) {
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val size = try {
+                    from.getInputStream().read(buffer)
+                } catch (_: IOException) {
+                    -1
+                }
+                pieces.put(SystemClock.elapsedRealtime() + delayMs to if (size < 0) null else buffer.copyOf(size))
+                if (size < 0) break
+            }
+        }
+        thread(isDaemon = true) {
+            try {
+                while (true) {
+                    val (due, piece) = pieces.take()
+                    SystemClock.sleep(maxOf(0, due - SystemClock.elapsedRealtime()))
+                    if (piece == null) break
+                    onward.getOutputStream().write(piece)
+                }
+                onward.shutdownOutput()
+            } catch (_: IOException) {
+                from.close()
+            }
+        }
+    }
+
+    override fun close() = server.close()
 }

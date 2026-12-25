@@ -1,6 +1,7 @@
 // Shows what a page says while its styles and scripts are still on their way, then steps aside.
-// background.js turns this on only while SkyMux runs on a slow connection. Everything here comes from
-// the reply the browser is receiving anyway: the site gets no extra request, and nothing is stored.
+// background.js, and BrowserActivity.kt in the Android app, turn this on only while SkyMux runs on a
+// slow connection. Everything here comes from the reply the browser is receiving anyway: the site gets
+// no extra request, and nothing is stored.
 (() => {
   const root = document.documentElement;
   if (top !== self || !(root instanceof HTMLHtmlElement) || document.contentType !== "text/html" || document.body) return;
@@ -26,6 +27,7 @@
   let shown = null;
   let waiting = [];
   let characters = 0;
+  let mayStyle = true;
 
   // The browser draws nothing before there is a body, and only until then do styles and scripts in the
   // head hold up drawing. So it gets an empty one in advance. The head still loads in its own order.
@@ -97,9 +99,16 @@
       host.style.cssText =
         "all: initial !important; display: block !important; position: fixed !important; inset: 0 !important; z-index: 2147483647 !important";
       const inside = host.attachShadow({ mode: "closed" });
-      // The browser looks again whether it may draw when it parses a <style>. Adding one made by
-      // createElement, or a style sheet object, does not have that effect.
-      inside.innerHTML = `<style>${LOOK}</style><main></main>`;
+      if (mayStyle) {
+        // The browser looks again whether it may draw when it parses a <style>. Adding one made by
+        // createElement, or a style sheet object, does not have that effect.
+        inside.innerHTML = `<style>${LOOK}</style><main></main>`;
+      } else {
+        const look = new CSSStyleSheet();
+        look.replaceSync(LOOK);
+        inside.adoptedStyleSheets = [look];
+        inside.append(document.createElement("main"));
+      }
       shown = inside.querySelector("main");
       root.append(host);
       // The first style sheet of a page holds up drawing even with a body there. Off and on again
@@ -166,9 +175,28 @@
     }
   }
 
+  /**
+   * What the site forbids on its pages. An extension is exempt. In the Android app this script is not,
+   * and the site would get a report of what the browser blocked.
+   */
+  function rulesOf({ headers }) {
+    if (globalThis.chrome?.runtime?.id) return "";
+    return ["content-security-policy", "content-security-policy-report-only"].map((name) => headers.get(name) ?? "").join().toLowerCase();
+  }
+  function allowsInlineStyles(rules) {
+    return rules.split(",").every((policy) => {
+      const lines = policy.split(";").map((line) => line.trim());
+      const rule = ["style-src-elem", "style-src", "default-src"].map((name) => lines.find((line) => line.split(/\s/)[0] === name)).find(Boolean);
+      return rule === undefined || (rule.includes("'unsafe-inline'") && !/'(?:nonce|sha\d+)-/.test(rule));
+    });
+  }
+
   async function readReply() {
     const reply = await onTheWay();
     if (!reply?.ok || !/\bhtml\b/i.test(reply.headers.get("content-type"))) return;
+    const rules = rulesOf(reply);
+    if (rules.includes("require-trusted-types-for")) return; // Then nothing here may parse HTML.
+    mayStyle = allowsInlineStyles(rules);
     const decoder = new TextDecoder(document.characterSet);
     // Nothing in a document like this runs or loads.
     const copy = document.implementation.createHTMLDocument("");

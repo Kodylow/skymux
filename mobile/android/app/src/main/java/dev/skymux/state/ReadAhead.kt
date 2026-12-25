@@ -220,7 +220,7 @@ internal class ReadAhead(private val browser: Browser) {
     }
 }
 
-/** What stays on the phone after the browser closes: one switch and today's totals. No addresses. */
+/** What stays on the phone after the browser closes: two switches and today's totals. No addresses. */
 internal class ReadAheadPrefs(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("skymux_read_ahead", Context.MODE_PRIVATE)
 
@@ -229,6 +229,10 @@ internal class ReadAheadPrefs(context: Context) {
     var isOn: Boolean
         get() = prefs.getBoolean("on", true)
         set(value) = prefs.edit().putBoolean("on", value).apply()
+
+    var wordsFirst: Boolean
+        get() = prefs.getBoolean("words_first", true)
+        set(value) = prefs.edit().putBoolean("words_first", value).apply()
 
     val today: Totals
         get() = if (prefs.getLong("day", 0) == LocalDate.now().toEpochDay()) {

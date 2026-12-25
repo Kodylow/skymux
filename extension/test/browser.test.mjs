@@ -34,6 +34,9 @@ const PAGES = {
   },
   "/framed": story("Framed"),
   "/late": { body: long(`<link rel="stylesheet" href="/slow.css">`), wait: 600 },
+  "/no-styles": { body: long(`<link rel="stylesheet" href="/slow.css">`), headers: { "content-security-policy": "default-src 'self'; report-uri /report" } },
+  "/no-html": { body: long(`<link rel="stylesheet" href="/slow.css">`), headers: { "content-security-policy-report-only": `${STRICT}; report-uri /report` } },
+  "/report": story("Thanks"),
   "/slow.css": slow("text/css", "#first { color: rgb(1, 2, 3) }"),
   "/slow.js": slow("text/javascript", "document.documentElement.dataset.styles = document.styleSheets.length"),
   "/": HOME,
@@ -274,6 +277,15 @@ describe("in Chromium", { concurrency: 3 }, () => {
     assert.equal((await browser.totals()).loaded, 1);
   });
 
+  test("still guesses when SkyMux now and then answers late", async (browser) => {
+    browser.skymux.late = 3;
+    for (let visit = 0; visit < 3; visit++) {
+      const before = browser.early().length;
+      await browser.open(`/?visit=${visit}`);
+      await until(() => browser.early().length > before, `visit ${visit}`);
+    }
+  });
+
   test("stops guessing on a site where guesses keep being wrong, or that swaps pages itself", async (browser) => {
     for (let visit = 0; visit < 4; visit++) {
       const before = browser.early().length;
@@ -337,6 +349,27 @@ describe("in Chromium", { concurrency: 3 }, () => {
     await browser.open("/");
     await sleep(1000);
     assert.equal(await wordsAreOn(browser), 0);
+  });
+
+  // The Android app runs the same script without an extension's rights, so a site's rules hold for it.
+  test("keeps to a site's rules in the Android app, so nothing is blocked and reported", async (browser) => {
+    await browser.inWorker("chrome.storage.local.set({ wordsFirst: false })");
+    await browser.open("/form");
+    await until(async () => !(await wordsAreOn(browser)), "the extension's own to be off");
+    await browser.inWorker(`chrome.scripting.registerContentScripts([{ id: "app", js: ["words.js"], matches: ["https://*/*"],
+      runAt: "document_start", world: "MAIN", persistAcrossSessions: false }])`);
+    for (const [path, isEarly] of [["/style", true], ["/script", true], ["/no-styles", true], ["/no-html", false]]) {
+      browser.requests.length = 0;
+      await browser.open(path);
+      await until(() => browser.evaluate(`location.pathname === "${path}" && ${isDone}`), path);
+      await sleep(300);
+      const text = await browser.evaluate(firstText);
+      assert.equal(text < SLOW / 2, isEarly, `${path}: first text after ${text} ms`);
+      assert.equal(await browser.evaluate("[...document.documentElement.children].map((part) => part.localName).join()"), "head,body");
+      const asked = browser.requests.map((request) => request.path);
+      assert.deepEqual(asked, [...new Set(asked)], `${path} and its files asked for once`);
+      assert.ok(!asked.includes("/report"), `${path}: nothing was blocked`);
+    }
   });
 
   test("shows the words of the first page after SkyMux is turned on", async (browser) => {
