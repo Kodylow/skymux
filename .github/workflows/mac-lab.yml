@@ -3,41 +3,75 @@ on: push
 permissions:
   contents: read
 jobs:
-  simulator:
-    strategy:
-      max-parallel: 1
-      fail-fast: false
-      matrix:
-        runtime: [iOS-26-2, iOS-26-5, iOS-26-4]
+  prepare:
     runs-on: macos-26
-    timeout-minutes: 14
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: |
-          sysctl -n hw.ncpu hw.memsize; xcodebuild -version; ls /Applications | grep Xcode
-          xcrun simctl list runtimes; xcrun simctl list devices available | head -60
       - name: Build the app
         run: |
           cd mobile/ios; mkdir -p /tmp/w/SkyMux.app
-          time xcrun --sdk iphonesimulator swiftc -swift-version 5 -D DEBUG -parse-as-library \
+          xcrun --sdk iphonesimulator swiftc -swift-version 5 -D DEBUG -parse-as-library \
             -target arm64-apple-ios15.0-simulator -module-name SkyMux -o /tmp/w/SkyMux.app/SkyMux Sources/{Engine,State,Screens}/*.swift
           cp HostApp-Info.plist /tmp/w/SkyMux.app/Info.plist; P=/tmp/w/SkyMux.app/Info.plist
           for kv in CFBundleExecutable=SkyMux CFBundleIdentifier=dev.skymux.app CFBundleName=SkyMux CFBundleDevelopmentRegion=en CFBundleShortVersionString=1.0 CFBundleVersion=1; do plutil -replace ${kv%%=*} -string ${kv#*=} $P; done
-          time swiftc -o /tmp/w/check check-screenshots.swift
-      - name: Photograph
-        timeout-minutes: 11
-        env:
-          RUNTIME: ${{ matrix.runtime }}
-        run: |
-          rt=com.apple.CoreSimulator.SimRuntime.$RUNTIME
-          type=$(xcrun simctl list devicetypes | grep -oE 'com.apple.CoreSimulator.SimDeviceType.iPhone-16$|com.apple.CoreSimulator.SimDeviceType.iPhone-16\)' | tr -d ')' | head -1)
-          echo "$rt $type"
-          u=$(xcrun simctl create lab "$type" "$rt")
-          t0=$(date +%s); step() { echo "LAB $1 $(( $(date +%s) - t0 ))"; }
-          xcrun simctl boot $u; step boot
-          xcrun simctl bootstatus $u >/dev/null; step bootstatus
+          swiftc -o /tmp/w/check check-screenshots.swift
+          cat > /tmp/w/shoot.sh <<'S'
+          u=$1; t0=$(date +%s); step() { echo "LAB $1 $(( $(date +%s) - t0 ))"; }
+          xcrun simctl bootstatus $u -b >/dev/null; step bootstatus
           xcrun simctl install $u /tmp/w/SkyMux.app; step install
           for s in off boost failed settings; do
-            xcrun simctl launch --terminate-running-process $u dev.skymux.app -SkyMuxPreview $s; step "launch $s"
-            for _ in {1..20}; do xcrun simctl io $u screenshot /tmp/w/$s-light.png >/dev/null 2>&1; step "shot $s"; /tmp/w/check /tmp/w/$s-light.png && break; sleep 0.5; done; step "seen $s"
+            xcrun simctl launch --terminate-running-process $u dev.skymux.app -SkyMuxPreview $s >/dev/null; step "launch $s"
+            for _ in {1..30}; do xcrun simctl io $u screenshot /tmp/w/$s-light.png >/dev/null 2>&1; /tmp/w/check /tmp/w/$s-light.png >/dev/null && break; sleep 0.5; done; step "seen $s"
           done
+          S
+      - name: First boot, photograph, stop, boot again
+        run: |
+          u=$(xcrun simctl create skymux-screenshots "iPhone 17"); echo "$u" > ~/Library/Developer/CoreSimulator/Devices/$u/udid.txt
+          ls ~/Library/Developer/CoreSimulator ~/Library/Developer/CoreSimulator/Caches /Library/Developer/CoreSimulator/Caches || true
+          bash /tmp/w/shoot.sh $u
+          sleep 20
+          xcrun simctl uninstall $u dev.skymux.app; time xcrun simctl shutdown $u
+          du -sh ~/Library/Developer/CoreSimulator/Devices/$u ~/Library/Developer/CoreSimulator/Caches /Library/Developer/CoreSimulator/Caches || true
+          echo "LAB second boot"; bash /tmp/w/shoot.sh $u
+          xcrun simctl uninstall $u dev.skymux.app; xcrun simctl shutdown $u
+          mkdir -p ~/sim; mv ~/Library/Developer/CoreSimulator/Devices/$u ~/sim/device; date
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/sim
+          key: lab-sim-${{ github.run_id }}
+  use:
+    needs: prepare
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the app
+        run: |
+          cd mobile/ios; mkdir -p /tmp/w/SkyMux.app
+          xcrun --sdk iphonesimulator swiftc -swift-version 5 -D DEBUG -parse-as-library \
+            -target arm64-apple-ios15.0-simulator -module-name SkyMux -o /tmp/w/SkyMux.app/SkyMux Sources/{Engine,State,Screens}/*.swift
+          cp HostApp-Info.plist /tmp/w/SkyMux.app/Info.plist; P=/tmp/w/SkyMux.app/Info.plist
+          for kv in CFBundleExecutable=SkyMux CFBundleIdentifier=dev.skymux.app CFBundleName=SkyMux CFBundleDevelopmentRegion=en CFBundleShortVersionString=1.0 CFBundleVersion=1; do plutil -replace ${kv%%=*} -string ${kv#*=} $P; done
+          swiftc -o /tmp/w/check check-screenshots.swift
+          cat > /tmp/w/shoot.sh <<'S'
+          u=$1; t0=$(date +%s); step() { echo "LAB $1 $(( $(date +%s) - t0 ))"; }
+          xcrun simctl bootstatus $u -b >/dev/null; step bootstatus
+          xcrun simctl install $u /tmp/w/SkyMux.app; step install
+          for s in off boost failed settings; do
+            xcrun simctl launch --terminate-running-process $u dev.skymux.app -SkyMuxPreview $s >/dev/null; step "launch $s"
+            for _ in {1..30}; do xcrun simctl io $u screenshot /tmp/w/$s-light.png >/dev/null 2>&1; /tmp/w/check /tmp/w/$s-light.png >/dev/null && break; sleep 0.5; done; step "seen $s"
+          done
+          S
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/sim
+          key: lab-sim-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Boot the restored one
+        run: |
+          u=$(cat ~/sim/device/udid.txt)
+          mkdir -p ~/Library/Developer/CoreSimulator/Devices; mv ~/sim/device ~/Library/Developer/CoreSimulator/Devices/$u
+          killall -9 com.apple.CoreSimulator.CoreSimulatorService || true
+          xcrun simctl list devices | grep $u
+          bash /tmp/w/shoot.sh $u
