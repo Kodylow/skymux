@@ -60,6 +60,7 @@
       "layer": "Relay",
       "modules": [
         "trusted_proxy",
+        "machine",
         "config",
         "auth",
         "http",
@@ -69,7 +70,6 @@
         "places",
         "origin",
         "owner",
-        "machine",
         "traffic",
         "people",
         "cores",
