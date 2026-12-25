@@ -2,7 +2,7 @@ name: Android VPN
 
 # Opens the app on an emulator, turns the VPN on and checks that apps are online through it. Pull
 # requests run it only for the app and the parts of the engine that nothing else here tests with a
-# real VPN, because it takes about six minutes on two machines. devices.yml runs it on main for every
+# real VPN, because it takes about four minutes on four machines. devices.yml runs it on main for every
 # engine change.
 on:
   pull_request:
@@ -16,6 +16,7 @@ on:
       - "mobile/android/Screen.java"
       - "mobile/android/build-android-lib.sh"
       - "mobile/android/test-vpn.py"
+      - "scripts/ci-wait-for-artifact.sh"
       - ".github/workflows/android-vpn.yml"
   workflow_dispatch:
   workflow_call:
@@ -35,15 +36,12 @@ env:
   SYSTEM_IMAGE: system-images;android-36;google_apis;x86_64
 
 jobs:
-  android-vpn:
+  # The emulators start on their own machines meanwhile, and wait for what this uploads.
+  build:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    name: Every app through the VPN on an emulator (${{ matrix.part }})
+    name: Build for the VPN test
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false # Each part finds other faults.
-      matrix:
-        part: [first-use, changes]
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,6 +51,17 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+
+      # Takes about ten seconds, mostly waiting, so it runs beside the next steps.
+      - name: Start installing the pinned NDK and CMake
+        run: |
+          (
+            status=0
+            # sdkmanager closing its input early must not count as a failure.
+            (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" || status=$?
+            echo "$status" > "$RUNNER_TEMP/sdk.status"
+          ) >"$RUNNER_TEMP/sdk.log" 2>&1 &
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
 
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -70,23 +79,51 @@ jobs:
 
       - run: cargo install cargo-ndk --locked --version "$CARGO_NDK_VERSION"
 
-      # The emulator downloads while the app and the relay build.
-      - name: Install the emulator and build
+      # On pull requests the engine is unoptimized, like the relay, because that compiles sooner. On main
+      # it is the one people get, and the cache it saves also serves android-browser.yml.
+      - name: Build the app and the relay
+        env:
+          SKYMUX_PROFILE: ${{ github.event_name == 'pull_request' && 'dev' || 'release' }}
         run: |
           set -euo pipefail
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          (yes || true) | "$sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" >/dev/null
-          ((yes || true) | "$sdkmanager" emulator platform-tools "$SYSTEM_IMAGE" >/dev/null) &
-          emulator=$!
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          for _ in {1..240}; do [ -f "$RUNNER_TEMP/sdk.status" ] && break; sleep 0.5; done
+          [ "$(cat "$RUNNER_TEMP/sdk.status")" = 0 ] || { cat "$RUNNER_TEMP/sdk.log"; exit 1; }
           SKYMUX_ABIS=x86_64 ./mobile/android/build-android-lib.sh
           (cd mobile/android && ./gradlew --build-cache --parallel -Pskymux.abis=x86_64 assembleDebug)
           cargo build -p skymux
-          wait "$emulator"
+          mkdir vpn-test
+          mv mobile/android/app/build/outputs/apk/debug/app-debug.apk target/debug/skymux vpn-test/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vpn-test
+          path: vpn-test
+          compression-level: 1
+          retention-days: 1
+
+  android-vpn:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    name: Every app through the VPN on an emulator (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false # Each part finds other faults.
+      matrix:
+        part: [first-use, two-networks, changes]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
 
       - name: Start the emulator
         run: |
           set -euo pipefail
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator platform-tools "$SYSTEM_IMAGE" >/dev/null
           sudo chmod 666 /dev/kvm
           sudo groupadd emulated
           export ANDROID_AVD_HOME="$HOME/.android/avd"
@@ -99,13 +136,27 @@ jobs:
             env HOME="$HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" PATH="$PATH" \
             emulator -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -partition-size 8192 -gpu swiftshader_indirect -memory 4096 \
             >emulator.log 2>&1 &
+
+      - name: Wait for the app and the relay
+        run: scripts/ci-wait-for-artifact.sh vpn-test "Build for the VPN test"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vpn-test
+          path: vpn-test
+
+      - name: Install the app
+        run: |
+          set -euo pipefail
+          chmod +x vpn-test/skymux
           # Installing fails for a while even after Android says that it has started.
-          timeout 420 bash -c 'until adb install -r mobile/android/app/build/outputs/apk/debug/app-debug.apk; do sleep 5; done' \
+          timeout 420 bash -c 'until adb install -r vpn-test/app-debug.apk; do sleep 5; done' \
             || { adb devices; adb logcat -d -b crash,system -t 200 "*:E" | cut -c1-300; tail -30 emulator.log; exit 1; }
           adb shell 'getprop sys.boot_completed; getprop sys.system_server.start_count; uptime'
 
       - name: Use the VPN
-        run: python3 -u mobile/android/test-vpn.py target/debug/skymux screenshots "$PART"
+        run: python3 -u mobile/android/test-vpn.py vpn-test/skymux screenshots "$PART"
         env:
           PART: ${{ matrix.part }}
 

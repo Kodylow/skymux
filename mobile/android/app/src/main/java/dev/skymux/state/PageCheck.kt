@@ -96,7 +96,8 @@ internal class PageCheck(
             return PageCheck(::load, Background) { handler.post(it) }
         }
 
-        private fun load(throughSkyMux: Boolean): Boolean {
+        /** Blocks for up to 16 seconds. */
+        fun load(throughSkyMux: Boolean): Boolean {
             val connection = URL(PAGE_URL).openConnection(if (throughSkyMux) SKYMUX else Proxy.NO_PROXY)
             return with(connection as HttpURLConnection) {
                 connectTimeout = TIMEOUT_MS

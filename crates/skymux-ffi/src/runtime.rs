@@ -50,7 +50,7 @@ pub(crate) fn start(cfg_str: &str) -> anyhow::Result<()> {
         .build()?;
     let started = rt.block_on(async {
         let mode: Mode = match route {
-            Route::Direct(accel) => Arc::new(accel).into(),
+            Route::Direct(accel) => accel.into(),
             Route::WebSocket(pool) => CarrierPool::start_ws(pool)?.into(),
             Route::Mtls(pool, tls) => CarrierPool::start(pool, tls)?.into(),
         };

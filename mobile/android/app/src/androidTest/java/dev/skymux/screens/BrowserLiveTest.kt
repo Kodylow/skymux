@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
+import android.webkit.CookieManager
 import android.webkit.WebView
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -34,6 +35,7 @@ import kotlin.concurrent.thread
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -51,7 +53,7 @@ class BrowserLiveTest {
     @Before
     fun startEngine() {
         waitForNetwork()
-        app.getSharedPreferences("skymux_read_ahead", Context.MODE_PRIVATE).edit().clear().commit()
+        forgetTotals()
         val config = JSONObject()
             .put("mode", "direct")
             .put("socks_listen", "127.0.0.1:1080")
@@ -60,6 +62,10 @@ class BrowserLiveTest {
         link = SlowLink(8080, ENGINE_PORT)
         // The browser only looks at the state, so the test needs no VPN permission.
         VpnState.current = VpnState.State.CONNECTED
+    }
+
+    private fun forgetTotals() {
+        app.getSharedPreferences("skymux_read_ahead", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     /** An emulator says that it has started some seconds before it is online. */
@@ -97,23 +103,51 @@ class BrowserLiveTest {
         // Again in a new browser with words first as well. Android often destroys the browser that was
         // closed only after the new one has loaded a page early, and the delay can change by then too.
         val earlier = activity
-        stopSkyMux()
-        // While SkyMux is off, a page asks for something and gets it without SkyMux.
-        js("fetch('/?while-off', { cache: 'no-store' }).then(() => { window.gotIt = true; })")
-        waitFor("a reply without SkyMux", 30) { js("window.gotIt === true") == "true" }
+        // SkyMux starts anew, and in between the page gets something without it.
+        SkyMuxBridge.stop()
+        link.close()
+        fetchFromPage()
         startEngine()
+        SystemClock.sleep(3 * ReadAhead.TICK_MS) // The browser looks at SkyMux now and then.
+        val before = received()
+        fetchFromPage()
+        waitFor("the page to go through SkyMux again", 10) { received() > before }
         BrowserActivity.slowMs = 0.0
         readAheadOnce {
             close(earlier)
             BrowserActivity.slowMs = 1e9
         }
+        staysClosed()
     }
+
+    /** A page that goes on storing things can't bring them back once its browser is closed. */
+    private fun staysClosed() {
+        js("setInterval(() => { document.cookie = 'kept=1'; }, 1)")
+        waitFor("the cookie", 10) { cookies().contains("kept") }
+        val earlier = activity
+        instrumentation.runOnMainSync { earlier.finish() }
+        startBrowser()
+        waitFor("the earlier browser to close", 30) { earlier.isDestroyed }
+        SystemClock.sleep(500)
+        assertFalse("the closed page's cookie is back", cookies().contains("kept"))
+    }
+
+    private fun cookies() = CookieManager.getInstance().getCookie("https://$SITE").orEmpty()
+
+    private fun fetchFromPage() {
+        js("window.gotIt = false; void fetch('/?' + Math.random(), { cache: 'no-store' }).then(() => { window.gotIt = true; })")
+        waitFor("a reply", 30) { js("window.gotIt") == "true" }
+    }
+
+    private fun received() = EngineStatus.parse(SkyMuxBridge.statusJson())?.receivedBytes ?: 0
 
     private fun readAheadOnce(whileItWaits: () -> Unit = {}) {
         Log.i(TAG, "WebView ${WebViewCompat.getCurrentWebViewPackage(app)?.versionName}")
         assertTrue("this WebView can't read ahead", WebViewFeature.isFeatureSupported(WebViewFeature.PRERENDER_WITH_URL))
         startBrowser()
         val prefs = ReadAheadPrefs(app)
+        SystemClock.sleep(ReadAhead.TICK_MS)
+        forgetTotals() // An earlier browser counts until this one covers it.
 
         open(SITE)
         waitFor("the page to load", 60) { js("document.readyState") == "\"complete\"" && js("location.host") == "\"$SITE\"" }

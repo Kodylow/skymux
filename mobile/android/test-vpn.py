@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Uses the SkyMux VPN on an Android emulator the way a person would, with real internet.
 
-    test-vpn.py <skymux binary> <screenshot folder> <first-use or changes>
+    test-vpn.py <skymux binary> <screenshot folder> <part>
 
 Needs one running emulator with the app newly installed, and sudo for iptables. Start the emulator with
 the group `emulated`, so that websites can be cut off for the phone and nothing else:
@@ -66,12 +66,12 @@ def wait_for(what, seconds, check):
 
 
 class Screen:
-    """Screen.java on the phone, which answers every line with the views that are visible."""
+    """Screen.java on the phone, which answers every line."""
 
     def __init__(self):
         self.process = None
 
-    def read(self):
+    def ask(self, line=""):
         for _ in range(3):
             if self.process is None or self.process.poll() is not None:
                 command = f"CLASSPATH={HELPERS} app_process / Screen"
@@ -79,7 +79,7 @@ class Screen:
                     ["adb", "shell", "-T", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE
                 )
             try:
-                self.process.stdin.write(b"\n")
+                self.process.stdin.write(f"{line}\n".encode())
                 self.process.stdin.flush()
                 if select.select([self.process.stdout], [], [], 20)[0]:
                     return json.loads(self.process.stdout.readline())
@@ -100,13 +100,16 @@ SCREEN = Screen()
 
 
 def screen():
-    return SCREEN.read()
+    return SCREEN.ask()
+
+
+def full_id(name):
+    """An id such as `state_title`, or `package:id/name` for other apps."""
+    return name if ":" in name else f"{APP}:id/{name}"
 
 
 def find(name):
-    """A view by its id, such as `state_title`, or `package:id/name` for other apps."""
-    wanted = name if ":" in name else f"{APP}:id/{name}"
-    return next((node for node in screen() if node.get("resource-id") == wanted), None)
+    return next((node for node in screen() if node.get("resource-id") == full_id(name)), None)
 
 
 def title():
@@ -125,14 +128,7 @@ def settled_title():
 
 
 def tap(name, seconds=20):
-    def at_rest():
-        before = find(name)
-        time.sleep(0.1)
-        after = find(name)
-        return after if before and after and before["bounds"] == after["bounds"] else None
-
-    left, top, right, bottom = wait_for(f"button {name}", seconds, at_rest)["bounds"]
-    shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+    wait_for(f"button {name}", seconds, lambda: SCREEN.ask(full_id(name)))
 
 
 def screenshot(name):
@@ -236,6 +232,8 @@ class Relay:
 
 
 def the_phone_works_without_skymux(_):
+    # An emulator says it has started before it is online.
+    wait_for("the phone is online", 60, loads)
     no_vpn_is_left()
     assert ask_stun() > 0, "this network carries no UDP, so calls can't be checked"
 
@@ -403,7 +401,11 @@ def mobile_data_helps_only_while_it_may(_):
         wait_for("the count starts", 10, lambda: mobile_data_used() is not None)
         screenshot("mobile-data")
         wait_for("mobile data carries a part", 120, used_some)
-        shell("cmd connectivity airplane-mode enable; svc wifi enable")
+        # Flight mode turns Wi-Fi off a moment later. Turned on before that, it would stay off.
+        shell("cmd connectivity airplane-mode enable")
+        wait_for("flight mode turns Wi-Fi off", 20, lambda: "Wifi is disabled" in shell("cmd wifi status"))
+        shell("svc wifi enable")
+        wait_for("Wi-Fi is back in flight mode", 60, loads)
         # The app reads the count every 15 seconds.
         time.sleep(20)
         before = used()
@@ -417,6 +419,52 @@ def mobile_data_helps_only_while_it_may(_):
         leave_settings()
     wait_for("On with Boost", 60, lambda: title() == "On with Boost")
     every_app_is_online(20)
+
+
+def the_phone_test_passes(_):
+    """Does what the phone test asks of a person, and reads its report."""
+
+    def at(step):
+        return lambda: (find("step") or {}).get("text") == step
+
+    def scroll_to(name):
+        for _ in range(8):
+            if (view := find(name)) is not None:
+                return view
+            shell("input swipe 500 1500 500 700 300")
+            time.sleep(1)
+        raise AssertionError(f"no {name} on this screen")
+
+    try:
+        leave_settings()
+        tap("settings")
+        time.sleep(1)
+        scroll_to("phone_test_row")
+        tap("phone_test_row")
+        tap("run")
+        # Until here it measures, starts SkyMux again, and visits Chrome and comes back by itself.
+        wait_for("the test asks for Wi-Fi off", 240, at("Turn Wi\u2011Fi off"))
+        screenshot("phone-test-asks")
+        shell("svc wifi disable")
+        wait_for("it asks for Wi-Fi on", 60, at("Turn Wi\u2011Fi on again"))
+        shell("svc wifi enable")
+        wait_for("it asks for the screen off", 90, at("Turn the screen off for ten seconds"))
+        shell("input keyevent POWER")
+        time.sleep(10)
+        shell("input keyevent WAKEUP; wm dismiss-keyguard")
+        wait_for("the result", 90, lambda: find("verdict"))
+        screenshot("phone-test-result")
+        report = scroll_to("report")["text"]
+        print(report)
+        missing = [line for line in report.splitlines() if line.startswith(("FAILED", "not_tested", "STOPPED"))]
+        assert not missing, missing
+    finally:
+        shell("svc wifi enable; input keyevent WAKEUP; wm dismiss-keyguard")
+        shell("input keyevent BACK")
+        time.sleep(1)
+        leave_settings()
+    wait_for("On with Boost", 40, lambda: title() == "On with Boost")
+    every_app_is_online()
 
 
 def apps_stay_online_when_the_relay_goes_away(relay):
@@ -485,6 +533,10 @@ PARTS = {
         it_says_on_once_pages_load,
         an_app_that_ignores_the_proxy_gets_through,
         calls_get_through,
+    ],
+    "two-networks": [
+        the_phone_works_without_skymux,
+        it_turns_on,
         boost_turns_on_from_a_link,
         mobile_data_helps_only_while_it_may,
     ],
@@ -496,6 +548,7 @@ PARTS = {
         boost_turns_on_from_a_link,
         boost_carries_every_app,
         moving_between_networks_interrupts_nothing,
+        the_phone_test_passes,
         apps_stay_online_when_the_relay_goes_away,
         boost_comes_back_with_the_relay,
         apps_stay_online_after_a_crash,

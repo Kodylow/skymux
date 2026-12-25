@@ -30,7 +30,7 @@ jobs:
         with:
           # ci.yml saves this on main. No job on main builds the quick-release profile, so its
           # dependencies compiled from nothing every time.
-          cache-key: test
+          cache-key: test-tools
       - run: cargo build --locked --bin skymux
       - name: Get the browser
         run: |

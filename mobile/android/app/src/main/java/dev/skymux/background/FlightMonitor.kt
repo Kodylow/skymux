@@ -14,6 +14,7 @@ import dev.skymux.flight.FlightDetector
 import dev.skymux.flight.FlightMemory
 import dev.skymux.flight.FlightRules
 import dev.skymux.state.AppLogBuffer
+import dev.skymux.state.TripStore
 import kotlin.concurrent.thread
 
 /**
@@ -98,6 +99,7 @@ internal object FlightMonitor {
             endedByUs = true
             AppLogBuffer.log("FLIGHT", "Left the cabin Wi-Fi; turning off")
             FlightAssist.stop(context)
+            TripStore(context).landed()
             FlightNotifications.showLanded(context)
             return
         }

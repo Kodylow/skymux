@@ -58,6 +58,17 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      # Takes about ten seconds, mostly waiting, so it runs beside the next steps.
+      - name: Start installing the pinned NDK and CMake
+        run: |
+          (
+            status=0
+            # sdkmanager closing its input early must not count as a failure.
+            (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" || status=$?
+            echo "$status" > "$RUNNER_TEMP/sdk.status"
+          ) >"$RUNNER_TEMP/sdk.log" 2>&1 &
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
       # Falls back to the newest older cache, so editing one Gradle file doesn't make every open
       # pull request download everything again. Only main saves.
       - name: Restore the Gradle cache
@@ -78,18 +89,6 @@ jobs:
       # Does nothing when the restored cache already holds this version.
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked --version "$CARGO_NDK_VERSION"
-
-      - name: Install the pinned NDK and CMake
-        run: |
-          set -euo pipefail
-          missing=()
-          [ -d "$ANDROID_HOME/ndk/$NDK_VERSION" ] || missing+=("ndk;$NDK_VERSION")
-          [ -d "$ANDROID_HOME/cmake/$CMAKE_VERSION" ] || missing+=("cmake;$CMAKE_VERSION")
-          if [ "${#missing[@]}" -gt 0 ]; then
-            # sdkmanager closing its input early must not fail the step through pipefail.
-            (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "${missing[@]}" >/dev/null
-          fi
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
 
       - name: Prepare Android release signing (optional)
         id: signing
@@ -131,14 +130,27 @@ jobs:
           echo "Android release signing configured."
 
       # The signed APK holds only the engine for phones. The debug APK and the Google Play bundle also
-      # hold the one for emulators, which android-vpn.yml runs.
-      - name: Build libskymux_ffi.so
+      # hold the one for emulators, which android-vpn.yml runs. Gradle starts meanwhile, because most
+      # of the engine's build keeps one processor busy out of four.
+      - name: Build libskymux_ffi.so while Gradle compiles the app
         env:
           SKYMUX_ABIS: ${{ (inputs.release || steps.signing.outputs.signed != 'true') && 'arm64-v8a x86_64' || 'arm64-v8a' }}
-        run: ./mobile/android/build-android-lib.sh
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for _ in {1..240}; do [ -f "$RUNNER_TEMP/sdk.status" ] && break; sleep 0.5; done
+          [ "$(cat "$RUNNER_TEMP/sdk.status")" = 0 ] || { cat "$RUNNER_TEMP/sdk.log"; exit 1; }
+          (cd mobile/android && ./gradlew --build-cache --parallel minifyReleaseWithR8) >"$RUNNER_TEMP/gradle.log" 2>&1 &
+          gradle=$!
+          ./mobile/android/build-android-lib.sh
+          wait "$gradle" || { cat "$RUNNER_TEMP/gradle.log"; exit 1; }
 
-      # The debug APK is only a fallback for builds that can't be signed.
-      - name: Run unit tests and assemble the APK
+      # The debug APK is only a fallback for builds that can't be signed. On a pull request, the job
+      # below runs the tests and Lint.
+      - name: Assemble the APK
         env:
           ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -146,7 +158,10 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           DEBUG_TASK: ${{ steps.signing.outputs.signed != 'true' && 'assembleDebug' || '' }}
         working-directory: mobile/android
-        run: ./gradlew --build-cache --parallel testDebugUnitTest assembleRelease ${DEBUG_TASK:+"$DEBUG_TASK"}
+        run: |
+          tasks=(testDebugUnitTest)
+          [ "$GITHUB_EVENT_NAME" != pull_request ] || tasks=(-x lintVitalAnalyzeRelease -x lintVitalReportRelease -x lintVitalRelease)
+          ./gradlew --build-cache --parallel assembleRelease ${DEBUG_TASK:+"$DEBUG_TASK"} "${tasks[@]}"
 
       - name: Save the Gradle cache
         if: github.event_name != 'pull_request' && steps.gradle-cache.outputs.cache-hit != 'true'
@@ -203,3 +218,27 @@ jobs:
           path: mobile/android/app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
           retention-days: 90
+
+  # Beside the APK, so that a pull request doesn't wait for one after the other. Elsewhere the job above
+  # runs them, so that the Gradle cache it saves has everything.
+  tests:
+    name: android-tests
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *gradle-paths
+          key: gradle-${{ hashFiles('mobile/android/**/*.gradle.kts', 'mobile/android/gradle.properties', 'mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+      - name: Unit tests and Lint
+        working-directory: mobile/android
+        run: ./gradlew --build-cache --parallel testDebugUnitTest lintVitalRelease

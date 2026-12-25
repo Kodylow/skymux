@@ -2,6 +2,9 @@ import android.app.UiAutomation;
 import android.graphics.Rect;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -9,8 +12,11 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Reads the screen for test-vpn.py: for every line it is sent, it prints the visible views as one line
- * of JSON. `uiautomator dump` does the same, but takes two seconds each time, because it starts anew and
+ * Reads the screen for test-vpn.py: for every empty line it is sent, it prints the visible views as one
+ * line of JSON. A line with a view's id taps that view once it is at rest, and prints whether it did.
+ * Tapping happens here because `input tap` takes long enough for the view to move away first.
+ *
+ * `uiautomator dump` does the same, but takes two seconds each time, because it starts anew and
  * waits until nothing has moved for a second. This connects once, the way uiautomator does.
  */
 public final class Screen {
@@ -34,17 +40,52 @@ public final class Screen {
                 .newInstance(thread.getLooper(), connection);
         UiAutomation.class.getDeclaredMethod("connect").invoke(automation);
         BufferedReader asked = new BufferedReader(new InputStreamReader(System.in));
-        while (asked.readLine() != null) {
-            automation.clearCache();
-            JSONArray views = new JSONArray();
-            AccessibilityNodeInfo root = automation.getRootInActiveWindow();
-            if (root != null) {
-                Rect window = new Rect();
-                root.getBoundsInScreen(window);
-                add(root, window, views);
-            }
-            System.out.println(views);
+        for (String id; (id = asked.readLine()) != null; ) {
+            System.out.println(id.isEmpty() ? read(automation) : tap(automation, id));
         }
+    }
+
+    private static JSONArray read(UiAutomation automation) throws Exception {
+        automation.clearCache();
+        JSONArray views = new JSONArray();
+        AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+        if (root != null) {
+            Rect window = new Rect();
+            root.getBoundsInScreen(window);
+            add(root, window, views);
+        }
+        return views;
+    }
+
+    private static boolean tap(UiAutomation automation, String id) throws Exception {
+        JSONArray before = boundsOf(automation, id);
+        Thread.sleep(100);
+        JSONArray at = boundsOf(automation, id);
+        if (at == null || !at.equals(before)) {
+            return false;
+        }
+        float x = (at.getInt(0) + at.getInt(2)) / 2f;
+        float y = (at.getInt(1) + at.getInt(3)) / 2f;
+        long now = SystemClock.uptimeMillis();
+        for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+            MotionEvent touch = MotionEvent.obtain(now, SystemClock.uptimeMillis(), action, x, y, 0);
+            touch.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            if (!automation.injectInputEvent(touch, true)) {
+                throw new IllegalStateException("Android refused a tap on " + id);
+            }
+        }
+        return true;
+    }
+
+    private static JSONArray boundsOf(UiAutomation automation, String id) throws Exception {
+        JSONArray views = read(automation);
+        for (int i = 0; i < views.length(); i++) {
+            JSONObject view = views.getJSONObject(i);
+            if (id.equals(view.optString("resource-id"))) {
+                return view.getJSONArray("bounds");
+            }
+        }
+        return null;
     }
 
     private static void add(AccessibilityNodeInfo view, Rect window, JSONArray views) throws Exception {

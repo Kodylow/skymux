@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light dark">
+<title>SkyMux phone test</title>
+<style>
+  body { font: 1.25rem/1.4 system-ui, sans-serif; margin: 20vh auto 0; max-width: 24rem; padding: 0 1.5rem; }
+</style>
+<p id="text" role="status">Checking your browser. This takes a few seconds.</p>
+<script>
+  const LIMIT_MS = 15000;
+
+  // Resolves to the milliseconds it took, or null.
+  async function time(work) {
+    const started = performance.now();
+    const limit = new Promise((_, fail) => setTimeout(fail, LIMIT_MS));
+    try {
+      await Promise.race([work(), limit]);
+      return Math.round(performance.now() - started);
+    } catch {
+      return null;
+    }
+  }
+
+  const load = url => () => fetch(url, { mode: "no-cors", cache: "no-store" });
+
+  // Asks a server which address it sees, as every call does first. It is UDP, so it never uses the proxy.
+  async function call() {
+    const peer = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+    try {
+      await new Promise((done, fail) => {
+        peer.onicecandidate = event => {
+          if (event.candidate?.type === "srflx") done();
+          else if (!event.candidate) fail();
+        };
+        peer.createDataChannel("test");
+        peer.setLocalDescription();
+        setTimeout(fail, LIMIT_MS);
+      });
+    } finally {
+      peer.close();
+    }
+  }
+
+  (async () => {
+    // The browser uses SkyMux's proxy for the first one. The second is on the list of hosts that skip
+    // the proxy, so it goes through the VPN as packets, like the traffic of apps that ignore proxies.
+    const [proxy_ms, packets_ms, call_ms] = await Promise.all([
+      time(load("https://www.google.com/generate_204")),
+      time(load("https://connectivitycheck.gstatic.com/generate_204")),
+      time(call),
+    ]);
+    const text = document.getElementById("text");
+    try {
+      await fetch(location.href, { method: "POST", body: JSON.stringify({ proxy_ms, packets_ms, call_ms }) });
+      text.textContent = "Done. Go back to SkyMux to continue.";
+    } catch {
+      text.textContent = "SkyMux isn't listening any more. Go back to it and start the test again.";
+    }
+  })();
+</script>
+</html>

@@ -37,6 +37,19 @@ downloads are not faster there.
 
 ### Added
 
+- **Get ready to fly, on Android.** Type your flight or airline and SkyMux says what Wi-Fi to expect,
+  with a link to the source. The same screen tests SkyMux on your phone, packs pages to read offline
+  and shows whether your pass is still good. It knows 37 airlines, and says so when it doesn't know
+  yours.
+- **See how your flight went.** After landing, the Android app shows a recap: about how much less you
+  waited, how many pages and screens opened, how much data arrived and which rough patches SkyMux got
+  through. You can share it as a picture, which never names a site and shows the flight only if you
+  turn that on. The recap stays on your phone. To estimate the time saved, SkyMux asks a well-known
+  site for an answer with and without itself every 10 minutes while Boost and the screen are on. When
+  there is no honest number, it says so instead.
+- **A two-minute test for your phone.** In the Android app, Settings > Phone test checks that your
+  browser, calls and other apps work through SkyMux, and that it copes with moving between Wi-Fi and
+  mobile data and with waking up. It ends in a report that you can copy.
 - **Downloads finish after a gap in the connection.** SkyMux and the relay now keep what was open for
   15 minutes instead of one, and the relay keeps the website from giving up on HTTP/1.1 downloads. See
   [How SkyMux works](docs/how-it-works.md#when-the-connection-is-gone-for-longer).

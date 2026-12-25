@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The recap after a flight. -->
+<resources>
+    <string name="landed">SkyMux is off</string>
+    <string name="landed_text">You\'ve left the cabin Wi‑Fi</string>
+    <string name="landed_text_recap">You\'ve left the cabin Wi‑Fi. See how your flight went.</string>
+    <string name="see_recap">See recap</string>
+    <string name="turn_back_on">Turn back on</string>
+
+    <!-- On the main screen. %1$s is a time such as "14 min" or "2 hr, 10 min". -->
+    <string name="trip_line_flight_saved">Your flight: about %1$s less waiting</string>
+    <string name="trip_line_flight">Your flight: %1$s with SkyMux</string>
+    <string name="trip_line_saved">Last time: about %1$s less waiting</string>
+    <string name="trip_line">Last time on: %1$s</string>
+
+    <string name="trip_flight">Your flight</string>
+    <string name="trip_other">Last time on</string>
+    <string name="trip_none">Nothing to show yet. After 10 minutes with SkyMux on, you\'ll find a recap here.</string>
+
+    <string name="trip_about">About %1$s</string>
+
+    <!-- Under a large time such as "About 14 min". -->
+    <string name="trip_less_waiting">less waiting for pages</string>
+    <string name="trip_in_the_air">online in the air</string>
+    <string name="trip_with_skymux">with SkyMux on</string>
+
+    <!-- After a number shown on its own, as in "About 148" and then "pages and screens opened". -->
+    <plurals name="trip_pages">
+        <item quantity="one">page or screen opened</item>
+        <item quantity="other">pages and screens opened</item>
+    </plurals>
+    <string name="trip_received">received</string>
+    <plurals name="trip_rough">
+        <item quantity="one">rough patch it got through</item>
+        <item quantity="other">rough patches it got through</item>
+    </plurals>
+
+    <!-- In the picture. -->
+    <string name="trip_picture_title">My Wi‑Fi in the air</string>
+    <string name="trip_picture_title_other">My Wi‑Fi</string>
+    <string name="trip_key_received">Data received</string>
+    <string name="trip_key_rough">Rough patch</string>
+    <plurals name="trip_estimated">
+        <item quantity="one">Estimated from %1$s check with and without SkyMux</item>
+        <item quantity="other">Estimated from %1$s checks with and without SkyMux</item>
+    </plurals>
+
+    <string name="trip_show_flight">Show the flight</string>
+    <string name="trip_share">Share picture</string>
+    <string name="trip_share_failed">The picture couldn\'t be made. Free up some space on your phone, then try again.</string>
+    <string name="trip_private">This recap stays on your phone. SkyMux doesn\'t know which pages you opened, so the picture can\'t show them.</string>
+
+    <string name="trip_how_title">How SkyMux worked this out</string>
+    <!-- %1$s and %3$s are numbers, %2$s is a time such as "1.2 seconds", %4$s one such as "14 min". -->
+    <string name="trip_how">SkyMux asked well-known sites for an answer with and without itself %1$s times. Typically, the answer came %2$s sooner with SkyMux. While the screen was on and Boost was working, your apps opened about %3$s pages or screens. Counting that gain once for each makes about %4$s.\n\nIt\'s an estimate. Your own pages may have gained more or less than those sites.</string>
+    <string name="trip_no_estimate_title">Why there\'s no time saved</string>
+    <string name="trip_no_estimate">While the screen is on, SkyMux asks a well-known site for an answer with and without itself every 10 minutes. This time there were too few checks, or too little gain, for an honest number.</string>
+    <string name="trip_no_estimate_boost">SkyMux estimates the time it saves only while Boost is on, because that\'s when it can make pages start sooner.</string>
+</resources>
