@@ -5,6 +5,14 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
+## [Unreleased]
+
+### Added
+
+- **A two-minute test for your phone.** In the Android app, Settings > Phone test checks that your
+  browser, calls and other apps work through SkyMux, and that it copes with moving between Wi-Fi and
+  mobile data and with waking up. It ends in a report that you can copy.
+
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and
