@@ -1,5 +1,6 @@
 use super::link::{FIRST_WINDOW, START_PIECE};
 use super::schedule::EAGER_BYTES;
+use super::schedule::LEVELS;
 use super::schedule::MAX_QUEUED;
 use super::schedule::PAGE_LEVELS;
 use super::schedule::PROBE_PIECES;
@@ -413,6 +414,31 @@ async fn page_overtakes_a_download() {
     out.clear();
     outbox.next(0, &mut out).await;
     assert_eq!(out[0].stream_id, 2);
+}
+
+/// A page's own connection has sent a lot by the time someone clicks a link on it.
+#[tokio::test]
+async fn an_answer_to_a_new_request_overtakes_the_rest_of_the_old_page() {
+    let outbox = Outbox::new(1 << 24, true);
+    outbox.open_lane(0, Network::Main);
+    outbox.probe(Network::Main);
+    let site = outbox.stream(1, 1 << 24, None);
+    let sent_before = LEVELS[PAGE_LEVELS - 1];
+    site.outbox.lock().streams.get_mut(site.key).unwrap().recent = sent_before;
+    site.write(body(100_000).into()).unwrap();
+    let mut out = Vec::new();
+    let ads = outbox.stream(2, 1 << 24, None);
+    ads.write(body(100_000).into()).unwrap();
+    let next = async |out: &mut Vec<Frame>| {
+        out.clear();
+        outbox.next(0, out).await;
+        out[0].stream_id
+    };
+    for _ in 0..2 {
+        assert_eq!(next(&mut out).await, 2);
+    }
+    site.renew();
+    assert_eq!(next(&mut out).await, 1);
 }
 
 #[tokio::test(start_paused = true)]

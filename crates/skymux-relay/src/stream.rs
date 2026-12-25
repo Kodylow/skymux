@@ -23,6 +23,28 @@ use tracing::warn;
 
 const MIN_READ_LEN: usize = 16 * 1024;
 
+/// Encrypted records at least this long hold a request. A browser also confirms what it received, or
+/// gives up on something, in records of 30 to 47 bytes.
+const REQUEST_LEN: usize = 56;
+
+/// Whether what a device sends on a connection looks like a new request, going by lengths alone. Its
+/// answer then goes ahead of what is left of the page before.
+fn asks_for_more(mut sent: &[u8]) -> bool {
+    const APPLICATION_DATA: [u8; 3] = [23, 3, 3];
+    while let [kind, major, minor, high, low, rest @ ..] = sent {
+        if [*kind, *major, *minor] != APPLICATION_DATA {
+            break;
+        }
+        let len = usize::from(u16::from_be_bytes([*high, *low]));
+        if len >= REQUEST_LEN {
+            return true;
+        }
+        sent = rest.get(len..).unwrap_or_default();
+    }
+    // Not encrypted, or the middle of something longer.
+    sent.len() >= REQUEST_LEN
+}
+
 /// Read the next chunk from the origin; empty means EOF. No buffer is held while waiting, so an
 /// idle stream costs no read memory.
 async fn read_chunk(target: &TcpStream, read_len: &mut usize) -> io::Result<Bytes> {
@@ -107,6 +129,9 @@ pub(crate) async fn run_target_stream(
             let Some(event) = event else { break };
             match event {
                 Received::Data(bytes) => {
+                    if asks_for_more(&bytes) {
+                        stream.send.renew();
+                    }
                     if t_wr.write_all(&bytes).await.is_err() {
                         break;
                     }
@@ -224,5 +249,21 @@ mod tests {
         // Port 0 always fails.
         let target = dial(&["127.0.0.1:0".parse().unwrap(), works]).await;
         assert_eq!(target.unwrap().peer_addr().unwrap(), works);
+    }
+
+    fn record(len: usize) -> Vec<u8> {
+        let mut record = vec![23, 3, 3, (len >> 8) as u8, len as u8];
+        record.resize(5 + len, 0);
+        record
+    }
+
+    #[test]
+    fn requests_are_told_from_the_small_talk_of_a_browser() {
+        assert!(!asks_for_more(&[]));
+        assert!(!asks_for_more(&record(30).repeat(10)));
+        assert!(asks_for_more(&[record(30), record(90)].concat()));
+        assert!(asks_for_more(
+            b"GET /story HTTP/1.1\r\nHost: news.example\r\nAccept: text/html\r\n\r\n"
+        ));
     }
 }
