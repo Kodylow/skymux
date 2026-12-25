@@ -46,7 +46,6 @@ struct Dialed {
 impl DirectAccelerator {
     /// Connect directly to `host:port`, racing further attempts while earlier ones are pending.
     pub async fn dial_hedged(self: &Arc<Self>, host: &str, port: u16) -> Result<TcpStream> {
-        self.pages.connection();
         let host = host.to_ascii_lowercase();
         if let Some(stream) = self.take_spare(&host, port) {
             self.streams_opened.fetch_add(1, Ordering::Relaxed);

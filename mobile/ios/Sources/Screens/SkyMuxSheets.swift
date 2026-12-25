@@ -89,7 +89,6 @@ struct SkyMuxSettingsSheet: View {
     @ObservedObject var model: SkyMuxCompanionViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var isConfirmingRemoval = false
-    @State private var isAdvancedOpen = false
     @State private var report: SkyMuxReport?
     @State private var reportMessage: String?
 
@@ -99,7 +98,6 @@ struct SkyMuxSettingsSheet: View {
             sharing
             problemReport
             if model.savedConfig != nil {
-                advanced
             }
             SkyMuxPrivacyLink()
             Text("SkyMux \(Self.version)")
@@ -183,22 +181,6 @@ struct SkyMuxSettingsSheet: View {
                 SkyMuxMessage(text: message)
             }
         }
-        .modifier(SkyMuxCard())
-    }
-
-    private var advanced: some View {
-        DisclosureGroup("Advanced", isExpanded: $isAdvancedOpen) {
-            Toggle(isOn: Binding(get: { model.edgeEnabled }, set: { model.setEdgeEnabled($0) })) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Edge listener")
-                    Text("Opens 127.0.0.1:8081 for apps built to use it. Most people should leave this off.")
-                        .font(.subheadline)
-                        .foregroundColor(SkyColor.inkMuted)
-                }
-            }
-            .padding(.top, 12)
-        }
-        .foregroundColor(SkyColor.ink)
         .modifier(SkyMuxCard())
     }
 

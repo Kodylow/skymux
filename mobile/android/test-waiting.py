@@ -115,10 +115,17 @@ def title():
 def turn_on_boost(relay_link):
     shell(f"am start -W -a android.intent.action.VIEW -d {shlex.quote(relay_link)} {APP}")
     tap("use_server")
+    tapped = time.monotonic()
 
     def is_on():
+        nonlocal tapped
         if find("accept"):
             tap("accept")
+        elif time.monotonic() - tapped > 10 and shows("Connect your server"):
+            # An emulator that has only just started can lose a touch.
+            print("    Nothing happened, so tap once more")
+            tap("use_server")
+            tapped = time.monotonic()
         return title() == "On with Boost"
 
     wait_for("On with Boost", 60, is_on)

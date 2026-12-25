@@ -24,54 +24,6 @@ public struct SkyMuxEngineStatus: Decodable, Equatable {
     }
 }
 
-/// A measured comparison of this connection with and without SkyMux.
-public struct SkyMuxSpeedCheck: Decodable, Equatable {
-    public struct Sample: Decodable, Equatable {
-        public let ok: Int
-        public let total: Int
-        public let bytes: Int
-        public let p50Ms: Double
-
-        /// Every round loaded and brought data back. A server that hangs up at once also answers
-        /// fast, so a time without data says nothing about speed.
-        public var isUsable: Bool {
-            ok > 0 && ok == total && bytes > 0 && p50Ms > 0
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case ok, total, bytes
-            case p50Ms = "p50_ms"
-        }
-    }
-
-    public let baselineDirect: Sample
-    public let withSkyMux: Sample
-
-    private enum CodingKeys: String, CodingKey {
-        case baselineDirect = "baseline_direct"
-        case withSkyMux = "skymux_socks_e2e"
-    }
-
-    public static func decode(_ data: Data) -> SkyMuxSpeedCheck? {
-        try? JSONDecoder().decode(SkyMuxSpeedCheck.self, from: data)
-    }
-
-    public var headline: String {
-        guard baselineDirect.isUsable, withSkyMux.isUsable else {
-            return "The check couldn't be completed. Try again in a moment."
-        }
-        let ratio = baselineDirect.p50Ms / withSkyMux.p50Ms
-        guard ratio >= 1.1 else {
-            return "SkyMux isn't helping on this Wi\u{2011}Fi right now."
-        }
-        return "Pages start \(String(format: "%.1f", ratio))× sooner with SkyMux."
-    }
-
-    public static func timeLabel(_ sample: Sample) -> String {
-        sample.isUsable ? String(format: "%.1f s", sample.p50Ms / 1000) : "No result"
-    }
-}
-
 /// A failure in words a passenger can act on. The raw reason is kept for Details.
 public struct SkyMuxIssue: Equatable {
     public enum Remedy: Equatable {

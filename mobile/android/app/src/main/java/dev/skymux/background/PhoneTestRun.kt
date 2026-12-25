@@ -32,8 +32,6 @@ import dev.skymux.state.PhoneResult.Unit.MBPS
 import dev.skymux.state.PhoneResult.Unit.MILLISECONDS
 import dev.skymux.state.PhoneResult.Unit.PERCENT
 import dev.skymux.state.RealNetwork
-import dev.skymux.state.SpeedCheck
-import dev.skymux.state.SpeedResult
 import dev.skymux.state.WifiFix
 import java.io.IOException
 import java.net.DatagramPacket
@@ -42,6 +40,7 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 
 /** One run of the phone test. [run] blocks for about two minutes. */
 internal class PhoneTestRun(private val app: Context, private val screen: PhoneTestScreen) {
@@ -207,12 +206,16 @@ internal class PhoneTestRun(private val app: Context, private val screen: PhoneT
     }
 
     private fun timePages() {
-        val found = SpeedResult.parse(SkyMuxBridge.runAbProbe(null, if (hasBoost) SpeedCheck.BOOST_ROUNDS else SpeedCheck.DIRECT_ROUNDS))
+        // Without Boost, SkyMux keeps a spare connection to a site it has just used, so a second load
+        // would look far quicker than a first visit really is.
+        val times = SkyMuxBridge.pageTimes(if (hasBoost) BOOST_LOADS else 1)?.let(::JSONObject)
+        val withMs = times?.getDouble("with_ms")
+        val withoutMs = times?.getDouble("without_ms")
         screen.waitFor(0) { true }
-        val facts = PhoneFacts().add("with_ms", found?.withMs).add("without_ms", found?.withoutMs)
+        val facts = PhoneFacts().add("with_ms", withMs).add("without_ms", withoutMs)
         // Without Boost, one load each way is too little to compare.
-        val shown = found?.let { Shown(it.withMs, MILLISECONDS, it.withoutMs.takeIf { hasBoost }) }
-        add(PhoneCheck.PAGE_TIME, if (found == null) PhoneOutcome.NOT_TESTED else PhoneOutcome.WORKED, facts, shown)
+        val shown = withMs?.let { Shown(it, MILLISECONDS, withoutMs.takeIf { hasBoost }) }
+        add(PhoneCheck.PAGE_TIME, if (times == null) PhoneOutcome.NOT_TESTED else PhoneOutcome.WORKED, facts, shown)
     }
 
     /**
@@ -446,6 +449,7 @@ internal class PhoneTestRun(private val app: Context, private val screen: PhoneT
         const val PERSON_MS = 90_000L
         const val OTHER_NETWORK_MS = 20_000L
         const val ASLEEP_MS = 180_000L
+        const val BOOST_LOADS = 3
         const val LOAD_EVERY_MS = 500L
         const val CALL_MS = 3_000
 

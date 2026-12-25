@@ -15,7 +15,7 @@ It is not in the Chrome Web Store yet.
 3. Choose **Load unpacked** and pick that folder.
 4. Turn on SkyMux, in the Mac app or with `skymux connect`. The extension waits until it is running.
 
-It needs Chrome or Edge 121 or newer on a computer. On Android, use [the browser in the SkyMux app](#on-android). Firefox can't show pages loaded this way.
+It is made for Chrome or Edge 121 or newer on a computer. We test it in current versions of Chrome, and nobody has tried it in Edge yet. On Android, use [the browser in the SkyMux app](#on-android). Firefox can't show pages loaded this way.
 
 Chrome will say the extension can read your data on all websites. It needs that to find the links and the words on a page. It sends nothing anywhere: it talks only to SkyMux on your own computer, and only to ask whether SkyMux is running, how busy and how slow the connection is, and whether it uses mobile data. It keeps the addresses of pages you opened in memory until you close the browser, so that it doesn't load them again.
 
@@ -74,7 +74,7 @@ Websites see a visit when a page is loaded early, even if you never open it. The
 
 ## If nothing is loaded ahead
 
-- The extension says "Waiting for SkyMux": start SkyMux with its dashboard on the usual address, `127.0.0.1:19840`.
+- The extension says "Waiting for SkyMux": start SkyMux with its status on the usual address, `127.0.0.1:19840`.
 - In Chrome, check that **Settings > Performance > Preload pages** is on. Some ad blockers turn it off.
 - Chrome stops loading pages early in Energy Saver mode and when memory is short.
 - Sites that change pages without a real page load, as many web apps do, can't use this. The extension notices and stops trying there.

@@ -148,7 +148,7 @@ mod tests {
     fn style_after(sent: &str, late: &str) -> Option<String> {
         let url = Url::parse("https://a.b/").unwrap();
         let html = b"<body><p class=here>text";
-        let page = crate::express::html::simplify(html, "text/html", &url, false).unwrap();
+        let page = crate::express::html::simplify(html, "text/html", &url).unwrap();
         let [sent, late] = [sent, late].map(|css| Bytes::copy_from_slice(css.as_bytes()));
         let first = rules(&page, std::slice::from_ref(&sent));
         super::late(&page, &[late, sent], &first)

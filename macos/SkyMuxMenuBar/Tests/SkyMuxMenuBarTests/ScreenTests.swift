@@ -53,9 +53,6 @@ final class ScreenTests: XCTestCase {
         let ended = model(.on, boost: .skymux, pass: Pass(expires: .distantPast), status: status)
         ended.notice = .passEnded
         screens.append(("pass-ended", ended))
-        let checked = model(.on, status: status)
-        checked.previewSpeedCheck(.done(SpeedCheck(without: [2100, 2000, 2200], with: [1000, 990, 1010])!))
-        screens.append(("speed-check", checked))
         let express = model(.boost, boost: own, status: status)
         express.previewExpress()
         XCTAssertTrue(express.offersExpress)
@@ -72,9 +69,6 @@ final class ScreenTests: XCTestCase {
         XCTAssertTrue(offline.offersSavedPages)
         screens.append(("saved-pages", offline))
 
-        let landed = model(.off)
-        landed.previewLastTrip(Trip(minutes: 130, stuckReplaced: 14, ended: Date()))
-        screens.append(("last-trip", landed))
         let onPlane = model(.off)
         onPlane.offer(on: Flight(airline: "Southwest", number: "WN 1234"))
         XCTAssertEqual(onPlane.notice, .onPlane(airline: "Southwest"))

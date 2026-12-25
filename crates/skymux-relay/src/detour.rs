@@ -206,7 +206,12 @@ pub(crate) async fn choose(
 }
 
 /// Moves bytes between a device and the sister that is connected to its website.
-pub(crate) async fn carry(stream: &RelayStream, mut tunnel: Tunnel, answer: Bytes) {
+pub(crate) async fn carry(
+    (session, stream): (&Session, &RelayStream),
+    mut tunnel: Tunnel,
+    answer: Bytes,
+) {
+    session.pace(answer.len()).await;
     if stream.send.write(answer).is_err() {
         return;
     }
@@ -220,6 +225,7 @@ pub(crate) async fn carry(stream: &RelayStream, mut tunnel: Tunnel, answer: Byte
                 tunnel.recv().await
             } => match event {
                 Some(StreamEvent::Data(data)) => {
+                    session.pace(data.len()).await;
                     if stream.send.write(data).is_err() {
                         return;
                     }
@@ -241,6 +247,7 @@ pub(crate) async fn carry(stream: &RelayStream, mut tunnel: Tunnel, answer: Byte
                 stream.recv.next().await
             }, if is_sending => match event {
                 Some(Received::Data(data)) => {
+                    session.pace(data.len()).await;
                     if tunnel.stream.send_data(&data).await.is_err() {
                         is_sending = false;
                     }
@@ -423,7 +430,9 @@ mod tests {
             .await
             .expect("the sister relay never accepted a connection");
         let config = RelayConfig::default();
-        let session = crate::session::Membership::private(&config).session.clone();
+        let session = crate::session::Membership::private(&Default::default(), None, &config)
+            .session
+            .clone();
         let Opened::New(stream) = session.open(1, 1 << 20, Purpose::Ordinary, &config) else {
             panic!("a new session refused a stream");
         };

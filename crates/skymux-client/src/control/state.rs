@@ -1,68 +1,21 @@
 //! What the control address answers from.
 
-use crate::lan_share::{detect_lan_ipv4_candidates, select_lan_ipv4_candidates};
 use crate::mode::{Mode, Proxies, Status};
 use serde::Serialize;
-use skymux_net::{EgressPolicy, PerIpRateLimiter};
-use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use skymux_net::PerIpRateLimiter;
 use std::time::Duration;
-use tokio::sync::Semaphore;
 
-#[derive(Clone)]
 pub(crate) struct ControlServerState {
     pub(crate) mode: Mode,
     pub(crate) proxies: Proxies,
-    pub(crate) bound_addr: SocketAddr,
-    pub(crate) lan_share_enabled: bool,
-    pub(crate) lan_share_ips_override: Option<Vec<Ipv4Addr>>,
-    pub(crate) auth_token: Option<Arc<String>>,
-    pub(crate) probe_egress_policy: Arc<EgressPolicy>,
-    pub(crate) probe_semaphore: Arc<Semaphore>,
-    pub(crate) probe_timeout: Duration,
-    pub(crate) rate_limiter: Arc<PerIpRateLimiter>,
+    pub(crate) rate_limiter: PerIpRateLimiter,
     pub(crate) header_timeout: Duration,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct LanShareStatus {
-    pub(crate) enabled: bool,
-    pub(crate) proxy_auth_enabled: bool,
-    pub(crate) socks_port: u16,
-    pub(crate) http_port: u16,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) accel_port: Option<u16>,
-    pub(crate) lan_ips: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
+#[derive(Serialize)]
 pub(crate) struct StatusResponse {
     #[serde(flatten)]
     pub(crate) status: Status,
-    pub(crate) lan_share: LanShareStatus,
-}
-
-#[derive(Serialize)]
-pub(crate) struct LanShareCredentialsResponse<'a> {
-    pub(crate) enabled: bool,
-    pub(crate) proxy_auth_enabled: bool,
-    pub(crate) socks_port: u16,
+    /// Where the HTTP proxy listens, which also serves Express pages.
     pub(crate) http_port: u16,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) accel_port: Option<u16>,
-    pub(crate) lan_ips: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) username: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) password: Option<&'a str>,
-}
-
-pub(crate) fn resolve_lan_share_ips(state: &ControlServerState) -> Vec<String> {
-    if !state.lan_share_enabled {
-        return Vec::new();
-    }
-    match &state.lan_share_ips_override {
-        Some(override_ips) => select_lan_ipv4_candidates(&[], override_ips, &[]),
-        None => detect_lan_ipv4_candidates(&state.proxies.ips()),
-    }
 }

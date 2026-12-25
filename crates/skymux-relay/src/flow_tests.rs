@@ -3,7 +3,7 @@
 use crate::carrier::handle_carrier;
 use crate::carrier_tests::read_frame;
 use crate::config::RelayConfig;
-use crate::dns::{build_edge_tls_config, DnsCache};
+use crate::dns::{web_upstream, DnsCache};
 use bytes::Bytes;
 use skymux_net::EgressPolicy;
 use skymux_proto::session::is_counted;
@@ -39,7 +39,7 @@ async fn carrier_with_unread_origin(origin_bytes: usize) -> (tokio::io::DuplexSt
     tokio::spawn(handle_carrier(
         server_io,
         None,
-        build_edge_tls_config(None).unwrap(),
+        web_upstream().unwrap(),
         config,
         Arc::new(DnsCache::new(0, 16)),
         Arc::default(),

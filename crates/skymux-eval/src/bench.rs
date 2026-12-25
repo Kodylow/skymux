@@ -1,5 +1,5 @@
 //! Pure-Rust GEO satellite benchmark suite (`skymux-dev eval-geo`).
-//! Measures no SkyMux vs Direct Mode vs E2E-TLS SOCKS5 vs 1-RTT Zstd Edge over a 600 ms GEO link
+//! Measures no SkyMux vs Direct Mode vs a relay over a 600 ms GEO link
 //! with carrier blackhole injection and writes JSON results to `generated-artifacts/geo_eval.json`.
 //!
 //! The simulated link ends every TCP connection locally, so it shows round trips saved but not
@@ -103,7 +103,6 @@ pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
         ClientListenConfig {
             socks_listen: format!("127.0.0.1:{direct_socks_port}"),
             http_listen: "127.0.0.1:0".to_string(),
-            accel_listen: None,
             control_listen: None,
             ..ClientListenConfig::default()
         },
@@ -111,7 +110,6 @@ pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
     .await?;
     let socks_port = free_port()?;
     let http_port = free_port()?;
-    let accel_port = free_port()?;
     let ctrl_port = free_port()?;
 
     let mut relay = Command::new(&exe)
@@ -126,9 +124,7 @@ pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
             "--key",
             &pki_dir.join("relay.key").to_string_lossy(),
             "--allow-loopback",
-            "--allow-edge-tls",
-            "--edge-ca-cert",
-            &origin_pki.ca_crt.to_string_lossy(),
+            "--allow-all-ports",
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -159,8 +155,6 @@ pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
                 &format!("127.0.0.1:{socks_port}"),
                 "--http-listen",
                 &format!("127.0.0.1:{http_port}"),
-                "--accel-listen",
-                &format!("127.0.0.1:{accel_port}"),
                 "--control-listen",
                 &format!("127.0.0.1:{ctrl_port}"),
             ])
@@ -198,18 +192,7 @@ pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
         .await?;
         let e2e = Burst::run(api_urls(), Some(&ca_str), Some(&socks_proxy)).await?;
 
-        // 2. 1-RTT Zstd Edge burst (a different, 96 KB compressible payload)
-        let edge_urls = (0..4)
-            .map(|i| {
-                format!(
-                    "http://127.0.0.1:{accel_port}/fetch?url=https://127.0.0.1:{}/repo",
-                    origin_ports[i]
-                )
-            })
-            .collect();
-        let edge = Burst::run(edge_urls, None, None).await?;
-
-        // 3. Double carrier blackhole recovery
+        // 2. Double carrier blackhole recovery
         let _ = sim.blackhole_busiest(4).await;
         let _ = sim.blackhole_busiest(3).await;
         let blackhole = Burst::run(api_urls(), Some(&ca_str), Some(&socks_proxy)).await?;
@@ -221,7 +204,6 @@ pub async fn run_geo_eval(out_path: &Path) -> Result<()> {
             "without_skymux": without.report(),
             "direct_mode": direct.report(),
             "e2e_socks5": e2e.report(),
-            "edge_1rtt_zstd": edge.report(),
             "double_blackhole_recovery": blackhole_report,
         });
 

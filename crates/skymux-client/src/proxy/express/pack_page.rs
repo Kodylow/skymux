@@ -33,7 +33,7 @@ pub(super) fn saved_choices(choices: PackChoices) -> &'static str {
     }
 }
 
-pub(super) fn pack_section(status: &PackStatus, is_sealed: bool) -> String {
+pub(super) fn pack_section(status: &PackStatus) -> String {
     let choices = &status.choices;
     let row = |name: &str, is_ticked: bool, label: &str, hint: &str| {
         let checked = if is_ticked { " checked" } else { "" };
@@ -42,13 +42,13 @@ pub(super) fn pack_section(status: &PackStatus, is_sealed: bool) -> String {
              <span>{label}<small>{hint}</small></span></label>"
         )
     };
-    let reader = if is_sealed {
-        "A sealed SkyMux server loads these pages, so whoever runs it can't read them."
-    } else {
-        "The SkyMux server loads these pages, so it can read them."
-    };
     let rows = [
-        row("on", choices.is_on, "Pack for me", reader),
+        row(
+            "on",
+            choices.is_on,
+            "Pack for me",
+            "The SkyMux server loads these pages, so it can read them.",
+        ),
         row(
             "links",
             choices.links,
@@ -68,19 +68,13 @@ pub(super) fn pack_section(status: &PackStatus, is_sealed: bool) -> String {
             "SkyMux notices an iPhone's hotspot. Other hotspots look like Wi-Fi.",
         ),
     ];
-    // A sealed server never loads pages that nobody asked for.
-    let next = if is_sealed {
-        String::new()
-    } else {
-        let hint =
-            "The words of up to 12 stories from the page you are on, so a tap shows them at \
+    let hint = "The words of up to 12 stories from the page you are on, so a tap shows them at \
             once. The SkyMux server can read them, and they use more data.";
-        let label = "Load the next pages while I read";
-        format!(
-            "<h2>While you read</h2>{}",
-            row("next_pages", choices.next_pages, label, hint)
-        )
-    };
+    let label = "Load the next pages while I read";
+    let next = format!(
+        "<h2>While you read</h2>{}",
+        row("next_pages", choices.next_pages, label, hint)
+    );
     let mut state = format!("Saved pages take {}.", megabytes(status.bytes));
     if status.choices.is_on {
         let packed = match (&status.problem, status.packed_at) {

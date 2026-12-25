@@ -1,13 +1,10 @@
-//! Benchmarks, checks and the hosted preview. They drive the `skymux` program built next to this
+//! Benchmarks, checks and the relay on Replit. They drive the `skymux` program built next to this
 //! one, so what they test is what ships.
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use skymux_eval::fake_enclave::FakeEnclave;
-use skymux_relay::{run_sealed, RelayConfig};
 use std::num::NonZeroU16;
 use std::path::PathBuf;
-use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -46,21 +43,6 @@ enum Cmd {
         #[arg(long, default_value_t = 8)]
         requests: usize,
     },
-    /// Run sealed Express without the hardware that protects it, to test and time it
-    FakeSealedExpress {
-        /// Address to listen on, for `skymux relay --sealed-express`
-        #[arg(long, default_value = "127.0.0.1:8445")]
-        listen: String,
-        /// Where to write the file for `skymux connect --sealed-express`
-        #[arg(long)]
-        trust_out: PathBuf,
-        /// Extra certificate authority for the websites
-        #[arg(long)]
-        edge_ca_cert: Option<PathBuf>,
-        /// Load pages from private addresses
-        #[arg(long)]
-        allow_private: bool,
-    },
     /// Run a program on the far side of a recorded connection (Linux, as root)
     #[cfg(target_os = "linux")]
     Link(skymux_eval::recorded::Options),
@@ -78,14 +60,11 @@ enum Cmd {
         #[arg(long, default_value = "/tmp/skymux_test_ffi")]
         harness: PathBuf,
     },
-    /// Run the hosted preview, or the relay on Replit
+    /// Run the relay with its website, as on Replit
     ReplitRun {
         /// Port to listen on, from 1 to 65535
         #[arg(long, env = "PORT", default_value = "5000", value_parser = parse_port)]
         port: NonZeroU16,
-        /// geo-demo, demo or relay-ws
-        #[arg(long, env = "SKYMUX_MODE")]
-        mode: Option<String>,
     },
 }
 
@@ -126,23 +105,6 @@ async fn main() -> Result<()> {
             )
             .await
         }
-        Cmd::FakeSealedExpress {
-            listen,
-            trust_out,
-            edge_ca_cert,
-            allow_private,
-        } => {
-            let enclave = FakeEnclave::new([[1; 48]; 3])?;
-            std::fs::write(trust_out, enclave.trust_file())?;
-            let mut config = RelayConfig {
-                listen_addr: listen,
-                edge_ca_cert,
-                ..RelayConfig::default()
-            };
-            config.egress_policy.allow_private = allow_private;
-            config.egress_policy.allowed_ports = Some(vec![443]);
-            run_sealed(config, Arc::new(enclave)).await
-        }
         #[cfg(target_os = "linux")]
         Cmd::Link(options) => {
             let status = skymux_eval::recorded::run(options).await?;
@@ -151,9 +113,7 @@ async fn main() -> Result<()> {
         Cmd::SecurityCheck => skymux_eval::security_check::run_security_check().await,
         Cmd::Layers { out } => skymux_eval::layers::run(out.as_deref()),
         Cmd::FfiCheck { harness } => skymux_eval::ffi_check::run_ffi_check(&harness).await,
-        Cmd::ReplitRun { port, mode } => {
-            skymux_eval::preview::run_replit_supervisor(port.get(), mode).await
-        }
+        Cmd::ReplitRun { port } => skymux_eval::replit::run(port.get()).await,
     }
 }
 

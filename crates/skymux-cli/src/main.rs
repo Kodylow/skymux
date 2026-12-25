@@ -1,7 +1,6 @@
 mod args;
 mod config;
 mod connect;
-mod doctor;
 mod fix;
 mod listen_error;
 mod macos_proxy;
@@ -12,19 +11,18 @@ mod relay_http;
 mod run;
 mod saved;
 mod secret;
+mod setup;
 mod whole_mac;
 
 use anyhow::{anyhow, Context, Result};
-use args::{Choice, Cli, Cmd, RelayArgs, SealedBridgeArgs, SealedExpressArgs};
+use args::{Choice, Cli, Cmd, RelayArgs};
 use clap::Parser;
 use config::{build_relay_config, resolve_relay_ws_listen, DEFAULT_CERT_RELAY_LISTEN};
 use macos_proxy::handle_macos_proxy;
 use pairing::run_pair;
 use secret::resolve_secret_value;
 use skymux_net::{build_server_tls_config, generate_mtls_pki};
-use skymux_relay::{
-    prepare_express, run_relay, run_ws_relay, AnswersConfig, SisterKey, TrustedProxies,
-};
+use skymux_relay::{prepare_express, run_relay, run_ws_relay, SisterKey, TrustedProxies};
 use skymux_service::Service;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -66,10 +64,7 @@ fn main() -> ExitCode {
 fn init_logging(cmd: &Cmd) {
     // The servers log to stdout, as they always have: the Mac app doesn't drain stderr while
     // SkyMux runs, so logging there could fill the pipe and stall it.
-    let is_server = matches!(
-        cmd,
-        Cmd::Connect(_) | Cmd::Relay(_) | Cmd::SealedExpress(_) | Cmd::SealedBridge(_)
-    );
+    let is_server = matches!(cmd, Cmd::Connect(_) | Cmd::Relay(_));
     let default_level = if matches!(cmd, Cmd::Connect(_)) {
         "error"
     } else {
@@ -120,16 +115,6 @@ fn back_up_pki(dir: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(backup))
 }
 
-/// `None` without a key, so that a relay answers questions only if its owner set that up.
-fn read_answers_config(args: &RelayArgs) -> Result<Option<AnswersConfig>> {
-    let (inline, file) = (args.answers_key.clone(), args.answers_key_file.clone());
-    let Some(key) = resolve_secret_value(inline, file, "answers-key")? else {
-        return Ok(None);
-    };
-    let (model, url) = (args.answers_model.clone(), args.answers_url.clone());
-    AnswersConfig::new(key, model, args.answers_per_day, url).map(Some)
-}
-
 async fn run_relay_command(args: &RelayArgs) -> Result<()> {
     let (listen, served) = if let Some(certs) = args.certs.get() {
         let listen = args
@@ -137,8 +122,7 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
             .clone()
             .unwrap_or_else(|| DEFAULT_CERT_RELAY_LISTEN.to_string());
         let tls = build_server_tls_config(certs.ca_cert, certs.cert, certs.key)?;
-        let mut config = build_relay_config(args, listen.clone())?;
-        config.answers = read_answers_config(args)?;
+        let config = build_relay_config(args, listen.clone())?;
         (listen, run_relay(prepare_express(config).await, tls).await)
     } else {
         let token = args.token.resolve()?.ok_or_else(|| {
@@ -149,7 +133,6 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
         })?;
         let listen = resolve_relay_ws_listen(args.listen.clone(), std::env::var("PORT"))?;
         let mut config = build_relay_config(args, listen.clone())?;
-        config.answers = read_answers_config(args)?;
         config.trusted_proxies = TrustedProxies::from_env()?;
         let key = resolve_secret_value(None, args.sister_key_file.clone(), "sister-key")?;
         config.sister_key = key.map(|key| SisterKey::new(key, &token)).transpose()?;
@@ -162,54 +145,6 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
         Ok(()) => Ok(()),
         Err(e) => Err(listen_error::explain(e, &[("--listen", &listen)]).await),
     }
-}
-
-#[cfg(target_os = "linux")]
-async fn run_sealed_express(args: SealedExpressArgs) -> Result<()> {
-    let enclave = skymux_relay::NitroEnclave::start().await?;
-    let config = skymux_relay::RelayConfig {
-        in_enclave: true,
-        // Like a blind relay, so that addresses without `https://` become encrypted ones.
-        egress_policy: https_policy(false),
-        express_browser: args.express_browser,
-        edge_ca_cert: args.edge_ca_cert,
-        max_connections: skymux_relay::MAX_ALLOWED_CONNECTIONS,
-        ..Default::default()
-    };
-    skymux_relay::run_sealed(prepare_express(config).await, enclave).await
-}
-
-#[cfg(target_os = "linux")]
-async fn run_sealed_bridge(args: SealedBridgeArgs) -> Result<()> {
-    skymux_relay::run_bridge(skymux_relay::BridgeConfig {
-        enclave_cid: args.enclave,
-        listen_addr: args.listen,
-        egress_policy: https_policy(args.allow_private),
-    })
-    .await
-}
-
-#[cfg(target_os = "linux")]
-fn https_policy(allow_private: bool) -> skymux_net::EgressPolicy {
-    skymux_net::EgressPolicy {
-        allowed_ports: Some(vec![443]),
-        allow_private,
-        ..Default::default()
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-async fn run_sealed_express(_: SealedExpressArgs) -> Result<()> {
-    Err(anyhow!(
-        "sealed Express runs only on Linux, inside a Nitro Enclave"
-    ))
-}
-
-#[cfg(not(target_os = "linux"))]
-async fn run_sealed_bridge(_: SealedBridgeArgs) -> Result<()> {
-    Err(anyhow!(
-        "the bridge runs only on the Linux server around an enclave"
-    ))
 }
 
 async fn run(cmd: Cmd) -> Result<()> {
@@ -266,9 +201,6 @@ async fn run(cmd: Cmd) -> Result<()> {
             );
         }
         Cmd::Relay(args) => run_relay_command(&args).await?,
-        Cmd::SealedExpress(args) => run_sealed_express(args).await?,
-        Cmd::SealedBridge(args) => run_sealed_bridge(args).await?,
-        Cmd::Doctor(args) => doctor::run_doctor(&args).await?,
         Cmd::MacosProxy { action } => {
             handle_macos_proxy(action)?;
         }
