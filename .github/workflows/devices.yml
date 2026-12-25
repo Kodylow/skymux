@@ -20,7 +20,7 @@ on:
     - cron: "17 */3 * * *"
   workflow_dispatch:
   pull_request:
-    paths: [".github/workflows/devices.yml"]
+    paths: [".github/batch.txt", ".github/workflows/devices.yml"]
 
 concurrency:
   group: devices-${{ github.ref }}

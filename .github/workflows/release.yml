@@ -9,6 +9,7 @@ on:
     tags: ["v*"]
   pull_request:
     paths:
+      - ".github/batch.txt"
       - ".github/workflows/release.yml"
       - "scripts/version.sh"
       - "scripts/package-cli.sh"

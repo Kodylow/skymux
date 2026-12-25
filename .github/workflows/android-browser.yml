@@ -5,6 +5,7 @@ name: Android browser
 on:
   pull_request:
     paths:
+      - ".github/batch.txt"
       - "extension/links.js"
       - "extension/words.js"
       - "mobile/android/app/build.gradle.kts"

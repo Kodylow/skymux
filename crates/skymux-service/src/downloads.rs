@@ -319,6 +319,7 @@ mod tests {
             peer: std::net::Ipv4Addr::LOCALHOST.into(),
             method: "GET".to_string(),
             path: format!("/download/{NAME}"),
+            query: String::new(),
             headers: request
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))

@@ -32,6 +32,7 @@ mod sources;
 mod tests;
 mod text_length;
 mod videos;
+mod website;
 
 use crate::config::RelayConfig;
 use crate::edge::OriginFetcher;
@@ -57,6 +58,9 @@ const MAX_PAGE_LIFETIME: Duration = Duration::from_secs(5 * 60);
 const MAX_PAGES: usize = 32;
 /// Pages one person can have in progress, so that nobody can take them all.
 const MAX_PAGES_PER_OWNER: usize = 4;
+/// The same for all visitors of the website together, which leaves most places to people with a
+/// device or a pass.
+const MAX_PAGES_OF_VISITORS: usize = 12;
 
 type PageId = [u8; 16];
 
@@ -103,6 +107,7 @@ fn open_page(
     req: ExpressRequest,
     origin: OriginFetcher,
     owner: Owner,
+    home: Option<String>,
 ) -> Result<(Arc<PageSink>, watch::Receiver<PageState>), ExpressReply> {
     let id = req.page_id;
     let mut pages = pages();
@@ -114,7 +119,14 @@ fn open_page(
             reason: "The SkyMux server no longer has the rest of this page.".to_string(),
         });
     }
-    if !make_room(&mut pages, MAX_PAGES_PER_OWNER, |p| p.owner == owner) {
+    let most = match owner {
+        Owner::Visitors => MAX_PAGES_OF_VISITORS,
+        _ => MAX_PAGES_PER_OWNER,
+    };
+    if !make_room(&mut pages, most, |p| p.owner == owner) {
+        if owner == Owner::Visitors {
+            return Err(too_busy());
+        }
         return Err(ExpressReply::Failed {
             reason: "Several pages are already loading. Try again when one is done.".to_string(),
         });
@@ -135,8 +147,11 @@ fn open_page(
                 sink.page.send_modify(|page| page.done = true);
                 return std::future::pending::<()>().await;
             }
-            let built =
-                tokio::time::timeout(build::BUILD_DEADLINE, build::build(req, origin, &sink)).await;
+            let built = tokio::time::timeout(
+                build::BUILD_DEADLINE,
+                build::build(req, origin, &sink, home),
+            )
+            .await;
             // The pictures go at the pace of the link, however slow.
             let built = match built {
                 Ok(Ok(Some(pictures))) => {
@@ -173,14 +188,17 @@ fn open_page(
 
 /// Answers one request for a page, or for the rest of one. Fails if the document broke off. The
 /// client hears why when it asks for the rest.
+///
+/// `home` is where links and searches go for a reader who has no client: an address on this relay.
 pub(crate) async fn answer(
     mut out: impl Answer,
     request: ExpressRequest,
     origin: OriginFetcher,
     owner: Owner,
+    home: Option<String>,
 ) -> Result<()> {
     let offset = request.offset;
-    match open_page(request, origin, owner) {
+    match open_page(request, origin, owner, home) {
         Ok((sink, page)) => send_page(&mut out, &sink, page, offset).await,
         Err(reply) => send_reply(&mut out, &reply).await,
     }
@@ -220,7 +238,7 @@ pub(crate) async fn serve(
         } else if plays {
             player::play(out, request, origin, owner).await
         } else {
-            answer(out, request, origin, owner).await
+            answer(out, request, origin, owner, None).await
         }
     } else {
         let reason = "The SkyMux server could not read the request.".to_string();

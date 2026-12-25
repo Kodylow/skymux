@@ -1,6 +1,6 @@
-//! Which addresses the relay may load, and which may hold a secret that it must not see.
+//! Which addresses an Express relay may load, and which may hold a secret that it must not see.
 
-use url::Url;
+use url::{form_urlencoded, Url};
 
 /// Words in the name of a query field whose value may sign someone in or act for them.
 const SECRET_FIELDS: [&str; 14] = [
@@ -20,9 +20,12 @@ const SECRET_FIELDS: [&str; 14] = [
     "invite",
 ];
 
+/// Digits of the shortest payment card number.
+const CARD_DIGITS: usize = 13;
+
 /// What to do with an address the reader typed, pasted or tapped.
 #[derive(Debug, PartialEq)]
-pub(super) enum Address {
+pub enum Address {
     Express(Url),
     /// Opened directly, because it may carry a secret that the relay must not see.
     Private(Url),
@@ -71,13 +74,13 @@ fn may_hold_secret(url: &Url) -> bool {
 }
 
 /// Without the part after `#`. Browsers never send that, and sign-in links keep tokens there.
-pub(super) fn relay_address(url: &Url) -> String {
+pub fn relay_address(url: &Url) -> String {
     let mut url = url.clone();
     url.set_fragment(None);
     url.into()
 }
 
-pub(super) fn read_address(input: &str) -> Address {
+pub fn read_address(input: &str) -> Address {
     let input = input.trim();
     let has_scheme = input.contains("://");
     let url = if has_scheme {
@@ -98,6 +101,47 @@ pub(super) fn read_address(input: &str) -> Address {
     } else {
         Address::Express(url)
     }
+}
+
+/// Whether someone typed something about themselves into a search box, such as an email address or
+/// the number of a card.
+pub fn looks_private(typed: &str) -> bool {
+    let is_email = |word: &str| {
+        let parts = word.split_once('@');
+        parts.is_some_and(|(name, host)| !name.is_empty() && host.contains('.'))
+    };
+    let mut digits = 0;
+    let has_long_number = typed.chars().any(|c| {
+        digits = match c {
+            '0'..='9' => digits + 1,
+            ' ' | '-' => digits,
+            _ => 0,
+        };
+        digits >= CARD_DIGITS
+    });
+    has_long_number || typed.split_whitespace().any(is_email)
+}
+
+/// Read what an Express page's form sent: first the address of the search, as the relay wrote it,
+/// and then the fields. `None` when no such form sent this.
+pub fn read_search(query: &str) -> Option<Address> {
+    let mut fields = form_urlencoded::parse(query.as_bytes());
+    let (_, action) = fields.next().filter(|(name, _)| name == "url")?;
+    let (Address::Express(mut url) | Address::Private(mut url)) = read_address(&action) else {
+        return None;
+    };
+    let mut is_private = false;
+    url.set_query(None);
+    for (name, value) in fields {
+        is_private |= looks_private(&value);
+        url.query_pairs_mut().append_pair(&name, &value);
+    }
+    if let (Address::Express(url), false) = (read_address(url.as_str()), is_private) {
+        return Some(Address::Express(url));
+    }
+    // Without encryption the relay could read it on its way. Fails only for other schemes.
+    let _ = url.set_scheme("https");
+    Some(Address::Private(url))
 }
 
 #[cfg(test)]

@@ -9,6 +9,11 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::{Mutex, PoisonError};
 
+/// Where the front page has room for [`READ_FORM`].
+const READ_SLOT: &str = "<!--read-->";
+/// For someone who is on the plane already, where getting an app takes too long.
+const READ_FORM: &str = include_str!("read_form.html");
+
 const NOT_FOUND_HTML: &str = include_str!("not_found.html");
 
 /// Pages that are the same for everyone, so browsers and proxies may keep them for a while.
@@ -27,6 +32,13 @@ pub fn artwork(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/archivo.woff2" => Some(("font/woff2", include_bytes!("archivo.woff2"))),
         _ => None,
     }
+}
+
+/// The front page, with a box to read a page right there if the relay allows that.
+pub(crate) fn offer_reading(page: Vec<u8>, is_on: bool) -> Vec<u8> {
+    let form = if is_on { READ_FORM.trim_end() } else { "" };
+    let page = String::from_utf8_lossy(&page);
+    page.replacen(READ_SLOT, form, 1).into_bytes()
 }
 
 pub(crate) fn wants_html(request: &HttpRequest) -> bool {
@@ -100,6 +112,18 @@ fn gzip(body: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_front_page_offers_reading_only_where_it_works_and_still_fits() {
+        // The same budget as in tests/integration/web_pages.rs.
+        const MAX_LANDING_BYTES: usize = 12_620;
+        let page = include_bytes!("landing.html").to_vec();
+        let off = String::from_utf8(offer_reading(page.clone(), false)).unwrap();
+        assert!(!off.contains("/read\"") && !off.contains(READ_SLOT));
+        let on = String::from_utf8(offer_reading(page, true)).unwrap();
+        assert!(on.contains("action=\"/read\""));
+        assert!(on.len() <= MAX_LANDING_BYTES, "{} bytes", on.len());
+    }
 
     #[test]
     fn gzip_is_used_only_where_the_browser_allows_it() {

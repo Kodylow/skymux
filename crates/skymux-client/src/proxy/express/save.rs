@@ -1,11 +1,11 @@
 //! Saves pages on this device, and brings saved ones up to date.
 
-use super::address::{read_address, relay_address, Address};
 use super::page::{looks_different, KnownPieces, Output, PageWriter};
 use super::receive::{receive_page, ExpressRoute};
 use crate::pack_list::Browser;
 use crate::saved::{PageKind, SavedPages, StoredPiece};
 use anyhow::Result;
+use skymux_net::{read_address, relay_address, Address};
 use skymux_proto::express::ExpressReply;
 use std::fmt;
 use std::sync::Arc;

@@ -6,7 +6,7 @@ use super::loader::{Loader, Response};
 use super::pictures::PictureQueue;
 use super::pieces::{Compressor, Known};
 use super::sink::PageSink;
-use super::{browser, css, described, images};
+use super::{browser, css, described, images, website};
 use crate::edge::OriginFetcher;
 use anyhow::anyhow;
 use bytes::Bytes;
@@ -19,6 +19,8 @@ use tracing::debug;
 use url::Url;
 
 pub(super) const ACCEPT: &str = "text/html,application/xhtml+xml,image/webp,*/*;q=0.8";
+/// Nobody vouches for a visitor of the website, so a page can make the relay ask for less.
+const MAX_VISITOR_IMAGES: usize = 30;
 const MAX_STYLESHEETS: usize = 16;
 /// Imports stand at the start of a stylesheet.
 const IMPORT_SCAN_BYTES: usize = 8 * 1024;
@@ -46,6 +48,7 @@ pub(super) async fn build(
     req: ExpressRequest,
     origin: OriginFetcher,
     sink: &PageSink,
+    home: Option<String>,
 ) -> Result<Option<PictureQueue>, ExpressReply> {
     let known = Arc::new(Known::new(&req));
     let previews = !req.is_for_later;
@@ -61,7 +64,7 @@ pub(super) async fn build(
         req.accept_language,
         ACCEPT,
     );
-    let text = load_text(&req.url, &loader, abilities, req.picture_key, &known).await?;
+    let text = load_text(&req.url, &loader, abilities, req.picture_key, &known, home).await?;
     let Text { pieces, slots } = text;
     let compressed = loader.cpu.run(move || {
         let mut out = Compressor::new()?;
@@ -149,13 +152,15 @@ pub(super) struct Text {
 }
 
 /// Load the page at `address` with its styles. Its pictures get names under `picture_key`, if there
-/// is one. An error is the reply to send instead of the page.
+/// is one, and its links lead to `home` on the website, if that is where someone reads it. An error is
+/// the reply to send instead of the page.
 pub(super) async fn load_text(
     address: &str,
     loader: &Loader,
     abilities: Abilities,
     picture_key: Option<[u8; 16]>,
     known: &Arc<Known>,
+    home: Option<String>,
 ) -> Result<Text, ExpressReply> {
     let url = Url::parse(address).map_err(|_| failed("That address is not valid."))?;
     let (url, resp) = loader.load(url, usize::MAX).await.map_err(|e| failed(&e))?;
@@ -177,7 +182,10 @@ pub(super) async fn load_text(
         return Err(original);
     };
 
-    let slots = std::mem::take(&mut page.parts.images);
+    let mut slots = std::mem::take(&mut page.parts.images);
+    if home.is_some() {
+        slots.truncate(MAX_VISITOR_IMAGES);
+    }
     if let Some(key) = picture_key {
         for slot in &slots {
             let (id, address) = (slot.id(), picture_address(&key, slot.number()));
@@ -201,6 +209,9 @@ pub(super) async fn load_text(
     let known = known.clone();
     let pieces = loader.cpu.run(move || {
         add_styles(&mut page, &stylesheets);
+        if let Some(home) = home {
+            page.html = website::lead_through(&page.html, &home);
+        }
         let mut pieces = Vec::new();
         known.write_page(&page.html, &mut pieces);
         pieces
