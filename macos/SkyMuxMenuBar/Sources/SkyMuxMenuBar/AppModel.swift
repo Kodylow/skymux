@@ -527,7 +527,7 @@ final class AppModel: ObservableObject {
 
     func submitPassCode() async {
         guard let code = PassCode.normalize(passCodeDraft) else {
-            setupProblem = "A pass code starts with SKYMUX- and has letters and numbers."
+            setupProblem = "That isn't a whole pass code. After SKYMUX- come 8 groups of 4 letters and numbers."
             return
         }
         isSettingUp = true
@@ -541,7 +541,7 @@ final class AppModel: ObservableObject {
             passCodeDraft = ""
             useBoost(.skymux, pass: pass)
         case .inactive:
-            setupProblem = "This pass has ended, or hasn't been paid for yet."
+            setupProblem = "No active pass has this code. Check each letter, or ask whoever sent it."
         case .unreachable:
             setupProblem = "Couldn't check the code. Check the \(wifi), then try again."
         }

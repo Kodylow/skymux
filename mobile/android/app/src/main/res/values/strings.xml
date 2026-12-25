@@ -199,7 +199,7 @@
     <string name="use_own_server">Use your own server, free</string>
     <string name="have_pass_code">I have a pass code</string>
     <string name="use_pass_code">Use a pass code</string>
-    <string name="pass_terms">A Flight Pass lasts 24 hours. No account. No email.</string>
+    <string name="pass_terms">A Flight Pass lasts 24 hours. No account needed.</string>
     <string name="enter_pass_code">Enter your pass code</string>
     <string name="pass_code">Pass code</string>
     <string name="pass_code_hint" translatable="false">SKYMUX-…</string>
@@ -236,8 +236,9 @@
     <string name="saved_server_broken">Your saved Boost settings can\'t be read any more. Set up Boost again.</string>
 
     <!-- Boost errors -->
-    <string name="error_pass_format">Pass codes start with SKYMUX-. Check that you copied all of it.</string>
-    <string name="error_pass_unpaid">No payment found for this code yet.</string>
+    <string name="error_pass_format">That isn\'t a whole pass code. After SKYMUX- come 8 groups of 4 letters and numbers.</string>
+    <string name="error_pass_unpaid">No payment has arrived yet.</string>
+    <string name="error_pass_unknown">No payment found for this code. Check each letter, or ask whoever sent it.</string>
     <string name="error_pass_ended">This pass has ended.</string>
     <string name="error_no_address">Enter your server\'s address.</string>
     <string name="error_address">That address doesn\'t look right. Try something like relay.example.com.</string>

@@ -56,7 +56,7 @@ internal object BoostSetup : LongTask<BoostSetup.State>(State.Idle) {
         val code = PassCode.parse(rawCode) ?: return fail(R.string.error_pass_format)
         val app = context.applicationContext
         start {
-            val endsAt = activeUntil(code)
+            val endsAt = activeUntil(code, orElse = R.string.error_pass_unknown)
             CredentialStore(app).run {
                 saveWsPairing(SkyMuxServer.RELAY, SkyMuxServer.HOST, code)
                 clearPendingAnonCode()
@@ -73,7 +73,7 @@ internal object BoostSetup : LongTask<BoostSetup.State>(State.Idle) {
             val result = attempt {
                 val store = CredentialStore(app)
                 val code = store.getPendingAnonCode() ?: throw Problem(R.string.error_pass_unpaid)
-                val endsAt = activeUntil(code)
+                val endsAt = activeUntil(code, orElse = R.string.error_pass_unpaid)
                 store.saveWsPairing(SkyMuxServer.RELAY, SkyMuxServer.HOST, code)
                 store.clearPendingAnonCode()
                 AppPrefs(app).passEndsAt = endsAt
@@ -192,10 +192,10 @@ internal object BoostSetup : LongTask<BoostSetup.State>(State.Idle) {
         return token to path
     }
 
-    /** When an active pass ends. Fails with the reason for any other pass. */
-    private fun activeUntil(code: String): Long {
+    /** When an active pass ends. Fails with the reason for any other pass, [orElse] if it never was one. */
+    private fun activeUntil(code: String, orElse: Int): Long {
         val (active, endsAt) = passStatus(code)
-        if (!active) throw Problem(if (endsAt > 0) R.string.error_pass_ended else R.string.error_pass_unpaid)
+        if (!active) throw Problem(if (endsAt > 0) R.string.error_pass_ended else orElse)
         return endsAt
     }
 
