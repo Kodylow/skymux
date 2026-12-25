@@ -172,7 +172,6 @@ impl OriginCluster {
         payloads.insert("/tiny".to_string(), make_payload("tiny", 512, true));
         payloads.insert("/api".to_string(), make_payload("api", 4096, true));
         payloads.insert("/html".to_string(), make_payload("html", 32_768, true));
-        payloads.insert("/repo".to_string(), make_payload("repo", 96_000, true));
         payloads.insert("/asset".to_string(), make_payload("asset", 240_000, false));
         payloads.insert(
             "/bulk1m".to_string(),

@@ -104,10 +104,10 @@ pub(crate) fn diagnostics_json() -> Option<String> {
     serde_json::to_string_pretty(&handle.block_on(engine.diagnostics())).ok()
 }
 
-pub(crate) fn speed_test_json(url: &str, rounds: usize) -> anyhow::Result<String> {
+pub(crate) fn page_times_json(rounds: u32) -> anyhow::Result<String> {
     let (handle, engine) = running().ok_or_else(|| anyhow::anyhow!("SkyMux is not running"))?;
-    let run = handle.block_on(engine.speed_test(url, rounds))?;
-    Ok(serde_json::to_string_pretty(&run)?)
+    let times = handle.block_on(engine.page_times(rounds))?;
+    Ok(serde_json::to_string(&times)?)
 }
 
 pub(crate) fn save_page(

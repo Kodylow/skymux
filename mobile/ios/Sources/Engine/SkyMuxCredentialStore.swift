@@ -102,7 +102,6 @@ public struct SkyMuxPairingConfig: Equatable {
     public let serverName: String
     public let authToken: String?
     public let pkiDir: String
-    public let edgeEnabled: Bool
     public let relaySpkiPin: String?
 
     public init(
@@ -110,14 +109,12 @@ public struct SkyMuxPairingConfig: Equatable {
         serverName: String,
         authToken: String?,
         pkiDir: String,
-        edgeEnabled: Bool = false,
         relaySpkiPin: String? = nil
     ) {
         self.relay = relay
         self.serverName = serverName
         self.authToken = authToken
         self.pkiDir = pkiDir
-        self.edgeEnabled = edgeEnabled
         self.relaySpkiPin = relaySpkiPin
     }
 
@@ -240,7 +237,6 @@ public enum SkyMuxValidator {
     public static let defaultCarriers = 8
     public static let defaultSocksListen = "127.0.0.1:1080"
     public static let defaultHttpListen = "127.0.0.1:8080"
-    public static let defaultAccelListen = "127.0.0.1:8081"
 
     public static let fileCaCert = "ca.crt"
     public static let fileClientCert = "client.crt"
@@ -444,7 +440,6 @@ public enum SkyMuxValidator {
     ///
     /// Never opens the control listener: it has no authentication, and any app on the phone could
     /// reach it. The app reads status through `NETunnelProviderSession` messages instead.
-    /// Omits `accel_listen` unless `config.edgeEnabled` is explicitly `true`.
     public static func buildEnginePayload(config: SkyMuxPairingConfig) throws -> [String: Any] {
         let relay = try validateRelay(config.relay)
         let serverName = try validateServerName(config.serverName)
@@ -473,9 +468,6 @@ public enum SkyMuxValidator {
             payload["key_path"] = "\(pkiDir)/\(fileClientKey)"
         }
 
-        if config.edgeEnabled {
-            payload["accel_listen"] = defaultAccelListen
-        }
 
         return payload
     }
@@ -501,21 +493,17 @@ public enum SkyMuxValidator {
 ///
 /// - Relay bearer tokens are stored exclusively in iOS Keychain, never in UserDefaults or
 ///   `NETunnelProviderProtocol.providerConfiguration`.
-/// - The local TLS-terminating 1-RTT Edge listener (`accel_listen`) is disabled by default
-///   unless explicitly enabled via `setEdgeEnabled(true)`.
 /// - Plaintext `ws://` relay URLs and malformed pairing bundles are rejected before storage
 ///   and again before embedded engine startup.
 public final class SkyMuxCredentialStore {
     public static let keyRelay = "relay"
     public static let keyServerName = "server_name"
-    public static let keyEdgeEnabled = "edge_enabled"
     public static let keyAuthToken = "auth_token"
     public static let keySpkiPin = "relay_spki_pin_sha256"
     public static let keyMode = "connection_mode"
     static let keyPreviousRelay = "previous_relay"
     static let keyPreviousServerName = "previous_server_name"
     static let keyPreviousSpkiPin = "previous_relay_spki_pin_sha256"
-    static let keyLastTrip = "last_trip"
     static let keySharesLearning = "shares_learning"
     public static let keyTunnelFailureCode = "tunnel_failure_code"
     public static let keyTunnelFailureDetail = "tunnel_failure_detail"
@@ -574,14 +562,6 @@ public final class SkyMuxCredentialStore {
         )
     }
     #endif
-
-    public func isEdgeEnabled() -> Bool {
-        defaults.bool(forKey: Self.keyEdgeEnabled)
-    }
-
-    public func setEdgeEnabled(_ enabled: Bool) {
-        defaults.set(enabled, forKey: Self.keyEdgeEnabled)
-    }
 
     /// Whether SkyMux may compare ways of sending and tell the server which was faster. `nil` until
     /// this person has chosen.
@@ -714,7 +694,6 @@ public final class SkyMuxCredentialStore {
             serverName: serverName,
             authToken: authToken,
             pkiDir: pkiDirURL.path,
-            edgeEnabled: isEdgeEnabled(),
             relaySpkiPin: spkiPin
         )
     }
@@ -752,8 +731,7 @@ public final class SkyMuxCredentialStore {
             relay: relay,
             serverName: serverName,
             authToken: nil,
-            pkiDir: pkiDirURL.path,
-            edgeEnabled: isEdgeEnabled()
+            pkiDir: pkiDirURL.path
         )
     }
 
@@ -773,7 +751,6 @@ public final class SkyMuxCredentialStore {
             serverName: serverName,
             authToken: authToken,
             pkiDir: pkiDirURL.path,
-            edgeEnabled: isEdgeEnabled(),
             relaySpkiPin: defaults.string(forKey: Self.keySpkiPin)
         )
     }
@@ -818,7 +795,6 @@ public final class SkyMuxCredentialStore {
     /// - Rejects any plaintext `auth_token` in `providerConfiguration`.
     /// - Loads bearer tokens exclusively from `SkyMuxTokenStore` (Keychain), never from
     ///   `providerConfiguration` or `UserDefaults`.
-    /// - Keeps `edgeEnabled` off by default unless explicitly opted in.
     public func resolveTunnelStartConfig(
         providerConfiguration: [String: Any]
     ) throws -> SkyMuxPairingConfig {
@@ -828,8 +804,6 @@ public final class SkyMuxCredentialStore {
         let relay = (providerConfiguration[Self.keyRelay] as? String) ?? stored?.relay ?? ""
         let serverName = (providerConfiguration[Self.keyServerName] as? String) ?? stored?.serverName ?? ""
         let pkiDir = (providerConfiguration["pki_dir"] as? String) ?? stored?.pkiDir ?? pkiDirURL.path
-        // Edge 1-RTT listener is opt-in and disabled by default unless explicitly enabled.
-        let edgeEnabled = (providerConfiguration[Self.keyEdgeEnabled] as? Bool) ?? isEdgeEnabled()
         // Auth tokens are loaded exclusively from Keychain, never from providerConfiguration or UserDefaults.
         let authToken = try stored?.authToken ?? tokenStore.loadAuthToken()
 
@@ -842,7 +816,6 @@ public final class SkyMuxCredentialStore {
             serverName: serverName,
             authToken: authToken,
             pkiDir: pkiDir,
-            edgeEnabled: edgeEnabled,
             relaySpkiPin: (providerConfiguration[Self.keySpkiPin] as? String) ?? stored?.relaySpkiPin
         )
         try validateForTunnelStart(resolved)
@@ -905,17 +878,6 @@ public final class SkyMuxCredentialStore {
             defaults.removeObject(forKey: key)
         }
         try previousTokenStore?.deleteAuthToken()
-    }
-
-    // MARK: - The last trip
-
-    /// Left by the tunnel extension when it stops, because the app may not be running then.
-    public func recordTrip(_ trip: SkyMuxTrip) {
-        defaults.set(try? JSONEncoder().encode(trip), forKey: Self.keyLastTrip)
-    }
-
-    public func lastTrip() -> SkyMuxTrip? {
-        defaults.data(forKey: Self.keyLastTrip).flatMap { try? JSONDecoder().decode(SkyMuxTrip.self, from: $0) }
     }
 
     private func clearMtlsKeyMaterial() {

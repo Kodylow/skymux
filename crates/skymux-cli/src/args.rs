@@ -1,18 +1,18 @@
 use crate::secret::resolve_secret_value;
 use clap::{Parser, Subcommand};
 use skymux_relay::{
-    DEFAULT_ANSWERS_MODEL, DEFAULT_ANSWERS_PER_DAY, DEFAULT_DNS_CACHE_MAX_ENTRIES,
-    DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER,
-    DEFAULT_MAX_EDGE_RESPONSE_BYTES, MAX_ALLOWED_CONNECTIONS, MAX_ALLOWED_DNS_CACHE_ENTRIES,
-    MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER, MAX_ALLOWED_EDGE_RESPONSE_BYTES,
+    DEFAULT_DNS_CACHE_MAX_ENTRIES, DEFAULT_MAX_CONNECTIONS, MAX_ALLOWED_CONNECTIONS,
+    MAX_ALLOWED_DNS_CACHE_ENTRIES,
 };
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+mod certs;
 mod fix;
 mod ports;
 mod run;
 mod token;
 
+pub(crate) use certs::CertArgs;
 pub(crate) use fix::FixArgs;
 pub(crate) use ports::PortArgs;
 pub(crate) use run::RunArgs;
@@ -23,8 +23,7 @@ macro_rules! everyday_commands {
         "Use SkyMux
   connect         Turn SkyMux on. Start here
   run             Run a developer tool, such as npm, pip or ssh, faster
-  fix             Find out why the internet is slow, and fix what can be fixed
-  doctor          Find out why SkyMux isn't working
+  fix             Find out why the internet is slow or SkyMux isn't working, and fix it
   record          Measure this Wi-Fi: delay, lost packets, speed and open ports
   macos-proxy     Use SkyMux for the whole Mac, and undo it
   share           Help make SkyMux faster for everyone, or stop helping
@@ -48,8 +47,6 @@ const FULL_HELP: &str = concat!(
     "
 Advanced
   keygen          Create certificates, for a relay that uses them instead of a token
-  sealed-express  Load Express pages where even the server's owner can't read them (test version)
-  sealed-bridge   Connect that locked part of a server to the internet (test version)
 
 Options
   -h, --help      Show help. Add it after any command
@@ -87,22 +84,6 @@ fn parse_max_connections(raw: &str) -> std::result::Result<usize, String> {
     parse_bounded_usize(raw, "--max-connections", MAX_ALLOWED_CONNECTIONS)
 }
 
-fn parse_max_edge_requests_per_carrier(raw: &str) -> std::result::Result<usize, String> {
-    parse_bounded_usize(
-        raw,
-        "--max-edge-requests-per-carrier",
-        MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER,
-    )
-}
-
-fn parse_max_edge_response_bytes(raw: &str) -> std::result::Result<usize, String> {
-    parse_bounded_usize(
-        raw,
-        "--max-edge-response-bytes",
-        MAX_ALLOWED_EDGE_RESPONSE_BYTES,
-    )
-}
-
 fn parse_dns_cache_max_entries(raw: &str) -> std::result::Result<usize, String> {
     parse_bounded_usize(
         raw,
@@ -124,26 +105,6 @@ pub(crate) struct RelayLimitsArgs {
     )]
     pub(crate) max_connections: usize,
 
-    /// Maximum concurrent 1-RTT Edge HTTP requests per carrier
-    #[arg(
-        long,
-        env = "SKYMUX_MAX_EDGE_REQUESTS_PER_CARRIER",
-        default_value_t = DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER,
-        value_parser = parse_max_edge_requests_per_carrier,
-        hide_short_help = true,
-    )]
-    pub(crate) max_edge_requests_per_carrier: usize,
-
-    /// Maximum 1-RTT Edge HTTP response size in bytes (capped at protocol frame limit)
-    #[arg(
-        long,
-        env = "SKYMUX_MAX_EDGE_RESPONSE_BYTES",
-        default_value_t = DEFAULT_MAX_EDGE_RESPONSE_BYTES,
-        value_parser = parse_max_edge_response_bytes,
-        hide_short_help = true,
-    )]
-    pub(crate) max_edge_response_bytes: usize,
-
     /// Maximum entries retained in the relay DNS cache (when DNS caching is enabled)
     #[arg(
         long,
@@ -162,37 +123,6 @@ impl TokenArgs {
             self.auth_token_file.clone(),
             "auth-token",
         )
-    }
-}
-
-/// Certificates from `skymux keygen`, for relays that use them instead of a token.
-#[derive(clap::Args)]
-#[command(next_help_heading = "Certificates instead of a token")]
-pub(crate) struct CertArgs {
-    /// Certificate authority file, ca.crt
-    #[arg(long, requires_all = ["cert", "key"], hide_short_help = true)]
-    ca_cert: Option<PathBuf>,
-    /// This side's certificate: relay.crt on the relay, client.crt on a device
-    #[arg(long, requires_all = ["ca_cert", "key"], hide_short_help = true)]
-    cert: Option<PathBuf>,
-    /// This side's key: relay.key on the relay, client.key on a device
-    #[arg(long, requires_all = ["ca_cert", "cert"], hide_short_help = true)]
-    key: Option<PathBuf>,
-}
-
-pub(crate) struct Certs<'a> {
-    pub(crate) ca_cert: &'a Path,
-    pub(crate) cert: &'a Path,
-    pub(crate) key: &'a Path,
-}
-
-impl CertArgs {
-    pub(crate) fn get(&self) -> Option<Certs<'_>> {
-        Some(Certs {
-            ca_cert: self.ca_cert.as_deref()?,
-            cert: self.cert.as_deref()?,
-            key: self.key.as_deref()?,
-        })
     }
 }
 
@@ -224,7 +154,7 @@ pub(crate) struct ConnectArgs {
     #[arg(long, conflicts_with_all = ["target", "relay", "save", "ca_cert"])]
     pub(crate) direct: bool,
     /// Send this whole Mac's traffic through SkyMux, and put its proxy settings back at the end
-    #[arg(long, conflicts_with_all = ["lan_share", "proxy_auth", "proxy_auth_file", "control_tls_cert"])]
+    #[arg(long)]
     pub(crate) whole_mac: bool,
     /// Look websites up at Cloudflare (1.1.1.1), for networks that are slow at it. Cloudflare learns
     /// which sites you open, and filters in your router are skipped. Boost doesn't need it, because the server looks them up
@@ -246,79 +176,20 @@ pub(crate) struct ConnectArgs {
     /// Address for the HTTP proxy
     #[arg(long, default_value = "127.0.0.1:8080")]
     pub(crate) http_listen: String,
-    /// Address for the dashboard and automatic proxy setup
+    /// Address for the status page and automatic proxy setup
     #[arg(long, default_value = "127.0.0.1:19840")]
     pub(crate) control_listen: String,
     /// How many connections to keep open to the relay
     #[arg(long, default_value_t = 8, value_parser = parse_carriers, hide_short_help = true)]
     pub(crate) carriers: usize,
-    /// Address for the edge proxy, which lets the relay read plain requests (off by default)
-    #[arg(long, hide_short_help = true)]
-    pub(crate) accel_listen: Option<String>,
-    /// Load Express pages only through a sealed service that proves to run a program listed in this
-    /// file (test version)
-    #[arg(long, value_name = "TRUST.json", hide_short_help = true)]
-    pub(crate) sealed_express: Option<PathBuf>,
     /// Extra certificate authority for package registries (testing only)
     #[arg(long, hide = true)]
     pub(crate) packages_ca_cert: Option<PathBuf>,
-    #[command(flatten)]
-    pub(crate) sharing: SharingArgs,
     #[command(flatten)]
     pub(crate) certs: CertArgs,
     /// Name in the relay's certificate
     #[arg(long, default_value = "localhost", hide_short_help = true)]
     pub(crate) server_name: String,
-}
-
-/// Options for letting other devices use this computer's SkyMux.
-#[derive(clap::Args)]
-#[command(next_help_heading = "Sharing with other devices")]
-pub(crate) struct SharingArgs {
-    /// Listen on every network address, with a proxy password
-    #[arg(long, hide_short_help = true)]
-    pub(crate) lan_share: bool,
-    /// Proxy login as username:password (created for you when sharing)
-    #[arg(
-        long,
-        env = "SKYMUX_PROXY_AUTH",
-        hide_env_values = true,
-        hide_short_help = true
-    )]
-    pub(crate) proxy_auth: Option<String>,
-    /// Read the proxy login from a file
-    #[arg(long, env = "SKYMUX_PROXY_AUTH_FILE", hide_short_help = true)]
-    pub(crate) proxy_auth_file: Option<PathBuf>,
-    /// Token for the dashboard, required when it is shared
-    #[arg(
-        long,
-        env = "SKYMUX_CONTROL_TOKEN",
-        hide_env_values = true,
-        hide_short_help = true
-    )]
-    pub(crate) control_auth_token: Option<String>,
-    /// Read the dashboard token from a file
-    #[arg(long, env = "SKYMUX_CONTROL_TOKEN_FILE", hide_short_help = true)]
-    pub(crate) control_auth_token_file: Option<PathBuf>,
-    /// Certificate for serving the dashboard over HTTPS
-    #[arg(
-        long,
-        env = "SKYMUX_CONTROL_TLS_CERT",
-        requires = "control_tls_key",
-        hide_short_help = true
-    )]
-    pub(crate) control_tls_cert: Option<PathBuf>,
-    /// Key for serving the dashboard over HTTPS
-    #[arg(
-        long,
-        env = "SKYMUX_CONTROL_TLS_KEY",
-        requires = "control_tls_cert",
-        hide_short_help = true
-    )]
-    pub(crate) control_tls_key: Option<PathBuf>,
-    /// Share the dashboard without HTTPS, for example behind an HTTPS proxy
-    #[arg(long, hide_short_help = true)]
-    pub(crate) allow_insecure_control_http: bool,
 }
 
 /// Options of `skymux relay`.
@@ -333,14 +204,15 @@ pub(crate) struct RelayArgs {
     pub(crate) token: TokenArgs,
     #[command(flatten)]
     pub(crate) certs: CertArgs,
-    /// Let the relay read edge requests, log hosts, and reach ports other than 443
+    /// Let devices reach every port, not only 443. The relay then also logs addresses of devices and
+    /// websites, and remembers DNS answers
     #[arg(
         long,
-        env = "SKYMUX_ALLOW_EDGE_TLS",
+        env = "SKYMUX_ALLOW_ALL_PORTS",
         help_heading = "Access",
         hide_short_help = true
     )]
-    pub(crate) allow_edge_tls: bool,
+    pub(crate) allow_all_ports: bool,
     /// Load Express pages for devices that ask. The relay can read those pages, and only those
     #[arg(
         long,
@@ -359,16 +231,6 @@ pub(crate) struct RelayArgs {
         requires = "express_pages"
     )]
     pub(crate) express_browser: Option<PathBuf>,
-    /// The `ffmpeg` that shrinks videos of Express pages while they are watched (Linux only, test
-    /// version). Each viewer keeps most of a core busy
-    #[arg(
-        long,
-        env = "SKYMUX_EXPRESS_VIDEO_ENCODER",
-        help_heading = "Access",
-        value_name = "PROGRAM",
-        requires = "express_pages"
-    )]
-    pub(crate) express_video_encoder: Option<PathBuf>,
     /// Pages that anyone may read on this relay's website in a day (UTC), at /read, without
     /// SkyMux or a pass. One address gets at most a quarter. Needs --express-pages; 0 is off
     #[arg(
@@ -415,62 +277,13 @@ pub(crate) struct RelayArgs {
         requires = "sister_key_file"
     )]
     pub(crate) sisters: Vec<String>,
-    /// Answer questions with an AI model that searches the web. Reads the key for Anthropic's API
-    /// from a file. Whoever owns the key pays for every question, so set a spend limit there too
-    #[arg(
-        long,
-        env = "SKYMUX_ANSWERS_KEY_FILE",
-        help_heading = "Access",
-        value_name = "FILE",
-        hide_short_help = true
-    )]
-    pub(crate) answers_key_file: Option<PathBuf>,
-    /// The key itself, for hosts that hand out secrets as variables
-    #[arg(long, env = "SKYMUX_ANSWERS_KEY", hide = true, hide_env_values = true)]
-    pub(crate) answers_key: Option<String>,
-    /// The model that answers. A smaller one costs less and makes more mistakes
-    #[arg(
-        long,
-        env = "SKYMUX_ANSWERS_MODEL",
-        help_heading = "Access",
-        value_name = "MODEL",
-        default_value = DEFAULT_ANSWERS_MODEL,
-        hide_short_help = true
-    )]
-    pub(crate) answers_model: String,
-    /// Most questions to answer in a day (UTC), for everyone together. One person with a pass gets
-    /// at most a quarter
-    #[arg(
-        long,
-        env = "SKYMUX_ANSWERS_PER_DAY",
-        help_heading = "Access",
-        value_name = "COUNT",
-        default_value_t = DEFAULT_ANSWERS_PER_DAY,
-        hide_short_help = true
-    )]
-    pub(crate) answers_per_day: u32,
-    /// Send questions here instead of to Anthropic (testing only)
-    #[arg(long, hide = true)]
-    pub(crate) answers_url: Option<String>,
-    /// Address of a sealed Express service, which loads pages that this relay can't read (test
-    /// version)
-    #[arg(
-        long,
-        help_heading = "Access",
-        value_name = "HOST:PORT",
-        hide_short_help = true
-    )]
-    pub(crate) sealed_express: Option<String>,
-    /// Extra certificate authority for edge requests (needs --allow-edge-tls)
-    #[arg(long, help_heading = "Access", hide_short_help = true)]
-    pub(crate) edge_ca_cert: Option<PathBuf>,
     /// Let devices reach the relay's private network
     #[arg(long, help_heading = "Access", hide_short_help = true)]
     pub(crate) allow_private: bool,
     /// Let devices reach the relay's own localhost (testing only)
     #[arg(long, help_heading = "Access", hide_short_help = true)]
     pub(crate) allow_loopback: bool,
-    /// Seconds to remember DNS answers (needs --allow-edge-tls)
+    /// Seconds to remember DNS answers (needs --allow-all-ports)
     #[arg(
         long,
         default_value_t = 60,
@@ -480,31 +293,6 @@ pub(crate) struct RelayArgs {
     pub(crate) dns_cache_ttl: u64,
     #[command(flatten)]
     pub(crate) limits: RelayLimitsArgs,
-}
-
-/// Options of `skymux sealed-express`.
-#[derive(clap::Args)]
-pub(crate) struct SealedExpressArgs {
-    /// The `chrome-headless-shell` that runs the scripts of pages which are blank without them
-    #[arg(long, value_name = "PROGRAM")]
-    pub(crate) express_browser: Option<PathBuf>,
-    /// Extra certificate authority for websites (testing only)
-    #[arg(long)]
-    pub(crate) edge_ca_cert: Option<PathBuf>,
-}
-
-/// Options of `skymux sealed-bridge`.
-#[derive(clap::Args)]
-pub(crate) struct SealedBridgeArgs {
-    /// The enclave's number (CID), as `nitro-cli describe-enclaves` shows it
-    #[arg(long, value_name = "NUMBER")]
-    pub(crate) enclave: u32,
-    /// Address for the relay to connect to. Whoever reaches it can load pages
-    #[arg(long, default_value = "127.0.0.1:8445")]
-    pub(crate) listen: String,
-    /// Let pages load from this server's own network (testing only)
-    #[arg(long)]
-    pub(crate) allow_private: bool,
 }
 
 /// Options of `skymux pair`.
@@ -543,24 +331,6 @@ pub(crate) struct PairArgs {
     /// How many connections the device should keep open
     #[arg(long, default_value_t = 8, value_parser = parse_carriers, requires = "bundle", hide_short_help = true)]
     pub(crate) carriers: usize,
-}
-
-/// Options of `skymux doctor`.
-#[derive(clap::Args)]
-pub(crate) struct DoctorArgs {
-    /// Relay to check instead of the saved one
-    #[arg(long)]
-    pub(crate) relay: Option<String>,
-    #[command(flatten)]
-    pub(crate) token: TokenArgs,
-    /// Print the results as JSON
-    #[arg(long)]
-    pub(crate) json: bool,
-    #[command(flatten)]
-    pub(crate) certs: CertArgs,
-    /// Name in the relay's certificate
-    #[arg(long, default_value = "localhost", hide_short_help = true)]
-    pub(crate) server_name: String,
 }
 
 fn parse_carriers(raw: &str) -> std::result::Result<usize, String> {
@@ -643,29 +413,12 @@ pub(crate) enum Cmd {
     /// Start a relay for your devices
     ///
     /// With a token, serves WebSockets over plain HTTP; put an HTTPS proxy or host in front.
-    /// With certificates, serves TLS itself. Either way it can't read your traffic unless you
-    /// add --allow-edge-tls.
+    /// With certificates, serves TLS itself. It can't read encrypted traffic, except pages opened in
+    /// Express.
     Relay(RelayArgs),
-
-    /// Load Express pages inside an AWS Nitro Enclave, where not even its owner can read them
-    ///
-    /// Test version: it has not run on real hardware yet. deploy/enclave builds an image that
-    /// starts this, and `skymux sealed-bridge` connects it.
-    SealedExpress(SealedExpressArgs),
-
-    /// Connect an enclave that runs `skymux sealed-express` to its relay and to the internet
-    ///
-    /// Runs on the server around the enclave, and cannot read what it carries. Point a relay at it
-    /// with `skymux relay --sealed-express HOST:PORT`.
-    SealedBridge(SealedBridgeArgs),
 
     /// Get a 6-digit code to connect a device
     Pair(PairArgs),
-
-    /// Find out why SkyMux isn't working
-    ///
-    /// Checks the Wi-Fi, the relay, how it lets you in, and this computer's ports and proxy.
-    Doctor(DoctorArgs),
 
     /// Turn macOS proxy settings on, and always restore what was there before
     MacosProxy {

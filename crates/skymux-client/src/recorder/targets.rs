@@ -1,9 +1,26 @@
 //! Where the recorder sends its traffic, and how much of it.
 
-use crate::probe::PUBLIC_TLS;
-use rustls::ClientConfig;
-use std::sync::Arc;
+use rustls::{ClientConfig, RootCertStore};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+
+/// Trusts the public certificate authorities, like a browser. Each connection makes a full
+/// handshake: a resumed one would let whichever side runs second start ahead.
+pub(crate) static PUBLIC_TLS: LazyLock<Arc<ClientConfig>> = LazyLock::new(|| {
+    let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    Arc::new(full_handshake_config(roots))
+});
+
+pub(crate) fn full_handshake_config(roots: RootCertStore) -> ClientConfig {
+    let mut cfg =
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .expect("ring supports the default TLS versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+    cfg.resumption = rustls::client::Resumption::disabled();
+    cfg
+}
 
 /// A service that is really there, so that an answer proves the port works from end to end.
 #[derive(Debug, Clone)]

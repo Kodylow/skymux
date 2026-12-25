@@ -41,14 +41,8 @@ pub struct PoolMetrics {
     /// Streams the destination has not answered yet.
     pub unanswered_streams: usize,
     pub total_streams_opened: u64,
-    /// About how many pages and app screens were opened. See [`crate::PageCount`].
-    pub pages_opened: u64,
     pub blackhole_evictions: u64,
     pub hedged_failovers: u64,
-    pub edge_requests: u64,
-    pub edge_cache_hits: u64,
-    pub zstd_raw_bytes: u64,
-    pub zstd_wire_bytes: u64,
     pub bytes_tx: u64,
     pub bytes_rx: u64,
     pub avg_rtt_ms: f64,
@@ -84,29 +78,6 @@ pub struct DiagnosticEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AbProbeModeStats {
-    pub ok: usize,
-    pub total: usize,
-    pub samples_ms: Vec<f64>,
-    pub p50_ms: f64,
-    pub p95_ms: f64,
-    pub bytes: usize,
-    pub last_error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AbProbeRun {
-    pub ts_unix_ms: u64,
-    pub target_url: String,
-    pub rounds: usize,
-    pub baseline_direct: AbProbeModeStats,
-    pub skymux_socks_e2e: AbProbeModeStats,
-    pub skymux_edge_1rtt: Option<AbProbeModeStats>,
-    pub socks_vs_direct_speedup: Option<f64>,
-    pub edge_vs_direct_speedup: Option<f64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiagnosticBundle {
     pub schema: String,
     pub version: String,
@@ -115,12 +86,11 @@ pub struct DiagnosticBundle {
     pub started_at_unix_ms: u64,
     pub uptime_secs: u64,
     pub metrics: PoolMetrics,
-    pub ab_probes: Vec<AbProbeRun>,
     pub events: Vec<DiagnosticEvent>,
 }
 
 impl DiagnosticBundle {
-    /// A report on this device with no events or speed tests in it.
+    /// A report on this device with no events in it.
     pub fn new(started_at: Instant, metrics: PoolMetrics) -> Self {
         let uptime = started_at.elapsed();
         let since_1970 = SystemTime::now()
@@ -134,7 +104,6 @@ impl DiagnosticBundle {
             started_at_unix_ms: since_1970.saturating_sub(uptime).as_millis() as u64,
             uptime_secs: uptime.as_secs(),
             metrics,
-            ab_probes: Vec::new(),
             events: Vec::new(),
         }
     }

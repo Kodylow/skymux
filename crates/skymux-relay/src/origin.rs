@@ -1,4 +1,4 @@
-//! Origin-side HTTP/1.1 exchange for the opt-in edge gateway: connection reuse, address racing,
+//! Origin-side HTTP/1.1 exchange for the pages the relay loads: connection reuse, address racing,
 //! and response framing.
 
 use crate::places::Place;
@@ -32,16 +32,6 @@ pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 type OriginStream = BufReader<Box<dyn Io>>;
 
-/// How to reach an origin.
-#[derive(Clone, Copy)]
-pub(crate) enum Way<'a> {
-    /// At one of these addresses, which the caller has checked against the egress policy.
-    Direct(&'a [SocketAddr]),
-    /// By this name and port, through the server around this enclave, which has the policy.
-    #[cfg(target_os = "linux")]
-    Bridge(&'a str, u16),
-}
-
 /// Connections are only shared between requests that agree on all of these.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct OriginKey {
@@ -53,12 +43,11 @@ struct OriginKey {
 
 struct IdleConn {
     stream: OriginStream,
-    /// Unknown behind a bridge.
-    addr: Option<SocketAddr>,
+    addr: SocketAddr,
     since: Instant,
 }
 
-/// One edge request, serialized and ready to send.
+/// One request, serialized and ready to send.
 pub(crate) struct OriginRequest {
     pub(crate) https: bool,
     pub(crate) host: String,
@@ -87,7 +76,7 @@ impl OriginRequest {
     }
 }
 
-pub(crate) struct EdgeUpstream {
+pub(crate) struct Upstream {
     tls: Arc<ClientConfig>,
     idle: Mutex<HashMap<OriginKey, Vec<IdleConn>>>,
 }
@@ -108,7 +97,7 @@ impl From<anyhow::Error> for ExchangeError {
     }
 }
 
-impl EdgeUpstream {
+impl Upstream {
     pub(crate) fn new(tls: Arc<ClientConfig>) -> Self {
         Self {
             tls,
@@ -116,11 +105,12 @@ impl EdgeUpstream {
         }
     }
 
-    /// Send `req` and return the complete response, normalized to `Content-Length` framing.
+    /// Send `req` to one of `addrs`, which the caller has checked against the egress policy, and
+    /// return the complete response, normalized to `Content-Length` framing.
     pub(crate) async fn fetch(
         self: &Arc<Self>,
         req: &OriginRequest,
-        way: Way<'_>,
+        addrs: &[SocketAddr],
         max_bytes: usize,
     ) -> Result<Vec<u8>> {
         let key = OriginKey {
@@ -130,7 +120,7 @@ impl EdgeUpstream {
             host_header: req.host_header.to_ascii_lowercase(),
         };
         if req.replayable && !req.authenticated {
-            while let Some(mut conn) = self.take_idle(&key, way) {
+            while let Some(mut conn) = self.take_idle(&key, addrs) {
                 match exchange(&mut conn.stream, req, max_bytes).await {
                     Ok((resp, reusable)) => {
                         if reusable {
@@ -144,7 +134,7 @@ impl EdgeUpstream {
             }
         }
 
-        let (plain, addr) = connect(way).await?;
+        let (plain, addr) = connect(addrs).await?;
         let io: Box<dyn Io> = if req.https {
             let name: ServerName<'static> = skymux_net::parse_server_name(&req.host)?;
             let handshake = TlsConnector::from(self.tls.clone()).connect(name, plain);
@@ -153,7 +143,7 @@ impl EdgeUpstream {
                 _ => bail!("origin TLS handshake failed"),
             }
         } else {
-            plain
+            Box::new(plain)
         };
         let mut stream = BufReader::with_capacity(32 * 1024, io);
         let (resp, reusable) = exchange(&mut stream, req, max_bytes)
@@ -170,17 +160,13 @@ impl EdgeUpstream {
     }
 
     /// Most recently used live connection to an address the host still resolves to.
-    fn take_idle(&self, key: &OriginKey, way: Way<'_>) -> Option<IdleConn> {
+    fn take_idle(&self, key: &OriginKey, addrs: &[SocketAddr]) -> Option<IdleConn> {
         let mut idle = self.idle();
         let conns = idle.get_mut(key)?;
         let mut found = None;
         while let Some(mut conn) = conns.pop() {
             if conn.since.elapsed() < IDLE_TIMEOUT
-                && match way {
-                    Way::Direct(addrs) => conn.addr.is_some_and(|addr| addrs.contains(&addr)),
-                    #[cfg(target_os = "linux")]
-                    Way::Bridge(..) => true,
-                }
+                && addrs.contains(&conn.addr)
                 && is_quiet(&mut conn.stream)
             {
                 found = Some(conn);
@@ -193,7 +179,7 @@ impl EdgeUpstream {
         found
     }
 
-    fn put_idle(self: &Arc<Self>, key: OriginKey, stream: OriginStream, addr: Option<SocketAddr>) {
+    fn put_idle(self: &Arc<Self>, key: OriginKey, stream: OriginStream, addr: SocketAddr) {
         {
             let mut idle = self.idle();
             if idle.values().map(Vec::len).sum::<usize>() >= MAX_IDLE_TOTAL {
@@ -228,25 +214,12 @@ fn is_quiet(stream: &mut OriginStream) -> bool {
     Pin::new(stream).poll_fill_buf(&mut cx).is_pending()
 }
 
-async fn connect(way: Way<'_>) -> Result<(Box<dyn Io>, Option<SocketAddr>)> {
-    match way {
-        Way::Direct(addrs) => {
-            let (tcp, addr) = tokio::time::timeout(STAGE_TIMEOUT, connect_first(addrs))
-                .await
-                .map_err(|_| anyhow!("origin connect timed out"))??;
-            let _ = tcp.set_nodelay(true);
-            Ok((Box::new(tcp), Some(addr)))
-        }
-        #[cfg(target_os = "linux")]
-        Way::Bridge(host, port) => {
-            // Long enough for the bridge to look up the name and connect.
-            let connecting = crate::vsock::connect_out(host, port);
-            let bridge = tokio::time::timeout(STAGE_TIMEOUT * 2, connecting)
-                .await
-                .map_err(|_| anyhow!("origin connect timed out"))??;
-            Ok((Box::new(bridge), None))
-        }
-    }
+async fn connect(addrs: &[SocketAddr]) -> Result<(TcpStream, SocketAddr)> {
+    let (tcp, addr) = tokio::time::timeout(STAGE_TIMEOUT, connect_first(addrs))
+        .await
+        .map_err(|_| anyhow!("origin connect timed out"))??;
+    let _ = tcp.set_nodelay(true);
+    Ok((tcp, addr))
 }
 
 /// Connect to the first address that answers, starting them a short delay apart so that one dead
@@ -637,8 +610,8 @@ mod tests {
         }
     }
 
-    fn upstream() -> Arc<EdgeUpstream> {
-        crate::dns::build_edge_tls_config(None).unwrap()
+    fn upstream() -> Arc<Upstream> {
+        crate::dns::web_upstream().unwrap()
     }
 
     #[tokio::test]
@@ -646,9 +619,7 @@ mod tests {
         let (addr, conns) = start_origin(usize::MAX).await;
         let up = upstream();
         for _ in 0..5 {
-            up.fetch(&get(addr), Way::Direct(&[addr]), 1024)
-                .await
-                .unwrap();
+            up.fetch(&get(addr), &[addr], 1024).await.unwrap();
         }
         assert_eq!(conns.load(Ordering::SeqCst), 1);
     }
@@ -658,9 +629,7 @@ mod tests {
         let (addr, conns) = start_origin(1).await;
         let up = upstream();
         for _ in 0..3 {
-            up.fetch(&get(addr), Way::Direct(&[addr]), 1024)
-                .await
-                .unwrap();
+            up.fetch(&get(addr), &[addr], 1024).await.unwrap();
         }
         assert_eq!(conns.load(Ordering::SeqCst), 3);
     }
@@ -669,29 +638,23 @@ mod tests {
     async fn connections_are_not_shared_across_hosts_auth_or_unlisted_addresses() {
         let (addr, conns) = start_origin(usize::MAX).await;
         let up = upstream();
-        up.fetch(&get(addr), Way::Direct(&[addr]), 1024)
-            .await
-            .unwrap();
+        up.fetch(&get(addr), &[addr], 1024).await.unwrap();
 
         let mut other_host = get(addr);
         other_host.host_header = "b.example".to_string();
-        up.fetch(&other_host, Way::Direct(&[addr]), 1024)
-            .await
-            .unwrap();
+        up.fetch(&other_host, &[addr], 1024).await.unwrap();
         assert_eq!(conns.load(Ordering::SeqCst), 2);
 
         for _ in 0..2 {
             let mut authed = get(addr);
             authed.authenticated = true;
-            up.fetch(&authed, Way::Direct(&[addr]), 1024).await.unwrap();
+            up.fetch(&authed, &[addr], 1024).await.unwrap();
         }
         assert_eq!(conns.load(Ordering::SeqCst), 4);
 
         // The host now resolves somewhere else, so its old connection must not be used.
         let (moved, moved_conns) = start_origin(usize::MAX).await;
-        up.fetch(&get(addr), Way::Direct(&[moved]), 1024)
-            .await
-            .unwrap();
+        up.fetch(&get(addr), &[moved], 1024).await.unwrap();
         assert_eq!(moved_conns.load(Ordering::SeqCst), 1);
     }
 
@@ -706,9 +669,7 @@ mod tests {
         let waiting = place.clone();
         let load = tokio::spawn(async move {
             let up = upstream();
-            waiting
-                .during(up.fetch(&req, Way::Direct(&[addr]), 1024))
-                .await
+            waiting.during(up.fetch(&req, &[addr], 1024)).await
         });
         let (mut sock, _) = site.accept().await.unwrap();
         assert!(sock.read(&mut [0; 1024]).await.unwrap() > 0);
@@ -739,7 +700,7 @@ mod tests {
         let dead = closed.local_addr().unwrap();
         drop(closed);
         upstream()
-            .fetch(&get(addr), Way::Direct(&[dead, addr]), 1024)
+            .fetch(&get(addr), &[dead, addr], 1024)
             .await
             .unwrap();
     }

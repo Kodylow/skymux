@@ -5,7 +5,7 @@ use crate::link::Rng;
 use crate::servers::{BOOST, SITE};
 use serde::{Deserialize, Serialize};
 use skymux_client::doctor::Cause;
-use skymux_client::wifi_hop::RadioInfo;
+use skymux_client::radio_info::RadioInfo;
 
 /// What the servers behind the line do.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

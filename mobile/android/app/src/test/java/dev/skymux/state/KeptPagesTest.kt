@@ -32,12 +32,11 @@ class KeptPagesTest {
     }
 
     @Test
-    fun aCopyNobodyCheckedHasNoFormsThatSend() {
-        val json = """{"html":"<!doctype html><form>","saved_at":5,"is_unchecked":true}"""
+    fun aCopyKeepsItsRulesInFrontOfThePage() {
+        val json = """{"html":"<!doctype html><form>","saved_at":5}"""
         val copy = SavedCopy.parse(json)!!
-        assertEquals(SavedCopy("<!doctype html><form>", 5_000, true), copy)
-        assertTrue(KeptPages.content(copy).substringBefore("<form>").contains("form-action 'none'"))
-        assertTrue(KeptPages.content(copy.copy(isUnchecked = false)).contains("form-action https://saved.invalid/"))
+        assertEquals(SavedCopy("<!doctype html><form>", 5_000), copy)
+        assertTrue(KeptPages.content(copy).substringBefore("<form>").contains("form-action https://saved.invalid/"))
         assertNull(SavedCopy.parse(null))
     }
 

@@ -10,7 +10,7 @@ use super::pieces::{Compressor, Known};
 use super::sink::PageSink;
 use super::styles::{self, Stylesheets};
 use super::{browser, described, website};
-use crate::edge::OriginFetcher;
+use crate::fetcher::OriginFetcher;
 use anyhow::anyhow;
 use skymux_proto::express::{picture_address, picture_name, ExpressReply, ExpressRequest};
 use std::collections::VecDeque;
@@ -51,7 +51,6 @@ pub(super) async fn build(
     let known = Arc::new(Known::new(&req));
     let previews = !req.is_for_later;
     let abilities = Abilities {
-        has_player: !req.is_for_later && origin.config.express_video_encoder.is_some(),
         may_run_scripts: true,
         has_reader: !req.is_for_later,
     };
@@ -289,7 +288,6 @@ pub(super) async fn load_text(
 /// What the relay may do for a page.
 #[derive(Clone, Copy)]
 pub(super) struct Abilities {
-    pub(super) has_player: bool,
     pub(super) may_run_scripts: bool,
     /// Someone waits for the page, and their browser can open it directly instead.
     pub(super) has_reader: bool,
@@ -307,7 +305,7 @@ pub(super) async fn readable_page(
     let sought = sought_word(&url);
     // The page, and what it says about the word if it answers a search.
     let simplify = move |body: &[u8], content_type: &str, address: &Url| {
-        let page = html::simplify(body, content_type, address, abilities.has_player)?;
+        let page = html::simplify(body, content_type, address)?;
         let answer = sought.as_ref().map(|word| Answer::read(&page.html, word));
         Some((page, answer))
     };

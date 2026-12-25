@@ -21,9 +21,7 @@ test = false
 [dependencies]
 anyhow.workspace = true
 bytes.workspace = true
-ciborium.workspace = true
 clap.workspace = true
-rcgen.workspace = true
 ring.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
@@ -34,7 +32,6 @@ skymux-core.workspace = true
 skymux-net.workspace = true
 skymux-proto.workspace = true
 skymux-relay.workspace = true
-skymux-service.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 tracing.workspace = true
@@ -45,4 +42,5 @@ libc = "0.2"
 
 [dev-dependencies]
 futures-util.workspace = true
+skymux-service.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

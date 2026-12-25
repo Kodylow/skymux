@@ -89,12 +89,7 @@ async fn proxied_client(accel: &Arc<DirectAccelerator>) -> TcpStream {
         .await
         .unwrap();
     let (server, _) = listener.accept().await.unwrap();
-    tokio::spawn(handle_http(
-        server,
-        accel.clone(),
-        None,
-        LocalPages::default(),
-    ));
+    tokio::spawn(handle_http(server, accel.clone(), LocalPages::default()));
     client
 }
 
@@ -132,16 +127,17 @@ async fn connect_delivers_bytes_sent_along_with_the_request() {
 async fn socks5_connects_by_name_and_reports_a_failed_dial() {
     let (port, _) = origin("a").await;
     let (accel, _) = with_dns(MAX_HEDGE_DELAY, localhost_dns());
-    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let closed_port = free.local_addr().unwrap().port();
-    drop(free);
+    // Taken but not listening, so that no other test gets the port.
+    let closed = tokio::net::TcpSocket::new_v4().unwrap();
+    closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let closed_port = closed.local_addr().unwrap().port();
     for (port, code) in [(port, 0), (closed_port, 4)] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap())
             .await
             .unwrap();
         let (server, _) = listener.accept().await.unwrap();
-        tokio::spawn(handle_socks5(server, accel.clone(), None));
+        tokio::spawn(handle_socks5(server, accel.clone()));
         let mut hello = b"\x05\x01\x00\x05\x01\x00\x03\x06a.test".to_vec();
         hello.extend_from_slice(&port.to_be_bytes());
         client.write_all(&hello).await.unwrap();

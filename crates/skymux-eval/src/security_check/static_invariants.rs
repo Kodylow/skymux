@@ -66,13 +66,6 @@ fn check_static_ios_invariants(root: &Path) -> Result<()> {
         provider.contains("validateProviderConfiguration"),
         "PacketTunnelProvider.swift must validate providerConfiguration against plaintext secrets"
     );
-
-    let store_path = root.join("mobile/ios/Sources/Engine/SkyMuxCredentialStore.swift");
-    let store = std::fs::read_to_string(&store_path)?;
-    ensure!(
-        store.contains("edgeEnabled") && store.contains("accel_listen"),
-        "iOS credential store must gate accel_listen behind explicit edgeEnabled opt-in"
-    );
     Ok(())
 }
 
@@ -99,8 +92,8 @@ fn check_static_deploy_invariants(root: &Path) -> Result<()> {
         ("skymux-relay.service", &service),
     ] {
         ensure!(
-            !text.contains("--allow-edge-tls") && !text.contains("SKYMUX_ALLOW_EDGE_TLS"),
-            "deploy/{name} must leave the relay blind to traffic"
+            !text.contains("--allow-all-ports") && !text.contains("SKYMUX_ALLOW_ALL_PORTS"),
+            "deploy/{name} must keep the relay to port 443 and its log free of addresses"
         );
     }
     Ok(())

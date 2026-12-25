@@ -23,7 +23,6 @@ async fn bytes_sent_with_the_request_head_are_not_lost() {
     let listen = ClientListenConfig {
         socks_listen: free_addr().await.to_string(),
         http_listen: http_addr.to_string(),
-        accel_listen: None,
         control_listen: None,
         ..ClientListenConfig::default()
     };
@@ -57,7 +56,6 @@ async fn a_site_neither_gets_nor_answers_a_request_for_another() {
     let listen = ClientListenConfig {
         socks_listen: free_addr().await.to_string(),
         http_listen: http_addr.to_string(),
-        accel_listen: None,
         control_listen: None,
         ..ClientListenConfig::default()
     };

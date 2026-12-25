@@ -1,26 +1,15 @@
-//! Numbers and events for the dashboard and for problem reports.
+//! Numbers and events for the status page and for problem reports.
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::carrier::Carrier;
-use crate::metrics::{AbProbeRun, DiagnosticBundle, PoolMetrics};
-use crate::redaction::{scrub_endpoint_identifiers, scrub_probe_mode_stats};
+use crate::metrics::{DiagnosticBundle, PoolMetrics};
+use crate::redaction::scrub_endpoint_identifiers;
 
 use super::state::CarrierPool;
 
 impl CarrierPool {
-    pub async fn record_ab_probe(&self, mut run: AbProbeRun) {
-        run.baseline_direct = scrub_probe_mode_stats(run.baseline_direct);
-        run.skymux_socks_e2e = scrub_probe_mode_stats(run.skymux_socks_e2e);
-        run.skymux_edge_1rtt = run.skymux_edge_1rtt.map(scrub_probe_mode_stats);
-        let mut probes = self.ab_probes.lock().await;
-        if probes.len() >= 32 {
-            probes.pop_front();
-        }
-        probes.push_back(run);
-    }
-
     pub async fn diagnostic_bundle(&self) -> DiagnosticBundle {
         let mut metrics = self.metrics().await;
         metrics.relay_addr = scrub_endpoint_identifiers(&metrics.relay_addr);
@@ -35,19 +24,6 @@ impl CarrierPool {
                 ev
             })
             .collect();
-        let ab_probes = self
-            .ab_probes
-            .lock()
-            .await
-            .iter()
-            .cloned()
-            .map(|mut run| {
-                run.baseline_direct = scrub_probe_mode_stats(run.baseline_direct);
-                run.skymux_socks_e2e = scrub_probe_mode_stats(run.skymux_socks_e2e);
-                run.skymux_edge_1rtt = run.skymux_edge_1rtt.map(scrub_probe_mode_stats);
-                run
-            })
-            .collect();
         DiagnosticBundle {
             schema: "skymux-diagnostics-v1".to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -56,7 +32,6 @@ impl CarrierPool {
             started_at_unix_ms: self.started_at_unix_ms,
             uptime_secs: self.started_at.elapsed().as_secs(),
             metrics,
-            ab_probes,
             events,
         }
     }
@@ -88,14 +63,8 @@ impl CarrierPool {
             active_streams,
             unanswered_streams,
             total_streams_opened: self.total_streams_opened.load(Ordering::Relaxed),
-            pages_opened: self.pages.get(),
             blackhole_evictions: self.blackhole_evictions.load(Ordering::Relaxed),
-            hedged_failovers: self.hedged_failovers.load(Ordering::Relaxed)
-                + self.streams.outbox.rescued(),
-            edge_requests: self.edge_requests.load(Ordering::Relaxed),
-            edge_cache_hits: self.edge_cache_hits.load(Ordering::Relaxed),
-            zstd_raw_bytes: self.zstd_raw_bytes.load(Ordering::Relaxed),
-            zstd_wire_bytes: self.zstd_wire_bytes.load(Ordering::Relaxed),
+            hedged_failovers: self.streams.outbox.rescued(),
             bytes_tx: self.bytes_tx.load(Ordering::Relaxed),
             bytes_rx: self.bytes_rx.load(Ordering::Relaxed),
             avg_rtt_ms: if live > 0 {
@@ -111,20 +80,6 @@ impl CarrierPool {
             extra_network: self.extra_use().await,
             radio_nudges: self.radio.nudges(),
         }
-    }
-
-    pub fn record_hedged_failover(&self) {
-        self.hedged_failovers.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn record_edge_compression(&self, raw_bytes: u64, wire_bytes: u64) {
-        self.zstd_raw_bytes.fetch_add(raw_bytes, Ordering::Relaxed);
-        self.zstd_wire_bytes
-            .fetch_add(wire_bytes, Ordering::Relaxed);
-    }
-
-    pub fn record_edge_cache_hit(&self) {
-        self.edge_cache_hits.fetch_add(1, Ordering::Relaxed);
     }
 
     pub async fn avg_rtt_ms(&self) -> f64 {
