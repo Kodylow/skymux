@@ -28,6 +28,9 @@ const PARALLEL: usize = 2;
 const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
+/// Pages of one site share much of their layout. Nobody waits for the longer request.
+const MAX_NAMED: usize = 300;
+
 struct NextPage {
     address: String,
     browser: Browser,
@@ -188,7 +191,7 @@ async fn load(
                 return;
             }
             let site = host(&address);
-            let known = reader.recent.of(&site);
+            let known = reader.recent.most_of(&site, MAX_NAMED);
             let known: Vec<_> = known.iter().map(|piece| Some(piece.to_vec())).collect();
             let loaded = load_into(
                 Output::Ahead(Vec::new(), reader.picture_key),

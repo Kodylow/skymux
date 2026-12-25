@@ -36,11 +36,16 @@ impl RecentPages {
 
     /// The pieces from `site` that would save the most.
     pub(super) fn of(&self, site: &str) -> Vec<Piece> {
+        self.most_of(site, MAX_NAMED)
+    }
+
+    /// Up to `most` of them.
+    pub(super) fn most_of(&self, site: &str, most: usize) -> Vec<Piece> {
         let entries = self.entries();
         let ours = entries.iter().filter(|entry| entry.site == site);
         let mut pieces: Vec<_> = ours.map(|entry| entry.piece.clone()).collect();
         pieces.sort_by_key(|piece| std::cmp::Reverse(piece.len()));
-        pieces.truncate(MAX_NAMED);
+        pieces.truncate(most);
         pieces
     }
 

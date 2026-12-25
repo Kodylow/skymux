@@ -113,6 +113,12 @@ fn has_number(url: &Url) -> bool {
     url.path().split('/').any(is_number) || url.query_pairs().any(|(_, value)| is_number(&value))
 }
 
+/// What stands before the last part of the path. `None` if that is nothing, where any page can be.
+fn folder(url: &Url) -> Option<String> {
+    let (folder, _) = url.path().trim_end_matches('/').rsplit_once('/')?;
+    (!folder.is_empty()).then(|| format!("{}{folder}", host(url)))
+}
+
 /// The parts of a page that a reader is in, outermost first.
 #[derive(Default)]
 struct Region<'a>(Vec<&'a str>);
@@ -186,7 +192,7 @@ pub(crate) fn story_links(
         return Vec::new();
     };
     let mut seen = HashSet::new();
-    let (mut stories, mut others) = (Vec::new(), Vec::new());
+    let mut found = Vec::new();
     for (mut url, headline) in links(html) {
         if headline.chars().count() < MIN_HEADLINE_CHARS && headline.len() < MIN_HEADLINE_BYTES {
             continue;
@@ -205,20 +211,22 @@ pub(crate) fn story_links(
         if has_headline {
             url.set_query(None);
         }
-        if seen.insert(url) {
-            let list = if has_headline || has_number {
-                &mut stories
-            } else {
-                &mut others
-            };
-            list.push(address);
+        if seen.insert(url.clone()) {
+            found.push((folder(&url), has_headline || has_number, address));
         }
     }
+    // Next to a story there are more, whatever they are called.
+    let named = found.iter().filter(|(_, is_story, _)| *is_story);
+    let folders: HashSet<_> = named.filter_map(|(folder, ..)| folder.clone()).collect();
+    let is_story = |folder: &Option<String>| folder.as_ref().is_some_and(|f| folders.contains(f));
+    let (mut stories, others): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .partition(|(folder, named, _)| *named || is_story(folder));
     if stories.len() < MIN_STORIES {
-        stories.append(&mut others);
+        stories.extend(others);
     }
-    stories.truncate(most);
-    stories
+    let addresses = stories.into_iter().map(|(.., address)| address);
+    addresses.take(most).collect()
 }
 
 /// The first of every list, then the second of every list, and so on.
@@ -308,6 +316,7 @@ mod tests {
         };
         assert_eq!(stories(&html), ["article-903", "partners"]);
 
+        html += &link("https://news.example/world/cmvggevxrdzno", long);
         html += &link(&format!("{slug}?from=top"), long);
         html += &link(&format!("{slug}?from=list"), long);
         html += &format!("</main><footer>{}</footer>{}", story(904), story(905));
@@ -315,6 +324,7 @@ mod tests {
             stories(&html),
             [
                 "article-903",
+                "cmvggevxrdzno",
                 "how-the-storm-closed-airports?from=top",
                 "article-905"
             ]
