@@ -7,16 +7,18 @@ use crate::app::App;
 use crate::calls::{CallServer, OpenPath};
 use crate::config::RelayConfig;
 use crate::owner::Owner;
+use crate::people::{People, Person};
 use crate::room::{Room, MAX_BYTES};
 use crate::sisters::{KnownExits, Sisters};
 use bytes::Bytes;
+use skymux_proto::budget::Held;
 use skymux_proto::flow::RecvHalf;
 use skymux_proto::session::{Outbox, SendHalf};
 use skymux_proto::{Frame, FrameType, Join, Network, Purpose, DEFAULT_STREAM_WINDOW};
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
@@ -58,6 +60,8 @@ impl RelayStream {
 struct Live {
     stream: Arc<RelayStream>,
     task: Option<AbortHandle>,
+    /// Its place among the streams that its person may have.
+    _place: Held,
 }
 
 #[derive(Default)]
@@ -100,8 +104,8 @@ pub(crate) struct Session {
     /// When anything last arrived from the device.
     heard_at: Mutex<Instant>,
     away_after: Duration,
-    /// Who its device belongs to. See [`Owner::person`].
-    person: OnceLock<Option<String>>,
+    /// Who its device belongs to.
+    person: Person,
     /// Which way its websites were reached. Never shared between devices: it says where someone was.
     pub(crate) exits: KnownExits,
     /// Bytes that may still come from sisters before the device has taken what came before.
@@ -109,17 +113,20 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    fn new(config: &RelayConfig) -> Arc<Self> {
+    fn new(config: &RelayConfig, people: &People, owner: Option<&Owner>) -> Arc<Self> {
         static NEXT_NUMBER: AtomicU64 = AtomicU64::new(0);
+        let number = NEXT_NUMBER.fetch_add(1, Ordering::Relaxed);
+        let person = people.person(owner.unwrap_or(&Owner::Session(number)));
+        let memory = person.memory.clone();
         Arc::new(Self {
-            number: NEXT_NUMBER.fetch_add(1, Ordering::Relaxed),
-            outbox: Outbox::new(MAX_MEMORY, config.priority_scheduling),
+            number,
+            outbox: Outbox::sharing(MAX_MEMORY, config.priority_scheduling, memory),
             streams: Mutex::default(),
             probed: Default::default(),
             calls: Mutex::default(),
             heard_at: Mutex::new(Instant::now()),
             away_after: config.away_after,
-            person: OnceLock::new(),
+            person,
             exits: KnownExits::default(),
             detour_room: Arc::new(Semaphore::new(MAX_MEMORY)),
         })
@@ -134,12 +141,8 @@ impl Session {
         *self.heard_at.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
     }
 
-    pub(crate) fn belongs_to(&self, owner: &Owner) {
-        self.person.get_or_init(|| owner.person());
-    }
-
     pub(crate) fn person(&self) -> Option<String> {
-        self.person.get().cloned().flatten()
+        self.person.name.clone()
     }
 
     /// Whether the device has lost its connection, as far as anyone can tell. One that is merely
@@ -202,18 +205,21 @@ impl Session {
         }
         let max_streams =
             config.max_streams_per_carrier * streams.carriers.iter().sum::<usize>().max(1);
-        if streams.live.len() >= max_streams {
+        let mut place = Held::new(self.person.streams.clone());
+        if streams.live.len() >= max_streams || place.is_full() {
             return Opened::Refused;
         }
+        place.add(1);
         let stream = Arc::new(RelayStream {
             id: sid,
             send: self.outbox.stream_for(purpose, sid, limit, None),
-            recv: RecvHalf::new(DEFAULT_STREAM_WINDOW.into()),
+            recv: RecvHalf::sharing(DEFAULT_STREAM_WINDOW.into(), self.person.uploads.clone()),
             outbox: self.outbox.clone(),
         });
         let live = Live {
             stream: stream.clone(),
             task: None,
+            _place: place,
         };
         streams.live.insert(sid, live);
         Opened::New(stream)
@@ -231,6 +237,20 @@ impl Session {
             session.end(sid);
         });
         live.task = Some(task.abort_handle());
+    }
+
+    /// The stream to end before more of an upload is taken, if the person has too much waiting for
+    /// websites: the one with the most. On a session of a sister relay it may be somebody else's.
+    pub(crate) fn upload_to_end(&self, stream: &RelayStream) -> Option<u32> {
+        if !stream.recv.is_full() {
+            return None;
+        }
+        let streams = self.lock();
+        let most = streams
+            .live
+            .values()
+            .max_by_key(|l| l.stream.recv.buffered());
+        most.map(|live| live.stream.id)
     }
 
     /// Ends a stream and closes its connection to the destination.
@@ -269,6 +289,7 @@ pub(crate) struct Sessions {
     /// What it keeps for devices that are gone for longer than [`SHORT_GRACE`], and what it reads
     /// for those that are away. See [`crate::savings`].
     pub(crate) kept: Arc<Room>,
+    people: People,
 }
 
 impl Sessions {
@@ -287,6 +308,7 @@ impl Sessions {
             calls,
             app,
             kept: Arc::new(Room::new(config.kept_stream_limit(), MAX_BYTES)),
+            people: People::new(config.website_limit()),
             ..Self::default()
         })
     }
@@ -308,11 +330,12 @@ impl Sessions {
         }
     }
 
-    /// Adds a carrier to the session it names. Returns `None` if the device knew that session but
+    /// Adds a carrier of `owner` to the session it names, which belongs to whoever began it. Returns `None` if the device knew that session but
     /// this relay does not.
     pub(crate) fn join(
         self: &Arc<Self>,
         join: Join,
+        owner: Option<&Owner>,
         config: &Arc<RelayConfig>,
     ) -> Option<Membership> {
         let mut sessions = self.lock();
@@ -322,7 +345,7 @@ impl Sessions {
         let session = sessions
             .entry(join.session)
             .or_insert_with(|| {
-                let session = Session::new(config);
+                let session = Session::new(config, &self.people, owner);
                 if let Some(lessons) = self.app.as_ref().and_then(|app| app.lessons()) {
                     session.teach(lessons.borrow().clone());
                 }
@@ -407,8 +430,12 @@ pub(crate) struct Membership {
 
 impl Membership {
     /// A session for a carrier that joined none. It ends with the carrier.
-    pub(crate) fn private(config: &RelayConfig) -> Self {
-        let session = Session::new(config);
+    pub(crate) fn private(
+        sessions: &Sessions,
+        owner: Option<&Owner>,
+        config: &RelayConfig,
+    ) -> Self {
+        let session = Session::new(config, &sessions.people, owner);
         session.outbox.open_lane(0, Network::Main);
         Self {
             session,
@@ -434,6 +461,7 @@ impl Drop for Membership {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use skymux_proto::budget::Budget;
 
     const JOIN: Join = Join {
         session: [7; 16],
@@ -446,7 +474,7 @@ mod tests {
     async fn a_quiet_device_is_not_away_until_something_stays_unacknowledged() {
         let sessions = Arc::new(Sessions::default());
         let config = Arc::new(RelayConfig::default());
-        let member = sessions.join(JOIN, &config).unwrap();
+        let member = sessions.join(JOIN, None, &config).unwrap();
         let session = member.session.clone();
         tokio::time::advance(config.away_after * 3).await;
         assert!(!session.is_away(), "connected and quiet");
@@ -466,6 +494,88 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn one_person_with_many_sessions_leaves_memory_for_others() {
+        const CHUNK: usize = 1000;
+        let sessions = Arc::new(Sessions {
+            people: People::with(
+                Budget::new(12 * CHUNK, usize::MAX, 0),
+                Budget::new(1000, 1000, 0),
+            ),
+            ..Sessions::default()
+        });
+        let config = Arc::new(RelayConfig::default());
+        let open = |id: u8, pass: &str| {
+            let owner = Owner::Pass(pass.to_string());
+            let join = Join {
+                session: [id; 16],
+                ..JOIN
+            };
+            let member = sessions.join(join, Some(&owner), &config).unwrap();
+            let opened = member.session.open(1, 1 << 20, Purpose::Ordinary, &config);
+            let Opened::New(stream) = opened else {
+                panic!("refused");
+            };
+            (member, stream)
+        };
+        let may_write = async |stream: &RelayStream| {
+            let ready = stream.send.ready();
+            tokio::time::timeout(Duration::from_secs(1), ready)
+                .await
+                .is_ok()
+        };
+        let greedy = [open(1, "greedy"), open(2, "greedy")];
+        let mut taken = 0;
+        while may_write(&greedy[taken % 2].1).await {
+            let chunk = Bytes::from(vec![0; CHUNK]);
+            greedy[taken % 2].1.send.write(chunk).unwrap();
+            taken += 1;
+        }
+        assert_eq!(taken, 6, "half of what there is");
+        assert!(!greedy[0].1.recv.is_full(), "downloads end no upload");
+
+        let (_member, other) = open(3, "other");
+        assert!(may_write(&other).await);
+        assert!(!other.recv.is_full());
+        greedy[0].0.session.end(1);
+        assert!(may_write(&greedy[1].1).await);
+    }
+
+    #[tokio::test]
+    async fn a_full_person_loses_the_largest_upload_and_no_other_stream() {
+        const CHUNK: usize = 1000;
+        let sessions = Arc::new(Sessions {
+            people: People::with(
+                Budget::new(12 * CHUNK, usize::MAX, 0),
+                Budget::new(1000, 1000, 0),
+            ),
+            ..Sessions::default()
+        });
+        let config = Arc::new(RelayConfig::default());
+        let owner = Owner::Sister;
+        let member = sessions.join(JOIN, Some(&owner), &config).unwrap();
+        let session = &member.session;
+        let [stuck, click] = [1, 2].map(|sid| {
+            let opened = session.open(sid, 1 << 20, Purpose::Ordinary, &config);
+            let Opened::New(stream) = opened else {
+                panic!("refused");
+            };
+            stream
+        });
+        let chunk = || Bytes::from(vec![0; CHUNK]);
+        click.recv.data(0, chunk()).unwrap();
+        let mut taken = 0;
+        while session.upload_to_end(&click).is_none() {
+            assert!(taken < 12, "never full");
+            stuck.recv.data((taken * CHUNK) as u64, chunk()).unwrap();
+            taken += 1;
+        }
+        assert_eq!(session.upload_to_end(&click), Some(1));
+        session.end(1);
+        drop(stuck);
+        assert_eq!(session.upload_to_end(&click), None, "there is room again");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_device_that_is_gone_takes_room_until_it_returns() {
         let sessions = Arc::new(Sessions {
             kept: Arc::new(Room::new(4, MAX_BYTES)),
@@ -478,8 +588,7 @@ mod tests {
                 session: [id; 16],
                 ..JOIN
             };
-            let member = sessions.join(join, &config).unwrap();
-            member.session.belongs_to(&owner);
+            let member = sessions.join(join, Some(&owner), &config).unwrap();
             for sid in 1..=streams {
                 let opened = member.session.open(sid, 0, Purpose::Ordinary, &config);
                 assert!(matches!(opened, Opened::New(_)));
@@ -502,7 +611,7 @@ mod tests {
             known: true,
             ..JOIN
         };
-        let _member = sessions.join(join, &config).unwrap();
+        let _member = sessions.join(join, Some(&owner), &config).unwrap();
         tokio::time::sleep(CHECK_ROOM_EVERY * 2).await;
         assert!(free());
         assert!(is_known(1));

@@ -280,7 +280,7 @@ where
     let io_timeout = config.carrier_idle_timeout;
     let first = read_frame_within(&mut rd, io_timeout).await?;
     let membership = if first.frame_type == FrameType::Join {
-        match sessions.join(first.parse_join()?, &config) {
+        match sessions.join(first.parse_join()?, owner.as_ref(), &config) {
             Some(membership) => membership,
             None => {
                 let lost = Frame::new(FrameType::SessionLost, 0, Bytes::new());
@@ -289,13 +289,12 @@ where
             }
         }
     } else {
-        Membership::private(&config)
+        Membership::private(&sessions, owner.as_ref(), &config)
     };
     let session = membership.session.clone();
     let outbox = session.outbox.clone();
     let lane = membership.lane;
     let owner = owner.unwrap_or(Owner::Session(session.number));
-    session.belongs_to(&owner);
 
     if let Some(calls) = &sessions.calls {
         session.offer_calls(calls, &owner);
@@ -438,6 +437,14 @@ where
                         continue;
                     };
                     let taken = if frame.frame_type == FrameType::Data {
+                        // Websites that take nothing must not fill the memory that all share.
+                        if let Some(worst) = session.upload_to_end(&stream) {
+                            session.end(worst);
+                            outbox.send(Frame::rst(worst));
+                            if worst == sid {
+                                continue;
+                            }
+                        }
                         stream.recv.data(frame.offset, frame.payload)
                     } else {
                         stream.recv.fin(frame.offset)

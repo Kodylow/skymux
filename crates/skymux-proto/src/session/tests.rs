@@ -225,7 +225,7 @@ async fn one_stream_uses_all_carriers_and_arrives_in_order() {
     );
     send.finished().await;
     let st = pair.near.lock();
-    assert_eq!((st.memory, st.items.len()), (0, 0));
+    assert_eq!((st.memory.amount(), st.items.len()), (0, 0));
 }
 
 #[tokio::test(start_paused = true)]
@@ -253,7 +253,7 @@ async fn frozen_carriers_cost_a_round_trip_not_the_stream() {
     send.finished().await;
     assert!(started.elapsed() < Duration::from_secs(15));
     let st = pair.near.lock();
-    assert_eq!((st.memory, st.items.len()), (0, 0));
+    assert_eq!((st.memory.amount(), st.items.len()), (0, 0));
 }
 
 #[tokio::test(start_paused = true)]

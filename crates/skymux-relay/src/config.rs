@@ -1,3 +1,4 @@
+use crate::machine::memory_of_machine;
 use crate::trusted_proxy::TrustedProxies;
 use anyhow::{anyhow, Result};
 use skymux_net::{raise_open_file_limit, EgressPolicy};
@@ -9,8 +10,10 @@ use std::time::Duration;
 pub const DEFAULT_MAX_EDGE_RESPONSE_BYTES: usize = MAX_FRAME_LEN;
 pub const DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER: usize = 64;
 pub const DEFAULT_DNS_CACHE_MAX_ENTRIES: usize = 1024;
-/// Room for 512 devices with 8 connections each. An idle device costs about half a megabyte.
-pub const DEFAULT_MAX_CONNECTIONS: usize = 4096;
+/// Room for about 2,000 devices, which keep up to eight each.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 16 * 1024;
+/// The machine's memory for each connection that it takes at most.
+const CONNECTION_MEMORY: usize = 128 * 1024;
 pub const MAX_ALLOWED_EDGE_RESPONSE_BYTES: usize = MAX_FRAME_LEN;
 pub const MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER: usize = 1024;
 pub const MAX_ALLOWED_DNS_CACHE_ENTRIES: usize = 65_536;
@@ -147,8 +150,11 @@ impl RelayConfig {
     /// How many connections from devices to take at once. Each needs an open file, and so does every
     /// website they open, so strangers who connect and stay silent must not get more than half of those
     /// the system allows. Many systems start programs with 1,024, so this raises the limit first.
+    ///
+    /// A small machine takes fewer, because a stranger's half-sent request takes memory too.
     pub(crate) fn connection_limit(&self) -> usize {
-        let wanted = self.effective_max_connections();
+        let room = memory_of_machine().map_or(usize::MAX, |bytes| bytes / CONNECTION_MEMORY);
+        let wanted = self.effective_max_connections().min(room.max(1));
         let allowed =
             raise_open_file_limit().map_or(wanted, |files| most_connections(wanted, files));
         if allowed < wanted {
@@ -167,6 +173,11 @@ impl RelayConfig {
         raise_open_file_limit().map_or(MAX_KEPT_STREAMS, |files| {
             most_connections(MAX_KEPT_STREAMS, files / 2)
         })
+    }
+
+    /// How many connections to websites there is room for next to those from devices.
+    pub(crate) fn website_limit(&self) -> usize {
+        raise_open_file_limit().map_or(usize::MAX, |files| most_connections(usize::MAX, files))
     }
 
     pub fn effective_max_connections(&self) -> usize {

@@ -6,12 +6,13 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::poll_fn;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 
+use crate::budget::{Held, Part};
 use crate::frame::{DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN};
 
 /// The smallest window a receiver shrinks to on a slow link.
@@ -115,6 +116,9 @@ struct RecvState {
     ready: ByteQueue,
     /// Frames that arrived ahead of an earlier one, by offset.
     early: BTreeMap<u64, Bytes>,
+    /// The bytes in both, and those that the reader took last. It may have to wait with them.
+    held: Held,
+    with_reader: usize,
     end: Option<u64>,
     reset: bool,
     /// The reader has seen how the stream ended.
@@ -138,10 +142,17 @@ pub struct RecvHalf {
 
 impl RecvHalf {
     pub fn new(limit: u64) -> Self {
+        Self::sharing(limit, None)
+    }
+
+    /// The same for one of many streams, whose waiting bytes also count toward `part`.
+    pub fn sharing(limit: u64, part: Option<Arc<Part>>) -> Self {
         Self {
             state: Mutex::new(RecvState {
                 ready: ByteQueue::default(),
                 early: BTreeMap::new(),
+                held: Held::new(part),
+                with_reader: 0,
                 end: None,
                 reset: false,
                 over: false,
@@ -172,11 +183,14 @@ impl RecvHalf {
             }
             let known = st.early.get(&offset).map_or(0, Bytes::len);
             if bytes.len() > known {
+                st.held.add(bytes.len() - known);
                 st.early.insert(offset, bytes);
             }
             return Ok(());
         }
-        st.ready.push(bytes.split_off((next - offset) as usize));
+        let new = bytes.split_off((next - offset) as usize);
+        st.held.add(new.len());
+        st.ready.push(new);
         while let Some(entry) = st.early.first_entry() {
             let next_early = *entry.key();
             let bytes = entry.remove();
@@ -186,6 +200,7 @@ impl RecvHalf {
                 break;
             }
             let repeated = (next - next_early) as usize;
+            st.held.give_back(repeated.min(bytes.len()));
             if repeated < bytes.len() {
                 st.ready.push(bytes.slice(repeated..));
             }
@@ -194,10 +209,14 @@ impl RecvHalf {
         Ok(())
     }
 
-    /// Bytes that arrived and wait to be read.
+    /// Whether the person this counts for holds too much, over all of their streams.
+    pub fn is_full(&self) -> bool {
+        self.lock().held.is_full()
+    }
+
+    /// Bytes that arrived, up to those that the reader is done with.
     pub fn buffered(&self) -> usize {
-        let st = self.lock();
-        st.ready.len() + st.early.values().map(Bytes::len).sum::<usize>()
+        self.lock().held.amount()
     }
 
     /// Takes a `Fin` frame.
@@ -219,6 +238,8 @@ impl RecvHalf {
     pub fn reset(&self) {
         let mut st = self.lock();
         st.reset = true;
+        let lost = st.held.amount() - st.ready.len() - st.with_reader;
+        st.held.give_back(lost);
         st.early.clear();
         st.wake();
     }
@@ -229,7 +250,10 @@ impl RecvHalf {
         if st.over {
             return Poll::Ready(None);
         }
+        let done = std::mem::take(&mut st.with_reader);
+        st.held.give_back(done);
         if let Some(bytes) = st.ready.pop() {
+            st.with_reader = bytes.len();
             return Poll::Ready(Some(Received::Data(bytes)));
         }
         let ended = if st.end == Some(st.ready.end()) {
@@ -355,6 +379,29 @@ mod tests {
     use super::*;
 
     const RTT: Duration = Duration::from_millis(600);
+
+    #[test]
+    fn bytes_count_until_the_reader_asks_for_more() {
+        let budget = crate::budget::Budget::new(1000, usize::MAX, 0);
+        let recv = RecvHalf::sharing(1000, Some(budget.part()));
+        let mut cx = Context::from_waker(Waker::noop());
+        recv.data(0, Bytes::from_static(b"abc")).unwrap();
+        recv.data(1, Bytes::from_static(b"bcde")).unwrap();
+        recv.data(7, Bytes::from_static(b"h")).unwrap();
+        assert_eq!(budget.taken(), 6);
+        assert!(recv.poll_next(&mut cx).is_ready());
+        assert_eq!(budget.taken(), 6);
+
+        recv.data(5, Bytes::from_static(b"fgh")).unwrap();
+        assert!(recv.poll_next(&mut cx).is_ready());
+        assert_eq!(budget.taken(), 3);
+        assert!(recv.poll_next(&mut cx).is_pending());
+        assert_eq!(budget.taken(), 0);
+
+        recv.data(9, Bytes::from_static(b"j")).unwrap();
+        recv.reset();
+        assert_eq!(budget.taken(), 0);
+    }
 
     async fn read_all(recv: &RecvHalf) -> (Vec<u8>, Received) {
         let mut got = Vec::new();
