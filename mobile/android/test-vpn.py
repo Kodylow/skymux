@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Uses the SkyMux VPN on an Android emulator the way a person would, with real internet.
 
-    test-vpn.py <skymux binary> <screenshot folder> <first-use or changes>
+    test-vpn.py <skymux binary> <screenshot folder> <part>
 
 Needs one running emulator with the app newly installed, and sudo for iptables. Start the emulator with
 the group `emulated`, so that websites can be cut off for the phone and nothing else:
@@ -485,6 +485,10 @@ PARTS = {
         it_says_on_once_pages_load,
         an_app_that_ignores_the_proxy_gets_through,
         calls_get_through,
+    ],
+    "two-networks": [
+        the_phone_works_without_skymux,
+        it_turns_on,
         boost_turns_on_from_a_link,
         mobile_data_helps_only_while_it_may,
     ],
