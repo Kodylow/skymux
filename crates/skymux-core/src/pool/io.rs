@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use skymux_net::SendQueue;
@@ -42,6 +43,10 @@ impl CarrierPool {
         let mut extra = self.extra.subscribe();
         if network == Network::Extra && extra.borrow_and_update().is_none() {
             return Err(anyhow!("the second network was turned off"));
+        }
+        if network == Network::Main {
+            self.width
+                .trip(Duration::from_secs_f64(initial_rtt / 1000.0));
         }
         let join = Join {
             session: self.session(),
@@ -125,6 +130,7 @@ impl CarrierPool {
                 unsettled += n;
                 if network == Network::Main {
                     self.radio.used();
+                    self.width.arrived(n);
                 }
                 if unsettled >= MAX_CHUNK_LEN || !rd.has_buffered_frame() {
                     unsettled = 0;

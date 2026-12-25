@@ -21,6 +21,7 @@ mod stall;
 mod start;
 mod state;
 mod watchdog;
+mod width;
 
 pub use power::DeviceEvent;
 pub use state::CarrierPool;

@@ -25,14 +25,11 @@
   "https://www.bbc.com/news",
   "https://en.wikipedia.org/wiki/Airplane"
  ],
- "sites_each": 4,
+ "sites_each": 6,
  "systems": [
   "plain",
-  "plain/4g",
-  "direct",
-  "direct/3g",
-  "skymux",
-  "skymux/3g"
+  "skymux/far",
+  "skymux/w"
  ],
  "workers": 2,
  "budget": 2400,
@@ -53,29 +50,30 @@
  "links": [
   {
    "files": [
-    "plane-geo"
+    "wifi-mobile-train",
+    "car-mobile"
    ],
    "mbps": [
     0,
-    99
+    8
    ],
    "n": 28
   }
  ],
- "detour": {},
+ "detour": {
+  "far": 25,
+  "w": 25
+ },
  "env": {
-  "4g": {
-   "ECT": "4G"
-  },
-  "3g": {
-   "ECT": "3G"
+  "w": {
+   "SKV": "w"
   }
  },
  "carriers": {},
  "exe": {},
  "args": {
-  "": "--always-relay",
-  "3g": "--always-relay"
+  "far": "--always-relay",
+  "w": "--always-relay"
  },
- "from": 4
+ "from": 5
 }

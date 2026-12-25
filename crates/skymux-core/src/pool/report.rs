@@ -82,7 +82,7 @@ impl CarrierPool {
         let (active_streams, unanswered_streams) = self.streams.count();
         PoolMetrics {
             relay_addr: self.relay().name.to_string(),
-            target_carriers: self.config.num_carriers,
+            target_carriers: self.width.of(self.config.num_carriers),
             live_carriers: live,
             healthy_carriers: healthy,
             active_streams,

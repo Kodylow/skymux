@@ -145,8 +145,10 @@ async fn one_connection_moves_to_a_port_that_the_relay_names() {
     let pool = start_pool(usual.number, Vec::new(), tls);
 
     other.wait_for(1).await;
-    usual.wait_for(CARRIERS - 1).await;
+    usual.wait_for(1).await;
     assert_loads(&pool, origin).await;
+    // The download was fast, so the link takes them all.
+    usual.wait_for(CARRIERS - 1).await;
 
     drop(usual);
     other.wait_for(CARRIERS).await;
@@ -163,7 +165,7 @@ async fn a_network_that_blocks_the_usual_port_costs_nothing_but_that_port() {
     start_relay(vec![blocked, open.number], relay).await;
     let pool = start_pool(blocked, vec![open.number], tls);
 
-    open.wait_for(CARRIERS).await;
+    open.wait_for(2).await;
     assert_loads(&pool, origin).await;
 }
 

@@ -22,6 +22,7 @@ use super::addrs::Relay;
 use super::extra::EXTRA_CARRIERS;
 use super::failure::LastFailure;
 use super::state::{random_session, CarrierPool};
+use super::width::Width;
 
 /// Most bytes kept in memory for sending, over all streams.
 const MAX_UNSENT_MEMORY: usize = 64 * 1024 * 1024;
@@ -116,6 +117,7 @@ impl CarrierPool {
             network_epoch: watch::Sender::new(0),
             heartbeat_wake: Notify::new(),
             stalled,
+            width: Width::new(),
             small_packets: AtomicBool::new(false),
             last_awake: std::sync::Mutex::new(SystemTime::now()),
             demand: Demand::new(),
