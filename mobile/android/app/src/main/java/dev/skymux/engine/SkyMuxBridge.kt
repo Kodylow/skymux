@@ -38,6 +38,9 @@ object SkyMuxBridge {
     /** Replaces the sites that skip the server, as a JSON array of names. Returns 0 on success. */
     external fun setDirectSites(sitesJson: String): Int
 
+    /** Names the network's own DNS servers, as a JSON array of addresses. Returns 0 on success. */
+    external fun useDnsServers(serversJson: String): Int
+
     /** Starts or stops asking Cloudflare for website addresses without Boost. Off after every [start]. */
     external fun useFastNames(on: Boolean)
 

@@ -24,6 +24,12 @@ class FlightRulesTest {
     }
 
     @Test
+    fun looksForTheSignInLessOftenTheLongerItTakes() {
+        val next = { minutes: Long -> FlightRules.untilNextSignInLook(TimeUnit.MINUTES.toMillis(minutes)) / 1000 }
+        assertEquals(listOf(10L, 15L, 75L, 120L), listOf(0L, 1L, 5L, 50L).map(next))
+    }
+
+    @Test
     fun automaticModeStillAsksWhenItMightBeHomeSatelliteWifi() {
         assertEquals(Action.OFFER, onWifi(FlightMode.AUTO, wifi = CabinWifi.SATELLITE))
     }
