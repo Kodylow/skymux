@@ -159,7 +159,7 @@ class BrowserLiveTest {
         assertTrue("the engine carried the pages", EngineStatus.parse(SkyMuxBridge.statusJson())!!.receivedBytes > 20_000)
 
         val script = ReadAhead.script(app.assets.open("links.js").bufferedReader().use { it.readText() })
-        val next = ReadAhead.parse(js(script))!!.first()
+        val next = ReadAhead.parse(js(script))!!.next.first()
         val before = SystemClock.elapsedRealtime()
         js("[...document.links].find((link) => link.href.split('#')[0] === ${JSONObject.quote(next)}).click()")
         waitFor("the next page", 30) { js("location.href") == js("${JSONObject.quote(next)}") }
@@ -221,6 +221,45 @@ class BrowserLiveTest {
         assertTrue("words first showed only on $shown", shown.size >= 2)
     }
 
+    /** Over the same slow link, for a link that isn't the best guess, so that only its words are loaded. */
+    @Test
+    fun showsANextPageFromWordsItLoadedEarly() {
+        val prefs = ReadAheadPrefs(app)
+        BrowserActivity.slowMs = 0.0
+        link.delayMs = 300
+        val script = ReadAhead.script(app.assets.open("links.js").bufferedReader().use { it.readText() })
+        var kept = ""
+        for (start in STARTS) {
+            for ((round, on) in listOf(false, true).withIndex()) {
+                // A new browser, because one remembers which pages someone has read.
+                if (::activity.isInitialized) close(activity)
+                startBrowser()
+                forgetTotals()
+                prefs.isOn = on
+                open(start)
+                waitFor(start, 90) { js("location.href.startsWith('https://$start') && document.readyState") == "\"complete\"" }
+                js("scrollBy(0, innerHeight)") // The top of a page is often mostly menus.
+                val found = ReadAhead.parse(js(script))!!
+                val next = found.words.last { it != found.next.firstOrNull() }
+                SystemClock.sleep(10_000) // Someone reads.
+                assertEquals("words only while it is on", on, prefs.today.loaded >= 2)
+                val tapped = js("window.tapped = Date.now(), [...document.links].find((link) => link.href === ${JSONObject.quote(next)}).click(), window.tapped")
+                waitFor(next, 60) { js("location.href.startsWith('http') && location.href !== 'https://$start' && document.readyState") == "\"complete\"" }
+                val how = js("performance.getEntriesByType('navigation')[0].deliveryType")
+                val text = js("Math.round(performance.timeOrigin + performance.getEntriesByName('first-contentful-paint')[0].startTime - $tapped)")
+                Log.i(TAG, "$start round $round, ${if (on) "words loaded early" else "without"}: $next shows text after $text ms, $how, ${prefs.today.bytes} bytes for ${prefs.today.loaded} pages")
+                assertEquals("the reply loaded early was used", on, how == "\"navigational-prefetch\"")
+                if (on) kept = found.words.first { it != next }
+            }
+        }
+        // What was kept goes with the browser.
+        close(activity)
+        startBrowser()
+        open(kept)
+        waitFor(kept, 60) { js("location.href.startsWith('https') && document.readyState") == "\"complete\"" }
+        assertEquals("a closed browser's page is still there", "\"\"", js("performance.getEntriesByType('navigation')[0].deliveryType"))
+    }
+
     private fun startBrowser() {
         activity = instrumentation.startActivitySync(
             // A new one even if the earlier one is still there.
@@ -263,6 +302,7 @@ class BrowserLiveTest {
         const val TAG = "BrowserLiveTest"
         const val SITE = "hacks.mozilla.org"
         const val ENGINE_PORT = 8090
+        val STARTS = listOf("hacks.mozilla.org/", "en.wikipedia.org/wiki/Airplane")
         val PAGES = listOf("hacks.mozilla.org/", "en.wikipedia.org/wiki/Airplane", "www.gov.uk/browse/abroad", "www.python.org/", "web.dev/articles/vitals")
     }
 }

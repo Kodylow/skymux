@@ -110,7 +110,8 @@ Chrome on Android takes no extensions, so the SkyMux app has a small browser of 
 It picks links by the same rules as the extension, with these differences:
 
 - It keeps one page ready, not two, to save memory.
-- It works only on Wi‑Fi. Phones with little memory still get the browser, but it doesn't read ahead.
+- It keeps [the words of more pages](#the-words-of-more-pages) too, of up to 20 for each page you read. That is often less than 0.1 MB, but can be 2 MB where pages are long, and it stops at about 3 MB.
+- It works only on Wi‑Fi, and not while SkyMux adds mobile data. Phones with little memory still get the browser, but it doesn't read ahead.
 - It needs a recent Android System WebView. The menu says so if yours is too old.
 - Silent videos always wait for you there.
 - It opens only https pages. A site that insists on http opens in your usual browser.

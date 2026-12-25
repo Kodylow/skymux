@@ -199,8 +199,11 @@ downloads are not faster there.
   instead of 9.4, about as fast as with no backup at all.
 - **The Chrome extension has the words of up to 12 linked pages ready while you read.** In a test over
   recordings of planes with high satellites, the next page showed its first text after 0.7 seconds
-  instead of 1.4. It uses about 0.3 MB more for each page you read, and skips links that do something,
+  instead of 1.2. It uses 0.1 to 0.3 MB more for each page you read, and skips links that do something,
   such as signing out.
+- **The Android app's browser does the same on slow Wi-Fi.** On an emulator with 600 ms of delay, a linked
+  page whose words were ready showed text 0.2 seconds after the tap instead of 1.0. It works only on Wi-Fi,
+  and stops at about 3 MB for a page you read.
 - **Read a page before it has finished loading.** On a slow connection, the browser extension shows a
   page's headings and paragraphs as soon as they arrive, instead of a white page until all styles and
   scripts are there. The site gets no extra request, and the relay still can't read the page. On

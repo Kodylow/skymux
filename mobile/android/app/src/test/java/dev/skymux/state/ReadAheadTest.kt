@@ -14,6 +14,9 @@ class ReadAheadTest {
     private class FakeBrowser : ReadAhead.Browser {
         lateinit var readAhead: ReadAhead
         var links: List<String>? = emptyList()
+        var words = emptyList<String>()
+        val asked = mutableListOf<List<String>>()
+        val ended = mutableListOf<String>()
         val loaded = mutableListOf<String>()
         var searches = 0
         var stopped = 0
@@ -22,7 +25,15 @@ class ReadAheadTest {
 
         override fun findLinks() {
             searches++
-            readAhead.links(links)
+            readAhead.links(links?.let { ReadAhead.Found(it, words) })
+        }
+
+        override fun loadWords(urls: List<String>) {
+            asked += urls
+        }
+
+        override fun stopWords(urls: List<String>) {
+            ended += urls
         }
 
         override fun load(url: String) {
@@ -44,10 +55,12 @@ class ReadAheadTest {
     private var now = 0L
     private var received = 0L
 
+    private var isSlow = false
+
     private fun tick(bytes: Long = 0, times: Int = 1) = repeat(times) {
         now += ReadAhead.TICK_MS
         received += bytes
-        readAhead.tick(now, received)
+        readAhead.tick(now, received, isSlow)
     }
 
     private fun arrive(url: String, vararg links: String) {
@@ -133,6 +146,108 @@ class ReadAheadTest {
         assertEquals(5, browser.loaded.size)
     }
 
+    private fun offer(count: Int, prefix: String = "w") {
+        isSlow = true
+        browser.words = List(count) { "$home$prefix$it" }
+    }
+
+    private fun wordsCome(isRefused: Boolean = false) = browser.asked.last().forEach { readAhead.wordsCame(it, isRefused) }
+
+    @Test
+    fun loadsTheWordsOfSeveralPagesAndThenTheBestGuess() {
+        offer(15)
+        browser.words += listOf("https://evil.example/", home, "${home}w1#part")
+        arrive(home, "${home}w0")
+        assertEquals("twelve at once", List(12) { "${home}w$it" }, browser.asked.single())
+        tick(bytes = 50_000, times = 2)
+        assertEquals("the guess waits", 0, browser.loaded.size)
+        wordsCome()
+        tick(times = 2)
+        assertEquals(3, browser.asked[1].size)
+        wordsCome()
+        tick(times = 3)
+        assertEquals(listOf("${home}w0"), browser.loaded)
+        assertEquals(100_000, browser.bytes)
+        offer(20, "more")
+        tick(bytes = 50_000)
+        tick(times = 3) // The guess is done.
+        readAhead.scrolled()
+        tick()
+        assertEquals("a WebView keeps 20", 5, browser.asked[2].size)
+        assertEquals("nothing was ended", 0, browser.ended.size)
+    }
+
+    @Test
+    fun wordsOnlyWhereTheyShowFirst() {
+        offer(3)
+        isSlow = false
+        arrive(home, "${home}a")
+        assertEquals(0, browser.asked.size)
+        assertEquals(1, browser.loaded.size)
+    }
+
+    @Test
+    fun wordsEndWithThePageOrWithTheWifi() {
+        offer(3)
+        arrive(home)
+        readAhead.wordsCame("${home}w0", false)
+        readAhead.arrived("${home}w1")
+        assertEquals("not the one that was tapped", listOf("${home}w2"), browser.ended)
+        assertEquals(1, browser.opened)
+        browser.words = listOf("${home}x")
+        tick(times = 2)
+        readAhead.tick(now, null, true)
+        assertEquals("${home}x", browser.ended.last())
+    }
+
+    @Test
+    fun wordsHaveALimit() {
+        offer(3)
+        arrive(home)
+        tick(bytes = 1_600_000, times = 2)
+        assertEquals(3, browser.ended.size)
+    }
+
+    @Test
+    fun wordsDoNotWaitForPagesThatNeverGoQuiet() {
+        offer(3)
+        browser.links = listOf("${home}a")
+        readAhead.arrived(home)
+        tick(bytes = 50_000, times = 4)
+        assertEquals(0, browser.asked.size)
+        tick(bytes = 50_000)
+        assertEquals(1, browser.asked.size)
+        wordsCome()
+        tick(bytes = 50_000, times = 10)
+        assertEquals("a whole page does wait", 0, browser.loaded.size)
+    }
+
+    @Test
+    fun aSilentSiteDoesNotHoldUpTheGuess() {
+        offer(3)
+        arrive(home, "${home}a")
+        tick(times = 9)
+        assertEquals(1, browser.loaded.size)
+        assertEquals("they may still come", 0, browser.ended.size)
+    }
+
+    @Test
+    fun stopsWordsWhereTheSiteRefusesOrNobodyOpensThem() {
+        offer(2)
+        arrive(home)
+        wordsCome(isRefused = true)
+        readAhead.arrived("${home}w0")
+        browser.words = listOf("${home}z")
+        tick(times = 3)
+        assertEquals("refused twice", 1, browser.asked.size)
+        for (i in 0..4) {
+            browser.words = listOf("https://b.example/w$i")
+            readAhead.arrived("https://b.example/$i")
+            tick(times = 2)
+        }
+        assertEquals("four pages in a row without a right one", 5, browser.asked.size)
+    }
+
     @Test
     fun leavesSitesAloneThatSwapPagesThemselves() {
         arrive(home, "${home}a")
@@ -151,9 +266,11 @@ class ReadAheadTest {
             "http://news.example/a", "https://news.example:8443/a", "https://evil.example/",
             "https://news.example@evil.example/", "https://me@news.example/", "javascript:alert(1)", "", "https://a b/",
         )) assertFalse(url, ReadAhead.isSafe(url, home))
-        assertEquals(listOf("https://a.example/"), ReadAhead.parse("""["https://a.example/"]"""))
+        val found = ReadAhead.parse("""{"next":["https://a.example/"],"words":["https://b.example/"]}""")!!
+        assertEquals(listOf("https://a.example/"), found.next)
+        assertEquals(listOf("https://b.example/"), found.words)
         assertNull(ReadAhead.parse("null"))
-        assertEquals(emptyList<String>(), ReadAhead.parse("{}"))
+        for (odd in listOf("{}", "[]", "1", """{"next":1}""")) assertEquals(odd, 0, ReadAhead.parse(odd)!!.run { next.size + words.size })
     }
 
     @Test
