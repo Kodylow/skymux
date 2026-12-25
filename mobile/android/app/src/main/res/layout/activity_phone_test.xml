@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <TextView
+        android:id="@+id/intro"
+        style="@style/Text.Body.Muted"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:accessibilityLiveRegion="polite"
+        android:text="@string/phone_intro" />
+
+    <LinearLayout
+        android:id="@+id/progress"
+        style="@style/Card"
+        android:divider="@null"
+        android:padding="16dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/step"
+            style="@style/Text.Title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="assertive" />
+
+        <TextView
+            android:id="@+id/ask"
+            style="@style/Text.Body.Muted"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:visibility="gone" />
+
+        <ProgressBar
+            android:id="@+id/step_bar"
+            style="@android:style/Widget.Material.ProgressBar.Horizontal"
+            android:layout_width="match_parent"
+            android:layout_height="10dp"
+            android:layout_marginTop="16dp"
+            android:importantForAccessibility="no"
+            android:progressDrawable="@drawable/bar"
+            android:progressTint="@color/sky_accent" />
+
+        <Button
+            android:id="@+id/open_wifi"
+            style="@style/Button.Main"
+            android:layout_marginTop="16dp"
+            android:text="@string/phone_open_wifi"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/skip"
+            style="@style/Button.Text"
+            android:layout_marginTop="8dp"
+            android:text="@string/phone_skip"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/result"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/verdict"
+            style="@style/Text.Title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityHeading="true"
+            android:accessibilityLiveRegion="polite" />
+
+        <TextView
+            android:id="@+id/untested"
+            style="@style/Text.Body.Muted"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp" />
+
+        <Button
+            android:id="@+id/copy"
+            style="@style/Button.Main"
+            android:layout_marginTop="16dp"
+            android:text="@string/phone_copy" />
+
+        <LinearLayout
+            android:id="@+id/checks"
+            style="@style/Card"
+            android:layout_marginTop="16dp" />
+
+        <TextView
+            style="@style/Text.Title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="32dp"
+            android:accessibilityHeading="true"
+            android:text="@string/phone_report_title" />
+
+        <TextView
+            style="@style/Text.Small"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/phone_report_note" />
+
+        <TextView
+            android:id="@+id/report"
+            style="@style/Text.Small"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/card"
+            android:padding="16dp"
+            android:textIsSelectable="true"
+            android:typeface="monospace" />
+    </LinearLayout>
+
+    <Button
+        android:id="@+id/run"
+        style="@style/Button.Main"
+        android:layout_marginTop="16dp"
+        android:text="@string/phone_start" />
+</merge>

@@ -126,7 +126,8 @@ internal object WifiFix : LongTask<WifiFix.State>(State.Ready) {
         set(State.Ready)
     }
 
-    private fun check(context: Context): FixResult? {
+    /** Blocks for up to a minute. Null if it failed, was stopped or is running already. */
+    fun check(context: Context): FixResult? {
         val counting = Thread({ countTraffic() }, "skymux-traffic").apply { isDaemon = true }
         counting.start()
         val answer = try {

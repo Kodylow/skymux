@@ -32,6 +32,8 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 
 **When you look for the cause of slow internet.** SkyMux exchanges small packets with your router, Cloudflare and Google, downloads and uploads test data at Cloudflare, and looks up and connects to 16 well-known websites. Each of them sees your IP address, or the relay's while SkyMux tries Boost. The result stays on your device, unless you agree to help make SkyMux faster.
 
+**When you test your phone in the Android app.** SkyMux looks for the cause of slow internet as described above. Then your browser and the app load empty pages from Google, and exchange a small packet with it as a call would. The app also loads the speed check's page from Cloudflare. Google and Cloudflare see your IP address or the relay's. The report stays on your device until you copy it. It names your phone model and Android version, but no websites, addresses or network names.
+
 **When you turn on faster website lookup.** Without Boost, SkyMux then asks Cloudflare for the addresses of most sites you open, so Cloudflare sees their names and your IP address. It is off until you turn it on.
 
 **When you record a Wi-Fi network.** SkyMux exchanges small packets with Cloudflare and Google, checks which services answer at Cloudflare, Google and GitHub, and downloads and uploads test data at Cloudflare. Each of them sees your IP address. The recording holds the measurements, the time and, in the Android app, the airline or internet provider if SkyMux knows it. It stays on your device until you share or delete it.

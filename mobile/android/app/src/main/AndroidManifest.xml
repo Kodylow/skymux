@@ -56,6 +56,7 @@
         <activity android:name=".screens.ConsentActivity" android:exported="false" />
         <activity android:name=".screens.DetailsActivity" android:exported="false" />
         <activity android:name=".screens.FixActivity" android:exported="false" />
+        <activity android:name=".screens.PhoneTestActivity" android:exported="false" android:launchMode="singleTop" />
         <activity android:name=".screens.RecordActivity" android:exported="false" />
         <activity android:name=".screens.ExpressActivity" android:exported="true" android:label="@string/express_share">
             <intent-filter>

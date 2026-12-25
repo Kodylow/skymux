@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phone_test">Phone test</string>
+    <string name="phone_test_summary">Check that SkyMux works on this phone</string>
+    <string name="phone_intro">Tries SkyMux on this phone in about two minutes: your browser, calls, moving between Wi‑Fi and mobile data, and waking up. It uses up to 70 MB, most of it on Wi‑Fi. Your apps lose their connection for a moment while SkyMux turns off and on.</string>
+    <string name="phone_needs_skymux">Turn SkyMux on once first, so that Android can ask you about the VPN. Then come back to this test.</string>
+    <string name="phone_start">Start the test</string>
+    <string name="phone_again">Test again</string>
+    <string name="phone_skip">Skip this</string>
+    <string name="phone_open_wifi">Open Wi‑Fi settings</string>
+    <string name="phone_copy">Copy the report</string>
+    <string name="phone_copied">Report copied</string>
+
+    <string name="phone_step_wifi">Measuring your connection…</string>
+    <string name="phone_step_turn_on">Turning SkyMux on…</string>
+    <string name="phone_step_browser">Opening your browser…</string>
+    <string name="phone_step_pages">Timing pages with and without SkyMux…</string>
+    <string name="phone_step_rest">Watching what SkyMux uses while idle…</string>
+    <string name="phone_step_wifi_off">Turn Wi‑Fi off</string>
+    <string name="phone_step_wifi_off_text">The phone moves to mobile data. SkyMux has to follow.</string>
+    <string name="phone_step_wifi_on">Turn Wi‑Fi on again</string>
+    <string name="phone_step_wifi_on_text">Then wait until the phone is back on it.</string>
+    <string name="phone_step_screen">Turn the screen off for ten seconds</string>
+    <string name="phone_step_screen_text">Press the power button, count to ten, and unlock the phone again.</string>
+    <string name="phone_step_turn_off">Turning SkyMux off…</string>
+
+    <string name="phone_all_work">SkyMux works on this phone</string>
+    <string name="phone_unfinished">The browser check is missing</string>
+    <plurals name="phone_failed">
+        <item quantity="one">%1$d check failed</item>
+        <item quantity="other">%1$d checks failed</item>
+    </plurals>
+    <string name="phone_ended_early">The test ended early</string>
+    <string name="phone_interrupted">SkyMux closed during the last test. The report shows how far it got.</string>
+    <plurals name="phone_untested">
+        <item quantity="one">%1$d check couldn\'t be done here.</item>
+        <item quantity="other">%1$d checks couldn\'t be done here.</item>
+    </plurals>
+    <string name="phone_result_worked">Works</string>
+    <string name="phone_result_failed">Failed</string>
+    <string name="phone_result_not_tested">Not tested</string>
+    <!-- A time with SkyMux, then the same without it. -->
+    <string name="phone_compared">%1$s, %2$s without</string>
+    <string name="phone_percent">%1$s%%</string>
+
+    <string name="phone_wifi">Download speed here</string>
+    <string name="phone_turns_on">First page after turning on</string>
+    <string name="phone_browser">Your browser</string>
+    <string name="phone_other_apps">Apps without proxy support</string>
+    <string name="phone_calls">Calls</string>
+    <string name="phone_page_time">Test page</string>
+    <string name="phone_processor">Processor use while idle</string>
+    <string name="phone_to_mobile">Moving to mobile data</string>
+    <string name="phone_to_wifi">Moving back to Wi‑Fi</string>
+    <string name="phone_keeps_connections">Open connections survive moving</string>
+    <string name="phone_wakes">Waking up</string>
+    <string name="phone_turns_off">Normal internet after turning off</string>
+
+    <string name="phone_report_title">What gets copied</string>
+    <string name="phone_report_note">The report names your phone model, but no websites, addresses or network names.</string>
+</resources>

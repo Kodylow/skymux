@@ -49,6 +49,7 @@ class SettingsActivity : Page() {
         onTap(R.id.boost_row) { open(BoostActivity::class.java) }
         onTap(R.id.direct_row) { showDirectSites() }
         onTap(R.id.report_row) { open(ReportActivity::class.java) }
+        onTap(R.id.phone_test_row) { open(PhoneTestActivity::class.java) }
         onTap(R.id.privacy) { openWeb(PRIVACY_URL) }
         onTap(R.id.notifications_allow) { allowNotifications() }
 

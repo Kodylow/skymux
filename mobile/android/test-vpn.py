@@ -419,6 +419,52 @@ def mobile_data_helps_only_while_it_may(_):
     every_app_is_online(20)
 
 
+def the_phone_test_passes(_):
+    """Does what the phone test asks of a person, and reads its report."""
+
+    def at(step):
+        return lambda: (find("step") or {}).get("text") == step
+
+    def scroll_to(name):
+        for _ in range(8):
+            if (view := find(name)) is not None:
+                return view
+            shell("input swipe 500 1500 500 700 300")
+            time.sleep(1)
+        raise AssertionError(f"no {name} on this screen")
+
+    try:
+        leave_settings()
+        tap("settings")
+        time.sleep(1)
+        scroll_to("phone_test_row")
+        tap("phone_test_row")
+        tap("run")
+        # Until here it measures, starts SkyMux again, and visits Chrome and comes back by itself.
+        wait_for("the test asks for Wi-Fi off", 240, at("Turn Wi\u2011Fi off"))
+        screenshot("phone-test-asks")
+        shell("svc wifi disable")
+        wait_for("it asks for Wi-Fi on", 60, at("Turn Wi\u2011Fi on again"))
+        shell("svc wifi enable")
+        wait_for("it asks for the screen off", 90, at("Turn the screen off for ten seconds"))
+        shell("input keyevent POWER")
+        time.sleep(10)
+        shell("input keyevent WAKEUP; wm dismiss-keyguard")
+        wait_for("the result", 90, lambda: find("verdict"))
+        screenshot("phone-test-result")
+        report = scroll_to("report")["text"]
+        print(report)
+        missing = [line for line in report.splitlines() if line.startswith(("FAILED", "not_tested", "STOPPED"))]
+        assert not missing, missing
+    finally:
+        shell("svc wifi enable; input keyevent WAKEUP; wm dismiss-keyguard")
+        shell("input keyevent BACK")
+        time.sleep(1)
+        leave_settings()
+    wait_for("On with Boost", 40, lambda: title() == "On with Boost")
+    every_app_is_online()
+
+
 def apps_stay_online_when_the_relay_goes_away(relay):
     relay.stop()
     every_app_is_online()
@@ -496,6 +542,7 @@ PARTS = {
         boost_turns_on_from_a_link,
         boost_carries_every_app,
         moving_between_networks_interrupts_nothing,
+        the_phone_test_passes,
         apps_stay_online_when_the_relay_goes_away,
         boost_comes_back_with_the_relay,
         apps_stay_online_after_a_crash,
