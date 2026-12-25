@@ -52,7 +52,7 @@ input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--e
 <div class="bar"><span>Without SkyMux</span><b>4.9 s</b></div><i></i>
 <div class="bar"><span>With Boost</span><b>3.6 s</b></div><i class="ours"></i>
 <div class="bar"><span>In Express</span><b>1.2 s</b></div><i class="ours" style="width:24%"></i>
-<p class="muted">Both passes include Express, a small copy of one page. Real sites over recorded plane Wi‑Fi. Flights vary. <a href="https://github.com/Kodylow/skymux/blob/main/docs/benchmarks.md">How we tested</a></p>
+<p class="muted">Both passes include Express, a small copy of one page. Real sites, recorded plane Wi‑Fi. Flights vary. <a href="https://github.com/Kodylow/skymux/blob/main/docs/benchmarks.md">How we tested</a></p>
 </section>
 <form id="have"><label for="code">Pass code</label>
 <div class="line"><input id="code" placeholder="SKYMUX-…" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="codeSays"><button class="btn">Check pass</button></div>
@@ -61,10 +61,10 @@ input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--e
 <section class="qa">
 <h2>Questions</h2>
 <details><summary>Will everything be faster?</summary><p>No. Large downloads take as long or longer.</p></details>
-<details><summary>How do I cancel Monthly?</summary><p>Enter your pass code above, choose Check pass, then Cancel subscription.</p></details>
+<details><summary>How do I cancel Monthly?</summary><p>Check your pass code above, then Cancel subscription.</p></details>
 <details><summary>What if I lose my pass code?</summary><p>The app shows it under Boost. We cannot recover it.</p></details>
-<details><summary>What does SkyMux store about me?</summary><p>A scrambled copy of your pass code, the pass type, its dates and the Stripe reference that connects it to your payment. We do not store your name, email or card. While you use Boost, the server also sees your internet address and the names of the sites you connect to. It cannot read secure (https) pages.</p></details>
-<details><summary>Can I use my own server?</summary><p>Yes, and Boost is then free. <a href="https://github.com/Kodylow/skymux/blob/main/deploy/README.md">Read the setup guide</a></p></details>
+<details><summary>What does SkyMux store about me?</summary><p>A scrambled copy of your pass code, its type and dates, and the Stripe reference of your payment. We do not store your name, email or card. While you use Boost, the server also sees your internet address and the names of the sites you connect to. It cannot read https pages.</p></details>
+<details><summary>Can I use my own server?</summary><p>Yes, and Boost is then free. <a href="https://github.com/Kodylow/skymux/blob/main/deploy/README.md">Setup guide</a></p></details>
 </section>
 </main>
 <footer><!--privacy-link--></footer>
@@ -72,19 +72,19 @@ input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--e
 <script>
 const KEY = 'skymux_anon_code_v1', $ = id => document.getElementById(id);
 const okCode = c => /^SKYMUX-?([0-9A-F]-?){32}$/i.test(c);
-const load = () => { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } };
-const save = c => { try { localStorage.setItem(KEY, c); } catch {} };
+const load = k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
+const save = (c, k = KEY) => { try { localStorage.setItem(k, c); } catch {} };
+const canceled = until => `Subscription canceled. Boost works until ${until}.`;
 const names = { flight_pass: 'Flight Pass', pro: 'Monthly pass' };
 const retry = ' Check the Wi‑Fi, then try again.';
-let code = load();
+let code = load(KEY);
 
 async function api(path, opts = {}) {
   const stop = new AbortController(), t = setTimeout(() => stop.abort(), 30000);
   try {
     const r = await fetch('/api/billing/' + path, { ...opts, signal: stop.signal });
     return { status: r.status, ...await r.json() };
-  }
-  finally { clearTimeout(t); }
+  } finally { clearTimeout(t); }
 }
 function note(kind, text) {
   const n = $('note');
@@ -125,8 +125,8 @@ for (const b of document.querySelectorAll('[data-tier]')) {
       const body = { plan_tier: b.dataset.tier };
       if (okCode(code)) body.account_code = code;
       const d = await api('checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      if (d.status === 409) { reset(); return note('warn', 'This pass code already has Monthly.'); }
-      if (d.status === 503) { reset(); return note('warn', 'Passes are not on sale right now. You were not charged.'); }
+      const why = { 409: 'This pass code already has Monthly.', 503: 'Passes are not on sale right now. You were not charged.' }[d.status];
+      if (why) { reset(); return note('warn', why); }
       if (!d.ok || !d.url) throw 0;
       if (d.account_code) save(code = d.account_code);
       location.href = d.url;
@@ -140,10 +140,11 @@ for (const b of document.querySelectorAll('[data-tier]')) {
 async function show(c, asked) {
   const r = await check(c), says = $('codeSays'), link = r.active && openLink(c);
   if (!asked && !r.until) return;
-  says.textContent = r.text;
+  const over = r.monthly && load('canceled') === r.until;
+  says.textContent = over ? canceled(r.until) : r.text;
   if (link) { const a = document.createElement('a'); a.href = link; a.textContent = 'Open SkyMux'; says.append(' ', a); }
   if (r.active) save(code = c);
-  if (r.monthly) offerCancel(c, r.until);
+  if (r.monthly && !over) offerCancel(c, r.until);
 }
 $('have').onsubmit = async e => {
   e.preventDefault();
@@ -172,17 +173,18 @@ function offerCancel(c, until) {
     b.textContent = 'Canceling…';
     try {
       const d = await api('cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account_code: c }) });
-      if (!d.canceled) throw d.status;
-      says.textContent = `Subscription canceled. Boost works until ${until}.`;
+      if (!d.canceled) throw 0;
+      says.textContent = canceled(until);
+      save(until, 'canceled');
       b.hidden = true;
-    } catch (e) {
-      says.textContent = e === 404 ? 'There is no subscription on this code.' : 'The subscription was not canceled.' + retry;
+    } catch {
+      says.textContent = 'The subscription was not canceled.' + retry;
       b.textContent = 'Cancel subscription';
     } finally { b.removeAttribute('aria-busy'); }
   };
 }
 
-// The apps put a code after the #, which no server sees.
+// From the apps. No server sees what follows the #.
 const handed = new URLSearchParams(location.hash.slice(1)).get('code')?.trim();
 if (handed && okCode(handed)) {
   save(code = handed);
