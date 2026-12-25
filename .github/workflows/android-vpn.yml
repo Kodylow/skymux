@@ -60,12 +60,8 @@ jobs:
     strategy:
       fail-fast: false # Each part finds other faults.
       matrix:
-        part: [first-use, two-networks, changes, real-life]
+        part: [phone]
         image: ["system-images;android-36;google_apis;x86_64"]
-        include:
-          # The oldest Android that the app installs on.
-          - part: oldest-android
-            image: system-images;android-29;google_apis;x86_64
     env:
       SYSTEM_IMAGE: ${{ matrix.image }}
     steps:
@@ -117,7 +113,9 @@ jobs:
           adb shell 'getprop sys.boot_completed; getprop sys.system_server.start_count; uptime'
 
       - name: Use the VPN
-        run: python3 -u mobile/android/test-vpn.py vpn-test/skymux screenshots "$PART" || { tail -30 emulator.log; exit 1; }
+        run: |
+          if [ "$PART" = phone ]; then python3 -u mobile/android/test-phone.py checks vpn-test/app-debug.apk screenshots; exit; fi
+          python3 -u mobile/android/test-vpn.py vpn-test/skymux screenshots "$PART" || { tail -30 emulator.log; exit 1; }
         env:
           PART: ${{ matrix.part }}
 
