@@ -555,4 +555,5 @@ Calls over UDP are not counted, and each relay counts by itself.
   server. So do names in the hosts file, names without a dot, local endings such as `nas.local`, and
   the names that common routers answer to, such as `fritz.box`. Other names skip the network's
   filters, and a company's internal names under a public ending go to Cloudflare.
-- Any app on the same device can use the loopback proxy ports.
+- Any app, and any other account, on the same device can use the loopback proxy ports and read the
+  status. No login or token guards them.
