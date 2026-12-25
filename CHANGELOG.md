@@ -5,14 +5,6 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
-## [Unreleased]
-
-### Changed
-
-- The first photo or file you send on a plane with a high satellite arrives sooner. SkyMux finds out how
-  fast the way up is while nothing else is going on, instead of during the upload. That sends 42 KB once
-  after starting, or 84 KB if a lost packet spoils it, and only where a round trip takes 0.2 s or more.
-
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and
@@ -164,6 +156,9 @@ downloads are not faster there.
   a download showed its first text about a quarter sooner, while downloads were about as fast as before.
   On an uplink of 0.2 Mbps, small requests during an upload took 2.8 s instead of 10.7. On cafe Wi-Fi
   they took 60 ms instead of 50. The relay and the apps need the same version.
+- **The first photo or file you send on a plane with a high satellite arrives sooner.** SkyMux finds out how
+  fast the way up is while nothing else is going on, instead of during the upload. That sends 42 KB once
+  after starting, or 84 KB if a lost packet spoils it, and only where a round trip takes 0.2 s or more.
 - **Pages no longer wait for updates and photo backups.** Transfers with iCloud, OneDrive and Apple,
   Google and Windows updates pause while a page loads, for at most 20 seconds at a time, and run at
   full speed otherwise. On a simulated satellite link, a page beside a photo backup finished in 7.8 s

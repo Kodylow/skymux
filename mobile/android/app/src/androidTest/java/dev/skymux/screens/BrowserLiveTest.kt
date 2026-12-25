@@ -3,6 +3,8 @@ package dev.skymux.screens
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
@@ -48,6 +50,7 @@ class BrowserLiveTest {
 
     @Before
     fun startEngine() {
+        waitForNetwork()
         app.getSharedPreferences("skymux_read_ahead", Context.MODE_PRIVATE).edit().clear().commit()
         val config = JSONObject()
             .put("mode", "direct")
@@ -59,15 +62,29 @@ class BrowserLiveTest {
         VpnState.current = VpnState.State.CONNECTED
     }
 
+    /** An emulator says that it has started some seconds before it is online. */
+    private fun waitForNetwork() {
+        val networks = app.getSystemService(ConnectivityManager::class.java)
+        repeat(60 * 5) {
+            val network = networks.getNetworkCapabilities(networks.activeNetwork)
+            if (network?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) return
+            SystemClock.sleep(200)
+        }
+        fail("Waited 60 s for the phone to be online")
+    }
+
     @After
     fun stopEngine() {
-        if (::activity.isInitialized) {
-            instrumentation.runOnMainSync {
-                web().clearCache(true)
-                activity.finish()
-            }
-            instrumentation.waitForIdleSync()
-        }
+        if (::activity.isInitialized) close(activity)
+        stopSkyMux()
+    }
+
+    private fun close(browser: BrowserActivity) {
+        instrumentation.runOnMainSync { browser.finish() }
+        waitFor("the browser to close", 30) { browser.isDestroyed }
+    }
+
+    private fun stopSkyMux() {
         VpnState.current = VpnState.State.DISCONNECTED
         SkyMuxBridge.stop()
         link.close()
@@ -77,14 +94,22 @@ class BrowserLiveTest {
     @Test
     fun opensThePageItLoadedEarly() {
         readAheadOnce()
-        // Again after closing the browser, with the app still running, and now with words first as well.
-        stopEngine()
+        // Again in a new browser with words first as well. Android often destroys the browser that was
+        // closed only after the new one has loaded a page early, and the delay can change by then too.
+        val earlier = activity
+        stopSkyMux()
+        // While SkyMux is off, a page asks for something and gets it without SkyMux.
+        js("fetch('/?while-off', { cache: 'no-store' }).then(() => { window.gotIt = true; })")
+        waitFor("a reply without SkyMux", 30) { js("window.gotIt === true") == "true" }
         startEngine()
         BrowserActivity.slowMs = 0.0
-        readAheadOnce()
+        readAheadOnce {
+            close(earlier)
+            BrowserActivity.slowMs = 1e9
+        }
     }
 
-    private fun readAheadOnce() {
+    private fun readAheadOnce(whileItWaits: () -> Unit = {}) {
         Log.i(TAG, "WebView ${WebViewCompat.getCurrentWebViewPackage(app)?.versionName}")
         assertTrue("this WebView can't read ahead", WebViewFeature.isFeatureSupported(WebViewFeature.PRERENDER_WITH_URL))
         startBrowser()
@@ -93,8 +118,9 @@ class BrowserLiveTest {
         open(SITE)
         waitFor("the page to load", 60) { js("document.readyState") == "\"complete\"" && js("location.host") == "\"$SITE\"" }
         saveScreenshot("page")
-        waitFor("a page to load early", 60) { prefs.today.loaded == 1 }
+        waitFor("a page to load early", 60) { prefs.today.loaded >= 1 }
         waitFor("its data", 60) { prefs.today.bytes > 0 }
+        whileItWaits()
         SystemClock.sleep(8_000)
         assertTrue("the engine carried the pages", EngineStatus.parse(SkyMuxBridge.statusJson())!!.receivedBytes > 20_000)
 
@@ -163,7 +189,8 @@ class BrowserLiveTest {
 
     private fun startBrowser() {
         activity = instrumentation.startActivitySync(
-            Intent(app, BrowserActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            // A new one even if the earlier one is still there.
+            Intent(app, BrowserActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
         ) as BrowserActivity
     }
 

@@ -94,6 +94,7 @@ class BrowserActivity : Page() {
     private var loading: CancellationSignal? = null
     private var aheadUrl: String? = null
     private var delayMs = 0.0
+    private var receivedBefore = 0L
 
     /** Shows the words of every page first, while it is there. */
     private var wordsFirst: ScriptHandler? = null
@@ -141,9 +142,13 @@ class BrowserActivity : Page() {
             return
         }
         web = view
+        openBrowsers += this
         findViewById<FrameLayout>(R.id.web).addView(view, 0, ViewGroup.LayoutParams(MATCH, MATCH))
         // Android can end the app without telling it, so what it left behind goes now.
-        if (savedInstanceState == null) forget(view)
+        if (savedInstanceState == null) {
+            forgetPages(view)
+            forgetSites()
+        }
         if (savedInstanceState == null || view.restoreState(savedInstanceState) == null) {
             showMessage(R.string.browser_start)
             address.requestFocus()
@@ -160,6 +165,7 @@ class BrowserActivity : Page() {
     override fun onStart() {
         super.onStart()
         visible = true
+        proxied = null // SkyMux may have been off for a while without anyone looking.
         web?.onResume()
         tick()
     }
@@ -171,15 +177,29 @@ class BrowserActivity : Page() {
         super.onStop()
     }
 
+    override fun onPause() {
+        super.onPause()
+        // onDestroy can come seconds later. Until then the page could store its sign-in again, after a
+        // browser opened since has cleared everything.
+        if (isFinishing) close()
+    }
+
     override fun onDestroy() {
-        readAhead.stop()
-        web?.let {
-            if (isFinishing) forget(it)
-            (it.parent as? ViewGroup)?.removeView(it)
-            it.destroy()
-        }
-        web = null
+        close()
         super.onDestroy()
+    }
+
+    /** Ends the page. The last browser also clears what they all share, so none signs another out. */
+    private fun close() {
+        val view = web ?: return
+        web = null
+        readAhead.stop()
+        openBrowsers -= this
+        val isLast = isFinishing && openBrowsers.isEmpty()
+        if (isLast) forgetPages(view)
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.destroy()
+        if (isLast) forgetSites() // After the page's end, when it can store nothing more.
     }
 
     /** From Android 13 the system calls the callback set in onCreate; older versions call this. */
@@ -265,10 +285,13 @@ class BrowserActivity : Page() {
         pickedFiles = null
     }
 
-    private fun forget(view: WebView) {
+    private fun forgetPages(view: WebView) {
         view.clearHistory()
         view.clearCache(true)
         view.clearFormData()
+    }
+
+    private fun forgetSites() {
         CookieManager.getInstance().removeAllCookies(null)
         WebStorage.getInstance().deleteAllData()
     }
@@ -289,6 +312,9 @@ class BrowserActivity : Page() {
         val view = web ?: return
         val wanted = canShowWords && prefs.wordsFirst && proxied == true && delayMs >= slowMs
         if (wanted == (wordsFirst != null)) return
+        // Adding or removing a script makes the WebView drop a page loaded early, which is worth more. The
+        // delay often changes while someone reads. What a person chooses counts at once.
+        if (readAhead.hasPage && prefs.wordsFirst && proxied == true) return
         wordsFirst?.remove()
         // In a world of its own, so the page and the script can't change each other's code.
         // From there its request also skips the site's service worker, which could answer with other words or ask twice.
@@ -305,6 +331,15 @@ class BrowserActivity : Page() {
         useSkyMux(VpnState.isOn)
         Engine.read { engine ->
             if (!visible) return@read
+            if (engine == null) {
+                receivedBefore = Long.MAX_VALUE
+            } else {
+                if (engine.receivedBytes < receivedBefore) { // SkyMux started again.
+                    proxied = null
+                    useSkyMux(VpnState.isOn)
+                }
+                receivedBefore = engine.receivedBytes
+            }
             delayMs = engine?.takeIf { it.healthy > 0 }?.delayMs ?: 0.0
             arrangeWords()
             canExpress = engine.canReachServer && Express.isAllowed(CredentialStore(this).relayAddress())
@@ -324,6 +359,9 @@ class BrowserActivity : Page() {
         val proxy = ProxyController.getInstance()
         if (!on) return proxy.clearProxyOverride(mainExecutor) {}
         val config = ProxyConfig.Builder().addProxyRule("127.0.0.1:8080").addDirect()
+            // After one failed request the WebView goes around SkyMux for five minutes, even if SkyMux is
+            // back at once. It forgets that when the settings change, so they are never the same twice.
+            .addBypassRule("${++proxyChanges}.skymux.invalid")
         FlightDetector.PORTAL_BYPASS_HOSTS.forEach(config::addBypassRule)
         proxy.setProxyOverride(config.build(), mainExecutor) {}
     }
@@ -552,6 +590,11 @@ class BrowserActivity : Page() {
     companion object {
         /** Round trip from which words are worth showing before the rest of a page, as in background.js. */
         internal var slowMs = 200.0
+
+        private var proxyChanges = 0
+
+        /** Browsers that haven't been destroyed yet. */
+        private val openBrowsers = mutableSetOf<BrowserActivity>()
 
         private const val TAG = "SkyMux"
         private const val PICK_FILES = 1

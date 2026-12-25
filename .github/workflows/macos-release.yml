@@ -15,6 +15,10 @@ on:
         description: Sign and notarize with the Apple secrets, if they are set.
         type: boolean
         default: false
+      cli-artifact:
+        description: An artifact of this run with the packed command line. Without it, this builds one.
+        type: string
+        default: ""
     # Without these, the app is signed ad hoc and other Macs block its first launch. RELEASING.md
     # says where each one comes from.
     secrets:
@@ -51,20 +55,34 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/rust
+        if: "!inputs.cli-artifact"
         with:
           cache-key: macos
 
-      - name: Build the CLI and the menu bar app side by side
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.cli-artifact
+        with:
+          name: ${{ inputs.cli-artifact }}
+          path: ${{ runner.temp }}/cli
+
+      - name: Build the menu bar app, and the CLI side by side unless there is one
+        env:
+          CLI: ${{ inputs.cli-artifact && format('{0}/cli', runner.temp) || '' }}
         run: |
           set -euo pipefail
           swift build -c release --package-path macos/SkyMuxMenuBar > "$RUNNER_TEMP/swift.log" 2>&1 &
           swift_pid=$!
-          cargo_status=0
-          cargo build --locked --profile dist --bin skymux || cargo_status=$?
+          cli_status=0
+          if [ -n "$CLI" ]; then
+            mkdir -p target/dist
+            tar -xzf "$CLI"/skymux-v*-aarch64-apple-darwin.tar.gz -C target/dist --strip-components 1 '*/skymux' || cli_status=$?
+          else
+            cargo build --locked --profile dist --bin skymux || cli_status=$?
+          fi
           swift_status=0
           wait "$swift_pid" || swift_status=$?
           cat "$RUNNER_TEMP/swift.log"
-          [ "$cargo_status" -eq 0 ] || { echo "::error::cargo build failed"; exit 1; }
+          [ "$cli_status" -eq 0 ] || { echo "::error::No skymux command to pack"; exit 1; }
           [ "$swift_status" -eq 0 ] || { echo "::error::swift build failed"; exit 1; }
 
       # Never on a pull request, so unmerged code can't reach the keys.

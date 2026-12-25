@@ -41,6 +41,9 @@ internal class ReadAhead(private val browser: Browser) {
     /** The page on show, or null when there is nothing to guess from. */
     private var page: String? = null
     private var ahead: Ahead? = null
+
+    /** Whether a page is loading early or waits to be opened. */
+    val hasPage get() = ahead != null
     private var guessed = false
     private var searched = false
     private var lastBytes: Long? = null

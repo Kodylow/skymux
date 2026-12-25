@@ -59,37 +59,45 @@ jobs:
 
       - run: cargo install cargo-ndk --locked --version "$CARGO_NDK_VERSION"
 
-      - name: Install the emulator
+      # The emulator downloads and starts while everything else builds.
+      - name: Start the emulator and build the app and the test
         run: |
           set -euo pipefail
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          (yes || true) | "$sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" emulator platform-tools "$SYSTEM_IMAGE" >/dev/null
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      - name: Build the app and the test
-        run: |
-          set -euo pipefail
-          SKYMUX_ABIS=x86_64 ./mobile/android/build-android-lib.sh
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          start_emulator() {
+            set -e
+            (yes || true) | "$tools/sdkmanager" emulator platform-tools "$SYSTEM_IMAGE" >/dev/null
+            sudo chmod 666 /dev/kvm
+            export ANDROID_AVD_HOME="$RUNNER_TEMP/avd" # The two tools below have different defaults.
+            mkdir -p "$ANDROID_AVD_HOME"
+            echo no | "$tools/avdmanager" create avd -n skymux -k "$SYSTEM_IMAGE" -d pixel_6
+            # This version of avdmanager can't read "37.2" and writes android-0. The emulator then runs the
+            # wrong graphics code, and Android's display crashes again and again.
+            grep -r '^target=' "$ANDROID_AVD_HOME"
+            sed -i 's/^target=.*/target=android-37.2/' "$ANDROID_AVD_HOME/skymux.ini"
+            "$ANDROID_HOME/emulator/emulator" -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -partition-size 8192 -gpu swiftshader_indirect -memory 4096 >emulator.log 2>&1 &
+            sleep 5 && kill -0 $! # Stops here when the emulator can't start.
+          }
+          (yes || true) | "$tools/sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" >/dev/null
+          start_emulator >emulator-setup.log 2>&1 &
+          emulator=$!
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           cd mobile/android
-          ./gradlew --build-cache --parallel -Pskymux.abis=x86_64 assembleDebug assembleDebugAndroidTest
+          gradle=(./gradlew --build-cache --parallel -Pskymux.abis=x86_64)
+          # The Kotlin half. Packing it below needs the engine too.
+          "${gradle[@]}" mergeProjectDexDebug mergeExtDexDebug mergeLibDexDebug processDebugResources >../../kotlin.log 2>&1 &
+          kotlin=$!
+          SKYMUX_ABIS=x86_64 ./build-android-lib.sh
+          wait "$kotlin" || { cat ../../kotlin.log; exit 1; }
+          "${gradle[@]}" assembleDebug assembleDebugAndroidTest
+          cd ../..
+          wait "$emulator" || { cat emulator-setup.log emulator.log; exit 1; }
 
       - name: Read a website on the emulator
         run: |
           set -euo pipefail
           PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
-          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd" # The two tools below have different defaults.
-          mkdir -p "$ANDROID_AVD_HOME"
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n skymux -k "$SYSTEM_IMAGE" -d pixel_6
-          # This version of avdmanager can't read "37.2" and writes android-0. The emulator then runs the
-          # wrong graphics code, and Android's display crashes again and again.
-          grep -r '^target=' "$ANDROID_AVD_HOME"
-          sed -i 's/^target=.*/target=android-37.2/' "$ANDROID_AVD_HOME/skymux.ini"
           trap 'grep -v INFO emulator.log | tail -40; timeout 60 adb logcat -d -b crash,system -v brief *:E | tail -150' ERR
-          emulator -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -partition-size 8192 -gpu swiftshader_indirect -memory 4096 >emulator.log 2>&1 &
-          sleep 5 && kill -0 $! # Stops here when the emulator can't start.
           timeout 420 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
           adb install mobile/android/app/build/outputs/apk/debug/app-debug.apk
           adb install mobile/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
