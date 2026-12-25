@@ -63,7 +63,7 @@ input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--e
 <details><summary>Will everything be faster?</summary><p>No. Large downloads take as long or longer. After 20 GB in 24 hours, Boost slows to 2 Mbps.</p></details>
 <details><summary>How do I cancel Monthly?</summary><p>Check your pass code above, then Cancel subscription.</p></details>
 <details><summary>What if I lose my pass code?</summary><p>The app shows it under Boost. We cannot recover it.</p></details>
-<details><summary>What do you store about me?</summary><p>A scrambled copy of your pass code, its type and dates, and the Stripe reference of your payment. We do not store your name, email or card. With Boost, the server also sees your internet address and the names of the sites you connect to. It cannot read https pages.</p></details>
+<details><summary>What do you store about me?</summary><p>A scrambled copy of your pass code, its type and dates, and the Stripe reference of your payment. We do not store your name, email or card. With Boost, the server also sees your internet address and the names of sites you connect to. It cannot read https pages.</p></details>
 <details><summary>Can I use my own server?</summary><p>Yes, and Boost is then free. <a href="https://github.com/Kodylow/skymux/blob/main/deploy/README.md">Setup guide</a></p></details>
 </section>
 </main>
@@ -124,7 +124,7 @@ for (const b of document.querySelectorAll('[data-tier]')) {
       const body = { plan_tier: b.dataset.tier };
       if (okCode(code)) body.account_code = code;
       const d = await api('checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      const why = { 409: 'This pass code already has Monthly.', 503: 'Passes are not on sale right now. You were not charged.' }[d.status];
+      const why = { 409: 'This pass code already has Monthly.', 503: 'Passes are not on sale now. You were not charged.' }[d.status];
       if (why) { reset(); return note('warn', why); }
       if (!d.ok || !d.url) throw 0;
       if (d.account_code) save(code = d.account_code);
@@ -183,7 +183,7 @@ function offerCancel(c, until) {
   };
 }
 
-// From the apps. No server sees what follows the #.
+// From the apps. Servers never see this part.
 const handed = new URLSearchParams(location.hash.slice(1)).get('code')?.trim();
 if (handed && okCode(handed)) {
   save(code = handed);
