@@ -15,7 +15,7 @@ The demo sends traffic over a simulated 600 ms satellite link and freezes a conn
 
 People can open pages [in Express](docs/how-it-works.md#express-pages) through this relay, one page at a time, and the relay can read those pages. To leave that out, set `SKYMUX_EXPRESS_PAGES` to `false` in **Tools > Secrets**.
 
-People who have no SkyMux can [read pages on the website](docs/self-hosting.md#reading-without-skymux), at `/read`, if you set `SKYMUX_VISITOR_PAGES_PER_DAY` to a number such as `2000`. You pay for the traffic. It is off until then.
+People who have no SkyMux can [read pages on the website](docs/self-hosting.md#reading-without-skymux), at `/read`, if you set `SKYMUX_VISITOR_PAGES_PER_DAY` to a number such as `2000` in **Tools > Secrets**. You pay for the traffic, about 0.3 MB a page. It is off until then. Also set `SKYMUX_TRUSTED_PROXIES` ([Tell your users apart](#tell-your-users-apart)), or all visitors together get the share of one address: a quarter of the number.
 
 To run a relay in the workspace instead, also set `SKYMUX_MODE` to `relay-ws`.
 
