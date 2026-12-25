@@ -15,7 +15,7 @@ import dev.skymux.state.SavedPages
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** Has Android wake SkyMux to pack pages for a flight, on Wi-Fi unless mobile data is allowed, and never while roaming. */
+/** Has Android wake SkyMux to pack pages for a flight, on Wi-Fi unless mobile data is allowed. Never while roaming. */
 internal object PackJobs {
     private const val JOB_SOON = 7411
     private const val JOB_REPEAT = 7412
