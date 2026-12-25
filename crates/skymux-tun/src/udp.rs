@@ -540,7 +540,7 @@ async fn real_address(traffic: &AppTraffic, datagram: &Datagram) -> Result<Socke
 }
 
 /// Ask the network's own DNS servers in turn.
-pub(crate) async fn ask_dns(servers: &[IpAddr], query: &[u8]) -> Option<Vec<u8>> {
+pub(crate) async fn ask_dns(servers: &[SocketAddr], query: &[u8]) -> Option<Vec<u8>> {
     for server in servers {
         let answer = tokio::time::timeout(DNS_TIMEOUT, ask_one(*server, query)).await;
         if let Ok(Ok(answer)) = answer {
@@ -550,13 +550,13 @@ pub(crate) async fn ask_dns(servers: &[IpAddr], query: &[u8]) -> Option<Vec<u8>>
     None
 }
 
-async fn ask_one(server: IpAddr, query: &[u8]) -> io::Result<Vec<u8>> {
+async fn ask_one(server: SocketAddr, query: &[u8]) -> io::Result<Vec<u8>> {
     let any: IpAddr = match server {
-        IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
-        IpAddr::V6(_) => std::net::Ipv6Addr::UNSPECIFIED.into(),
+        SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+        SocketAddr::V6(_) => std::net::Ipv6Addr::UNSPECIFIED.into(),
     };
     let socket = UdpSocket::bind((any, 0)).await?;
-    socket.connect((server, 53)).await?;
+    socket.connect(server).await?;
     socket.send(query).await?;
     let mut buf = vec![0u8; 4096];
     loop {
