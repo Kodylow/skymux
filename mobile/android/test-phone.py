@@ -7,7 +7,7 @@
 
 Needs only Python and adb. It installs the app and changes these settings, which it puts back at the end:
 Wi-Fi, mobile data, how long the screen stays on, and the address Android uses to look for sign-in pages.
-Checks on mobile data use about 40 MB of it. Nothing is sent anywhere: read the logs before sharing them.
+The checks use less than 10 MB of mobile data. Nothing is sent anywhere: read the logs before sharing them.
 """
 
 import json
