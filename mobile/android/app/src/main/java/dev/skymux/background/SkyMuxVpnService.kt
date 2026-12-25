@@ -83,7 +83,16 @@ class SkyMuxVpnService : VpnService() {
 
         override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) {
             chooseNames(link)
-            // Those of the last network often answer only there.
+            nameServers()
+        }
+
+        /**
+         * Tells the engine who looks names up here, or nobody between two networks: the servers of the last
+         * one often answer only there. Also called once the engine has the VPN, because it ignores this before.
+         */
+        @Synchronized
+        fun nameServers() {
+            if (current == null) return
             try {
                 SkyMuxBridge.useDnsServers(dnsServers(link).toString())
             } catch (t: Throwable) {
@@ -99,15 +108,17 @@ class SkyMuxVpnService : VpnService() {
             }
             if (current != network) {
                 wasValidated = false
+                current = network
                 // Android describes the new one right after this.
                 chooseNames(null)
+                nameServers()
             }
-            current = network
         }
 
         override fun onLost(network: Network) {
             if (current != network) return
             chooseNames(null)
+            nameServers()
             trip.networkLost()
             KeptWhileOn.networkChanged(this@SkyMuxVpnService, null)
             notifyEngine(SkyMuxBridge.NETWORK_LOST)
@@ -292,6 +303,12 @@ class SkyMuxVpnService : VpnService() {
             failAndStop(nativeErr?.takeIf { it.isNotBlank() } ?: "Engine failed to start (code $attached)")
             return
         }
+        // The network may have changed since tunOptions().
+        networkCallback.nameServers()
+
+        AppPrefs(this).onSince = System.currentTimeMillis()
+        FlightAlarm.reviveWhenGone(this)
+        // Checked after the two lines above, so that a stop at the same moment also undoes them.
         if (stopping.get()) {
             stopSkyMux(clearError = true)
             return
@@ -299,8 +316,6 @@ class SkyMuxVpnService : VpnService() {
 
         trip.engineStarted()
         VpnState.current = VpnState.State.CONNECTED
-        AppPrefs(this).endedOn = true
-        FlightAlarm.reviveWhenGone(this)
         VpnState.lastError = null
         // Without a relay, nothing could put the two networks together.
         if (!isDirectMode) mobileData.engineStarted()
@@ -329,7 +344,7 @@ class SkyMuxVpnService : VpnService() {
 
     private fun stopSkyMux(clearError: Boolean) {
         stopping.set(true)
-        AppPrefs(this).endedOn = false
+        AppPrefs(this).onSince = 0
         FlightAlarm.stopReviving(this)
         trip.stop()
         mobileData.engineStopping()

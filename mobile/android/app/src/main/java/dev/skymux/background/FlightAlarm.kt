@@ -117,6 +117,9 @@ internal object FlightAlarm {
         context.getSystemService(JobScheduler::class.java).schedule(job.build())
     }
 
+    fun isReviving(context: Context): Boolean =
+        context.getSystemService(JobScheduler::class.java).getPendingJob(JOB_REVIVE) != null
+
     fun stopReviving(context: Context) {
         context.getSystemService(JobScheduler::class.java).cancel(JOB_REVIVE)
     }
