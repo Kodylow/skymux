@@ -99,7 +99,7 @@ pub(crate) async fn run_target_stream(
         Some(Exit::Direct { target, unsent }) => (target, unsent),
         Some(Exit::Sister { tunnel, answer }) => {
             stream.control(Frame::new(FrameType::OpenOk, stream.id, Bytes::new()));
-            return detour::carry(&stream, *tunnel, answer).await;
+            return detour::carry((&session, &stream), *tunnel, answer).await;
         }
         None => {
             // Whoever sent it here may try another way only if that is safe.
@@ -131,10 +131,10 @@ pub(crate) async fn run_target_stream(
                     if !is_shared && asks_for_more(&bytes) {
                         stream.send.renew();
                     }
+                    session.pace(bytes.len()).await;
                     if t_wr.write_all(&bytes).await.is_err() {
                         break;
                     }
-                    session.pace(bytes.len()).await;
                     stream.open_window();
                 }
                 Received::Fin => {
@@ -181,11 +181,11 @@ pub(crate) async fn run_target_stream(
                 }
                 Ok(chunk) => {
                     ahead.read(t_rd.as_ref(), chunk.len());
-                    let len = chunk.len();
+                    // Before it moves on, or many short connections would never be slow.
+                    session.pace(chunk.len()).await;
                     if stream.send.write(chunk).is_err() {
                         break;
                     }
-                    session.pace(len).await;
                 }
                 Err(_) => {
                     // A reset travels ahead of data, but what the origin sent before it counts.
@@ -242,6 +242,88 @@ async fn dial(addrs: &[SocketAddr]) -> Option<TcpStream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::{Opened, Sessions};
+    use skymux_net::EgressPolicy;
+    use skymux_proto::Purpose;
+
+    /// Bytes that reach a slowed person within three seconds, over many short connections.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn short_connections_are_slow_too() {
+        const STREAMS: u32 = 200;
+        const PAGE: usize = 16 * 1024;
+        let site = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = site.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = site.accept().await {
+                tokio::spawn(async move {
+                    let _ = tcp.write_all(&[7; PAGE]).await;
+                });
+            }
+        });
+        let config = Arc::new(RelayConfig {
+            egress_policy: EgressPolicy {
+                allow_loopback: true,
+                allow_private: false,
+                allowed_ports: None,
+            },
+            ..RelayConfig::default()
+        });
+        let sessions = Arc::new(Sessions::default());
+        let owner = Owner::Pass("greedy".to_string());
+        let join = skymux_proto::Join {
+            session: [7; 16],
+            lane: 1,
+            known: false,
+            network: skymux_proto::Network::Main,
+        };
+        let member = sessions.join(join, Some(&owner), &config).unwrap();
+        let session = member.session.clone();
+        session.pace(20_000_000_000).await;
+        let dns = Arc::new(DnsCache::new(60, 16));
+        let begin = std::time::Instant::now();
+        let open = |sid: u32| {
+            let Opened::New(stream) = session.open(sid, 1 << 20, Purpose::Ordinary, &config) else {
+                panic!("refused");
+            };
+            let work = run_target_stream(
+                (session.clone(), stream),
+                ("127.0.0.1".to_string(), port),
+                config.clone(),
+                dns.clone(),
+                owner.clone(),
+                sessions.kept.enter(session.person()),
+                Detours::None,
+            );
+            session.run(sid, work);
+        };
+        (1..=STREAMS).for_each(open);
+        let mut last = STREAMS;
+        let (mut arrived, mut seen) = (0, 0u64);
+        let mut frames = Vec::new();
+        while begin.elapsed() < Duration::from_secs(3) {
+            frames.clear();
+            let next = session.outbox.next(1, &mut frames);
+            if tokio::time::timeout(Duration::from_millis(100), next)
+                .await
+                .is_err()
+            {
+                continue;
+            }
+            for frame in &frames {
+                if frame.frame_type == FrameType::Data {
+                    arrived += frame.payload.len();
+                    if session.get(frame.stream_id).is_some() {
+                        session.end(frame.stream_id);
+                        last += 1;
+                        open(last);
+                    }
+                }
+            }
+            seen += frames.len() as u64;
+            session.outbox.acknowledge(&Frame::ack(1, seen));
+        }
+        assert!(arrived < 1_000_000, "{arrived}");
+    }
 
     #[tokio::test]
     async fn a_dead_address_does_not_hide_the_next_one() {
