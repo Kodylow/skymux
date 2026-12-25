@@ -37,15 +37,18 @@ const E="(()=>{const n=performance.getEntriesByType('navigation')[0],f=performan
   const go=await once(`(()=>{const had=globalThis.SkyMuxLinks;${links};const S=globalThis.SkyMuxLinks;
    const h=t=>{let x=2166136261;for(const c of ${JSON.stringify(process.env.PICK)}+t)x=Math.imul(x^c.charCodeAt(0),16777619)>>>0;x^=x>>>15;x=Math.imul(x,2246822519)>>>0;return (x^x>>>13)>>>0};
    const here=location.href.split('#')[0];
+   const mid=a=>{const r=a.getClientRects()[0];return r&&[r.x+r.width/2,r.y+r.height/2]},under=a=>{const m=mid(a);return m&&a.contains(document.elementFromPoint(...m))};
    const all=[...document.querySelectorAll('a[href]')].filter(a=>{const r=a.getBoundingClientRect(),t=a.textContent.trim();
-     return a.href.startsWith(location.origin+'/')&&a.href.split('#')[0]!=here&&(!a.target||a.target=="_self")&&r.width>2&&r.height>2&&r.top>=0&&r.top<innerHeight&&t.length>=8&&!S.isAction(t)&&!/\\.(pdf|zip|jpg|png)$/i.test(a.pathname)});
+     return a.href.startsWith(location.origin+'/')&&a.href.split('#')[0]!=here&&(!a.target||a.target=="_self")&&r.width>2&&r.height>2&&r.top>=0&&r.top<innerHeight&&under(a)&&t.length>=8&&!S.isAction(t)&&!/\\.(pdf|zip|jpg|png)$/i.test(a.pathname)});
    const L=all.filter(a=>getComputedStyle(a).visibility!='hidden').sort((a,b)=>h(a.href)-h(b.href)),a=L[0];
    if(!a){if(!had)delete globalThis.SkyMuxLinks;return null}
    const guess=S.likelyNext(document),safe=S.safeLink(a,location.href);if(!had)delete globalThis.SkyMuxLinks;
    const e=(t,b)=>a.dispatchEvent(new PointerEvent(t,{bubbles:true,composed:true,pointerType:'mouse',button:b}));
-   setTimeout(()=>{e('pointerover',-1);setTimeout(()=>e('pointerdown',0),${D}-80);setTimeout(()=>a.click(),${D})},300);
-   return{t:Date.now()+300+${D},o:performance.timeOrigin,href:a.href,n:L.length,safe:!!safe,target:a.target,guess:guess.indexOf(a.href.split('#')[0])}})()`);
-  if(go){out.click={href:go.href,links:go.n,safe:go.safe,target:go.target,guess:go.guess};await sl(Math.max(0,go.t+30-Date.now()));
+   addEventListener('pointerover',()=>{globalThis.__t=Date.now();setTimeout(()=>e('pointerdown',0),${D}-80);setTimeout(()=>a.click(),${D})},{once:true,capture:true});
+   return{at:mid(a),o:performance.timeOrigin,href:a.href,n:L.length,safe:!!safe,target:a.target,guess:guess.indexOf(a.href.split('#')[0])}})()`);
+  // A real mouse, because the browser starts some loads itself when the pointer rests.
+  if(go){await sl(300);const p=await attach();await p.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:go.at[0],y:go.at[1]});go.t=(await p.ev('globalThis.__t')||Date.now())+D;p.close();
+   out.click={href:go.href,links:go.n,safe:go.safe,target:go.target,guess:go.guess};await sl(Math.max(0,go.t+30-Date.now()));
    let k;while(Date.now()<go.t+40000){await sl(80);const v=await once(E);if(v&&v.o!=go.o&&v.fcp){k=v;if(v.load>0||process.env.EARLY||Date.now()>go.t+15000)break}else if(v&&v.o==go.o&&v.url.split('#')[0]==go.href.split('#')[0]){out.click.swaps=true;break}}
    if(k){const s=k.act?k.o+k.act:0,at=x=>Math.max(0,Math.round(Math.max(k.o+x,s)-go.t));Object.assign(out.click,{ahead:!!k.act,first:at(k.first),fcp:at(k.fcp),lcp:k.lcp?at(k.lcp):null,load:k.load?at(k.load):null,how:k.how})}}
  }

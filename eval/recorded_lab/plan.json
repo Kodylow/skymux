@@ -29,7 +29,8 @@
  "systems": [
   "plain",
   "skymux/base",
-  "skymux"
+  "skymux",
+  "skymux/ext"
  ],
  "workers": 1,
  "budget": 2400,
