@@ -83,9 +83,7 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 
 **Express pages are the other exception**: pages you open or save that way, on a computer, or if you turn it on in the Android app, also [some that they link to](#load-the-next-pages-while-you-read) and, if you turn on packing, pages SkyMux picks by the rules you allow. See below.
 
-**[Answers](answers.md) are the third exception**, off by default: the relay reads the questions you ask that way, and so does the AI company that answers them.
-
-**[`skymux run npm install`](coding.md#npm) is the fourth**: the relay learns which packages you install, but can't change them.
+**[`skymux run npm install`](coding.md#npm) is the third**: the relay learns which packages you install, but can't change them.
 
 ## Express pages
 

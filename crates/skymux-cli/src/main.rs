@@ -22,9 +22,7 @@ use macos_proxy::handle_macos_proxy;
 use pairing::run_pair;
 use secret::resolve_secret_value;
 use skymux_net::{build_server_tls_config, generate_mtls_pki};
-use skymux_relay::{
-    prepare_express, run_relay, run_ws_relay, AnswersConfig, SisterKey, TrustedProxies,
-};
+use skymux_relay::{prepare_express, run_relay, run_ws_relay, SisterKey, TrustedProxies};
 use skymux_service::Service;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -117,16 +115,6 @@ fn back_up_pki(dir: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(backup))
 }
 
-/// `None` without a key, so that a relay answers questions only if its owner set that up.
-fn read_answers_config(args: &RelayArgs) -> Result<Option<AnswersConfig>> {
-    let (inline, file) = (args.answers_key.clone(), args.answers_key_file.clone());
-    let Some(key) = resolve_secret_value(inline, file, "answers-key")? else {
-        return Ok(None);
-    };
-    let (model, url) = (args.answers_model.clone(), args.answers_url.clone());
-    AnswersConfig::new(key, model, args.answers_per_day, url).map(Some)
-}
-
 async fn run_relay_command(args: &RelayArgs) -> Result<()> {
     let (listen, served) = if let Some(certs) = args.certs.get() {
         let listen = args
@@ -134,8 +122,7 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
             .clone()
             .unwrap_or_else(|| DEFAULT_CERT_RELAY_LISTEN.to_string());
         let tls = build_server_tls_config(certs.ca_cert, certs.cert, certs.key)?;
-        let mut config = build_relay_config(args, listen.clone())?;
-        config.answers = read_answers_config(args)?;
+        let config = build_relay_config(args, listen.clone())?;
         (listen, run_relay(prepare_express(config).await, tls).await)
     } else {
         let token = args.token.resolve()?.ok_or_else(|| {
@@ -146,7 +133,6 @@ async fn run_relay_command(args: &RelayArgs) -> Result<()> {
         })?;
         let listen = resolve_relay_ws_listen(args.listen.clone(), std::env::var("PORT"))?;
         let mut config = build_relay_config(args, listen.clone())?;
-        config.answers = read_answers_config(args)?;
         config.trusted_proxies = TrustedProxies::from_env()?;
         let key = resolve_secret_value(None, args.sister_key_file.clone(), "sister-key")?;
         config.sister_key = key.map(|key| SisterKey::new(key, &token)).transpose()?;

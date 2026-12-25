@@ -1,8 +1,7 @@
 use crate::secret::resolve_secret_value;
 use clap::{Parser, Subcommand};
 use skymux_relay::{
-    DEFAULT_ANSWERS_MODEL, DEFAULT_ANSWERS_PER_DAY, DEFAULT_DNS_CACHE_MAX_ENTRIES,
-    DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER,
+    DEFAULT_DNS_CACHE_MAX_ENTRIES, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_EDGE_REQUESTS_PER_CARRIER,
     DEFAULT_MAX_EDGE_RESPONSE_BYTES, MAX_ALLOWED_CONNECTIONS, MAX_ALLOWED_DNS_CACHE_ENTRIES,
     MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER, MAX_ALLOWED_EDGE_RESPONSE_BYTES,
 };
@@ -409,43 +408,6 @@ pub(crate) struct RelayArgs {
         requires = "sister_key_file"
     )]
     pub(crate) sisters: Vec<String>,
-    /// Answer questions with an AI model that searches the web. Reads the key for Anthropic's API
-    /// from a file. Whoever owns the key pays for every question, so set a spend limit there too
-    #[arg(
-        long,
-        env = "SKYMUX_ANSWERS_KEY_FILE",
-        help_heading = "Access",
-        value_name = "FILE",
-        hide_short_help = true
-    )]
-    pub(crate) answers_key_file: Option<PathBuf>,
-    /// The key itself, for hosts that hand out secrets as variables
-    #[arg(long, env = "SKYMUX_ANSWERS_KEY", hide = true, hide_env_values = true)]
-    pub(crate) answers_key: Option<String>,
-    /// The model that answers. A smaller one costs less and makes more mistakes
-    #[arg(
-        long,
-        env = "SKYMUX_ANSWERS_MODEL",
-        help_heading = "Access",
-        value_name = "MODEL",
-        default_value = DEFAULT_ANSWERS_MODEL,
-        hide_short_help = true
-    )]
-    pub(crate) answers_model: String,
-    /// Most questions to answer in a day (UTC), for everyone together. One person with a pass gets
-    /// at most a quarter
-    #[arg(
-        long,
-        env = "SKYMUX_ANSWERS_PER_DAY",
-        help_heading = "Access",
-        value_name = "COUNT",
-        default_value_t = DEFAULT_ANSWERS_PER_DAY,
-        hide_short_help = true
-    )]
-    pub(crate) answers_per_day: u32,
-    /// Send questions here instead of to Anthropic (testing only)
-    #[arg(long, hide = true)]
-    pub(crate) answers_url: Option<String>,
     /// Extra certificate authority for edge requests (needs --allow-edge-tls)
     #[arg(long, help_heading = "Access", hide_short_help = true)]
     pub(crate) edge_ca_cert: Option<PathBuf>,

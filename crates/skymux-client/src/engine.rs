@@ -1,7 +1,6 @@
 //! SkyMux running on this device: the local proxies and the dashboard, in either [`Mode`].
 
 use crate::app_traffic::AppTraffic;
-use crate::asking::keep_asking;
 use crate::auth::ProxyAuth;
 use crate::cache::EdgeCache;
 use crate::config::{is_loopback_ip, ClientListenConfig};
@@ -22,7 +21,6 @@ use crate::proxy::express::{
 use crate::proxy::http::handle_http;
 use crate::proxy::socks5::handle_socks5;
 use crate::proxy::{accept_loop, dialer, most_connections, Protocol, Route};
-use crate::questions::Questions;
 use crate::saved::{PageKind, SavedPages};
 use anyhow::{anyhow, Context, Result};
 use skymux_core::{AbProbeRun, DeviceEvent, ExtraNetwork};
@@ -129,13 +127,6 @@ impl Engine {
         let pages = LocalPages {
             packages: packages.transpose()?,
             route: express_route,
-            questions: cfg.saved_pages.clone().map(|saved| {
-                let relay = match &mode {
-                    Mode::Relay(pool) => &*pool.config().relay_addr,
-                    Mode::Direct(_) => "",
-                };
-                Questions::new(saved, relay)
-            }),
             saved: cfg.saved_pages,
             recent: RecentPages::default(),
             next: NextPages::new(is_computer),
@@ -147,9 +138,6 @@ impl Engine {
         if let (Mode::Relay(pool), Some(packer)) = (&mode, packer(&pages, &is_metered)) {
             let changed = pages.list_changed.clone();
             servers.spawn(keep_packed(packer, pool.clone(), changed));
-        }
-        if let (Some(route), Some(questions)) = (&pages.route, &pages.questions) {
-            servers.spawn(keep_asking(questions.clone(), route.clone()));
         }
         let (shares_learning, _) = watch::channel(cfg.learning.share);
         let is_direct = matches!(mode, Mode::Direct(_));

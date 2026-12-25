@@ -61,8 +61,6 @@ pub struct RelayConfig {
     /// The `ffmpeg` that makes small copies of videos for Express while they are watched. Without
     /// one, Express pages have no videos.
     pub express_video_encoder: Option<PathBuf>,
-    /// Answer questions with an AI model. `None` keeps that off.
-    pub answers: Option<AnswersConfig>,
     /// The key that relays in several places know each other by. Never given to a device. Without
     /// it, this relay works alone.
     pub sister_key: Option<SisterKey>,
@@ -118,7 +116,6 @@ impl Default for RelayConfig {
             visitor_pages_per_day: 0,
             express_browser: None,
             express_video_encoder: None,
-            answers: None,
             sister_key: None,
             sisters: Vec::new(),
             calls_listen: None,
@@ -216,63 +213,6 @@ impl std::fmt::Debug for SisterKey {
     }
 }
 
-pub const DEFAULT_ANSWERS_MODEL: &str = "claude-opus-5-6";
-pub const DEFAULT_ANSWERS_PER_DAY: u32 = 30;
-const ANSWERS_URL: &str = "https://api.anthropic.com/v1/messages";
-
-/// Who answers questions, and how many. Whoever owns the key pays for each.
-#[derive(Clone)]
-pub struct AnswersConfig {
-    key: String,
-    url: String,
-    pub model: String,
-    /// For everyone together. One person gets at most a quarter, except with the relay's own token.
-    pub per_day: u32,
-}
-
-impl AnswersConfig {
-    /// `url` is where requests go in place of Anthropic. The key travels there, so it has to be
-    /// `https`, or this computer.
-    pub fn new(key: String, model: String, per_day: u32, url: Option<String>) -> Result<Self> {
-        if key.is_empty() || !key.chars().all(|c| c.is_ascii_graphic()) {
-            return Err(anyhow!("the key for answers must be printable ASCII"));
-        }
-        let url = url.unwrap_or_else(|| ANSWERS_URL.to_string());
-        let parsed = url::Url::parse(&url)?;
-        let is_here = match parsed.host() {
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            _ => false,
-        };
-        if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_here) {
-            return Err(anyhow!("the address for answers must start with https://"));
-        }
-        Ok(Self {
-            key,
-            url: parsed.into(),
-            model,
-            per_day,
-        })
-    }
-
-    pub(crate) fn key(&self) -> &str {
-        &self.key
-    }
-
-    pub(crate) fn url(&self) -> &str {
-        &self.url
-    }
-}
-
-impl std::fmt::Debug for AnswersConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AnswersConfig")
-            .field("model", &self.model)
-            .field("per_day", &self.per_day)
-            .finish_non_exhaustive()
-    }
-}
-
 /// Validate that a WebSocket relay bearer token is non-trivial and at least 32 characters long.
 /// Relay startup must fail closed when this returns an error.
 pub fn validate_auth_token(token: &str) -> Result<()> {
@@ -344,19 +284,6 @@ fn most_connections(wanted: usize, open_files: u64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_key_for_answers_never_travels_or_shows_in_the_open() {
-        let config = |url: &str| {
-            let (key, model) = ("sk-test".to_string(), "m".to_string());
-            AnswersConfig::new(key, model, 1, Some(url.to_string()))
-        };
-        assert!(config("http://api.example.com/v1").is_err());
-        assert!(config("http://localhost.example.com/").is_err());
-        assert!(config("http://127.0.0.1:9/v1").is_ok());
-        let shown = format!("{:?}", config("https://api.example.com/v1").unwrap());
-        assert!(!shown.contains("sk-test"), "{shown}");
-    }
 
     #[test]
     fn devices_get_at_most_half_of_the_open_files() {

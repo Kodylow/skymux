@@ -1,4 +1,3 @@
-use crate::ask;
 use crate::auth::{Handshakes, WindowCounter};
 use crate::config::RelayConfig;
 use crate::detour::{DetourVia, Detours};
@@ -484,8 +483,6 @@ where
                             if packages::is_for_packages(&frame.payload) {
                                 let work = packages::serve(stream, frame.payload, origin, owner);
                                 session.run(sid, work);
-                            } else if let Ok(request) = serde_json::from_slice(&frame.payload) {
-                                session.run(sid, ask::serve(stream, request, origin, owner));
                             } else {
                                 let work = express::serve(stream, frame.payload, origin, owner);
                                 session.run(sid, work);

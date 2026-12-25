@@ -159,10 +159,6 @@ downloads are not faster there.
   network lets the call through by itself too, so an airline's block stays in force. A call
   through a meeting server goes on after a gap of up to about 15 seconds.
   See [Calls and video on bad Wi-Fi](docs/calls.md).
-- Ask a question at `http://127.0.0.1:8080/ask`, and an AI model searches the web on the ground (test
-  version). Only the answer crosses the satellite, and it waits for you if the connection drops. Off
-  until whoever runs the relay gives it a key for Anthropic's API, and pays for the questions. See
-  [Answers](docs/answers.md).
 - Express can play videos as small copies that fit a link of 0.36 Mbps, where a page names its video
   file (test version). Off until whoever runs the relay gives it an encoder. See
   [Videos](docs/how-it-works.md#videos).

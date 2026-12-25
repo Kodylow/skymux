@@ -9,7 +9,6 @@
 //! be asked for, and loads once there is a connection.
 
 mod ahead;
-mod ask;
 mod find;
 mod form_page;
 mod links;
@@ -25,12 +24,10 @@ mod watch;
 use super::head::{header, is_host_local};
 use crate::pack_list::{pack_status, public_site, remove_packed, remove_page, Browser, PackList};
 use crate::packages::Registry;
-use crate::questions::Questions;
 use crate::saved::{PageKind, SavedPage, SavedPages, StoredPiece};
 pub(crate) use ahead::NextPages;
 use ahead::{with_early, Reader, Turn};
 use anyhow::Result;
-use ask::QuestionPages;
 pub(crate) use find::holds_private_text;
 use form_page::{
     ask_to_save, describe_received, find_field, open_button, receive_section, saved_list,
@@ -97,8 +94,6 @@ pub(super) fn is_for_us(target: &str, headers: &[String], local: SocketAddr) -> 
         "/unchecked",
         "/watch",
         "/video",
-        "/ask",
-        "/unask",
     ];
     ours.contains(&path) && is_host_local(headers, local)
 }
@@ -122,8 +117,6 @@ pub(crate) struct LocalPages {
     pub(crate) saved: Option<SavedPages>,
     /// What `skymux run` prepares for npm.
     pub(crate) packages: Option<Arc<dyn Registry>>,
-    /// Kept where the saved pages are.
-    pub(crate) questions: Option<Questions>,
     pub(crate) recent: RecentPages,
     pub(crate) next: NextPages,
     pub(crate) pictures: Arc<Pictures>,
@@ -196,19 +189,6 @@ impl LocalPages {
         }
         let answer = if !matches!(dest, "" | "document") {
             None
-        } else if matches!(path, "/ask" | "/unask") {
-            let pages = self.questions.as_ref().map(|questions| QuestionPages {
-                questions,
-                has_relay: self.route.is_some(),
-            });
-            match pages {
-                None => None,
-                Some(pages) if request.method == "GET" => pages.show(path, query).await?,
-                Some(pages) => match read_form(&mut local, &request, MAX_FORM_BYTES).await? {
-                    Some(form) => pages.change(path, &form).await?,
-                    None => None,
-                },
-            }
         } else if request.method == "GET" {
             let typed = find_url(query.as_bytes());
             match path {
