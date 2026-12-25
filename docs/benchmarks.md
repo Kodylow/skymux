@@ -243,6 +243,35 @@ What this does not show:
 
 Measured on 24 December 2026 on a 4-core Linux cloud machine.
 
+## Installing packages
+
+On recordings of real plane Wi-Fi, `skymux run npm install` took 23 seconds instead of 150 for a small project with Vite and React, and `skymux run pip install "fastapi[standard]"` took 37 instead of 176.
+
+These are medians of ten runs each on 25 December 2026: two at different moments of each of five recordings, four from planes with high satellites and one from a Starlink plane. All 100 runs finished. "Times as fast" compares runs over the same moment and is their geometric mean.
+
+| Command | Without | With `skymux run` | Times as fast | Downloaded |
+| --- | ---: | ---: | ---: | ---: |
+| `npm install`, Vite and React, 308 packages | 150 s | 23 s | 6.0 | 71 → 21 MB |
+| `npm install express`, 65 packages | 27 s | 6.3 s | 3.9 | 1.8 → 1.4 MB |
+| `npm ci`, the first project with its lockfile | 23 s | 20 s | 1.2 | 21 → 21 MB |
+| `pip install "fastapi[standard]"`, 59 packages | 176 s | 37 s | 4.0 | 23 → 24 MB |
+| `pip install requests`, 5 packages | 17 s | 7.6 s | 2.0 | 1.2 → 1.3 MB |
+
+An earlier single run on each recording, with SkyMux as a plain proxy, was about as fast as without it for `git clone`, `cargo fetch`, `npm install` and `pip install` (1.0 to 1.1 times).
+
+With and without `skymux run`, npm wrote the same `package-lock.json` for 22 sets of popular packages, and pip chose the same versions for 19.
+
+What this does not show:
+
+- The recordings were played back with `skymux-dev link`, and nobody has tried this on a plane.
+- The registries' real answers were recorded once and played back by a server next to the relay. The real ones take longer to answer, on both sides. Looking up a very large project for the first time can take much longer than here: up to 46 seconds for 1,166 packages while the server was still recording.
+- npm and pip started with empty caches. A tool that has the packages already gains little.
+- On a fast connection `skymux run pip install` can take a second or two longer.
+
+### Typing in a remote terminal
+
+On a link that adds 600 ms per round trip, a letter typed in `skymux run ssh` showed after 7 to 8 ms, against 430 to 620 with `ssh` (median of 20 to 41 letters in each of six programs). Between 23 of 41 letters (`vim`) and 35 of 38 (`tmux`) showed within 50 ms. The others waited for their echo as usual, because nothing had been echoed yet since Enter or an arrow key, or because they were commands. At the end, the screen was the same as with `ssh` in the shell, `vim`, `nano`, `tmux`, `less` and Python. This link has a fixed delay and loses nothing.
+
 ## Quick check
 
 `skymux-dev eval-geo` runs four requests per test on a 600 ms, 2.5 Mbps link. Its link is simpler than the one above, so use it to check that SkyMux works, not to compare download speeds.
