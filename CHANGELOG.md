@@ -286,6 +286,7 @@ downloads are not faster there.
   minutes, and `skymux connect` keeps trying instead of saying your pass was rejected.
 - Express pages show their text within about 1.5 seconds when one of the site's stylesheets is slow
   or never answers, instead of after 5 to 15 seconds.
+- A few people who open Express pages full of large pictures can no longer fill a relay's memory.
 - Pictures on an Express page no longer wait for ones that never load, and saved pages keep the
   pictures that work.
 - Many devices on one plane or home network now reconnect to a certificate relay in one try after an

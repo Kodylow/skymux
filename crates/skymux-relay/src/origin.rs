@@ -523,6 +523,7 @@ async fn read_bounded<R: AsyncRead + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::places::Places;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::net::TcpListener;
 
@@ -697,8 +698,8 @@ mod tests {
     #[tokio::test]
     async fn a_late_answer_is_not_read_without_a_place() {
         let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let places = Arc::new(tokio::sync::Semaphore::new(1));
-        let place = Arc::new(Place::take(&places).unwrap());
+        let places = Places::new(1, []);
+        let place = Arc::new(places.take().unwrap());
         let mut req = get(site.local_addr().unwrap());
         req.place = Some(place.clone());
         let addr = site.local_addr().unwrap();
@@ -717,7 +718,7 @@ mod tests {
         while !place.is_overdue() {
             tokio::task::yield_now().await;
         }
-        let other = Place::take(&places).unwrap();
+        let other = places.take().unwrap();
         let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
         sock.write_all(answer).await.unwrap();
         while !place.is_answered() {
