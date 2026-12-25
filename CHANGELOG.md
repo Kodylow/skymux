@@ -280,6 +280,8 @@ downloads are not faster there.
 
 ### Fixed
 
+- After an Android phone moves between Wi-Fi and mobile data, lookups that chat, mail and phone apps
+  use to find their servers are asked of the new network and no longer of the old one.
 - On Android, apps' connections are no longer cut after a quiet minute, so messages arrive, chat
   apps stop reconnecting, and a paused download can continue.
 - If the relay loses its database connection, it recovers within seconds instead of about 16
