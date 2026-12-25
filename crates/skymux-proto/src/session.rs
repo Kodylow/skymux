@@ -503,6 +503,12 @@ impl SendHalf {
         Ok(())
     }
 
+    /// Counts the stream as new. Someone may be waiting for what comes next, while what it sent before
+    /// belongs to a page they have left.
+    pub fn renew(&self) {
+        self.outbox.lock().renew(self.key);
+    }
+
     /// Ends this direction after the bytes written so far.
     pub fn finish(&self) {
         let mut st = self.outbox.lock();

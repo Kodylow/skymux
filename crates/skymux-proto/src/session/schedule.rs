@@ -24,7 +24,7 @@ pub(super) const MAX_QUEUED: usize = 256 * 1024;
 /// Pieces of padding that are enough to tell a slow link by, 42 KB in all.
 pub(super) const PROBE_PIECES: usize = 14;
 /// Streams that sent less than each of these go ahead of those that sent more.
-const LEVELS: [u64; 4] = [5 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024];
+pub(super) const LEVELS: [u64; 4] = [5 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024];
 /// Levels that belong to pages rather than large transfers.
 pub(super) const PAGE_LEVELS: usize = 3;
 /// Where background streams wait, behind everything else.
@@ -314,6 +314,21 @@ impl State {
             self.ready[level].push_back(key);
         }
         self.wake(1);
+    }
+
+    /// Forgets how much a stream sent, and moves it ahead if it is in line.
+    pub(super) fn renew(&mut self, key: Key) {
+        let Some(stream) = self.streams.get_mut(key) else {
+            return;
+        };
+        let before = stream.level();
+        stream.recent = 0;
+        if !stream.scheduled || stream.level() == before {
+            return;
+        }
+        stream.scheduled = false;
+        self.ready[before].retain(|other| *other != key);
+        self.schedule(key);
     }
 
     /// When a waiting carrier should look again though nothing woke it.
