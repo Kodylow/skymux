@@ -537,6 +537,32 @@ def explain_failure():
     print("::endgroup::", flush=True)
 
 
+def switching_lab(relay):
+    bad = 0
+    for n in range(25):
+        adb("logcat", "-c")
+        stamps = []
+        for _ in range(3):
+            tap("main_switch"); stamps.append(shell("date +%T.%N").strip()[:12])
+            time.sleep(0.5)
+            tap("main_switch"); stamps.append(shell("date +%T.%N").strip()[:12])
+        time.sleep(3)
+        said = settled_title()
+        print(f"LAB {n} {said}", flush=True)
+        if said != "Off":
+            bad += 1
+            print("taps", stamps)
+            print(adb("logcat", "-d", "-s", "LAB", "SkyMuxVpnService", "AndroidRuntime", "Choreographer"))
+            for _ in range(5):
+                if settled_title() == "Off": break
+                tap("main_switch"); time.sleep(3)
+    print(f"LAB bad {bad}", flush=True)
+
+
+for part in PARTS:
+    PARTS[part] = [the_phone_works_without_skymux, it_turns_on, boost_turns_on_from_a_link, turning_it_off_restores_the_network, switching_lab]
+
+
 def main():
     checks = PARTS[PART]
     SHOTS.mkdir(parents=True, exist_ok=True)
