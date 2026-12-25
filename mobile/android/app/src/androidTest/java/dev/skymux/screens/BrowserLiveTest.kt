@@ -3,6 +3,8 @@ package dev.skymux.screens
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
@@ -48,6 +50,7 @@ class BrowserLiveTest {
 
     @Before
     fun startEngine() {
+        waitForNetwork()
         app.getSharedPreferences("skymux_read_ahead", Context.MODE_PRIVATE).edit().clear().commit()
         val config = JSONObject()
             .put("mode", "direct")
@@ -57,6 +60,17 @@ class BrowserLiveTest {
         link = SlowLink(8080, ENGINE_PORT)
         // The browser only looks at the state, so the test needs no VPN permission.
         VpnState.current = VpnState.State.CONNECTED
+    }
+
+    /** An emulator says that it has started some seconds before it is online. */
+    private fun waitForNetwork() {
+        val networks = app.getSystemService(ConnectivityManager::class.java)
+        repeat(60 * 5) {
+            val network = networks.getNetworkCapabilities(networks.activeNetwork)
+            if (network?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) return
+            SystemClock.sleep(200)
+        }
+        fail("Waited 60 s for the phone to be online")
     }
 
     @After
