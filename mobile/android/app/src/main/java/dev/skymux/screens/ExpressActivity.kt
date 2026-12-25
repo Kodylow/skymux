@@ -7,7 +7,6 @@ import android.os.Looper
 import android.widget.Button
 import android.widget.TextView
 import dev.skymux.R
-import dev.skymux.background.Components
 import dev.skymux.engine.VpnState
 import dev.skymux.engine.canReachServer
 import dev.skymux.state.AppPrefs
@@ -72,7 +71,7 @@ class ExpressActivity : Page() {
     }
 
     private fun render(connected: Boolean, saved: Boolean) {
-        val canOpen = connected || (saved && VpnState.isOn)
+        val canOpen = connected || saved
         val needsNotice = !saved && !prefs.expressNoticeAccepted
         if (canOpen && !needsNotice && opensByItself) return openPage()
         opensByItself = opensByItself && canOpen
@@ -81,7 +80,6 @@ class ExpressActivity : Page() {
             getString(
                 when {
                     link == null -> R.string.express_no_link
-                    !canOpen && saved -> R.string.express_saved_needs_on
                     !canOpen -> R.string.express_needs_boost
                     needsNotice -> R.string.express_notice
                     else -> R.string.express_ready
@@ -95,7 +93,6 @@ class ExpressActivity : Page() {
                 if (needsNotice) prefs.expressNoticeAccepted = true
                 openPage()
             }
-            saved -> R.string.turn_on_skymux to { startActivity(Components.turnOn(this)) }
             else -> turnOnBoostLabel() to ::turnOnBoost
         }
         val go = findViewById<Button>(R.id.go)
@@ -104,7 +101,8 @@ class ExpressActivity : Page() {
     }
 
     private fun openPage() {
-        openWeb(Express.address(link))
+        val saved = link?.takeIf { isSaved == true && !VpnState.isOn }
+        if (saved != null) showSaved(saved) else openWeb(Express.address(link))
         finish()
     }
 

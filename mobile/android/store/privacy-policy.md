@@ -11,6 +11,7 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 - Settings and server credentials. On Android they are kept in the app's private storage and excluded from backup.
 - Pages you save for a flight, until you remove them. On Android they are kept in the app's private storage and excluded from backup.
 - Site addresses SkyMux has looked up, kept for a short time to avoid repeating the lookup.
+- Pages and searches that the Android app's browser couldn't open and that you had SkyMux load later. An address stays until its page has loaded, you cancel it or two weeks have passed. The page then stays for a week. You can remove both sooner under Express pages.
 - The browser's cookies, history and stored files, until you close it. If Android ends the app first, they are cleared the next time you open the browser.
 - A recap of your last flight or other use of SkyMux in the Android app: the times, how much data arrived, about how many pages were opened, and the airline and route if the Wi-Fi told them. It names no sites or pages. It leaves your phone only if you share its picture.
 - A log of recent app events, and details of the last crash.
@@ -29,7 +30,7 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 
 **When the Android app is on with Boost and the screen is on.** Every 10 minutes, SkyMux asks one of seven well-known websites, such as Wikipedia or the BBC, for the headers of its front page, with and without Boost. That shows how much time Boost saves. The website sees your IP address and the relay's, and nothing else about you.
 
-**When you use the browser in the Android app.** The sites you open see what any browser shows them, including cookies while the browser is open. Words you type that aren't an address go to DuckDuckGo as a search. While you read, the browser may load the next page of the same site before you tap it, so that site sees a visit you didn't make. You can turn this off in the browser's menu. Android System WebView may check addresses with Google Safe Browsing. We receive none of this, apart from what a relay handles when Boost is on.
+**When you use the browser in the Android app.** The sites you open see what any browser shows them, including cookies while the browser is open. Words you type that aren't an address go to DuckDuckGo as a search. While you read, the browser may load the next page of the same site before you tap it, so that site sees a visit you didn't make. You can turn this off in the browser's menu. Android System WebView may check addresses with Google Safe Browsing. If you have SkyMux load a page or search later because you were offline, the relay loads it in the same way as an Express page, without your cookies, and can read it. We receive none of the rest, apart from what a relay handles when Boost is on.
 
 **When you run a speed check.** SkyMux loads a small test page from Cloudflare, which sees your IP address or the relay's.
 

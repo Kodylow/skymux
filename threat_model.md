@@ -210,7 +210,8 @@ token and the sister key, so they are one trust domain: whoever controls one con
   devices. Otherwise timing would tell one person what another opened.
 
 With `--express-pages`, which the hosted server and `deploy/install.sh` set, the relay loads pages that a person opens or saves
-in Express, or that they let the client pack, and can read those pages. The client sends the address, `User-Agent`
+in Express, that they let the client pack, or that failed on Android and that they let it load
+later, and can read those pages. The client sends the address, `User-Agent`
 and `Accept-Language`, never cookies or the part after `#`, and withholds addresses that
 look like they hold a secret: user info, telling field names, or a long random run in the
 path. That check goes by names and shapes, so it can miss one. Pages are

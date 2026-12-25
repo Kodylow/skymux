@@ -128,6 +128,7 @@ class MainActivity : Page() {
         super.onStart()
         visible = true
         hasSavedPages = SavedPages.hasAny(this)
+        if (hasSavedPages) SavedPages.load(this) // Also removes the kept ones that are too old.
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(internet)
         if (prefs.shakeToReport) shake.start()
         showCrash()

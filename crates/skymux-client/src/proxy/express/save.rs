@@ -88,7 +88,8 @@ pub(crate) async fn save_page(
     };
     let key = url.clone();
     let (old, is_full) = on_disk(saved, move |s| (s.load(&key), s.is_full())).await?;
-    if is_full && !kind.is_packed() && old.as_ref().is_none_or(|(old, _)| old.kind.is_packed()) {
+    let is_counted = old.as_ref().is_some_and(|(old, _)| old.kind.is_asked_for());
+    if is_full && kind.is_asked_for() && !is_counted {
         return Err(SaveError::Full);
     }
     let Some((info, old)) = old else {

@@ -129,7 +129,7 @@ This is off for [sealed Express](sealed-express.md), where the sizes of those pa
 
 ### Save pages for the flight
 
-On good Wi-Fi before you board, tap **Save for the flight** on an Express page, or type an address at `http://127.0.0.1:8080/` and press the same button. The page then opens from your device at once, whether or not there is Wi-Fi, a relay or a connection to it. SkyMux itself has to be running.
+On good Wi-Fi before you board, tap **Save for the flight** on an Express page, or type an address at `http://127.0.0.1:8080/` and press the same button. The page then opens from your device at once, whether or not there is Wi-Fi, a relay or a connection to it. SkyMux itself has to be running, except in the Android app.
 
 - **Changes:** when you open a saved page that is more than five minutes old, SkyMux shows your copy first and then loads what changed. If the text or an image is different, a line at the bottom offers the newer version. **Update all** does the same for every saved page before you leave.
 - **What crosses the satellite:** SkyMux tells the relay which pieces of the page it has, as short fingerprints, and the relay sends the rest.
@@ -137,6 +137,7 @@ On good Wi-Fi before you board, tap **Save for the flight** on an Express page, 
 - **Signed out:** a saved page is what the site shows someone who is not signed in, as with every Express page.
 - **Limits:** 100 pages, at most 4 MB each to download. The oldest is never removed for you.
 - **Load it later:** when a page can't load, you can ask for it. SkyMux loads it as soon as there is a connection and keeps it on your device. It stops trying after two weeks.
+- **Load it when I'm online:** the Android app's browser offers this when a page or search can't open for lack of a connection. SkyMux loads it once there is one, also when the app is closed, and sends one notification that opens the page without turning SkyMux on. Only addresses that show something are taken: nothing sent with an order or a sign-up form, no address that may hold a secret, an email address or a card number, and none that says it does something, such as unsubscribe. The relay loads the page without your sign-ins and can read it. It waits for Wi-Fi, or uses mobile data if you allow it, never while roaming. What waits, and a way to cancel it, is under **Express pages** and in the browser's menu. Pages loaded this way go after a week. You can turn it on for every page that fails while you are offline; that is off by default.
 
 ### Send saved pages to a device nearby
 

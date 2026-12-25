@@ -5,6 +5,8 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
+## [Unreleased]
+
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and
@@ -37,6 +39,12 @@ downloads are not faster there.
 
 ### Added
 
+- **Pages load when the signal returns, on Android.** When a page or search in SkyMux's browser can't
+  open, tap "Load it when I'm online". SkyMux loads it by itself, even after you close the app, and one
+  notification opens it. You can have it do this for every page. It never repeats an order or another
+  form, and waits for Wi-Fi unless you allow mobile data. It needs Boost, and the server can read these
+  pages.
+- Saved pages on Android open without turning SkyMux on.
 - **Get ready to fly, on Android.** Type your flight or airline and SkyMux says what Wi-Fi to expect,
   with a link to the source. The same screen tests SkyMux on your phone, packs pages to read offline
   and shows whether your pass is still good. It knows 37 airlines, and says so when it doesn't know
@@ -163,6 +171,9 @@ downloads are not faster there.
 
 ### Faster
 
+- Downloads and small requests go on sooner after your connection was gone for a few seconds, as in a tunnel. In our
+  tests, a download went on after 0.2 seconds instead of 0.7 on mobile data, and after 2.8 instead of 3.9
+  on a high satellite. The connections were simulated.
 - **Pages open sooner while something large downloads or uploads.** SkyMux now measures the link by when
   data arrives there, sends large files at a steady pace instead of in bursts, and reports arrivals for
   all connections at once. Over 12 simulated links, from hotel Wi-Fi to satellites, a page opened during

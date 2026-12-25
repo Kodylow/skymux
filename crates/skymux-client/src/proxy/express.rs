@@ -32,11 +32,12 @@ pub(crate) use ahead::NextPages;
 use ahead::{Reader, Turn};
 use anyhow::Result;
 use ask::QuestionPages;
+pub(crate) use find::holds_private_text;
 use form_page::{
     ask_to_save, describe_received, find_field, open_button, receive_section, saved_list,
     search_button, FormPage,
 };
-pub(crate) use links::{story_links, take_turns};
+pub(crate) use links::{is_action, story_links, take_turns};
 use pack_page::{later_list, pack_section, read_choices, saved_choices};
 use page::{live_bar, local_link, notice, page_head, post_button, saved_bar, send_stored};
 use page::{redirect, unchecked_head, KnownPieces, Output, PageWriter};

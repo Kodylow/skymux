@@ -112,6 +112,7 @@ impl CarrierPool {
             ports_learned: Notify::new(),
             carriers_changed: Notify::new(),
             redial: watch::Sender::new(0),
+            dials: AtomicU32::new(0),
             network_epoch: watch::Sender::new(0),
             heartbeat_wake: Notify::new(),
             stalled,

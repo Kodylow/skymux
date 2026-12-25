@@ -24,6 +24,8 @@ const OFTEN: usize = 3;
 const MAX_OFTEN: usize = 10;
 const MAX_SITES: usize = 300;
 const MAX_LATER: usize = 100;
+/// Kept pages have places of their own, so that they never push out one that someone asked for.
+const MAX_KEPT_LATER: usize = 50;
 const MAX_SKIPPED: usize = 500;
 /// A page that did not load for this long is no longer wanted.
 const LATER_FOR: u64 = 14 * DAY;
@@ -56,6 +58,8 @@ pub struct PackChoices {
     /// Remember which sites are opened often, on this device only, and pack their front pages.
     pub sites: bool,
     pub mobile_data: bool,
+    /// Load kept pages over mobile data too. Works while `is_on` is false.
+    pub kept_on_mobile_data: bool,
     /// While someone reads an Express page, load the pages they may open next. Has nothing to do
     /// with packing, so it works without `is_on`.
     pub next_pages: bool,
@@ -73,6 +77,10 @@ impl PackChoices {
         let is_wanted = match kind {
             PageKind::Picked => true,
             PageKind::Later => return true,
+            // Nobody waits for it, so it never costs money without a yes.
+            PageKind::Kept => {
+                return is_metered.is_some_and(|costs| !costs || self.kept_on_mobile_data)
+            }
             PageKind::Visited => self.sites,
             PageKind::Linked => self.links,
         };
@@ -86,9 +94,23 @@ pub struct LaterPage {
     pub url: String,
     /// Why SkyMux stopped trying.
     pub problem: Option<String>,
+    /// SkyMux kept it because it did not open for lack of a connection. An app then says when it is
+    /// here.
+    #[serde(default)]
+    pub is_kept: bool,
     added_at: u64,
     tries: u32,
     next_try_at: u64,
+}
+
+impl LaterPage {
+    pub(crate) fn kind(&self) -> PageKind {
+        if self.is_kept {
+            PageKind::Kept
+        } else {
+            PageKind::Later
+        }
+    }
 }
 
 /// What the browser of this device calls itself, for pages that load while no browser asks.
@@ -103,6 +125,8 @@ pub(crate) struct Browser {
 pub(crate) struct PackList {
     pub(crate) choices: PackChoices,
     pub(crate) later: Vec<LaterPage>,
+    /// Kept pages that have loaded and that nobody has seen yet, the oldest first.
+    arrived: Vec<String>,
     /// When SkyMux last packed, or 0 to do it at the next chance.
     pub(crate) packed_at: u64,
     /// Why the last packing did not finish.
@@ -122,6 +146,8 @@ pub struct PackStatus {
     #[serde(flatten)]
     pub choices: PackChoices,
     pub later: Vec<LaterPage>,
+    /// Kept pages that have loaded and that nobody has seen yet, the oldest first.
+    pub arrived: Vec<ArrivedPage>,
     /// In seconds since 1970, or 0.
     pub packed_at: u64,
     pub problem: Option<String>,
@@ -129,6 +155,12 @@ pub struct PackStatus {
     pub bytes: u64,
     /// How many of them SkyMux packed by itself.
     pub packed: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ArrivedPage {
+    pub url: String,
+    pub title: String,
 }
 
 fn path(saved: &SavedPages) -> PathBuf {
@@ -173,13 +205,32 @@ impl PackList {
 
     /// Ask for a page that has passed the check for secrets. Asking again starts over.
     pub(crate) fn add_later(&mut self, url: String) {
+        self.add(url, false);
+    }
+
+    /// Keep a page that did not open. One that someone asked for already stays as it is.
+    pub(crate) fn keep(&mut self, url: String) {
+        let is_asked_for = |page: &LaterPage| page.url == url && !page.is_kept;
+        if !self.later.iter().any(is_asked_for) {
+            self.see(&url);
+            self.add(url, true);
+        }
+    }
+
+    fn add(&mut self, url: String, is_kept: bool) {
         self.forget_later(&url);
         self.skipped.retain(|skipped| *skipped != url);
-        let len = self.later.len();
-        self.later.drain(..len.saturating_sub(MAX_LATER - 1));
+        let max = if is_kept { MAX_KEPT_LATER } else { MAX_LATER };
+        let alike = self.later.iter().filter(|page| page.is_kept == is_kept);
+        if alike.count() >= max {
+            // The oldest comes first.
+            let oldest = self.later.iter().position(|page| page.is_kept == is_kept);
+            oldest.map(|n| self.later.remove(n));
+        }
         self.later.push(LaterPage {
             url,
             problem: None,
+            is_kept,
             added_at: now(),
             tries: 0,
             next_try_at: 0,
@@ -188,6 +239,39 @@ impl PackList {
 
     pub(crate) fn forget_later(&mut self, url: &str) {
         self.later.retain(|page| page.url != url);
+    }
+
+    /// Forget kept pages that nobody wants any longer or that are gone. Returns whether there were any.
+    fn forget_old(&mut self, pages: &[SavedPage]) -> bool {
+        let before = self.later.len() + self.arrived.len();
+        let oldest = now().saturating_sub(LATER_FOR);
+        self.later
+            .retain(|page| !page.is_kept || page.added_at >= oldest);
+        self.arrived
+            .retain(|url| pages.iter().any(|page| page.url == *url));
+        self.later.len() + self.arrived.len() < before
+    }
+
+    /// Note that a kept page is here now. It is no news to someone who took it off the list meanwhile,
+    /// for example because it opened after all.
+    pub(crate) fn arrive(&mut self, url: String) {
+        if !self.later.iter().any(|page| page.url == url) {
+            return;
+        }
+        self.forget_later(&url);
+        self.see(&url);
+        let len = self.arrived.len();
+        self.arrived.drain(..len.saturating_sub(MAX_LATER - 1));
+        self.arrived.push(url);
+    }
+
+    /// Someone opened the page, so it is no longer news.
+    pub(crate) fn see(&mut self, url: &str) {
+        self.arrived.retain(|arrived| arrived != url);
+    }
+
+    pub(crate) fn see_all(&mut self) {
+        self.arrived.clear();
     }
 
     /// Note that a page did not load. It is tried again, unless `for_good`.
@@ -205,26 +289,32 @@ impl PackList {
         page.next_try_at = now + wait.min(LAST_RETRY);
     }
 
-    fn waiting(&self) -> impl Iterator<Item = &LaterPage> {
-        self.later.iter().filter(|page| page.problem.is_none())
+    /// The pages that may load on this network. `is_metered` is as in [`PackChoices::allow`].
+    fn waiting(&self, is_metered: Option<bool>) -> impl Iterator<Item = &LaterPage> {
+        self.later.iter().filter(move |page| {
+            page.problem.is_none() && self.choices.allow(page.kind(), is_metered)
+        })
     }
 
     /// The pages to try now.
-    pub(crate) fn due(&self) -> Vec<String> {
+    pub(crate) fn due(&self, is_metered: Option<bool>) -> Vec<(String, PageKind)> {
         let now = now();
         // A clock that was set back must not hold a page up for longer than the longest pause.
         let is_due = |page: &&LaterPage| {
             page.next_try_at <= now || page.next_try_at > now.saturating_add(LAST_RETRY)
         };
-        self.waiting()
+        self.waiting(is_metered)
             .filter(is_due)
-            .map(|p| p.url.clone())
+            .map(|page| (page.url.clone(), page.kind()))
             .collect()
     }
 
     /// Time until the next page is due, if any is waiting.
-    pub(crate) fn next_due(&self) -> Option<Duration> {
-        let next = self.waiting().map(|page| page.next_try_at).min()?;
+    pub(crate) fn next_due(&self, is_metered: Option<bool>) -> Option<Duration> {
+        let next = self
+            .waiting(is_metered)
+            .map(|page| page.next_try_at)
+            .min()?;
         Some(Duration::from_secs(
             next.saturating_sub(now()).min(LAST_RETRY),
         ))
@@ -296,8 +386,14 @@ pub enum PackChange {
     Choices(PackChoices),
     /// Load the page at this address once there is a connection.
     Later(String),
+    /// The page at this address did not open for lack of a connection. Load it once there is one.
+    Keep(String),
     /// No longer load it.
     ForgetLater(String),
+    /// Someone opened this kept page.
+    Seen(String),
+    /// Someone saw the list of kept pages.
+    AllSeen,
     /// Someone opened this address in the app's own browser.
     Visited(String),
     /// A page was picked, so its stories are wanted.
@@ -328,10 +424,22 @@ pub(crate) fn public_site(url: &Url) -> Option<String> {
 
 /// What the folder `saved` holds, and what SkyMux packs there.
 pub fn pack_status(saved: &SavedPages) -> io::Result<PackStatus> {
-    let list = PackList::read(saved);
+    let mut list = PackList::read(saved);
     let pages = saved.list()?;
+    if list.forget_old(&pages) {
+        PackList::change(saved, |list| list.forget_old(&pages))?;
+    }
     Ok(PackStatus {
         choices: list.choices,
+        arrived: list
+            .arrived
+            .iter()
+            .filter_map(|url| pages.iter().find(|page| page.url == *url))
+            .map(|page| ArrivedPage {
+                url: page.url.clone(),
+                title: page.title.clone(),
+            })
+            .collect(),
         later: list.later,
         packed_at: list.packed_at,
         problem: list.problem,
@@ -405,6 +513,77 @@ mod tests {
     }
 
     #[test]
+    fn addresses_of_kept_pages_leave_the_device() {
+        let saved = temp("old");
+        PackList::change(&saved, |list| {
+            list.keep("https://a.b/kept".to_string());
+            list.keep("https://a.b/gone".to_string());
+            list.arrive("https://a.b/gone".to_string());
+            list.add_later("https://a.b/asked".to_string());
+            for page in &mut list.later {
+                page.added_at -= LATER_FOR + 60;
+            }
+        })
+        .unwrap();
+        assert_eq!(pack_status(&saved).unwrap().later.len(), 1);
+        let file = fs::read_to_string(path(&saved)).unwrap();
+        assert!(file.contains("https://a.b/asked"), "{file}");
+        assert!(
+            !file.contains("a.b/kept") && !file.contains("gone"),
+            "{file}"
+        );
+        fs::remove_dir_all(saved.dir()).unwrap();
+    }
+
+    #[test]
+    fn kept_pages_take_no_place_of_one_that_someone_asked_for() {
+        let mut list = PackList::default();
+        list.add_later("https://a.b/asked".to_string());
+        for n in 0..=MAX_LATER {
+            list.keep(format!("https://a.b/{n}"));
+        }
+        assert_eq!(list.later.len(), MAX_KEPT_LATER + 1);
+        assert_eq!(list.later[0].url, "https://a.b/asked");
+        assert_eq!(list.later[1].url, "https://a.b/51");
+    }
+
+    #[test]
+    fn kept_pages_wait_for_free_data_and_are_news_until_seen() {
+        let mut list = PackList::default();
+        list.keep("https://a.b/kept".to_string());
+        list.add_later("https://a.b/asked".to_string());
+        list.keep("https://a.b/asked".to_string());
+        let due = |list: &PackList, is_metered| {
+            let due = list.due(is_metered).into_iter();
+            due.map(|(_, kind)| kind).collect::<Vec<_>>()
+        };
+        let both = [PageKind::Kept, PageKind::Later];
+        assert_eq!(due(&list, Some(false)), both);
+        for costs in [None, Some(true)] {
+            assert_eq!(due(&list, costs), [PageKind::Later], "{costs:?}");
+        }
+        list.forget_later("https://a.b/asked");
+        assert_eq!(
+            list.next_due(Some(true)),
+            None,
+            "would look again and again"
+        );
+        list.choose(PackChoices {
+            kept_on_mobile_data: true,
+            ..PackChoices::default()
+        });
+        assert_eq!(due(&list, Some(true)), [PageKind::Kept]);
+        assert_eq!(due(&list, None), []);
+
+        list.arrive("https://a.b/kept".to_string());
+        list.arrive("https://a.b/opened-meanwhile".to_string());
+        assert!(list.later.is_empty());
+        assert_eq!(list.arrived, ["https://a.b/kept"]);
+        list.keep("https://a.b/kept".to_string());
+        assert!(list.arrived.is_empty(), "wanted anew");
+    }
+
+    #[test]
     fn private_names_are_not_sites() {
         let site = |url: &str| public_site(&Url::parse(url).unwrap());
         for public in [
@@ -430,21 +609,21 @@ mod tests {
     #[test]
     fn a_page_for_later_waits_longer_after_each_failure() {
         let mut list = PackList::default();
-        assert_eq!(list.next_due(), None);
+        assert_eq!(list.next_due(None), None);
         list.add_later("https://a.b/".to_string());
         list.add_later("https://a.b/".to_string());
-        assert_eq!(list.due(), ["https://a.b/"]);
+        assert_eq!(list.due(None).len(), 1);
         let mut waits = Vec::new();
         for _ in 0..12 {
             list.note_failure("https://a.b/", "No answer".to_string(), false);
-            waits.push(list.next_due().unwrap().as_secs().div_ceil(10) * 10);
+            waits.push(list.next_due(None).unwrap().as_secs().div_ceil(10) * 10);
         }
         assert_eq!(waits[..3], [30, 60, 120]);
         assert_eq!(waits[11], 3600);
-        assert!(list.due().is_empty());
+        assert!(list.due(None).is_empty());
 
         list.note_failure("https://a.b/", "Only works in full".to_string(), true);
-        assert_eq!(list.next_due(), None);
+        assert_eq!(list.next_due(None), None);
         assert_eq!(list.later[0].problem.as_deref(), Some("Only works in full"));
     }
 

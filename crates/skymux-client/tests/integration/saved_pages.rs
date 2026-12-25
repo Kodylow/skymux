@@ -729,3 +729,50 @@ async fn a_phone_packs_sites_it_opens_often_and_never_against_its_choices() {
     assert_eq!(pack().await, PackReport::default());
     let _ = std::fs::remove_dir_all(tmp);
 }
+
+#[tokio::test]
+async fn a_kept_page_loads_by_the_rules_for_mobile_data_and_is_news() {
+    let (front, asked) = start_paper(2).await;
+    let (tmp, pool) = start_test_pool("pack-kept", loopback_egress_policy()).await;
+    let saved = SavedPages::new(tmp.join("pages")).unlisted();
+    let change = |json: String| {
+        let change: PackChange = serde_json::from_str(&json).unwrap();
+        change_pack_list(&saved, change)
+    };
+    let pack = |is_metered| {
+        let (agent, language) = ("Phone/1".to_string(), "en".to_string());
+        let loader = ExpressLoader::Relay;
+        pack_once(&pool, saved.clone(), loader, agent, language, is_metered)
+    };
+    // This test's site has no public name, so the app could not keep it.
+    assert!(change(format!(r#"{{"keep": "{front}"}}"#)).is_err());
+    change(r#"{"keep": "https://a.b/"}"#.to_string()).unwrap();
+    change(format!(r#"{{"later": "{front}later/1"}}"#)).unwrap();
+    let list = tmp.join("pages/pack.json");
+    let text = std::fs::read_to_string(&list).unwrap();
+    std::fs::write(&list, text.replace("https://a.b/", &front)).unwrap();
+
+    assert!(!wants_packing(&saved, true));
+    assert_eq!(pack(true).await.unwrap(), PackReport::default());
+    change(r#"{"choices": {"kept_on_mobile_data": true}}"#.to_string()).unwrap();
+    assert!(wants_packing(&saved, true));
+    assert_eq!(pack(true).await.unwrap().loaded, 1);
+    assert_eq!(*asked.lock().unwrap(), ["/"], "only the kept page");
+
+    let status = pack_status(&saved).unwrap();
+    assert_eq!(status.arrived.len(), 1);
+    assert_eq!(status.arrived[0].url, front);
+    assert_eq!(status.later.len(), 1);
+    assert_eq!(count(&saved, PageKind::Kept), 1);
+    assert!(saved
+        .copy(&front)
+        .unwrap()
+        .html
+        .contains("href=\"/page?url="));
+    change(format!(r#"{{"seen": "{front}"}}"#)).unwrap();
+    assert!(pack_status(&saved).unwrap().arrived.is_empty());
+
+    assert_eq!(pack(false).await.unwrap().loaded, 1);
+    assert_eq!(count(&saved, PageKind::Later), 1);
+    let _ = std::fs::remove_dir_all(tmp);
+}

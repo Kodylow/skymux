@@ -89,6 +89,8 @@ pub struct CarrierPool {
     pub(super) carriers_changed: Notify,
     /// Bumped to cut reconnect waits short.
     pub(super) redial: watch::Sender<u64>,
+    /// How many dials began, so that those that begin together take turns.
+    pub(super) dials: AtomicU32,
     /// Bumped when the device changes network, to abandon dials bound to the old one.
     pub(super) network_epoch: watch::Sender<u64>,
     /// Wakes the watchdog ahead of its next heartbeat.

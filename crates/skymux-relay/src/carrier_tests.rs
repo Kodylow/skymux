@@ -146,18 +146,23 @@ async fn edge_workers_respect_end_to_end_deadline_and_reclaim_on_carrier_disconn
         ..RelayConfig::default()
     });
     let (hi_tx, mut hi_rx) = mpsc::channel(4);
-    let big_req = EdgeRequest {
-        method: "POST".to_string(),
-        url: format!("http://{origin_addr}/stall"),
-        headers: vec![],
-        body: vec![b'Z'; 512 * 1024],
+    let big_request = |origin: std::net::SocketAddr| {
+        let request = EdgeRequest {
+            method: "POST".to_string(),
+            url: format!("http://{origin}/stall"),
+            headers: vec![],
+            body: vec![b'Z'; 512 * 1024],
+        };
+        Bytes::from(serde_json::to_vec(&request).unwrap())
     };
-    let payload = Bytes::from(serde_json::to_vec(&big_req).unwrap());
+    // An origin of its own, which never accepts. On a busy machine the other one could accept this
+    // connection only after the deadline, and count it as one of the next part's.
+    let stalled = TcpListener::bind("127.0.0.1:0").await.unwrap();
     tokio::time::timeout(
         Duration::from_secs(3),
         run_edge_request(
             1,
-            payload.clone(),
+            big_request(stalled.local_addr().unwrap()),
             OriginFetcher {
                 config: deadline_cfg,
                 dns_cache: dns.clone(),
@@ -175,7 +180,6 @@ async fn edge_workers_respect_end_to_end_deadline_and_reclaim_on_carrier_disconn
         timeout_body.starts_with("HTTP/1.1 504 "),
         "expected 504 timeout from stalled origin, got: {timeout_body}"
     );
-    held_sockets.lock().await.clear();
 
     // 2) Repeated disconnect/reconnect cycles must cancel & join Edge workers and close origin sockets.
     let cfg = Arc::new(RelayConfig {
@@ -190,6 +194,7 @@ async fn edge_workers_respect_end_to_end_deadline_and_reclaim_on_carrier_disconn
         ..RelayConfig::default()
     });
 
+    let payload = big_request(origin_addr);
     for round in 0..4u32 {
         let (mut client_io, server_io) = tokio::io::duplex(2 * 1024 * 1024);
         let carrier_task = tokio::spawn(handle_carrier(

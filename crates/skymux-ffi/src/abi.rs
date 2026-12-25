@@ -6,6 +6,7 @@ use crate::marshal::{
 use crate::pack;
 use crate::record;
 use crate::runtime;
+use anyhow::Context;
 use serde::Serialize;
 use skymux_client::{
     change_pack_list, is_page_saved, pack_status, receive_pages, remove_page, send_pages,
@@ -206,6 +207,26 @@ pub unsafe extern "C" fn skymux_saved_pages_json(dir: *const c_char) -> *mut c_c
             return std::ptr::null_mut();
         };
         json_answer("cannot read saved pages", SavedPages::new(dir).list())
+    })
+}
+
+/// Return the page at `url` from the folder `dir` as a newly allocated JSON object with its `html`
+/// (free with `skymux_free_string`), or NULL when it is not saved. Works without a running engine.
+///
+/// # Safety
+/// Both arguments must be NULL or valid, NUL-terminated C strings readable for the duration of
+/// this call.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_saved_page_json(
+    dir: *const c_char,
+    url: *const c_char,
+) -> *mut c_char {
+    ffi_guard("skymux_saved_page_json", std::ptr::null_mut(), || {
+        let (Some(dir), Some(url)) = (read_arg("dir", dir), read_arg("url", url)) else {
+            return std::ptr::null_mut();
+        };
+        let page = SavedPages::new(dir).copy(url);
+        json_answer("cannot open the page", page.context("it is not saved"))
     })
 }
 
@@ -611,7 +632,7 @@ pub extern "C" fn skymux_stop() {
 }
 
 /// Free a string returned by `skymux_status_json`, `skymux_diagnostics_json`,
-/// `skymux_run_ab_probe`, `skymux_saved_pages_json`, `skymux_receive_pages`, `skymux_pack_json`, `skymux_pack`, `skymux_record_wifi`, `skymux_fix`, or `skymux_last_error`.
+/// `skymux_run_ab_probe`, `skymux_saved_pages_json`, `skymux_saved_page_json`, `skymux_receive_pages`, `skymux_pack_json`, `skymux_pack`, `skymux_record_wifi`, `skymux_fix`, or `skymux_last_error`.
 ///
 /// # Safety
 /// `ptr` must be NULL or a pointer previously returned by this library

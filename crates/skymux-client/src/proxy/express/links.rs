@@ -81,7 +81,7 @@ fn names_action(part: &str) -> bool {
 }
 
 /// Whether opening `url` may do more than show a page, going by its words.
-fn is_action(url: &Url) -> bool {
+pub(crate) fn is_action(url: &Url) -> bool {
     // A site reads `%6Cike` as `like`. An `&` or a `+` in a path is only a character.
     let path = url.path().replace('&', "%26").replace('+', "%2B");
     let path = url::form_urlencoded::parse(path.as_bytes())

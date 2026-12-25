@@ -50,6 +50,7 @@ pub(super) struct Lane {
     pub(super) direct: VecDeque<Frame>,
     /// Counted frames the other end has not acknowledged, oldest first.
     pub(super) sent: VecDeque<Sent>,
+    opened: Instant,
     /// When the oldest of them counts as late. Every piece that goes out asks this of every
     /// carrier, so it is kept here rather than worked out each time.
     pub(super) late_at: Option<Instant>,
@@ -86,6 +87,7 @@ impl Lane {
             writing: false,
             direct: VecDeque::new(),
             sent: VecDeque::new(),
+            opened: now,
             late_at: None,
             silent_at: None,
             acked: 0,
@@ -164,6 +166,12 @@ impl Lane {
         let patience = self.patience();
         self.late_at = oldest.map(|at| at + patience);
         self.silent_at = oldest.map(|at| at + 2 * patience);
+    }
+
+    /// Whether it was opened after `other` stopped being heard from, so the link is back and `other`
+    /// has yet to notice. TCP waits up to twice as long for that as the link was gone.
+    pub(super) fn outlives(&self, other: &Self) -> bool {
+        other.stalled && other.network == self.network && other.last_sent < self.opened
     }
 
     /// Whether something arrived that belongs in the next report. Reports repeat what is not old,
