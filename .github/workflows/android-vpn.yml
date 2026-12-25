@@ -61,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false # Each part finds other faults.
       matrix:
-        part: [first-use, two-networks, changes]
+        part: [first-use, two-networks, changes, real-life]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

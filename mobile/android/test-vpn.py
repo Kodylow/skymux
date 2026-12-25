@@ -19,9 +19,11 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote
 
@@ -142,6 +144,47 @@ def no_vpn_is_left():
 
 def websites_blocked(blocked):
     subprocess.run(["sudo", "iptables", "-A" if blocked else "-D", *WEBSITES.split()], check=True)
+
+
+class SignInPage:
+    """Wi-Fi that answers every plain request with a sign-in page and refuses the rest, like a plane's."""
+
+    PORT = 8099
+    RULE = f"OUTPUT ! -o lo -p tcp --dport 80 -m owner --gid-owner emulated -j REDIRECT --to-ports {PORT}"
+
+    def __enter__(self):
+        class Page(BaseHTTPRequestHandler):
+            def do_GET(self):
+                is_page = self.path == "/welcome"
+                self.send_response(200 if is_page else 302)
+                body = b"<h1>Welcome aboard</h1>" if is_page else b""
+                if not is_page:
+                    self.send_header("Location", f"http://10.0.2.2:{SignInPage.PORT}/welcome")
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", self.PORT), Page)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.is_blocking = True
+        websites_blocked(True)
+        subprocess.run(["sudo", "iptables", "-t", "nat", "-A", *self.RULE.split()], check=True)
+        return self
+
+    def let_through(self):
+        if self.is_blocking:
+            self.is_blocking = False
+            subprocess.run(["sudo", "iptables", "-t", "nat", "-D", *self.RULE.split()], check=True)
+            websites_blocked(False)
+
+    def __exit__(self, *_):
+        self.let_through()
+        self.server.shutdown()
+        self.server.server_close()
 
 
 class Relay:
@@ -431,6 +474,137 @@ def apps_stay_online_after_a_crash(_):
     every_app_is_online(5)
 
 
+def vpn_is_up():
+    return bool(re.search(r"\btun\d", shell("ip -br addr")))
+
+
+def app_process():
+    return shell(f"pidof {APP}").strip()
+
+
+def signal_app(name):
+    # The app is built for debugging, so the shell may act as it.
+    print(f"    {name} {app_process()}: {shell(f'run-as {APP} kill -{name} {app_process()}').strip() or 'sent'}")
+
+
+def it_says_so_when_the_phone_is_offline(_):
+    try:
+        shell("svc wifi disable; svc data disable")
+        wait_for("it says No internet", 15, lambda: title() == "No internet")
+    finally:
+        shell("svc wifi enable; svc data enable")
+    wait_for("On", 60, lambda: (title() or "").startswith("On"))
+    every_app_is_online()
+
+
+def it_waits_for_the_airlines_sign_in(_):
+    try:
+        with SignInPage() as page:
+            shell("svc wifi disable; svc data disable")
+            time.sleep(3)
+            shell("svc wifi enable")
+            wait_for("SkyMux steps aside", 60, lambda: not vpn_is_up())
+            wait_for("it asks to sign in", 20, lambda: title() == "Sign in to the Wi\u2011Fi first")
+            screenshot("sign-in")
+            tap("state_action")
+            wait_for("the airline's page", 60, lambda: any("Welcome aboard" in (node.get("text") or "") for node in screen()))
+            page.let_through()
+            wait_for("a page loads after signing in", 20, loads)
+            # The person stays in the browser. Android itself looks again only after ten minutes.
+            wait_for("SkyMux is back on", 120, vpn_is_up)
+    finally:
+        shell("svc wifi enable; svc data enable")
+        open_app()
+    wait_for("On", 60, lambda: (title() or "").startswith("On"))
+
+
+def it_works_with_private_dns(_):
+    try:
+        shell("settings put global private_dns_specifier dns.google; settings put global private_dns_mode hostname")
+        time.sleep(5)
+        wait_for("an app that ignores the proxy", 30, loads)
+        wait_for("an app that uses the proxy", 30, lambda: loads(proxy=True))
+        # A new network, so that Android has to find the provider again.
+        shell("svc wifi disable")
+        time.sleep(3)
+        wait_for("the same on mobile data", 30, loads)
+    finally:
+        shell("settings put global private_dns_mode opportunistic; svc wifi enable")
+    time.sleep(5)
+    every_app_is_online()
+
+
+def saving_battery_or_data_stops_nothing(_):
+    try:
+        shell("svc wifi disable; cmd netpolicy set restrict-background true")
+        shell("cmd battery unplug; cmd power set-mode 1; input keyevent HOME")
+        time.sleep(10)
+        every_app_is_online()
+        shell("input keyevent SLEEP")
+        print("    " + shell("dumpsys deviceidle force-idle deep").strip())
+        time.sleep(10)
+        every_app_is_online()
+    finally:
+        shell("dumpsys deviceidle unforce; cmd power set-mode 0; cmd battery reset; svc wifi enable")
+        shell("cmd netpolicy set restrict-background false; input keyevent WAKEUP; wm dismiss-keyguard")
+        open_app()
+    every_app_is_online()
+
+
+def pages_load_at_once_after_sleeping(seconds):
+    """Android stops every program while the phone sleeps. An alarm then wakes it with the screen off."""
+
+    def check(_):
+        signal_app("STOP")
+        try:
+            time.sleep(seconds)
+        finally:
+            signal_app("CONT")
+        reply = load(seconds=20)
+        print(f"    first page: {reply}")
+        assert reply.status == "204" and float(reply.seconds) < 5, reply
+        every_app_is_online(5)
+
+    check.__name__ = f"pages_load_at_once_after_{seconds}_s_asleep"
+    return check
+
+
+def it_comes_back(what):
+    def is_back():
+        return app_process() and vpn_is_up()
+
+    wait_for("other apps are online", 20, loads)
+    wait_for(f"SkyMux is back after {what}", 90, is_back)
+    every_app_is_online()
+
+
+def it_comes_back_when_android_ends_it(_):
+    # What Android does when it needs the memory.
+    shell("input keyevent HOME")
+    signal_app("KILL")
+    wait_for("it is gone", 10, lambda: not vpn_is_up())
+    try:
+        it_comes_back("a kill")
+    finally:
+        print(shell("logcat -d -t 3000 | grep -iE 'dev.skymux' | grep -iE 'restart|died|crash|start' | tail -12"))
+        open_app()
+
+
+def it_comes_back_after_an_update(_):
+    shell("input keyevent HOME")
+    if not vpn_is_up():
+        open_app()
+        tap("main_switch")
+        wait_for("it is on", 40, vpn_is_up)
+        shell("input keyevent HOME")
+    print("    " + adb("install", "-r", str(SKYMUX.with_name("app-debug.apk")), timeout=180).strip())
+    try:
+        it_comes_back("an update")
+    finally:
+        print(shell("logcat -d -t 3000 | grep -iE 'dev.skymux' | grep -iE 'restart|died|crash|start' | tail -12"))
+        open_app()
+
+
 def turning_it_off_restores_the_network(_):
     tap("main_switch")
     wait_for("Off", 10, lambda: title() == "Off")
@@ -478,6 +652,19 @@ PARTS = {
         it_turns_on,
         boost_turns_on_from_a_link,
         mobile_data_helps_only_while_it_may,
+    ],
+    "real-life": [
+        the_phone_works_without_skymux,
+        it_turns_on,
+        it_says_so_when_the_phone_is_offline,
+        it_works_with_private_dns,
+        it_waits_for_the_airlines_sign_in,
+        boost_turns_on_from_a_link,
+        saving_battery_or_data_stops_nothing,
+        pages_load_at_once_after_sleeping(20),
+        pages_load_at_once_after_sleeping(100),
+        it_comes_back_when_android_ends_it,
+        it_comes_back_after_an_update,
     ],
     "changes": [
         the_phone_works_without_skymux,
