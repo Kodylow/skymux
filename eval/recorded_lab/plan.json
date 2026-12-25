@@ -28,27 +28,30 @@
  "sites_each": 4,
  "systems": [
   "plain",
-  "ideal",
-  "skymux",
-  "skymux/old",
-  "skymux/ext"
+  "skymux/base",
+  "skymux"
  ],
  "workers": 1,
- "budget": 2700,
+ "budget": 2400,
  "first": "https://example.com/",
- "read": 3,
+ "read": [
+  0,
+  2,
+  6
+ ],
  "runs": 4,
  "kinds": {
-  "plane-leo": 8,
-  "car-leo": 4,
-  "wifi-mobile-train": 14,
-  "car-mobile": 4,
-  "plane-geo": 2
+  "wifi-mobile-train": 16,
+  "car-mobile": 5,
+  "plane-leo": 5,
+  "car-leo": 3,
+  "plane-geo": 5
  },
  "dwell": [
   365,
   365,
   150,
   800
- ]
+ ],
+ "early": "1"
 }

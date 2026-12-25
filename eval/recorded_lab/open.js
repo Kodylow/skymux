@@ -24,7 +24,7 @@ const E="(()=>{const n=performance.getEntriesByType('navigation')[0],f=performan
  await s.send('Network.enable');await s.send('Page.enable');
  await s.send('Page.addScriptToEvaluateOnNewDocument',{source:"window.__l=0;new PerformanceObserver(l=>{for(const e of l.getEntries())window.__l=e.startTime}).observe({type:'largest-contentful-paint',buffered:true})"});
  const t0=Date.now();s.send('Page.navigate',{url});let m,done=0;const end=t0+ +to*1000;
- while(Date.now()<end){await sl(100);const v=await s.ev(E);m=v||m;if(m&&m.o>=t0-50&&m.load>0&&m.fcp){done=done||Date.now();if(Date.now()-done>1500)break}}
+ while(Date.now()<end){await sl(100);const v=await s.ev(E);m=v||m;if(m&&m.o>=t0-50&&(m.load>0||process.env.EARLY)&&m.fcp){done=done||Date.now();if(Date.now()-done>1500)break}}
  if(!m||m.o<t0-50)m=null;
  const at=x=>m&&x?Math.round(m.o+x-t0):null;
  const out=m?{first:at(m.first),html:at(m.html),fcp:at(m.fcp),lcp:at(m.lcp),load:at(m.load),status,title:m.title,text:m.text,reqs}:{};
@@ -46,7 +46,7 @@ const E="(()=>{const n=performance.getEntriesByType('navigation')[0],f=performan
    setTimeout(()=>{e('pointerover',-1);setTimeout(()=>e('pointerdown',0),${D}-80);setTimeout(()=>a.click(),${D})},300);
    return{t:Date.now()+300+${D},o:performance.timeOrigin,href:a.href,n:L.length,safe:!!safe,target:a.target,guess:guess.indexOf(a.href.split('#')[0])}})()`);
   if(go){out.click={href:go.href,links:go.n,safe:go.safe,target:go.target,guess:go.guess};await sl(Math.max(0,go.t+30-Date.now()));
-   let k;while(Date.now()<go.t+40000){await sl(80);const v=await once(E);if(v&&v.o!=go.o&&v.fcp){k=v;if(v.load>0||Date.now()>go.t+15000)break}else if(v&&v.o==go.o&&v.url.split('#')[0]==go.href.split('#')[0]){out.click.swaps=true;break}}
+   let k;while(Date.now()<go.t+40000){await sl(80);const v=await once(E);if(v&&v.o!=go.o&&v.fcp){k=v;if(v.load>0||process.env.EARLY||Date.now()>go.t+15000)break}else if(v&&v.o==go.o&&v.url.split('#')[0]==go.href.split('#')[0]){out.click.swaps=true;break}}
    if(k){const s=k.act?k.o+k.act:0,at=x=>Math.max(0,Math.round(Math.max(k.o+x,s)-go.t));Object.assign(out.click,{ahead:!!k.act,first:at(k.first),fcp:at(k.fcp),lcp:k.lcp?at(k.lcp):null,load:k.load?at(k.load):null,how:k.how})}}
  }
  console.log(JSON.stringify(out));
