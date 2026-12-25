@@ -32,7 +32,7 @@ use tracing::warn;
 /// Leaves out what only the package's page needs.
 const SHORT_LIST: &str = "application/vnd.npm.install-v1+json";
 /// Installs to work out at once, for everyone and for one person.
-const PARALLEL: usize = 8;
+const PARALLEL: usize = 4;
 const PARALLEL_PER_PERSON: usize = 2;
 /// Requests of one person that wait for their turn. They stay packed until then.
 const WAITING_PER_PERSON: usize = 6;
@@ -42,9 +42,10 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(20);
 /// Lists that one install loads at once. The relay keeps 16 idle connections to a website.
 const LOADS: usize = 16;
 /// And for everyone. A list stays in memory as it came until its turn to be unpacked.
-const ALL_LOADS: usize = 32;
-const MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
-const MAX_UNPACKED_BYTES: u64 = 96 * 1024 * 1024;
+const ALL_LOADS: usize = 40;
+/// The longest list among 2,374 popular packages has 6 MB, and 38 MB unpacked.
+const MAX_LIST_BYTES: usize = 10 * 1024 * 1024;
+const MAX_UNPACKED_BYTES: u64 = 80 * 1024 * 1024;
 /// What the lists of one search may add up to, unpacked.
 const MAX_READ_BYTES: usize = 2 * 1024 * 1024 * 1024;
 /// How old a list may be. The registry itself lets others keep one for as long.

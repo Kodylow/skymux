@@ -12,7 +12,7 @@ use std::mem::size_of;
 use std::sync::Arc;
 
 /// Most memory for one list.
-const MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_BYTES: usize = 16 * 1024 * 1024;
 /// Longest name or range. Longer ones are left out, and npm looks after them itself.
 const MAX_TEXT_BYTES: usize = 1024;
 /// Most entries in one table of a release, such as its dependencies.
@@ -405,13 +405,16 @@ impl PackageList {
             }
         }
         // In npm's order of preference. The rest are here in case it decides differently.
-        let (mut highest, mut best, mut supported) = (None, None, None);
+        let (mut highest, mut best, mut supported, mut current) = (None, None, None, None);
         for (i, r) in self.releases.iter().enumerate() {
             effort.spend(range.size())?;
             if !range.holds(&r.version, false) {
                 continue;
             }
             highest.get_or_insert(i);
+            if !r.is_deprecated {
+                current.get_or_insert(i);
+            }
             if supports(r, effort)? {
                 supported.get_or_insert(i);
                 if !r.is_deprecated {
@@ -421,7 +424,7 @@ impl PackageList {
             }
         }
         let mut chosen: Vec<_> = highest.into_iter().collect();
-        for place in [best, supported].into_iter().flatten() {
+        for place in [best, supported.or(current)].into_iter().flatten() {
             if !chosen.contains(&place) {
                 chosen.push(place);
             }
@@ -458,6 +461,7 @@ mod tests {
                 "1.0.0": {}, "1.1.0": {"engines": ["node >= 4"]},
                 "1.2.0": {"deprecated": "broken"}, "1.3.0": {"engines": {"node": ">=30"}},
                 "2.0.0": {"dependencies": {"a": "^1", "bad": 3}}, "2.1.0": {"deprecated": false},
+                "3.0.0": {"engines": {"node": "99"}}, "3.1.0": {"engines": {"node": "99"}, "deprecated": "x"},
                 "2.2.0": {"peerDependencies": {"b": "1", "c": "2"},
                           "peerDependenciesMeta": {"c": {"optional": true}}},
                 "3.0.0-rc.1": {}, "nonsense": 7}}"#,
@@ -468,9 +472,11 @@ mod tests {
         assert_eq!(names(&list, ""), "2.1.0");
         assert_eq!(names(&list, "next"), "3.0.0-rc.1");
         assert_eq!(names(&list, "2.0.0"), "2.0.0");
-        assert_eq!(names(&list, ">2.1"), "2.2.0");
+        assert_eq!(names(&list, ">2.1 <3"), "2.2.0");
         // 1.3.0 wants a later Node.js and 1.2.0 is deprecated.
         assert_eq!(names(&list, "^1"), "1.3.0 1.1.0 1.2.0");
+        // None supports this Node.js, and npm avoids the deprecated one.
+        assert_eq!(names(&list, "^3"), "3.1.0 3.0.0");
         assert_eq!(names(&list, "^9"), "");
         assert_eq!(names(&list, "git://x"), "");
         let pairs = |list: &Dependencies| format!("{list:?}");
