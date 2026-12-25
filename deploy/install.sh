@@ -29,15 +29,17 @@
 # downloading it.
 #
 # What it changes: installs Docker if it's missing, loads Linux's BBR module now and at every
-# start, and runs one container named skymux-relay with one volume of the same name. To undo:
+# start, runs one container named skymux-relay with one volume of the same name, and adds the
+# command skymux, which runs commands such as `skymux pair` in that container. To undo:
 #
 #   sudo docker rm -f skymux-relay && sudo docker volume rm skymux-relay
-#   sudo rm /etc/modules-load.d/skymux-relay.conf
+#   sudo rm /etc/modules-load.d/skymux-relay.conf /usr/local/bin/skymux
 set -eu
 
 NAME=skymux-relay
 OLD=skymux-relay-previous
 BBR_CONF=/etc/modules-load.d/skymux-relay.conf
+COMMAND=/usr/local/bin/skymux
 WAIT_SECONDS=${SKYMUX_WAIT_SECONDS:-120}
 
 say() { printf '%s\n' "$*"; }
@@ -76,6 +78,31 @@ turn_on_bbr() {
         say "This server can't use BBR, so downloads will be slower when the plane's link drops data."
         say "See https://github.com/Kodylow/skymux/blob/main/deploy/README.md#speed"
     fi
+}
+
+# The apps tell people to run `skymux pair` on their server. A SkyMux that is already there stays.
+add_command() {
+    PAIR="sudo docker exec $NAME pair"
+    [ -w "${COMMAND%/*}" ] || return 0
+    if command -v skymux >/dev/null 2>&1 && ! grep -qs "docker exec $NAME" "$COMMAND"; then return 0; fi
+    cat >"$COMMAND" <<EOF
+#!/bin/sh
+# Runs a command in the SkyMux relay on this server, such as: skymux pair
+case \${1:-} in
+'' | -*)
+    echo "skymux pair makes a code for another device."
+    echo "More: https://github.com/Kodylow/skymux/blob/main/deploy/README.md"
+    exit ;;
+esac
+[ -w /var/run/docker.sock ] || exec sudo "\$0" "\$@"
+if [ "\$(docker container inspect -f '{{.State.Running}}' $NAME 2>/dev/null)" = false ]; then
+    echo "The relay is stopped. Start it: sudo docker start $NAME" >&2
+    exit 1
+fi
+exec docker exec $NAME "\$@"
+EOF
+    chmod 755 "$COMMAND"
+    PAIR="skymux pair"
 }
 
 is_public_ipv4() {
@@ -184,7 +211,7 @@ The relay is running, but $ADDRESS isn't working over HTTPS yet.
 Usually ports 80 and 443 are closed. Open both for incoming TCP in your cloud provider's firewall.
 With a domain name, check that it points to this server. Then run this again.
 EOF
-    reason=$(docker logs "$NAME" 2>&1 | sed -n 's/.*"error":"\([^"]*\)".*/\1/p' | tail -n 1)
+    reason=$(docker logs "$NAME" 2>&1 | sed -n 's/\\"/'"'"'/g; s/.*"error":"\([^"]*\)".*/\1/p' | tail -n 1)
     [ -n "$reason" ] || reason=$(docker exec "$NAME" healthy 2>&1 || true)
     [ -z "$reason" ] || printf '\nLast error: %s\n' "$reason"
 }
@@ -249,6 +276,7 @@ main() {
         [ "$(label dev.skymux.second-port)" = "$SECOND_PORT" ] &&
         docker exec "$NAME" healthy >/dev/null 2>&1; then
         say "The relay is up to date"
+        add_command
         exec docker exec "$NAME" pair
     fi
 
@@ -261,7 +289,7 @@ main() {
         docker rename "$NAME" "$OLD"
     fi
 
-    say "Starting the relay at $ADDRESS"
+    say "Starting the relay at $ADDRESS and getting its HTTPS certificate, which can take 2 minutes"
     problem=
     if ! error=$(start); then
         problem=$(why_not_started "$error")
@@ -289,8 +317,11 @@ The relay from before this run has been put back."
         say "This relay now works together with the one at $JOIN. Devices paired with either use both."
         return
     fi
+    add_command
     docker exec "$NAME" pair
-    say "  To pair another device: sudo docker exec $NAME pair"
+    say "  To pair another device: $PAIR"
+    # The certificate may have come through port 80, so 443 can still be closed.
+    say "  If a device can't connect, open port 443 for incoming TCP in your cloud provider's firewall."
 }
 
 main "$@"

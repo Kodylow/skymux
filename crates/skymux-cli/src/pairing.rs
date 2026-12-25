@@ -136,7 +136,8 @@ async fn print_code(relay: Option<&str>, address: Option<&str>, auth_token: &str
     let public = public.authority();
     let link = format!("skymux://pair?relay={public}&code={digits}");
     println!("  Link   {link}");
-    println!("\nPhone: scan this, or enter the code in the SkyMux app.\n");
+    println!("\nPhone or Mac: install SkyMux from https://skymux.replit.app, then scan this with the camera.");
+    println!("Or in the app, choose Get Boost, then Use your own server, and enter {public} and the code.\n");
     println!("{}", qr_square(&link)?);
     println!("\nLaptop: skymux connect {code} --relay https://{public}");
     Ok(())
