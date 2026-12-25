@@ -232,6 +232,8 @@ class Relay:
 
 
 def the_phone_works_without_skymux(_):
+    # An emulator says it has started before it is online.
+    wait_for("the phone is online", 60, loads)
     no_vpn_is_left()
     assert ask_stun() > 0, "this network carries no UDP, so calls can't be checked"
 
