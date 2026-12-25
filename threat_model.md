@@ -473,7 +473,9 @@ that reason, and uses no code from the rest of SkyMux.
 Express pages cost the relay more than tunnels do. Each has 20 seconds
 to load its text. Its pictures then go at the pace of the reader's link, for up to five minutes.
 Each is limited to 4 MiB per file and 4 MiB sent, at most 32 are held at once, and page work uses at
-most one thread per core. A browser that runs scripts may use 512 MB. One
+most one thread per core. Of all those pages, at most 48 pictures wait in memory for a core, 16 for one
+person, as they came from the website. A picture is unpacked, to at most 8 MiB, only on the core that
+shrinks it. A browser that runs scripts may use 512 MB. One
 runs per 512 MB of memory, behind the relay in priority, and is the first thing the kernel ends
 when memory runs out. The relay holds at most 64 MiB of answers for each, and one larger
 file of up to 16 MiB for all of them together. On a small relay one

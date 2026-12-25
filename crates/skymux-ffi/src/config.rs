@@ -69,6 +69,14 @@ pub(crate) struct TunOptions {
     pub(crate) dns_servers: Vec<IpAddr>,
 }
 
+/// Where DNS servers listen.
+const DNS_PORT: u16 = 53;
+
+pub(crate) fn dns_servers(addresses: Vec<IpAddr>) -> Vec<SocketAddr> {
+    let at = |ip| SocketAddr::new(ip, DNS_PORT);
+    addresses.into_iter().map(at).collect()
+}
+
 pub(crate) fn parse_tun_options(json: &str) -> anyhow::Result<TunOptions> {
     let options: TunOptions = serde_json::from_str(json)?;
     if !(576..=65_535).contains(&options.mtu) {
