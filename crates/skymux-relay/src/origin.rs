@@ -5,6 +5,7 @@ use anyhow::{anyhow, bail, Result};
 use rustls::ClientConfig;
 use rustls_pki_types::ServerName;
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -248,11 +249,23 @@ async fn connect(way: Way<'_>) -> Result<(Box<dyn Io>, Option<SocketAddr>)> {
 /// Connect to the first address that answers, starting them a short delay apart so that one dead
 /// address (typically IPv6 on an IPv4-only network) does not stall the request.
 pub(crate) async fn connect_first(addrs: &[SocketAddr]) -> Result<(TcpStream, SocketAddr)> {
+    connect_first_by(addrs, TcpStream::connect).await
+}
+
+/// The same with `connect` for each address.
+pub(crate) async fn connect_first_by<F>(
+    addrs: &[SocketAddr],
+    connect: impl Fn(SocketAddr) -> F,
+) -> Result<(TcpStream, SocketAddr)>
+where
+    F: Future<Output = std::io::Result<TcpStream>> + Send + 'static,
+{
     let mut remaining = addrs.iter().copied().take(MAX_ADDRS_TRIED);
     let mut attempts = JoinSet::new();
     loop {
         if let Some(addr) = remaining.next() {
-            attempts.spawn(async move { TcpStream::connect(addr).await.map(|s| (s, addr)) });
+            let connecting = connect(addr);
+            attempts.spawn(async move { connecting.await.map(|s| (s, addr)) });
         }
         tokio::select! {
             done = attempts.join_next() => match done {

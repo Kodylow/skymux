@@ -471,6 +471,13 @@ impl SendHalf {
         }
     }
 
+    /// How many bytes to write now, so that no more than needed waits for a carrier.
+    pub fn room(&self) -> usize {
+        let st = self.outbox.lock();
+        let waiting = st.streams.get(self.key).map_or(0, |s| s.queue.len());
+        st.max_queued().saturating_sub(waiting)
+    }
+
     /// Waits until at most `left` bytes of the stream have not been sent, or it is over. For a sender
     /// that decides as late as it can what goes next.
     pub async fn nearly_sent(&self, left: usize) {

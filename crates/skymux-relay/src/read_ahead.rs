@@ -5,20 +5,30 @@
 //! not sent yet. The relay is close to the site, so the kernel would accept megabytes that then wait
 //! here for a slow link, in the order they came. A small receive buffer leaves them with the site.
 
+use std::io;
+use std::net::SocketAddr;
 use std::time::Duration;
 
-use skymux_net::{min_round_trip, set_receive_buffer, ReceiveBuffer};
+use skymux_net::{connect_holding_back, min_round_trip, set_receive_buffer, ReceiveBuffer};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 
-/// The size to begin with, enough for 25 Mbps from a site 20 ms away.
-const FIRST: usize = 64 * 1024;
+/// The size to begin with is enough for 25 Mbps, in bytes a second here, and stays within these. Less
+/// would make a page from a site far away start slowly.
+const FIRST_SPEED: f64 = 3_200_000.0;
+const LEAST: usize = 16 * 1024;
+const MOST_FIRST: usize = 256 * 1024;
 /// A round needs this much to say something. The site may have had no more to send.
 const TELLING: usize = 32 * 1024;
 /// From here on the kernel decides, as it does without this module.
 const MOST: usize = 4 * 1024 * 1024;
 /// How long to watch before changing the size, at least. A burst into an empty link is over by then.
 const ROUND: Duration = Duration::from_millis(100);
+
+/// Connects to a site for a [`ReadAhead`]. The size can't be small unless it was from the start.
+pub(crate) async fn connect(site: SocketAddr) -> io::Result<TcpStream> {
+    connect_holding_back(site, LEAST).await
+}
 
 /// Sizes the receive buffer of one connection to a site to twice what the link takes in one round
 /// trip to that site. It never gets smaller: the site may already have sent what the old size allowed, and
@@ -33,13 +43,14 @@ pub(crate) struct ReadAhead {
 
 impl ReadAhead {
     pub(crate) fn new(target: &TcpStream) -> Self {
+        let round_trip = min_round_trip(target);
         let mut this = Self {
             size: 0,
-            round_trip: min_round_trip(target),
+            round_trip,
             round_start: Instant::now(),
             round_bytes: 0,
         };
-        this.resize(target, FIRST);
+        this.resize(target, first_size(round_trip.unwrap_or_default()));
         this
     }
 
@@ -81,6 +92,12 @@ impl ReadAhead {
     }
 }
 
+fn first_size(round_trip: Duration) -> usize {
+    ((FIRST_SPEED * round_trip.as_secs_f64()) as usize)
+        .next_power_of_two()
+        .clamp(LEAST, MOST_FIRST)
+}
+
 /// The size to use after one of `size` let this much through per round trip. A power of two, so that
 /// small changes in speed change nothing. Never less than before.
 fn size_for(per_round_trip: f64, size: usize) -> usize {
@@ -95,6 +112,15 @@ fn size_for(per_round_trip: f64, size: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FIRST: usize = 64 * 1024;
+
+    #[test]
+    fn a_site_far_away_may_send_more_from_the_start() {
+        let first = |ms| first_size(Duration::from_millis(ms));
+        assert_eq!([first(0), first(2), first(20)], [LEAST, LEAST, FIRST]);
+        assert_eq!([first(80), first(900)], [MOST_FIRST, MOST_FIRST]);
+    }
 
     #[test]
     fn size_follows_what_the_link_takes_per_round_trip() {
@@ -119,9 +145,7 @@ mod tests {
     #[tokio::test]
     async fn site_keeps_what_nobody_reads_yet() {
         let site = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let target = TcpStream::connect(site.local_addr().unwrap())
-            .await
-            .unwrap();
+        let target = connect(site.local_addr().unwrap()).await.unwrap();
         let (sender, _) = site.accept().await.unwrap();
         let ahead = ReadAhead::new(&target);
         if ahead.round_trip.is_none() {
@@ -138,6 +162,6 @@ mod tests {
         }
         let mut buf = vec![0; 8 * 1024 * 1024];
         let waiting = target.peek(&mut buf).await.unwrap();
-        assert!(waiting <= 2 * FIRST, "{waiting} bytes waited in the relay");
+        assert!(waiting <= 3 * LEAST, "{waiting} bytes waited in the relay");
     }
 }

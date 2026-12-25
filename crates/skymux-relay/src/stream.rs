@@ -2,9 +2,9 @@ use crate::config::RelayConfig;
 use crate::detour::{self, Detours, Exit};
 use crate::dns::DnsCache;
 use crate::edge::check_allowed_addrs;
-use crate::origin::connect_first;
+use crate::origin::connect_first_by;
 use crate::owner::Owner;
-use crate::read_ahead::ReadAhead;
+use crate::read_ahead::{self, ReadAhead};
 use crate::room::Place;
 use crate::savings::{Savings, SAVE_EVERY};
 use crate::session::{RelayStream, Session};
@@ -168,7 +168,10 @@ pub(crate) async fn run_target_stream(
             }
             let chunk = match savings.take() {
                 Some(saved) => saved,
-                None => read_chunk(t_rd.as_ref(), &mut read_len).await,
+                None => {
+                    read_len = read_len.min(stream.send.room().max(MIN_READ_LEN));
+                    read_chunk(t_rd.as_ref(), &mut read_len).await
+                }
             };
             match chunk {
                 Ok(chunk) if chunk.is_empty() => {
@@ -231,7 +234,8 @@ async fn connect_target(
 
 /// Connects to whichever of `addrs` answers first, with a head start for the earlier ones.
 async fn dial(addrs: &[SocketAddr]) -> Option<TcpStream> {
-    let (target, _) = tokio::time::timeout(Duration::from_secs(8), connect_first(addrs))
+    let connecting = connect_first_by(addrs, read_ahead::connect);
+    let (target, _) = tokio::time::timeout(Duration::from_secs(8), connecting)
         .await
         .ok()?
         .ok()?;

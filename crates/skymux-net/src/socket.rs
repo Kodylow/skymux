@@ -21,6 +21,22 @@ pub async fn connect(addr: SocketAddr, packets: PacketSize) -> io::Result<TcpStr
     new_socket(addr, packets)?.connect(addr).await
 }
 
+/// Connects to `addr`, which may send only `receive` bytes ahead of what is read. Use
+/// [`set_receive_buffer`] to allow more. Less than what the other end was told while connecting would
+/// make the kernel throw data away, so that is too late for a small size.
+pub async fn connect_holding_back(addr: SocketAddr, receive: usize) -> io::Result<TcpStream> {
+    let socket = new_socket(addr, PacketSize::Full)?;
+    // The lock would also limit the window for good, so it is on only once connected.
+    #[cfg(target_os = "linux")]
+    if lock_receive_buffer(&socket, false) {
+        let _ = socket.set_recv_buffer_size(receive as u32);
+        lock_receive_buffer(&socket, false);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = receive;
+    socket.connect(addr).await
+}
+
 pub(crate) fn new_socket(addr: SocketAddr, packets: PacketSize) -> io::Result<TcpSocket> {
     let socket = if addr.is_ipv4() {
         TcpSocket::new_v4()?
@@ -268,32 +284,17 @@ pub enum ReceiveBuffer {
 pub fn set_receive_buffer(stream: &TcpStream, wanted: ReceiveBuffer) -> bool {
     #[cfg(target_os = "linux")]
     {
-        use std::os::fd::AsRawFd;
-        let set_lock = |locked: bool| {
-            let value = if locked { SOCK_RCVBUF_LOCK } else { 0 };
-            // SAFETY: the descriptor is open while `stream` is borrowed, and the option reads one int.
-            let rc = unsafe {
-                libc::setsockopt(
-                    stream.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    SO_BUF_LOCK,
-                    (&raw const value).cast(),
-                    std::mem::size_of_val(&value) as libc::socklen_t,
-                )
-            };
-            rc == 0
-        };
         match wanted {
-            ReceiveBuffer::Automatic => set_lock(false),
+            ReceiveBuffer::Automatic => lock_receive_buffer(stream, false),
             ReceiveBuffer::Bytes(size) => {
                 // The kernel quietly caps the size at its own limit, 208 KiB unless changed. Let it
                 // decide then, because a fast link would need more.
                 let socket = socket2::SockRef::from(stream);
-                let set = set_lock(true)
+                let set = lock_receive_buffer(stream, true)
                     && socket.set_recv_buffer_size(size).is_ok()
                     && socket.recv_buffer_size().is_ok_and(|got| got >= size)
                     && unclamp(stream);
-                set || set_lock(false)
+                set || lock_receive_buffer(stream, false)
             }
         }
     }
@@ -302,6 +303,23 @@ pub fn set_receive_buffer(stream: &TcpStream, wanted: ReceiveBuffer) -> bool {
         let _ = (stream, wanted);
         false
     }
+}
+
+/// Whether the kernel leaves the size of the buffer alone. Returns false where it can't be told to.
+#[cfg(target_os = "linux")]
+fn lock_receive_buffer(socket: &impl std::os::fd::AsRawFd, locked: bool) -> bool {
+    let value = if locked { SOCK_RCVBUF_LOCK } else { 0 };
+    // SAFETY: the descriptor is open while `socket` is borrowed, and the option reads one int.
+    let rc = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            SO_BUF_LOCK,
+            (&raw const value).cast(),
+            std::mem::size_of_val(&value) as libc::socklen_t,
+        )
+    };
+    rc == 0
 }
 
 /// The kernel remembers the largest window its first buffer allowed. Without this, a larger buffer
