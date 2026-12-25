@@ -118,7 +118,7 @@ pub(crate) async fn run_target_stream(
     }
     stream.control(Frame::new(FrameType::OpenOk, stream.id, Bytes::new()));
     let (t_rd, mut t_wr) = target.split();
-    let mut ahead = ReadAhead::new(t_rd.as_ref());
+    let mut ahead = ReadAhead::new(t_rd.as_ref(), stream.send.link_speed());
 
     // A sister relay's session carries many people. One who keeps asking would hold up the others.
     let is_shared = matches!(detours, Detours::OnlyNearby);
@@ -164,11 +164,7 @@ pub(crate) async fn run_target_stream(
         loop {
             // Reading only with room in the window leaves the excess with the origin, not in our
             // memory.
-            let asked = tokio::time::Instant::now();
             let ready = tokio::time::timeout(SAVE_EVERY, stream.send.ready()).await;
-            if asked.elapsed().as_micros() > 500 {
-                ahead.link_is_full();
-            }
             if ready.is_err() {
                 if session.is_away() && savings.make_room() {
                     read_len = MAX_CHUNK_LEN;
@@ -195,7 +191,7 @@ pub(crate) async fn run_target_stream(
                     break;
                 }
                 Ok(chunk) => {
-                    ahead.read(t_rd.as_ref(), chunk.len());
+                    ahead.read(t_rd.as_ref(), chunk.len(), || stream.send.link_speed());
                     skymux_proto::trace::note(format_args!("R {} {}", stream.id, chunk.len()));
                     if stream.send.write(chunk).is_err() {
                         break;

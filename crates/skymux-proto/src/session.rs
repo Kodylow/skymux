@@ -497,6 +497,12 @@ impl SendHalf {
         stream.map_or(0, |s| st.max_queued(s).saturating_sub(s.queue.len()))
     }
 
+    /// Bytes per second that the link to the other end carries, as far as that is known. `None` while
+    /// there are two, because nobody knows which one a stream will use.
+    pub fn link_speed(&self) -> Option<f64> {
+        self.outbox.lock().link_speed()
+    }
+
     /// Waits until at most `left` bytes of the stream have not been sent, or it is over. For a sender
     /// that decides as late as it can what goes next.
     pub async fn nearly_sent(&self, left: usize) {

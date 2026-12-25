@@ -29,7 +29,8 @@
  "systems": [
   "plain",
   "skymux/far",
-  "skymux/aside"
+  "skymux/aside",
+  "skymux/l"
  ],
  "workers": 2,
  "budget": 2400,
@@ -71,12 +72,18 @@
  ],
  "detour": {
   "far": 25,
-  "aside": 25
+  "aside": 25,
+  "l": 25
  },
- "env": {},
+ "env": {
+  "l": {
+   "SKV": "l"
+  }
+ },
  "carriers": {},
  "exe": {},
  "args": {
-  "far": "--always-relay"
+  "far": "--always-relay",
+  "l": "--always-relay"
  }
 }
