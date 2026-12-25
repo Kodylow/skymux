@@ -110,6 +110,8 @@ impl Engine {
             Mode::Relay(pool) => Some(ExpressRoute::start(&mut servers, pool, cfg.express_loader)?),
             Mode::Direct(_) => None,
         };
+        // Only a phone keeps its list off the local page, and there the app has to say what data costs.
+        let is_computer = cfg.saved_pages.as_ref().is_some_and(SavedPages::is_listed);
         let pages = LocalPages {
             route: express_route,
             questions: cfg.saved_pages.clone().map(|saved| {
@@ -121,13 +123,11 @@ impl Engine {
             }),
             saved: cfg.saved_pages,
             recent: RecentPages::default(),
-            next: NextPages::default(),
+            next: NextPages::new(is_computer),
             pictures: Arc::default(),
             videos: Arc::default(),
             list_changed: Arc::new(Notify::new()),
         };
-        // Only a phone keeps its list off the local page, and there the app has to say what data costs.
-        let is_computer = pages.saved.as_ref().is_some_and(SavedPages::is_listed);
         let (is_metered, _) = watch::channel(is_computer.then_some(false));
         if let (Mode::Relay(pool), Some(packer)) = (&mode, packer(&pages, &is_metered)) {
             let changed = pages.list_changed.clone();
@@ -274,6 +274,12 @@ impl Engine {
     pub fn set_metered(&self, is_metered: bool) {
         self.is_metered.send_replace(Some(is_metered));
         self.pack_list_changed();
+    }
+
+    /// Start or stop loading the pages that an open Express page links to. For phones, where it is
+    /// off until this is called. Computers read the choice themselves.
+    pub fn load_next_pages(&self, on: bool) {
+        self.pages.next.switch(on);
     }
 
     /// Start or stop looking names up at the public server that Direct Mode was given, if any.

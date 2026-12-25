@@ -14,9 +14,7 @@ reads the screen.
 """
 
 import json
-import os
 import re
-import select
 import shlex
 import subprocess
 import sys
@@ -27,25 +25,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
-APP = "dev.skymux"
+from phone import APP, HELPERS, Screen, adb, full_id, install_helpers, shell
+
 PAGE = "https://www.google.com/generate_204"
 RELAY_PORT = 8444
-HELPERS = "/data/local/tmp/helpers.jar"
 SKYMUX = Path(sys.argv[1]).resolve()
 SHOTS = Path(sys.argv[2])
 PART = sys.argv[3]
 WEBSITES = "OUTPUT ! -o lo -p tcp --dport 443 -m owner --gid-owner emulated -j REJECT --reject-with tcp-reset"
-
-
-def adb(*args, timeout=60):
-    done = subprocess.run(["adb", *args], capture_output=True, timeout=timeout, check=False)
-    if done.stderr.strip():
-        print(f"    {args[-1][:60]}: {done.stderr.decode(errors='replace').strip()[:300]}")
-    return done.stdout.decode(errors="replace")
-
-
-def shell(command, timeout=60):
-    return adb("shell", command, timeout=timeout)
 
 
 def wait_for(what, seconds, check):
@@ -65,47 +52,11 @@ def wait_for(what, seconds, check):
 # --- The screen ---
 
 
-class Screen:
-    """Screen.java on the phone, which answers every line."""
-
-    def __init__(self):
-        self.process = None
-
-    def ask(self, line=""):
-        for _ in range(3):
-            if self.process is None or self.process.poll() is not None:
-                command = f"CLASSPATH={HELPERS} app_process / Screen"
-                self.process = subprocess.Popen(
-                    ["adb", "shell", "-T", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE
-                )
-            try:
-                self.process.stdin.write(f"{line}\n".encode())
-                self.process.stdin.flush()
-                if select.select([self.process.stdout], [], [], 20)[0]:
-                    return json.loads(self.process.stdout.readline())
-                print("    the screen didn't answer")
-            except (OSError, ValueError) as problem:
-                print(f"    the screen can't be read: {problem}")
-            self.stop()
-        raise AssertionError("the screen can't be read")
-
-    def stop(self):
-        if self.process:
-            self.process.kill()
-            self.process.wait()
-            self.process = None
-
-
 SCREEN = Screen()
 
 
 def screen():
     return SCREEN.ask()
-
-
-def full_id(name):
-    """An id such as `state_title`, or `package:id/name` for other apps."""
-    return name if ":" in name else f"{APP}:id/{name}"
 
 
 def find(name):
@@ -155,18 +106,6 @@ class Reply:
 
     def __repr__(self):
         return self.text[:200] or "no answer"
-
-
-def install_helpers(folder):
-    """Two programs that run from the shell, which Android counts as an app of its own."""
-    sdk = Path(os.environ["ANDROID_HOME"])
-    android = sorted(sdk.glob("platforms/android-*/android.jar"))[-1]
-    d8 = sorted(sdk.glob("build-tools/*/d8"))[-1]
-    sources = [Path(__file__).with_name(f"{name}.java") for name in ("OtherApp", "Screen")]
-    subprocess.run(["javac", "--release", "17", "-cp", android, "-d", folder, *sources], check=True)
-    classes = [f"{folder}/OtherApp.class", f"{folder}/Screen.class"]
-    subprocess.run([d8, "--lib", android, "--output", f"{folder}/helpers.jar", *classes], check=True)
-    adb("push", f"{folder}/helpers.jar", HELPERS)
 
 
 def load(url=PAGE, proxy=False, seconds=15):
@@ -591,7 +530,7 @@ def main():
     SHOTS.mkdir(parents=True, exist_ok=True)
     failed = []
     with tempfile.TemporaryDirectory() as folder:
-        install_helpers(folder)
+        install_helpers(folder, "OtherApp", "Screen")
         prepare_phone()
         relay = Relay(folder)
         try:

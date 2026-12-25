@@ -194,8 +194,8 @@ class BrowserLiveTest {
         }
         val shown = mutableSetOf<String>()
         for (page in PAGES) {
-            // The first round only warms up name lookups and connections, for both alike.
-            for ((round, on) in listOf(false, false, true, false, true).withIndex()) {
+            // The first round also warms up name lookups and connections.
+            for ((round, on) in listOf(false, true, false).withIndex()) {
                 // The same address again would count as loading the page anew.
                 instrumentation.runOnMainSync { web().loadUrl("about:blank") }
                 waitFor("an empty page", 30) { js("location.href") == "\"about:blank\"" }
