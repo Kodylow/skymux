@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 use tokio::task::AbortHandle;
 
 /// Longest wait before racing another attempt; the kernel would resend a lost SYN after 1 s.
@@ -92,6 +92,7 @@ pub struct DirectAccelerator {
     uses_public_names: AtomicBool,
     pub(super) allow_loopback: bool,
     pub(super) network: Mutex<NetworkState>,
+    left: Notify,
     pub(super) max_hedge_delay: Duration,
     pub(super) started_at: Instant,
     pub(super) dns_hits: AtomicU64,
@@ -172,6 +173,7 @@ impl DirectAccelerator {
             uses_public_names: AtomicBool::new(false),
             allow_loopback: false,
             network: Mutex::new(NetworkState::default()),
+            left: Notify::new(),
             max_hedge_delay,
             started_at: Instant::now(),
             dns_hits: AtomicU64::new(0),
@@ -185,6 +187,20 @@ impl DirectAccelerator {
             radio: Arc::default(),
             radio_task: OnceLock::new(),
         }
+    }
+
+    /// On a network that says every site is at `address`, or never answers.
+    #[cfg(test)]
+    pub(crate) fn with_answer(address: Option<IpAddr>) -> Self {
+        let resolver = move |_| -> LookupFuture {
+            Box::pin(async move {
+                match address {
+                    Some(address) => Ok(vec![address]),
+                    None => std::future::pending().await,
+                }
+            })
+        };
+        Self::with_resolver(MAX_HEDGE_DELAY, Box::new(resolver))
     }
 
     /// Let clients reach services on this device. Only for tests and local benchmarks: with this
@@ -225,14 +241,22 @@ impl DirectAccelerator {
 
     /// Forget everything learned from the previous network: DNS answers, lookups in progress,
     /// spare connections, timings and the IPv4 preference. Call it when the device changes
-    /// network. Never blocks on I/O and is safe from any thread. Open connections are left alone.
+    /// network. Never blocks on I/O and is safe from any thread. Open connections are left alone,
+    /// except by whoever waits for [`network_left`](Self::network_left).
     pub fn network_changed(&self) {
         let mut net = self.network();
         *net = NetworkState {
             generation: net.generation + 1,
             ..NetworkState::default()
         };
+        drop(net);
         self.radio.set_network(None);
+        self.left.notify_waiters();
+    }
+
+    /// Returns at the next [`network_changed`](Self::network_changed).
+    pub(crate) async fn network_left(&self) {
+        self.left.notified().await;
     }
 
     /// The network itself counts as one healthy connection; nothing here applies to carriers.

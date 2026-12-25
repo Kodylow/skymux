@@ -25,6 +25,7 @@ mod ping;
 pub mod probe;
 mod proxy;
 mod questions;
+mod race;
 pub mod recorder;
 pub mod saved;
 pub mod wifi_hop;

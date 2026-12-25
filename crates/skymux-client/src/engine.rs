@@ -103,9 +103,12 @@ impl Engine {
             Mode::Direct(accel) => (None, accel.clone()),
         };
         let through = || {
-            AppTraffic::new(relay.clone(), direct.clone()).with_direct_sites(direct_sites.clone())
+            AppTraffic::new(relay.clone(), direct.clone())
+                .with_direct_sites(direct_sites.clone())
+                .always_relay(cfg.always_relay)
         };
         let traffic = Arc::new(through());
+        let without_fallback = Arc::new(through().without_fallback());
         let probe_policy = Arc::new(cfg.probe_egress_policy);
         let mut servers = JoinSet::new();
         let express_route = match &mode {
@@ -113,7 +116,7 @@ impl Engine {
             Mode::Direct(_) => None,
         };
         let dial = match &mode {
-            Mode::Relay(pool) => dialer(pool.clone()),
+            Mode::Relay(_) => dialer(without_fallback.clone()),
             Mode::Direct(accel) => dialer(accel.clone()),
         };
         let packages = cfg.packages.zip(express_route.clone());
@@ -153,18 +156,18 @@ impl Engine {
         }
         let (shares_learning, _) = watch::channel(cfg.learning.share);
         let is_direct = matches!(mode, Mode::Direct(_));
-        let slots = most_connections(cfg.open_files, is_direct, !cfg.direct_sites.is_empty());
+        let steps_aside = !cfg.always_relay || !cfg.direct_sites.is_empty();
+        let slots = most_connections(cfg.open_files, is_direct, steps_aside);
         let slots = Arc::new(Semaphore::new(slots));
         match &mode {
             Mode::Relay(pool) => {
                 let share = shares_learning.subscribe();
                 servers.spawn(keep_improving(pool.clone(), cfg.learning, share));
-                let relay_only = Arc::new(through().only_chosen_go_direct());
-                spawn_socks(&mut servers, &relay_only, socks, &slots, &auth);
+                spawn_socks(&mut servers, &without_fallback, socks, &slots, &auth);
                 if cfg.http_falls_back {
                     spawn_http(&mut servers, &traffic, http, &slots, &auth, &pages);
                 } else {
-                    spawn_http(&mut servers, &relay_only, http, &slots, &auth, &pages);
+                    spawn_http(&mut servers, &without_fallback, http, &slots, &auth, &pages);
                 }
                 if let Some((listener, _)) = accel {
                     let cache = Arc::new(EdgeCache::new(4096));
