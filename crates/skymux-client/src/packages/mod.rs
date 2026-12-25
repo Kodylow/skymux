@@ -11,12 +11,11 @@ mod version;
 
 pub use ahead::{Installed, PipRequest};
 pub use answers::RUN_HEADER;
-use answers::{answer_with, header, pass_on};
+use answers::{answer_with, header, pass_on, random_name};
 use anyhow::{anyhow, ensure, Context, Result};
 pub(crate) use origin::Dial;
 use origin::{copy_body, Length, Limited, Origin};
 use pypi::Pypi;
-use ring::rand::{SecureRandom, SystemRandom};
 use rustls::{ClientConfig, RootCertStore};
 use serde::{Deserialize, Serialize};
 use skymux_net::Head;
@@ -81,14 +80,6 @@ fn tls(also: Option<RootCertStore>) -> Result<Arc<ClientConfig>> {
     Ok(Arc::new(config))
 }
 
-fn random_name() -> Result<String> {
-    let mut name = [0; 8];
-    SystemRandom::new()
-        .fill(&mut name)
-        .map_err(|_| anyhow!("no random numbers"))?;
-    Ok(name.map(|b| format!("{b:02x}")).concat())
-}
-
 /// Whether npm would look this up as a word instead of a range.
 fn is_tag(range: &str) -> bool {
     range != "latest" && range.starts_with(|c: char| c.is_ascii_alphabetic() && !"xXv".contains(c))
@@ -121,11 +112,7 @@ impl Packages {
         };
         let missing = request.wanted.iter().filter(is_found);
         let missing: Vec<_> = missing.map(|need| need.name.clone()).collect();
-        let mut id = [0; 8];
-        SystemRandom::new()
-            .fill(&mut id)
-            .map_err(|_| anyhow!("no random numbers"))?;
-        let id = id.map(|b| format!("{b:02x}")).concat();
+        let id = random_name()?;
         let mut lists = npm::Lists::new();
         if missing.is_empty() {
             let tagged = request.wanted.iter().filter(|need| is_tag(&need.range));

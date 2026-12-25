@@ -1,7 +1,8 @@
 //! How the registry on this device answers npm, pip and `skymux run`.
 
 use super::origin::{Length, Origin};
-use anyhow::{ensure, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
+use ring::rand::{SecureRandom, SystemRandom};
 use skymux_net::Head;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
@@ -93,4 +94,13 @@ pub(super) async fn answer_with(
     );
     writer.write_all(head.as_bytes()).await?;
     Ok(writer.write_all(body).await?)
+}
+
+/// A name for one install that no website can guess.
+pub(super) fn random_name() -> Result<String> {
+    let mut name = [0; 8];
+    SystemRandom::new()
+        .fill(&mut name)
+        .map_err(|_| anyhow!("no random numbers"))?;
+    Ok(name.map(|b| format!("{b:02x}")).concat())
 }

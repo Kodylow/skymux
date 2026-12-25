@@ -1,8 +1,8 @@
 //! The Python package index on this device. pip asks for one thing after another and waits for each.
 //! SkyMux works out what those will be, asks for many at the same time, and pip then finds them here. What pip gets is what the real index sent, apart from the addresses of the files.
 
-use super::ahead::{Ahead as Plan, Load, Machine, PipRequest, Release};
-use super::answers::{answer_with, header, pass_on, RUN_HEADER};
+use super::ahead::{Ahead as Plan, Load, Machine, PipRequest, Release, FILES_HOST};
+use super::answers::{answer_with, header, pass_on, random_name, RUN_HEADER};
 use super::origin::{unpack, Dial, Origin};
 use anyhow::{ensure, Context, Result};
 use rustls::ClientConfig;
@@ -18,7 +18,6 @@ use tokio::sync::{watch, OnceCell, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 
 pub(super) const PREFIX: &str = "/pypi/";
-pub(super) const FILES_HOST: &str = "https://files.pythonhosted.org/";
 const LIST_TYPE: &str = "application/vnd.pypi.simple.v1+json";
 /// The longest lists have tens of thousands of files.
 const MAX_LIST_BYTES: usize = 64 * 1024 * 1024;
@@ -384,7 +383,7 @@ impl Pypi {
 
     /// Starts to load what pip will ask for, and returns the name of this install.
     fn look_ahead(self: &Arc<Self>, request: PipRequest) -> Result<String> {
-        let install = super::random_name()?;
+        let install = random_name()?;
         let cache = request.cache.clone().map(PathBuf::from);
         let plan = Plan::new(request);
         let walk = self.clone().walk(install.clone(), plan, cache);

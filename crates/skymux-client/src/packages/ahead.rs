@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
+pub(super) const FILES_HOST: &str = "https://files.pythonhosted.org/";
 const MAX_PACKAGES: usize = 2000;
 
 /// What pip was asked, and the Python it installs for.
@@ -123,7 +124,7 @@ impl Machine {
         let releases = best.into_iter().rev().filter_map(|(version, (_, file))| {
             Some(Release {
                 version,
-                path: file.url.strip_prefix(super::pypi::FILES_HOST)?.to_string(),
+                path: file.url.strip_prefix(FILES_HOST)?.to_string(),
                 size: file.size,
                 has_metadata: !matches!(file.core_metadata, Value::Null | Value::Bool(false)),
             })
