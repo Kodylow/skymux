@@ -42,7 +42,6 @@ webpki-roots.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
-mimalloc.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

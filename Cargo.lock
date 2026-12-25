@@ -1952,7 +1952,6 @@ dependencies = [
  "landlock",
  "libc",
  "lol_html",
- "mimalloc",
  "rcgen",
  "ring",
  "rustix",

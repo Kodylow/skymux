@@ -121,7 +121,7 @@
         "probe",
         "ping",
         "recorder",
-        "wifi_hop",
+        "radio_info",
         "mode",
         "device_watch",
         "control",

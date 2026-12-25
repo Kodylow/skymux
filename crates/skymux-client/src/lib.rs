@@ -22,9 +22,9 @@ mod packing;
 mod ping;
 pub mod probe;
 mod proxy;
+pub mod radio_info;
 pub mod recorder;
 pub mod saved;
-pub mod wifi_hop;
 
 pub use app_stream::AppStream;
 pub use app_traffic::{AppTraffic, Call};
