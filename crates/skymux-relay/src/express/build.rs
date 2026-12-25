@@ -6,7 +6,7 @@ use super::loader::{Loader, Response};
 use super::pictures::PictureQueue;
 use super::pieces::{Compressor, Known};
 use super::sink::PageSink;
-use super::{browser, css, described, images};
+use super::{browser, css, described, images, website};
 use crate::edge::OriginFetcher;
 use anyhow::anyhow;
 use bytes::Bytes;
@@ -102,7 +102,7 @@ pub(super) async fn build(
     let compressed = loader.cpu.run(move || {
         add_styles(&mut page, &stylesheets);
         if let Some(home) = home {
-            page.lead_through(&home);
+            page.html = website::lead_through(&page.html, &home);
         }
         let mut out = Compressor::new()?;
         let mut pieces = Vec::new();

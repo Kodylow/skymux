@@ -5,6 +5,14 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
+## [Unreleased]
+
+### Added
+
+- **Read a page without installing anything.** Someone on slow Wi-Fi opens `/read` on a relay's website
+  in any browser, types an address or a search, and gets one small copy of the page. The relay can
+  read those pages. It is off until the relay's owner sets `--visitor-pages-per-day`.
+
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and

@@ -1,7 +1,7 @@
 //! Rewrites a page's HTML so that it needs nothing else, and lists what must be sent with it.
 
 use super::described::Described;
-use super::forms::{escape, Forms, OpenForm};
+use super::forms::{Forms, OpenForm};
 use super::pieces::BAR_MARK;
 use super::sources::{attribute, image_source, is_tracker, pick_srcset, web_url};
 use super::text_length::{find, text_length, TextLength};
@@ -9,7 +9,6 @@ use super::videos::{self, Videos};
 use encoding_rs::Encoding;
 use lol_html::html_content::{ContentType, Element, TextType};
 use lol_html::{doc_comments, element, text, HtmlRewriter, MemorySettings, Settings};
-use skymux_net::{read_address, Address};
 use skymux_proto::express::piece_id;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -32,9 +31,6 @@ const MIN_PROSE_CHARS: usize = 600;
 const INDEX_CHARS: usize = 1500;
 /// Images inside the page's own HTML, such as icons and drawings, are left there up to this.
 const MAX_DATA_URL_BYTES: usize = 48 * 1024;
-/// How links and searches start here. The client answers these addresses.
-const PAGE_HREF: &str = "href=\"/page?url=";
-const FIND_ACTION: &str = "action=\"/find\"";
 /// Stands in for `<noscript>`, whose content a parser would otherwise treat as text.
 const NOSCRIPT: &str = "skymux-noscript";
 /// Undoes what pages do to hide text until a script shows it. Common animation libraries mark such
@@ -148,31 +144,6 @@ impl Page {
             let at = at + BAR_MARK.len();
             self.html.splice(at..at, videos::link(url).into_bytes());
         }
-    }
-
-    /// Send links and searches to `home` on this relay, for a reader who has no client. Links that
-    /// may hold a secret go straight to their site. Call this last.
-    pub(super) fn lead_through(&mut self, home: &str) {
-        let html = String::from_utf8_lossy(&self.html);
-        let html = html.replace(FIND_ACTION, &format!("action=\"{home}/find\""));
-        let mut parts = html.split(PAGE_HREF);
-        let mut out = parts.next().unwrap_or("").to_string();
-        for part in parts {
-            let (address, after) = part.split_once('"').unwrap_or((part, ""));
-            let typed = url::form_urlencoded::parse(format!("url={address}").as_bytes())
-                .next()
-                .map(|(_, url)| read_address(&url));
-            match typed {
-                Some(Address::Private(url)) => {
-                    // The text can stand anywhere in a hostile page, so no quote may survive.
-                    let url = escape(url.as_str()).replace('\'', "&#39;");
-                    out += &format!("href=\"{url}\"");
-                }
-                _ => out += &format!("href=\"{home}?url={address}\""),
-            }
-            out += after;
-        }
-        self.html = out.into_bytes();
     }
 
     /// How much there is to read.

@@ -171,6 +171,7 @@ Run `skymux relay --help` for every option.
 | `--max-connections` | 4096 | Each phone or computer uses 8. Never more than half of the open files the system allows |
 | `--allow-edge-tls` | off | [Lets the relay read Edge requests](how-it-works.md#what-the-relay-can-see) |
 | `--express-pages` | off | [Loads Express pages](how-it-works.md#express-pages). The relay can read those pages, and only those. Also `SKYMUX_EXPRESS_PAGES=true` |
+| `--visitor-pages-per-day` | 0 (off) | [Lets anyone read pages on the relay's website](#reading-without-skymux), up to this many a day. Also `SKYMUX_VISITOR_PAGES_PER_DAY` |
 | `--express-browser` | none | [Runs the scripts of pages that need them](#pages-that-need-scripts). Also `SKYMUX_EXPRESS_BROWSER` |
 | `--express-video-encoder` | none | [Plays videos in Express](#videos-in-express). Also `SKYMUX_EXPRESS_VIDEO_ENCODER`. Test version |
 | `--calls-listen` | none | UDP address to [carry calls](calls.md) on, such as `0.0.0.0:8446`. Open that port in the firewall. Also `SKYMUX_CALLS_LISTEN` |
@@ -183,6 +184,22 @@ Run `skymux relay --help` for every option.
 | `--answers-per-day` | 30 | Most questions in a day, for everyone together. Also `SKYMUX_ANSWERS_PER_DAY` |
 | `--sealed-express` | none | Address of a [sealed Express service](sealed-express.md), whose pages the relay can't read. Test version |
 | `--allow-private` | off | Lets clients reach the server's private network. Leave it off |
+
+### Reading without SkyMux
+
+Someone who is on a plane already has no time to install anything. With
+
+```sh
+skymux relay --express-pages --visitor-pages-per-day 2000
+```
+
+any browser can open `/read` on the relay's website, type an address or a search, and get an [Express page](how-it-works.md#express-pages). The website's front page offers it too. No pass or device is needed, so **strangers use your server and your connection**. It is off until you set a number.
+
+- **Limits:** the number is for everyone together and starts again at midnight UTC, or when the relay restarts. One address, which may be a whole plane, gets at most a quarter of it and 150 pages in 10 minutes. One browser gets 40, and one website is loaded for visitors at most 150 times in 10 minutes. Behind a proxy, set `SKYMUX_TRUSTED_PROXIES`, or all visitors count as one address.
+- **What visitors reach:** public websites on port 443, even with `--allow-private`. All visitors together get the processor time of one person with a device, and at most 12 of the relay's 32 pages at once.
+- **What they don't get:** pages that need scripts, videos and sign-ins. Those open directly.
+- **Who can read what:** the relay can read the address, the search and the page. Each page says so. Searches go to DuckDuckGo from your relay. Your proxy or hosting company may log the addresses, because they are part of the request.
+- Websites see your relay's address, so complaints about what visitors open come to you.
 
 ### Videos in Express
 

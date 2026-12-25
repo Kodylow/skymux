@@ -350,6 +350,44 @@ Another app on the device could guess from the loading time that a site was visi
 and so might a website that opens the local address in a new window. Sealed Express names no
 pieces, because the size of the answer would show a repeat visit to whoever carries it.
 
+#### Reading on the website
+
+With `--visitor-pages-per-day`, off by default, anyone can read Express pages at `/read` on the relay's
+website, with no client, pass or device (`skymux-relay`'s `visitors`). There is no client to trust, so
+the relay does what it would do:
+
+- **Not an open proxy.** Only `GET` of a web page, which comes back rewritten and without scripts,
+  through an `EgressPolicy` of its own: public addresses, port 443, whatever `--allow-private`,
+  `--allow-loopback` or `--allow-edge-tls` allow devices. No cookies, no headers but the browser's name
+  and languages, no scripts and no videos run on the relay. Limits count per browser, address
+  (IPv6: /64) and website for ten minutes, and per address and in all for a day. A program can throw
+  away the browser's id and claim to be a browser, so only the limits per address, per website and per
+  day hold against it. Someone with many addresses can use up the day for all visitors. Visitors
+  share one person's part of the processor and name lookups, and 12 of 32 pages, so people with a
+  device keep the rest.
+- **A stranger's page on our address.** The page is sent with `sandbox` and without
+  `allow-same-origin` or `allow-scripts`, so it has an origin of its own: it cannot run code, read this
+  website's cookies or storage, or load anything. Its links and searches go to `/read`, and a search
+  can send nothing else. The browser enforces all of this through the headers, and the relay has
+  also removed scripts and other forms.
+- **Passing off a page as ours.** Someone could send a link to `/read` that shows a page of theirs
+  under this website's name. So a page opens only from this website (`Sec-Fetch-Site`), or with a key
+  that the relay put into a page for the same browser (an HMAC of its cookie). Any other link shows
+  the address first and waits for a press of the button. A page can still cover SkyMux's bar with styles of its
+  own, but it has no place to type a password that would send it anywhere. A search box could ask for
+  something private. What looks like an email address or a card number goes to the site directly.
+  Search engines are asked not to list these pages.
+- **Who reads it.** The relay reads the address, the search and the page, and says so beside the box and
+  on each page. An address that may hold a secret is not loaded by the relay but sends the browser to
+  the site. Unlike with a client, the relay and any proxy in front of it have seen that address by then.
+  Searches go to the search engine from the relay's address. The relay logs no address.
+- **What stays.** The cookie is random, lasts a day and is not stored on the relay beyond the counts of ten minutes.
+  The browser keeps a page for ten minutes, so that going back loads nothing. Someone else at the same
+  computer could open it again.
+
+A website can make the relay ask other sites for up to 30 pictures and 32 stylesheets per page, as
+with every Express page. The limits bound how often.
+
 #### Answers
 
 With `--answers-key-file` or `SKYMUX_ANSWERS_KEY`, off by default, the relay has an AI model answer

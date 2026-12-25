@@ -15,6 +15,8 @@ The demo sends traffic over a simulated 600 ms satellite link and freezes a conn
 
 People can open pages [in Express](docs/how-it-works.md#express-pages) through this relay, one page at a time, and the relay can read those pages. To leave that out, set `SKYMUX_EXPRESS_PAGES` to `false` in **Tools > Secrets**.
 
+People who have no SkyMux can [read pages on the website](docs/self-hosting.md#reading-without-skymux), at `/read`, if you set `SKYMUX_VISITOR_PAGES_PER_DAY` to a number such as `2000`. You pay for the traffic. It is off until then.
+
 To run a relay in the workspace instead, also set `SKYMUX_MODE` to `relay-ws`.
 
 To publish the privacy policy at `/privacy`, set `SKYMUX_SUPPORT_EMAIL` in **Tools > Secrets** to a contact address. Until then the page returns 404 and the website does not link to it. The address also appears on the pricing page, with a promise to refund a Flight Pass within 7 days.
