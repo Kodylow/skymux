@@ -15,8 +15,10 @@ on:
       - "mobile/android/OtherApp.java"
       - "mobile/android/Screen.java"
       - "mobile/android/build-android-lib.sh"
+      - "mobile/android/phone.py"
       - "mobile/android/test-vpn.py"
       - "scripts/ci-wait-for-artifact.sh"
+      - ".github/actions/android-emulator-build/**"
       - ".github/workflows/android-vpn.yml"
   workflow_dispatch:
   workflow_call:
@@ -47,59 +49,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      - uses: ./.github/actions/android-emulator-build
         with:
-          distribution: temurin
-          java-version: 17
-
-      # Takes about ten seconds, mostly waiting, so it runs beside the next steps.
-      - name: Start installing the pinned NDK and CMake
-        run: |
-          (
-            status=0
-            # sdkmanager closing its input early must not count as a failure.
-            (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" || status=$?
-            echo "$status" > "$RUNNER_TEMP/sdk.status"
-          ) >"$RUNNER_TEMP/sdk.log" 2>&1 &
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
-
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ hashFiles('mobile/android/**/*.gradle.kts', 'mobile/android/gradle.properties', 'mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: gradle-
-
-      - uses: ./.github/actions/rust
-        with:
-          targets: x86_64-linux-android
-          # devices.yml saves this on main, from the VPN test.
-          cache-key: android-emulator
-
-      - run: cargo install cargo-ndk --locked --version "$CARGO_NDK_VERSION"
-
-      # On pull requests the engine is unoptimized, like the relay, because that compiles sooner. On main
-      # it is the one people get, and the cache it saves also serves android-browser.yml.
-      - name: Build the app and the relay
-        env:
-          SKYMUX_PROFILE: ${{ github.event_name == 'pull_request' && 'dev' || 'release' }}
-        run: |
-          set -euo pipefail
-          for _ in {1..240}; do [ -f "$RUNNER_TEMP/sdk.status" ] && break; sleep 0.5; done
-          [ "$(cat "$RUNNER_TEMP/sdk.status")" = 0 ] || { cat "$RUNNER_TEMP/sdk.log"; exit 1; }
-          SKYMUX_ABIS=x86_64 ./mobile/android/build-android-lib.sh
-          (cd mobile/android && ./gradlew --build-cache --parallel -Pskymux.abis=x86_64 assembleDebug)
-          cargo build -p skymux
-          mkdir vpn-test
-          mv mobile/android/app/build/outputs/apk/debug/app-debug.apk target/debug/skymux vpn-test/
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: vpn-test
-          path: vpn-test
-          compression-level: 1
-          retention-days: 1
+          artifact: vpn-test
 
   android-vpn:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft

@@ -15,24 +15,16 @@ import subprocess
 import sys
 import tempfile
 import time
-import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 from urllib.parse import quote
 
-APP = "dev.skymux"
+from phone import APP, Screen, adb, full_id, install_helpers, shell
+
 RELAY_PORT = 8444
 SKYMUX = Path(sys.argv[1]).resolve()
 SHOTS = Path(sys.argv[2])
 PAGE = "en.wikipedia.org/wiki/Airplane"
-
-
-def adb(*args, timeout=60):
-    done = subprocess.run(["adb", *args], capture_output=True, timeout=timeout, check=False)
-    return done.stdout.decode(errors="replace")
-
-
-def shell(command):
-    return adb("shell", command)
+SCREEN = Screen()
 
 
 def wait_for(what, seconds, check):
@@ -40,7 +32,7 @@ def wait_for(what, seconds, check):
     while not (found := check()):
         if time.monotonic() - started > seconds:
             screenshot("failed")
-            print([node.get("text") for node in screen() if node.get("text")])
+            print([view.get("text") for view in screen() if view.get("text")])
             print(shell("dumpsys jobscheduler dev.skymux | grep -iE '7411|satisfied|required|expedited|metered' | head -30"))
             print(shell(f"cat $(find /data/data/{APP} -name pack.json)"))
             print(shell("logcat -d -t 3000 | grep -iE 'skymux|JobScheduler' | tail -60"))
@@ -51,29 +43,20 @@ def wait_for(what, seconds, check):
 
 
 def screen():
-    text = adb("exec-out", "uiautomator", "dump", "/dev/tty")
-    end = text.rfind("</hierarchy>")
-    return [] if end < 0 else list(ElementTree.fromstring(text[text.index("<?xml") : end + 12]).iter("node"))
+    return SCREEN.ask()
 
 
 def find(name):
-    return next((n.attrib for n in screen() if name in (n.get("resource-id").removeprefix(f"{APP}:id/"), n.get("text"))), None)
+    return next((view for view in screen() if view.get("resource-id") == full_id(name)), None)
 
 
 def shows(text):
-    return any(text in node.get("text") or text in node.get("content-desc") for node in screen())
+    return any(text in view.get("text", "") or text in view.get("content-desc", "") for view in screen())
 
 
 def tap(name, seconds=20):
-    def at_rest():
-        before = find(name)
-        time.sleep(0.1)
-        after = find(name)
-        return after if before and after and before["bounds"] == after["bounds"] else None
-
-    bounds = wait_for(f"button {name}", seconds, at_rest)["bounds"]
-    left, top, right, bottom = map(int, re.findall(r"\d+", bounds))
-    shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+    """Taps the view with this id, or with this text if it has spaces."""
+    wait_for(f"button {name}", seconds, lambda: SCREEN.ask(name if " " in name else full_id(name)))
 
 
 def screenshot(name):
@@ -125,7 +108,7 @@ def leave_the_app():
 
 def title():
     view = find("state_title")
-    return view.get("text") if view is not None else ""
+    return view.get("text", "") if view else ""
 
 
 def turn_on_boost(relay_link):
@@ -133,7 +116,7 @@ def turn_on_boost(relay_link):
     tap("use_server")
 
     def is_on():
-        if find("accept") is not None:
+        if find("accept"):
             tap("accept")
         return title() == "On with Boost"
 
@@ -173,7 +156,7 @@ def a_search_loads_over_mobile_data_with_a_yes():
     open_screen("SavedPagesActivity")
     time.sleep(3)
     screenshot("list")
-    print("   ", [node.get("text") for node in screen() if node.get("text")])
+    print("   ", [view.get("text") for view in screen() if view.get("text")])
 
 
 def someone_who_waits_sees_the_page_itself():
@@ -215,6 +198,7 @@ def main():
     networks("wifi", "data")
     adb("logcat", "-c")
     with tempfile.TemporaryDirectory() as folder:
+        install_helpers(folder, "Screen")
         pki = f"{folder}/pki"
         subprocess.run([SKYMUX, "keygen", "--out-dir", pki, "--san", "localhost"], check=True, capture_output=True)
         files = ["--ca-cert", f"{pki}/ca.crt", "--cert", f"{pki}/relay.crt", "--key", f"{pki}/relay.key"]
@@ -245,6 +229,7 @@ def main():
                 sys.exit(1)
         finally:
             relay.kill()
+            SCREEN.stop()
             networks("wifi", "data")
 
 

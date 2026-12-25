@@ -1,0 +1,75 @@
+name: Build for the Android emulators
+description: >-
+  Builds the Android app and the command line program, and uploads them in one artifact. The emulators
+  start on their own machines meanwhile and wait for it with scripts/ci-wait-for-artifact.sh. Needs
+  NDK_VERSION, CMAKE_VERSION and CARGO_NDK_VERSION in the environment.
+
+inputs:
+  artifact:
+    description: Name of the artifact, which holds app-debug.apk and skymux.
+    required: true
+  with-tests:
+    description: Whether to add app-debug-androidTest.apk, the tests that run on the phone.
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: temurin
+        java-version: 17
+
+    # Takes about ten seconds, mostly waiting, so it runs beside the next steps.
+    - name: Start installing the pinned NDK and CMake
+      shell: bash
+      run: |
+        (
+          status=0
+          # sdkmanager closing its input early must not count as a failure.
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" || status=$?
+          echo "$status" > "$RUNNER_TEMP/sdk.status"
+        ) >"$RUNNER_TEMP/sdk.log" 2>&1 &
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: gradle-${{ hashFiles('mobile/android/**/*.gradle.kts', 'mobile/android/gradle.properties', 'mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
+        restore-keys: gradle-
+
+    - uses: ./.github/actions/rust
+      with:
+        targets: x86_64-linux-android
+        # devices.yml saves this on main, from the VPN test.
+        cache-key: android-emulator
+
+    - run: cargo install cargo-ndk --locked --version "$CARGO_NDK_VERSION"
+      shell: bash
+
+    # On pull requests the engine is unoptimized, like the relay, because that compiles sooner. On main
+    # it is the one people get.
+    - name: Build the app and the relay
+      shell: bash
+      env:
+        SKYMUX_PROFILE: ${{ github.event_name == 'pull_request' && 'dev' || 'release' }}
+        TESTS: ${{ inputs.with-tests == 'true' && 'assembleDebugAndroidTest' || '' }}
+      run: |
+        set -euo pipefail
+        for _ in {1..240}; do [ -f "$RUNNER_TEMP/sdk.status" ] && break; sleep 0.5; done
+        [ "$(cat "$RUNNER_TEMP/sdk.status")" = 0 ] || { cat "$RUNNER_TEMP/sdk.log"; exit 1; }
+        SKYMUX_ABIS=x86_64 ./mobile/android/build-android-lib.sh
+        (cd mobile/android && ./gradlew --build-cache --parallel -Pskymux.abis=x86_64 assembleDebug $TESTS)
+        cargo build -p skymux
+        mkdir "$RUNNER_TEMP/built"
+        find mobile/android/app/build/outputs/apk -name '*.apk' -exec mv {} "$RUNNER_TEMP/built/" \;
+        mv target/debug/skymux "$RUNNER_TEMP/built/"
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ runner.temp }}/built
+        compression-level: 1
+        retention-days: 1
