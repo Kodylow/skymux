@@ -25,7 +25,7 @@ mod state;
 mod stripe_client;
 mod webhook;
 
-pub use accounts::PassLease;
+pub use accounts::{PassDenied, PassLease};
 pub use code::{hash_anon_code, is_valid_anon_code_format};
 pub use http::{handle_billing_request, is_billing_path};
 pub use ledger::AnonAccountRecord;

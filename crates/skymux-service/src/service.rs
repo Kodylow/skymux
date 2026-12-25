@@ -131,6 +131,7 @@ impl App for Service {
                 }),
                 Err(PassRefusal::Rejected) => Admission::Refused,
                 Err(PassRefusal::Throttled) => Admission::Throttled,
+                Err(PassRefusal::Unchecked) => Admission::Unavailable,
             }
         })
     }

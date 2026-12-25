@@ -8,7 +8,9 @@
 //! unknown passes, refilled at a steady rate. The budget slows an attacker down but never
 //! closes the address: a pass that worked before is exempt, and a new one gets in on a retry.
 
-use crate::billing::{hash_anon_code, is_valid_anon_code_format, BillingService, PassLease};
+use crate::billing::{
+    hash_anon_code, is_valid_anon_code_format, BillingService, PassDenied, PassLease,
+};
 use skymux_net::rate_limit_key;
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -31,6 +33,8 @@ pub(crate) enum PassRefusal {
     Rejected,
     /// This address is trying too many different passes; worth retrying shortly.
     Throttled,
+    /// The pass could not be looked up; worth retrying shortly.
+    Unchecked,
 }
 
 #[derive(Default)]
@@ -71,13 +75,17 @@ impl PassGate {
         let key = (address, hash_anon_code(pass));
         self.lock().admit(&key, Instant::now())?;
         match billing.admit(pass).await {
-            Some(lease) => {
+            Ok(lease) => {
                 self.lock().succeeded(&key, Instant::now());
                 Ok(lease)
             }
-            None => {
+            Err(PassDenied::Rejected) => {
                 self.lock().failed(key, Instant::now());
                 Err(PassRefusal::Rejected)
+            }
+            Err(PassDenied::Unchecked) => {
+                self.lock().unchecked(&key);
+                Err(PassRefusal::Unchecked)
             }
         }
     }
@@ -128,6 +136,17 @@ impl GateState {
             if let Some(budget) = self.budgets.get_mut(&key.0) {
                 budget.tokens = (budget.tokens + 1.0).min(GUESS_BURST);
             }
+        }
+    }
+
+    /// Nobody learned anything about the pass, so it is no failure, and what it was charged goes
+    /// back. Otherwise a cabin that keeps trying during an outage would be locked out after it.
+    fn unchecked(&mut self, key: &(IpAddr, String)) {
+        if self.failures.contains_key(key) || self.known_valid.contains_key(&key.1) {
+            return;
+        }
+        if let Some(budget) = self.budgets.get_mut(&key.0) {
+            budget.tokens = (budget.tokens + 1.0).min(GUESS_BURST);
         }
     }
 
@@ -230,6 +249,18 @@ mod tests {
         for n in 0..200 {
             let _ = gate.decide(&billing, cabin(), &unknown_pass(n)).await;
             assert!(gate.decide(&billing, cabin(), &valid).await.is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn retries_during_a_database_outage_never_count_against_a_pass_or_its_address() {
+        // Nothing listens on port 1, so every lookup fails.
+        let url = "postgres://x@127.0.0.1:1/x?sslmode=disable".to_string();
+        let billing = Arc::new(BillingService::new_with_db_url(Some(url)));
+        let gate = PassGate::default();
+        for n in 0..200 {
+            let refusal = gate.decide(&billing, cabin(), &unknown_pass(n)).await;
+            assert_eq!(refusal.err(), Some(PassRefusal::Unchecked), "try {n}");
         }
     }
 

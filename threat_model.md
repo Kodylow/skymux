@@ -156,7 +156,9 @@ Operator and device tokens are compared in constant time and carry at least 128 
 from a random generator or MAC, so online guessing is not practical and a valid one is
 always accepted. Passengers share an address, so a rejected credential must never
 close that address to others: a failing pass backs off by pass and address together,
-and an address has a refilling budget of *different* unknown passes.
+and an address has a refilling budget of *different* unknown passes. While the database can't
+answer, a pass it hasn't confirmed opens no tunnel. The answer is then 503 instead of 401, and the
+try counts against neither the pass nor the address.
 
 Six-digit pairing codes are the weak secret. Each is random, single use, lives five
 minutes and dies after twenty wrong guesses, a 1 in 50,000 chance per code. Guesses are
@@ -257,13 +259,16 @@ may load from, which a browser must mark as an image. Each picture's address hol
 relay makes with a random key, new each time the client starts, so a website
 cannot find out which pictures the client holds.
 
-The relay loads the pictures that a page lists as soon as it sends the page, and nothing else: a
+The relay loads the pictures that a page lists after it sends the page, and nothing else but
+stylesheets of the page that the site had not sent by then. It asks for those in an order and at
+times that the reader has no part in. A
 request from the browser only changes the order in which they are sent. A picture that failed, or that no page is
 bringing, is never loaded again for that page. Otherwise a site could hide a missing picture behind
 a style for `:hover` or a filled-in field, and learn when the reader moves the pointer or types.
-The relay
-always loads them in the same order, so what the browser asks for does not change what the site
-sees. The site can tell when the reader leaves before all are loaded, because the requests stop. A
+Which
+picture the relay loads next depends only on the page and on how soon the sites answer: while an answer
+is overdue, pictures from sites that do answer go first. So what the browser asks for does not change
+what a site sees, but a site can tell that another one on the same page is slow. The site can tell when the reader leaves before all are loaded, because the requests stop. A
 page with more than 4 MB of pictures loads at the pace of the reader's link. The relay learns which
 pictures the browser asks for. Someone who only sees the encrypted link sees
 sizes and times, as with ordinary browsing. Sealed Express sends all pictures in the page and asks
@@ -604,7 +609,8 @@ gets four per connection, so such clients can still use up all 32 and deny Expre
 not tunnels, to others.
 
 Request sizes, connection counts and the total time to send a request are bounded.
-Unauthenticated callers still share the relay's connection cap with signed-in users.
+Unauthenticated callers still share the relay's connection cap with signed-in users. On a relay with
+certificates they can only use what connected devices leave free.
 When a device disappears, its streams stay open for 15 minutes so that it can continue them. After the
 first minute the relay keeps at most 4,096 streams, or a quarter of the files it may open if that is
 less, and 256 MiB of their data, over all devices. A person gets at most a quarter of both. Everyone
@@ -633,9 +639,15 @@ carrier as while connected.
   on to another site. That site may then get its `SameSite=Strict` cookies, which a link never brings.
   It matters where a site changes something on a plain request and relies on those cookies alone.
 - The mTLS relay does not slow down failed handshakes, because that would lock out everyone at the
-  same address. Each address can have 32 unfinished ones, and a newer one ends the oldest. A
-  flood of junk handshakes still costs the relay processor time, and a fast enough one can push out
-  a neighbor's handshake.
+  same address. An address can have as many unfinished ones as the relay has connections free, and
+  always 32, so a stranger at one address leaves room for the others. Over that, a new one ends the
+  oldest at its own address. Only on a full relay can it end one of another address, and first one
+  that is over five seconds old. With the default limit of 4,096 connections, one address can hold
+  about 2,000 for up to 12 seconds each. Eight that fill up one after the other can take every
+  connection that is free for that long, and about 128 can keep it so. Devices still get in then,
+  but not if their handshakes take longer than five seconds. A flood of junk handshakes still costs
+  the relay processor time, and a fast enough one can push out a neighbor's handshake: about 2,000
+  new ones within a round trip from the same address.
 - mTLS client certificates cannot be revoked individually, and generated certificates
   effectively never expire. Losing one means generating a new CA.
 - Direct Mode never connects to this device. It does follow a site name to a private address on

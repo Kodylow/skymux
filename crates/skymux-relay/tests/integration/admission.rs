@@ -133,6 +133,7 @@ async fn ws_relay_fails_closed_on_weak_auth_token() {
 #[tokio::test]
 async fn junk_handshakes_do_not_lock_out_a_device_at_the_same_address() {
     let relay = MtlsRelay::start(RelayConfig {
+        max_connections: 20,
         auth_failure_threshold: 1,
         auth_backoff_base_ms: 60_000,
         ..RelayConfig::default()
@@ -144,17 +145,32 @@ async fn junk_handshakes_do_not_lock_out_a_device_at_the_same_address() {
         let alert = read_all(&mut junk).await;
         assert!(!alert.is_empty(), "turned away before its handshake");
     }
-    // Handshakes that never finish push each other out, oldest first.
+    // Unfinished handshakes hold every slot, and the oldest one gives way.
     let mut idle = Vec::new();
-    for _ in 0..40 {
+    for _ in 0..20 {
         idle.push(TcpStream::connect(relay.addr).await.unwrap());
     }
-    assert!(read_all(&mut idle[0]).await.is_empty());
     let handshake = tokio::time::timeout(Duration::from_secs(2), relay.handshake());
     handshake.await.expect("held up").expect("refused");
+    assert!(read_all(&mut idle[0]).await.is_empty());
     let mut byte = [0; 1];
-    let last = tokio::time::timeout(Duration::from_millis(200), idle[39].read(&mut byte));
+    let last = tokio::time::timeout(Duration::from_millis(200), idle[19].read(&mut byte));
     assert!(last.await.is_err(), "a recent handshake was ended");
+}
+
+/// Everyone on a plane shares one address, and all of them reconnect after an outage.
+#[tokio::test]
+async fn devices_at_one_address_connect_at_the_same_moment() {
+    let relay = MtlsRelay::start(RelayConfig::default()).await;
+    let mut dialed = Vec::new();
+    for _ in 0..25 * 8 {
+        dialed.push(TcpStream::connect(relay.addr).await.unwrap());
+    }
+    let handshakes = dialed.into_iter().map(|tcp| relay.handshake_on(tcp));
+    let done = futures_util::future::join_all(handshakes);
+    let done = tokio::time::timeout(Duration::from_secs(30), done).await;
+    let failed = done.expect("held up").iter().filter(|r| r.is_err()).count();
+    assert_eq!(failed, 0, "of 200 handshakes");
 }
 
 /// Everything the relay sends until it closes the connection.

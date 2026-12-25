@@ -6,7 +6,7 @@
 //! rate limiting and never stored.
 
 use crate::clock::now_unix_secs;
-use crate::db::{with_timeout, Database};
+use crate::db::{with_timeout, Database, SharedClient};
 use anyhow::{anyhow, Result};
 use ring::rand::SecureRandom;
 use serde_json::json;
@@ -332,7 +332,7 @@ impl ReportStore {
 }
 
 impl PgReports {
-    async fn client(&self) -> Result<Arc<tokio_postgres::Client>> {
+    async fn client(&self) -> Result<Arc<SharedClient>> {
         let client = self.db.shared().await?;
         self.schema
             .get_or_try_init(|| async { client.batch_execute(SCHEMA_SQL).await })

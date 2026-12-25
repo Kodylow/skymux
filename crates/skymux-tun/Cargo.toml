@@ -26,3 +26,4 @@ tracing.workspace = true
 skymux-core.workspace = true
 skymux-net.workspace = true
 skymux-relay.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

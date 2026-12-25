@@ -29,12 +29,31 @@ pub(crate) struct CachedPlans {
     pub(crate) plans: Vec<StripePlanPrice>,
 }
 
+/// What is known about a pass right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    Active,
+    Inactive,
+    /// The database didn't answer.
+    Unknown,
+}
+
+impl Access {
+    pub(super) fn known(is_active: bool) -> Self {
+        if is_active {
+            Self::Active
+        } else {
+            Self::Inactive
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct AccessCache {
     /// `anon_id_hash -> (active_until_unix, cached_at_unix)`
     pub(super) entries: HashMap<String, (i64, u64)>,
     /// Lookups in progress, each with a number that tells it from a later one for the same hash.
-    pub(super) lookups: HashMap<String, (u64, Shared<BoxFuture<'static, bool>>)>,
+    pub(super) lookups: HashMap<String, (u64, Shared<BoxFuture<'static, Access>>)>,
     pub(super) next_lookup: u64,
 }
 

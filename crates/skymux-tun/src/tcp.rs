@@ -14,17 +14,34 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::Notify;
+use tokio::time::Instant;
+
+#[cfg(test)]
+mod tests;
 
 /// Per connection, from the app and to it. The app is on the same phone, so there is no round
 /// trip to cover and more would only add memory. Pages are touched only as data arrives.
 const FROM_APP: usize = 64 * 1024;
 const TO_APP: usize = 128 * 1024;
 const MAX_CONNECTIONS: usize = 1024;
-/// Gives up on an app that stops acknowledging. Paused apps still acknowledge.
+/// Connections beyond this many take the place of one that is `QUIET`. A relay carries 256 streams on
+/// each carrier, and a phone may have only one.
+const CROWDED: usize = 192;
+/// How far their number may go beyond `MAX_CONNECTIONS`, because a connection that has to go needs a moment.
+const LEAVING: usize = 64;
+/// How long an app has been silent when its idle connection may be closed to make room.
+const QUIET: SmolDuration = SmolDuration::from_secs(60);
+/// Gives up on an app that owes an answer and stays silent.
 const DEAD_APP: SmolDuration = SmolDuration::from_secs(60);
+/// The same while the stack keeps asking. It asks an app that has stopped reading only once a
+/// minute, so this leaves room for a lost question.
+const ASKED_APP: SmolDuration = SmolDuration::from_secs(180);
+/// Timers this late mean that the engine itself was stopped. Answers may be waiting unread, so
+/// every app gets its full time again.
+const STOPPED: SmolDuration = SmolDuration::from_secs(1);
 /// How long a finished connection waits for the app to close its side.
 const CLOSE_WAIT: Duration = Duration::from_secs(30);
 
@@ -101,6 +118,10 @@ struct Entry {
     handle: SocketHandle,
     pair: Pair,
     phase: Phase,
+    /// When the app last sent a packet that counts.
+    heard: SmolInstant,
+    /// While the app owes an answer: since when it has had the chance to give one.
+    asked: Option<SmolInstant>,
     /// Its place in `Inner::timers`.
     timer: Option<SmolInstant>,
     /// It is already in `Inner::ready`.
@@ -115,6 +136,33 @@ impl Entry {
     fn state(&self) -> State {
         self.sockets.get::<Socket>(self.handle).state()
     }
+
+    /// Whether the app still has to acknowledge data, or the start or end of the connection. Once the
+    /// server has ended it, the app is also to send more or end it, unless that waits for the server.
+    fn owes_answer(&self) -> bool {
+        let socket = self.sockets.get::<Socket>(self.handle);
+        match socket.state() {
+            State::SynReceived | State::FinWait1 | State::Closing | State::LastAck => true,
+            State::FinWait2 => socket.recv_queue() == 0,
+            State::Established | State::CloseWait => socket.send_queue() > 0,
+            _ => false,
+        }
+    }
+
+    /// When to give up on the app, if the stack next has something to do after `delay`.
+    fn give_up_at(&self, delay: Option<SmolDuration>) -> Option<SmolInstant> {
+        let patience = if delay.is_some() { ASKED_APP } else { DEAD_APP };
+        self.asked.map(|asked| asked + patience)
+    }
+
+    /// Whether nothing is under way and the stream would notice at once if the socket closed.
+    fn is_idle(&self) -> bool {
+        let socket = self.sockets.get::<Socket>(self.handle);
+        matches!(self.phase, Phase::Open)
+            && matches!(socket.state(), State::Established | State::FinWait2)
+            && socket.send_queue() == 0
+            && socket.recv_queue() == 0
+    }
 }
 
 struct Inner {
@@ -127,6 +175,8 @@ struct Inner {
     ready: Vec<Id>,
     /// When each waiting connection needs a poll without being touched.
     timers: BTreeSet<(SmolInstant, Id)>,
+    /// When the engine last went on after it was stopped.
+    woke: SmolInstant,
     started: Instant,
 }
 
@@ -173,8 +223,24 @@ impl Inner {
         socket.remote_endpoint().is_some().then_some(id)
     }
 
-    fn listen(&mut self, pair: Pair) -> Option<Id> {
-        if self.entries.len() >= MAX_CONNECTIONS {
+    /// Reset the connection that has been quiet the longest, if one has been quiet long enough.
+    fn make_room(&mut self, now: SmolInstant) -> bool {
+        let quiet = self
+            .entries
+            .iter_mut()
+            .filter(|(_, entry)| entry.is_idle() && now >= entry.heard + QUIET);
+        let Some((&id, entry)) = quiet.min_by_key(|(_, entry)| entry.heard) else {
+            return false;
+        };
+        entry.socket().abort();
+        self.touch(id);
+        true
+    }
+
+    fn listen(&mut self, pair: Pair, now: SmolInstant) -> Option<Id> {
+        let made_room = self.entries.len() >= CROWDED && self.make_room(now);
+        let most = MAX_CONNECTIONS + if made_room { LEAVING } else { 0 };
+        if self.entries.len() >= most {
             return None;
         }
         let mut socket = Socket::new(
@@ -184,7 +250,6 @@ impl Inner {
         socket.set_nagle_enabled(false);
         // Packets are handled in batches, which already groups acknowledgements.
         socket.set_ack_delay(None);
-        socket.set_timeout(Some(DEAD_APP));
         socket.listen(endpoint(pair.1)).ok()?;
         let mut sockets = SocketSet::new(Vec::with_capacity(1));
         let handle = sockets.add(socket);
@@ -197,6 +262,8 @@ impl Inner {
                 handle,
                 pair,
                 phase: Phase::Opening,
+                heard: now,
+                asked: None,
                 timer: None,
                 ready: false,
             },
@@ -220,6 +287,15 @@ impl Inner {
                 socket.abort();
             }
         }
+        // smoltcp's own timeout also ends connections on which nothing is under way.
+        entry.asked = entry
+            .owes_answer()
+            .then(|| entry.asked.unwrap_or(now).max(entry.heard).max(self.woke));
+        let delay = self.interface.poll_delay(now, &entry.sockets);
+        if entry.give_up_at(delay).is_some_and(|at| at <= now) {
+            entry.socket().abort();
+            entry.asked = None;
+        }
         self.interface
             .poll(now, &mut self.queues, &mut entry.sockets);
 
@@ -228,10 +304,12 @@ impl Inner {
             self.remove(id);
             return;
         }
-        let mut due = self
-            .interface
-            .poll_delay(now, &entry.sockets)
-            .map(|delay| now + delay);
+        let delay = self.interface.poll_delay(now, &entry.sockets);
+        let mut due = delay
+            .map(|delay| now + delay)
+            .into_iter()
+            .chain(entry.give_up_at(delay))
+            .min();
         if let (Phase::Closing(since), State::FinWait2) = (&entry.phase, state) {
             let left = CLOSE_WAIT.saturating_sub(since.elapsed());
             let end = now + SmolDuration::from_micros(left.as_micros() as u64);
@@ -279,6 +357,7 @@ impl TcpStack {
                 next_id: 0,
                 ready: Vec::new(),
                 timers: BTreeSet::new(),
+                woke: SmolInstant::ZERO,
                 started: Instant::now(),
             }),
             work: Notify::new(),
@@ -301,12 +380,12 @@ impl TcpStack {
         let opens = ip.opens_connection();
         let mut guard = self.lock();
         let inner = &mut *guard;
+        let now = inner.now();
         let id = match inner.find(pair) {
-            None if opens && accept => inner.listen(pair),
+            None if opens && accept => inner.listen(pair, now),
             known => known,
         };
         inner.queues.incoming = Some(packet);
-        let now = inner.now();
         let Some(id) = id else {
             // With no socket to take it, the stack answers that the connection is refused.
             let mut nobody = SocketSet::new(Vec::new());
@@ -317,9 +396,15 @@ impl TcpStack {
         };
         inner.touch(id);
         let entry = inner.entries.get_mut(&id)?;
+        let (state, unsent) = (entry.state(), entry.socket().send_queue());
         inner
             .interface
             .poll_ingress_single(now, &mut inner.queues, &mut entry.sockets);
+        // Once both sides have ended, smoltcp ignores all but new acknowledgements. Counting others
+        // would keep a connection that can't go on for as long as the app answers.
+        if state != State::LastAck || entry.socket().send_queue() < unsent {
+            entry.heard = now;
+        }
         if !matches!(entry.phase, Phase::Opening) {
             return None;
         }
@@ -349,6 +434,13 @@ impl TcpStack {
         let mut guard = self.lock();
         let inner = &mut *guard;
         let now = inner.now();
+        if inner
+            .timers
+            .first()
+            .is_some_and(|(at, _)| *at + STOPPED <= now)
+        {
+            inner.woke = now;
+        }
         // Collected first, so a connection that is due again at once waits for the next call.
         let mut due = std::mem::take(&mut inner.ready);
         while let Some(&(at, id)) = inner.timers.first() {
