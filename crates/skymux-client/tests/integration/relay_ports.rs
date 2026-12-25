@@ -179,8 +179,11 @@ async fn a_port_is_not_blamed_for_a_lost_early_try() {
 
     let mut open = usual.open.clone();
     let opened = open.wait_for(|connections| *connections > 0);
-    let opened = tokio::time::timeout(Duration::from_secs(10), opened).await;
-    assert!(opened.is_ok(), "nobody tried the usual port again");
+    // Keeping what it returns would lock the count, and the next connection would wait forever.
+    let opened = tokio::time::timeout(Duration::from_secs(10), opened)
+        .await
+        .is_ok();
+    assert!(opened, "nobody tried the usual port again");
     assert!(usual.refused.load(Ordering::Relaxed) > 0);
     assert_loads(&pool, origin).await;
 }

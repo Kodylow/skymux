@@ -156,7 +156,7 @@ What this does not show:
 - On high satellites a click soon after opening a page is slower than without SkyMux even with the extension. The first page there shows its text twice as fast.
 - People don't pick links by chance or hover for exactly these times. The times follow [instant.page](https://instant.page/), which says that half the links pointed at for 65 ms get clicked.
 - On ordinary connections the first page finished loading later with the extension than without it, 0.9× as fast (0.8 to 1.0).
-- On a simulated link with a 700 ms round trip and 10% loss, calls beside a download were as good as before in the median of 33 pairs of runs. The slowest 5% of sound took over a second in 3 of the new runs and none of the old, which may be chance.
+- On a simulated link with a 700 ms round trip and 10% loss, calls beside a download were as good as before in the median of 33 pairs of runs. The slowest 5% of round trips took over a second in 4 of the new runs and none of the old, which may be chance.
 
 Measured on 24 December 2026.
 
