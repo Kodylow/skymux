@@ -13,8 +13,6 @@ use tokio::time::Instant;
 
 /// The size to begin with, enough for 25 Mbps from a site 20 ms away.
 const FIRST: usize = 64 * 1024;
-/// On a connection of 1 Mbps, a click still waits a tenth of a second behind this much.
-const LEAST: usize = 16 * 1024;
 /// A round needs this much to say something. The site may have had no more to send.
 const TELLING: usize = 32 * 1024;
 /// From here on the kernel decides, as it does without this module.
@@ -23,7 +21,8 @@ const MOST: usize = 4 * 1024 * 1024;
 const ROUND: Duration = Duration::from_millis(100);
 
 /// Sizes the receive buffer of one connection to a site to twice what the link takes in one round
-/// trip to that site.
+/// trip to that site. It never gets smaller: the site may already have sent what the old size allowed, and
+/// the kernel would throw that away.
 pub(crate) struct ReadAhead {
     size: usize,
     /// `None` where the size can't be changed.
@@ -83,14 +82,14 @@ impl ReadAhead {
 }
 
 /// The size to use after one of `size` let this much through per round trip. A power of two, so that
-/// small changes in speed change nothing.
+/// small changes in speed change nothing. Never less than before.
 fn size_for(per_round_trip: f64, size: usize) -> usize {
     // A buffer that was used up held the site back, so the link may be far faster than measured.
     let held_back = per_round_trip > 0.7 * size as f64;
     let room = if held_back { 4.0 } else { 2.0 };
     ((room * per_round_trip) as usize)
         .next_power_of_two()
-        .clamp(LEAST, MOST)
+        .clamp(size, MOST)
 }
 
 #[cfg(test)]
@@ -100,10 +99,15 @@ mod tests {
     #[test]
     fn size_follows_what_the_link_takes_per_round_trip() {
         // 6 Mbps from a site 20 ms away, 85 Mbps from one 100 ms away, and a local network.
-        assert_eq!(size_for(750_000.0 * 0.02, FIRST), 32 * 1024);
+        assert_eq!(size_for(750_000.0 * 0.02, FIRST), FIRST);
         assert_eq!(size_for(10_600_000.0 * 0.1, 2 << 20), MOST);
         assert_eq!(size_for(100_000_000.0 * 0.0002, FIRST), FIRST);
         assert_eq!(size_for(10_600_000.0 * 0.02, 512 * 1024), 512 * 1024);
+        assert_eq!(
+            size_for(100_000.0 * 0.02, 1 << 20),
+            1 << 20,
+            "never smaller"
+        );
     }
 
     #[test]
