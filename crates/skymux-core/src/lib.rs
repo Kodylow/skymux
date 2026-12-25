@@ -18,5 +18,5 @@ pub use metrics::{
 };
 pub use pool::{CarrierPool, DeviceEvent};
 pub use redaction::scrub_endpoint_identifiers;
-pub use stream::{MuxStream, SendRoom, StreamEvent};
+pub use stream::{MuxStream, SendRoom, StreamEvent, StreamWatch};
 pub use tally::Tally;

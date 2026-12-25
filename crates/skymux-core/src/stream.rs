@@ -68,6 +68,12 @@ impl Stream {
             let _ = tx.send(reached);
         }
     }
+
+    /// Whether an app waits for something small enough to ask for again.
+    fn awaits_answer(&self) -> bool {
+        let lately = lock(&self.lately);
+        lately.awaits_reply && lately.moved < TRANSFER
+    }
 }
 
 /// How many times longer than its shortest a round trip takes in a queue that others keep full, and
@@ -206,13 +212,9 @@ impl StreamTable {
 
     /// Ends the streams that an app waits for, except large transfers.
     pub(crate) fn reset_waiting(&self) {
-        let waits = |stream: &Stream| {
-            let lately = lock(&stream.lately);
-            lately.awaits_reply && lately.moved < TRANSFER
-        };
         let waiting: Vec<u32> = lock(&self.streams)
             .iter()
-            .filter(|(_, stream)| waits(stream))
+            .filter(|(_, stream)| stream.awaits_answer())
             .map(|(id, _)| *id)
             .collect();
         for id in waiting {
@@ -304,6 +306,11 @@ impl MuxStream {
         SendRoom(self.stream.clone())
     }
 
+    /// Tells whether an app waits for this stream, without borrowing it.
+    pub fn watch(&self) -> StreamWatch {
+        StreamWatch(self.stream.clone())
+    }
+
     /// Sends data, waiting for room when the carriers or the relay have fallen behind.
     pub async fn send_data(&mut self, data: &[u8]) -> Result<()> {
         self.asks();
@@ -328,6 +335,15 @@ impl MuxStream {
             self.table.reset(self.id);
             self.table.outbox.send(Frame::rst(self.id));
         }
+    }
+}
+
+/// See [`MuxStream::watch`].
+pub struct StreamWatch(Arc<Stream>);
+
+impl StreamWatch {
+    pub(crate) fn awaits_answer(&self) -> bool {
+        self.0.awaits_answer()
     }
 }
 
