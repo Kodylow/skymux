@@ -35,7 +35,6 @@ env:
   NDK_VERSION: 27.3.13750724
   CMAKE_VERSION: 3.22.1
   CARGO_NDK_VERSION: 4.1.2
-  SYSTEM_IMAGE: system-images;android-36;google_apis;x86_64
 
 jobs:
   # The emulators start on their own machines meanwhile, and wait for what this uploads.
@@ -61,7 +60,14 @@ jobs:
     strategy:
       fail-fast: false # Each part finds other faults.
       matrix:
-        part: [first-use, two-networks, changes]
+        part: [first-use, two-networks, changes, real-life]
+        image: ["system-images;android-36;google_apis;x86_64"]
+        include:
+          # The oldest Android that the app installs on.
+          - part: oldest-android
+            image: system-images;android-29;google_apis;x86_64
+    env:
+      SYSTEM_IMAGE: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
