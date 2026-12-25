@@ -66,7 +66,7 @@ internal sealed interface ServerCode {
 
 internal object PassCode {
     // The same rule the server applies, so no code it would accept is turned away here.
-    private val FORMAT = Regex("SKYMUX-[0-9A-Z-]{9,57}")
+    private val FORMAT = Regex("SKYMUX-[0-9A-F]{4}(-[0-9A-F]{4}){7}")
     private val SPACES = Regex("""\s+""")
 
     /** The code in its stored form, or null when it can't be one. */

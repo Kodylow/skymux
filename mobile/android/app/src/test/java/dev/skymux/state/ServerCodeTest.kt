@@ -39,7 +39,8 @@ class ServerCodeTest {
         val code = "SKYMUX-0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9"
         assertEquals(code, PassCode.parse(" ${code.lowercase()}\n"))
         assertEquals(code, PassCode.parse(code.replace("4E5F-", "4E5F- ")))
-        assertNull(PassCode.parse("SKYMUX-12"))
+        assertNull(PassCode.parse(code.dropLast(5)))
+        assertNull(PassCode.parse(code.replace("0A1B", "OA1B")))
         assertNull(PassCode.parse("482917"))
     }
 

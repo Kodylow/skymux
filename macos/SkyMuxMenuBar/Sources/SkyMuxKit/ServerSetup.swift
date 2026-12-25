@@ -47,9 +47,9 @@ public enum SixDigitCode {
 public enum PassCode {
     public static func normalize(_ text: String) -> String? {
         let code = text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        let body = code.dropFirst("SKYMUX-".count)
-        guard code.hasPrefix("SKYMUX-"), code.count >= 16,
-              body.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })
+        let groups = code.split(separator: "-", omittingEmptySubsequences: false)
+        guard groups.count == 9, groups[0] == "SKYMUX",
+              groups.dropFirst().allSatisfy({ $0.count == 4 && $0.allSatisfy("0123456789ABCDEF".contains) })
         else { return nil }
         return code
     }

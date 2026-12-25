@@ -181,7 +181,7 @@ internal object BoostSetup : LongTask<BoostSetup.State>(State.Idle) {
     /** Swaps a one-time code for a token. Returns the token and the relay's path. */
     private fun claim(address: ServerAddress, digits: String): Pair<String, String> {
         val body = JSONObject().put("code", digits).toString()
-        val reply = request("https://${address.authority}/pair/claim", address.authority) {
+        val reply = request("https://${address.authority}/pair/claim", address.authority, R.string.error_server_unreachable) {
             requestMethod = "POST"
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
@@ -206,7 +206,12 @@ internal object BoostSetup : LongTask<BoostSetup.State>(State.Idle) {
         return reply.optBoolean("active") to reply.optLong("active_until_unix", 0L)
     }
 
-    private fun request(url: String, server: String, configure: HttpURLConnection.() -> Unit): JSONObject {
+    private fun request(
+        url: String,
+        server: String,
+        unreachable: Int = R.string.error_unreachable,
+        configure: HttpURLConnection.() -> Unit,
+    ): JSONObject {
         var connection: HttpURLConnection? = null
         try {
             connection = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -223,7 +228,7 @@ internal object BoostSetup : LongTask<BoostSetup.State>(State.Idle) {
                     throw Problem(refusedCodeText(answer), server)
                 }
                 TOO_MANY_REQUESTS -> throw Problem(R.string.error_too_many)
-                in 300..399 -> throw Problem(R.string.error_unreachable, server)
+                in 300..399 -> throw Problem(unreachable, server)
                 else -> {
                     AppLogBuffer.log("BOOST", "Server answered $status")
                     throw Problem(R.string.error_server, server)
@@ -232,7 +237,7 @@ internal object BoostSetup : LongTask<BoostSetup.State>(State.Idle) {
             return JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
         } catch (e: IOException) {
             AppLogBuffer.log("BOOST", "Request failed: $e")
-            throw Problem(R.string.error_unreachable, server)
+            throw Problem(unreachable, server)
         } catch (_: JSONException) {
             throw Problem(R.string.error_server, server)
         } finally {

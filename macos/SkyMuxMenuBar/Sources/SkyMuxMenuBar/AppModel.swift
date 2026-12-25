@@ -527,7 +527,7 @@ final class AppModel: ObservableObject {
 
     func submitPassCode() async {
         guard let code = PassCode.normalize(passCodeDraft) else {
-            setupProblem = "That isn't a whole pass code. After SKYMUX- come 8 groups of 4 letters and numbers."
+            setupProblem = "That isn't a whole pass code. After SKYMUX- come 8 groups of 4, with only 0 to 9 and A to F."
             return
         }
         isSettingUp = true
