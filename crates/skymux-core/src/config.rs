@@ -22,7 +22,6 @@ pub struct PoolConfig {
     /// so this only saves finding out. Over plain `ws://` only these count.
     #[serde(default)]
     pub relay_ports: Vec<u16>,
-    /// How many connections to open at most. A slow link gets fewer.
     pub num_carriers: usize,
     pub optimistic_open: bool,
     pub priority_scheduling: bool,

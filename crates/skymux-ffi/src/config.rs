@@ -40,15 +40,9 @@ pub(crate) struct FfiConfig {
     #[serde(default = "default_http")]
     pub(crate) http_listen: String,
     #[serde(default)]
-    pub(crate) accel_listen: Option<String>,
-    #[serde(default)]
     pub(crate) control_listen: Option<String>,
     #[serde(default)]
-    pub(crate) control_auth_token: Option<String>,
-    #[serde(default)]
     pub(crate) direct_sites: Vec<String>,
-    #[serde(default)]
-    pub(crate) always_relay: bool,
     #[serde(default)]
     pub(crate) saved_pages_dir: Option<PathBuf>,
     #[serde(default)]
@@ -60,9 +54,6 @@ pub(crate) struct FfiConfig {
 impl Drop for FfiConfig {
     fn drop(&mut self) {
         if let Some(ref mut token) = self.auth_token {
-            token.zeroize();
-        }
-        if let Some(ref mut token) = self.control_auth_token {
             token.zeroize();
         }
     }
@@ -175,9 +166,6 @@ impl FfiConfig {
     fn validate_listeners(&self) -> anyhow::Result<()> {
         validate_loopback_listen("socks_listen", &self.socks_listen)?;
         validate_loopback_listen("http_listen", &self.http_listen)?;
-        if let Some(ref accel) = self.accel_listen {
-            validate_loopback_listen("accel_listen", accel)?;
-        }
         if let Some(ref ctrl) = self.control_listen {
             validate_loopback_listen("control_listen", ctrl)?;
         }
@@ -209,7 +197,6 @@ impl FfiConfig {
         let listen = ClientListenConfig {
             socks_listen: self.socks_listen.clone(),
             http_listen: self.http_listen.clone(),
-            accel_listen: self.accel_listen.take(),
             control_listen: self.control_listen.take(),
             http_falls_back: true,
             // One wrong entry must not leave a phone without SkyMux. Its site stays on the relay.
@@ -217,18 +204,12 @@ impl FfiConfig {
                 .into_iter()
                 .filter(|site| site_of(site).is_ok())
                 .collect(),
-            always_relay: self.always_relay,
             saved_pages: self.saved_pages(),
             learning: LearningConfig {
                 file: self.lesson_file.take(),
                 share: self.share_learning,
                 ..LearningConfig::default()
             },
-            control_auth_token: self
-                .control_auth_token
-                .take()
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty()),
             ..ClientListenConfig::default()
         };
         if self.is_direct() {
@@ -331,22 +312,11 @@ mod tests {
     }
 
     #[test]
-    fn an_app_can_keep_nearby_sites_on_the_relay() {
-        let always_relay = |more: &str| {
-            let cfg = format!(r#"{{"relay": "wss://relay.example.com/ws"{more}}}"#);
-            parse_start_plan(&cfg).unwrap().listen.always_relay
-        };
-        assert!(!always_relay(""));
-        assert!(always_relay(r#", "always_relay": true"#));
-    }
-
-    #[test]
     fn ffi_config_zeroizes_auth_tokens_on_drop() {
         let mut cfg: FfiConfig = serde_json::from_str(
             r#"{
                 "relay": "wss://relay.example.com/ws",
-                "auth_token": "super-secret-relay-token",
-                "control_auth_token": "super-secret-control-token"
+                "auth_token": "super-secret-relay-token"
             }"#,
         )
         .unwrap();

@@ -6,7 +6,9 @@ You need a Linux server with a public IP address, and ports 80 and 443 open to t
 curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.sh | sudo sh
 ```
 
-It ends with a pairing code. Scan the square with your phone, or type the code into SkyMux.
+It ends with a pairing code. [Install SkyMux](https://skymux.replit.app) on your phone or Mac, then scan the square with the phone's camera. To type the code instead, choose **Get Boost** in the app, then **Use your own server**.
+
+If the app can't reach the server, check that TCP ports 80 and 443 are open in your cloud provider's firewall, and that the relay runs: `sudo docker start skymux-relay`.
 
 You don't need a domain name. If you have one that points to the server, add it at the end:
 
@@ -46,7 +48,7 @@ Devices learn of it the next time they connect. From then on, one of their conne
 
 ## Several places
 
-A relay far away makes pages slower: every trip goes through it, unless the website [is closer to you than the relay](../docs/how-it-works.md#sites-closer-than-the-relay). If you use the internet in different parts of the world, or fly, put a relay in more than one place. Devices then use the nearest one, and change by themselves when another becomes nearer. For a website far from there, the relays work together: the one near you passes the connection to the one near the website, if that is faster.
+A relay far away makes pages slower: every trip goes through it, wherever the website is. If you use the internet in different parts of the world, or fly, put a relay in more than one place. Devices then use the nearest one, and change by themselves when another becomes nearer. For a website far from there, the relays work together: the one near you passes the connection to the one near the website, if that is faster.
 
 You already have a relay and want to add one. On the server you have, run:
 
@@ -74,12 +76,12 @@ It prints a command for the new server and a key that the command asks for. Whoe
 
 | To | Run |
 | --- | --- |
-| Pair another device | `sudo docker exec skymux-relay pair` |
+| Pair another device | `skymux pair` |
 | Add a server in another place | `sudo docker exec skymux-relay add-location` |
 | Upgrade | The install command again. Paired devices stay paired, and if the new version doesn't come up, the old one is put back. |
 | See what's wrong | `sudo docker logs skymux-relay` |
 | Unpair every device | `sudo docker exec skymux-relay new-key --unpair`. With several relays, [join the others again](#several-places). |
-| Remove it | `sudo docker rm -f skymux-relay && sudo docker volume rm skymux-relay` |
+| Remove it | `sudo docker rm -f skymux-relay && sudo docker volume rm skymux-relay && sudo rm -f /usr/local/bin/skymux` |
 
 The relay's secret and its certificates are in the Docker volume `skymux-relay`. Keep that volume and you keep your pairings.
 
@@ -103,7 +105,3 @@ This should print `bbr`. If it doesn't:
 - **An app platform that provides HTTPS:** run the image with the command `relay`, and set `SKYMUX_AUTH_TOKEN` to a random secret of at least 32 characters. The relay listens on the platform's `PORT`.
 - **Without Docker, using certificates instead of codes:** [skymux-relay.service](skymux-relay.service). Phones can't pair with this kind by code.
 - **From source:** `sudo deploy/install.sh --build` in a copy of this repository.
-
-## Share one laptop's connection
-
-[share-from-laptop.sh](share-from-laptop.sh) lets a phone browse through SkyMux on your laptop with nothing installed on the phone.

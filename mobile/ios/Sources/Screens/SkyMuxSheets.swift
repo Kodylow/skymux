@@ -29,7 +29,7 @@ struct SkyMuxServerSheet: View {
 
     var body: some View {
         SkyMuxSheet(title: "Connect your server", onClose: { model.isConnectingServer = false }) {
-            Text("Boost sends this iPhone's web traffic through the server you enter, except to sites that are closer to you, unless you change that in Settings. Only use one you trust.")
+            Text("Boost sends this iPhone's web traffic through the server you enter. Only use one you trust.")
 
             field("Server address") {
                 TextField("relay.example.com", text: $model.serverHost)
@@ -89,7 +89,6 @@ struct SkyMuxSettingsSheet: View {
     @ObservedObject var model: SkyMuxCompanionViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var isConfirmingRemoval = false
-    @State private var isAdvancedOpen = false
     @State private var report: SkyMuxReport?
     @State private var reportMessage: String?
 
@@ -99,7 +98,6 @@ struct SkyMuxSettingsSheet: View {
             sharing
             problemReport
             if model.savedConfig != nil {
-                advanced
             }
             SkyMuxPrivacyLink()
             Text("SkyMux \(Self.version)")
@@ -186,31 +184,6 @@ struct SkyMuxSettingsSheet: View {
         .modifier(SkyMuxCard())
     }
 
-    private var advanced: some View {
-        DisclosureGroup("Advanced", isExpanded: $isAdvancedOpen) {
-            Toggle(isOn: Binding(get: { model.alwaysRelay }, set: { model.setAlwaysRelay($0) })) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Use Boost for nearby sites too")
-                    Text("Sites closer to you than the server open directly, because that is faster. SkyMux tries most sites directly to find those, so any site may see your iPhone's internet address, and the Wi‑Fi can see which sites you open. Turn this on to send them through Boost. While Boost can't be reached, sites still open directly.")
-                        .font(.subheadline)
-                        .foregroundColor(SkyColor.inkMuted)
-                }
-            }
-            .padding(.top, 12)
-            Toggle(isOn: Binding(get: { model.edgeEnabled }, set: { model.setEdgeEnabled($0) })) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Edge listener")
-                    Text("Opens 127.0.0.1:8081 for apps built to use it. Most people should leave this off.")
-                        .font(.subheadline)
-                        .foregroundColor(SkyColor.inkMuted)
-                }
-            }
-            .padding(.top, 12)
-        }
-        .foregroundColor(SkyColor.ink)
-        .modifier(SkyMuxCard())
-    }
-
     private static var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     }
@@ -274,7 +247,6 @@ private struct SkyMuxDataNote: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Without Boost, SkyMux connects straight to each site and sends us nothing about your browsing.")
             Text("With Boost, your server can see which sites you connect to, but not what is on secure pages, unless you open one in Express.")
-            Text("Sites closer to you than your server open directly. SkyMux tries most sites directly to find those, so any site may see your own internet address, and the Wi‑Fi can see which sites you open, as without SkyMux. You can turn that off in Settings, under Advanced.")
             SkyMuxPrivacyLink()
         }
         .font(.subheadline)

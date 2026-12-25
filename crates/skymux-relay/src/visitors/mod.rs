@@ -13,8 +13,8 @@ mod limits;
 mod unpacked;
 
 use crate::config::RelayConfig;
-use crate::edge::OriginFetcher;
 use crate::express;
+use crate::fetcher::OriginFetcher;
 use crate::http::{HttpRequest, HttpResponse};
 use crate::owner::Owner;
 use anyhow::{anyhow, Result};
@@ -249,7 +249,6 @@ impl Visitors {
                 allowed_ports: Some(vec![443]),
             },
             express_browser: None,
-            express_video_encoder: None,
             ..(**config).clone()
         };
         Self::with_config(origin, strict).map(Some)
@@ -435,7 +434,6 @@ impl Visitors {
             known: Vec::new(),
             picture_key: None,
             wanted_picture: None,
-            plays_video: false,
         };
         let host = request.header("host");
         let host = if is_plain_host(host) {

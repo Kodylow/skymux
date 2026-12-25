@@ -55,7 +55,6 @@ class SavedPageActivity : Page() {
         address.text = url.substringAfter("://")
         // What was open before must not stay under the new address.
         web?.show(false)
-        findViewById<View>(R.id.unchecked).show(false)
         onTap(R.id.full_page) { browse(url) }
         SavedPages.seen(this, url)
         SavedPages.readPage(this, url) { copy ->
@@ -65,12 +64,7 @@ class SavedPageActivity : Page() {
             address.text = getString(
                 R.string.saved_page_from, DateUtils.getRelativeTimeSpanString(copy.savedAtMs), url.substringAfter("://"),
             )
-            findViewById<View>(R.id.unchecked).show(copy.isUnchecked)
-            onTap(R.id.open_unchecked) {
-                findViewById<View>(R.id.unchecked).show(false)
-                show(copy)
-            }
-            if (!copy.isUnchecked) show(copy)
+            show(copy)
         }
     }
 

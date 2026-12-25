@@ -63,14 +63,6 @@
         android:text="@string/state_off_text" />
 
     <Button
-        android:id="@+id/last_trip"
-        style="@style/Button.Text"
-        android:layout_width="wrap_content"
-        android:layout_marginTop="12dp"
-        android:visibility="gone"
-        tools:text="Your last flight: about 14 min less waiting" />
-
-    <Button
         android:id="@+id/state_action"
         style="@style/Button.Main"
         android:layout_width="wrap_content"

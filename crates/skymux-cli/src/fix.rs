@@ -6,7 +6,8 @@ use crate::connect::pool_config;
 use crate::private_file::write_private_file;
 use crate::relay_http::RelayUrl;
 use crate::saved::{self, SavedRelay};
-use anyhow::{anyhow, Context, Result};
+use crate::setup::Setup;
+use anyhow::{anyhow, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use skymux_client::doctor::{
     examine, judge, treat, Advise, Device, Exam, Fix, Report, Stage, Treatment, Verdict,
@@ -31,6 +32,20 @@ struct Checkup {
 }
 
 pub(crate) async fn run_fix(args: &FixArgs) -> Result<()> {
+    let setup = Setup::check(args).await?;
+    if args.setup_only {
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&setup)?);
+        } else {
+            setup.print();
+        }
+        ensure!(setup.ok, "SkyMux isn't set up right yet");
+        return Ok(());
+    }
+    if !args.json {
+        setup.print_problems();
+    }
+
     let mut exam = Exam::new(Device::detect());
     let radio = &mut exam.device.radio;
     radio.signal_dbm = args.signal_dbm.or(radio.signal_dbm);
@@ -86,7 +101,11 @@ pub(crate) async fn run_fix(args: &FixArgs) -> Result<()> {
     Ok(())
 }
 
+/// The relay to try Boost with, if its token is known.
 fn relay(args: &FixArgs) -> Result<Option<SavedRelay>> {
+    if args.certs.get().is_some() {
+        return Ok(None);
+    }
     let Some(relay) = args.relay.clone() else {
         return saved::load();
     };

@@ -298,7 +298,7 @@ $L score runs.jsonl --wrong
 
 ## Several relays
 
-These were measured before SkyMux opened [sites closer than the relay](how-it-works.md#sites-closer-than-the-relay) directly, which changes the results for near websites. With one far relay, SkyMux made good connections slower. With [relays in several places](../deploy/README.md#several-places), it keeps up with a direct connection, and is faster to far websites.
+With one far relay, SkyMux makes good connections slower. With [relays in several places](../deploy/README.md#several-places), it keeps up with a direct connection, and is faster to far websites.
 
 Seconds until a page of 75 files, 2.5 MB together, has finished loading in Chrome, on simulated links. Medians of 5 or 6 runs, first visit:
 
@@ -387,7 +387,6 @@ On a link that adds 600 ms per round trip, a letter typed in `skymux run ssh` sh
 | Direct Mode, first visit | 1,850, 1,849, 1,840 ms |
 | Relay, website encryption untouched | 1,233, 1,222, 1,241 ms |
 | Relay, after two connections freeze | 1,222, 1,234, 1,222 ms |
-| Edge mode, where the relay can read the request | 610, 625, 615 ms |
 
 All requests succeeded. The command does not report a failure when some don't, so check that every `ok` says `4/4`.
 

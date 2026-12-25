@@ -25,11 +25,12 @@
   "https://www.bbc.com/news",
   "https://en.wikipedia.org/wiki/Airplane"
  ],
- "sites_each": 6,
+ "sites_each": 5,
  "systems": [
   "plain",
-  "skymux/far",
-  "skymux/w"
+  "direct",
+  "direct/far",
+  "direct/cold"
  ],
  "workers": 2,
  "budget": 2400,
@@ -50,30 +51,27 @@
  "links": [
   {
    "files": [
-    "wifi-mobile-train",
-    "car-mobile"
+    "plane-geo"
    ],
    "mbps": [
     0,
-    8
+    99
    ],
    "n": 28
   }
  ],
- "detour": {
-  "far": 25,
-  "w": 25
- },
- "env": {
-  "w": {
-   "SKV": "w"
-  }
- },
+ "detour": {},
+ "env": {},
  "carriers": {},
  "exe": {},
- "args": {
-  "far": "--always-relay",
-  "w": "--always-relay"
+ "args": {},
+ "from": 6,
+ "proxy": {
+  "far": "http://127.0.0.1:19840/proxy.pac",
+  "cold": "http://127.0.0.1:19840/proxy.pac"
  },
- "from": 5
+ "sites_before": {
+  "far": "https://example.com/ https://www.iana.org/ https://www.rfc-editor.org/",
+  "": "https://example.com/ https://www.iana.org/ https://www.rfc-editor.org/"
+ }
 }

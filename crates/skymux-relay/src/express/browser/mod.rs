@@ -11,7 +11,7 @@ mod tests;
 
 use crate::config::RelayConfig;
 use crate::express::answers::{sought_word, ENOUGH_MENTIONS};
-use crate::express::jail::{new_folder, Files, Jailed, PLACES};
+use crate::express::jail::{new_folder, Jailed, PLACES};
 use crate::express::loader::{BrowserRequest, Loader, Response};
 use anyhow::{bail, Context, Result};
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -207,14 +207,7 @@ impl Browser {
         let jailed = {
             let program = program.to_path_buf();
             tokio::task::spawn_blocking(move || {
-                Jailed::start(
-                    &program,
-                    &args,
-                    folder,
-                    their_commands,
-                    their_answers,
-                    Files::Write,
-                )
+                Jailed::start(&program, &args, folder, their_commands, their_answers)
             })
             .await??
         };

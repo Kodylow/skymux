@@ -24,11 +24,7 @@ internal object EngineConfig {
         put("carriers", 8)
         put("socks_listen", "127.0.0.1:1080")
         put("http_listen", "127.0.0.1:8080")
-        if (config.edgeEnabled) {
-            put("accel_listen", "127.0.0.1:8081")
-        }
         put("direct_sites", DirectSites(context).toJson())
-        put("always_relay", AppPrefs(context).alwaysBoost)
         put("saved_pages_dir", SkyMuxBridge.savedPagesDir(context))
         put("lesson_file", SkyMuxBridge.lessonFile(context))
         put("share_learning", AppPrefs(context).shareLearning == true)

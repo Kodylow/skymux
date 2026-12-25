@@ -22,8 +22,7 @@ use crate::activity::{Activity, Demand};
 use crate::calls::CallLink;
 use crate::carrier::Carrier;
 use crate::config::{ExtraNetwork, PoolConfig};
-use crate::metrics::{AbProbeRun, DiagnosticEvent};
-use crate::pages::PageCount;
+use crate::metrics::DiagnosticEvent;
 use crate::redaction::scrub_endpoint_identifiers;
 use crate::stream::StreamTable;
 
@@ -31,7 +30,6 @@ use super::addrs::Relay;
 use super::early::EarlyBytes;
 use super::failure::LastFailure;
 use super::link::Link;
-use super::width::Width;
 
 #[derive(Default)]
 pub(super) struct Calls {
@@ -55,13 +53,7 @@ pub struct CarrierPool {
     pub(super) carriers: Arc<RwLock<HashMap<usize, Arc<Carrier>>>>,
     pub(super) rr: AtomicU64,
     pub(super) total_streams_opened: AtomicU64,
-    pub(super) pages: PageCount,
     pub(super) blackhole_evictions: Arc<AtomicU64>,
-    pub(super) hedged_failovers: Arc<AtomicU64>,
-    pub(super) edge_requests: AtomicU64,
-    pub(super) edge_cache_hits: AtomicU64,
-    pub(super) zstd_raw_bytes: AtomicU64,
-    pub(super) zstd_wire_bytes: AtomicU64,
     pub(super) bytes_tx: Arc<AtomicU64>,
     pub(super) bytes_rx: Arc<AtomicU64>,
     pub(super) started_at: Instant,
@@ -73,9 +65,6 @@ pub struct CarrierPool {
     pub(super) next_lane: AtomicU32,
     /// The relay has answered on this session.
     pub(super) session_known: AtomicBool,
-    /// Known once the relay has let this device in. It cannot take an offer back while this pool
-    /// runs, or it could switch to reading pages in the middle of a flight.
-    pub(super) offers_sealed_express: watch::Sender<Option<bool>>,
     /// Where calls go, if the relay carries them.
     pub(super) calls: std::sync::Mutex<Calls>,
     /// The device changed network since, so that path has to be tried again.
@@ -98,7 +87,6 @@ pub struct CarrierPool {
     pub(super) heartbeat_wake: Notify,
     /// Signalled per carrier slot when its carrier goes quiet for too long.
     pub(super) stalled: Vec<Notify>,
-    pub(super) width: Width,
     /// The main network loses large packets, so new connections stay below that size.
     pub(super) small_packets: AtomicBool,
     /// When the watchdog last looked at the time of day, which goes on while the device sleeps.
@@ -122,7 +110,6 @@ pub struct CarrierPool {
     pub(super) activity: Arc<Activity>,
     pub(super) radio: Arc<Radio>,
     pub(super) events: Mutex<VecDeque<DiagnosticEvent>>,
-    pub(super) ab_probes: Mutex<VecDeque<AbProbeRun>>,
 }
 
 pub(super) fn random_session() -> Result<[u8; 16]> {
@@ -257,9 +244,7 @@ impl CarrierPool {
 
     /// The relay opened a WebSocket, so it has checked the token and the other slots can dial. An
     /// mTLS relay may still refuse the certificate: they wait for its first answer to a ping.
-    pub(super) fn relay_let_us_in(&self, offers_sealed_express: bool) {
-        self.offers_sealed_express
-            .send_modify(|known| *known = Some(*known == Some(true) || offers_sealed_express));
+    pub(super) fn relay_let_us_in(&self) {
         self.carriers_changed.notify_waiters();
         self.redial_now();
     }

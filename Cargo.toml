@@ -30,7 +30,6 @@ readme = "README.md"
 anyhow = "1"
 base64 = "0.22"
 bytes = "1"
-ciborium = "0.2"
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
 futures-util = "0.3"

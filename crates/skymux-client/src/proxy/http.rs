@@ -1,18 +1,16 @@
 //! The HTTP proxy, for both modes: `CONNECT` tunnels and plain `http://` requests.
 
-use crate::auth::ProxyAuth;
 use crate::packages;
 use crate::proxy::express::{self, LocalPages, LocalRequest};
 use crate::proxy::head::{is_host_local, read_proxy_head};
 use crate::proxy::request::{parse_host_port, HttpClient, PlainRequest};
 use crate::proxy::route::Route;
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
-pub(crate) const PROXY_AUTH_REQUIRED: &[u8] = b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"SkyMux Proxy\"\r\nContent-Length: 30\r\nConnection: close\r\n\r\nProxy authentication required\n";
 pub(crate) const BAD_GATEWAY: &[u8] =
     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const FULL: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Type: text/plain\r\nContent-Length: 37\r\nConnection: close\r\n\r\nSkyMux has too many open connections\n";
@@ -28,7 +26,6 @@ fn is_for_packages(target: &str, headers: &[String], local: SocketAddr) -> bool 
 pub(crate) async fn handle_http<R: Route>(
     local: TcpStream,
     route: Arc<R>,
-    proxy_auth: Option<Arc<ProxyAuth>>,
     pages: LocalPages,
 ) -> Result<()> {
     let (rd, writer) = local.into_split();
@@ -44,12 +41,6 @@ pub(crate) async fn handle_http<R: Route>(
             return Err(e.into());
         }
     };
-    if let Some(auth) = proxy_auth {
-        if !auth.verify_http_proxy_authorization(&headers) {
-            let _ = client.writer.write_all(PROXY_AUTH_REQUIRED).await;
-            return Err(anyhow!("http proxy authentication failed"));
-        }
-    }
 
     let mut words = req_line.split_whitespace();
     if let (Some(method), Some(target), Some(_)) = (words.next(), words.next(), words.next()) {

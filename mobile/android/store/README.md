@@ -9,7 +9,7 @@ Everything Play Console asks for, ready to copy in. Nothing here submits anythin
    `keytool -genkeypair -v -keystore skymux-upload.jks -alias skymux-upload -keyalg RSA -keysize 4096 -validity 10000`
    Copies signed with a different key cannot update each other, so people with the GitHub APK must uninstall it before installing from Play.
 3. **Fill in `privacy-policy.md`** (date and support email; the publisher name must match the developer name on the Play listing) and publish it at `/privacy` on the relay.
-4. **Run the SkyMux server without `--allow-edge-tls`.** With it, the relay logs client addresses on failed connections and the names of blocked destinations, and the privacy policy would be wrong.
+4. **Run the SkyMux server without `--allow-all-ports`.** With it, the relay logs client addresses on failed connections and the names of blocked destinations, and the privacy policy would be wrong.
 5. **Ship the in-app disclosure** in `vpn-disclosure.md`.
 6. **Take at least two phone screenshots** of the finished app, 320 to 3,840 px a side, with the long side at most 2.3 times the short one ([specs](https://support.google.com/googleplay/android-developer/answer/9866151?hl=en)).
 
@@ -24,7 +24,7 @@ Play [does not allow](https://support.google.com/googleplay/android-developer/an
 [Policy](https://support.google.com/googleplay/android-developer/answer/12564964?hl=en). Record a video of 90 seconds or less showing the app opening, the full disclosure, "Not now", the disclosure appearing again, then "Accept" and Android's prompt.
 
 - **Is VPN the core functionality?** Yes.
-- **How it is used:** SkyMux passes other apps' internet traffic through an engine on the device that retries stalled connections. With Boost on, HTTPS traffic is carried over TLS to a relay server. By default, sites closer to the person than the relay are connected to directly instead, which a setting turns off. Calls and other UDP traffic leave the device directly, unless the relay carries calls too, which its operator chooses. Then they go to it encrypted. Everything leaves directly while the relay can't be reached. With Boost off, the engine connects directly to each site and there is no remote server.
+- **How it is used:** SkyMux passes other apps' internet traffic through an engine on the device that retries stalled connections. With Boost on, HTTPS traffic is carried over TLS to a relay server. Calls and other UDP traffic leave the device directly, unless the relay carries calls too, which its operator chooses. Then they go to it encrypted. Everything leaves directly while the relay can't be reached. With Boost off, the engine connects directly to each site and there is no remote server.
 - **Data:** Site names and ports are handled to make connections. The app does not store them as history, sell them, or change or add ads.
 
 **Review risk:** the policy describes a tunnel to a remote server and says traffic to that endpoint must be encrypted. It does not say how it treats a VPN that works only on the device, which is what SkyMux is with Boost off. Describe both modes plainly, and show Boost connected in the video.

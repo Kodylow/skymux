@@ -14,15 +14,13 @@ use tokio::sync::{watch, Mutex, Notify, RwLock};
 use tokio::time::Instant;
 
 use crate::activity::{Activity, Demand};
-use crate::config::{is_ws_url, validate_ws_transport_security, PoolConfig};
-use crate::pages::PageCount;
+use crate::config::{validate_ws_transport_security, PoolConfig};
 use crate::stream::StreamTable;
 
 use super::addrs::Relay;
 use super::extra::EXTRA_CARRIERS;
 use super::failure::LastFailure;
 use super::state::{random_session, CarrierPool};
-use super::width::Width;
 
 /// Most bytes kept in memory for sending, over all streams.
 const MAX_UNSENT_MEMORY: usize = 64 * 1024 * 1024;
@@ -77,8 +75,6 @@ impl CarrierPool {
             None => Relay::new(&config.relay_addr),
         };
         home.ports.learn(config.relay_ports.iter().copied());
-        // A relay with certificates has no way to offer it.
-        let offered = (!is_ws_url(&config.relay_addr)).then_some(false);
         let pool = Arc::new(Self {
             relay: std::sync::Mutex::new(home.clone()),
             home,
@@ -90,13 +86,7 @@ impl CarrierPool {
             carriers: Arc::new(RwLock::new(HashMap::new())),
             rr: AtomicU64::new(0),
             total_streams_opened: AtomicU64::new(0),
-            pages: PageCount::default(),
             blackhole_evictions: Arc::new(AtomicU64::new(0)),
-            hedged_failovers: Arc::new(AtomicU64::new(0)),
-            edge_requests: AtomicU64::new(0),
-            edge_cache_hits: AtomicU64::new(0),
-            zstd_raw_bytes: AtomicU64::new(0),
-            zstd_wire_bytes: AtomicU64::new(0),
             bytes_tx: Arc::new(AtomicU64::new(0)),
             bytes_rx: Arc::new(AtomicU64::new(0)),
             started_at: Instant::now(),
@@ -105,7 +95,6 @@ impl CarrierPool {
             session: std::sync::Mutex::new(session),
             next_lane: AtomicU32::new(1),
             session_known: AtomicBool::new(false),
-            offers_sealed_express: watch::Sender::new(offered),
             calls: std::sync::Mutex::default(),
             calls_moved: AtomicBool::new(false),
             cut_off_since: Mutex::default(),
@@ -117,7 +106,6 @@ impl CarrierPool {
             network_epoch: watch::Sender::new(0),
             heartbeat_wake: Notify::new(),
             stalled,
-            width: Width::new(),
             small_packets: AtomicBool::new(false),
             last_awake: std::sync::Mutex::new(SystemTime::now()),
             demand: Demand::new(),
@@ -133,7 +121,6 @@ impl CarrierPool {
             activity: Arc::new(Activity::new()),
             radio: Arc::new(Radio::default()),
             events: Mutex::new(VecDeque::with_capacity(256)),
-            ab_probes: Mutex::new(VecDeque::with_capacity(32)),
         });
 
         for idx in 1..=pool.config.num_carriers {

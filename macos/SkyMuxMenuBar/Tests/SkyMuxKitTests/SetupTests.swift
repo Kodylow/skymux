@@ -26,8 +26,10 @@ final class SetupTests: XCTestCase {
     }
 
     func testPassCode() {
-        XCTAssertEqual(PassCode.normalize(" skymux-ab12-cd34-ef56\n"), "SKYMUX-AB12-CD34-EF56")
-        for bad in ["SKYMUX-", "ab12", "SKYMUX-AB12-CD34\nX-Evil: 1"] {
+        XCTAssertEqual(PassCode.normalize(" skymux-0a1b-2c3d-4e5f-6071-8293-a4b5-c6d7-e8f9\n"), "SKYMUX-0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9")
+        XCTAssertEqual(PassCode.normalize("skymux OA1B 2C3D 4E5F 6071 8293 A4B5 C6D7 E8F9"), "SKYMUX-0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9")
+        for bad in ["SKYMUX-", "ab12", "SKYMUX-AB12-CD34", "SKYMUX-KA1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9",
+                    "SKYMUX-0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9\nX-Evil: 1"] {
             XCTAssertNil(PassCode.normalize(bad), bad)
         }
     }
@@ -38,8 +40,8 @@ final class SetupTests: XCTestCase {
             .server(host: "relay.example.com", code: "482-917")
         )
         XCTAssertEqual(
-            SetupLink("skymux://activate?code=SKYMUX-AB12-CD34-EF56"),
-            .pass(code: "SKYMUX-AB12-CD34-EF56")
+            SetupLink("skymux://activate?code=SKYMUX-0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9"),
+            .pass(code: "SKYMUX-0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9")
         )
         for bad in ["https://x.y/pair?relay=a.b&code=482917", "skymux://pair?relay=a.b", "skymux://other"] {
             XCTAssertNil(SetupLink(bad), bad)
@@ -100,16 +102,6 @@ final class SetupTests: XCTestCase {
         XCTAssertFalse(boost.contains { $0.contains("token") })
     }
 
-    func testNearbySitesUseBoostOnlyWhenAsked() {
-        let flag = "--always-relay"
-        let ports = HelperPorts()
-        let server = "wss://relay.example.com/mux"
-        XCTAssertFalse(HelperLaunch.arguments(server: server, ports: ports).contains(flag))
-        XCTAssertTrue(HelperLaunch.arguments(server: server, ports: ports, alwaysRelay: true).contains(flag))
-        // The helper refuses the flag without a relay.
-        XCTAssertFalse(HelperLaunch.arguments(server: nil, ports: ports, alwaysRelay: true).contains(flag))
-    }
-
     func testCheckupArgumentsAndSteps() {
         XCTAssertEqual(HelperLaunch.fixArguments(server: nil), ["fix", "--json"])
         XCTAssertEqual(
@@ -144,14 +136,6 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(HelperLaunch.sharing(in: "Sharing is on. A running SkyMux follows within seconds.\n"), true)
         XCTAssertEqual(HelperLaunch.sharing(in: "Sharing is off. Change it with `skymux share on`.\n"), false)
         XCTAssertNil(HelperLaunch.sharing(in: ""))
-    }
-
-    func testSpeedCheckClaimsOnlyWhatItMeasured() {
-        let faster = SpeedCheck(without: [2100, 2000, 2200], with: [1000, 990, 1010])
-        XCTAssertEqual(faster?.sentence, "Pages start 2.1× sooner with SkyMux.")
-        let same = SpeedCheck(without: [100, 105, 98], with: [100, 99, 101])
-        XCTAssertEqual(same?.isFaster, false)
-        XCTAssertNil(SpeedCheck(without: [100, nil, nil], with: [90, 91, 92]))
     }
 
     func testEveryStateHasShortPlainWords() {

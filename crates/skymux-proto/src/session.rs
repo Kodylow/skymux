@@ -110,7 +110,6 @@ impl Outbox {
                 ready: Default::default(),
                 page_at: None,
                 asked_at: None,
-                click: None,
                 held_since: None,
                 networks: Networks::new(started),
                 memory: Held::new(part),
@@ -417,7 +416,6 @@ impl Outbox {
             recent: 0,
             old: 0,
             first: false,
-            asked: None,
             kind,
             last_sent: Instant::now(),
             scheduled: false,
@@ -495,12 +493,6 @@ impl SendHalf {
         let st = self.outbox.lock();
         let stream = st.streams.get(self.key);
         stream.map_or(0, |s| st.max_queued(s).saturating_sub(s.queue.len()))
-    }
-
-    /// Bytes per second that the link to the other end carries, as far as that is known. `None` while
-    /// there are two, because nobody knows which one a stream will use.
-    pub fn link_speed(&self) -> Option<f64> {
-        self.outbox.lock().link_speed()
     }
 
     /// Waits until at most `left` bytes of the stream have not been sent, or it is over. For a sender

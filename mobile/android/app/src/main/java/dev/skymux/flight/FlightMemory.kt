@@ -15,8 +15,6 @@ internal object FlightMemory {
     private const val KEY_AUTO_SESSION = "auto_session"
     private const val KEY_FLIGHT_NETWORK = "flight_network"
     private const val KEY_FLIGHT_LABEL = "flight_label"
-    private const val KEY_FLIGHT_AIRLINE = "flight_airline"
-    private const val KEY_FLIGHT_ROUTE = "flight_route"
     private const val KEY_SNOOZE_UNTIL = "snooze_until"
     private const val KEY_SNOOZE_LABEL = "snooze_label"
     private const val KEY_SATELLITE_QUIET_UNTIL = "satellite_quiet_until"
@@ -60,8 +58,6 @@ internal object FlightMemory {
     fun rememberFlight(context: Context, network: Network, flight: FlightContext) = prefs(context).edit()
         .putString(KEY_FLIGHT_NETWORK, CabinNetworks.networkId(context, network))
         .putString(KEY_FLIGHT_LABEL, flight.flightLabel())
-        .putString(KEY_FLIGHT_AIRLINE, flight.airline)
-        .putString(KEY_FLIGHT_ROUTE, flight.route)
         .apply()
 
     /** True the first time it is called on this phone. */
@@ -77,20 +73,10 @@ internal object FlightMemory {
     fun flightLabel(context: Context): String? = prefs(context).getString(KEY_FLIGHT_LABEL, null)
 
     /** The flight's name, but only while the phone is on that flight's Wi-Fi. */
-    fun currentFlightLabel(context: Context): String? = if (isOnFlightWifi(context)) flightLabel(context) else null
-
-    /** The flight whose Wi-Fi the phone is on, with the airline and the route if they are known. */
-    fun currentFlight(context: Context): FlightContext? {
-        if (!isOnFlightWifi(context)) return null
-        val prefs = prefs(context)
-        return FlightContext(
-            airline = prefs.getString(KEY_FLIGHT_AIRLINE, null),
-            route = prefs.getString(KEY_FLIGHT_ROUTE, null),
-        )
+    fun currentFlightLabel(context: Context): String? {
+        val onFlight = CabinNetworks.workingWifi(context)?.let { isFlightNetwork(context, it) } == true
+        return if (onFlight) flightLabel(context) else null
     }
-
-    private fun isOnFlightWifi(context: Context): Boolean =
-        CabinNetworks.workingWifi(context)?.let { isFlightNetwork(context, it) } == true
 
     fun wasAutomatic(context: Context): Boolean = prefs(context).getBoolean(KEY_AUTO_SESSION, false)
 

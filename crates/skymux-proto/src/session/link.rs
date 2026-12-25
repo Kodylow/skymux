@@ -208,11 +208,7 @@ impl Link {
             behind: Duration::ZERO,
             round_full: false,
             rates: VecDeque::new(),
-            gain: if crate::trace::on('g') {
-                1.3
-            } else {
-                tuning.get(Setting::FirstGain)
-            },
+            gain: tuning.get(Setting::FirstGain),
             tuning,
             share: Share::new(),
             call: false,
@@ -238,19 +234,6 @@ impl Link {
             self.gain = tuning.get(Setting::FirstGain);
         }
         self.limit = self.work_out_limit();
-    }
-
-    pub(super) fn lab(&self) -> String {
-        format!(
-            "{} {} {} {} {:.2} {} {}",
-            self.limit,
-            u8::from(self.starting),
-            u8::from(self.measured),
-            self.rates.len(),
-            self.gain,
-            self.rate() as usize,
-            self.min_rtt().as_millis()
-        )
     }
 
     pub(super) fn in_call(&self) -> bool {
@@ -599,12 +582,7 @@ impl Link {
             self.gain = cut.max(self.tuning.get(Setting::MinGain)).max(least);
         } else if self.round_full && !self.starting {
             let raised = self.gain + self.tuning.get(Setting::GainStep);
-            let most = if crate::trace::on('g') {
-                1.3
-            } else {
-                self.tuning.get(Setting::MaxGain)
-            };
-            self.gain = raised.min(most);
+            self.gain = raised.min(self.tuning.get(Setting::MaxGain));
         }
         self.draining = false;
         if let Some(trip) = self.round_trip {
@@ -651,10 +629,6 @@ impl Link {
                 pairs.map(|(a, b)| (a + b) / 2.0).fold(0.0, f64::max)
             }
         }
-    }
-
-    pub(super) fn has_answered(&self) -> bool {
-        self.min_rtt.iter().any(Option::is_some)
     }
 
     /// Bytes per second it carries, as far as that is known.

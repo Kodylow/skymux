@@ -301,16 +301,15 @@ final class SkyMuxIOSCoreTests: XCTestCase {
         }
     }
 
-    // MARK: - SkyMuxValidator: Engine payload & accel_listen opt-in
+    // MARK: - SkyMuxValidator: Engine payload
 
-    func testBuildEnginePayloadOmitsAccelListenByDefault() throws {
+    func testBuildEnginePayloadForAToken() throws {
         let config = SkyMuxPairingConfig(
             relay: "wss://relay.example.com:443/ws",
             serverName: "relay.example.com",
             authToken: "secret-token-123",
             pkiDir: pkiDirURL.path
         )
-        XCTAssertFalse(config.edgeEnabled)
         XCTAssertTrue(config.isWss)
 
         let payload = try SkyMuxValidator.buildEnginePayload(config: config)
@@ -321,23 +320,9 @@ final class SkyMuxIOSCoreTests: XCTestCase {
         XCTAssertEqual(payload["socks_listen"] as? String, SkyMuxValidator.defaultSocksListen)
         XCTAssertEqual(payload["http_listen"] as? String, SkyMuxValidator.defaultHttpListen)
         XCTAssertNil(payload["control_listen"], "the unauthenticated control port must stay closed on iPhone")
-        XCTAssertNil(payload["accel_listen"], "accel_listen must be omitted when edgeEnabled is false")
-        XCTAssertEqual(payload["always_relay"] as? Bool, false)
         XCTAssertNil(payload["ca_cert_path"])
         XCTAssertNil(payload["cert_path"])
         XCTAssertNil(payload["key_path"])
-    }
-
-    func testBuildEnginePayloadIncludesAccelListenWhenOptedIn() throws {
-        let config = SkyMuxPairingConfig(
-            relay: "wss://relay.example.com:443/ws",
-            serverName: "relay.example.com",
-            authToken: "secret-token-123",
-            pkiDir: pkiDirURL.path,
-            edgeEnabled: true
-        )
-        let payload = try SkyMuxValidator.buildEnginePayload(config: config)
-        XCTAssertEqual(payload["accel_listen"] as? String, SkyMuxValidator.defaultAccelListen)
     }
 
     func testBuildEnginePayloadForMtlsIncludesPkiPathsAndRejectsMissingPkiDir() throws {
@@ -345,8 +330,7 @@ final class SkyMuxIOSCoreTests: XCTestCase {
             relay: "relay.example.com:4433",
             serverName: "relay.example.com",
             authToken: nil,
-            pkiDir: pkiDirURL.path,
-            edgeEnabled: false
+            pkiDir: pkiDirURL.path
         )
         XCTAssertFalse(config.isWss)
 
@@ -355,7 +339,6 @@ final class SkyMuxIOSCoreTests: XCTestCase {
         XCTAssertEqual(payload["cert_path"] as? String, "\(pkiDirURL.path)/client.crt")
         XCTAssertEqual(payload["key_path"] as? String, "\(pkiDirURL.path)/client.key")
         XCTAssertNil(payload["auth_token"])
-        XCTAssertNil(payload["accel_listen"])
 
         let missingPki = SkyMuxPairingConfig(
             relay: "relay.example.com:4433",
@@ -449,7 +432,6 @@ final class SkyMuxIOSCoreTests: XCTestCase {
         XCTAssertEqual(saved.relay, "wss://relay.example.com:443/ws")
         XCTAssertEqual(saved.serverName, "relay.example.com")
         XCTAssertEqual(saved.authToken, "keychain-only-token")
-        XCTAssertFalse(saved.edgeEnabled)
 
         XCTAssertEqual(tokenStore.storedToken, "keychain-only-token")
         XCTAssertEqual(tokenStore.saveCount, 1)
@@ -686,7 +668,7 @@ final class SkyMuxIOSCoreTests: XCTestCase {
         }
     }
 
-    func testResolveTunnelStartConfigUsesKeychainTokenAndDefaultsEdgeOff() throws {
+    func testResolveTunnelStartConfigUsesKeychainTokenAnd() throws {
         try store.saveWsPairing(
             relayRaw: "wss://relay.example.com/ws",
             serverNameRaw: "relay.example.com",
@@ -696,42 +678,9 @@ final class SkyMuxIOSCoreTests: XCTestCase {
         let resolved = try store.resolveTunnelStartConfig(providerConfiguration: [:])
         XCTAssertEqual(resolved.relay, "wss://relay.example.com/ws")
         XCTAssertEqual(resolved.authToken, "keychain-token-abc")
-        XCTAssertFalse(resolved.edgeEnabled)
 
         let payload = try SkyMuxValidator.buildEnginePayload(config: resolved)
         XCTAssertEqual(payload["auth_token"] as? String, "keychain-token-abc")
-        XCTAssertNil(payload["accel_listen"])
-    }
-
-    func testResolveTunnelStartConfigHonorsEdgeOptInFromStoreAndProviderConfiguration() throws {
-        try store.saveWsPairing(
-            relayRaw: "wss://relay.example.com/ws",
-            serverNameRaw: "relay.example.com",
-            authTokenRaw: "keychain-token-abc"
-        )
-
-        // Opt-in via stored preference
-        XCTAssertFalse(store.isEdgeEnabled())
-        store.setEdgeEnabled(true)
-        XCTAssertTrue(store.isEdgeEnabled())
-
-        let fromStore = try store.resolveTunnelStartConfig(providerConfiguration: [:])
-        XCTAssertTrue(fromStore.edgeEnabled)
-        let storePayload = try SkyMuxValidator.buildEnginePayload(config: fromStore)
-        XCTAssertEqual(storePayload["accel_listen"] as? String, SkyMuxValidator.defaultAccelListen)
-
-        // Explicit providerConfiguration false overrides stored true
-        let disabledOverride = try store.resolveTunnelStartConfig(providerConfiguration: ["edge_enabled": false])
-        XCTAssertFalse(disabledOverride.edgeEnabled)
-        let disabledPayload = try SkyMuxValidator.buildEnginePayload(config: disabledOverride)
-        XCTAssertNil(disabledPayload["accel_listen"])
-
-        // Explicit providerConfiguration true overrides stored false
-        store.setEdgeEnabled(false)
-        let enabledOverride = try store.resolveTunnelStartConfig(providerConfiguration: ["edge_enabled": true])
-        XCTAssertTrue(enabledOverride.edgeEnabled)
-        let enabledPayload = try SkyMuxValidator.buildEnginePayload(config: enabledOverride)
-        XCTAssertEqual(enabledPayload["accel_listen"] as? String, SkyMuxValidator.defaultAccelListen)
     }
 
     func testResolveTunnelStartConfigRejectsMissingConfigAndPlaintextWsOverride() {
@@ -788,28 +737,6 @@ final class SkyMuxIOSCoreTests: XCTestCase {
         {"relay":"wss://other.example.com/mux","auth_token":"t","relay_spki_pin_sha256":"sha256/short"}
         """))
         XCTAssertEqual(try store.loadConfig()?.relay, "wss://relay.example.com/mux", "a bad pin must change nothing")
-    }
-
-    func testChoiceToAlwaysUseTheRelayReachesTheEngine() throws {
-        try store.importPairingBundle(jsonString: #"{"relay":"wss://relay.example.com/mux","auth_token":"t"}"#)
-        func provider() throws -> [String: Any] {
-            try SkyMuxProviderConfigurationBuilder.buildProviderConfiguration(
-                config: XCTUnwrap(try store.loadConfig()), appGroupIdentifier: nil, keychainAccessGroup: nil
-            )
-        }
-        func engineAlwaysUsesRelay(_ provider: [String: Any]) throws -> Bool? {
-            let config = try store.resolveTunnelStartConfig(providerConfiguration: provider)
-            return try SkyMuxValidator.buildEnginePayload(config: config)["always_relay"] as? Bool
-        }
-
-        let before = try provider()
-        XCTAssertEqual(before["always_relay"] as? Bool, false)
-        XCTAssertEqual(try engineAlwaysUsesRelay(before), false)
-        XCTAssertEqual(try engineAlwaysUsesRelay(["always_relay": true]), true)
-
-        store.setAlwaysRelay(true)
-        XCTAssertEqual(try provider()["always_relay"] as? Bool, true)
-        XCTAssertEqual(try engineAlwaysUsesRelay(before), true, "iOS Settings may start with the older configuration")
     }
 
     func testTunnelFailureCrossesFromExtensionToApp() {

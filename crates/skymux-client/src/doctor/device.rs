@@ -1,7 +1,7 @@
 //! What this device knows about its own connection.
 
 use super::evidence::Counters;
-use crate::wifi_hop::RadioInfo;
+use crate::radio_info::RadioInfo;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 

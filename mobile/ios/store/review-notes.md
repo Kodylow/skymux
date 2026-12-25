@@ -8,13 +8,13 @@ Paste the text below into App Store Connect, under App Review Information. Repla
 >
 > **Boost off:** the extension connects directly to each site, reuses DNS answers and retries stalled connections. There is no remote server.
 >
-> **Boost on:** the extension sends the traffic over TLS to a relay server that the user runs and has paired. By default, sites closer to the user than the relay are connected to directly instead, which a setting turns off.
+> **Boost on:** the extension sends the traffic over TLS to a relay server that the user runs and has paired.
 >
 > **Express pages:** while Boost is on, the user can choose to open a page in Express. Their server then loads that page and returns a small copy, so it can read that page. This happens one page at a time, only when the user asks, and only if the server's operator has turned it on.
 >
 > **To test:**
 > 1. Open SkyMux and turn on the switch. Read the explanation, continue, and allow the VPN configuration.
-> 2. Open Safari and load any site. Return to SkyMux, tap Fix slow internet and run the speed check.
+> 2. Open Safari and load any site. Return to SkyMux, tap Fix slow internet and find the cause.
 > 3. To test Boost, copy the setup bundle below. In SkyMux, open Settings, tap "Connect your server", then paste it.
 > 4. To test Express, tap "Open a page in Express" on the main screen and enter an address.
 >

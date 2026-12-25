@@ -27,7 +27,7 @@ These connections were played back. Nobody has measured SkyMux on a plane yet. S
 SkyMux works at three levels, and you choose how far to go:
 
 - **On** needs no server and no account. It remembers site addresses and retries connections that are slow to open.
-- **Boost** also sends your traffic through a relay on the ground, over several connections at once. Sites closer to you than the relay open directly, because that is faster. Use a pass, or [run your own relay](docs/self-hosting.md) for free.
+- **Boost** also sends your traffic through a relay on the ground, over several connections at once. Use a pass, or [run your own relay](docs/self-hosting.md) for free.
 - **Express** is for one page at a time, when Boost is on and you want to read it soon. The relay loads the page on the ground and sends one small copy. It can read the pages you open this way and, on a computer, up to 12 that each of them links to, which it [loads while you read](docs/how-it-works.md#load-the-next-pages-while-you-read) unless you turn that off. It never gets your sign-ins.
 
 Sign in to the airline's Wi-Fi page before you turn SkyMux on.
@@ -42,7 +42,7 @@ Needs Android 10 or newer.
 
 **Browse** in the app opens a small browser that [loads the next page while you read](docs/read-ahead.md#on-android).
 
-Before a trip, tap **Get ready to fly**. It says what Wi-Fi your airline offers, tests SkyMux and packs pages to read offline.
+Before a trip, turn on **Pack for me** under **Express pages** to have pages to read offline.
 
 ### Mac
 
@@ -72,21 +72,16 @@ This works without a relay. If you have one, connect to it once with a 6-digit c
 
 The [latest release](https://github.com/Kodylow/skymux/releases/latest) also has finished programs for Linux and Mac.
 
-Set your system or browser proxy to HTTP `127.0.0.1:8080`, or SOCKS5 `127.0.0.1:1080`. On a Mac, `skymux connect --whole-mac` does this for you. Open <http://127.0.0.1:19840> to see whether SkyMux is helping. If something doesn't work, run `skymux doctor`.
+Set your system or browser proxy to HTTP `127.0.0.1:8080`, or SOCKS5 `127.0.0.1:1080`. On a Mac, `skymux connect --whole-mac` does this for you. Open <http://127.0.0.1:19840> to see whether SkyMux is helping. If something doesn't work, run `skymux fix`.
 
 ### iOS
 
 There is no App Store version yet. To run it on your own iPhone you need a Mac with Xcode, Rust, XcodeGen and a paid Apple developer account. Run `./mobile/ios/build-app.sh project`, then open `mobile/ios/SkyMux.xcodeproj`.
 
-### Just looking?
-
-Run `cargo build --release --bin skymux --bin skymux-dev`, then `./target/release/skymux-dev replit-run`. This runs SkyMux over a simulated satellite link. Open <http://127.0.0.1:5000/flight-deck> to watch it.
-
 ## Privacy
 
 - Websites stay encrypted between your device and the site. SkyMux never installs a certificate on your device.
-- The relay sees which sites you connect to, when, and how much data moves. It does not see what you send, except on pages you open in Express and those it loads ahead for them, or if its operator turns on Edge TLS.
-- By default, sites that are closer to you than the relay open directly. They see your own internet address. Other sites may see it too, because SkyMux tries them directly to find out which are closer. The Wi-Fi's owner can see which sites you open, as without SkyMux. To send them through the relay too, use `skymux connect --always-relay`, or **Use Boost for nearby sites too** in the app's settings, under Advanced on Mac and iPhone. [More about this](docs/how-it-works.md#sites-closer-than-the-relay).
+- The relay sees which sites you connect to, when, and how much data moves. It does not see what you send, except on pages you open in Express and those it loads ahead for them.
 - The Mac and Android apps ask five airline pages whether you are on a flight. Settings stops them asking in the background.
 - The Android app asks ipinfo.io which network you are on. Bug reports you send go to your relay, or to `skymux.replit.app` if you have none.
 

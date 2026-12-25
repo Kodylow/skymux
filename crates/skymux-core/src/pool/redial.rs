@@ -27,7 +27,7 @@ const DEMAND_DIALERS: usize = 2;
 /// Slots that dial first. The rest wait for the relay to accept one of them, because
 /// the relay blocks a pass at an address after 5 rejected dials. Several, because on a bad link one
 /// lost packet delays a dial by seconds.
-pub(super) const LEADERS: usize = 4;
+const LEADERS: usize = 4;
 /// How long the other slots wait for the leaders before dialing anyway.
 const LEADER_HEAD_START: Duration = Duration::from_secs(5);
 /// Waits between dials after the relay rejects the pass. Only one slot dials, and the
@@ -82,9 +82,6 @@ impl CarrierPool {
             let link = match spare.take() {
                 Some(link) => Ok(link),
                 None => {
-                    if self.network_of(idx) == Network::Main {
-                        self.wait_until_wanted(idx).await;
-                    }
                     network.borrow_and_update();
                     if idx > LEADERS && !self.was_accepted.load(Ordering::Relaxed) {
                         self.wait_for_leaders().await;

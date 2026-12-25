@@ -172,10 +172,10 @@ async fn network_change_replaces_every_carrier() {
     let dir = pki("network");
     let relay = start_mtls_relay(&dir).await.to_string();
     let pool = CarrierPool::start(pool_config(relay), client_tls(&dir, &dir)).unwrap();
-    wait_for_answer(&pool, 2).await;
+    wait_for_answer(&pool, 8).await;
     pool.network_changed(true).await;
     assert_eq!(pool.metrics().await.healthy_carriers, 0);
-    wait_for_answer(&pool, 2).await;
+    wait_for_answer(&pool, 8).await;
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -224,12 +224,11 @@ async fn page_opened_during_a_handoff_survives_losing_every_carrier() {
     let listen = ClientListenConfig {
         socks_listen: socks.to_string(),
         http_listen: "127.0.0.1:0".to_string(),
-        accel_listen: None,
         control_listen: None,
         ..ClientListenConfig::default()
     };
     start_engine(pool.clone(), listen).await;
-    wait_for_answer(&pool, 2).await;
+    wait_for_answer(&pool, 8).await;
 
     freeze();
     let mut browser = TcpStream::connect(socks).await.unwrap();
@@ -255,7 +254,6 @@ async fn start_http_proxy(pool: &Arc<CarrierPool>) -> SocketAddr {
     let listen = ClientListenConfig {
         socks_listen: "127.0.0.1:0".to_string(),
         http_listen: http.to_string(),
-        accel_listen: None,
         control_listen: None,
         ..ClientListenConfig::default()
     };
@@ -355,7 +353,6 @@ async fn server_that_speaks_first_is_heard() {
     let listen = ClientListenConfig {
         socks_listen: "127.0.0.1:0".to_string(),
         http_listen: http.to_string(),
-        accel_listen: None,
         control_listen: None,
         ..ClientListenConfig::default()
     };

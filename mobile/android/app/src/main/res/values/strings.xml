@@ -12,7 +12,6 @@
     <string name="turn_off">Off</string>
     <string name="settings">Settings</string>
     <string name="details">Details</string>
-    <string name="speed_check">Speed check</string>
     <string name="privacy_policy">Privacy policy</string>
     <string name="report_problem">Report a problem</string>
     <string name="no_browser">No browser found. Open %1$s on any device.</string>
@@ -89,7 +88,7 @@
 
     <!-- Asked before Android\'s own VPN prompt. Wording: store/vpn-disclosure.md -->
     <string name="consent_title">Let SkyMux handle your Wi‑Fi traffic?</string>
-    <string name="consent_body">SkyMux uses Android\'s VPN permission to pass your apps\' internet traffic through SkyMux on this phone. That is how it retries slow connections.\n\nWith Boost off, SkyMux connects straight to each site and sends nothing about your browsing to us.\n\nWith Boost on, most of that traffic also goes through a relay server. Calls go straight out, unless the relay carries calls too. Sites closer to you than the relay open directly. SkyMux tries most sites directly to find those, so any site may see your own internet address, and the Wi‑Fi can see which sites you open. You can turn that off in Settings. The relay can see which sites you connect to and how much data moves, but not what is on pages that use HTTPS, unless you open one in Express. We don\'t keep a history of the sites you visit or sell your data.</string>
+    <string name="consent_body">SkyMux uses Android\'s VPN permission to pass your apps\' internet traffic through SkyMux on this phone. That is how it retries slow connections.\n\nWith Boost off, SkyMux connects straight to each site and sends nothing about your browsing to us.\n\nWith Boost on, most of that traffic also goes through a relay server. Calls go straight out, unless the relay carries calls too. The relay can see which sites you connect to and how much data moves, but not what is on pages that use HTTPS, unless you open one in Express. We don\'t keep a history of the sites you visit or sell your data.</string>
     <string name="consent_accept">Accept</string>
     <string name="consent_decline">Not now</string>
 
@@ -119,29 +118,6 @@
     <string name="remove_page">Remove %1$s</string>
     <string name="remove_page_title">Remove this page?</string>
     <string name="remove_page_text">To get it back, you\'ll need a connection.</string>
-    <!-- Saved pages between devices, over Quick Share, AirDrop or a cable -->
-    <string name="send_pages">Send to another device</string>
-    <string name="send_all">All of them</string>
-    <string name="not_sent">The pages couldn\'t be sent. Try again.</string>
-    <string name="receive_pages">Add pages from another device</string>
-    <string name="receive_pages_text">SkyMux checks each page with your server before it opens. Add only files you were expecting.</string>
-    <string name="receive_add">Add</string>
-    <string name="receiving">Adding pages…</string>
-    <string name="not_received">That file holds no saved pages.</string>
-    <string name="no_file_picker">This phone has no app for picking files.</string>
-    <string name="unchecked_page_summary">%1$s · %2$s · %3$s · From another device, not checked yet</string>
-    <plurals name="received_added">
-        <item quantity="one">%1$d page added.</item>
-        <item quantity="other">%1$d pages added.</item>
-    </plurals>
-    <plurals name="received_had">
-        <item quantity="one">You had %1$d already.</item>
-        <item quantity="other">You had %1$d already.</item>
-    </plurals>
-    <plurals name="received_left_out">
-        <item quantity="one">%1$d was damaged or didn\'t fit.</item>
-        <item quantity="other">%1$d were damaged or didn\'t fit.</item>
-    </plurals>
 
     <!-- Packing for a flight by itself, and pages that load later -->
     <string name="next_pages">Load the next stories while I read</string>
@@ -182,8 +158,6 @@
     <!-- Sites opened without Boost -->
     <string name="direct_sites">Sites without Boost</string>
     <string name="direct_sites_text">For sites that turn you away while Boost is on</string>
-    <string name="always_boost">Use Boost for nearby sites too</string>
-    <string name="always_boost_text">Sites closer to you than the server open directly, because that is faster. SkyMux tries most sites directly to find those, so any site may see your phone\'s internet address, and the Wi‑Fi can see which sites you open. Turn this on to send them through Boost, from the next time you turn SkyMux on. While Boost can\'t be reached, sites still open directly.</string>
     <string name="direct_add">Add a site</string>
     <string name="direct_hint" translatable="false">example.com</string>
     <string name="direct_not_a_site">Type a site\'s name, such as example.com.</string>
@@ -201,7 +175,7 @@
     <string name="use_own_server">Use your own server, free</string>
     <string name="have_pass_code">I have a pass code</string>
     <string name="use_pass_code">Use a pass code</string>
-    <string name="pass_terms">A Flight Pass lasts 24 hours. No account. No email.</string>
+    <string name="pass_terms">A Flight Pass lasts 24 hours. No account needed.</string>
     <string name="enter_pass_code">Enter your pass code</string>
     <string name="pass_code">Pass code</string>
     <string name="pass_code_hint" translatable="false">SKYMUX-…</string>
@@ -238,8 +212,9 @@
     <string name="saved_server_broken">Your saved Boost settings can\'t be read any more. Set up Boost again.</string>
 
     <!-- Boost errors -->
-    <string name="error_pass_format">Pass codes start with SKYMUX-. Check that you copied all of it.</string>
-    <string name="error_pass_unpaid">No payment found for this code yet.</string>
+    <string name="error_pass_format">That isn\'t a whole pass code. After SKYMUX- come 8 groups of 4, with only 0 to 9 and A to F.</string>
+    <string name="error_pass_unpaid">No payment has arrived yet.</string>
+    <string name="error_pass_unknown">No payment found for this code. Check each letter, or ask whoever sent it.</string>
     <string name="error_pass_ended">This pass has ended.</string>
     <string name="error_no_address">Enter your server\'s address.</string>
     <string name="error_address">That address doesn\'t look right. Try something like relay.example.com.</string>
@@ -251,25 +226,14 @@
     <string name="error_code_cancelled">That code was cancelled. Run skymux pair on your server for a new one.</string>
     <string name="error_code_rejected">%1$s didn\'t accept that code. Check the server\'s address, or run skymux pair for a new code.</string>
     <string name="error_too_many">Too many tries. Wait a few minutes, then try again.</string>
-    <string name="error_unreachable">Couldn\'t reach %1$s. Close other VPN or proxy apps, then try again.</string>
+    <string name="error_unreachable">%1$s isn\'t answering. If other sites open, try again in a few minutes.</string>
+    <string name="error_server_unreachable">Couldn\'t reach %1$s. Check that your server is running and that its port 443 is open.</string>
     <string name="error_server">%1$s had a problem. Try again in a minute.</string>
     <string name="error_token">That token has characters that can\'t be used. Copy it again.</string>
     <string name="error_bundle">That setup bundle is incomplete. Copy all of it, then paste again.</string>
     <string name="error_storage">This phone couldn\'t save the settings securely. Restart it, then try again.</string>
 
-    <!-- Speed check -->
-    <string name="speed_intro">Loads a small test page with and without SkyMux, and compares the times on this Wi‑Fi.</string>
-    <string name="speed_needs_on">SkyMux has to be on for this check.</string>
-    <string name="speed_start">Start speed check</string>
-    <string name="speed_again">Check again</string>
-    <string name="speed_better">Pages start %1$s× sooner with SkyMux</string>
-    <string name="speed_loaded">Pages load both ways</string>
-    <string name="speed_same">SkyMux isn\'t helping on this Wi‑Fi right now</string>
-    <string name="speed_failed_text">The check couldn\'t be completed, because a test page didn\'t load. Close other VPN or proxy apps, then try again.</string>
-    <string name="speed_without">Without SkyMux</string>
-    <string name="speed_with">With SkyMux</string>
-    <string name="speed_note">Middle result of %1$d page loads each way.</string>
-    <string name="speed_note_direct">One page load each way. Without Boost, SkyMux mostly helps when Wi‑Fi drops data, and one check can\'t show that.</string>
+    <!-- Used on several screens -->
     <string name="turn_on_skymux">Turn on SkyMux</string>
     <string name="seconds">%1$s s</string>
     <string name="milliseconds">%1$d ms</string>
@@ -294,6 +258,11 @@
     <string name="fix_before">Last check: %1$s without SkyMux. Now: %2$s.</string>
     <string name="fix_boost_may_help">Boost may help with this. SkyMux couldn\'t try it here.</string>
     <string name="fix_use_fast_names">Turn on faster lookup</string>
+    <string name="fix_better">Pages start %1$s× sooner with SkyMux</string>
+    <string name="fix_same">SkyMux isn\'t helping on this Wi‑Fi right now</string>
+    <string name="fix_without">Without SkyMux</string>
+    <string name="fix_with">With SkyMux</string>
+    <string name="fix_note">Middle result of %1$d page loads each way.</string>
     <string name="fix_wifi_delay">Delay to the router</string>
     <string name="fix_internet_delay">Delay to the internet</string>
     <string name="fix_busy_delay">Delay when busy</string>
@@ -379,8 +348,6 @@
     <string name="shake">Shake to report a problem</string>
     <string name="shake_text">Turbulence can set this off.</string>
     <string name="advanced">Advanced</string>
-    <string name="edge">Edge listener</string>
-    <string name="edge_text">For developers. Opens 127.0.0.1:8081 with Boost, from the next time you turn SkyMux on.</string>
     <string name="version">Version %1$s</string>
 
     <!-- Report a problem -->
@@ -415,4 +382,9 @@
     <string name="words_first">Words first on slow Wi‑Fi</string>
     <string name="read_ahead_unsupported">Update Android System WebView to read ahead</string>
     <string name="reload">Reload</string>
+
+    <!-- The notification after leaving a plane. -->
+    <string name="landed">SkyMux is off</string>
+    <string name="landed_text">You\'ve left the cabin Wi‑Fi</string>
+    <string name="turn_back_on">Turn back on</string>
 </resources>

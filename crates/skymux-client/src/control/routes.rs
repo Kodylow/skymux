@@ -1,26 +1,16 @@
 use crate::control::security::{
-    is_control_authorized, is_control_csrf_safe, is_sensitive_control_path, sanitize_pac_host,
-    scrub_diagnostic_bundle, validate_control_host,
+    is_control_csrf_safe, is_sensitive_control_path, validate_control_host,
 };
-use crate::control::state::{
-    resolve_lan_share_ips, ControlServerState, LanShareCredentialsResponse, LanShareStatus,
-    StatusResponse,
-};
+use crate::control::state::{ControlServerState, StatusResponse};
 use crate::pac::proxy_pac;
-use crate::probe::url::{
-    parse_probe_query, parse_probe_url, resolve_and_validate_probe_target_with_deadline,
-};
-use crate::probe::ProbeError;
 use anyhow::{anyhow, Result};
-use skymux_core::scrub_endpoint_identifiers;
 use skymux_net::Head;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use zeroize::Zeroize;
 
-const FLIGHT_DECK_HTML: &str = include_str!("../flight_deck.html");
+const STATUS_PAGE: &str = include_str!("../status.html");
 const MAX_CONTROL_HEADER_BYTES: usize = 8192;
 
 async fn read_control_http_request<S>(
@@ -125,13 +115,8 @@ where
         )
         .await;
     }
-    let (path, query) = match raw_target.split_once('?') {
-        Some((p, q)) => (p, Some(q)),
-        None => (raw_target.as_str(), None),
-    };
-    let allow_lan_host = path == "/proxy.pac" && method.eq_ignore_ascii_case("GET");
-    let Some(validated_host) = validate_control_host(&headers, state.bound_addr, allow_lan_host)
-    else {
+    let path = raw_target.split('?').next().unwrap_or_default();
+    let Some(validated_host) = validate_control_host(&headers) else {
         return write_control_response(
             &mut stream,
             "403 Forbidden",
@@ -141,8 +126,7 @@ where
         )
         .await;
     };
-    let is_sensitive = is_sensitive_control_path(path);
-    let requires_csrf_check = is_sensitive
+    let requires_csrf_check = is_sensitive_control_path(path)
         || (!method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD"));
     if requires_csrf_check && !is_control_csrf_safe(&headers, &validated_host) {
         return write_control_response(
@@ -154,24 +138,6 @@ where
         )
         .await;
     }
-    if is_sensitive
-        && !is_control_authorized(&headers, state.auth_token.as_deref().map(String::as_str))
-    {
-        return write_control_response(
-            &mut stream,
-            "401 Unauthorized",
-            "application/json",
-            &[("WWW-Authenticate", "Bearer realm=\"skymux-control\"")],
-            "{\"error\":\"unauthorized\"}\n",
-        )
-        .await;
-    }
-    let host_header = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
-        .map(|(_, v)| sanitize_pac_host(v))
-        .unwrap_or_else(|| "127.0.0.1".to_string());
-
     match path {
         "/" | "/index.html" => {
             if !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD") {
@@ -189,7 +155,7 @@ where
                 "200 OK",
                 "text/html; charset=utf-8",
                 &[],
-                FLIGHT_DECK_HTML,
+                STATUS_PAGE,
             )
             .await
         }
@@ -204,18 +170,9 @@ where
             .await
         }
         "/status" => {
-            let status = state.mode.status().await;
-            let lan_ips = resolve_lan_share_ips(&state);
             let resp = StatusResponse {
-                status,
-                lan_share: LanShareStatus {
-                    enabled: state.lan_share_enabled,
-                    proxy_auth_enabled: state.proxies.auth.is_some(),
-                    socks_port: state.proxies.socks.port(),
-                    http_port: state.proxies.http.port(),
-                    accel_port: state.proxies.accel.map(|a| a.port()),
-                    lan_ips,
-                },
+                status: state.mode.status().await,
+                http_port: state.proxies.http.port(),
             };
             let body = serde_json::to_string_pretty(&resp)?;
             write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
@@ -224,57 +181,13 @@ where
             let body = serde_json::to_string_pretty(&state.mode.status().await)?;
             write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
         }
-        "/lan-share/credentials" => {
-            if !method.eq_ignore_ascii_case("GET") {
-                return write_control_response(
-                    &mut stream,
-                    "405 Method Not Allowed",
-                    "application/json",
-                    &[("Allow", "GET")],
-                    "{\"error\":\"method not allowed; use GET\"}\n",
-                )
-                .await;
-            }
-            if !state.lan_share_enabled {
-                return write_control_response(
-                    &mut stream,
-                    "404 Not Found",
-                    "application/json",
-                    &[],
-                    "{\"error\":\"lan sharing is not enabled\"}\n",
-                )
-                .await;
-            }
-            let lan_ips = resolve_lan_share_ips(&state);
-            let resp = LanShareCredentialsResponse {
-                enabled: state.lan_share_enabled,
-                proxy_auth_enabled: state.proxies.auth.is_some(),
-                socks_port: state.proxies.socks.port(),
-                http_port: state.proxies.http.port(),
-                accel_port: state.proxies.accel.map(|a| a.port()),
-                lan_ips,
-                username: state.proxies.auth.as_deref().map(|a| a.username.as_str()),
-                password: state.proxies.auth.as_deref().map(|a| a.password.as_str()),
-            };
-            let mut body = serde_json::to_string_pretty(&resp)?;
-            let res =
-                write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await;
-            body.zeroize();
-            res
-        }
         "/diagnostics/bundle" => {
-            let mut report = state.mode.diagnostics().await;
-            scrub_diagnostic_bundle(
-                &mut report.bundle,
-                state.proxies.auth.as_deref(),
-                state.auth_token.as_deref().map(String::as_str),
-            );
+            let report = state.mode.diagnostics().await;
             let body = serde_json::to_string_pretty(&report)?;
             write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
         }
-        "/diagnostics/probe" => handle_diagnostics_probe(&mut stream, &method, query, &state).await,
         "/proxy.pac" => {
-            let pac = proxy_pac(&host_header, state.proxies.http.port());
+            let pac = proxy_pac(&validated_host.host, state.proxies.optional.port());
             write_control_response(
                 &mut stream,
                 "200 OK",
@@ -297,192 +210,15 @@ where
     }
 }
 
-async fn handle_diagnostics_probe<S>(
-    stream: &mut S,
-    method: &str,
-    query: Option<&str>,
-    state: &ControlServerState,
-) -> Result<()>
-where
-    S: AsyncWrite + Unpin,
-{
-    if !method.eq_ignore_ascii_case("POST") {
-        return write_control_response(
-            stream,
-            "405 Method Not Allowed",
-            "application/json",
-            &[("Allow", "POST")],
-            "{\"error\":\"method not allowed; use POST\"}\n",
-        )
-        .await;
-    }
-    let (target_url, rounds) = match parse_probe_query(query) {
-        Ok(v) => v,
-        Err(e) => {
-            let body = serde_json::json!({ "error": e.to_string() }).to_string();
-            return write_control_response(
-                stream,
-                "400 Bad Request",
-                "application/json",
-                &[],
-                &body,
-            )
-            .await;
-        }
-    };
-    let parsed = match parse_probe_url(&target_url) {
-        Ok(p) => p,
-        Err(e) => {
-            let body = serde_json::json!({ "error": e.to_string() }).to_string();
-            return write_control_response(
-                stream,
-                "400 Bad Request",
-                "application/json",
-                &[],
-                &body,
-            )
-            .await;
-        }
-    };
-    let deadline = Instant::now() + state.probe_timeout;
-    if let Err(e) = resolve_and_validate_probe_target_with_deadline(
-        &parsed,
-        &state.probe_egress_policy,
-        deadline,
-    )
-    .await
-    {
-        let (status, body) = match e {
-            ProbeError::Blocked(msg) => (
-                "403 Forbidden",
-                serde_json::json!({ "error": msg }).to_string(),
-            ),
-            ProbeError::BadRequest(msg) => (
-                "400 Bad Request",
-                serde_json::json!({ "error": msg }).to_string(),
-            ),
-            ProbeError::Busy(msg) => (
-                "429 Too Many Requests",
-                serde_json::json!({ "error": msg }).to_string(),
-            ),
-            ProbeError::Timeout(msg) => (
-                "504 Gateway Timeout",
-                serde_json::json!({ "error": msg }).to_string(),
-            ),
-            ProbeError::Internal(msg) => (
-                "502 Bad Gateway",
-                serde_json::json!({ "error": msg }).to_string(),
-            ),
-        };
-        return write_control_response(stream, status, "application/json", &[], &body).await;
-    }
-
-    let Ok(permit) = state.probe_semaphore.clone().try_acquire_owned() else {
-        return write_control_response(
-            stream,
-            "429 Too Many Requests",
-            "application/json",
-            &[("Retry-After", "5")],
-            "{\"error\":\"too many concurrent probe requests\"}\n",
-        )
-        .await;
-    };
-
-    let probe_result = match tokio::time::timeout(
-        deadline.saturating_duration_since(Instant::now()),
-        state.mode.speed_test(
-            &state.proxies,
-            &target_url,
-            rounds,
-            &state.probe_egress_policy,
-            deadline,
-        ),
-    )
-    .await
-    {
-        Ok(res) => res,
-        Err(_) => Err(ProbeError::Timeout(
-            "diagnostic probe exceeded total deadline".to_string(),
-        )),
-    };
-    drop(permit);
-
-    match probe_result {
-        Ok(run) => {
-            let body = serde_json::to_string_pretty(&run)?;
-            write_control_response(stream, "200 OK", "application/json", &[], &body).await
-        }
-        Err(ProbeError::BadRequest(msg)) => {
-            let body = serde_json::json!({ "error": msg }).to_string();
-            write_control_response(stream, "400 Bad Request", "application/json", &[], &body).await
-        }
-        Err(ProbeError::Blocked(msg)) => {
-            let body = serde_json::json!({ "error": msg }).to_string();
-            write_control_response(stream, "403 Forbidden", "application/json", &[], &body).await
-        }
-        Err(ProbeError::Busy(msg)) => {
-            let body = serde_json::json!({ "error": msg }).to_string();
-            write_control_response(
-                stream,
-                "429 Too Many Requests",
-                "application/json",
-                &[("Retry-After", "5")],
-                &body,
-            )
-            .await
-        }
-        Err(ProbeError::Timeout(msg)) => {
-            let body = serde_json::json!({ "error": msg }).to_string();
-            write_control_response(
-                stream,
-                "504 Gateway Timeout",
-                "application/json",
-                &[],
-                &body,
-            )
-            .await
-        }
-        Err(ProbeError::Internal(msg)) => {
-            let body = serde_json::json!({ "error": scrub_endpoint_identifiers(&msg) }).to_string();
-            write_control_response(
-                stream,
-                "500 Internal Server Error",
-                "application/json",
-                &[],
-                &body,
-            )
-            .await
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::net::{TcpListener, TcpStream};
 
     #[tokio::test]
-    async fn control_response_sets_security_headers_and_flight_deck_avoids_inner_html() {
-        assert!(
-            !FLIGHT_DECK_HTML.contains("innerHTML"),
-            "Flight Deck must render dynamic elements via safe DOM APIs, not innerHTML"
-        );
-        assert!(
-            FLIGHT_DECK_HTML.contains("lanShareCard")
-                && FLIGHT_DECK_HTML.contains("/lan-share/credentials")
-                && FLIGHT_DECK_HTML.contains("lanDetectedIps")
-                && FLIGHT_DECK_HTML.contains("onLanHostInput")
-                && FLIGHT_DECK_HTML.contains("lanHostCandidates")
-                && FLIGHT_DECK_HTML.contains("socks5h"),
-            "Flight Deck must include the Cabin Wi-Fi LAN Proxy Sharing panel with IP auto-detection"
-        );
-
-        assert!(
-            !FLIGHT_DECK_HTML.contains("src=\"http")
-                && !FLIGHT_DECK_HTML.contains("href=\"http")
-                && !FLIGHT_DECK_HTML.contains("@import"),
-            "Flight Deck must load nothing from the network, so it works without internet"
-        );
+    async fn control_response_sets_security_headers_and_the_page_needs_no_internet() {
+        assert!(!STATUS_PAGE.contains("innerHTML"));
+        assert!(!STATUS_PAGE.contains("src=") && !STATUS_PAGE.contains("@import"));
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

@@ -91,12 +91,6 @@ struct MainPage: View {
                 }
                 .multilineTextAlignment(.center)
                 .accessibilityElement(children: .combine)
-                if model.state == .off, let summary = model.lastTrip?.summary(now: Date()) {
-                    Text(summary)
-                        .font(.callout).foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
                 if offersBoost {
                     Button("Try Boost") { model.setBoost(true) }.buttonStyle(MainButtonStyle())
                 }
@@ -145,7 +139,6 @@ struct MainPage: View {
             if !offersBoost { boostRow }
             if model.offersExpress { expressRow }
             if model.offersSavedPages { savedPagesRow }
-            speedCheckRow
             RowButton(icon: "list.bullet", title: "Details", action: { model.page = .details }) { Chevron() }
         }
         .padding(.horizontal, -8)
@@ -202,27 +195,6 @@ struct MainPage: View {
         .accessibilityHint("Opens in your browser")
     }
 
-    private var speedCheckRow: some View {
-        RowButton(icon: "speedometer", title: "Speed check", detail: speedCheckDetail) {
-            Task { await model.runSpeedCheck() }
-        } trailing: {
-            if model.speedCheck == .checking {
-                ProgressView().controlSize(.small).accessibilityHidden(true)
-            }
-        }
-    }
-
-    private var speedCheckDetail: String? {
-        switch model.speedCheck {
-        case .idle: return nil
-        case .needsSkyMux: return "Turn SkyMux on first, to compare."
-        case .checking: return "Checking…"
-        case .failed: return "The check couldn't be completed. Try again."
-        case .done(let result):
-            return "\(result.sentence)\nWithout: \(result.withoutMs) ms. With: \(result.withMs) ms."
-        }
-    }
-
     @ViewBuilder private func message(_ notice: Notice) -> some View {
         MessageView(text: notice.text, tone: notice.tone) {
             switch notice {
@@ -268,7 +240,7 @@ struct GetBoostPage: View {
                 }
             }
             SetupProblem(model: model)
-            Text("A Flight Pass lasts 24 hours. No account. No email.")
+            Text("A Flight Pass lasts 24 hours. No account needed.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Button("I have a pass code") { model.page = .passCode }.buttonStyle(TextButtonStyle())
@@ -419,12 +391,6 @@ struct SettingsPage: View {
             if let server = model.boostServer { boost(server) }
             DisclosureGroup("Advanced") {
                 VStack(alignment: .leading, spacing: 8) {
-                    if model.boostServer != nil {
-                        Toggle("Use Boost for nearby sites too", isOn: $model.alwaysRelay)
-                        Text("Sites closer to you than the server open directly, because that is faster. SkyMux tries most sites directly to find those, so any site may see your Mac's internet address, and the \(wifi) can see which sites you open. Turn this on to send them through Boost. Applies the next time you turn SkyMux on.")
-                            .font(.callout).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                     Toggle("Faster website lookup", isOn: $model.fastNames)
                     Text("\(fastNamesText) Applies the next time you turn SkyMux on.")
                         .font(.callout).foregroundStyle(.secondary)

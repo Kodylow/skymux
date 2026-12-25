@@ -160,7 +160,7 @@ impl CarrierPool {
             };
             // One alone first. A relay blocks an address after a few refusals.
             let mut links = vec![dial(1).await.ok()?];
-            let more = join_all((2..=self.width.of(self.config.num_carriers)).map(dial)).await;
+            let more = join_all((2..=self.config.num_carriers).map(dial)).await;
             links.extend(more.into_iter().flatten());
             if urgent {
                 return Some((candidate, links));

@@ -12,12 +12,11 @@ const MAX_DIRECT: u64 = 4096;
 const MIN_KEPT_FILES: u64 = 64;
 const MAX_KEPT_FILES: u64 = 256;
 
-/// `open_files` is how many files the program may open, if they are all for SkyMux. `steps_aside` says
-/// whether some sites go directly beside a relay.
+/// `open_files` is how many files the program may open, if they are all for SkyMux.
 pub(crate) fn most_connections(
     open_files: Option<u64>,
     is_direct: bool,
-    steps_aside: bool,
+    has_direct_sites: bool,
 ) -> usize {
     let Some(files) = open_files else {
         return if is_direct {
@@ -28,7 +27,7 @@ pub(crate) fn most_connections(
     };
     let kept = (files / 4).clamp(MIN_KEPT_FILES, MAX_KEPT_FILES);
     // One for the app and one for the site. Through a relay, sites share a few connections.
-    let each = if is_direct || steps_aside { 2 } else { 1 };
+    let each = if is_direct || has_direct_sites { 2 } else { 1 };
     let mut most = (files.saturating_sub(kept) / each).max(1);
     if is_direct {
         most = most.min(MAX_DIRECT);

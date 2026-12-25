@@ -16,7 +16,7 @@ This is about Android, where SkyMux handles every app's traffic. On a Mac, an iP
 
 SkyMux notices a call by its steady stream of small packets both ways. While it lasts, both the phone and the relay send everything else a little slower than the link could take, so that the call doesn't wait behind it. Downloads get back to full speed about 10 seconds after the call.
 
-This needs nothing from you. It covers what goes through the relay, not what other passengers do. SkyMux opens no [nearby sites](how-it-works.md#sites-closer-than-the-relay) directly while a call lasts, but a download that began that way before keeps its speed.
+This needs nothing from you. It covers what goes through the relay, not what other passengers do.
 
 ### Repairs lost sound, with a relay that carries calls
 
@@ -47,7 +47,7 @@ This works with apps that begin calls the standard way (STUN), which covers call
 
 ## Video
 
-Streaming video goes through the relay like any website, unless it comes from [closer than that](how-it-works.md#sites-closer-than-the-relay), and gains from its steady connection. The player decides about quality and how far ahead it loads. SkyMux doesn't hold video back or speed it up on its own.
+Streaming video already goes through the relay like any website, and gains from its steady connection. The player decides about quality and how far ahead it loads. SkyMux doesn't hold video back or speed it up on its own.
 
 ## Measurements
 

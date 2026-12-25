@@ -54,8 +54,6 @@ pub(super) struct OutStream {
     pub(super) old: u64,
     /// Goes ahead of the others in line, because someone probably waits for just this answer.
     pub(super) first: bool,
-    /// When it was last asked for more.
-    pub(super) asked: Option<Instant>,
     pub(super) kind: Kind,
     pub(super) last_sent: Instant,
     pub(super) scheduled: bool,

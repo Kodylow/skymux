@@ -1,6 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use skymux_net::SendQueue;
@@ -14,14 +13,13 @@ use tokio::time::Instant;
 use tracing::warn;
 
 use crate::carrier::{Carrier, LoadState};
-use crate::stream::StreamEvent;
 
 use super::state::CarrierPool;
 
 /// Whether a website sees it, so that an answer takes longer than the relay's own.
 fn reaches_site(frame: FrameType) -> bool {
-    use FrameType::{Data, EdgeReq, ExpressReq, Fin, Open};
-    matches!(frame, Open | Data | Fin | EdgeReq | ExpressReq)
+    use FrameType::{Data, ExpressReq, Fin, Open};
+    matches!(frame, Open | Data | Fin | ExpressReq)
 }
 
 impl CarrierPool {
@@ -44,10 +42,6 @@ impl CarrierPool {
         if network == Network::Extra && extra.borrow_and_update().is_none() {
             return Err(anyhow!("the second network was turned off"));
         }
-        if network == Network::Main {
-            self.width
-                .trip(Duration::from_secs_f64(initial_rtt / 1000.0));
-        }
         let join = Join {
             session: self.session(),
             lane: self.next_lane.fetch_add(1, Ordering::Relaxed),
@@ -69,7 +63,6 @@ impl CarrierPool {
             lane,
             network,
             outbox: outbox.clone(),
-            edge_requests: Mutex::default(),
             load: Mutex::new(LoadState {
                 ewma_rtt_ms: initial_rtt,
                 rtt_var_ms: initial_rtt / 2.0,
@@ -130,7 +123,6 @@ impl CarrierPool {
                 unsettled += n;
                 if network == Network::Main {
                     self.radio.used();
-                    self.width.arrived(n);
                 }
                 if unsettled >= MAX_CHUNK_LEN || !rd.has_buffered_frame() {
                     unsettled = 0;
@@ -207,11 +199,6 @@ impl CarrierPool {
                         };
                         // The confirmation may still be on its way over another carrier.
                         stream.set_opened(true);
-                        skymux_proto::trace::note(format_args!(
-                            "D {id} {} {}",
-                            frame.offset,
-                            frame.payload.len()
-                        ));
                         let taken = if frame.frame_type == FrameType::Data {
                             stream.recv.data(frame.offset, frame.payload)
                         } else {
@@ -223,17 +210,6 @@ impl CarrierPool {
                             outbox.send(Frame::rst(id));
                         }
                     }
-                    FrameType::EdgeResp | FrameType::EdgeRespZstd => {
-                        let waiting = c_rd.edge_requests.lock().await.remove(&frame.stream_id);
-                        if let Some(waiting) = waiting {
-                            let ev = if frame.frame_type == FrameType::EdgeRespZstd {
-                                StreamEvent::EdgeRespZstd(frame.payload)
-                            } else {
-                                StreamEvent::EdgeResp(frame.payload)
-                            };
-                            let _ = waiting.send(ev).await;
-                        }
-                    }
                     FrameType::Rst => {
                         if frame.is_refusal() {
                             if let Some(stream) = self.streams.get(frame.stream_id) {
@@ -241,10 +217,6 @@ impl CarrierPool {
                             }
                         }
                         self.streams.reset(frame.stream_id);
-                        let waiting = c_rd.edge_requests.lock().await.remove(&frame.stream_id);
-                        if let Some(waiting) = waiting {
-                            let _ = waiting.try_send(StreamEvent::Rst);
-                        }
                     }
                     _ => {}
                 }
