@@ -1,0 +1,83 @@
+{
+ "sites": [
+  "https://en.wikipedia.org/wiki/Airplane",
+  "https://www.bbc.com/news",
+  "https://apnews.com/",
+  "https://www.theguardian.com/international",
+  "https://www.cnn.com/",
+  "https://www.aljazeera.com/",
+  "https://news.ycombinator.com/",
+  "https://github.com/rust-lang/rust",
+  "https://developer.mozilla.org/en-US/docs/Web/HTTP",
+  "https://react.dev/learn",
+  "https://www.nasa.gov/",
+  "https://www.weather.gov/",
+  "https://www.gov.uk/browse/abroad",
+  "https://www.who.int/news-room/fact-sheets",
+  "https://www.tsa.gov/travel/security-screening/whatcanibring/all",
+  "https://www.flightaware.com/live/airport/KSFO",
+  "https://www.delta.com/",
+  "https://www.ikea.com/us/en/cat/chairs-fu002/",
+  "https://www.allrecipes.com/recipe/10813/best-chocolate-chip-cookies/",
+  "https://www.theverge.com/",
+  "https://arstechnica.com/",
+  "https://www.lonelyplanet.com/france/paris",
+  "https://www.gutenberg.org/ebooks/1342",
+  "https://www.python.org/"
+ ],
+ "sites_each": 3,
+ "systems": [
+  "plain",
+  "skymux"
+ ],
+ "workers": 2,
+ "budget": 2400,
+ "first": "https://example.com/",
+ "read": [
+  0,
+  2,
+  6
+ ],
+ "runs": 1,
+ "dwell": [
+  365,
+  365,
+  150,
+  800
+ ],
+ "early": "1",
+ "links": [
+  {
+   "files": [
+    "plane-geo"
+   ],
+   "mbps": [
+    0,
+    2
+   ],
+   "n": 16
+  },
+  {
+   "files": [
+    "plane-geo"
+   ],
+   "mbps": [
+    2,
+    8
+   ],
+   "n": 12,
+   "splits": true
+  },
+  {
+   "files": [
+    "wifi-mobile-train",
+    "car-mobile"
+   ],
+   "mbps": [
+    0,
+    8
+   ],
+   "n": 14
+  }
+ ]
+}

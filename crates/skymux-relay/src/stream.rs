@@ -79,6 +79,7 @@ pub(crate) async fn run_target_stream(
     room_for_savings: Place,
     detours: Detours,
 ) {
+    skymux_proto::trace::note(format_args!("O {} {host}", stream.id));
     let own = connect_target(&host, port, &config, &dns_cache, &owner);
     let located = async {
         // The same lookup as the one in `own`, which is under way.
@@ -134,6 +135,7 @@ pub(crate) async fn run_target_stream(
             match event {
                 Received::Data(bytes) => {
                     if !is_shared && asks_for_more(&bytes) {
+                        skymux_proto::trace::note(format_args!("Q {} {}", stream.id, bytes.len()));
                         stream.send.renew();
                     }
                     if t_wr.write_all(&bytes).await.is_err() {
@@ -185,6 +187,7 @@ pub(crate) async fn run_target_stream(
                 }
                 Ok(chunk) => {
                     ahead.read(t_rd.as_ref(), chunk.len());
+                    skymux_proto::trace::note(format_args!("R {} {}", stream.id, chunk.len()));
                     if stream.send.write(chunk).is_err() {
                         break;
                     }

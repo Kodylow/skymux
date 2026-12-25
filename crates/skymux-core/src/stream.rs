@@ -309,6 +309,7 @@ impl MuxStream {
     /// Sends data, waiting for room when the carriers or the relay have fallen behind.
     pub async fn send_data(&mut self, data: &[u8]) -> Result<()> {
         self.asks();
+        skymux_proto::trace::note(format_args!("U {} {}", self.id, data.len()));
         for chunk in data.chunks(MAX_CHUNK_LEN) {
             self.stream.send.ready().await;
             self.stream.send.write(Bytes::copy_from_slice(chunk))?;

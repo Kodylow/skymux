@@ -87,6 +87,7 @@ pub struct Counters {
 
 /// One direction of the link.
 pub struct Direction {
+    pub is_down: bool,
     track: Track,
     start: Instant,
     from: f64,
@@ -105,6 +106,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Direction {
     pub fn new(track: Track, start: Instant, from: Duration, seed: u64) -> Self {
         Self {
+            is_down: seed % 2 == 1,
             track,
             start,
             from: from.as_secs_f64(),
@@ -139,6 +141,17 @@ impl Direction {
             w.packet_bytes += p.len();
         }
         let queue = w.lanes.entry(lane).or_default();
+        if let Item::Piece(c, p) = &item {
+            match p {
+                Piece::Open(to) => skymux_proto::trace::note(format_args!("o {c} {to}")),
+                Piece::Data(d) => skymux_proto::trace::note(format_args!(
+                    "{} {c} {}",
+                    if self.is_down { 'p' } else { 'u' },
+                    d.len()
+                )),
+                Piece::End => {}
+            }
+        }
         queue.push_back(item);
         if queue.len() == 1 {
             w.turns.push_back(lane);
@@ -237,6 +250,13 @@ impl Direction {
                     let arrival = heap.pop();
                     drop(heap);
                     if let Some(a) = arrival {
+                        if let Item::Piece(c, Piece::Data(d)) = &a.item {
+                            skymux_proto::trace::note(format_args!(
+                                "{} {c} {}",
+                                if self.is_down { 'd' } else { 'g' },
+                                d.len()
+                            ));
+                        }
                         take(a.item);
                     }
                     lock(&self.arriving)

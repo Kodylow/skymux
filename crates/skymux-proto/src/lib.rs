@@ -9,6 +9,7 @@ pub mod learning;
 pub mod packages;
 pub mod session;
 mod slots;
+pub mod trace;
 pub mod tuning;
 
 pub use frame::{

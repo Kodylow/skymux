@@ -201,6 +201,11 @@ impl CarrierPool {
                         };
                         // The confirmation may still be on its way over another carrier.
                         stream.set_opened(true);
+                        skymux_proto::trace::note(format_args!(
+                            "D {id} {} {}",
+                            frame.offset,
+                            frame.payload.len()
+                        ));
                         let taken = if frame.frame_type == FrameType::Data {
                             stream.recv.data(frame.offset, frame.payload)
                         } else {

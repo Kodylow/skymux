@@ -236,6 +236,19 @@ impl Link {
         self.limit = self.work_out_limit();
     }
 
+    pub(super) fn lab(&self) -> String {
+        format!(
+            "{} {} {} {} {:.2} {} {}",
+            self.limit,
+            u8::from(self.starting),
+            u8::from(self.measured),
+            self.rates.len(),
+            self.gain,
+            self.rate() as usize,
+            self.min_rtt().as_millis()
+        )
+    }
+
     pub(super) fn in_call(&self) -> bool {
         self.call
     }

@@ -530,6 +530,15 @@ impl State {
             };
             let (frame, eager) = if let Some(chunk) = stream.queue.take(size) {
                 let len = chunk.len() as u64;
+                {
+                    let net = self.networks.get(here);
+                    let on = self.lanes.occupied(here, &net.link, now);
+                    crate::trace::note(format_args!(
+                        "S {sid} {offset} {len} {level} {on} {} {}",
+                        stream.queue.len(),
+                        net.link.lab()
+                    ));
+                }
                 let old = stream.old.min(len);
                 stream.old -= old;
                 stream.recent += if fair { 0 } else { len - old };
