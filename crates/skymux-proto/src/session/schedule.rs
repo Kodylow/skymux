@@ -244,6 +244,11 @@ impl State {
         share.set_crowded(most);
     }
 
+    pub(super) fn link_speed(&self) -> Option<f64> {
+        let is_only_one = self.lanes.count(Network::Extra) == 0;
+        is_only_one.then(|| self.networks.get(Network::Main).link.speed())
+    }
+
     /// Bytes `stream` may keep waiting for a carrier.
     pub(super) fn max_queued(&self, stream: &OutStream) -> usize {
         // How much waits decides whether a second network is worth using.

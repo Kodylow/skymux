@@ -117,7 +117,7 @@ pub(crate) async fn run_target_stream(
     }
     stream.control(Frame::new(FrameType::OpenOk, stream.id, Bytes::new()));
     let (t_rd, mut t_wr) = target.split();
-    let mut ahead = ReadAhead::new(t_rd.as_ref());
+    let mut ahead = ReadAhead::new(t_rd.as_ref(), stream.send.link_speed());
 
     // A sister relay's session carries many people. One who keeps asking would hold up the others.
     let is_shared = matches!(detours, Detours::OnlyNearby);
@@ -184,7 +184,7 @@ pub(crate) async fn run_target_stream(
                     break;
                 }
                 Ok(chunk) => {
-                    ahead.read(t_rd.as_ref(), chunk.len());
+                    ahead.read(t_rd.as_ref(), chunk.len(), || stream.send.link_speed());
                     if stream.send.write(chunk).is_err() {
                         break;
                     }
