@@ -1,4 +1,3 @@
-use crate::config::{DEFAULT_PROBE_URL, MAX_PROBE_ROUNDS};
 use crate::probe::error::{remaining_timeout, ProbeError};
 use skymux_net::EgressPolicy;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -107,55 +106,6 @@ fn split_scheme(url: &str) -> Option<(bool, &str)> {
     }
 }
 
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn percent_decode(input: &str) -> std::result::Result<String, ProbeError> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'%' {
-            if i + 2 >= bytes.len() {
-                return Err(ProbeError::BadRequest(
-                    "invalid percent-encoding in query parameter".to_string(),
-                ));
-            }
-            let hi = hex_val(bytes[i + 1]).ok_or_else(|| {
-                ProbeError::BadRequest("invalid percent-encoding in query parameter".to_string())
-            })?;
-            let lo = hex_val(bytes[i + 2]).ok_or_else(|| {
-                ProbeError::BadRequest("invalid percent-encoding in query parameter".to_string())
-            })?;
-            let decoded = (hi << 4) | lo;
-            if decoded < 0x20 || decoded == 0x7f {
-                return Err(ProbeError::BadRequest(
-                    "control character not allowed in query parameter".to_string(),
-                ));
-            }
-            out.push(decoded);
-            i += 3;
-        } else {
-            if b < 0x20 || b == 0x7f {
-                return Err(ProbeError::BadRequest(
-                    "control character not allowed in query parameter".to_string(),
-                ));
-            }
-            out.push(b);
-            i += 1;
-        }
-    }
-    String::from_utf8(out)
-        .map_err(|_| ProbeError::BadRequest("invalid UTF-8 in query parameter".to_string()))
-}
-
 pub fn parse_probe_url(url: &str) -> std::result::Result<ParsedProbeUrl, ProbeError> {
     if url.is_empty() || url.len() > 2048 {
         return Err(ProbeError::BadRequest(
@@ -257,49 +207,6 @@ pub fn parse_probe_url(url: &str) -> std::result::Result<ParsedProbeUrl, ProbeEr
         port,
         path,
     })
-}
-
-pub(crate) fn parse_probe_query(
-    query: Option<&str>,
-) -> std::result::Result<(String, usize), ProbeError> {
-    let mut target_url = DEFAULT_PROBE_URL.to_string();
-    let mut rounds = 3usize;
-    if let Some(q) = query {
-        for pair in q.split('&') {
-            if pair.is_empty() {
-                continue;
-            }
-            let (k, v) = pair.split_once('=').ok_or_else(|| {
-                ProbeError::BadRequest("malformed query parameter in probe request".to_string())
-            })?;
-            match k {
-                "url" => {
-                    if v.is_empty() {
-                        return Err(ProbeError::BadRequest(
-                            "url query parameter must not be empty".to_string(),
-                        ));
-                    }
-                    target_url = percent_decode(v)?;
-                }
-                "rounds" => {
-                    rounds = v.parse::<usize>().map_err(|_| {
-                        ProbeError::BadRequest("rounds must be a positive integer".to_string())
-                    })?;
-                    if rounds == 0 || rounds > MAX_PROBE_ROUNDS {
-                        return Err(ProbeError::BadRequest(format!(
-                            "rounds must be between 1 and {MAX_PROBE_ROUNDS}"
-                        )));
-                    }
-                }
-                _ => {
-                    return Err(ProbeError::BadRequest(format!(
-                        "unsupported probe query parameter: {k}"
-                    )));
-                }
-            }
-        }
-    }
-    Ok((target_url, rounds))
 }
 
 pub async fn resolve_and_validate_probe_target(

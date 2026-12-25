@@ -150,18 +150,6 @@ The Mac app does this for you. From the terminal, `--whole-mac` sends all of the
 
 It changes the network you are using when SkyMux connects. If you switch between Wi-Fi and Ethernet, run it again.
 
-## Share one connection with other devices
-
-A laptop can share SkyMux with phones on the same Wi-Fi. Nothing is installed on the phone.
-
-```bash
-SKYMUX_BIN=./target/release/skymux deploy/share-from-laptop.sh
-```
-
-It prints the proxy address, username and password to enter in the phone's Wi-Fi settings. Press Ctrl-C to stop sharing, then remove the proxy from the phone.
-
-**The username and password cross the Wi-Fi unencrypted.** Someone else on the network could read them and use your connection. Websites stay encrypted. Share only on a network you trust, such as your own hotspot, not open cabin Wi-Fi.
-
 ## Settings
 
 Run `skymux relay --help` for every option.

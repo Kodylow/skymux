@@ -10,7 +10,7 @@ use super::page::{AheadPages, EarlyText, KnownPieces, OnText, Output, PageWriter
 use super::receive::{receive_page, ExpressRoute};
 use super::recent::RecentPages;
 use super::save::{on_disk, read_page_address, GIVE_UP};
-use crate::lan_share::is_on_iphone_hotspot;
+use crate::hotspot::is_on_iphone_hotspot;
 use crate::pack_list::{Browser, PackList};
 use crate::saved::{SavedPages, StoredPiece};
 use skymux_proto::express::{read_picture_piece, MAX_AHEAD, MAX_KNOWN_PIECES};

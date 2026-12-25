@@ -1,7 +1,5 @@
-use crate::auth::ProxyAuth;
 use crate::cache::{CacheMode, EdgeCache, Fetch, FetchLead, Lookup, StoredResponse};
 use crate::proxy::head::{read_proxy_head, PROXY_HEADER_LINE_TIMEOUT};
-use crate::proxy::http::PROXY_AUTH_REQUIRED;
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use skymux_core::{CarrierPool, StreamEvent};
@@ -194,7 +192,6 @@ pub(crate) async fn handle_accel_edge(
     local: TcpStream,
     pool: Arc<CarrierPool>,
     cache: Arc<EdgeCache>,
-    proxy_auth: Option<Arc<ProxyAuth>>,
 ) -> Result<()> {
     let mut br = BufReader::new(local);
     let Some((req_line, raw_headers)) = (match read_proxy_head(&mut br).await {
@@ -209,13 +206,6 @@ pub(crate) async fn handle_accel_edge(
     }) else {
         return Ok(());
     };
-    if let Some(ref auth) = proxy_auth {
-        if !auth.verify_http_proxy_authorization(&raw_headers) {
-            let mut local = br.into_inner();
-            let _ = local.write_all(PROXY_AUTH_REQUIRED).await;
-            return Err(anyhow!("1-RTT edge proxy authentication failed"));
-        }
-    }
     let parts: Vec<&str> = req_line.split_whitespace().collect();
     if parts.len() < 3 {
         return Err(anyhow!("malformed 1-RTT edge request line"));

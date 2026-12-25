@@ -74,7 +74,7 @@ Websites see a visit when a page is loaded early, even if you never open it. The
 
 ## If nothing is loaded ahead
 
-- The extension says "Waiting for SkyMux": start SkyMux with its dashboard on the usual address, `127.0.0.1:19840`.
+- The extension says "Waiting for SkyMux": start SkyMux with its status on the usual address, `127.0.0.1:19840`.
 - In Chrome, check that **Settings > Performance > Preload pages** is on. Some ad blockers turn it off.
 - Chrome stops loading pages early in Energy Saver mode and when memory is short.
 - Sites that change pages without a real page load, as many web apps do, can't use this. The extension notices and stops trying there.

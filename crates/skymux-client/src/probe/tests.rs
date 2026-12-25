@@ -1,8 +1,7 @@
-use crate::config::DEFAULT_PROBE_URL;
 use crate::probe::fetch::{fetch, full_handshake_config, PUBLIC_TLS};
 use crate::probe::runners::{normalize_local_probe_addr, probe_http_direct_with_policy};
 use crate::probe::url::{
-    parse_probe_query, parse_probe_url, resolve_and_validate_probe_target,
+    parse_probe_url, resolve_and_validate_probe_target,
     resolve_and_validate_probe_target_with_resolver, validate_egress_addrs,
 };
 use crate::probe::ProbeError;
@@ -332,38 +331,6 @@ async fn probe_http_direct_with_policy_blocks_ssrf_targets_without_connecting() 
     );
 
     accept_task.abort();
-}
-
-#[test]
-fn probe_query_rejects_excessive_and_invalid_rounds() {
-    assert_eq!(
-        parse_probe_query(None).unwrap(),
-        (DEFAULT_PROBE_URL.to_string(), 3)
-    );
-    assert_eq!(
-        parse_probe_query(Some("rounds=5")).unwrap(),
-        (DEFAULT_PROBE_URL.to_string(), 5)
-    );
-    assert!(matches!(
-        parse_probe_query(Some("rounds=0")),
-        Err(ProbeError::BadRequest(_))
-    ));
-    assert!(matches!(
-        parse_probe_query(Some("rounds=6")),
-        Err(ProbeError::BadRequest(_))
-    ));
-    assert!(matches!(
-        parse_probe_query(Some("rounds=999")),
-        Err(ProbeError::BadRequest(_))
-    ));
-    assert!(matches!(
-        parse_probe_query(Some("rounds=abc")),
-        Err(ProbeError::BadRequest(_))
-    ));
-    assert!(matches!(
-        parse_probe_query(Some("url=http%3A%2F%2F1.1.1.1%2Fok&rounds=2")),
-        Ok((ref u, 2)) if u == "http://1.1.1.1/ok"
-    ));
 }
 
 #[test]

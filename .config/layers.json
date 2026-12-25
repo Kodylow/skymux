@@ -102,12 +102,11 @@
     "skymux-client": {
       "layer": "Features",
       "modules": [
-        "auth",
         "app_stream",
         "packages",
         "names",
         "cache",
-        "lan_share",
+        "hotspot",
         "pac",
         "saved",
         "pack_list",

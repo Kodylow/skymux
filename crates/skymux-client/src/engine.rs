@@ -1,7 +1,6 @@
 //! SkyMux running on this device: the local proxies and the dashboard, in either [`Mode`].
 
 use crate::app_traffic::AppTraffic;
-use crate::auth::ProxyAuth;
 use crate::cache::EdgeCache;
 use crate::config::{is_loopback_ip, ClientListenConfig};
 use crate::control::{run_control_server, ControlServerState};
@@ -29,11 +28,10 @@ use skymux_proto::packages::MAX_REPLY_BYTES;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::net::TcpListener;
+use tokio::net::{lookup_host, TcpListener};
 use tokio::sync::{watch, Notify, Semaphore};
 use tokio::task::JoinSet;
-use tokio_rustls::TlsAcceptor;
-use tracing::{info, warn};
+use tracing::info;
 
 /// How soon a running SkyMux notices that its owner started or stopped sharing.
 const SHARING_CHECK: Duration = Duration::from_secs(2);
@@ -55,32 +53,28 @@ pub struct Engine {
 
 impl Engine {
     /// Open every listener, then serve in the background. Fails without leaving anything open if
-    /// an address is taken, or if it would let other devices in without a login.
+    /// an address is taken, or if other devices could reach it.
     pub async fn start(mode: impl Into<Mode>, cfg: ClientListenConfig) -> Result<Self> {
         let mode = mode.into();
         check_limits(&cfg)?;
         if cfg.accel_listen.is_some() && matches!(mode, Mode::Direct(_)) {
             return Err(anyhow!("the edge proxy (accel_listen) needs a relay"));
         }
-        let auth = cfg.proxy_auth.clone().map(Arc::new);
-        let auth_token = cfg.control_auth_token.clone().map(Arc::new);
 
         let control = match &cfg.control_listen {
-            Some(addr) => Some(bind_control(addr, &cfg).await?),
+            Some(addr) => Some(bind(addr).await?),
             None => None,
         };
-        let has_login = auth.is_some();
-        let (socks, socks_addr) = bind_proxy("SOCKS5", &cfg.socks_listen, has_login).await?;
-        let (http, http_addr) = bind_proxy("HTTP CONNECT", &cfg.http_listen, has_login).await?;
+        let (socks, socks_addr) = bind(&cfg.socks_listen).await?;
+        let (http, http_addr) = bind(&cfg.http_listen).await?;
         let accel = match &cfg.accel_listen {
-            Some(addr) => Some(bind_proxy("1-RTT Edge", addr, has_login).await?),
+            Some(addr) => Some(bind(addr).await?),
             None => None,
         };
         let proxies = Proxies {
             socks: socks_addr,
             http: http_addr,
             accel: accel.as_ref().map(|(_, addr)| *addr),
-            auth: auth.clone(),
         };
 
         info!(
@@ -89,9 +83,6 @@ impl Engine {
             http = %proxies.http,
             accel = ?proxies.accel,
             control = ?control.as_ref().map(|(_, addr)| addr),
-            proxy_auth = has_login,
-            control_auth = auth_token.is_some(),
-            control_tls = cfg.control_tls.is_some(),
             "skymux is listening"
         );
 
@@ -147,55 +138,37 @@ impl Engine {
                 let share = shares_learning.subscribe();
                 servers.spawn(keep_improving(pool.clone(), cfg.learning, share));
                 let relay_only = Arc::new(through().only_chosen_go_direct());
-                spawn_socks(&mut servers, &relay_only, socks, &slots, &auth);
+                spawn_socks(&mut servers, &relay_only, socks, &slots);
                 if cfg.http_falls_back {
-                    spawn_http(&mut servers, &traffic, http, &slots, &auth, &pages);
+                    spawn_http(&mut servers, &traffic, http, &slots, &pages);
                 } else {
-                    spawn_http(&mut servers, &relay_only, http, &slots, &auth, &pages);
+                    spawn_http(&mut servers, &relay_only, http, &slots, &pages);
                 }
                 if let Some((listener, _)) = accel {
                     let cache = Arc::new(EdgeCache::new(4096));
-                    let handle =
-                        move |app, pool, auth| handle_accel_edge(app, pool, cache.clone(), auth);
+                    let handle = move |app, pool| handle_accel_edge(app, pool, cache.clone());
                     let http = Protocol::Http;
-                    servers.spawn(accept_loop(
-                        listener,
-                        http,
-                        slots,
-                        pool.clone(),
-                        auth,
-                        handle,
-                    ));
+                    servers.spawn(accept_loop(listener, http, slots, pool.clone(), handle));
                 }
             }
             Mode::Direct(accel) => {
-                spawn_socks(&mut servers, accel, socks, &slots, &auth);
-                spawn_http(&mut servers, accel, http, &slots, &auth, &pages);
+                spawn_socks(&mut servers, accel, socks, &slots);
+                spawn_http(&mut servers, accel, http, &slots, &pages);
             }
         }
-        if let Some((listener, bound_addr)) = control {
-            let lan_share_enabled =
-                cfg.lan_share || proxies.ips().iter().any(|ip| !is_loopback_ip(*ip));
+        if let Some((listener, _)) = control {
             let state = Arc::new(ControlServerState {
                 mode: mode.clone(),
                 proxies: proxies.clone(),
-                bound_addr,
-                lan_share_enabled,
-                lan_share_ips_override: cfg.lan_share_ips_override,
-                auth_token,
-                probe_egress_policy: probe_policy.clone(),
-                probe_semaphore: Arc::new(Semaphore::new(cfg.max_concurrent_probes)),
-                probe_timeout: cfg.probe_timeout,
-                rate_limiter: Arc::new(PerIpRateLimiter::with_default_cap(
+                rate_limiter: PerIpRateLimiter::with_default_cap(
                     cfg.control_rate_limit_max_requests,
                     cfg.control_rate_limit_window,
-                )),
+                ),
                 header_timeout: cfg.control_header_timeout,
             });
             servers.spawn(run_control_server(
                 listener,
                 state,
-                cfg.control_tls.map(TlsAcceptor::from),
                 cfg.control_max_concurrent_connections,
             ));
         }
@@ -366,7 +339,6 @@ fn packer(pages: &LocalPages, is_metered: &watch::Sender<Option<bool>>) -> Optio
 
 fn check_limits(cfg: &ClientListenConfig) -> Result<()> {
     let positive = [
-        ("max_concurrent_probes", cfg.max_concurrent_probes > 0),
         ("probe_timeout", !cfg.probe_timeout.is_zero()),
         (
             "control_max_concurrent_connections",
@@ -388,58 +360,21 @@ fn check_limits(cfg: &ClientListenConfig) -> Result<()> {
     if let Some((name, _)) = positive.iter().find(|(_, ok)| !ok) {
         return Err(anyhow!("{name} must be greater than zero"));
     }
-    if let Some(auth) = &cfg.proxy_auth {
-        auth.validate()?;
-    }
-    if cfg
-        .control_auth_token
-        .as_ref()
-        .is_some_and(|t| t.trim().is_empty())
-    {
-        return Err(anyhow!("control_auth_token must not be empty"));
-    }
     Ok(())
 }
 
 async fn bind(addr: &str) -> Result<(TcpListener, SocketAddr)> {
-    let listener = TcpListener::bind(addr)
+    let cannot = || format!("cannot listen on {addr}");
+    let addresses: Vec<_> = lookup_host(addr).await.with_context(cannot)?.collect();
+    if addresses.iter().any(|a| !is_loopback_ip(a.ip())) {
+        return Err(anyhow!(
+            "{addr} is open to other devices. SkyMux listens only on this one, such as on 127.0.0.1"
+        ));
+    }
+    let listener = TcpListener::bind(&addresses[..])
         .await
-        .with_context(|| format!("cannot listen on {addr}"))?;
+        .with_context(cannot)?;
     let bound = listener.local_addr()?;
-    Ok((listener, bound))
-}
-
-async fn bind_proxy(what: &str, addr: &str, has_login: bool) -> Result<(TcpListener, SocketAddr)> {
-    let (listener, bound) = bind(addr).await?;
-    if !is_loopback_ip(bound.ip()) && !has_login {
-        return Err(anyhow!(
-            "refusing to bind {what} proxy on non-loopback address {bound} without proxy_auth"
-        ));
-    }
-    Ok((listener, bound))
-}
-
-async fn bind_control(addr: &str, cfg: &ClientListenConfig) -> Result<(TcpListener, SocketAddr)> {
-    let (listener, bound) = bind(addr).await?;
-    if is_loopback_ip(bound.ip()) {
-        return Ok((listener, bound));
-    }
-    if cfg.control_auth_token.is_none() {
-        return Err(anyhow!(
-            "refusing to bind control server on non-loopback address {bound} without control_auth_token"
-        ));
-    }
-    if cfg.control_tls.is_none() {
-        if !cfg.allow_insecure_control_http {
-            return Err(anyhow!(
-                "refusing to bind plaintext HTTP control server on non-loopback address {bound} without control_tls (configure --control-tls-cert/--control-tls-key, or pass --allow-insecure-control-http when behind a TLS reverse proxy)"
-            ));
-        }
-        warn!(
-            control = %bound,
-            "binding plaintext HTTP control server on non-loopback address with allow_insecure_control_http=true; ensure a TLS reverse proxy protects Bearer tokens in transit"
-        );
-    }
     Ok((listener, bound))
 }
 
@@ -448,18 +383,10 @@ fn spawn_socks<R: Route>(
     route: &Arc<R>,
     listener: TcpListener,
     slots: &Arc<Semaphore>,
-    auth: &Option<Arc<ProxyAuth>>,
 ) {
-    let (slots, route, auth) = (slots.clone(), route.clone(), auth.clone());
+    let (slots, route) = (slots.clone(), route.clone());
     let socks = Protocol::Socks5;
-    servers.spawn(accept_loop(
-        listener,
-        socks,
-        slots,
-        route,
-        auth,
-        handle_socks5,
-    ));
+    servers.spawn(accept_loop(listener, socks, slots, route, handle_socks5));
 }
 
 fn spawn_http<R: Route>(
@@ -467,12 +394,11 @@ fn spawn_http<R: Route>(
     route: &Arc<R>,
     listener: TcpListener,
     slots: &Arc<Semaphore>,
-    auth: &Option<Arc<ProxyAuth>>,
     pages: &LocalPages,
 ) {
-    let (slots, route, auth) = (slots.clone(), route.clone(), auth.clone());
+    let (slots, route) = (slots.clone(), route.clone());
     let pages = pages.clone();
-    let handle = move |app, route, auth| handle_http(app, route, auth, pages.clone());
+    let handle = move |app, route| handle_http(app, route, pages.clone());
     let http = Protocol::Http;
-    servers.spawn(accept_loop(listener, http, slots, route, auth, handle));
+    servers.spawn(accept_loop(listener, http, slots, route, handle));
 }

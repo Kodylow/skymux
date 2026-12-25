@@ -31,8 +31,9 @@ downloads are not faster there.
   `GET /debug/proxy` suggests the value.
 - **Commands were renamed:** `client` is now `connect`, `relay-ws` is `relay`, and `pair-code` is
   `pair`. The old names are gone.
-- `deploy/flight-day-setup.sh` is gone. Use `deploy/install.sh` for a relay and
-  `deploy/share-from-laptop.sh` to share a laptop's connection.
+- `deploy/flight-day-setup.sh` is gone. Use `deploy/install.sh` for a relay.
+- SkyMux listens only on the device it runs on. The dashboard is now a small status page, and sharing
+  a computer's SkyMux with other devices is gone, along with its passwords, tokens and certificates.
 - Relays no longer connect to port 25, which is for sending mail between servers.
 - The Android download no longer installs on Chromebooks or emulators with Intel or AMD chips.
 - Building from source needs Rust 1.88 or newer, and 1.91 for the phone library.
@@ -335,7 +336,7 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 - Pages that are blank without scripts open too, when the relay has a browser to run them
   (`--express-browser`).
 - "Open in Express" is in Android's share menu, Safari's share sheet on iPhone, the Mac's menu and
-  Services, and the dashboard.
+  Services, and SkyMux's own page on a computer.
 
 **Read ahead**
 
@@ -359,8 +360,7 @@ load. Relays can also send small copies of pages, and pages can be saved before 
   back. `skymux forget` removes the saved relay.
 - `skymux connect --whole-mac` sends all of a Mac's traffic through SkyMux and puts the Mac's own
   proxy settings back when SkyMux stops.
-- Direct Mode has the same dashboard, speed check, problem report and Wi-Fi sharing as a relay
-  connection.
+- Direct Mode has the same speed check and problem report as a relay connection.
 
 **Relays**
 
@@ -375,7 +375,7 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 
 **Everywhere**
 
-- The apps, the dashboard and the website are rebuilt around one switch and one sentence about what
+- The apps and the website are rebuilt around one switch and one sentence about what
   is happening. On means a real page got through. If the plane's Wi-Fi needs a sign-in, SkyMux says
   so.
 - The speed check shows both times, and says so when SkyMux isn't helping.

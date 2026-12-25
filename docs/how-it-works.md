@@ -95,7 +95,6 @@ Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address
 
 - The relay can read the pages you open, save, or let SkyMux [pack](#pack-before-a-flight) or [load while you read](#load-the-next-pages-while-you-read) this way, and nothing else. It gets the address, your browser's name and your languages. It never gets cookies, so you see the page as if signed out.
 - An address that may hold a secret, such as a password reset link, opens directly and the relay never sees it. SkyMux recognizes these by field names and by long random text in the address, so it can miss one. Don't open private links in Express.
-- If the local proxy has a password, as it does with `--lan-share`, Express pages do not open.
 - Scripts never run on your device. If a page shows little without them, the relay can run them first and send you the result. That needs a browser on the relay: see [Self-hosting](self-hosting.md#pages-that-need-scripts). Without one, such a page opens directly.
 - You can search a site from its Express page, in the box under the bar. Many sites whose own box needs scripts get one too. The relay can read what you search for, as it can read the answer. Something that looks like an email address or a card number goes straight to the site instead, encrypted.
 - Other forms do nothing here, and each says so. That covers signing in, paying, and any form that asks for a password, an email address or a phone number. A page that is mainly for signing in opens directly. SkyMux recognizes these by names, so think before you type something private into a search.
@@ -151,4 +150,4 @@ On a slow connection the extension also shows a page's headings and paragraphs b
 - iOS and macOS keep it in the Keychain.
 - On the command line, pass it with `SKYMUX_AUTH_TOKEN` or `--auth-token-file`, so it does not show in the process list.
 
-The local proxy listens only on your own device unless you [share it](self-hosting.md#share-one-connection-with-other-devices). See the [threat model](../threat_model.md) for the full security design.
+The local proxy listens only on your own device. See the [threat model](../threat_model.md) for the full security design.

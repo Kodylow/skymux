@@ -1,4 +1,4 @@
-//! The speed test and the page check behind the dashboard and the apps.
+//! The speed test and the page check behind the apps.
 
 mod error;
 mod fetch;

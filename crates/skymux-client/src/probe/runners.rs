@@ -1,4 +1,3 @@
-use crate::auth::ProxyAuth;
 use crate::config::{DEFAULT_PROBE_TIMEOUT, MAX_PROBE_REDIRECTS, MAX_PROBE_ROUNDS};
 use crate::probe::error::{remaining_timeout, ProbeError};
 use crate::probe::fetch::{fetch, read_http_probe_response, ProbeResponse, PUBLIC_TLS};
@@ -13,7 +12,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use zeroize::Zeroize;
 
 fn is_redirect_status(status: Option<u16>) -> bool {
     matches!(status, Some(301 | 302 | 303 | 307 | 308))
@@ -88,16 +86,6 @@ pub async fn probe_http_via_socks_with_policy(
     policy: &EgressPolicy,
     deadline: Instant,
 ) -> std::result::Result<usize, ProbeError> {
-    probe_http_via_socks_with_policy_and_auth(socks_addr, initial, policy, deadline, None).await
-}
-
-async fn probe_http_via_socks_with_policy_and_auth(
-    socks_addr: &str,
-    initial: &ParsedProbeUrl,
-    policy: &EgressPolicy,
-    deadline: Instant,
-    proxy_auth: Option<&ProxyAuth>,
-) -> std::result::Result<usize, ProbeError> {
     let connect_addr = normalize_local_probe_addr(socks_addr);
     let mut current = initial.clone();
     for hop in 0..=MAX_PROBE_REDIRECTS {
@@ -112,67 +100,20 @@ async fn probe_http_via_socks_with_policy_and_auth(
             .map_err(|e| ProbeError::Internal(format!("socks5 connect failed: {e}")))?;
         let _ = s.set_nodelay(true);
 
-        if let Some(auth) = proxy_auth {
-            let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
-            tokio::time::timeout(wait, s.write_all(&[0x05, 0x01, 0x02]))
-                .await
-                .map_err(|_| ProbeError::Timeout("socks5 greeting write timed out".to_string()))?
-                .map_err(|e| ProbeError::Internal(format!("socks5 greeting write failed: {e}")))?;
+        let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+        tokio::time::timeout(wait, s.write_all(&[0x05, 0x01, 0x00]))
+            .await
+            .map_err(|_| ProbeError::Timeout("socks5 greeting write timed out".to_string()))?
+            .map_err(|e| ProbeError::Internal(format!("socks5 greeting write failed: {e}")))?;
 
-            let mut rep = [0u8; 2];
-            let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
-            tokio::time::timeout(wait, s.read_exact(&mut rep))
-                .await
-                .map_err(|_| ProbeError::Timeout("socks5 greeting read timed out".to_string()))?
-                .map_err(|e| ProbeError::Internal(format!("socks5 greeting read failed: {e}")))?;
-            if rep != [0x05, 0x02] {
-                return Err(ProbeError::Internal(
-                    "socks5 auth method rejected".to_string(),
-                ));
-            }
-
-            let ubytes = auth.username.as_bytes();
-            let pbytes = auth.password.as_bytes();
-            let mut auth_req = Vec::with_capacity(3 + ubytes.len() + pbytes.len());
-            auth_req.push(0x01);
-            auth_req.push(ubytes.len() as u8);
-            auth_req.extend_from_slice(ubytes);
-            auth_req.push(pbytes.len() as u8);
-            auth_req.extend_from_slice(pbytes);
-            let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
-            tokio::time::timeout(wait, s.write_all(&auth_req))
-                .await
-                .map_err(|_| ProbeError::Timeout("socks5 auth write timed out".to_string()))?
-                .map_err(|e| ProbeError::Internal(format!("socks5 auth write failed: {e}")))?;
-            auth_req.zeroize();
-
-            let mut auth_rep = [0u8; 2];
-            let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
-            tokio::time::timeout(wait, s.read_exact(&mut auth_rep))
-                .await
-                .map_err(|_| ProbeError::Timeout("socks5 auth read timed out".to_string()))?
-                .map_err(|e| ProbeError::Internal(format!("socks5 auth read failed: {e}")))?;
-            if auth_rep != [0x01, 0x00] {
-                return Err(ProbeError::Internal(
-                    "socks5 authentication rejected".to_string(),
-                ));
-            }
-        } else {
-            let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
-            tokio::time::timeout(wait, s.write_all(&[0x05, 0x01, 0x00]))
-                .await
-                .map_err(|_| ProbeError::Timeout("socks5 greeting write timed out".to_string()))?
-                .map_err(|e| ProbeError::Internal(format!("socks5 greeting write failed: {e}")))?;
-
-            let mut rep = [0u8; 2];
-            let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
-            tokio::time::timeout(wait, s.read_exact(&mut rep))
-                .await
-                .map_err(|_| ProbeError::Timeout("socks5 greeting read timed out".to_string()))?
-                .map_err(|e| ProbeError::Internal(format!("socks5 greeting read failed: {e}")))?;
-            if rep != [0x05, 0x00] {
-                return Err(ProbeError::Internal("socks5 greeting rejected".to_string()));
-            }
+        let mut rep = [0u8; 2];
+        let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
+        tokio::time::timeout(wait, s.read_exact(&mut rep))
+            .await
+            .map_err(|_| ProbeError::Timeout("socks5 greeting read timed out".to_string()))?
+            .map_err(|e| ProbeError::Internal(format!("socks5 greeting read failed: {e}")))?;
+        if rep != [0x05, 0x00] {
+            return Err(ProbeError::Internal("socks5 greeting rejected".to_string()));
         }
 
         // Send the validated IP address over SOCKS5 to prevent DNS rebinding TOCTOU.
@@ -266,17 +207,16 @@ pub async fn probe_http_via_edge_pinned(
     current: &ParsedProbeUrl,
     deadline: Instant,
 ) -> std::result::Result<(usize, Option<u16>, Option<String>), ProbeError> {
-    probe_http_via_edge_pinned_with_auth(accel_addr, target_addr, current, deadline, None)
+    ask_edge(accel_addr, target_addr, current, deadline)
         .await
         .map(|r| (r.bytes, r.status, r.location))
 }
 
-async fn probe_http_via_edge_pinned_with_auth(
+async fn ask_edge(
     accel_addr: &str,
     target_addr: SocketAddr,
     current: &ParsedProbeUrl,
     deadline: Instant,
-    proxy_auth: Option<&ProxyAuth>,
 ) -> std::result::Result<ProbeResponse, ProbeError> {
     let connect_addr = normalize_local_probe_addr(accel_addr);
     // The relay checks the certificate against the pinned address, so a name can't work here.
@@ -293,11 +233,8 @@ async fn probe_http_via_edge_pinned_with_auth(
         .map_err(|_| ProbeError::Timeout("edge connect timed out".to_string()))?
         .map_err(|e| ProbeError::Internal(format!("edge connect failed: {e}")))?;
     let _ = s.set_nodelay(true);
-    let auth_header = proxy_auth
-        .map(|a| format!("Proxy-Authorization: {}\r\n", a.basic_auth_header_value()))
-        .unwrap_or_default();
     let http_req = format!(
-        "GET /fetch?url={pinned_url} HTTP/1.1\r\nHost: {connect_addr}\r\n{auth_header}X-SkyMux-Origin-Host: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "GET /fetch?url={pinned_url} HTTP/1.1\r\nHost: {connect_addr}\r\nX-SkyMux-Origin-Host: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         current.host_header()
     );
     let wait = remaining_timeout(deadline, Duration::from_secs(8))?;
@@ -311,11 +248,6 @@ async fn probe_http_via_edge_pinned_with_auth(
             "blocked by relay SSRF egress policy".to_string(),
         ));
     }
-    if resp.status == Some(407) {
-        return Err(ProbeError::Internal(
-            "edge proxy authentication rejected (407)".to_string(),
-        ));
-    }
     Ok(resp)
 }
 
@@ -324,21 +256,13 @@ async fn probe_http_via_edge_with_policy(
     initial: &ParsedProbeUrl,
     policy: &EgressPolicy,
     deadline: Instant,
-    proxy_auth: Option<&ProxyAuth>,
 ) -> std::result::Result<usize, ProbeError> {
     let mut current = initial.clone();
     for hop in 0..=MAX_PROBE_REDIRECTS {
         let addrs =
             resolve_and_validate_probe_target_with_deadline(&current, policy, deadline).await?;
         let target_addr = addrs[0];
-        let resp = probe_http_via_edge_pinned_with_auth(
-            accel_addr,
-            target_addr,
-            &current,
-            deadline,
-            proxy_auth,
-        )
-        .await?;
+        let resp = ask_edge(accel_addr, target_addr, &current, deadline).await?;
         if is_redirect_status(resp.status) {
             if let Some(loc) = &resp.location {
                 if hop == MAX_PROBE_REDIRECTS {
@@ -429,27 +353,8 @@ pub async fn run_ab_probe_with_policy_and_deadline(
     policy: &EgressPolicy,
     deadline: Instant,
 ) -> std::result::Result<AbProbeRun, ProbeError> {
-    run_ab_probe_with_policy_deadline_and_auth(
-        pool, socks_addr, accel_addr, target_url, rounds, policy, deadline, None,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn run_ab_probe_with_policy_deadline_and_auth(
-    pool: &CarrierPool,
-    socks_addr: &str,
-    accel_addr: Option<&str>,
-    target_url: &str,
-    rounds: usize,
-    policy: &EgressPolicy,
-    deadline: Instant,
-    proxy_auth: Option<&ProxyAuth>,
-) -> std::result::Result<AbProbeRun, ProbeError> {
-    let run = compare_with_direct(
-        socks_addr, accel_addr, target_url, rounds, policy, deadline, proxy_auth,
-    )
-    .await?;
+    let run =
+        compare_with_direct(socks_addr, accel_addr, target_url, rounds, policy, deadline).await?;
     pool.record_ab_probe(run.clone()).await;
     pool.record_event(
         "ab_probe",
@@ -477,7 +382,6 @@ pub async fn compare_with_direct(
     rounds: usize,
     policy: &EgressPolicy,
     deadline: Instant,
-    proxy_auth: Option<&ProxyAuth>,
 ) -> std::result::Result<AbProbeRun, ProbeError> {
     if rounds == 0 || rounds > MAX_PROBE_ROUNDS {
         return Err(ProbeError::BadRequest(format!(
@@ -516,11 +420,7 @@ pub async fn compare_with_direct(
         }
 
         let t1 = Instant::now();
-        match probe_http_via_socks_with_policy_and_auth(
-            socks_addr, &parsed, policy, deadline, proxy_auth,
-        )
-        .await
-        {
+        match probe_http_via_socks_with_policy(socks_addr, &parsed, policy, deadline).await {
             Ok(n) => {
                 socks_ms.push((t1.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0);
                 socks_bytes += n;
@@ -533,9 +433,7 @@ pub async fn compare_with_direct(
 
         if let Some(a_addr) = accel_addr {
             let t2 = Instant::now();
-            match probe_http_via_edge_with_policy(a_addr, &parsed, policy, deadline, proxy_auth)
-                .await
-            {
+            match probe_http_via_edge_with_policy(a_addr, &parsed, policy, deadline).await {
                 Ok(n) => {
                     edge_ms.push((t2.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0);
                     edge_bytes += n;

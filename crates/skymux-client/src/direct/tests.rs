@@ -89,12 +89,7 @@ async fn proxied_client(accel: &Arc<DirectAccelerator>) -> TcpStream {
         .await
         .unwrap();
     let (server, _) = listener.accept().await.unwrap();
-    tokio::spawn(handle_http(
-        server,
-        accel.clone(),
-        None,
-        LocalPages::default(),
-    ));
+    tokio::spawn(handle_http(server, accel.clone(), LocalPages::default()));
     client
 }
 
@@ -141,7 +136,7 @@ async fn socks5_connects_by_name_and_reports_a_failed_dial() {
             .await
             .unwrap();
         let (server, _) = listener.accept().await.unwrap();
-        tokio::spawn(handle_socks5(server, accel.clone(), None));
+        tokio::spawn(handle_socks5(server, accel.clone()));
         let mut hello = b"\x05\x01\x00\x05\x01\x00\x03\x06a.test".to_vec();
         hello.extend_from_slice(&port.to_be_bytes());
         client.write_all(&hello).await.unwrap();

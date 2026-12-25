@@ -137,16 +137,16 @@ async fn full_rust_e2e_fifo_zstd_cache_and_pac() {
     // 4) Universal /proxy.pac auto-bypasses airline captive portals & points to HTTP proxy port
     let pac_resp = http_get_raw(
         ctrl_addr,
-        "GET /proxy.pac HTTP/1.1\r\nHost: 192.168.1.42:19840\r\nConnection: close\r\n\r\n",
+        "GET /proxy.pac HTTP/1.1\r\nHost: localhost:19840\r\nConnection: close\r\n\r\n",
     )
     .await;
     let pac_str = String::from_utf8_lossy(&pac_resp);
     assert!(pac_str.contains("FindProxyForURL"));
     assert!(pac_str.contains("captive.apple.com"));
     assert!(pac_str.contains("gogoinflight.com"));
-    assert!(pac_str.contains(&format!("PROXY 192.168.1.42:{}", http_addr.port())));
+    assert!(pac_str.contains(&format!("PROXY localhost:{}", http_addr.port())));
 
-    // 5) Normal local loopback Flight Deck routes still work without a token
+    // 5) The other routes answer too
     for route in ["/", "/health", "/status", "/diagnostics/bundle"] {
         let resp = http_get_raw(
             ctrl_addr,

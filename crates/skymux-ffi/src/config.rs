@@ -44,8 +44,6 @@ pub(crate) struct FfiConfig {
     #[serde(default)]
     pub(crate) control_listen: Option<String>,
     #[serde(default)]
-    pub(crate) control_auth_token: Option<String>,
-    #[serde(default)]
     pub(crate) direct_sites: Vec<String>,
     #[serde(default)]
     pub(crate) saved_pages_dir: Option<PathBuf>,
@@ -58,9 +56,6 @@ pub(crate) struct FfiConfig {
 impl Drop for FfiConfig {
     fn drop(&mut self) {
         if let Some(ref mut token) = self.auth_token {
-            token.zeroize();
-        }
-        if let Some(ref mut token) = self.control_auth_token {
             token.zeroize();
         }
     }
@@ -213,11 +208,6 @@ impl FfiConfig {
                 share: self.share_learning,
                 ..LearningConfig::default()
             },
-            control_auth_token: self
-                .control_auth_token
-                .take()
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty()),
             ..ClientListenConfig::default()
         };
         if self.is_direct() {
@@ -324,8 +314,7 @@ mod tests {
         let mut cfg: FfiConfig = serde_json::from_str(
             r#"{
                 "relay": "wss://relay.example.com/ws",
-                "auth_token": "super-secret-relay-token",
-                "control_auth_token": "super-secret-control-token"
+                "auth_token": "super-secret-relay-token"
             }"#,
         )
         .unwrap();

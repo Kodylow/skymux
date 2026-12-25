@@ -44,7 +44,7 @@
         };
 
       # Explicit Rust source filter so docs/eval/mobile edits never invalidate Crane builds.
-      # Includes embedded assets (flight_deck.html) and C-FFI headers (skymux.h).
+      # Includes embedded assets (status.html) and C-FFI headers (skymux.h).
       source = pkgs: builtins.path {
         path = ./.;
         name = "skymux-rust-source";

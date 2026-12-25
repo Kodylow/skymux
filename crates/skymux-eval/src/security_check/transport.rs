@@ -13,7 +13,6 @@ use std::time::Duration;
 use tokio::process::Command;
 
 pub(super) struct OpenRelayHandles {
-    pub(super) open_port: u16,
     pub(super) http_ok: u16,
     pub(super) ctrl_ok: u16,
 }
@@ -412,9 +411,5 @@ pub(super) async fn run_transport_checks(
     );
     println!("SEC 9 (frame OOM length cap & HTTP proxy 431 header caps): PASS");
 
-    Ok(OpenRelayHandles {
-        open_port,
-        http_ok,
-        ctrl_ok,
-    })
+    Ok(OpenRelayHandles { http_ok, ctrl_ok })
 }

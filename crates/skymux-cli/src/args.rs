@@ -221,7 +221,7 @@ pub(crate) struct ConnectArgs {
     #[arg(long, conflicts_with_all = ["target", "relay", "save", "ca_cert"])]
     pub(crate) direct: bool,
     /// Send this whole Mac's traffic through SkyMux, and put its proxy settings back at the end
-    #[arg(long, conflicts_with_all = ["lan_share", "proxy_auth", "proxy_auth_file", "control_tls_cert"])]
+    #[arg(long)]
     pub(crate) whole_mac: bool,
     /// Look websites up at Cloudflare (1.1.1.1), for networks that are slow at it. Cloudflare learns
     /// which sites you open, and filters in your router are skipped. Boost doesn't need it, because the server looks them up
@@ -243,7 +243,7 @@ pub(crate) struct ConnectArgs {
     /// Address for the HTTP proxy
     #[arg(long, default_value = "127.0.0.1:8080")]
     pub(crate) http_listen: String,
-    /// Address for the dashboard and automatic proxy setup
+    /// Address for the status page and automatic proxy setup
     #[arg(long, default_value = "127.0.0.1:19840")]
     pub(crate) control_listen: String,
     /// How many connections to keep open to the relay
@@ -256,62 +256,10 @@ pub(crate) struct ConnectArgs {
     #[arg(long, hide = true)]
     pub(crate) packages_ca_cert: Option<PathBuf>,
     #[command(flatten)]
-    pub(crate) sharing: SharingArgs,
-    #[command(flatten)]
     pub(crate) certs: CertArgs,
     /// Name in the relay's certificate
     #[arg(long, default_value = "localhost", hide_short_help = true)]
     pub(crate) server_name: String,
-}
-
-/// Options for letting other devices use this computer's SkyMux.
-#[derive(clap::Args)]
-#[command(next_help_heading = "Sharing with other devices")]
-pub(crate) struct SharingArgs {
-    /// Listen on every network address, with a proxy password
-    #[arg(long, hide_short_help = true)]
-    pub(crate) lan_share: bool,
-    /// Proxy login as username:password (created for you when sharing)
-    #[arg(
-        long,
-        env = "SKYMUX_PROXY_AUTH",
-        hide_env_values = true,
-        hide_short_help = true
-    )]
-    pub(crate) proxy_auth: Option<String>,
-    /// Read the proxy login from a file
-    #[arg(long, env = "SKYMUX_PROXY_AUTH_FILE", hide_short_help = true)]
-    pub(crate) proxy_auth_file: Option<PathBuf>,
-    /// Token for the dashboard, required when it is shared
-    #[arg(
-        long,
-        env = "SKYMUX_CONTROL_TOKEN",
-        hide_env_values = true,
-        hide_short_help = true
-    )]
-    pub(crate) control_auth_token: Option<String>,
-    /// Read the dashboard token from a file
-    #[arg(long, env = "SKYMUX_CONTROL_TOKEN_FILE", hide_short_help = true)]
-    pub(crate) control_auth_token_file: Option<PathBuf>,
-    /// Certificate for serving the dashboard over HTTPS
-    #[arg(
-        long,
-        env = "SKYMUX_CONTROL_TLS_CERT",
-        requires = "control_tls_key",
-        hide_short_help = true
-    )]
-    pub(crate) control_tls_cert: Option<PathBuf>,
-    /// Key for serving the dashboard over HTTPS
-    #[arg(
-        long,
-        env = "SKYMUX_CONTROL_TLS_KEY",
-        requires = "control_tls_cert",
-        hide_short_help = true
-    )]
-    pub(crate) control_tls_key: Option<PathBuf>,
-    /// Share the dashboard without HTTPS, for example behind an HTTPS proxy
-    #[arg(long, hide_short_help = true)]
-    pub(crate) allow_insecure_control_http: bool,
 }
 
 /// Options of `skymux relay`.

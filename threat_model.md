@@ -16,8 +16,8 @@ Cargo workspace:
 - `skymux-service` — the website, paid passes and problem reports that `skymux relay` adds to it.
   The relay checks the operator token before it hands over an operator-only request.
 - `skymux-client` — local SOCKS5 (`:1080`), HTTP CONNECT (`:8080`), 1-RTT Zstd
-  "Edge" accelerator, and a local **control API** (`:19840`) that backs the
-  Flight Deck dashboard.
+  "Edge" accelerator, and a local **control API** (`:19840`) for the
+  apps, the browser extension and a small status page.
 - `skymux-eval` — starts the relay on Replit. Also the GEO simulator, benchmarks, and the
   `security-check` gate.
 - `skymux-cli` — the `skymux` binary / subcommands.
@@ -73,9 +73,8 @@ makes a random one for the run and shows it to nobody, so only the website works
   replace the header. With no list, the header is ignored and all users share one set
   of attempt limits; valid tokens and public pages still work, but junk pairing
   attempts can delay other people's pairing.
-- **LAN / aircraft Wi-Fi → client proxy + control ports** — loopback-only by
-  default. A non-loopback bind is refused without proxy credentials, and without a
-  bearer token plus TLS for the control API.
+- **LAN / aircraft Wi-Fi → client proxy + control ports** — loopback only. The client
+  refuses to start with any address that other devices can reach.
 - **Web page or app → `skymux://` links** — anyone can open one. The app only
   fills in a form from it, and the person decides whether to continue.
 - **Web page → browser in the Android app** — pages run in Android System WebView. The app adds no
@@ -538,5 +537,4 @@ carrier as while connected.
   server. So do names in the hosts file, names without a dot, local endings such as `nas.local`, and
   the names that common routers answer to, such as `fritz.box`. Other names skip the network's
   filters, and a company's internal names under a public ending go to Cloudflare.
-- `--lan-share` credentials cross the cabin Wi-Fi in clear text (HTTP Basic, SOCKS5).
 - Any app on the same device can use the loopback proxy ports.

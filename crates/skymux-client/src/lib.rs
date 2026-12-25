@@ -2,7 +2,6 @@
 
 pub mod app_stream;
 pub mod app_traffic;
-pub mod auth;
 pub mod cache;
 pub mod config;
 pub mod control;
@@ -11,7 +10,7 @@ pub mod direct;
 pub mod direct_sites;
 pub mod doctor;
 pub mod engine;
-pub mod lan_share;
+mod hotspot;
 mod learning;
 pub mod mode;
 mod names;
@@ -28,16 +27,14 @@ pub mod saved;
 
 pub use app_stream::AppStream;
 pub use app_traffic::{AppTraffic, Call};
-pub use auth::ProxyAuth;
 pub use config::{
     ClientListenConfig, DEFAULT_CONTROL_HEADER_TIMEOUT, DEFAULT_CONTROL_MAX_CONCURRENT_CONNS,
     DEFAULT_CONTROL_RATE_LIMIT_MAX_REQUESTS, DEFAULT_CONTROL_RATE_LIMIT_WINDOW,
-    DEFAULT_MAX_CONCURRENT_PROBES, DEFAULT_PROBE_TIMEOUT, DEFAULT_PROBE_URL, MAX_PROBE_REDIRECTS,
-    MAX_PROBE_RESPONSE_BYTES, MAX_PROBE_ROUNDS,
+    DEFAULT_PROBE_TIMEOUT, DEFAULT_PROBE_URL, MAX_PROBE_REDIRECTS, MAX_PROBE_RESPONSE_BYTES,
+    MAX_PROBE_ROUNDS,
 };
 pub use direct_sites::{site_of, DirectSites};
 pub use engine::Engine;
-pub use lan_share::detect_lan_ipv4_candidates;
 pub use learning::{forget_checkups, share_checkup, LearningConfig, Pace};
 pub use mode::{Diagnostics, Mode, Proxies, Status};
 pub use pack_list::{

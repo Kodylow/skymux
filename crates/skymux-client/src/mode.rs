@@ -1,34 +1,22 @@
 //! The two ways SkyMux carries traffic, behind one set of questions the apps ask.
 
-use crate::auth::ProxyAuth;
 use crate::direct::{DirectAccelerator, DirectCounters};
-use crate::probe::runners::run_ab_probe_with_policy_deadline_and_auth;
+use crate::probe::run_ab_probe_with_policy_and_deadline;
 use crate::probe::{compare_with_direct, ProbeError};
 use serde::Serialize;
 use skymux_core::{AbProbeRun, CarrierPool, DeviceEvent, DiagnosticBundle, PoolMetrics};
 use skymux_net::EgressPolicy;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// Where the local proxies listen, and the login they ask for.
+/// Where the local proxies listen.
 #[derive(Debug, Clone)]
 pub struct Proxies {
     pub socks: SocketAddr,
     pub http: SocketAddr,
     /// The edge proxy, which only relays offer.
     pub accel: Option<SocketAddr>,
-    pub(crate) auth: Option<Arc<ProxyAuth>>,
-}
-
-impl Proxies {
-    pub(crate) fn ips(&self) -> Vec<IpAddr> {
-        [Some(self.socks), Some(self.http), self.accel]
-            .into_iter()
-            .flatten()
-            .map(|a| a.ip())
-            .collect()
-    }
 }
 
 #[derive(Clone)]
@@ -51,7 +39,7 @@ impl From<Arc<DirectAccelerator>> for Mode {
     }
 }
 
-/// What every app and the dashboard read. The fields are the same in both modes; Direct Mode
+/// What every app reads. The fields are the same in both modes; Direct Mode
 /// counts as one healthy connection and adds [`DirectCounters`].
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
@@ -114,16 +102,16 @@ impl Mode {
     ) -> Result<AbProbeRun, ProbeError> {
         let socks = proxies.socks.to_string();
         let accel = proxies.accel.map(|a| a.to_string());
-        let (accel, auth) = (accel.as_deref(), proxies.auth.as_deref());
+        let accel = accel.as_deref();
         match self {
             Self::Relay(pool) => {
-                run_ab_probe_with_policy_deadline_and_auth(
-                    pool, &socks, accel, url, rounds, policy, deadline, auth,
+                run_ab_probe_with_policy_and_deadline(
+                    pool, &socks, accel, url, rounds, policy, deadline,
                 )
                 .await
             }
             Self::Direct(_) => {
-                compare_with_direct(&socks, accel, url, rounds, policy, deadline, auth).await
+                compare_with_direct(&socks, accel, url, rounds, policy, deadline).await
             }
         }
     }

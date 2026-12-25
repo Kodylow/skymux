@@ -41,7 +41,7 @@ If people are blocked by someone else's mistakes, the relay is counting everyone
 | `refusing to send a token … without encryption` | Use the relay's `https://` address |
 | `another app is using …` | Quit that app, which may be another SkyMux, or choose another port with the option the message names |
 | `Permission denied` when a relay starts | The user running it cannot read `relay.key`, or port 443 needs `sudo` |
-| `refusing to bind control server on non-loopback address` | To share with other devices, use [the sharing script](self-hosting.md#share-one-connection-with-other-devices) |
+| `… is open to other devices` | Use an address that starts with `127.0.0.1`. SkyMux serves only the device it runs on |
 
 In a terminal, `skymux connect` stops and says so if the relay refuses the token. Run `skymux doctor` to check each step.
 
@@ -49,7 +49,7 @@ In a terminal, `skymux connect` stops and says so if the relay refuses the token
 
 SkyMux helps apps that use the system proxy, which includes browsers. Voice and video calls, games and other UDP traffic go around it, except [on Android](calls.md). On a fast connection you may see no difference.
 
-To check, open the dashboard at <http://127.0.0.1:19840> on the computer that runs `skymux connect`.
+To check, open the status page at <http://127.0.0.1:19840> on the computer that runs `skymux connect`.
 
 ## Report a problem
 
