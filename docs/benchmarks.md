@@ -105,6 +105,28 @@ What this does not show:
 
 Measured on 24 December 2026 at `2e6cc6f`. `skymux-dev link` plays the recordings back.
 
+## Reading on the website, with nothing installed
+
+Someone on a plane without SkyMux opens [`/read`](self-hosting.md#reading-without-skymux) on a relay's website and types an address. On planes with high satellites, first text appears about 1.3 times sooner on the first visit, counting the wait for `/read` itself, and about 3.6 times sooner for each page after that. On Starlink planes, the first visit gains nothing certain.
+
+Middle value of each time, with the average gain and the range it lies in with 95% certainty:
+
+| Recorded plane | Pairs | Page opened directly | `/read` itself | Page through `/read` | Sooner, first visit | Sooner, each page after |
+| --- | --- | --- | --- | --- | --- | --- |
+| High satellite | 120 | 4.8 s | 2.1 s | 1.2 s | 1.3× (1.25 to 1.42) | 3.6× (3.2 to 4.0) |
+| Starlink | 25 | 0.73 s | 0.20 s | 0.42 s | 1.1× (0.95 to 1.20) | 1.6× (1.4 to 1.95) |
+
+- **All 24 websites count**, also the four that mostly or sometimes open their full page instead (AP News, Delta, Allrecipes, FlightAware). There, trying the relay first costs time: 15 of the 120 first visits on high satellites were more than a tenth slower.
+- The time to type the address is not counted, nor the time to find the website.
+- 8 of 153 comparisons are left out, because one of the two pages showed no text within a minute or came back as an error.
+- Data per page, middle value on high satellites: 0.46 MB instead of 2.5 MB. That counts `/read` too.
+
+Measured on 25 December 2026 (UTC) at `6c3ec4d`, with Chrome on GitHub's 4-core Ubuntu machines, over 17 recordings of plane connections and 9 of the 24 websites from the tests above on each. A new browser opened each page. The relay ran beside the recording, not on Replit. That commit holds the test, which was removed afterwards; its workflow `visitor-lab.yml` ran this for parts 0 to 5:
+
+```sh
+sudo python3 eval/visitor_lab/lab.py bin chrome-linux64/chrome chrome-headless-shell-linux64/chrome-headless-shell "$NODE" recordings eval/visitor_lab/plan.json 0 6
+```
+
 ## Direct Mode
 
 This test looks only at opening connections. It was measured on 23 December 2026 on the same kind of machine, for [pull request 27](https://github.com/Kodylow/skymux/pull/27). Two isolated networks are joined by a link that adds delay and drops packets, and real kernel TCP runs across it. Each number is the time to open a connection. "Without" is a client that races addresses the way browsers do.
