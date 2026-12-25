@@ -384,7 +384,7 @@ async fn text_does_not_wait_long_for_a_late_stylesheet() {
     let modes = [(Some([3; 16]), false), (None, false), (None, true)];
     for (sid, (picture_key, is_for_later)) in (1..).step_by(2).zip(modes) {
         let request = ExpressRequest {
-            page_id: [220 + sid as u8; 16],
+            page_id: [230 + sid as u8; 16],
             offset: 0,
             url: url.clone(),
             user_agent: String::new(),
