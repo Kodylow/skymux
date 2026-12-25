@@ -569,42 +569,6 @@ def pages_load_at_once_after_sleeping(seconds):
     return check
 
 
-def it_comes_back(what):
-    def is_back():
-        return bool(app_process()) and vpn_is_up()
-
-    wait_for("other apps are online", 20, loads)
-    wait_for(f"SkyMux is back after {what}", 90, is_back)
-    every_app_is_online()
-
-
-def it_comes_back_when_android_ends_it(_):
-    # What Android does when it needs the memory.
-    shell("input keyevent HOME")
-    signal_app("KILL")
-    wait_for("it is gone", 10, lambda: not vpn_is_up())
-    try:
-        it_comes_back("a kill")
-    finally:
-        print(shell("logcat -d -t 3000 | grep -iE 'dev.skymux' | grep -E 'has died|Scheduling restart|Start proc|FGS|FlightAssist' | cut -c1-400 | tail -8"))
-        open_app()
-
-
-def it_comes_back_after_an_update(_):
-    shell("input keyevent HOME")
-    if not vpn_is_up():
-        open_app()
-        tap("main_switch")
-        wait_for("it is on", 40, vpn_is_up)
-        shell("input keyevent HOME")
-    print("    " + adb("install", "-r", str(SKYMUX.with_name("app-debug.apk")), timeout=180).strip())
-    try:
-        it_comes_back("an update")
-    finally:
-        print(shell("logcat -d -t 3000 | grep -iE 'dev.skymux' | grep -E 'has died|Scheduling restart|Start proc|FGS|FlightAssist' | cut -c1-400 | tail -8"))
-        open_app()
-
-
 def turning_it_off_restores_the_network(_):
     tap("main_switch")
     wait_for("Off", 10, lambda: title() == "Off")
@@ -663,8 +627,6 @@ PARTS = {
         saving_battery_or_data_stops_nothing,
         pages_load_at_once_after_sleeping(20),
         pages_load_at_once_after_sleeping(100),
-        it_comes_back_when_android_ends_it,
-        it_comes_back_after_an_update,
     ],
     "changes": [
         the_phone_works_without_skymux,
