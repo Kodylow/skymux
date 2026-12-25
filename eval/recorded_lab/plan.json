@@ -34,7 +34,7 @@
   "skymux/ext"
  ],
  "workers": 1,
- "budget": 1500,
+ "budget": 2700,
  "first": "https://example.com/",
  "read": 3,
  "runs": 4,
@@ -43,7 +43,7 @@
   "car-leo": 4,
   "wifi-mobile-train": 14,
   "car-mobile": 4,
-  "plane-geo": 4
+  "plane-geo": 2
  },
  "dwell": [
   365,

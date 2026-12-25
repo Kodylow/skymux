@@ -17,7 +17,10 @@ const E="(()=>{const n=performance.getEntriesByType('navigation')[0],f=performan
 (async()=>{for(let i=0;i<300&&!port;i++){await sl(50);try{port=+fs.readFileSync(dir+'/DevToolsActivePort','utf8').split('\n')[0]}catch{}}
  // The browser is open already and has shown a page of another site, as for anyone who browses.
  if(process.env.FIRST){await once(`void setTimeout(()=>location.href=${JSON.stringify(process.env.FIRST)})`);for(let i=0;i<150;i++){await sl(100);const m=await once(E);if(m&&m.url.startsWith('http')&&m.load>0)break}await sl(1500)}
- const s=await attach();let reqs=0,status=0;s.on=m=>{if(m.method=='Network.requestWillBeSent')reqs++;else if(m.method=='Network.responseReceived'&&m.params.type=='Document'&&!status)status=m.params.response.status};
+ const s=await attach();let reqs=0,status=0;const W={};let T0=0;s.on=m=>{const p=m.params,q=p&&W[p.requestId];if(m.method=='Network.requestWillBeSent'){T0=T0||p.wallTime-p.timestamp;const x=p.redirectResponse;W[p.requestId]={s:p.timestamp,ty:p.type,pr:p.request.initialPriority,rb:p.renderBlockingBehavior||'',u:p.request.url.slice(8,90),re:(q?q.re:0)+(x?1:0),i:(p.initiator&&(p.initiator.url||(p.initiator.stack&&p.initiator.stack.callFrames[0]||{}).url)||'').slice(8,90)}}
+  else if(m.method=='Network.responseReceived'&&q){const t=p.response.timing;if(t)q.t=[t.requestTime,t.dnsStart,t.dnsEnd,t.connectStart,t.sslStart,t.connectEnd,t.sendEnd,t.receiveHeadersEnd].map(Math.round.bind(Math)).map((v,i)=>i?v:t.requestTime);q.pt=p.response.protocol}
+  else if(m.method=='Network.loadingFinished'&&q){q.e=p.timestamp;q.b=p.encodedDataLength}
+  if(m.method=='Network.requestWillBeSent')reqs++;else if(m.method=='Network.responseReceived'&&m.params.type=='Document'&&!status)status=m.params.response.status};
  await s.send('Network.enable');await s.send('Page.enable');
  await s.send('Page.addScriptToEvaluateOnNewDocument',{source:"window.__l=0;new PerformanceObserver(l=>{for(const e of l.getEntries())window.__l=e.startTime}).observe({type:'largest-contentful-paint',buffered:true})"});
  const t0=Date.now();s.send('Page.navigate',{url});let m,done=0;const end=t0+ +to*1000;
@@ -27,6 +30,7 @@ const E="(()=>{const n=performance.getEntriesByType('navigation')[0],f=performan
  const out=m?{first:at(m.first),html:at(m.html),fcp:at(m.fcp),lcp:at(m.lcp),load:at(m.load),status,title:m.title,text:m.text,reqs}:{};
  if(ext!='-')out.words=await once("chrome.scripting.getRegisteredContentScripts().then(a=>a.map(s=>s.id).join())",t=>t.type=='service_worker')||'';
  s.close();
+ if(m&&m.fcp){const z=x=>Math.round((x+T0)*1000-t0),F=m.o+m.fcp-t0;out.water=Object.values(W).map(q=>[z(q.s),q.t?[z(q.t[0]),...q.t.slice(1)]:0,q.e?z(q.e):0,q.b||0,q.ty,q.pr,q.rb,q.pt,q.re,q.u,q.i]).filter(q=>q[0]<F).slice(0,90)}
  // Reads for a moment, then points at a link picked by chance and clicks it.
  if(m&&m.fcp&&process.env.READ){
   await sl(+process.env.READ*1000);const D=+process.env.DWELL,c0=Date.now();
