@@ -357,7 +357,7 @@ class SkyMuxVpnService : VpnService() {
         unregisterReceiver(screenOnReceiver)
         mobileData.detach()
         trip.detach()
-        KeptWhileOn.networkChanged(this, null)
+        KeptWhileOn.ended(this)
         PackJobs.finishLater(this)
         worker.shutdownNow()
         super.onDestroy()

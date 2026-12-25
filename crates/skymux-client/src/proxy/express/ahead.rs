@@ -53,6 +53,20 @@ struct State {
     loading: JoinSet<()>,
 }
 
+impl State {
+    fn turn(&mut self) -> Turn {
+        self.loading = JoinSet::new();
+        self.turn += 1;
+        Turn(self.turn)
+    }
+
+    fn allow(&mut self, is_on: bool) {
+        self.turn();
+        self.pages.clear();
+        self.is_off = !is_on;
+    }
+}
+
 /// Pages that were loaded before anyone opened them.
 #[derive(Clone, Default)]
 pub(crate) struct NextPages(Arc<Mutex<State>>);
@@ -87,27 +101,21 @@ impl NextPages {
 
     /// Like [`Self::allow`], but keeps what is here if this is no change.
     pub(crate) fn switch(&self, is_on: bool) {
-        let was_off = lock(&self.0).is_off;
-        if was_off == is_on {
-            self.allow(is_on);
+        let mut state = lock(&self.0);
+        if state.is_off == is_on {
+            state.allow(is_on);
         }
     }
 
     /// The reader opens a page, so what still loads for the last one stops and leaves the
     /// connection to it.
     pub(super) fn turn(&self) -> Turn {
-        let mut state = lock(&self.0);
-        state.loading = JoinSet::new();
-        state.turn += 1;
-        Turn(state.turn)
+        lock(&self.0).turn()
     }
 
     /// The reader changed what may load, so stop, and forget what is here.
     pub(super) fn allow(&self, is_on: bool) {
-        self.turn();
-        let mut state = lock(&self.0);
-        state.pages.clear();
-        state.is_off = !is_on;
+        lock(&self.0).allow(is_on);
     }
 
     /// The page at `address`, if it is here. It stays, because readers go back and forth.
@@ -151,8 +159,10 @@ pub(super) fn with_early(early: Option<&EarlyText>, recent: Vec<Arc<[u8]>>) -> V
 async fn is_wanted(reader: &Reader) -> bool {
     let adds_mobile_data = reader.route.uses_extra_network();
     if !reader.saved.is_listed() {
-        // A phone's app follows the choice and the network, and says when to stop.
-        return !adds_mobile_data;
+        // A phone's app follows the choice and the network, and says when to stop. Android takes
+        // an iPhone's hotspot for Wi-Fi that costs nothing.
+        let costs = on_disk(&reader.saved, |_| is_on_iphone_hotspot());
+        return !adds_mobile_data && !costs.await.unwrap_or(true);
     }
     let choices = on_disk(&reader.saved, move |saved| {
         let choices = PackList::read(saved).choices;
