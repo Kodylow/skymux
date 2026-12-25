@@ -218,7 +218,7 @@ async function guess(port, urls) {
 }
 
 async function hover(port, url) {
-  if (!(await allowed(siteOf(url))) || (await received()) === null) tell(port, { close: true });
+  if (!(await allowed(siteOf(url))) || (await received()) === null) tell(port, { drop: url });
   else if (ports.has(port)) load(port, url, false);
 }
 

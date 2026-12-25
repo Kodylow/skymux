@@ -547,9 +547,8 @@ impl State {
             };
             let (frame, eager) = if let Some(chunk) = stream.queue.take(size) {
                 let len = chunk.len() as u64;
-                let first = stream.recent < EAGER_BYTES;
                 stream.recent += if fair { 0 } else { len };
-                (Frame::data(sid, offset, chunk), first && !fair)
+                (Frame::data(sid, offset, chunk), offset < EAGER_BYTES)
             } else if stream.finished {
                 stream.finished = false;
                 (Frame::fin(sid, offset), offset < EAGER_BYTES)
