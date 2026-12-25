@@ -122,10 +122,13 @@ pub(crate) async fn run_command(args: RunArgs) -> Result<()> {
     let program = found.as_deref().map_or(name.as_os_str(), Path::as_os_str);
     let mut command = Command::new(program);
     command.args(rest);
-    #[cfg(unix)]
-    if Path::new(name).file_name() == Some(OsStr::new("ssh")) && ssh::has_terminal() {
+    if Path::new(name).file_name() == Some(OsStr::new("ssh")) {
         // It doesn't go through SkyMux, so it doesn't matter whether that is on.
-        std::process::exit(ssh::run(command).await?);
+        #[cfg(unix)]
+        if ssh::has_terminal() {
+            std::process::exit(ssh::run(command).await?);
+        }
+        return become_program(command);
     }
     if !is_on {
         eprintln!("SkyMux isn't on, so this runs without it. Turn it on with `skymux connect`.");
