@@ -329,8 +329,12 @@ describe("in Chromium", { concurrency: 3 }, () => {
     assert.equal(seen(browser, "/small-link").length, 1, "the same copy");
   });
 
-  test("starts loading when the button goes down, but not a link that does something", async (browser) => {
+  test("starts loading when the button goes down on a quick connection, but not a link that does something", async (browser) => {
     await openHome(browser, 600);
+    await browser.evaluate(mouse("pointerdown"));
+    await sleep(500);
+    assert.equal(seen(browser, "/small-link").length, 0, "not on a slow connection");
+    await openHome(browser, 30);
     await browser.evaluate(mouse("pointerdown"));
     await until(() => browser.early().includes("/small-link"), "the link that was pressed");
     await browser.evaluate(mouse("pointerdown").replace("#small", 'a[href="/logout"]'));
