@@ -81,7 +81,7 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 
 **Edge mode is the exception.** An optional faster path (`--accel-listen` on the client, `--allow-edge-tls` on the relay) has the relay fetch pages itself, so the relay can read those requests and replies. It is off by default. `--allow-edge-tls` also lifts the port limit, lets the relay remember site addresses for 60 seconds, and allows logging of addresses. Use it only on a relay you run yourself.
 
-**Express pages are the other exception**: pages you open or save that way and, if you turn on packing or loading the next pages, pages SkyMux picks by the rules you allow. See below.
+**Express pages are the other exception**: pages you open or save that way, on a computer also [some that they link to](#load-the-next-pages-while-you-read) and, if you turn on packing, pages SkyMux picks by the rules you allow. See below.
 
 **[Answers](answers.md) are the third exception**, off by default: the relay reads the questions you ask that way, and so does the AI company that answers them.
 
@@ -118,19 +118,19 @@ The next page of a site usually repeats much of the last one. SkyMux remembers p
 
 ### Load the next pages while you read
 
-Over a satellite, a tap waits at least half a second for the page to come down. On a computer, SkyMux can load the pages you are likely to open next while you still read. It is off until you turn on **Load the next pages while I read** on the Express page.
+Over a satellite, a tap waits at least half a second for the page to come down. On a computer, SkyMux loads the pages you are likely to open next while you still read. To stop that, turn off **Load the next pages while I read** on the Express page.
 
-- **What it loads:** up to 6 pages that the one you are on links to, from the same site only, by the same rules as [packing](#pack-before-a-flight). Opening a page stops what still loads for the last one.
+- **What it loads:** the text of up to 12 pages that the one you are on links to, from the same site only, by the same rules as [packing](#pack-before-a-flight). Their pictures load when you open one. Opening a page stops what still loads for the last one. All of it waits for everything else you do.
 - **Who sees it:** the relay can read these pages, and the site sees them loaded, whether or not you open them.
-- **What it brings:** on recordings of real plane Wi-Fi, 47 of 84 stories picked from the front pages of 15 news sites opened at once after ten seconds of reading. The others took about 1.2 seconds, as before.
-- **What it costs:** more data: 1.4 MB instead of 0.6 MB for a front page and one story in that test. SkyMux waits on an iPhone's hotspot, and while it adds mobile data to weak Wi-Fi, unless you allow **Use a phone's mobile data too**. Other hotspots look like Wi-Fi.
+- **What it brings:** on recordings of real plane Wi-Fi, 44 of 53 stories picked from the front pages of 15 news and public sites showed their text at once after ten seconds of reading. The others took about as long as before, typically 1.2 seconds.
+- **What it costs:** about 0.1 MB more for a front page and one story in that test, 0.78 MB on average instead of 0.68. The server sends the pages packed together, because pages of one site repeat most of each other. SkyMux waits on an iPhone's hotspot, and while it adds mobile data to weak Wi-Fi, unless you allow **Use a phone's mobile data too**. Other hotspots look like Wi-Fi.
 - **What is kept:** up to 16 MB, in memory only. After five minutes a tap loads the page again. Pages load signed out, like every Express page.
 
 This is off for [sealed Express](sealed-express.md), where the sizes of those pages would say something about the one you read.
 
 ### Save pages for the flight
 
-On good Wi-Fi before you board, tap **Save for the flight** on an Express page, or type an address at `http://127.0.0.1:8080/` and press the same button. The page then opens from your device at once, whether or not there is Wi-Fi, a relay or a connection to it. SkyMux itself has to be running.
+On good Wi-Fi before you board, tap **Save for the flight** on an Express page, or type an address at `http://127.0.0.1:8080/` and press the same button. The page then opens from your device at once, whether or not there is Wi-Fi, a relay or a connection to it. SkyMux itself has to be running, except in the Android app.
 
 - **Changes:** when you open a saved page that is more than five minutes old, SkyMux shows your copy first and then loads what changed. If the text or an image is different, a line at the bottom offers the newer version. **Update all** does the same for every saved page before you leave.
 - **What crosses the satellite:** SkyMux tells the relay which pieces of the page it has, as short fingerprints, and the relay sends the rest.
@@ -138,6 +138,7 @@ On good Wi-Fi before you board, tap **Save for the flight** on an Express page, 
 - **Signed out:** a saved page is what the site shows someone who is not signed in, as with every Express page.
 - **Limits:** 100 pages, at most 4 MB each to download. The oldest is never removed for you.
 - **Load it later:** when a page can't load, you can ask for it. SkyMux loads it as soon as there is a connection and keeps it on your device. It stops trying after two weeks.
+- **Load it when I'm online:** the Android app's browser offers this when a page or search can't open for lack of a connection. SkyMux loads it once there is one, also when the app is closed, and sends one notification that opens the page without turning SkyMux on. Only addresses that show something are taken: nothing sent with an order or a sign-up form, no address that may hold a secret, an email address or a card number, and none that says it does something, such as unsubscribe. The relay loads the page without your sign-ins and can read it. It waits for Wi-Fi, or uses mobile data if you allow it, never while roaming. What waits, and a way to cancel it, is under **Express pages** and in the browser's menu. Pages loaded this way go after a week. You can turn it on for every page that fails while you are offline; that is off by default.
 
 ### Send saved pages to a device nearby
 
@@ -159,6 +160,14 @@ SkyMux can keep your saved pages ready by itself. This is off until you turn on 
 SkyMux packs about every three hours. It skips connections with a delay of 350 ms or more, such as most satellite Wi-Fi, where the data is better spent on reading. Android can pack while SkyMux is off, and chooses the moment itself. A computer packs while `skymux connect` or the Mac app is on, and an iPhone while SkyMux is on with Boost.
 
 Packed pages have their own limit of 100 pages and about 50 MB. When it is reached, pages that nothing links to any more go first. Packing never removes a page that you saved yourself. A packed page that you remove does not come back, so your device remembers its address until you turn packing off.
+
+### Get ready to fly, on Android
+
+**Get ready to fly** in the Android app brings this together for one flight:
+
+- **What Wi-Fi to expect** comes from a list inside the app, so your flight is looked up on your phone and sent nowhere. Each airline in the list has a link to its source and the month it was checked. The list says what the airline offers in general, not what your plane has. After six months without a new check, the screen warns that it may be out of date.
+- **The test** turns SkyMux on, loads a page through it and turns it off again if it was off before. It shows that SkyMux works on this phone and this connection. It can't show how the Wi-Fi on the plane will behave.
+- **Your flight stays on the phone** until you clear the field, so that you can come back to it.
 
 ## Read ahead
 

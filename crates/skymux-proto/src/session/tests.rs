@@ -1,14 +1,15 @@
 use super::link::{FIRST_WINDOW, START_PIECE};
+use super::out_stream::LEVELS;
+use super::out_stream::PAGE_LEVELS;
 use super::schedule::EAGER_BYTES;
-use super::schedule::LEVELS;
 use super::schedule::MAX_QUEUED;
-use super::schedule::PAGE_LEVELS;
 use super::schedule::PROBE_PIECES;
 use super::*;
 use crate::flow::{Received, RecvHalf};
 
 mod arrivals;
 mod background;
+mod behind;
 mod calls;
 mod reports;
 mod two_networks;
@@ -726,7 +727,8 @@ async fn a_long_page_stays_a_page() {
 /// a box, or a smaller type, before raising a limit.
 #[test]
 fn rows_stay_small() {
-    use super::schedule::{Item, OutStream};
+    use super::out_stream::OutStream;
+    use super::schedule::Item;
     assert!(size_of::<Item>() <= 96, "{}", size_of::<Item>());
     assert!(size_of::<OutStream>() <= 176, "{}", size_of::<OutStream>());
 }

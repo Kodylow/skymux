@@ -15,17 +15,21 @@ pub(crate) enum Owner {
     Session(u64),
     /// A sister relay, on behalf of its devices.
     Sister,
+    /// Everyone who reads on the website, without a pass or a device. Together they get what one
+    /// person gets, because they can't be told apart for certain.
+    Visitors,
 }
 
 impl Owner {
     /// The same for everything one person does. Everyone with the operator's token counts as one.
-    /// `None` for a sister relay, which serves many people.
+    /// `None` for a sister relay and for
+    /// visitors, who are many people.
     pub(crate) fn person(&self) -> Option<String> {
         match self {
             Self::Pass(hash) => Some(format!("pass:{hash}")),
             Self::Device(id) => Some(format!("device:{id}")),
             Self::Session(_) => Some("operator".to_string()),
-            Self::Sister => None,
+            Self::Sister | Self::Visitors => None,
         }
     }
 }

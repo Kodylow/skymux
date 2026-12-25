@@ -8,6 +8,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.view.View
 import android.view.WindowInsets
 import android.widget.Switch
@@ -15,6 +16,7 @@ import android.widget.TextView
 import android.widget.Toast
 import dev.skymux.R
 import dev.skymux.background.Components
+import dev.skymux.background.FlightAssist
 import dev.skymux.engine.SkyMuxBridge
 import dev.skymux.engine.VpnState
 import dev.skymux.state.AppPrefs
@@ -106,6 +108,10 @@ abstract class Page : Activity() {
         }
     }
 
+    /** Opens a page that is on this phone, which needs neither internet nor SkyMux. */
+    protected fun showSaved(url: String) =
+        startActivity(Components.intent(this, Components.SAVED_PAGE).putExtra(Components.EXTRA_URL, url))
+
     protected fun confirm(title: Int, text: Int, action: Int, onConfirm: () -> Unit) {
         val dialog = AlertDialog.Builder(this)
             .setTitle(title)
@@ -127,6 +133,14 @@ abstract class Page : Activity() {
                 onChosen()
             }
             .show()
+    }
+
+    protected fun allowNotifications() {
+        // Android stops showing its own prompt after a refusal, so fall back to its settings page.
+        if (FlightAssist.askForNotifications(this)) return
+        startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+        )
     }
 
     protected fun turnOnBoostLabel(): Int =

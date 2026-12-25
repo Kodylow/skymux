@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/Card">
+
+    <dev.skymux.screens.RowView
+        android:id="@+id/keep_always_row"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:title="@string/keep_always"
+        android:summary="@string/keep_always_text">
+
+        <Switch
+            android:id="@+id/keep_always_switch"
+            style="@style/SwitchSmall"
+            android:contentDescription="@string/keep_always"
+            android:saveEnabled="false"
+            android:textOff="@string/turn_off"
+            android:textOn="@string/turn_on" />
+    </dev.skymux.screens.RowView>
+
+    <dev.skymux.screens.RowView
+        android:id="@+id/kept_mobile_row"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:title="@string/kept_mobile"
+        android:summary="@string/kept_mobile_text">
+
+        <Switch
+            android:id="@+id/kept_mobile_switch"
+            style="@style/SwitchSmall"
+            android:contentDescription="@string/kept_mobile"
+            android:saveEnabled="false"
+            android:textOff="@string/turn_off"
+            android:textOn="@string/turn_on" />
+    </dev.skymux.screens.RowView>
+</LinearLayout>

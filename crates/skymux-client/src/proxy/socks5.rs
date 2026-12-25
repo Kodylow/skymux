@@ -18,6 +18,7 @@ const fn reply(code: u8) -> [u8; 10] {
     [5, code, 0, 1, 0, 0, 0, 0, 0, 0]
 }
 const SUCCEEDED: [u8; 10] = reply(0);
+const GENERAL_FAILURE: [u8; 10] = reply(1);
 const HOST_UNREACHABLE: [u8; 10] = reply(4);
 const COMMAND_NOT_SUPPORTED: [u8; 10] = reply(7);
 
@@ -39,6 +40,13 @@ pub(crate) async fn handle_socks5<R: Route>(
     };
     local.write_all(&SUCCEEDED).await?;
     route.tunnel(local, Vec::new(), conn, &host, port).await
+}
+
+/// Tell an app that there is no room for its connection.
+pub(crate) async fn refuse_socks5(mut app: TcpStream, proxy_auth: Option<Arc<ProxyAuth>>) {
+    if read_request(&mut app, proxy_auth.as_deref()).await.is_ok() {
+        let _ = app.write_all(&GENERAL_FAILURE).await;
+    }
 }
 
 async fn read_request(

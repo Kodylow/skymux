@@ -1,0 +1,7 @@
+name: Shrink target
+description: At the end of the job, removes what the next run compiles again anyway, before the cache is saved.
+runs:
+  using: node24
+  main: main.js
+  post: post.js
+  post-if: success()

@@ -1,5 +1,7 @@
 package dev.skymux.state
 
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import dev.skymux.R
 import dev.skymux.engine.EngineStatus
 import dev.skymux.engine.VpnState
@@ -63,7 +65,24 @@ internal enum class HomeState(
     ),
 }
 
-internal enum class Internet { WORKING, NEEDS_SIGN_IN, NONE }
+internal enum class Internet {
+    WORKING,
+    NEEDS_SIGN_IN,
+    NONE,
+    ;
+
+    companion object {
+        /** SkyMux's own traffic skips the VPN, so this is the Wi-Fi underneath it. */
+        fun now(networks: ConnectivityManager): Internet {
+            val caps = networks.getNetworkCapabilities(networks.activeNetwork)
+            return when {
+                caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> NONE
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) -> NEEDS_SIGN_IN
+                else -> WORKING
+            }
+        }
+    }
+}
 
 internal data class HomeInputs(
     val service: VpnState.State,

@@ -1,11 +1,11 @@
 //! Saves pages on this device, and brings saved ones up to date.
 
-use super::address::{read_address, relay_address, Address};
 use super::page::{looks_different, KnownPieces, Output, PageWriter};
 use super::receive::{receive_page, ExpressRoute};
 use crate::pack_list::Browser;
 use crate::saved::{PageKind, SavedPages, StoredPiece};
 use anyhow::Result;
+use skymux_net::{read_address, relay_address, Address};
 use skymux_proto::express::ExpressReply;
 use std::fmt;
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 /// Time without anything new before giving up, longer than the relay takes to load a page.
-const GIVE_UP: Duration = Duration::from_secs(30);
+pub(super) const GIVE_UP: Duration = Duration::from_secs(30);
 /// Saved pages to bring up to date at once. The relay works on 32 for everyone.
 const PARALLEL_UPDATES: usize = 3;
 
@@ -88,7 +88,8 @@ pub(crate) async fn save_page(
     };
     let key = url.clone();
     let (old, is_full) = on_disk(saved, move |s| (s.load(&key), s.is_full())).await?;
-    if is_full && !kind.is_packed() && old.as_ref().is_none_or(|(old, _)| old.kind.is_packed()) {
+    let is_counted = old.as_ref().is_some_and(|(old, _)| old.kind.is_asked_for());
+    if is_full && kind.is_asked_for() && !is_counted {
         return Err(SaveError::Full);
     }
     let Some((info, old)) = old else {
@@ -152,8 +153,8 @@ pub(super) async fn load_changes(
     browser: &Browser,
     old: &[StoredPiece],
 ) -> Result<Vec<StoredPiece>, SaveError> {
-    let known = KnownPieces::new(old);
-    let mut page = PageWriter::new(Output::Keep(Vec::new()), known).map_err(not_loaded)?;
+    let mut page =
+        PageWriter::new(Output::Keep(Vec::new()), KnownPieces::new(old)).map_err(not_loaded)?;
     let received = receive_page(&mut page, route, url, browser, GIVE_UP).await;
     match received.map_err(not_loaded)? {
         None => page.into_kept().ok_or_else(|| not_loaded("incomplete")),
