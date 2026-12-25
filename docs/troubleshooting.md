@@ -45,10 +45,6 @@ If people are blocked by someone else's mistakes, the relay is counting everyone
 
 In a terminal, `skymux connect` stops and says so if the relay refuses the token. Run `skymux doctor` to check each step.
 
-## Direct Mode fails on Mac
-
-The Mac app starts Direct Mode with a command that the bundled program does not have, so it stops straight away. This affects version 0.6.8. Use Relay Mode until it is fixed.
-
 ## An app is not faster
 
 SkyMux helps apps that use the system proxy, which includes browsers. Voice and video calls, games and other UDP traffic go around it, except [on Android](calls.md). On a fast connection you may see no difference.

@@ -5,6 +5,7 @@ use crate::proxy::express::LocalPages;
 use crate::proxy::http::handle_http;
 use crate::proxy::read_proxy_head;
 use crate::proxy::socks5::handle_socks5;
+use crate::proxy::Route;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -229,6 +230,43 @@ async fn dns_lookups_are_shared_cached_and_refreshed_in_the_background() {
     accel.resolve("portal.test", 443).await.unwrap();
     age_dns(&accel, "portal.test", DNS_PRIVATE_TTL);
     assert!(!accel.resolve("portal.test", 443).await.unwrap().1);
+}
+
+#[tokio::test]
+async fn delay_is_what_a_website_takes_to_answer_when_the_plane_answers_connections() {
+    const SATELLITE: Duration = Duration::from_millis(300);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut site, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut hello = [0u8; 5];
+                site.read_exact(&mut hello).await.unwrap();
+                tokio::time::sleep(SATELLITE).await;
+                site.write_all(b"reply").await.unwrap();
+            });
+        }
+    });
+    let delay_after = |port| async move {
+        let (accel, _) = with_dns(MAX_HEDGE_DELAY, localhost_dns());
+        let site = accel.dial_hedged("a.test", addr.port()).await.unwrap();
+        let doorway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut app = TcpStream::connect(doorway.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (local, _) = doorway.accept().await.unwrap();
+        tokio::spawn(accel.clone().tunnel(local, vec![], site, "a.test", port));
+        app.write_all(b"hello").await.unwrap();
+        app.read_exact(&mut [0u8; 5]).await.unwrap();
+        (accel.metrics().avg_rtt_ms, accel)
+    };
+    let (delay, accel) = delay_after(443).await;
+    assert!(delay >= 300.0, "{delay} ms");
+    accel.network_changed();
+    assert_eq!(accel.metrics().avg_rtt_ms, 0.0);
+    // A plain request may take long because the site is thinking.
+    let (delay, _) = delay_after(80).await;
+    assert!(delay < 300.0, "{delay} ms");
 }
 
 #[tokio::test]
