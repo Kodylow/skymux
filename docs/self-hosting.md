@@ -196,7 +196,7 @@ skymux relay --express-pages --visitor-pages-per-day 2000
 any browser can open `/read` on the relay's website, type an address or a search, and get an [Express page](how-it-works.md#express-pages). The website's front page offers it too. No pass or device is needed, so **strangers use your server and your connection**. It is off until you set a number.
 
 - **Limits:** the number is for everyone together and starts again at midnight UTC, or when the relay restarts. One address, which may be a whole plane, gets at most a quarter of it and 150 pages in 10 minutes. One browser gets 40, and one website is loaded for visitors at most 150 times in 10 minutes. Behind a proxy, set `SKYMUX_TRUSTED_PROXIES`, or all visitors count as one address.
-- **What visitors reach:** public websites on port 443, even with `--allow-private`. All visitors together get the processor time of one person with a device, and at most 12 of the relay's 32 pages at once.
+- **What visitors reach:** public websites on port 443, even with `--allow-private`. All visitors together get the processor time of one person with a device to build their pages, and at most 12 of the relay's 32 pages at once.
 - **What they don't get:** pages that need scripts, videos and sign-ins. Those open directly.
 - **Who can read what:** the relay can read the address, the search and the page. Each page says so. Searches go to DuckDuckGo from your relay. Your proxy or hosting company may log the addresses, because they are part of the request.
 - Websites see your relay's address, so complaints about what visitors open come to you.

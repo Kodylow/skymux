@@ -364,7 +364,8 @@ the relay does what it would do:
   away the browser's id and claim to be a browser, so only the limits per address, per website and per
   day hold against it. Someone with many addresses can use up the day for all visitors. Visitors
   share one person's part of the processor and name lookups, and 12 of 32 pages, so people with a
-  device keep the rest.
+  device keep the rest. Compressing a page for the browser is not part of that share. A page that
+  takes longer than five minutes is cut off.
 - **A stranger's page on our address.** The page is sent with `sandbox` and without
   `allow-same-origin` or `allow-scripts`, so it has an origin of its own: it cannot run code, read this
   website's cookies or storage, or load anything. Its links and searches go to `/read`, and a search

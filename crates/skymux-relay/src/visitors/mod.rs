@@ -27,6 +27,7 @@ use skymux_net::{
 };
 use skymux_proto::express::{ExpressReply, ExpressRequest};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use unpacked::{Packer, UnpackedPage};
@@ -40,6 +41,8 @@ const COOKIE_AGE_SECS: u32 = 24 * 60 * 60;
 /// Longest address or search.
 const MAX_TYPED: usize = 2048;
 const MAX_HEADER: usize = 512;
+/// Longest time for one page, so that reading very slowly can't hold a place for long.
+const PAGE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 const TITLE: &str = "Read a page on slow Wi‑Fi";
 const MESSAGE: &str = "Get one small copy of a web page. There is nothing to install.";
@@ -461,7 +464,7 @@ impl Visitors {
             while from_browser.read(&mut rest).await.is_ok_and(|n| n > 0) {}
         };
         let reply = tokio::select! {
-            reply = sending => reply?,
+            reply = tokio::time::timeout(PAGE_TIMEOUT, sending) => reply??,
             () = left => return Ok(None),
         };
         match reply {
