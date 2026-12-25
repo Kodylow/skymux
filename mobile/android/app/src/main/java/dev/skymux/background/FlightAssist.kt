@@ -31,7 +31,7 @@ object FlightAssist {
 
     private const val TAG = "FlightAssist"
     private const val REQUEST_NOTIFICATIONS = 7301
-    private const val LOOK_AGAIN_MS = 15 * 60_000L
+    private const val LOOK_AGAIN_MS = 60_000L
     private const val REVIVE_AGAIN_MS = 60_000L
     private const val UPDATE_MS = 30_000L
 

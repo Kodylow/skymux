@@ -106,14 +106,15 @@ internal object FlightAlarm {
     /**
      * Has Android start SkyMux again if it ends the app to free memory. A sticky service is not enough:
      * Android often unbinds the dead VPN first and then forgets to restart it. A network request leaves out
-     * VPNs unless told otherwise, so this job can run only once SkyMux's own VPN is gone.
+     * VPNs unless told otherwise, so this job can run only once SkyMux's own VPN is gone. The delay is
+     * there because Android needs a moment to see a new VPN, and would run the job at once.
      */
-    fun reviveWhenGone(context: Context, delayMs: Long = 0) {
+    fun reviveWhenGone(context: Context, delayMs: Long = 5_000) {
         val job = JobInfo.Builder(JOB_REVIVE, ComponentName(context, Components.FLIGHT_CHECK))
             .setRequiredNetwork(
                 NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
             )
-        if (delayMs > 0) job.setMinimumLatency(delayMs)
+            .setMinimumLatency(delayMs)
         context.getSystemService(JobScheduler::class.java).schedule(job.build())
     }
 
