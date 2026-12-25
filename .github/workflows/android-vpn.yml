@@ -79,13 +79,16 @@ jobs:
 
       - run: cargo install cargo-ndk --locked --version "$CARGO_NDK_VERSION"
 
-      # Unoptimized, like the relay: it compiles sooner, and a sum that overflows ends the app.
+      # On pull requests the engine is unoptimized, like the relay, because that compiles sooner. On main
+      # it is the one people get, and the cache it saves also serves android-browser.yml.
       - name: Build the app and the relay
+        env:
+          SKYMUX_PROFILE: ${{ github.event_name == 'pull_request' && 'dev' || 'release' }}
         run: |
           set -euo pipefail
           for _ in {1..240}; do [ -f "$RUNNER_TEMP/sdk.status" ] && break; sleep 0.5; done
           [ "$(cat "$RUNNER_TEMP/sdk.status")" = 0 ] || { cat "$RUNNER_TEMP/sdk.log"; exit 1; }
-          SKYMUX_ABIS=x86_64 SKYMUX_PROFILE=dev ./mobile/android/build-android-lib.sh
+          SKYMUX_ABIS=x86_64 ./mobile/android/build-android-lib.sh
           (cd mobile/android && ./gradlew --build-cache --parallel -Pskymux.abis=x86_64 assembleDebug)
           cargo build -p skymux
           mkdir vpn-test
