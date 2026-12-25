@@ -128,9 +128,12 @@ def turn_off():
 
 
 def ask(host, port, path, seconds):
-    """A command for the phone that loads a page without encryption. Phones have `nc`, but not `curl`."""
+    """A command for the phone that loads a page without encryption. Phones have `nc`, but not `curl`.
+
+    Without -q, `nc` gives up at once when the answer isn't there by the time the request has been sent.
+    """
     request = f"GET {path} HTTP/1.0\\r\\nHost: {host}\\r\\n\\r\\n"
-    return f"printf '{request}' | nc -w {seconds} -W {seconds} {host} {port}"
+    return f"printf '{request}' | nc -w {seconds} -W {seconds} -q {seconds} {host} {port}"
 
 
 def load(seconds=5):
@@ -150,7 +153,7 @@ def is_online():
 
 
 def through_vpn(answer):
-    return answer[1].startswith(("198.18.", "198.19."))
+    return answer[1] == "10.88.0.2"
 
 
 def time_until_online(what, change, seconds=90):
