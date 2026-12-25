@@ -38,17 +38,26 @@ jobs:
       - name: Build skymux
         run: cargo build -p skymux
 
+      # The crash-safety check mostly waits, so the app builds beside it. The app's own tests come after
+      # both, because they change the same proxy settings.
+      - name: Crash safety on this Mac, while the app builds
+        run: |
+          set -euo pipefail
+          swift build --build-tests --package-path macos/SkyMuxMenuBar >"$RUNNER_TEMP/build.log" 2>&1 &
+          build=$!
+          safe=0
+          macos/SkyMuxMenuBar/scripts/check-crash-safety.sh target/debug/skymux || safe=$?
+          wait "$build" || { cat "$RUNNER_TEMP/build.log"; exit 1; }
+          exit "$safe"
+
       - name: App tests, screenshots and live proxy round trip
+        if: success() || failure()
         working-directory: macos/SkyMuxMenuBar
         env:
           SKYMUX_SCREENSHOTS: ${{ github.workspace }}/screenshots
           SKYMUX_LIVE_TESTS: "1"
           SKYMUX_BIN: ${{ github.workspace }}/target/debug/skymux
         run: swift test
-
-      - name: Crash safety on this Mac
-        if: success() || failure()
-        run: macos/SkyMuxMenuBar/scripts/check-crash-safety.sh target/debug/skymux
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
