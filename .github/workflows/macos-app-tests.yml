@@ -73,7 +73,7 @@ jobs:
         run: swift test
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.restored.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && steps.restored.outputs.cache-hit != 'true'
         with:
           path: ${{ steps.modules.outputs.path }}
           key: ${{ steps.modules.outputs.key }}
