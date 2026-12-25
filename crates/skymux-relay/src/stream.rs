@@ -119,6 +119,9 @@ pub(crate) async fn run_target_stream(
     let (t_rd, mut t_wr) = target.split();
     let mut ahead = ReadAhead::new(t_rd.as_ref());
 
+    // A sister relay's session carries many people. One who keeps asking would hold up the others.
+    let is_shared = matches!(detours, Detours::OnlyNearby);
+
     // Pump carrier -> target. Finishing (FIN or a dead origin) only closes this direction.
     let upload = async {
         let mut unsent = unsent;
@@ -130,7 +133,7 @@ pub(crate) async fn run_target_stream(
             let Some(event) = event else { break };
             match event {
                 Received::Data(bytes) => {
-                    if asks_for_more(&bytes) {
+                    if !is_shared && asks_for_more(&bytes) {
                         stream.send.renew();
                     }
                     if t_wr.write_all(&bytes).await.is_err() {
