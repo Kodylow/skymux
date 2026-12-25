@@ -24,6 +24,8 @@ internal data class SavedPage(
     val bytes: Long,
     /** SkyMux added it by itself. */
     val isPacked: Boolean = false,
+    /** It didn't open, and SkyMux loaded it afterwards. It leaves after a week. */
+    val isKept: Boolean = false,
 ) {
     /** `example.com`, for telling apart pages with the same title. */
     val site: String get() = url.substringAfter("://").substringBefore('/').removePrefix("www.")
@@ -41,6 +43,7 @@ internal data class SavedPage(
                     it.optLong("saved_at") * 1000,
                     it.optLong("bytes"),
                     isPacked = it.optString("kind") in PACKED_KINDS,
+                    isKept = it.optString("kind") == "kept",
                 )
             }
         } catch (_: JSONException) {
@@ -130,7 +133,8 @@ internal object SavedPages : LongTask<SavedPages.State>(State.Idle) {
     }
 
     fun updateAll(context: Context) {
-        val links = pages.orEmpty().map { it.url }
+        // Saving a kept page again would make it one that stays.
+        val links = pages.orEmpty().filterNot { it.isKept }.map { it.url }
         if (isBusy || links.isEmpty()) return
         val app = context.applicationContext
         val done = AtomicInteger()
@@ -182,6 +186,25 @@ internal object SavedPages : LongTask<SavedPages.State>(State.Idle) {
         changeList(context, JSONObject().put("later", link).toString(), onChanged, refuse)
     }
 
+    /** Loads [link], which didn't open, once there is a connection. [onKept] gets null if it can't. */
+    fun keep(context: Context, link: String, onKept: (LaterPage?, PackList?) -> Unit) {
+        val app = context.applicationContext
+        val dir = SkyMuxBridge.savedPagesDir(app)
+        Background.execute {
+            val code = engine(-1) { SkyMuxBridge.packChange(dir, JSONObject().put("keep", link).toString()) }
+            val list = readPackListNow(app)
+            // The newest is last, in the engine's spelling of the address.
+            val page = list?.later?.lastOrNull { it.problem == null }?.takeIf { code == 0 }
+            main.post { onKept(page, list) }
+            load(app)
+        }
+    }
+
+    /** The person has seen the kept page at [url]. */
+    fun seen(context: Context, url: String) = changeList(context, JSONObject().put("seen", url).toString(), {})
+
+    fun allSeen(context: Context) = changeList(context, "\"all_seen\"", {})
+
     fun forgetLater(context: Context, page: LaterPage, onChanged: (PackList) -> Unit) =
         changeList(context, JSONObject().put("forget_later", page.url).toString(), onChanged)
 
@@ -216,11 +239,27 @@ internal object SavedPages : LongTask<SavedPages.State>(State.Idle) {
     }
 
     /** Passes the list to [onRead] on the main thread, unless it can't be read. */
-    fun readPackList(context: Context, onRead: (PackList) -> Unit) {
+    fun readPackList(context: Context, onRead: (PackList) -> Unit) = Background.execute {
+        val list = readPackListNow(context) ?: return@execute
+        main.post { onRead(list) }
+    }
+
+    /** Reads a file, so not for the main thread. */
+    fun readPackListNow(context: Context): PackList? {
+        val dir = SkyMuxBridge.savedPagesDir(context)
+        return engine(null) { PackList.parse(SkyMuxBridge.packJson(dir)) }
+    }
+
+    /** Passes the saved page at [url] as HTML to [onRead] on the main thread, or null when it is gone. */
+    fun readPage(context: Context, url: String, onRead: (String?) -> Unit) {
         val dir = SkyMuxBridge.savedPagesDir(context)
         Background.execute {
-            val list = engine(null) { PackList.parse(SkyMuxBridge.packJson(dir)) } ?: return@execute
-            main.post { onRead(list) }
+            val html = try {
+                engine(null) { SkyMuxBridge.savedPageJson(dir, url) }?.let { JSONObject(it).getString("html") }
+            } catch (_: JSONException) {
+                null
+            }
+            main.post { onRead(html) }
         }
     }
 

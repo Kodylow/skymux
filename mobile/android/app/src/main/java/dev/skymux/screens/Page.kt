@@ -95,6 +95,10 @@ abstract class Page : Activity() {
         }
     }
 
+    /** Opens a page that is on this phone, which needs neither internet nor SkyMux. */
+    protected fun showSaved(url: String) =
+        startActivity(Components.intent(this, Components.SAVED_PAGE).putExtra(Components.EXTRA_URL, url))
+
     protected fun confirm(title: Int, text: Int, action: Int, onConfirm: () -> Unit) {
         val dialog = AlertDialog.Builder(this)
             .setTitle(title)

@@ -59,6 +59,55 @@
         android:visibility="gone" />
 
     <TextView
+        android:id="@+id/later_title"
+        style="@style/Text.Title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:layout_marginBottom="12dp"
+        android:accessibilityHeading="true"
+        android:text="@string/later_title"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/later_pages"
+        style="@style/Card"
+        android:visibility="gone" />
+
+    <include
+        android:id="@+id/keep_choices"
+        layout="@layout/keep_choices"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/kept_title"
+        style="@style/Text.Title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:layout_marginBottom="4dp"
+        android:accessibilityHeading="true"
+        android:text="@string/kept_title"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/kept_help"
+        style="@style/Text.Small"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="12dp"
+        android:text="@string/kept_help"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/kept_pages"
+        style="@style/Card"
+        android:visibility="gone" />
+
+    <TextView
         android:id="@+id/saved_title"
         style="@style/Text.Title"
         android:layout_width="match_parent"
@@ -87,22 +136,6 @@
         style="@style/Button.Quiet"
         android:layout_marginTop="12dp"
         android:text="@string/update_all"
-        android:visibility="gone" />
-
-    <TextView
-        android:id="@+id/later_title"
-        style="@style/Text.Title"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="32dp"
-        android:layout_marginBottom="12dp"
-        android:accessibilityHeading="true"
-        android:text="@string/later_title"
-        android:visibility="gone" />
-
-    <LinearLayout
-        android:id="@+id/later_pages"
-        style="@style/Card"
         android:visibility="gone" />
 
     <LinearLayout

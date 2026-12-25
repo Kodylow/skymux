@@ -21,6 +21,9 @@ const MAX_TITLE_CHARS: usize = 200;
 /// Cap on an unpacked page, on disk or from the relay, so that neither can fill the memory.
 pub(crate) const MAX_PAGE_BYTES: usize = 24 * 1024 * 1024;
 const EXTENSION: &str = "page";
+/// A page that did not open and was kept is news. After this it is only in the way.
+const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const MAX_KEPT: usize = 50;
 
 /// Why a page is on this device, the strongest reason first. A page that someone asked for stays until they remove it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
@@ -31,6 +34,9 @@ pub enum PageKind {
     Picked,
     /// Someone asked for it once, when it could not load.
     Later,
+    /// It did not open for lack of a connection, and SkyMux loaded it afterwards. It leaves by
+    /// itself.
+    Kept,
     /// SkyMux packed it, because someone opens the site often.
     Visited,
     /// SkyMux packed it, because a page that it keeps current links there.
@@ -40,6 +46,11 @@ pub enum PageKind {
 impl PageKind {
     pub(crate) fn is_packed(self) -> bool {
         matches!(self, Self::Linked | Self::Visited)
+    }
+
+    /// Whether it stays until someone removes it.
+    pub(crate) fn is_asked_for(self) -> bool {
+        matches!(self, Self::Picked | Self::Later)
     }
 }
 
@@ -143,8 +154,28 @@ impl SavedPages {
 
     pub(crate) fn is_full(&self) -> bool {
         let asked_for =
-            |pages: Vec<SavedPage>| pages.iter().filter(|p| !p.kind.is_packed()).count();
+            |pages: Vec<SavedPage>| pages.iter().filter(|p| p.kind.is_asked_for()).count();
         self.list().is_ok_and(|pages| asked_for(pages) >= MAX_PAGES)
+    }
+
+    /// Remove kept pages that are old, and the oldest ones when there are too many.
+    pub(crate) fn drop_old_kept(&self) -> io::Result<()> {
+        let pages = self.list()?.into_iter();
+        // The newest come first.
+        let kept = pages.filter(|page| page.kind == PageKind::Kept).enumerate();
+        for (n, page) in kept {
+            if n >= MAX_KEPT || page.age() > KEPT_FOR {
+                self.remove(&page.url)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The whole page as HTML, for an app that shows it without the engine.
+    pub fn html(&self, url: &str) -> Option<String> {
+        let (_, pieces) = self.load(url)?;
+        let html = pieces.into_iter().flatten().collect::<Vec<_>>().concat();
+        Some(String::from_utf8_lossy(&html).into_owned())
     }
 
     /// `None` when the page is not saved or its file is damaged.
@@ -346,6 +377,32 @@ mod tests {
         assert!(saved.remove("https://a.b/").unwrap());
         assert!(!saved.remove("https://a.b/").unwrap());
         assert!(saved.load("https://a.b/").is_none());
+        fs::remove_dir_all(&saved.dir).unwrap();
+    }
+
+    #[test]
+    fn kept_pages_leave_by_themselves() {
+        let saved = folder("kept");
+        let store = |url: &str, kind| saved.store(url, kind, &[None]).unwrap();
+        store("https://a.b/old", PageKind::Kept);
+        store("https://a.b/asked", PageKind::Later);
+        for url in ["https://a.b/old", "https://a.b/asked"] {
+            let path = saved.path(url);
+            let content = fs::read(&path).unwrap();
+            let line = content.iter().position(|b| *b == b'\n').unwrap();
+            let mut info: SavedPage = serde_json::from_slice(&content[..line]).unwrap();
+            info.saved_at -= KEPT_FOR.as_secs() + 60;
+            let mut old = serde_json::to_vec(&info).unwrap();
+            old.extend_from_slice(&content[line..]);
+            fs::write(&path, old).unwrap();
+        }
+        for n in 0..=MAX_KEPT {
+            store(&format!("https://a.b/{n}"), PageKind::Kept);
+        }
+        saved.drop_old_kept().unwrap();
+        assert!(!saved.contains("https://a.b/old"));
+        assert!(saved.contains("https://a.b/asked"));
+        assert_eq!(saved.list().unwrap().len(), MAX_KEPT + 1);
         fs::remove_dir_all(&saved.dir).unwrap();
     }
 

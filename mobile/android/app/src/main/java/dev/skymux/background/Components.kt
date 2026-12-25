@@ -15,6 +15,8 @@ internal object Components {
     const val VPN_SERVICE = "dev.skymux.background.SkyMuxVpnService"
     const val FLIGHT_CHECK = "dev.skymux.background.FlightCheckService"
     const val PACK = "dev.skymux.background.PackService"
+    const val SAVED_PAGES = "dev.skymux.screens.SavedPagesActivity"
+    const val SAVED_PAGE = "dev.skymux.screens.SavedPageActivity"
     const val FLIGHT_RECEIVER = "dev.skymux.background.FlightReceiver"
 
     /** Opens the app to finish turning on, for example when VPN access has not been granted yet. */
@@ -27,6 +29,7 @@ internal object Components {
     const val ACTION_CANCEL_WAITING = "dev.skymux.CANCEL_WAITING"
     const val ACTION_ASK_FIRST = "dev.skymux.ASK_FIRST"
     const val EXTRA_ALWAYS = "always"
+    const val EXTRA_URL = "url"
 
     fun intent(context: Context, component: String): Intent = Intent().setClassName(context, component)
 

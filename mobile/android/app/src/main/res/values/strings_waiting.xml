@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pages that didn't open for lack of a connection, which SkyMux loads once there is one. -->
+<resources>
+    <string name="browser_offline">There\'s no internet right now. Stay here and the page opens as soon as there is.</string>
+    <string name="keep_page">Load it when I\'m online</string>
+    <string name="keep_page_text">You can close the app. SkyMux tells you when the page is here. Your server loads it without your sign-ins, and can read it.</string>
+    <string name="keep_refused">SkyMux can\'t load this one by itself, because the address may be private or do more than show a page.</string>
+    <string name="kept_wifi">SkyMux loads this page once you\'re on Wi‑Fi, and tells you when it\'s here.</string>
+    <string name="kept_any">SkyMux loads this page once you\'re online, and tells you when it\'s here.</string>
+    <string name="kept_cancel">Don\'t load it</string>
+    <string name="keep_always">Do this for every page</string>
+    <string name="keep_always_text">For pages and searches in this browser that don\'t open while you\'re offline. Your server can read them.</string>
+    <string name="kept_mobile">Use mobile data too</string>
+    <string name="kept_mobile_text">Otherwise waiting pages load on Wi‑Fi only. Never while roaming.</string>
+    <string name="kept_waiting_wifi">Loads once you\'re on Wi‑Fi</string>
+    <string name="open_saved_copy">Open the copy on this phone</string>
+    <string name="waiting_pages">Saved and waiting pages</string>
+    <string name="kept_title">Loaded for you</string>
+    <string name="kept_help">These didn\'t open while you were offline. They go after a week.</string>
+    <string name="saved_page">Saved page</string>
+    <string name="saved_page_missing">This page is no longer on your phone, or your phone can\'t show it.</string>
+    <string name="full_page">Full page</string>
+    <string name="pages_ready_channel">Pages that loaded for you</string>
+    <plurals name="pages_ready">
+        <item quantity="one">Your page is ready</item>
+        <item quantity="other">%1$d pages are ready</item>
+    </plurals>
+</resources>

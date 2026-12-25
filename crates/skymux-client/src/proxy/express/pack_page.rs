@@ -16,6 +16,8 @@ pub(super) fn read_choices(is_ticked: impl Fn(&str) -> bool) -> PackChoices {
         links: is_ticked("links"),
         sites: is_ticked("sites"),
         mobile_data: is_ticked("mobile_data"),
+        // Only apps keep pages that did not open.
+        ..PackChoices::default()
     }
 }
 

@@ -30,7 +30,9 @@ pub use config::{
 pub use engine::Engine;
 pub use lan_share::detect_lan_ipv4_candidates;
 pub use mode::{Diagnostics, Mode, Proxies, Status};
-pub use pack_list::{pack_status, remove_page, LaterPage, PackChange, PackChoices, PackStatus};
+pub use pack_list::{
+    pack_status, remove_page, ArrivedPage, LaterPage, PackChange, PackChoices, PackStatus,
+};
 pub use packing::{change_pack_list, pack_once, wants_packing, PackReport};
 pub use probe::{
     build_pinned_edge_url, compare_with_direct, parse_probe_url, probe_http_via_edge_pinned,

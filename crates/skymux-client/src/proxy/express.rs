@@ -22,6 +22,7 @@ use crate::pack_list::{pack_status, public_site, remove_packed, remove_page, Bro
 use crate::saved::{PageKind, SavedPage, SavedPages, StoredPiece};
 use address::{read_address, relay_address, Address};
 use anyhow::Result;
+pub(crate) use find::holds_private_text;
 use pack_page::{later_list, megabytes, pack_section, read_choices};
 use page::{
     describe_age, escape, live_bar, local_link, notice, page_head, post_button, saved_bar,

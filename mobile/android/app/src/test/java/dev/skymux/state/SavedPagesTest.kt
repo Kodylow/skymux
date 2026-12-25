@@ -30,11 +30,13 @@ class SavedPagesTest {
     @Test
     fun readsWhatSkyMuxPacks() {
         val list = PackList.parse(
-            """{"is_on":false,"links":true,"sites":false,"mobile_data":false,"packed_at":1700000000,"problem":null,
-                "bytes":5,"packed":2,"later":[{"url":"https://a.b/","problem":"Gone","added_at":1,"tries":0,"next_try_at":0}]}""",
+            """{"is_on":false,"links":true,"sites":false,"mobile_data":false,"kept_on_mobile_data":true,"packed_at":1700000000,"problem":null,
+                "bytes":5,"packed":2,"arrived":[{"url":"https://c.d/","title":"News"}],
+                "later":[{"url":"https://a.b/","problem":"Gone","is_kept":true,"added_at":1,"tries":0,"next_try_at":0}]}""",
         )!!
-        assertEquals(PackChoices(links = true), list.choices)
-        assertEquals(listOf(LaterPage("https://a.b/", "Gone")), list.later)
+        assertEquals(PackChoices(links = true, keptOnMobileData = true), list.choices)
+        assertEquals(listOf(LaterPage("https://a.b/", "Gone", isKept = true)), list.later)
+        assertEquals(listOf(ArrivedPage("https://c.d/", "News")), list.arrived)
         assertEquals(1_700_000_000_000, list.packedAtMs)
         assertNull(list.problem)
         assertEquals("a page that was given up needs no job", false, list.hasWork)
@@ -45,7 +47,7 @@ class SavedPagesTest {
     @Test
     fun choicesUseTheNamesInTheHeader() {
         val sent = org.json.JSONObject(PackChoices(isOn = true, sites = true).toJson()).getJSONObject("choices")
-        assertEquals(setOf("is_on", "links", "sites", "mobile_data"), sent.keys().asSequence().toSet())
+        assertEquals(setOf("is_on", "links", "sites", "mobile_data", "kept_on_mobile_data"), sent.keys().asSequence().toSet())
         assertEquals(true, sent.getBoolean("sites"))
     }
 }

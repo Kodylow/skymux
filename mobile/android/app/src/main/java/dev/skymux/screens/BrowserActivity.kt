@@ -28,6 +28,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -47,21 +48,28 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import dev.skymux.BuildConfig
 import dev.skymux.R
+import dev.skymux.background.Components
+import dev.skymux.background.FlightAssist
 import dev.skymux.background.PackJobs
 import dev.skymux.engine.VpnState
 import dev.skymux.engine.canReachServer
+import dev.skymux.flight.CabinNetworks
 import dev.skymux.flight.FlightDetector
+import dev.skymux.state.AppPrefs
 import dev.skymux.state.CredentialStore
 import dev.skymux.state.Engine
 import dev.skymux.state.Express
+import dev.skymux.state.KeptPages
+import dev.skymux.state.LaterPage
+import dev.skymux.state.PackChoices
 import dev.skymux.state.ReadAhead
 import dev.skymux.state.ReadAheadPrefs
 import dev.skymux.state.SavedPages
 import dev.skymux.state.WebAddress
 
 /**
- * A plain browser that keeps the next page ready while the person reads. Nothing outside this file,
- * ReadAhead.kt and the Browse row on Home depends on it.
+ * A plain browser that keeps the next page ready while the person reads, and loads a page that didn't
+ * open once there is a connection.
  */
 class BrowserActivity : Page() {
     private val main = Handler(Looper.getMainLooper())
@@ -70,6 +78,7 @@ class BrowserActivity : Page() {
     private val linkScript by lazy {
         ReadAhead.script(assets.open("links.js").bufferedReader().use { it.readText() })
     }
+    private val prefsForAll by lazy { AppPrefs(this) }
     private lateinit var address: EditText
     private var web: WebView? = null
     private var visible = false
@@ -84,6 +93,16 @@ class BrowserActivity : Page() {
 
     /** The page the message is about, if it can be tried again. */
     private var failed: String? = null
+    /** What the browser last set out to load. Written on a thread of the WebView. */
+    @Volatile
+    private var lastRequest: KeptPages.Request? = null
+
+    /** A failed page, and how it waits in the engine's list. */
+    private data class Kept(val url: String, val page: LaterPage)
+
+    private var kept: Kept? = null
+    private var choices: PackChoices? = null
+    private var isOffline = false
     private var pickedFiles: ValueCallback<Array<Uri>>? = null
     private var loading: CancellationSignal? = null
     private var aheadUrl: String? = null
@@ -118,6 +137,12 @@ class BrowserActivity : Page() {
         onTap(R.id.back) { finish() }
         onTap(R.id.menu) { showMenu() }
         onTap(R.id.retry) { failed?.let(::go) }
+        onTap(R.id.keep) {
+            FlightAssist.askForNotifications(this)
+            keepFailed()
+        }
+        onTap(R.id.kept_cancel) { forgetKept() }
+        onTap(R.id.saved_copy) { failed?.let(::showSaved) }
         onTap(R.id.retry_express) { failed?.let { share(it, ExpressActivity::class.java) } }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { goBack() }
@@ -140,6 +165,7 @@ class BrowserActivity : Page() {
         } else {
             showMessage(null)
         }
+        if (savedInstanceState == null) intent.getStringExtra(Components.EXTRA_URL)?.let(::open)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -275,11 +301,87 @@ class BrowserActivity : Page() {
         Engine.read { engine ->
             if (!visible) return@read
             canExpress = engine.canReachServer && Express.isAllowed(CredentialStore(this).relayAddress())
+            watchConnection()
             val usable = engine != null && engine.healthy > 0 && prefs.isOn && canReadAhead && isOnWifi()
             readAhead.tick(SystemClock.elapsedRealtime(), engine?.receivedBytes.takeIf { usable })
             main.removeCallbacks(tick)
             main.postDelayed(tick, ReadAhead.TICK_MS)
         }
+    }
+
+    /** Opens the failed page as soon as there is internet, and doesn't leave anyone waiting without. */
+    private fun watchConnection() {
+        val wasOffline = isOffline
+        isOffline = !CabinNetworks.hasInternet(this)
+        val page = failed
+        val asked = lastRequest
+        if (page != null && wasOffline && !isOffline && KeptPages.canRepeat(page, asked)) {
+            go(page)
+        } else if (page == null && expectsPage && wasOffline && asked != null && !CabinNetworks.isConnected(this)) {
+            // The engine holds requests while it reconnects, so the page itself may not fail for long.
+            expectsPage = false
+            web?.stopLoading()
+            showFailure(R.string.browser_offline, asked.url)
+        }
+    }
+
+    // --- Loading a failed page later ---
+
+    private fun offerToKeep(url: String) {
+        val store = CredentialStore(this)
+        if (!KeptPages.canRepeat(url, lastRequest) || !store.hasRelay() || prefsForAll.passEnded()) return
+        SavedPages.isSaved(this, url) { saved -> if (failed == url) findViewById<View>(R.id.saved_copy).show(saved) }
+        if (kept?.url == url) return showKept()
+        // A page that failed for another reason would most likely fail again.
+        if (prefsForAll.keepsFailedPages && isOffline) return keepFailed()
+        findViewById<View>(R.id.keep).show(true)
+        findViewById<TextView>(R.id.keep_text).setTextOrHide(getString(R.string.keep_page_text))
+    }
+
+    private fun keepFailed() {
+        val url = failed ?: return
+        findViewById<View>(R.id.keep).show(false)
+        SavedPages.keep(this, url) { page, list ->
+            if (list != null) PackJobs.arrange(this, list, soon = true)
+            if (failed != url) return@keep
+            kept = page?.let { Kept(url, it) }
+            choices = list?.choices
+            showKept()
+        }
+    }
+
+    private fun showKept() {
+        val chosen = choices
+        findViewById<View>(R.id.kept).show(kept != null && chosen != null)
+        findViewById<TextView>(R.id.keep_text).setTextOrHide(
+            getString(
+                when {
+                    kept == null || chosen == null -> R.string.keep_refused
+                    chosen.keptOnMobileData -> R.string.kept_any
+                    else -> R.string.kept_wifi
+                },
+            ),
+        )
+        if (chosen == null) return
+        toggle(R.id.keep_always_row, R.id.keep_always_switch, prefsForAll.keepsFailedPages) {
+            prefsForAll.keepsFailedPages = it
+        }
+        toggle(R.id.kept_mobile_row, R.id.kept_mobile_switch, chosen.keptOnMobileData) { isOn ->
+            SavedPages.choose(this, chosen.copy(keptOnMobileData = isOn)) { list ->
+                PackJobs.arrange(this, list, soon = true)
+                choices = list.choices
+                if (kept != null) showKept()
+            }
+        }
+    }
+
+    private fun forgetKept() {
+        val page = kept ?: return
+        kept = null
+        findViewById<View>(R.id.kept).show(false)
+        findViewById<View>(R.id.keep).show(failed != null)
+        findViewById<TextView>(R.id.keep_text).setTextOrHide(getString(R.string.keep_page_text))
+        SavedPages.forgetLater(this, page.page) { list -> PackJobs.arrange(this, list, soon = false) }
     }
 
     /** SkyMux leaves its own app out of the VPN, so the browser has to be pointed at the engine. */
@@ -329,6 +431,17 @@ class BrowserActivity : Page() {
     }
 
     private inner class Client : WebViewClient() {
+        /** Not called again when a site sends the browser on to another address. */
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            if (request.isForMainFrame) lastRequest = KeptPages.Request(request.url.toString(), request.method)
+            return null
+        }
+
+        override fun onPageFinished(view: WebView, url: String) {
+            // Also called for the WebView's own error page.
+            if (failed == null && !expectsPage && kept?.url?.let { it == lastRequest?.url } == true) forgetKept()
+        }
+
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (!request.isForMainFrame) return false
             val url = request.url.toString()
@@ -372,7 +485,9 @@ class BrowserActivity : Page() {
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-            if (request.isForMainFrame) showFailure(R.string.browser_failed, request.url.toString())
+            if (!request.isForMainFrame) return
+            isOffline = isOffline || !CabinNetworks.hasInternet(this@BrowserActivity)
+            showFailure(if (isOffline) R.string.browser_offline else R.string.browser_failed, request.url.toString())
         }
 
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
@@ -387,6 +502,9 @@ class BrowserActivity : Page() {
             return true
         }
     }
+
+    /** Opens a link from a saved page. */
+    private fun open(url: String) = if (url.startsWith("https://")) go(url) else openSecurely(url)
 
     /** SkyMux opens only https pages. A site that insists on http goes to the person's own browser. */
     private fun openSecurely(url: String) {
@@ -412,10 +530,12 @@ class BrowserActivity : Page() {
     private fun showFailure(text: Int, url: String) {
         readAhead.stop()
         showMessage(text, url)
+        if (text != R.string.browser_not_secure) offerToKeep(url)
     }
 
     private fun showMessage(text: Int?, page: String? = null) {
         failed = page
+        for (id in listOf(R.id.keep, R.id.keep_text, R.id.kept, R.id.saved_copy)) findViewById<View>(id).show(false)
         findViewById<View>(R.id.retry).show(page != null)
         findViewById<View>(R.id.retry_express).show(page != null && canExpress)
         findViewById<View>(R.id.browser_message).show(text != null)
@@ -456,6 +576,7 @@ class BrowserActivity : Page() {
             }
             add(R.string.open_in_browser) { openWeb(url) }
         }
+        add(R.string.waiting_pages) { open(SavedPagesActivity::class.java) }
         popup.show()
     }
 

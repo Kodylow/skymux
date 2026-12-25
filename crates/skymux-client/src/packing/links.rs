@@ -50,7 +50,7 @@ fn is_same_site(a: &Url, b: &Url) -> bool {
 }
 
 /// Whether opening `url` may do more than show a page, going by its words.
-fn is_action(url: &Url) -> bool {
+pub(super) fn is_action(url: &Url) -> bool {
     let names_action = |part: &str| {
         let words = part.split(|c: char| !c.is_ascii_alphanumeric());
         let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();

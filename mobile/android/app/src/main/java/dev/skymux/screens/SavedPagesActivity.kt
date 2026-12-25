@@ -14,13 +14,13 @@ import android.widget.TextView
 import dev.skymux.R
 import dev.skymux.background.Components
 import dev.skymux.background.PackJobs
+import dev.skymux.background.PageNotifications
 import dev.skymux.engine.VpnState
 import dev.skymux.engine.canReachServer
 import dev.skymux.state.AppPrefs
 import dev.skymux.state.CredentialStore
 import dev.skymux.state.Engine
 import dev.skymux.state.Express
-import dev.skymux.state.LaterPage
 import dev.skymux.state.PackChoices
 import dev.skymux.state.PackList
 import dev.skymux.state.SavedPage
@@ -78,6 +78,7 @@ class SavedPagesActivity : Page() {
     override fun onStart() {
         super.onStart()
         visible = true
+        PageNotifications.cancel(this)
         SavedPages.load(this)
         SavedPages.listen(this) { render() }
         refresh()
@@ -133,21 +134,24 @@ class SavedPagesActivity : Page() {
                 state is SavedPages.State.Updating -> getString(R.string.updating, state.done, state.total)
                 !connected && link != null -> getString(R.string.save_needs_boost)
                 connected && !prefs.expressNoticeAccepted -> getString(R.string.express_notice)
-                !VpnState.isOn && !pages.isNullOrEmpty() -> getString(R.string.saved_needs_on)
                 !connected -> getString(R.string.express_needs_boost)
                 else -> getString(R.string.express_ready)
             },
         )
         showMainButton(!pages.isNullOrEmpty())
 
-        val hasAsked = pages.orEmpty().any { !it.isPacked }
+        val hasAsked = pages.orEmpty().any { !it.isPacked && !it.isKept }
         findViewById<View>(R.id.saved_title).show(pages != null)
         findViewById<View>(R.id.saved_help).show(pages != null && !hasAsked)
         findViewById<View>(R.id.update_all).show(connected && !pages.isNullOrEmpty() && !SavedPages.isBusy)
         if (pages != null && pages != shownPages) {
             shownPages = pages
-            val (packed, asked) = pages.partition { it.isPacked }
+            val (packed, others) = pages.partition { it.isPacked }
+            val (kept, asked) = others.partition { it.isKept }
             showPages(R.id.saved_pages, asked)
+            showPages(R.id.kept_pages, kept)
+            findViewById<View>(R.id.kept_title).show(kept.isNotEmpty())
+            findViewById<View>(R.id.kept_help).show(kept.isNotEmpty())
             showPages(R.id.packed_pages, packed)
         }
         showPacking(pages.orEmpty().filter { it.isPacked })
@@ -167,6 +171,7 @@ class SavedPagesActivity : Page() {
         findViewById<View>(R.id.remove_packed).show(showsPacked)
         if (list == null || list == shownList) return
         shownList = list
+        if (list.arrived.isNotEmpty()) SavedPages.allSeen(this)
 
         val choices = list.choices
         toggle(R.id.pack_row, R.id.pack_switch, choices.isOn) { choose(choices.copy(isOn = it)) }
@@ -184,12 +189,19 @@ class SavedPagesActivity : Page() {
                 )
             },
         )
-        showLater(list.later)
+        showLater(list)
     }
 
     private fun choose(choices: PackChoices) = SavedPages.choose(this, choices, ::arrangeJobs)
 
-    private fun showLater(later: List<LaterPage>) {
+    private fun showLater(packList: PackList) {
+        val later = packList.later
+        val choices = packList.choices
+        findViewById<View>(R.id.keep_choices).show(later.any { it.isKept } || prefs.keepsFailedPages)
+        toggle(R.id.keep_always_row, R.id.keep_always_switch, prefs.keepsFailedPages) { prefs.keepsFailedPages = it }
+        toggle(R.id.kept_mobile_row, R.id.kept_mobile_switch, choices.keptOnMobileData) {
+            choose(choices.copy(keptOnMobileData = it))
+        }
         findViewById<View>(R.id.later_title).show(later.isNotEmpty())
         val list = findViewById<ViewGroup>(R.id.later_pages)
         list.show(later.isNotEmpty())
@@ -197,7 +209,9 @@ class SavedPagesActivity : Page() {
         later.forEach { page ->
             val row = layoutInflater.inflate(R.layout.saved_page_row, list, false) as RowView
             row.setTitle(page.url)
-            row.summary = page.problem ?: getString(R.string.later_waiting)
+            val waitsForWifi = page.isKept && !choices.keptOnMobileData
+            row.summary = page.problem
+                ?: getString(if (waitsForWifi) R.string.kept_waiting_wifi else R.string.later_waiting)
             row.isClickable = false
             row.findViewById<ImageButton>(R.id.remove_page).apply {
                 contentDescription = getString(R.string.remove_page, page.url)
@@ -238,9 +252,7 @@ class SavedPagesActivity : Page() {
             connected && failed != null && failed.problem.canRetry ->
                 R.string.state_failed_action to { SavedPages.save(this, failed.link) }
             connected -> (if (link != null) R.string.save_share else R.string.express_enter_address) to ::useServer
-            // Saved pages open in either mode, so nobody needs Boost just for them.
-            link == null && hasPages && !VpnState.isOn ->
-                R.string.turn_on_skymux to { startActivity(Components.turnOn(this)) }
+            // Saved pages open without it.
             link == null && hasPages -> null to {}
             else -> turnOnBoostLabel() to ::turnOnBoost
         }
@@ -268,7 +280,7 @@ class SavedPagesActivity : Page() {
                 size(page.bytes),
             )
             row.setOnClickListener {
-                if (VpnState.isOn) openWeb(Express.address(page.url)) else startActivity(Components.turnOn(this))
+                if (VpnState.isOn) openWeb(Express.address(page.url)) else showSaved(page.url)
             }
             row.findViewById<ImageButton>(R.id.remove_page).apply {
                 contentDescription = getString(R.string.remove_page, page.title)

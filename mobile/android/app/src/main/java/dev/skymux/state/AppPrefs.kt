@@ -20,6 +20,11 @@ internal class AppPrefs(context: Context) {
         get() = prefs.getBoolean("express_notice_accepted", false)
         set(value) = prefs.edit().putBoolean("express_notice_accepted", value).apply()
 
+    /** Keep every page that doesn't open for lack of a connection, without a tap each time. */
+    var keepsFailedPages: Boolean
+        get() = prefs.getBoolean("keeps_failed_pages", false)
+        set(value) = prefs.edit().putBoolean("keeps_failed_pages", value).apply()
+
     var shakeToReport: Boolean
         get() = prefs.getBoolean("shake_to_report", false)
         set(value) = prefs.edit().putBoolean("shake_to_report", value).apply()

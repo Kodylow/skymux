@@ -2,6 +2,8 @@ package dev.skymux.background
 
 import dev.skymux.screens.BoostActivity
 import dev.skymux.screens.MainActivity
+import dev.skymux.screens.SavedPageActivity
+import dev.skymux.screens.SavedPagesActivity
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -14,6 +16,8 @@ class ComponentsTest {
         assertEquals(SkyMuxVpnService::class.java.name, Components.VPN_SERVICE)
         assertEquals(FlightCheckService::class.java.name, Components.FLIGHT_CHECK)
         assertEquals(PackService::class.java.name, Components.PACK)
+        assertEquals(SavedPagesActivity::class.java.name, Components.SAVED_PAGES)
+        assertEquals(SavedPageActivity::class.java.name, Components.SAVED_PAGE)
         assertEquals(FlightReceiver::class.java.name, Components.FLIGHT_RECEIVER)
     }
 }

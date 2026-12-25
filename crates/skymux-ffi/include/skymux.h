@@ -130,10 +130,21 @@ int32_t skymux_save_page(const char *url, const char *user_agent, const char *ac
  *   "bytes": <size>}]
  *
  * "kind" says why the page is here: "picked" (someone saved it, and it is kept current), "later"
- * (someone asked for it once, when it could not load), or one that SkyMux packed by itself:
+ * (someone asked for it once, when it could not load), "kept" (it did not open for lack of a
+ * connection and loaded afterwards; it goes after a week), or one that SkyMux packed by itself:
  * "visited" (a site opened often) or "linked" (a story on a page that is kept current).
  */
 char *skymux_saved_pages_json(const char *dir);
+
+/**
+ * Returns the page whose "url" is `url` from the folder `dir` as {"html": "..."}, a newly allocated
+ * string, or NULL when it is not saved. Works whether or not the engine runs. Free with
+ * skymux_free_string().
+ *
+ * The page comes from a website. Show it with scripts and network access off. Its links lead to
+ * /page?url=<address>, and its search forms to /find?url=<address>&<fields>.
+ */
+char *skymux_saved_page_json(const char *dir, const char *url);
 
 /**
  * Returns 1 when the page at `url` is saved in the folder `dir`, so that it opens without a relay,
@@ -156,7 +167,10 @@ int32_t skymux_remove_saved_page(const char *dir, const char *url);
  *  "links": false,        stories that those pages link to
  *  "sites": false,        front pages of sites opened often, counted on this device only
  *  "mobile_data": false,  also on a network where data costs money
- *  "later": [{"url": "https://...", "problem": <null, or why SkyMux stopped trying>, ...}],
+ *  "kept_on_mobile_data": false,  load kept pages there too, whatever "is_on" says
+ *  "later": [{"url": "https://...", "problem": <null, or why SkyMux stopped trying>,
+ *             "is_kept": <whether it came from "keep">, ...}],
+ *  "arrived": [{"url": "https://...", "title": "..."}],  kept pages that loaded and nobody has seen
  *  "packed_at": <seconds since 1970, or 0>, "problem": <null, or why the last packing stopped>,
  *  "bytes": <space of all saved pages>, "packed": <how many SkyMux packed by itself>}
  */
@@ -168,7 +182,13 @@ char *skymux_pack_json(const char *dir);
  *
  * {"choices": {"is_on": true, "links": true, "sites": false, "mobile_data": false}}
  * {"later": "https://..."}         load this page once there is a connection
+ * {"keep": "https://..."}          this page did not open for lack of a connection, so load it once
+ *                                  there is one. Never over a network where data costs money unless
+ *                                  "kept_on_mobile_data" is on, nor before the app has said what data
+ *                                  costs. An address that may do more than show a page is an error
  * {"forget_later": "https://..."}  no longer load it
+ * {"seen": "https://..."}          someone opened this kept page
+ * "all_seen"                       someone saw which kept pages are here
  * {"visited": "https://..."}       someone opened this in the app's own browser; keeps the site only,
  *                                  and nothing unless "sites" is on
  * "pack_soon"                      a page was picked, so do not wait for the next round
@@ -271,9 +291,8 @@ void skymux_stop(void);
 
 /**
  * Free a string returned by skymux_status_json(), skymux_diagnostics_json(),
- * skymux_run_ab_probe(), skymux_saved_pages_json(), skymux_pack_json(), skymux_pack(),
- * skymux_record_wifi(), or
- * skymux_last_error().
+ * skymux_run_ab_probe(), skymux_saved_pages_json(), skymux_saved_page_json(),
+ * skymux_pack_json(), skymux_pack(), skymux_record_wifi(), or skymux_last_error().
  */
 void skymux_free_string(char *ptr);
 
