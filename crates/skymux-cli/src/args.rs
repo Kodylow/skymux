@@ -6,6 +6,7 @@ use skymux_relay::{
     DEFAULT_MAX_EDGE_RESPONSE_BYTES, MAX_ALLOWED_CONNECTIONS, MAX_ALLOWED_DNS_CACHE_ENTRIES,
     MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER, MAX_ALLOWED_EDGE_RESPONSE_BYTES,
 };
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 mod ports;
@@ -16,6 +17,7 @@ macro_rules! everyday_commands {
     () => {
         "Use SkyMux
   connect         Turn SkyMux on. Start here
+  run             Run a developer tool, such as npm install, through SkyMux
   fix             Find out why the internet is slow, and fix what can be fixed
   doctor          Find out why SkyMux isn't working
   record          Measure this Wi-Fi: delay, lost packets, speed and open ports
@@ -263,6 +265,9 @@ pub(crate) struct ConnectArgs {
     /// file (test version)
     #[arg(long, value_name = "TRUST.json", hide_short_help = true)]
     pub(crate) sealed_express: Option<PathBuf>,
+    /// Extra certificate authority for package registries (testing only)
+    #[arg(long, hide = true)]
+    pub(crate) packages_ca_cert: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) sharing: SharingArgs,
     #[command(flatten)]
@@ -578,6 +583,22 @@ pub(crate) struct FixArgs {
     pub(crate) json: bool,
 }
 
+/// Options of `skymux run`.
+#[derive(clap::Args)]
+pub(crate) struct RunArgs {
+    /// Address of SkyMux's HTTP proxy, if `skymux connect` was given another one
+    #[arg(long, env = "SKYMUX_HTTP_PROXY", default_value = "127.0.0.1:8080")]
+    pub(crate) http_proxy: String,
+    /// The program to run, and what to pass to it
+    #[arg(
+        value_name = "COMMAND",
+        required = true,
+        trailing_var_arg = true,
+        allow_hyphen_values = true
+    )]
+    pub(crate) command: Vec<OsString>,
+}
+
 fn parse_carriers(raw: &str) -> std::result::Result<usize, String> {
     parse_bounded_usize(raw, "--carriers", 64)
 }
@@ -619,6 +640,14 @@ pub(crate) enum Cmd {
     /// contacts test servers run by Cloudflare and Google, and opens connections to well-known
     /// websites. The result stays on this computer.
     Fix(FixArgs),
+
+    /// Run a developer tool through SkyMux
+    ///
+    /// Works for any program that follows the usual proxy settings, such as git, npm, pip, cargo and
+    /// AI coding tools, and for the programs they start. `npm install` downloads a fraction of the data:
+    /// the relay reads the long lists of versions, and hears which packages you install. The packages
+    /// themselves still come from npm, encrypted up to this computer.
+    Run(RunArgs),
 
     /// Remove the saved relay and its token from this computer
     Forget,

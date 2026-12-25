@@ -7,6 +7,7 @@ use crate::edge::{edge_error_frame, run_edge_request, OriginFetcher};
 use crate::express;
 use crate::origin::EdgeUpstream;
 use crate::owner::Owner;
+use crate::packages;
 use crate::session::{Membership, Opened, Sessions};
 use crate::stream::run_target_stream;
 use anyhow::{anyhow, Context, Result};
@@ -481,7 +482,10 @@ where
                     match session.open(sid, frame.offset, Purpose::Ordinary, &config) {
                         Opened::New(stream) => {
                             let (origin, owner) = (origin.clone(), owner.clone());
-                            if let Ok(request) = serde_json::from_slice(&frame.payload) {
+                            if packages::is_for_packages(&frame.payload) {
+                                let work = packages::serve(stream, frame.payload, origin, owner);
+                                session.run(sid, work);
+                            } else if let Ok(request) = serde_json::from_slice(&frame.payload) {
                                 session.run(sid, ask::serve(stream, request, origin, owner));
                             } else {
                                 let work = express::serve(stream, frame.payload, origin, owner);

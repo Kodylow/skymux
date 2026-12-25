@@ -3,6 +3,9 @@ use crate::args::ConnectArgs;
 use crate::saved;
 use crate::secret::resolve_secret_value;
 use anyhow::{anyhow, Context, Result};
+use rustls::RootCertStore;
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::CertificateDer;
 use skymux_client::{ClientListenConfig, ExpressLoader, ProxyAuth};
 use skymux_net::{build_https_server_tls_config, EnclaveTrust};
 use std::path::Path;
@@ -71,6 +74,7 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientLi
             saved_pages: saved::pages(),
             learning: saved::learning(),
             express_loader,
+            packages_trust: args.packages_ca_cert.as_deref().map(read_roots).transpose()?,
             proxy_auth,
             lan_share: sharing.lan_share,
             control_auth_token,
@@ -80,6 +84,14 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientLi
         },
         is_generated,
     ))
+}
+
+fn read_roots(path: &Path) -> Result<RootCertStore> {
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_file_iter(path)? {
+        roots.add(cert?)?;
+    }
+    Ok(roots)
 }
 
 /// Which sealed services to believe. The hashes are the ones that `nitro-cli build-enclave` prints.

@@ -6,6 +6,7 @@ pub mod express;
 pub mod flow;
 mod frame;
 pub mod learning;
+pub mod packages;
 pub mod session;
 mod slots;
 pub mod tuning;

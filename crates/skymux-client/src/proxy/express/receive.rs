@@ -5,7 +5,7 @@ use super::pictures::{PageId, Picture, Pictures};
 use super::sealed::{SealedError, SealedExpress, SealedPage};
 use crate::config::ExpressLoader;
 use crate::pack_list::Browser;
-use anyhow::{bail, Result};
+use anyhow::{bail, ensure, Context, Result};
 use bytes::Buf;
 use ring::rand::{SecureRandom, SystemRandom};
 use skymux_core::{CarrierPool, MuxStream, StreamEvent};
@@ -22,6 +22,9 @@ const RETRY_PAUSE: Duration = Duration::from_millis(250);
 
 /// How long to look for a relay that cannot be reached, however long the page itself may take.
 const UNREACHABLE: Duration = Duration::from_secs(8);
+
+/// How long to wait for the next part of an answer from the relay.
+const ANSWER_WITHIN: Duration = Duration::from_secs(90);
 
 /// Who loads the pages.
 #[derive(Clone)]
@@ -119,6 +122,23 @@ impl ExpressRoute {
             Self::Sealed(_) | Self::SealedIfOffered(..) => return Ok(None),
         };
         Ok(Some(pool.open_express(request.into()).await?))
+    }
+
+    /// Send the relay a request that it can read, and wait for the whole answer.
+    pub(crate) async fn ask_relay(&self, request: Vec<u8>, max: usize) -> Result<Vec<u8>> {
+        let sent = self.tell_relay(request).await?;
+        let mut stream = sent.context("A sealed SkyMux server can't do this yet.")?;
+        let mut answer = Vec::new();
+        loop {
+            match tokio::time::timeout(ANSWER_WITHIN, stream.recv()).await? {
+                Some(StreamEvent::Data(chunk)) => {
+                    ensure!(answer.len() + chunk.len() <= max, "the answer is too long");
+                    answer.extend_from_slice(&chunk);
+                }
+                Some(StreamEvent::Fin) => return Ok(answer),
+                _ => bail!("the connection to the SkyMux server broke"),
+            }
+        }
     }
 
     /// Whether it is certain by now that the operator cannot read the next page.

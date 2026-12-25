@@ -12,6 +12,7 @@ use crate::direct_sites::DirectSites;
 use crate::learning::keep_improving;
 use crate::mode::{Diagnostics, Mode, Proxies, Status};
 use crate::pack_list::Browser;
+use crate::packages::{AskRelay, Packages};
 use crate::packing::{keep_packed, Packer};
 use crate::probe::ProbeError;
 use crate::proxy::edge::handle_accel_edge;
@@ -20,12 +21,13 @@ use crate::proxy::express::{
 };
 use crate::proxy::http::handle_http;
 use crate::proxy::socks5::handle_socks5;
-use crate::proxy::{accept_loop, Route};
+use crate::proxy::{accept_loop, dialer, Route};
 use crate::questions::Questions;
 use crate::saved::{PageKind, SavedPages};
 use anyhow::{anyhow, Context, Result};
 use skymux_core::{AbProbeRun, DeviceEvent, ExtraNetwork};
 use skymux_net::{EgressPolicy, PerIpRateLimiter};
+use skymux_proto::packages::MAX_REPLY_BYTES;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -112,7 +114,19 @@ impl Engine {
             Mode::Relay(pool) => Some(ExpressRoute::start(&mut servers, pool, cfg.express_loader)?),
             Mode::Direct(_) => None,
         };
+        let dial = match &mode {
+            Mode::Relay(pool) => dialer(pool.clone()),
+            Mode::Direct(accel) => dialer(accel.clone()),
+        };
+        let packages = express_route.clone().map(|route| {
+            let ask: AskRelay = Arc::new(move |request| {
+                let route = route.clone();
+                Box::pin(async move { route.ask_relay(request, MAX_REPLY_BYTES).await })
+            });
+            Packages::new(dial, ask, cfg.packages_trust)
+        });
         let pages = LocalPages {
+            packages: packages.transpose()?,
             route: express_route,
             questions: cfg.saved_pages.clone().map(|saved| {
                 let relay = match &mode {

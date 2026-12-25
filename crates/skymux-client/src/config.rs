@@ -1,7 +1,7 @@
 use crate::auth::ProxyAuth;
 use crate::learning::LearningConfig;
 use crate::saved::SavedPages;
-use rustls::ServerConfig;
+use rustls::{RootCertStore, ServerConfig};
 use skymux_net::{EgressPolicy, EnclaveTrust};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
@@ -55,6 +55,8 @@ pub struct ClientListenConfig {
     pub learning: LearningConfig,
     /// Who may load Express pages.
     pub express_loader: ExpressLoader,
+    /// More certificate authorities to trust for package registries, for tests.
+    pub packages_trust: Option<RootCertStore>,
     /// Optional username/password credentials protecting SOCKS5 (RFC 1929), HTTP CONNECT,
     /// and 1-RTT Edge proxy listeners. Required whenever any proxy listener binds to a
     /// non-loopback address.
@@ -110,6 +112,7 @@ impl Default for ClientListenConfig {
             saved_pages: None,
             learning: LearningConfig::default(),
             express_loader: ExpressLoader::default(),
+            packages_trust: None,
             proxy_auth: None,
             lan_share: false,
             lan_share_ips_override: None,

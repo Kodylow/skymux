@@ -6,6 +6,7 @@
       "modules": [
         "api",
         "ask",
+        "packages",
         "express",
         "tuning",
         "checkup",
@@ -72,6 +73,7 @@
         "session",
         "express",
         "ask",
+        "packages",
         "sealed",
         "nitro",
         "detour",
@@ -103,6 +105,7 @@
       "modules": [
         "auth",
         "app_stream",
+        "packages",
         "names",
         "cache",
         "lan_share",
@@ -204,6 +207,7 @@
         "whole_mac",
         "doctor",
         "connect",
+        "run",
         "fix"
       ]
     }

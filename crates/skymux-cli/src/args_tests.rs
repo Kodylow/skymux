@@ -43,6 +43,7 @@ fn printed_and_scripted_command_lines_keep_parsing() {
         "skymux connect --whole-mac",
         "skymux macos-proxy on",
         // docs/troubleshooting.md
+        "skymux run npm install --save-dev vite",
         "skymux fix",
         "skymux fix example.com --json",
         "skymux connect --fast-names",

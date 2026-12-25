@@ -27,6 +27,7 @@ ring.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true
+semver.workspace = true
 serde_json.workspace = true
 skymux-core.workspace = true
 skymux-net.workspace = true

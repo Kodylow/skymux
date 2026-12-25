@@ -25,6 +25,7 @@ mod send;
 mod watch;
 
 use crate::pack_list::{pack_status, public_site, remove_packed, remove_page, Browser, PackList};
+use crate::packages::Packages;
 use crate::questions::Questions;
 use crate::saved::{PageKind, SavedPage, SavedPages, StoredPiece};
 use address::{read_address, relay_address, Address};
@@ -99,9 +100,11 @@ pub(super) fn is_for_us(target: &str, headers: &[String], local: SocketAddr) -> 
         "/ask",
         "/unask",
     ];
-    if !ours.contains(&path) {
-        return false;
-    }
+    ours.contains(&path) && is_host_local(headers, local)
+}
+
+/// Whether a request names the proxy itself as its host.
+pub(super) fn is_host_local(headers: &[String], local: SocketAddr) -> bool {
     let host = header(headers, "host");
     let Some((name, port)) = host.rsplit_once(':') else {
         return false;
@@ -135,6 +138,8 @@ pub(crate) struct LocalPages {
     /// The way to the relay, if SkyMux is using one.
     pub(crate) route: Option<ExpressRoute>,
     pub(crate) saved: Option<SavedPages>,
+    /// What `skymux run` prepares for npm.
+    pub(crate) packages: Option<Packages>,
     /// Kept where the saved pages are.
     pub(crate) questions: Option<Questions>,
     pub(crate) recent: RecentPages,

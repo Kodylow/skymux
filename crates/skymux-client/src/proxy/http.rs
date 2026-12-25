@@ -1,11 +1,13 @@
 //! The HTTP proxy, for both modes: `CONNECT` tunnels and plain `http://` requests.
 
 use crate::auth::ProxyAuth;
+use crate::packages;
 use crate::proxy::express::{self, LocalPages, LocalRequest};
 use crate::proxy::head::read_proxy_head;
 use crate::proxy::request::{parse_host_port, HttpClient, PlainRequest};
 use crate::proxy::route::Route;
 use anyhow::{anyhow, Result};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -16,6 +18,11 @@ pub(crate) const BAD_GATEWAY: &[u8] =
 const BAD_REQUEST: &[u8] =
     b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const CONNECTED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
+
+/// Whether npm asks for something that `skymux run` prepared.
+fn is_for_npm(target: &str, headers: &[String], local: SocketAddr) -> bool {
+    target.starts_with(packages::PREFIX) && express::is_host_local(headers, local)
+}
 
 pub(crate) async fn handle_http<R: Route>(
     local: TcpStream,
@@ -52,8 +59,14 @@ pub(crate) async fn handle_http<R: Route>(
             let (local, early) = client.into_parts()?;
             return route.tunnel(local, early, conn, &host, port).await;
         }
+        let local_address = client.writer.local_addr()?;
+        let packages = pages.packages.as_ref();
+        if let Some(packages) = packages.filter(|_| is_for_npm(target, &headers, local_address)) {
+            let (local, early) = client.into_parts()?;
+            return packages.serve(local, method, target, &headers, early).await;
+        }
         let can_answer = pages.route.is_some() || pages.saved.is_some();
-        let for_us = express::is_for_us(target, &headers, client.writer.local_addr()?);
+        let for_us = express::is_for_us(target, &headers, local_address);
         if can_answer && for_us && matches!(method, "GET" | "POST") {
             let (local, early) = client.into_parts()?;
             let headers = &headers;

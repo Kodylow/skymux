@@ -18,6 +18,7 @@ mod http;
 mod nitro;
 mod origin;
 mod owner;
+mod packages;
 mod pairing;
 mod room;
 mod savings;

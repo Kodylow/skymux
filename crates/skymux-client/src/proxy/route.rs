@@ -2,6 +2,7 @@
 
 use super::request::{HttpClient, PlainRequest};
 use crate::app_stream::AppStream;
+use crate::packages::Dial;
 use anyhow::Result;
 use std::future::Future;
 use std::sync::Arc;
@@ -33,4 +34,20 @@ pub(crate) trait Route: Send + Sync + 'static {
         request: PlainRequest,
         conn: Self::Conn,
     ) -> impl Future<Output = Result<()>> + Send;
+}
+
+/// How much a connection of SkyMux's own holds between it and the route.
+const PIPE_BYTES: usize = 256 * 1024;
+
+/// Lets SkyMux itself open connections that leave the way an app's do.
+pub(crate) fn dialer<R: Route>(route: Arc<R>) -> Dial {
+    Arc::new(move |host| {
+        let route = route.clone();
+        Box::pin(async move {
+            let conn = route.dial(host, 443).await?;
+            let (near, far) = tokio::io::duplex(PIPE_BYTES);
+            tokio::spawn(route.tunnel(far, Vec::new(), conn, host, 443));
+            Ok(near)
+        })
+    })
 }
