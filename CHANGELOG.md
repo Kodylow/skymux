@@ -330,6 +330,8 @@ downloads are not faster there.
 - Turning on Boost, or changing networks, could now and then freeze everything that goes through the
   server until SkyMux was turned off and on. The app still said "On with Boost".
 - On some older websites, the first swipe or turn of the mouse wheel on an Express page did nothing.
+- The website says that SkyMux is free on the Mac too, tells you to install the app before you open it
+  with a new pass, and scrolls to messages such as "Checkout canceled" that were out of sight.
 - Express pages of sites whose style sheet loads Google Fonts before other style sheets could lose
   those other styles.
 - Without Boost, SkyMux took slow satellite Wi-Fi for fast on planes whose equipment answers in place

@@ -36,7 +36,10 @@ main{padding-top:24px}#msg{font-size:1.25rem;min-height:1.875rem;margin:8px 0 24
 <main>
 <div role="status"><h1 id="title">Checking your payment…</h1><p id="msg" class="muted"></p></div>
 <button id="again" class="btn main" hidden>Check payment again</button>
-<a id="open" class="btn main" hidden>Open SkyMux</a>
+<div id="app" hidden>
+<div class="pair"><a class="btn" href="/download/skymux-android.apk">Install SkyMux</a><a id="open" class="btn main">Open SkyMux</a></div>
+<p class="muted">No app yet? Install it first. Android warns about apps from outside Google Play: allow your browser to install this one, then come back and tap Open SkyMux.</p>
+</div>
 <a id="back" class="btn main" href="/pricing" hidden>View pricing</a>
 <div id="have" hidden>
 <h2>Pass code</h2>
@@ -99,15 +102,15 @@ async function run() {
   }
   const until = d.active_until_unix && new Date(d.active_until_unix * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
   const name = d.plan_tier === 'pro' ? 'Monthly pass' : 'Flight Pass';
-  say(`Your ${name} is on`, until ? (d.plan_tier === 'pro' ? `Paid until ${until}.` : `Ends ${until}.`) : '');
+  say(`Your ${name} is on`, until ? (d.plan_tier === 'pro' ? `Paid until ${until}. It renews until you cancel.` : `Ends ${until}.`) : '');
   if (await matches(d.anon_id_prefix)) {
     showCode();
-    if (/Android/.test(navigator.userAgent)) { $('open').href = 'skymux://activate?code=' + encodeURIComponent(code); show('open'); $('copy').classList.remove('main'); }
+    if (/Android/.test(navigator.userAgent)) { $('open').href = 'skymux://activate?code=' + encodeURIComponent(code); show('app'); $('copy').classList.remove('main'); }
     $('cli').textContent = `skymux connect --relay wss://${location.host}/mux --auth-token "${code}"`;
   } else {
     show('have', false);
     $('cli').parentNode.hidden = true;
-    $('how').textContent = 'Open the SkyMux app you started from. Boost turns on by itself.';
+    $('how').textContent = 'The pass code is where you started paying. In the SkyMux app, Boost turns on by itself.';
   }
   show('next');
 }
