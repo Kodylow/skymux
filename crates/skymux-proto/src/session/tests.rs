@@ -683,6 +683,21 @@ async fn pieces_of_a_closed_stream_leave_no_trace() {
     assert_eq!(outbox.in_flight(0), 0);
 }
 
+/// A guess made before that suits a slow link, and would hold back the first download on a fast one.
+#[tokio::test(start_paused = true)]
+async fn link_speed_is_unknown_until_the_other_end_answers() {
+    let outbox = Outbox::new(1 << 24, true);
+    outbox.open_lane(0, Network::Main);
+    let speed = || outbox.lock().link_speed();
+    let page = outbox.stream(1, 1 << 24, None);
+    page.write(body(40_000).into()).unwrap();
+    let sent = all_from(&outbox, 0).await.len();
+    assert_eq!(speed(), None);
+    tokio::time::sleep(NEAR).await;
+    outbox.acknowledge(&Frame::ack(0, sent as u64));
+    assert!(speed().unwrap() > 0.0);
+}
+
 /// Large transfers wait for a link that holds little. The end of a page does not.
 #[tokio::test(start_paused = true)]
 async fn a_long_page_stays_a_page() {

@@ -495,8 +495,8 @@ impl SendHalf {
         stream.map_or(0, |s| st.max_queued(s).saturating_sub(s.queue.len()))
     }
 
-    /// Bytes per second that the link to the other end carries, as far as that is known. `None` while
-    /// there are two, because nobody knows which one a stream will use.
+    /// Bytes per second that the link to the other end carries, as far as that is known. `None` before
+    /// it has answered, and while there are two links, because nobody knows which one a stream will use.
     pub fn link_speed(&self) -> Option<f64> {
         self.outbox.lock().link_speed()
     }
