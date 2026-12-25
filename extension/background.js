@@ -308,6 +308,8 @@ chrome.runtime.onConnect.addListener((port) => {
     if (message.words) loadWords(port, message.words);
     if (message.hover) hover(port, message.hover);
     if (message.peek) peeked();
+    // Mobile data may have been added since, or SkyMux turned off.
+    if (message.hover || message.peek) describe(port);
     if (message.swapsPages) {
       tell(port, { close: true });
       changeSession(({ swaps }) => (swaps[siteOf(url)] = true));
