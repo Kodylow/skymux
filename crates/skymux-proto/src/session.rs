@@ -103,6 +103,7 @@ impl Outbox {
                 eager: VecDeque::new(),
                 ready: Default::default(),
                 page_at: None,
+                asked_at: None,
                 held_since: None,
                 networks: Networks::new(started),
                 memory: 0,
@@ -407,6 +408,8 @@ impl Outbox {
             in_flight: 0,
             closed: false,
             recent: 0,
+            old: 0,
+            first: false,
             kind,
             last_sent: Instant::now(),
             scheduled: false,
@@ -464,7 +467,7 @@ impl SendHalf {
     /// Wait for it before reading data to send, so that a paused stream does not stop its caller.
     pub async fn ready(&self) {
         loop {
-            self.wait_until(|st, s| s.queue.end() < s.limit && s.queue.len() < st.max_queued())
+            self.wait_until(|st, s| s.queue.end() < s.limit && s.queue.len() < st.max_queued(s))
                 .await;
             let full = {
                 let st = self.outbox.lock();
@@ -481,8 +484,8 @@ impl SendHalf {
     /// How many bytes to write now, so that no more than needed waits for a carrier.
     pub fn room(&self) -> usize {
         let st = self.outbox.lock();
-        let waiting = st.streams.get(self.key).map_or(0, |s| s.queue.len());
-        st.max_queued().saturating_sub(waiting)
+        let stream = st.streams.get(self.key);
+        stream.map_or(0, |s| st.max_queued(s).saturating_sub(s.queue.len()))
     }
 
     /// Waits until at most `left` bytes of the stream have not been sent, or it is over. For a sender

@@ -213,6 +213,8 @@ downloads are not faster there.
 - **A clicked link no longer waits behind the rest of the old page.** The relay took up to several megabytes of the
   old page from a website ahead of time, and the new page came after them. Now it takes about as much as
   your connection can use, and a new request goes first.
+  On recordings of planes with less than 2 Mbps, the next page showed its first text after 4.1 seconds instead of
+  4.8. That is still slower than without SkyMux, where it took 2.6.
 - **The Chrome extension has the words of up to 12 linked pages ready while you read.** In a test over
   recordings of planes with high satellites, the next page showed its first text after 0.7 seconds
   instead of 1.2. It uses 0.1 to 0.3 MB more for each page you read, and skips links that do something,

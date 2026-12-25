@@ -50,6 +50,10 @@ pub(super) struct OutStream {
     pub(super) closed: bool,
     /// Bytes sent since the stream was last quiet.
     pub(super) recent: u64,
+    /// Bytes still to come of what the stream was sending when it was last asked for more.
+    pub(super) old: u64,
+    /// Goes ahead of the others in line, because someone probably waits for just this answer.
+    pub(super) first: bool,
     pub(super) kind: Kind,
     pub(super) last_sent: Instant,
     pub(super) scheduled: bool,

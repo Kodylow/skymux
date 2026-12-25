@@ -160,6 +160,30 @@ What this does not show:
 
 Measured on 24 December 2026.
 
+### Slow satellite connections on planes
+
+Here the extension leaves clicks alone, and a click soon after opening a page takes longer than without SkyMux. The slower the connection, the larger the loss. SkyMux now makes such a click about 1.1 times as fast as before on connections under 2 Mbps, which leaves most of the loss.
+
+Chrome opened one of the 24 sites, waited 0, 2 or 4 seconds after the first text and clicked a link. The time runs from the click to the first text of the next page. Each ratio is a geometric mean over pairs with its 95% range, and above 1 means SkyMux was faster.
+
+| Recorded high-satellite flights | Pairs | Middle value | Speed |
+| --- | ---: | --- | --- |
+| Under 2 Mbps, 35 recordings: before against new | 99 | 4.8 s, 4.1 s | 1.11× (1.04 to 1.19) |
+| Under 2 Mbps: no SkyMux against new | 96 | 2.6 s, 4.1 s | 0.66× (0.60 to 0.74) |
+| Under 2 Mbps: no SkyMux against before | 96 | 2.6 s, 4.7 s | 0.59× (0.53 to 0.66) |
+| All speeds, 24 recordings: no SkyMux against before | 181 | | 0.81× |
+
+- **First pages keep their lead**: on connections under 2 Mbps their first text came 1.2 times as fast as without SkyMux (1.1 to 1.3), before and after this change.
+- On connections of 2 Mbps and more, an almost identical version made no difference that 83 clicks could show.
+- Why the rest is slower is only partly known. SkyMux puts seconds of the old page on a slow connection before it knows how slow it is. Putting less there, or keeping one connection free for clicks, did not help on a test page.
+- Calls beside a download, downloads, uploads and pages on seven simulated bad connections were level with before (48 calls, 42 runs).
+
+Measured on 25 December 2026 (UTC) on GitHub's 4-core Ubuntu machines. "Before" is main at `de78550`. The test ran from commit `cf8039e`, for parts 0 to 5, and was removed afterwards:
+
+```sh
+sudo python3 eval/recorded_lab/lab.py bin chrome-linux64/chrome chrome-headless-shell-linux64/chrome-headless-shell "$NODE" recordings eval/recorded_lab/plan.json 0 6
+```
+
 ## Reading on the website, with nothing installed
 
 Someone on a plane without SkyMux opens [`/read`](self-hosting.md#reading-without-skymux) on a relay's website and types an address. On planes with high satellites, first text appears about 1.3 times sooner on the first visit, counting the wait for `/read` itself, and about 3.6 times sooner for each page after that. On Starlink planes, the first visit gains nothing certain.
