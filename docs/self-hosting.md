@@ -4,15 +4,15 @@ A relay is one program on a server with a fast connection. Set it up and test it
 
 ## On a Linux server
 
-This is the simplest way. You need a Linux server with a public IP address, `git`, and ports 80 and 443 open to the internet. You don't need a domain name.
+This is the simplest way. You need a Linux server with a public IP address, and ports 80 and 443 open to the internet. You don't need a domain name.
 
 ```bash
-git clone https://github.com/Kodylow/skymux
-cd skymux
-sudo deploy/install.sh --build
+curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.sh | sudo sh
 ```
 
-It installs Docker if it's missing, builds the relay, gets an HTTPS certificate and ends with a pairing code. Scan the square with your phone, or [type the code](#connect-your-devices). If you have a domain name that points to the server, add it at the end of the last line.
+It installs Docker if it's missing, downloads the relay, gets an HTTPS certificate and ends with a pairing code. Install SkyMux on your phone, then scan the square or [type the code](#connect-your-devices).
+
+To build the relay yourself instead, run `sudo deploy/install.sh --build` in a copy of this repository.
 
 [The relay guide](../deploy/README.md) covers pairing more devices, upgrading, removing it, and the BBR setting that keeps downloads fast when the plane's link loses data.
 
@@ -90,14 +90,14 @@ The relay finds better settings from devices whose owners share how connections 
 
 ```bash
 # If you used the install command, on the server
-sudo docker exec skymux-relay pair
+skymux pair
 
 # If you run the relay yourself
 ./target/release/skymux pair \
   --relay https://relay.example.com --auth-token-file relay-token
 ```
 
-The code gives the device your relay's token. To remove a device later, change the token and pair the others again. With the install command, [this does it](../deploy/README.md).
+Each device gets a token of its own from the code. To shut every device out later, change the relay's token and pair the ones you keep again. With the install command, [this does it](../deploy/README.md#look-after-it).
 
 **Terminal:** make another code, then use it once. After that, `skymux connect` on its own is enough.
 

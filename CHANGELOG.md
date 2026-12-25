@@ -322,6 +322,9 @@ downloads are not faster there.
   restarted, while it said "On with Boost".
 - **A lost name lookup costs a website 0.7 seconds instead of 5.** The relay asks again sooner.
 - One device whose name lookups get no answer can no longer hold up everyone else's on a relay.
+- `deploy/install.sh` adds the command `skymux` to the server, so `skymux pair` works there as the apps
+  say. When it can't get a certificate, it shows the whole error, and afterwards it says which port to
+  open if a device can't connect.
 - A relay ran out of connections at 32 devices, and its own website stopped answering. It now has
   room for about 500 devices. On Linux it raises its own limit on open files, and takes fewer devices
   where the system allows fewer than 8,192.
