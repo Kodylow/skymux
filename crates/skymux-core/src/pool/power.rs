@@ -56,6 +56,7 @@ impl CarrierPool {
             self.small_packets.store(false, Ordering::Relaxed);
             self.last_failure.clear();
             self.streams.forget_rtt(Network::Main);
+            self.width.start_over();
             self.accepted.store(false, Ordering::Relaxed);
             self.pause_calls();
             self.network_epoch.send_modify(|n| *n += 1);

@@ -172,10 +172,10 @@ async fn network_change_replaces_every_carrier() {
     let dir = pki("network");
     let relay = start_mtls_relay(&dir).await.to_string();
     let pool = CarrierPool::start(pool_config(relay), client_tls(&dir, &dir)).unwrap();
-    wait_for_answer(&pool, 8).await;
+    wait_for_answer(&pool, 2).await;
     pool.network_changed(true).await;
     assert_eq!(pool.metrics().await.healthy_carriers, 0);
-    wait_for_answer(&pool, 8).await;
+    wait_for_answer(&pool, 2).await;
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -228,7 +228,7 @@ async fn page_opened_during_a_handoff_survives_losing_every_carrier() {
         ..ClientListenConfig::default()
     };
     start_engine(pool.clone(), listen).await;
-    wait_for_answer(&pool, 8).await;
+    wait_for_answer(&pool, 2).await;
 
     freeze();
     let mut browser = TcpStream::connect(socks).await.unwrap();

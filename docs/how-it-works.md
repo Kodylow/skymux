@@ -15,7 +15,7 @@ flowchart LR
     Relay --> Web["Websites"]
 ```
 
-SkyMux runs a small proxy on your device and keeps several encrypted connections, called *carriers*, open to the relay. It keeps 8 unless you set `--carriers`.
+SkyMux runs a small proxy on your device and keeps several encrypted connections, called *carriers*, open to the relay. It starts with two, because on a slow link more of them crowd each other out. Once the link turns out to be fast (4 Mbps) or a high satellite (a round trip over 0.3 seconds), it opens the rest, 8 in all unless you set `--carriers`.
 
 | Problem | What SkyMux does |
 | --- | --- |

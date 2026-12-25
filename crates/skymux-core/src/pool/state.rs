@@ -30,6 +30,7 @@ use super::addrs::Relay;
 use super::early::EarlyBytes;
 use super::failure::LastFailure;
 use super::link::Link;
+use super::width::Width;
 
 #[derive(Default)]
 pub(super) struct Calls {
@@ -87,6 +88,7 @@ pub struct CarrierPool {
     pub(super) heartbeat_wake: Notify,
     /// Signalled per carrier slot when its carrier goes quiet for too long.
     pub(super) stalled: Vec<Notify>,
+    pub(super) width: Width,
     /// The main network loses large packets, so new connections stay below that size.
     pub(super) small_packets: AtomicBool,
     /// When the watchdog last looked at the time of day, which goes on while the device sleeps.

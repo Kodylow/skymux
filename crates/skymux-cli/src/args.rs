@@ -179,7 +179,7 @@ pub(crate) struct ConnectArgs {
     /// Address for the status page and automatic proxy setup
     #[arg(long, default_value = "127.0.0.1:19840")]
     pub(crate) control_listen: String,
-    /// How many connections to keep open to the relay
+    /// The most connections to keep open to the relay. A slow link gets two
     #[arg(long, default_value_t = 8, value_parser = parse_carriers, hide_short_help = true)]
     pub(crate) carriers: usize,
     /// Extra certificate authority for package registries (testing only)
@@ -328,7 +328,7 @@ pub(crate) struct PairArgs {
         hide_short_help = true
     )]
     pub(crate) server_name: String,
-    /// How many connections the device should keep open
+    /// The most connections the device should keep open. A slow link gets two
     #[arg(long, default_value_t = 8, value_parser = parse_carriers, requires = "bundle", hide_short_help = true)]
     pub(crate) carriers: usize,
 }
