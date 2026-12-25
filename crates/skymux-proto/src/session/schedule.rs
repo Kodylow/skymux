@@ -17,6 +17,10 @@ use crate::frame::{Frame, FrameType, Network, HEADER_LEN};
 use crate::slots::{Key, Slots};
 use crate::tuning::{Changes, Tuning};
 
+/// Bytes a stream may keep waiting for a carrier: a quarter of what may be on the way, within these
+/// limits. More would only sit in memory, and what the sender finds more urgent would wait behind it.
+const MIN_QUEUED: usize = 32 * 1024;
+pub(super) const MAX_QUEUED: usize = 256 * 1024;
 /// Pieces of padding that are enough to tell a slow link by, 42 KB in all.
 pub(super) const PROBE_PIECES: usize = 14;
 /// Streams that sent less than each of these go ahead of those that sent more.
@@ -289,6 +293,16 @@ impl State {
         share.set_crowded(most);
     }
 
+    /// Bytes a stream may keep waiting for a carrier.
+    pub(super) fn max_queued(&self) -> usize {
+        // How much waits decides whether a second network is worth using.
+        if self.lanes.count(Network::Extra) > 0 {
+            return MAX_QUEUED;
+        }
+        let on_way = self.networks.get(Network::Main).link.bulk_limit();
+        (on_way / 4).clamp(MIN_QUEUED, MAX_QUEUED)
+    }
+
     /// Puts a stream in line if it has something to send.
     pub(super) fn schedule(&mut self, key: Key) {
         let Some(stream) = self.streams.get_mut(key) else {
@@ -533,8 +547,9 @@ impl State {
             };
             let (frame, eager) = if let Some(chunk) = stream.queue.take(size) {
                 let len = chunk.len() as u64;
+                let first = stream.recent < EAGER_BYTES;
                 stream.recent += if fair { 0 } else { len };
-                (Frame::data(sid, offset, chunk), offset < EAGER_BYTES)
+                (Frame::data(sid, offset, chunk), first && !fair)
             } else if stream.finished {
                 stream.finished = false;
                 (Frame::fin(sid, offset), offset < EAGER_BYTES)
