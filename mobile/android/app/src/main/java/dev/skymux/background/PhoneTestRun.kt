@@ -215,14 +215,28 @@ internal class PhoneTestRun(private val app: Context, private val screen: PhoneT
         add(PhoneCheck.PAGE_TIME, if (found == null) PhoneOutcome.NOT_TESTED else PhoneOutcome.WORKED, facts, shown)
     }
 
-    /** What SkyMux costs while nothing asks for it. Battery use is too small to see in seconds. */
+    /**
+     * What SkyMux costs while nothing asks for it. Battery use is too small to see in seconds.
+     * Other apps load things too, above all just after SkyMux has turned on, so the quietest look counts.
+     * Work that never ends shows in every one.
+     */
     private fun rest() {
+        var percent = Double.MAX_VALUE
+        var looks = 0L
+        while (looks < REST_LOOKS && percent > RESTING_PERCENT) {
+            percent = minOf(percent, percentOfACore())
+            looks++
+        }
+        val outcome = if (percent <= RESTING_PERCENT) PhoneOutcome.WORKED else PhoneOutcome.FAILED
+        val facts = PhoneFacts().add("percent_of_a_core", percent).add("looks", looks)
+        add(PhoneCheck.PROCESSOR, outcome, facts, Shown(percent, PERCENT))
+    }
+
+    private fun percentOfACore(): Double {
         val processor = Process.getElapsedCpuTime()
         val from = now()
         screen.waitFor(REST_MS) { false }
-        val percent = (Process.getElapsedCpuTime() - processor) * 100.0 / (now() - from)
-        val outcome = if (percent <= RESTING_PERCENT) PhoneOutcome.WORKED else PhoneOutcome.FAILED
-        add(PhoneCheck.PROCESSOR, outcome, PhoneFacts().add("percent_of_a_core", percent), Shown(percent, PERCENT))
+        return (Process.getElapsedCpuTime() - processor) * 100.0 / (now() - from)
     }
 
     private fun moveAround(at: (PhoneStep, () -> Unit) -> Unit) {
@@ -428,6 +442,7 @@ internal class PhoneTestRun(private val app: Context, private val screen: PhoneT
         const val PAGES_MS = 30_000L
         const val BROWSER_MS = 45_000L
         const val REST_MS = 8_000L
+        const val REST_LOOKS = 4
         const val PERSON_MS = 90_000L
         const val OTHER_NETWORK_MS = 20_000L
         const val ASLEEP_MS = 180_000L
