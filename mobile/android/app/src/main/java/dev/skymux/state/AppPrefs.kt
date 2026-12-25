@@ -37,6 +37,16 @@ internal class AppPrefs(context: Context) {
             if (value == null) remove("share_learning") else putBoolean("share_learning", value)
         }.apply()
 
+    /** When SkyMux came on, or 0 once it is turned off or fails. Not 0 while it is off: the app ended. */
+    var onSince: Long
+        get() = prefs.getLong("on_since", 0)
+        set(value) = prefs.edit().putLong("on_since", value).apply()
+
+    /** When SkyMux last turned itself on because the app had ended. */
+    var revivedAt: Long
+        get() = prefs.getLong("revived_at", 0)
+        set(value) = prefs.edit().putLong("revived_at", value).apply()
+
     var shakeToReport: Boolean
         get() = prefs.getBoolean("shake_to_report", false)
         set(value) = prefs.edit().putBoolean("shake_to_report", value).apply()
