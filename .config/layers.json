@@ -12,6 +12,7 @@
         "checkup",
         "learning",
         "frame",
+        "budget",
         "flow",
         "slots",
         "calls",
@@ -59,6 +60,7 @@
       "layer": "Relay",
       "modules": [
         "trusted_proxy",
+        "machine",
         "config",
         "auth",
         "http",
@@ -68,6 +70,7 @@
         "places",
         "origin",
         "owner",
+        "people",
         "cores",
         "dns",
         "edge",

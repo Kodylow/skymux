@@ -292,12 +292,21 @@ downloads are not faster there.
 
 ### Fixed
 
+- On Android, SkyMux turns on soon after you sign in to the plane's Wi-Fi, also when you signed in with
+  your browser. Before, that could take ten minutes.
+- On Android, SkyMux comes back by itself when Android ends the app to free memory.
+- On Android, an update of the app no longer turns SkyMux off.
+- After an Android phone moves between Wi-Fi and mobile data, lookups that chat, mail and phone apps
+  use to find their servers are asked of the new network and no longer of the old one.
 - On Android, apps' connections are no longer cut after a quiet minute, so messages arrive, chat
   apps stop reconnecting, and a paused download can continue.
+- On Replit, a relay that crashed or ran out of memory starts again by itself. Everyone's devices then
+  reconnect.
 - If the relay loses its database connection, it recovers within seconds instead of about 16
   minutes, and `skymux connect` keeps trying instead of saying your pass was rejected.
 - Express pages show their text within about 1.5 seconds when one of the site's stylesheets is slow
   or never answers, instead of after 5 to 15 seconds.
+- A few people who open Express pages full of large pictures can no longer fill a relay's memory.
 - Pictures on an Express page no longer wait for ones that never load, and saved pages keep the
   pictures that work.
 - Many devices on one plane or home network now reconnect to a certificate relay in one try after an
@@ -308,6 +317,8 @@ downloads are not faster there.
   says so instead of hanging when it is full.
 - A relay with 1 GB of memory no longer runs out when many people open Express pages on a stalled
   connection.
+- One person can no longer fill a relay's memory with downloads that they don't take or uploads that a
+  website doesn't take. Two passes were enough to end a relay with 4 GB, for everyone.
 - In rare cases a page or connection never got its first data and hung, when the relay answered faster
   than the device had noted what it asked for. This needed a busy device and a relay close by.
 - **A plain `http://` site can no longer get, or answer, a request meant for another.** This could
@@ -335,8 +346,10 @@ downloads are not faster there.
 - **A lost name lookup costs a website 0.7 seconds instead of 5.** The relay asks again sooner.
 - One device whose name lookups get no answer can no longer hold up everyone else's on a relay.
 - A relay ran out of connections at 32 devices, and its own website stopped answering. It now has
-  room for about 500 devices. On Linux it raises its own limit on open files, and takes fewer devices
-  where the system allows fewer than 8,192.
+  room for about 2,000 devices. On Linux it raises its own limit on open files, and takes fewer devices
+  where the system allows fewer than 32,768.
+- Strangers who hold connections to a relay without signing in can no longer lock devices out. When the
+  relay is full, the oldest of theirs ends.
 - On Android, SkyMux needs less of the processor when apps keep many connections open. With 800
   open, a download took 3.5 times as much work as with none, and now takes the same.
 - An Express page could end early after a dropped connection while the server was busy, because the

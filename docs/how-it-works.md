@@ -29,6 +29,8 @@ SkyMux runs a small proxy on your device and keeps several encrypted connections
 | Other people's downloads keep the access point's queue full | A relay normally keeps little on the way, because that is best on links that lose data. In a full queue that would bring almost nothing. If answers take at least three times as long as usual for 1.5 seconds and hardly anything is lost, the relay competes for room like everyone else, until the queue is gone. This needs a relay on Linux that devices reach directly, not through another web server. |
 | The device's Wi-Fi radio naps while it waits for an answer | Just before an answer can arrive, and until it does, it sends an empty packet every 30 ms. That keeps the radio awake. The first router throws these packets away, so they never use the plane's internet. Direct Mode does this too. |
 
+The last two rows were measured only with simulated Wi-Fi. No real radio or access point has shown them yet, and nobody has measured what the empty packets cost in battery.
+
 ### When the connection is gone for longer
 
 Satellites leave gaps, laptops sleep and Wi-Fi drops out. SkyMux and the relay keep what was open through the relay for 15 minutes. When many people are gone at once and the relay runs out of room, it lets go of some after the first minute.

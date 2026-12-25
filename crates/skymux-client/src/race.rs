@@ -14,6 +14,7 @@ use std::pin::Pin;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 /// The longest first message that is kept. The usual ones have up to 2 kB.
@@ -21,6 +22,13 @@ const MAX_FIRST: usize = 16 * 1024;
 /// How long a site may take to answer the start of encryption. By then a lost packet was sent again
 /// several times, so some filter on the way probably dropped it.
 const ANSWER_WAIT: Duration = Duration::from_secs(1);
+/// The part of the relay's time in which a direct connection has to open. The relay makes up for a small
+/// detour in other ways.
+const SHARE: f64 = 0.8;
+/// The same for finding out the address.
+const LOOK_UP_SHARE: f64 = 2.0;
+/// How long a direct connection waits to see whether the relay was just as quick.
+const MOST_MARGIN: Duration = Duration::from_millis(15);
 
 /// The kinds of TLS record that matter here.
 const ALERT: u8 = 21;
@@ -92,6 +100,69 @@ impl<S: AppStream> Opened<S> {
 }
 
 pub(crate) type Dialing = Pin<Box<dyn Future<Output = Option<TcpStream>> + Send>>;
+
+/// What the relay says about how long it took to reach a site.
+struct RelayTime {
+    /// `None` once it has said something, or never will.
+    word: Option<oneshot::Receiver<Duration>>,
+    said: Option<Duration>,
+}
+
+impl RelayTime {
+    /// Never returns if the relay can't reach the site. Cancel safe.
+    async fn get(&mut self) -> Duration {
+        if let Some(word) = &mut self.word {
+            self.said = word.await.ok();
+            self.word = None;
+        }
+        match self.said {
+            Some(time) => time,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Returns once `start` is `share` of the relay's time ago, or too long.
+    async fn is_over(&mut self, start: Instant, share: f64) {
+        let over = async {
+            let most = self.get().await.mul_f64(share);
+            tokio::time::sleep_until(start + most).await;
+        };
+        let _ = tokio::time::timeout_at(start + ANSWER_WAIT, over).await;
+    }
+}
+
+/// Opens a direct connection to a site, but gives up once that is no quicker than the relay, which says
+/// in `relay_took` how long it needed. Nothing comes there if the relay can't reach the site.
+///
+/// Looking up the address doesn't count, because the way to the name server says nothing about the way
+/// to the site.
+pub(crate) async fn dial_sooner(
+    look_up: impl Future<Output = anyhow::Result<()>>,
+    dial: impl Future<Output = anyhow::Result<TcpStream>>,
+    relay_took: oneshot::Receiver<Duration>,
+) -> Option<TcpStream> {
+    let mut relay = RelayTime {
+        word: Some(relay_took),
+        said: None,
+    };
+    tokio::select! {
+        looked_up = look_up => looked_up.ok()?,
+        () = relay.is_over(Instant::now(), LOOK_UP_SHARE) => return None,
+    }
+    let start = Instant::now();
+    let site = tokio::select! {
+        biased;
+        site = dial => site.ok()?,
+        () = relay.is_over(start, SHARE) => return None,
+    };
+    // The relay's word may be a moment behind.
+    let took = start.elapsed();
+    let margin = (took.div_f64(SHARE) - took).min(MOST_MARGIN);
+    match tokio::time::timeout(margin, relay.get()).await {
+        Ok(relay_took) if took > relay_took.mul_f64(SHARE) => None,
+        _ => Some(site),
+    }
+}
 
 /// A stream through the relay beside a direct connection that is still being opened.
 pub(crate) struct Race {

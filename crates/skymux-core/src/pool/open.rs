@@ -23,10 +23,31 @@ impl CarrierPool {
     /// Opens a connection to `host` through the relay. It keeps working for as long as any carrier
     /// does.
     pub async fn open_stream(&self, host: &str, port: u16) -> Result<MuxStream> {
+        self.open_timed(host, port, oneshot::channel().0).await
+    }
+
+    /// The same. `took` is told how long it took until the relay had reached `host` and said so, and
+    /// nothing if it didn't.
+    pub async fn open_timed(
+        &self,
+        host: &str,
+        port: u16,
+        took: oneshot::Sender<Duration>,
+    ) -> Result<MuxStream> {
         let (mut stream, reached) = self.start_stream(host, port, purpose_of(host)).await?;
-        if !self.config.optimistic_open {
-            match tokio::time::timeout(Duration::from_secs(10), reached).await {
-                Ok(Ok(true)) => {}
+        let asked = Instant::now();
+        let timed = async move {
+            let reached = reached.await == Ok(true);
+            if reached {
+                let _ = took.send(asked.elapsed());
+            }
+            reached
+        };
+        if self.config.optimistic_open {
+            tokio::spawn(timed);
+        } else {
+            match tokio::time::timeout(Duration::from_secs(10), timed).await {
+                Ok(true) => {}
                 _ => {
                     stream.send_rst();
                     return Err(anyhow!(
