@@ -9,9 +9,9 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ### Faster
 
-- Downloads go on sooner after your connection was gone for a few seconds, as in a tunnel or while a plane
-  changes satellites. In our tests with gaps of 2.5 to 12 seconds, that took 0.2 seconds instead of 0.5
-  on mobile data, and 1.8 instead of 2.8 on a high satellite. The connections were simulated.
+- Downloads and small requests go on sooner after your connection was gone for a few seconds, as in a tunnel. In our
+  tests, a download went on after 0.2 seconds instead of 0.7 on mobile data, and after 2.8 instead of 3.9
+  on a high satellite. The connections were simulated.
 
 ## [0.9.0] - 2026-12-24
 

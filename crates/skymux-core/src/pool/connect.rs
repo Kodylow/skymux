@@ -532,7 +532,7 @@ where
         }
         let stagger = if started < addrs.len() && !(proven && started == 1) {
             ADDRESS_STAGGER
-        } else if started <= addrs.len() {
+        } else if started == addrs.len() {
             first_repeat
         } else {
             REPEAT_STAGGER

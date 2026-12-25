@@ -171,7 +171,7 @@ impl Lane {
     /// Whether it was opened after `other` stopped being heard from, so the link is back and `other`
     /// has yet to notice. TCP waits up to twice as long for that as the link was gone.
     pub(super) fn outlives(&self, other: &Self) -> bool {
-        other.stalled && other.last_sent < self.opened
+        other.stalled && other.network == self.network && other.last_sent < self.opened
     }
 
     /// Whether something arrived that belongs in the next report. Reports repeat what is not old,

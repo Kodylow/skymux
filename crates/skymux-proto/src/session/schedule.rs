@@ -8,6 +8,7 @@ use smallvec::SmallVec;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+use super::behind::{turn, Behind, Turn};
 use super::lane::{Lane, Sent, MIN_PIECE};
 use super::lanes::Lanes;
 use super::link::{Link, FIRST_WINDOW, START_PIECE};
@@ -115,6 +116,7 @@ pub(super) struct State {
     pub(super) control: VecDeque<Frame>,
     /// Items that no open carrier holds any more.
     pub(super) lost: VecDeque<Key>,
+    pub(super) behind: Behind,
     /// Items waiting for their second carrier.
     pub(super) eager: VecDeque<Key>,
     /// Streams with something to send, by how much they sent lately.
@@ -679,21 +681,32 @@ impl State {
             .min()
     }
 
-    /// The oldest item that is only on carriers from before the link was gone. The other end can't use
-    /// what came after it, so it goes out before new data.
-    fn left_behind(&self, lane: u32, urgent: bool) -> Option<Key> {
-        let this = self.lanes.get(lane)?;
-        let is_old = |l: &Lane| this.outlives(l);
-        let gone = |l: &u32| self.lanes.get(*l).is_none_or(is_old);
-        let sent = self.lanes.iter().filter(|l| is_old(l));
-        sent.flat_map(|l| l.sent.iter().map(|sent| sent.id))
-            .filter(|id| {
-                let item = self.items.get(*id);
-                item.is_some_and(|item| {
-                    item.lanes.iter().all(gone) && (!urgent || self.is_urgent(item))
-                })
-            })
-            .min()
+    /// Takes the oldest item from before the link was gone, for `lane` to repeat. If `urgent`, only
+    /// what a page waits for.
+    fn left_behind(&mut self, lane: u32, urgent: bool) -> Option<Key> {
+        if self.behind.is_outdated() {
+            let item = |id| {
+                self.items
+                    .get(id)
+                    .map(|i| (&i.lanes[..], self.is_urgent(i)))
+            };
+            self.behind = Behind::collect(&self.lanes, item);
+        }
+        for of_pages in [true, false].into_iter().take(if urgent { 1 } else { 2 }) {
+            while let Some(id) = self.behind.queue(of_pages).front().copied() {
+                let wanted = self.is_wanted(id);
+                let on = self.items.get(id).filter(|_| wanted).map(|i| &i.lanes[..]);
+                let turn = on.map_or(Turn::Nobody, |on| turn(&self.lanes, lane, on));
+                if matches!(turn, Turn::NewerCarrier) {
+                    break;
+                }
+                self.behind.queue(of_pages).pop_front();
+                if matches!(turn, Turn::ThisCarrier) {
+                    return Some(id);
+                }
+            }
+        }
+        None
     }
 
     /// The oldest item that is only on silent carriers.

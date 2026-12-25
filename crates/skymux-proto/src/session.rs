@@ -15,6 +15,7 @@
 //! All of it waits while the link has enough to carry: see [`link::Link`]. A device can use two
 //! networks at once, each with carriers and a link of its own: see [`networks`].
 
+mod behind;
 mod lane;
 mod lanes;
 mod link;
@@ -98,6 +99,7 @@ impl Outbox {
                 items: Slots::default(),
                 control: VecDeque::new(),
                 lost: VecDeque::new(),
+                behind: Default::default(),
                 eager: VecDeque::new(),
                 ready: Default::default(),
                 page_at: None,
@@ -122,6 +124,7 @@ impl Outbox {
         let now = Instant::now();
         let mut st = self.lock();
         st.lanes.insert(Lane::new(lane, network, now));
+        st.behind.carriers_changed();
         st.count_crowded(network);
     }
 
@@ -151,6 +154,7 @@ impl Outbox {
                 if stalled {
                     let count = l.received;
                     st.control.push_back(Frame::lane_stalled(lane, count));
+                    st.behind.carriers_changed();
                 }
                 st.wake(2);
             }
@@ -163,6 +167,7 @@ impl Outbox {
         let mut st = self.lock();
         if let Some(l) = st.lanes.get_mut(lane) {
             l.stalled = true;
+            st.behind.carriers_changed();
             st.wake(2);
         }
     }
