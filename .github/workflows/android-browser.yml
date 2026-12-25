@@ -63,7 +63,7 @@ jobs:
         include:
           # Each test runs in a process of its own, so that neither finds what the other left in the browser.
           - part: read-ahead
-            tests: BrowserLiveTest#opensThePageItLoadedEarly KeepLiveTest#offersToRepeatASearchButNeverAnOrder
+            tests: BrowserLiveTest#opensThePageItLoadedEarly BrowserLiveTest#showsANextPageFromWordsItLoadedEarly KeepLiveTest#offersToRepeatASearchButNeverAnOrder
           - part: words-first
             tests: BrowserLiveTest#showsTheWordsBeforeTheRestOfThePage
           - part: no-connection

@@ -16,11 +16,13 @@ categories = ["network-programming"]
 anyhow.workspace = true
 base64.workspace = true
 bytes.workspace = true
+flate2.workspace = true
+sha2 = "0.11"
 httpdate = "1"
 ring.workspace = true
 rustls.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 skymux-core.workspace = true
 skymux-net.workspace = true
 skymux-proto.workspace = true

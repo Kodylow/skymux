@@ -8,14 +8,21 @@ use skymux_relay::{
 };
 use std::path::{Path, PathBuf};
 
+mod fix;
 mod ports;
+mod run;
+mod token;
 
+pub(crate) use fix::FixArgs;
 pub(crate) use ports::PortArgs;
+pub(crate) use run::RunArgs;
+pub(crate) use token::TokenArgs;
 
 macro_rules! everyday_commands {
     () => {
         "Use SkyMux
   connect         Turn SkyMux on. Start here
+  run             Run a developer tool, such as npm, pip or ssh, faster
   fix             Find out why the internet is slow, and fix what can be fixed
   doctor          Find out why SkyMux isn't working
   record          Measure this Wi-Fi: delay, lost packets, speed and open ports
@@ -148,17 +155,6 @@ pub(crate) struct RelayLimitsArgs {
     pub(crate) dns_cache_max_entries: usize,
 }
 
-/// The relay's shared secret.
-#[derive(clap::Args)]
-pub(crate) struct TokenArgs {
-    /// The relay's token, or a pass code (the variable or the file keep it out of your shell history)
-    #[arg(long, env = "SKYMUX_AUTH_TOKEN", hide_env_values = true)]
-    pub(crate) auth_token: Option<String>,
-    /// Read the token from a file
-    #[arg(long, env = "SKYMUX_AUTH_TOKEN_FILE")]
-    pub(crate) auth_token_file: Option<PathBuf>,
-}
-
 impl TokenArgs {
     pub(crate) fn resolve(&self) -> anyhow::Result<Option<String>> {
         resolve_secret_value(
@@ -263,6 +259,9 @@ pub(crate) struct ConnectArgs {
     /// file (test version)
     #[arg(long, value_name = "TRUST.json", hide_short_help = true)]
     pub(crate) sealed_express: Option<PathBuf>,
+    /// Extra certificate authority for package registries (testing only)
+    #[arg(long, hide = true)]
+    pub(crate) packages_ca_cert: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) sharing: SharingArgs,
     #[command(flatten)]
@@ -564,30 +563,6 @@ pub(crate) struct DoctorArgs {
     pub(crate) server_name: String,
 }
 
-/// Options of `skymux fix`.
-#[derive(clap::Args)]
-pub(crate) struct FixArgs {
-    /// A website that is slow, such as example.com
-    pub(crate) website: Option<String>,
-    /// Try Boost with this relay instead of the saved one
-    #[arg(long)]
-    pub(crate) relay: Option<String>,
-    #[command(flatten)]
-    pub(crate) token: TokenArgs,
-    /// Only look for the cause, and try nothing
-    #[arg(long)]
-    pub(crate) check_only: bool,
-    /// What the Wi-Fi radio says, from the Mac app: the command can't ask it there
-    #[arg(long, hide = true, allow_negative_numbers = true)]
-    pub(crate) signal_dbm: Option<i32>,
-    /// The frequency of the Wi-Fi channel, from the Mac app as well
-    #[arg(long, hide = true)]
-    pub(crate) frequency_mhz: Option<u32>,
-    /// Print the results as JSON
-    #[arg(long)]
-    pub(crate) json: bool,
-}
-
 fn parse_carriers(raw: &str) -> std::result::Result<usize, String> {
     parse_bounded_usize(raw, "--carriers", 64)
 }
@@ -629,6 +604,15 @@ pub(crate) enum Cmd {
     /// contacts test servers run by Cloudflare and Google, and opens connections to well-known
     /// websites. The result stays on this computer.
     Fix(FixArgs),
+
+    /// Run a developer tool through SkyMux
+    ///
+    /// Works for any program that follows the usual proxy settings, such as git, npm, pip, cargo and
+    /// AI coding tools, and for the programs they start. `npm install` downloads a fraction of the data:
+    /// the relay reads the long lists of versions, and hears which packages you install. `pip install`
+    /// stops waiting for one thing at a time. The packages themselves still come from npm and PyPI,
+    /// encrypted up to this computer. In `ssh`, letters show as you type them, before their echo.
+    Run(RunArgs),
 
     /// Remove the saved relay and its token from this computer
     Forget,

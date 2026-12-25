@@ -9,6 +9,7 @@ mod pairing;
 mod private_file;
 mod record;
 mod relay_http;
+mod run;
 mod saved;
 mod secret;
 mod whole_mac;
@@ -220,6 +221,7 @@ async fn run(cmd: Cmd) -> Result<()> {
             json,
         } => record::run_record(note, json).await?,
         Cmd::Record { json, .. } => record::list_records(json)?,
+        Cmd::Run(args) => return run::run_command(args).await,
         Cmd::Fix(args) => fix::run_fix(&args).await?,
         Cmd::Forget => {
             if saved::forget()? {
