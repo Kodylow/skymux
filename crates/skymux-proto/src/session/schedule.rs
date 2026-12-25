@@ -1,11 +1,8 @@
 //! Which piece goes out next on a carrier.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::time::Duration;
 
-use smallvec::SmallVec;
-use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::behind::{turn, Behind, Turn};
@@ -13,19 +10,17 @@ use super::lane::{Lane, Sent, MIN_PIECE};
 use super::lanes::Lanes;
 use super::link::{Link, FIRST_WINDOW, START_PIECE};
 use super::networks::{other, Choice, Networks, View};
-use crate::flow::ByteQueue;
+use super::out_stream::{Kind, LaneSet, OutStream, BACKGROUND, LEVELS, PAGE_LEVELS};
 use crate::frame::{Frame, FrameType, Network, HEADER_LEN};
 use crate::slots::{Key, Slots};
 use crate::tuning::{Changes, Tuning};
 
+/// Bytes a stream may keep waiting for a carrier: a quarter of what may be on the way, within these
+/// limits. More would only sit in memory, and what the sender finds more urgent would wait behind it.
+const MIN_QUEUED: usize = 16 * 1024;
+pub(super) const MAX_QUEUED: usize = 256 * 1024;
 /// Pieces of padding that are enough to tell a slow link by, 42 KB in all.
 pub(super) const PROBE_PIECES: usize = 14;
-/// Streams that sent less than each of these go ahead of those that sent more.
-const LEVELS: [u64; 4] = [5 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024];
-/// Levels that belong to pages rather than large transfers.
-pub(super) const PAGE_LEVELS: usize = 3;
-/// Where background streams wait, behind everything else.
-const BACKGROUND: usize = LEVELS.len() + 1;
 /// Background streams wait this many round trips after a page last did something, because the page
 /// may be about to ask for more.
 const HOLD_ROUNDS: u32 = 2;
@@ -43,9 +38,6 @@ const PAGE_PIECE: usize = 8 * 1024;
 /// Levels that hold the start of a reply, which is all of it for most replies.
 const START_LEVELS: usize = 2;
 
-/// Carriers that something was sent on, almost always one or two.
-type LaneSet = SmallVec<[u32; 4]>;
-
 pub(super) struct Item {
     pub(super) frame: Frame,
     /// The stream it is a part of. `None` for frames that matter even without one.
@@ -54,59 +46,6 @@ pub(super) struct Item {
     pub(super) lanes: LaneSet,
     /// Worth sending twice at once.
     pub(super) eager: bool,
-}
-
-/// A request to open a stream, and the carriers it is on.
-pub(super) struct Opening {
-    pub(super) frame: Frame,
-    pub(super) lanes: LaneSet,
-}
-
-/// What a stream is for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
-    /// A page while it has sent little, and a large transfer after that.
-    Ordinary,
-    /// Always part of a page, however much it sends.
-    Page,
-    /// Nobody is waiting for it.
-    Background,
-}
-
-pub(super) struct OutStream {
-    pub(super) id: u32,
-    /// Bytes not sent yet.
-    pub(super) queue: ByteQueue,
-    pub(super) limit: u64,
-    /// Until it is acknowledged. No other frame of the stream may reach the other end before it.
-    /// Boxed because a stream needs it for its first round trip only.
-    pub(super) open: Option<Box<Opening>>,
-    pub(super) finished: bool,
-    /// Frames sent and not acknowledged.
-    pub(super) in_flight: usize,
-    pub(super) closed: bool,
-    /// Bytes sent since the stream was last quiet.
-    pub(super) recent: u64,
-    pub(super) kind: Kind,
-    pub(super) last_sent: Instant,
-    pub(super) scheduled: bool,
-    pub(super) changed: Arc<Notify>,
-}
-
-impl OutStream {
-    pub(super) fn has_work(&self) -> bool {
-        self.queue.len() > 0 || self.finished
-    }
-
-    pub(super) fn level(&self) -> usize {
-        let last = match self.kind {
-            Kind::Background => return BACKGROUND,
-            Kind::Page => PAGE_LEVELS - 1,
-            Kind::Ordinary => LEVELS.len(),
-        };
-        let level = LEVELS.iter().position(|limit| self.recent < *limit);
-        level.map_or(last, |level| level.min(last))
-    }
 }
 
 pub(super) struct State {
@@ -293,6 +232,16 @@ impl State {
         share.set_crowded(most);
     }
 
+    /// Bytes a stream may keep waiting for a carrier.
+    pub(super) fn max_queued(&self) -> usize {
+        // How much waits decides whether a second network is worth using.
+        if self.lanes.count(Network::Extra) > 0 {
+            return MAX_QUEUED;
+        }
+        let on_way = self.networks.get(Network::Main).link.bulk_limit();
+        (on_way / 4).clamp(MIN_QUEUED, MAX_QUEUED)
+    }
+
     /// Puts a stream in line if it has something to send.
     pub(super) fn schedule(&mut self, key: Key) {
         let Some(stream) = self.streams.get_mut(key) else {
@@ -304,6 +253,21 @@ impl State {
             self.ready[level].push_back(key);
         }
         self.wake(1);
+    }
+
+    /// Forgets how much a stream sent, and moves it ahead if it is in line.
+    pub(super) fn renew(&mut self, key: Key) {
+        let Some(stream) = self.streams.get_mut(key) else {
+            return;
+        };
+        let before = stream.level();
+        stream.recent = 0;
+        if !stream.scheduled || stream.level() == before {
+            return;
+        }
+        stream.scheduled = false;
+        self.ready[before].retain(|other| *other != key);
+        self.schedule(key);
     }
 
     /// When a waiting carrier should look again though nothing woke it.

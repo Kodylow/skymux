@@ -206,6 +206,13 @@ downloads are not faster there.
   Google and Windows updates pause while a page loads, for at most 20 seconds at a time, and run at
   full speed otherwise. On a simulated satellite link, a page beside a photo backup finished in 7.8 s
   instead of 9.4, about as fast as with no backup at all.
+- **Links open sooner on Starlink, 4G and ordinary Wi-Fi with the Chrome extension.** It asks for the page as
+  soon as you point at a link or press the mouse button. On recordings of
+  Starlink, 4G, cafe and train connections, a clicked link showed its first text about 1.5 times as fast as
+  without SkyMux. Without the extension, links there still open slower than without SkyMux.
+- **A clicked link no longer waits behind the rest of the old page.** The relay took up to several megabytes of the
+  old page from a website ahead of time, and the new page came after them. Now it takes about as much as
+  your connection can use, and a new request goes first.
 - **The Chrome extension has the words of up to 12 linked pages ready while you read.** In a test over
   recordings of planes with high satellites, the next page showed its first text after 0.7 seconds
   instead of 1.2. It uses 0.1 to 0.3 MB more for each page you read, and skips links that do something,

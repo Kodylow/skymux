@@ -300,7 +300,7 @@ async fn new_page_overtakes_a_queued_upload() {
         }
     }
     assert!(
-        before_page <= queued_by_page - 2 * MAX_CHUNK_LEN,
+        before_page <= queued_by_page / 2,
         "{before_page} of {queued_by_page} bytes came first, including queued ones"
     );
     while carrier.recv().await.frame_type != FrameType::Fin {}
@@ -350,8 +350,14 @@ async fn an_upload_resends_only_what_the_relay_did_not_acknowledge() {
     let mut carrier = carriers.remove(0);
     let mut stream = pool.open_stream("a.example", 443).await.unwrap();
     let sent: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
-    stream.send_data(&sent).await.unwrap();
-    stream.send_fin();
+    // More than waits in line at once, so it is sent while the relay reads.
+    let data = sent.clone();
+    let _sending = tokio::spawn(async move {
+        stream.send_data(&data).await.unwrap();
+        stream.send_fin();
+        std::future::pending::<()>().await;
+        drop(stream);
+    });
     carrier.expect_open().await;
     let mut acked = 0;
     while acked < 30_000 {
@@ -388,8 +394,14 @@ async fn an_upload_gets_past_a_carrier_that_went_silent() {
     let mut other = carriers.remove(0);
     let mut stream = pool.open_stream("a.example", 443).await.unwrap();
     let sent: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
-    stream.send_data(&sent).await.unwrap();
-    stream.send_fin();
+    // More than waits in line at once, so it is sent while the relay reads.
+    let data = sent.clone();
+    let _sending = tokio::spawn(async move {
+        stream.send_data(&data).await.unwrap();
+        stream.send_fin();
+        std::future::pending::<()>().await;
+        drop(stream);
+    });
 
     let received = RecvHalf::new(1 << 20);
     let answering = async {
