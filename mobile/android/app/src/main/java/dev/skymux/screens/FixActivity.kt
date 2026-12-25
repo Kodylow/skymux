@@ -131,20 +131,20 @@ class FixActivity : Page() {
         findViewById<View>(R.id.pages).show(without != null)
         if (without == null) return
         val with = result.pageWith
-        val tried = getString(if (result.fix == FixResult.Fix.BOOST) R.string.fix_with_boost else R.string.speed_with)
+        val tried = getString(if (result.fix == FixResult.Fix.BOOST) R.string.fix_with_boost else R.string.fix_with)
         findViewById<TextView>(R.id.verdict).text = when {
             with == null -> getString(R.string.fix_page_only, seconds(without))
-            result.isBetter -> getString(R.string.speed_better, number(without / max(with, SHORTEST)))
-            else -> getString(R.string.speed_same)
+            result.isBetter -> getString(R.string.fix_better, number(without / max(with, SHORTEST)))
+            else -> getString(R.string.fix_same)
         }
         val longest = max(without, with ?: 0.0)
-        showTime(R.id.without, R.id.without_bar, getString(R.string.speed_without), without, longest)
+        showTime(R.id.without, R.id.without_bar, getString(R.string.fix_without), without, longest)
         showTime(R.id.with, R.id.with_bar, tried, with, longest)
         val previous = before?.pageWithout
         findViewById<TextView>(R.id.note).setTextOrHide(
             when {
                 previous != null -> getString(R.string.fix_before, seconds(previous), seconds(without))
-                with != null -> getString(R.string.speed_note, LOADS)
+                with != null -> getString(R.string.fix_note, LOADS)
                 else -> null
             },
         )
