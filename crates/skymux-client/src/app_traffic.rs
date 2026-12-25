@@ -3,6 +3,7 @@
 use crate::app_stream::AppStream;
 use crate::direct::DirectAccelerator;
 use crate::direct_sites::DirectSites;
+use crate::nearer::Nearer;
 use crate::pac::SIGN_IN_HOSTS;
 use crate::proxy::{HttpClient, OneRequest, PlainRequest, Route};
 use anyhow::{anyhow, Result};
@@ -42,6 +43,8 @@ pub struct AppTraffic {
     /// Hosts found to be on board after the relay could not reach them.
     learned: Mutex<HashSet<String>>,
     calls: Mutex<usize>,
+    /// Where the relay steps aside. `None` if everything it can carry has to go through it.
+    nearer: Option<Nearer>,
 }
 
 /// A call of an app. Until it is dropped, everything SkyMux carries leaves room for it.
@@ -64,6 +67,7 @@ impl AppTraffic {
             relay_down: AtomicBool::new(false),
             learned: Mutex::default(),
             calls: Mutex::default(),
+            nearer: Some(Nearer::default()),
         }
     }
 
@@ -79,8 +83,14 @@ impl AppTraffic {
         self
     }
 
-    /// Never connects directly by itself, only to the chosen sites. For computers, where a proxy
-    /// that quietly left the relay out would show sites an address that the person meant to hide.
+    /// Uses the relay for sites that are closer without it too, for someone who wants sites to see the
+    /// relay's address.
+    pub fn always_relay(mut self, always: bool) -> Self {
+        self.nearer = (!always).then(Nearer::default);
+        self
+    }
+
+    /// Doesn't replace a relay that is down. For computers, where someone should notice that.
     pub fn only_chosen_go_direct(mut self) -> Self {
         self.falls_back = false;
         self.relay_takes_any_port = true;
@@ -156,6 +166,22 @@ impl AppTraffic {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
         self.direct.network_changed();
+        if let Some(nearer) = &self.nearer {
+            nearer.network_changed();
+        }
+    }
+
+    /// Connects directly if that is quicker than any answer from the relay could be.
+    async fn dial_if_nearer(&self, pool: &CarrierPool, host: &str, port: u16) -> Option<TcpStream> {
+        let nearer = self.nearer.as_ref().filter(|_| port == RELAY_PORT)?;
+        let patience = nearer.patience(host, pool.round_trip()?)?;
+        match tokio::time::timeout(patience, self.direct.dial(host, port)).await {
+            Ok(Ok(site)) => Some(site),
+            _ => {
+                nearer.is_far(host);
+                None
+            }
+        }
     }
 
     fn goes_direct(&self, host: &str) -> bool {
@@ -185,6 +211,11 @@ impl Route for AppTraffic {
     async fn dial(self: &Arc<Self>, host: &str, port: u16) -> Result<AppConn> {
         if self.relay.is_some() && self.chosen.contains(host) {
             return Ok(AppConn::Chosen(self.direct.dial(host, port).await?));
+        }
+        if let Some(pool) = &self.relay {
+            if let Some(site) = self.dial_if_nearer(pool, host, port).await {
+                return Ok(AppConn::Direct(site));
+            }
         }
         if let Some(pool) = self.relay.as_ref().filter(|_| !self.falls_back) {
             return Ok(AppConn::Relayed(pool.dial(host, port).await?));

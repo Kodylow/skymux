@@ -16,6 +16,7 @@ pub mod lan_share;
 mod learning;
 pub mod mode;
 mod names;
+mod nearer;
 pub mod pac;
 mod pack_list;
 mod packages;
