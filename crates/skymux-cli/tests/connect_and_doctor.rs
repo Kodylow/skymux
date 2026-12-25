@@ -90,12 +90,15 @@ fn start_relay(home: &Home) -> (Running, String) {
 
 /// Starts `skymux connect` on free ports and waits until it says it is on.
 fn connect(home: &Home, args: &[&str]) -> (Running, String) {
-    let [socks, http, control] = std::array::from_fn(|_| free_addr());
-    let mut child = home
-        .skymux(&["connect"])
-        .args(args)
-        .args(["--socks-listen", &socks, "--http-listen", &http])
-        .args(["--control-listen", &control])
+    let ports = std::array::from_fn(|_| free_addr());
+    connect_on(home.skymux(&["connect"]).args(args), &ports)
+}
+
+fn connect_on(connect: &mut Command, ports: &[String; 3]) -> (Running, String) {
+    let [socks, http, control] = ports;
+    let mut child = connect
+        .args(["--socks-listen", socks, "--http-listen", http])
+        .args(["--control-listen", control])
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
@@ -115,7 +118,7 @@ fn connect(home: &Home, args: &[&str]) -> (Running, String) {
     // Keep draining, so that the child never writes to a closed pipe.
     std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
 
-    let mut status = TcpStream::connect(&control).unwrap();
+    let mut status = TcpStream::connect(control).unwrap();
     write!(status, "GET /status HTTP/1.1\r\nHost: {control}\r\n\r\n").unwrap();
     let mut answer = String::new();
     let _ = status.read_to_string(&mut answer);
@@ -211,4 +214,31 @@ fn doctor_reports_the_relay_and_token_as_json() {
         // The exit code follows the report, whatever this machine's network is like.
         assert_eq!(out.status.success(), report["ok"] == true);
     }
+}
+
+/// Macs start programs with a limit of 256 open files.
+#[cfg(unix)]
+#[test]
+fn a_low_limit_on_open_files_does_not_stop_the_dashboard() {
+    let home = Home::new("open-files");
+    let ports = std::array::from_fn(|_| free_addr());
+    let mut limited = Command::new("sh");
+    limited
+        .args(["-c", "ulimit -Sn 64 && exec \"$0\" connect --direct \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_skymux"))
+        .env_clear()
+        .env("HOME", &home.0);
+    let (_running, _) = connect_on(&mut limited, &ports);
+    let [_, http, control] = &ports;
+
+    let _apps: Vec<_> = (0..100)
+        .map(|_| TcpStream::connect(http).unwrap())
+        .collect();
+    let mut dashboard = TcpStream::connect(control).unwrap();
+    let wait = Some(Duration::from_secs(5));
+    dashboard.set_read_timeout(wait).unwrap();
+    write!(dashboard, "GET /health HTTP/1.1\r\nHost: {control}\r\n\r\n").unwrap();
+    let mut answer = [0; 12];
+    dashboard.read_exact(&mut answer).expect("no answer");
+    assert_eq!(&answer, b"HTTP/1.1 200");
 }

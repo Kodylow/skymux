@@ -4,6 +4,7 @@ use skymux_proto::express::{piece_id, write_bar, write_known_piece, write_new_pi
 use skymux_proto::express::{ExpressRequest, MAX_KNOWN_PIECES};
 use std::collections::HashMap;
 use std::io::Write;
+use zstd::zstd_safe::CParameter;
 
 /// Marks where the client's bar goes. Comments in the page itself are removed.
 pub(super) const BAR_MARK: &str = "<!--skymux-bar-->";
@@ -76,13 +77,34 @@ fn cut(text: &[u8]) -> usize {
 
 /// Text that compresses well costs the relay little and saves satellite time.
 const ZSTD_LEVEL: i32 = 12;
+/// How far back the compressor looks for repeats: 2 MB. The client needs as much to unpack.
+const WINDOW_LOG: u32 = 21;
+/// Size of the compressor's table of places to look at, which takes 5 bytes for each of its 2^19.
+/// On its own the level takes 40 MB for it, and every page holds that until its last picture has
+/// gone out, which on a stalled link takes minutes.
+const HASH_LOG: u32 = 19;
 
 /// Compresses the document as one stream, handing over whatever is ready at each flush.
 pub(super) struct Compressor(zstd::stream::write::Encoder<'static, Vec<u8>>);
 
 impl Compressor {
     pub(super) fn new() -> std::io::Result<Self> {
-        zstd::stream::write::Encoder::new(Vec::new(), ZSTD_LEVEL).map(Self)
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), ZSTD_LEVEL)?;
+        encoder.set_parameter(CParameter::WindowLog(WINDOW_LOG))?;
+        encoder.set_parameter(CParameter::HashLog(HASH_LOG))?;
+        Ok(Self(encoder))
+    }
+
+    /// For pages that repeat each other over a long distance. The tables take 2 MB, because this one
+    /// lives for as long as someone reads.
+    pub(super) fn for_many() -> std::io::Result<Self> {
+        let mut out = zstd::stream::write::Encoder::new(Vec::new(), ZSTD_LEVEL)?;
+        out.set_parameter(CParameter::WindowLog(22))?;
+        out.set_parameter(CParameter::HashLog(17))?;
+        out.set_parameter(CParameter::ChainLog(18))?;
+        out.set_parameter(CParameter::EnableLongDistanceMatching(true))?;
+        out.set_parameter(CParameter::LdmHashLog(17))?;
+        Ok(Self(out))
     }
 
     pub(super) fn add(&mut self, content: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -109,6 +131,7 @@ mod tests {
             user_agent: String::new(),
             accept_language: String::new(),
             is_for_later: false,
+            ahead: Vec::new(),
             known,
             picture_key: None,
             wanted_picture: None,
@@ -151,9 +174,55 @@ mod tests {
                 }
                 Piece::Known(place) => whole.extend_from_slice(&had[place]),
                 Piece::Bar => whole.extend_from_slice(BAR_MARK.as_bytes()),
+                Piece::EndOf(_) => unreachable!("one page"),
             }
         }
         assert!(whole == new.as_bytes());
         assert!(sent < 4 * MAX_PIECE, "sent {sent} of {} bytes", new.len());
+    }
+
+    #[test]
+    fn what_many_pages_share_goes_out_once() {
+        let mut seed = 1u64;
+        let mut noise = |len: usize| -> Vec<u8> {
+            let mut next = || {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                (seed >> 56) as u8
+            };
+            std::iter::repeat_with(&mut next).take(len).collect()
+        };
+        let layout = noise(250_000);
+        let mut out = Compressor::for_many().unwrap();
+        let mut sizes = Vec::new();
+        for _ in 0..12 {
+            let page = [&layout[..], &noise(8_000)].concat();
+            sizes.push(out.add(&page).unwrap().len());
+        }
+        assert!(sizes[1..].iter().all(|n| *n < 10_000), "{sizes:?}");
+    }
+
+    /// Every page that waits for a slow reader holds its compressor, and a relay with 1 GB has room
+    /// for `MAX_PAGES` of them. Other tests share this process, so the limit is far above what 16
+    /// take and far below what they took with the level's own settings, which was 680 MB.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn waiting_pages_leave_the_relay_its_memory() {
+        let resident_mb = || {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let line = status.lines().find_map(|l| l.strip_prefix("VmRSS:"));
+            let kb = line.unwrap().trim().trim_end_matches(" kB");
+            kb.parse::<usize>().unwrap() / 1024
+        };
+        let before = resident_mb();
+        let waiting: Vec<_> = (0..16)
+            .map(|_| {
+                let mut page = Compressor::new().unwrap();
+                page.add(b"<p>The text, with pictures to come.</p>")
+                    .unwrap();
+                page
+            })
+            .collect();
+        let taken = resident_mb().saturating_sub(before);
+        assert!(taken < 250, "{} pages take {taken} MB", waiting.len());
     }
 }

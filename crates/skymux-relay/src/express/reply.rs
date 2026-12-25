@@ -15,6 +15,20 @@ pub(crate) trait Answer: Send {
     fn write(&mut self, bytes: Bytes) -> impl Future<Output = Result<()>> + Send;
 }
 
+impl<A: Answer> Answer for &mut A {
+    async fn ready(&mut self) {
+        (**self).ready().await;
+    }
+
+    async fn nearly_sent(&mut self, left: usize) {
+        (**self).nearly_sent(left).await;
+    }
+
+    async fn write(&mut self, bytes: Bytes) -> Result<()> {
+        (**self).write(bytes).await
+    }
+}
+
 impl Answer for &SendHalf {
     async fn ready(&mut self) {
         SendHalf::ready(self).await;

@@ -56,6 +56,10 @@ const EARLY_PATIENCE: Duration = Duration::from_millis(50);
 const ADDRESS_STAGGER: Duration = Duration::from_millis(300);
 /// Head start for an address that worked last time, and the spacing of repeat SYNs.
 const REPEAT_STAGGER: Duration = Duration::from_secs(2);
+/// Carriers that lose their link together dial together. Each repeats its first SYN at another moment
+/// from here on, so that one of them reaches the relay soon after the link is back.
+const FIRST_REPEAT: Duration = Duration::from_secs(1);
+const TURNS: u32 = 8;
 const MAX_ADDRESSES: usize = 4;
 const MAX_TCP_ATTEMPTS: usize = 6;
 
@@ -332,6 +336,7 @@ impl CarrierPool {
             }
         };
         let through = device_network.as_ref();
+        let first_repeat = first_repeat(self.dials.fetch_add(1, Ordering::Relaxed));
         let connect = |addr: SocketAddr| async move {
             // Each attempt keeps its own start, because a repeat says nothing about the first.
             let started = Instant::now();
@@ -344,7 +349,7 @@ impl CarrierPool {
         };
         let looked_up = async {
             let (found, proven) = self.look_up(target, addrs, through).await?;
-            let race = race_connect(&found, proven, connect);
+            let race = race_connect(&found, proven, first_repeat, connect);
             tokio::time::timeout(TCP_TIMEOUT, race)
                 .await
                 .map_err(|_| anyhow!("relay connect timed out"))?
@@ -356,7 +361,7 @@ impl CarrierPool {
             } => {
                 let last_good = [last_good];
                 let remembered = async {
-                    let race = race_connect(&last_good, true, connect);
+                    let race = race_connect(&last_good, true, first_repeat, connect);
                     tokio::time::timeout(TCP_TIMEOUT, race)
                         .await
                         .map_err(|_| anyhow!("relay connect timed out"))?
@@ -500,12 +505,18 @@ fn interleave_families(found: impl Iterator<Item = SocketAddr>) -> Vec<SocketAdd
     out
 }
 
+/// When the `dial`th dial repeats its first SYN.
+fn first_repeat(dial: u32) -> Duration {
+    FIRST_REPEAT + REPEAT_STAGGER * (dial % TURNS) / TURNS
+}
+
 /// Start a connection attempt per address, staggered, and return the first to succeed.
-/// Once every address has been tried, repeat attempts join the ones still pending, so a
-/// SYN lost during a handoff is resent within `REPEAT_STAGGER`.
+/// Once every address has been tried, repeat attempts join the ones still pending: the first after
+/// `first_repeat`, and then one each `REPEAT_STAGGER`, so a SYN lost during a handoff is soon resent.
 async fn race_connect<T, E, F, Fut>(
     addrs: &[SocketAddr],
     proven: bool,
+    first_repeat: Duration,
     connect: F,
 ) -> std::result::Result<T, E>
 where
@@ -521,6 +532,8 @@ where
         }
         let stagger = if started < addrs.len() && !(proven && started == 1) {
             ADDRESS_STAGGER
+        } else if started == addrs.len() {
+            first_repeat
         } else {
             REPEAT_STAGGER
         };
@@ -586,7 +599,7 @@ mod tests {
     async fn black_holed_first_address_costs_one_stagger() {
         let addrs = ["[2001:db8::1]:1", "192.0.2.1:1"].map(addr);
         let t0 = Instant::now();
-        let won = race_connect(&addrs, false, |a| async move {
+        let won = race_connect(&addrs, false, FIRST_REPEAT, |a| async move {
             if a.is_ipv6() {
                 std::future::pending::<()>().await;
             }
@@ -602,7 +615,7 @@ mod tests {
     async fn lost_syn_is_repeated_before_the_dial_times_out() {
         let tries = AtomicUsize::new(0);
         let t0 = Instant::now();
-        let won = race_connect(&[addr("192.0.2.1:1")], true, |a| {
+        let won = race_connect(&[addr("192.0.2.1:1")], true, FIRST_REPEAT, |a| {
             let nth = tries.fetch_add(1, Ordering::Relaxed);
             async move {
                 if nth == 0 {
@@ -613,14 +626,24 @@ mod tests {
         })
         .await;
         assert!(won.is_ok());
-        assert_eq!(t0.elapsed(), REPEAT_STAGGER);
+        assert_eq!(t0.elapsed(), FIRST_REPEAT);
+    }
+
+    #[test]
+    fn carriers_that_dial_together_repeat_evenly_spread() {
+        let repeats: Vec<_> = (0..=TURNS).map(first_repeat).collect();
+        let between = |pair: &[Duration]| pair[1].checked_sub(pair[0]);
+        let spacing = Some(REPEAT_STAGGER / TURNS);
+        let once_around = &repeats[..TURNS as usize];
+        assert!(once_around.windows(2).all(|pair| between(pair) == spacing));
+        assert_eq!(repeats[TURNS as usize], FIRST_REPEAT);
     }
 
     #[tokio::test(start_paused = true)]
     async fn refused_everywhere_fails_without_waiting() {
         let addrs = ["[2001:db8::1]:1", "192.0.2.1:1"].map(addr);
         let t0 = Instant::now();
-        let res: std::io::Result<()> = race_connect(&addrs, false, |_| async {
+        let res: std::io::Result<()> = race_connect(&addrs, false, FIRST_REPEAT, |_| async {
             Err(Error::from(ErrorKind::ConnectionRefused))
         })
         .await;

@@ -23,6 +23,7 @@ use crate::calls::CallLink;
 use crate::carrier::Carrier;
 use crate::config::{ExtraNetwork, PoolConfig};
 use crate::metrics::{AbProbeRun, DiagnosticEvent};
+use crate::pages::PageCount;
 use crate::redaction::scrub_endpoint_identifiers;
 use crate::stream::StreamTable;
 
@@ -53,6 +54,7 @@ pub struct CarrierPool {
     pub(super) carriers: Arc<RwLock<HashMap<usize, Arc<Carrier>>>>,
     pub(super) rr: AtomicU64,
     pub(super) total_streams_opened: AtomicU64,
+    pub(super) pages: PageCount,
     pub(super) blackhole_evictions: Arc<AtomicU64>,
     pub(super) hedged_failovers: Arc<AtomicU64>,
     pub(super) edge_requests: AtomicU64,
@@ -87,6 +89,8 @@ pub struct CarrierPool {
     pub(super) carriers_changed: Notify,
     /// Bumped to cut reconnect waits short.
     pub(super) redial: watch::Sender<u64>,
+    /// How many dials began, so that those that begin together take turns.
+    pub(super) dials: AtomicU32,
     /// Bumped when the device changes network, to abandon dials bound to the old one.
     pub(super) network_epoch: watch::Sender<u64>,
     /// Wakes the watchdog ahead of its next heartbeat.

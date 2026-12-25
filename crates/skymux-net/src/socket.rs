@@ -74,6 +74,11 @@ pub fn tune_tcp_stream(stream: &TcpStream) -> SocketTuneReport {
         let _ = sock_ref.set_send_buffer_size(2 * 1024 * 1024);
     }
 
+    // While little is on the way, repeat it at a steady pace rather than wait twice as long each time,
+    // so that a small request arrives soon after the link was gone. Linux stops that after 6 repeats.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let _ = sock_ref.set_thin_linear_timeouts(true);
+
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;

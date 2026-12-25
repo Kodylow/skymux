@@ -40,11 +40,11 @@ internal object SpeedCheck : LongTask<SpeedCheck.State>(State.Ready) {
         data class Finished(val result: SpeedResult, val boosted: Boolean) : State
     }
 
-    private const val BOOST_ROUNDS = 3
+    const val BOOST_ROUNDS = 3
 
     // Without Boost, SkyMux keeps a spare connection to a site it has just used, so a second load
     // would look far quicker than a first visit really is.
-    private const val DIRECT_ROUNDS = 1
+    const val DIRECT_ROUNDS = 1
 
     fun start(boosted: Boolean) {
         if (state == State.Checking) return

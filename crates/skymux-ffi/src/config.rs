@@ -114,7 +114,7 @@ pub(crate) fn parse_extra_network(json: &str) -> anyhow::Result<ExtraNetwork> {
 }
 
 pub(crate) enum Route {
-    Direct(DirectAccelerator),
+    Direct(Arc<DirectAccelerator>),
     /// A relay reached over `ws://` or `wss://`, with a token.
     WebSocket(PoolConfig),
     /// A relay that both sides trust by certificate.
@@ -225,7 +225,7 @@ impl FfiConfig {
             // Until the app says that nothing speaks against it on this network.
             accel.use_public_names(false);
             return Ok(StartPlan {
-                route: Route::Direct(accel),
+                route: Route::Direct(Arc::new(accel)),
                 listen,
             });
         }

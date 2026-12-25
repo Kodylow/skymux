@@ -36,11 +36,12 @@ import dev.skymux.state.HomeInputs
 import dev.skymux.state.HomeState
 import dev.skymux.state.HomeStateTracker
 import dev.skymux.state.Internet
-import dev.skymux.state.LastTrip
 import dev.skymux.state.PageCheck
 import dev.skymux.state.Pages
 import dev.skymux.state.SavedPages
 import dev.skymux.state.SetupLink
+import dev.skymux.state.TripStore
+import dev.skymux.state.TripWords
 import dev.skymux.state.isSkyMuxServer
 import dev.skymux.state.savedServerName
 
@@ -88,11 +89,13 @@ class MainActivity : Page() {
         boostSwitch.setOnCheckedChangeListener { _, on -> if (!rendering) setBoost(on) }
         onTap(R.id.settings) { open(SettingsActivity::class.java) }
         onTap(R.id.boost_row) { open(BoostActivity::class.java) }
+        onTap(R.id.flight_day_row) { open(FlightDayActivity::class.java) }
         onTap(R.id.fix_row) { open(FixActivity::class.java) }
         onTap(R.id.speed_row) { open(SpeedCheckActivity::class.java) }
         onTap(R.id.record_row) { open(RecordActivity::class.java) }
         onTap(R.id.express_row) { open(SavedPagesActivity::class.java) }
         onTap(R.id.browse_row) { open(BrowserActivity::class.java) }
+        onTap(R.id.last_trip) { open(TripActivity::class.java) }
         onTap(R.id.details_row) { open(DetailsActivity::class.java) }
         onTap(R.id.crash_report) { open(ReportActivity::class.java) }
         onTap(R.id.crash_dismiss) {
@@ -125,6 +128,7 @@ class MainActivity : Page() {
         super.onStart()
         visible = true
         hasSavedPages = SavedPages.hasAny(this)
+        if (hasSavedPages) SavedPages.load(this) // Also removes the kept ones that are too old.
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(internet)
         if (prefs.shakeToReport) shake.start()
         showCrash()
@@ -217,7 +221,7 @@ class MainActivity : Page() {
             SystemClock.elapsedRealtime(),
             HomeInputs(
                 service = service,
-                internet = currentInternet(),
+                internet = Internet.now(getSystemService(ConnectivityManager::class.java)),
                 boost = boost,
                 engine = engine,
                 pages = checkPages(service, boostAnswers = boost && (engine?.healthy ?: 0) > 0),
@@ -243,7 +247,7 @@ class MainActivity : Page() {
         findViewById<TextView>(R.id.state_title).setTextOrHide(getString(state.title))
         findViewById<TextView>(R.id.state_text).setTextOrHide(getString(state.text))
         findViewById<TextView>(R.id.last_trip).setTextOrHide(
-            if (state == HomeState.OFF) LastTrip(this).summary() else null,
+            if (state == HomeState.OFF) TripStore(this).last()?.let { TripWords(this, it).line } else null,
         )
         findViewById<ImageView>(R.id.state_icon).apply {
             show(state.icon != 0)
@@ -340,17 +344,6 @@ class MainActivity : Page() {
         // SkyMux's own traffic skips the VPN, so this changes when the Wi-Fi does.
         val network = getSystemService(ConnectivityManager::class.java).activeNetwork
         return pageCheck.update(SystemClock.elapsedRealtime(), network)
-    }
-
-    private fun currentInternet(): Internet {
-        val cm = getSystemService(ConnectivityManager::class.java)
-        // SkyMux's own traffic skips the VPN, so this is the Wi-Fi underneath it.
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-        return when {
-            caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> Internet.NONE
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) -> Internet.NEEDS_SIGN_IN
-            else -> Internet.WORKING
-        }
     }
 
     private fun showPlace() {

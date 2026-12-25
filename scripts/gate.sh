@@ -4,7 +4,8 @@
 #   scripts/gate.sh            everything, on the dev build. Run it before opening a pull request.
 #   scripts/gate.sh --fast     while editing: lints, then tests only for the crates that differ from
 #                              the base branch and the crates that depend on them.
-#   scripts/gate.sh --tests    everything but the lints. ci.yml runs those in a job of their own.
+#   scripts/gate.sh --part <name>  one part of the tests: device, tools or rest. ci.yml runs each on a
+#                              machine of its own, beside the lints.
 #   scripts/gate.sh --release  everything, with the C interface and security checks run on the
 #                              release build. Run it before publishing.
 #
@@ -14,7 +15,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 mode="${1:-}"
 case "$mode" in
-  "" | --fast | --tests | --release) ;;
+  "" | --fast | --release) part="" ;;
+  --part) part="${2:-}" ;;
   -h | --help) awk 'NR > 1 { if (!sub(/^# ?/, "")) exit; print }' "$0"; exit 0 ;;
   *) echo "gate: unknown option $mode (try --help)" >&2; exit 2 ;;
 esac
@@ -57,11 +59,31 @@ changed_files() {
   git ls-files --others --exclude-standard
 }
 
+# Crates in each part, chosen so that all three take about as long to compile. A new crate is in
+# "rest" until someone moves it.
+device="crates/skymux-client"
+tools="crates/skymux-cli crates/skymux-eval crates/skymux-ffi crates/skymux-net" # Also builds what the C interface and the security checks need.
+crates="$(ls -d crates/*)"
+case "$part" in
+  "") ;;
+  device) crates="$(printf '%s\n' $device)" ;;
+  tools) crates="$(printf '%s\n' $tools)" ;;
+  rest) crates="$(printf '%s\n' $device $tools | grep -vxFf - <(echo "$crates"))" ;;
+  *) echo "gate: unknown part $part" >&2; exit 2 ;;
+esac
+packages=(--workspace)
+if [[ -n "$part" ]]; then
+  packages=()
+  for dir in $crates; do
+    packages+=(-p "$(sed -n 's/^name = "\(.*\)"/\1/p' "$dir/Cargo.toml" | head -1)")
+  done
+fi
+
 # Everything the checks run: test programs, the CLI and the C library. One command for all three,
 # because a plain `cargo build` leaves out the features tests turn on in dependencies and compiles
 # them, and the whole workspace, a second time.
 build_all() {
-  "${cargo[@]}" build --locked --workspace --lib --bins --tests "$@"
+  "${cargo[@]}" build --locked "${packages[@]}" --lib --bins --tests "$@"
 }
 
 # Crate directories whose tests a change can affect, one per line. Fails rather than list too few.
@@ -110,6 +132,12 @@ c_interface() {
     "$out/skymux-dev" ffi-check --harness "$out/skymux_test_ffi"
 }
 
+# Fails if a request does. How long they take isn't checked: machines in CI are too busy for that.
+satellite_link() {
+  ./target/debug/skymux-dev eval-geo --out "$logs/geo.json" &&
+    jq -e '[.[] | objects | select(has("ok")) | .ok | split("/")] | length > 0 and all(.[0] == .[1])' "$logs/geo.json"
+}
+
 finish() {
   echo "All checks passed in $((SECONDS - started))s."
   exit 0
@@ -136,13 +164,20 @@ if [[ "$mode" == --fast ]]; then
   finish
 fi
 
-if [[ "$mode" != --tests ]]; then
+if [[ -z "$part" ]]; then
   step "Format" cargo fmt --all --check
   step "Clippy" "${cargo[@]}" clippy --locked --workspace --all-targets -- -D warnings
 fi
 step "Build" build_all
-step "Tests" test_crates "$(ls -d crates/*)"
-step "Tests in documentation" "${cargo[@]}" test --locked --workspace --doc
+if [[ "$part" == tools ]]; then
+  # Mostly waits, so the tests run meanwhile.
+  satellite_link >"$logs/satellite" 2>&1 &
+  link=$!
+fi
+step "Tests" test_crates "$crates"
+[[ "$part" != tools ]] || step "Requests over a satellite link" eval 'wait "$link" || { cat "$logs/satellite"; false; }'
+step "Tests in documentation" "${cargo[@]}" test --locked "${packages[@]}" --doc
+[[ -z "$part" || "$part" == tools ]] || finish
 profile=debug
 if [[ "$mode" == --release ]]; then
   profile=release

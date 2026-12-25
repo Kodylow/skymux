@@ -41,6 +41,8 @@ pub struct PoolMetrics {
     /// Streams the destination has not answered yet.
     pub unanswered_streams: usize,
     pub total_streams_opened: u64,
+    /// About how many pages and app screens were opened. See [`crate::PageCount`].
+    pub pages_opened: u64,
     pub blackhole_evictions: u64,
     pub hedged_failovers: u64,
     pub edge_requests: u64,

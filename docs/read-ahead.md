@@ -42,7 +42,7 @@ On a slow connection, where a round trip takes 200 ms or more, the extension als
 
 ## Open a page in Express
 
-With Boost on, the extension has a button that opens the page you are on [in Express](how-it-works.md#express-pages): the relay loads it on the ground and sends one small copy. **The relay can read that page**, so it is never done for you, and don't use it for private links. The button is there while SkyMux goes through a relay.
+With Boost on, the extension has a button that opens the page you are on [in Express](how-it-works.md#express-pages): the relay loads it on the ground and sends one small copy. **The relay can read that page** and up to 12 that it links to, which it [loads while you read](how-it-works.md#load-the-next-pages-while-you-read). So it is never done for you, and don't use it for private links. The button is there while SkyMux goes through a relay.
 
 ## Videos wait for you
 

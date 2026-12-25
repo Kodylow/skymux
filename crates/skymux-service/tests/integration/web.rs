@@ -23,7 +23,7 @@ async fn start() -> SocketAddr {
     let relay = run_ws_relay(
         cfg,
         OPERATOR_TOKEN.to_string(),
-        Service::from_env(OPERATOR_TOKEN),
+        Service::from_env(OPERATOR_TOKEN, false),
     );
     tokio::spawn(async move { relay.await.unwrap() });
     while TcpStream::connect(addr).await.is_err() {
@@ -75,7 +75,7 @@ async fn unknown_addresses_are_not_found_for_people_and_programs() {
 async fn public_pages_are_compressed_and_cached_but_payment_answers_are_not() {
     let addr = start().await;
     let browser = "Accept: text/html\r\nAccept-Encoding: gzip, br\r\n";
-    for path in ["/", "/pricing"] {
+    for path in ["/", "/race", "/pricing"] {
         let (plain_head, plain) =
             send(addr, &format!("GET {path}"), "Accept: text/html\r\n", "").await;
         let (head, packed) = send(addr, &format!("GET {path}"), browser, "").await;

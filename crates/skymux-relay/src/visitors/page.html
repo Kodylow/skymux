@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>{title}</title>
+<style>
+:root{color-scheme:light dark;--bg:#faf6eb;--field:#fffdf7;--ink:#102742;--muted:#3d4e66;--edge:#647187;--main:#ef5429}
+@media(prefers-color-scheme:dark){:root{--bg:#102742;--field:#102742;--ink:#faf6eb;--muted:#c9d8e6;--edge:#8499b3}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:34rem;padding:max(2rem,10vh) 1.25rem 2rem;font:1.0625rem/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+h1{margin:0 0 .5rem;font-size:1.75rem;line-height:1.2;overflow-wrap:anywhere}
+p{margin:0 0 1.5rem;color:var(--muted)}
+a{color:inherit}
+label{display:block;margin-bottom:.5rem;font-weight:600}
+input,button,.button{display:block;width:100%;min-height:3rem;padding:.7rem 1rem;border-radius:.75rem;font:inherit}
+input{border:1px solid var(--edge);background:var(--field);color:var(--ink)}
+button,.button{margin:.75rem 0 1.5rem;border:0;background:var(--main);color:#08192c;font-weight:600;text-align:center;text-decoration:none}
+.button{background:none;border:1px solid var(--edge);color:var(--ink)}
+:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+</style>
+<h1>{title}</h1>
+<p>{message}</p>
+{action}<form action="{home}">
+<label for="url">Web address or search</label>
+<input id="url" name="url" value="{typed}" autocapitalize="none" autocomplete="off" spellcheck="false" enterkeyhint="go" required{focus}>
+<button>{button}</button>
+</form>
+<p>Our server loads the page and sends you a small copy, so it can read that page and what you search for. Don’t type passwords here or open anything private.</p>
+<p>To speed up all your browsing, <a href="/">get SkyMux</a>.</p>
+</html>

@@ -1,8 +1,8 @@
 name: CI
 
-# Covers the same ground as scripts/gate.sh, split into two jobs. It runs on every pull request with
-# no path filter, because the tests and security checks also read the Android, iOS and deploy files.
-# Both jobs stop early when scripts/ci-needed.sh finds nothing to test.
+# Covers the same ground as scripts/gate.sh, on four machines. It runs on every pull request with no
+# path filter, because the tests and security checks also read the Android, iOS and deploy files.
+# Every job stops early when scripts/ci-needed.sh finds nothing to test.
 on:
   push:
     branches: [main]
@@ -72,9 +72,14 @@ jobs:
         run: cargo deny --locked --all-features check
 
   test:
-    name: Tests, C interface and security checks
+    name: Tests (${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false # Each part finds other faults.
+      matrix:
+        # scripts/gate.sh says what is in each. The C interface and security checks are in "tools".
+        part: [device, tools, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,14 +95,6 @@ jobs:
       - uses: ./.github/actions/rust
         if: steps.needed.outputs.answer == 'yes'
         with:
-          cache-key: test
-      - run: ./scripts/gate.sh --tests
+          cache-key: test-${{ matrix.part }}
+      - run: ./scripts/gate.sh --part ${{ matrix.part }}
         if: steps.needed.outputs.answer == 'yes'
-      # eval-geo exits 0 even when requests fail, so check its counts. Timings aren't checked:
-      # shared runners are too noisy.
-      - name: Every request succeeds over a simulated satellite link
-        if: steps.needed.outputs.answer == 'yes'
-        run: |
-          ./target/debug/skymux-dev eval-geo --out "$RUNNER_TEMP/geo.json"
-          jq -e '[.[] | objects | select(has("ok")) | .ok | split("/")] | length > 0 and all(.[0] == .[1])' \
-            "$RUNNER_TEMP/geo.json"

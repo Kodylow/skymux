@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use tracing::warn;
 
 const LANDING_HTML: &str = include_str!("../landing.html");
+const RACE_HTML: &str = include_str!("../race.html");
 const PRICING_HTML: &str = include_str!("assets/pricing.html");
 const CHECKOUT_SUCCESS_HTML: &str = include_str!("assets/checkout_success.html");
 const PRIVACY_HTML: &str = include_str!("assets/privacy.html");
@@ -21,6 +22,7 @@ pub fn is_billing_path(path: &str) -> bool {
     matches!(
         path,
         "/landing"
+            | "/race"
             | "/pricing"
             | "/privacy"
             | "/checkout/success"
@@ -46,6 +48,7 @@ pub async fn handle_billing_request(
 ) -> (&'static str, &'static str, Vec<u8>) {
     match (method, path) {
         ("HEAD", "/landing")
+        | ("HEAD", "/race")
         | ("HEAD", "/pricing")
         | ("HEAD", "/checkout/cancel")
         | ("HEAD", "/checkout/success") => ("200 OK", "text/html; charset=utf-8", Vec::new()),
@@ -53,6 +56,11 @@ pub async fn handle_billing_request(
             "200 OK",
             "text/html; charset=utf-8",
             with_contact(LANDING_HTML, support_email().as_deref()),
+        ),
+        ("GET", "/race") => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            with_contact(RACE_HTML, support_email().as_deref()),
         ),
         ("GET" | "HEAD", "/privacy") => match support_email() {
             Some(_) if method == "HEAD" => ("200 OK", "text/html; charset=utf-8", Vec::new()),
@@ -520,7 +528,7 @@ mod tests {
         assert!(policy.contains("mailto:help@skymux.example"));
         assert!(!policy.contains("{{") && !policy.contains("[DATE]"));
 
-        for page in [LANDING_HTML, PRICING_HTML] {
+        for page in [LANDING_HTML, RACE_HTML, PRICING_HTML] {
             let linked =
                 String::from_utf8(with_contact(page, Some("help@skymux.example"))).unwrap();
             assert!(linked.contains("href=\"/privacy\""));

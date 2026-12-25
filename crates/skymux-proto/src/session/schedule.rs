@@ -1,18 +1,16 @@
 //! Which piece goes out next on a carrier.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::time::Duration;
 
-use smallvec::SmallVec;
-use tokio::sync::Notify;
 use tokio::time::Instant;
 
+use super::behind::{turn, Behind, Turn};
 use super::lane::{Lane, Sent, MIN_PIECE};
 use super::lanes::Lanes;
 use super::link::{Link, FIRST_WINDOW, START_PIECE};
 use super::networks::{other, Choice, Networks, View};
-use crate::flow::ByteQueue;
+use super::out_stream::{Kind, LaneSet, OutStream, BACKGROUND, LEVELS, PAGE_LEVELS};
 use crate::frame::{Frame, FrameType, Network, HEADER_LEN};
 use crate::slots::{Key, Slots};
 use crate::tuning::{Changes, Tuning};
@@ -23,12 +21,6 @@ const MIN_QUEUED: usize = 16 * 1024;
 pub(super) const MAX_QUEUED: usize = 256 * 1024;
 /// Pieces of padding that are enough to tell a slow link by, 42 KB in all.
 pub(super) const PROBE_PIECES: usize = 14;
-/// Streams that sent less than each of these go ahead of those that sent more.
-pub(super) const LEVELS: [u64; 4] = [5 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024];
-/// Levels that belong to pages rather than large transfers.
-pub(super) const PAGE_LEVELS: usize = 3;
-/// Where background streams wait, behind everything else.
-const BACKGROUND: usize = LEVELS.len() + 1;
 /// Background streams wait this many round trips after a page last did something, because the page
 /// may be about to ask for more.
 const HOLD_ROUNDS: u32 = 2;
@@ -46,9 +38,6 @@ const PAGE_PIECE: usize = 8 * 1024;
 /// Levels that hold the start of a reply, which is all of it for most replies.
 const START_LEVELS: usize = 2;
 
-/// Carriers that something was sent on, almost always one or two.
-type LaneSet = SmallVec<[u32; 4]>;
-
 pub(super) struct Item {
     pub(super) frame: Frame,
     /// The stream it is a part of. `None` for frames that matter even without one.
@@ -59,59 +48,6 @@ pub(super) struct Item {
     pub(super) eager: bool,
 }
 
-/// A request to open a stream, and the carriers it is on.
-pub(super) struct Opening {
-    pub(super) frame: Frame,
-    pub(super) lanes: LaneSet,
-}
-
-/// What a stream is for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
-    /// A page while it has sent little, and a large transfer after that.
-    Ordinary,
-    /// Always part of a page, however much it sends.
-    Page,
-    /// Nobody is waiting for it.
-    Background,
-}
-
-pub(super) struct OutStream {
-    pub(super) id: u32,
-    /// Bytes not sent yet.
-    pub(super) queue: ByteQueue,
-    pub(super) limit: u64,
-    /// Until it is acknowledged. No other frame of the stream may reach the other end before it.
-    /// Boxed because a stream needs it for its first round trip only.
-    pub(super) open: Option<Box<Opening>>,
-    pub(super) finished: bool,
-    /// Frames sent and not acknowledged.
-    pub(super) in_flight: usize,
-    pub(super) closed: bool,
-    /// Bytes sent since the stream was last quiet.
-    pub(super) recent: u64,
-    pub(super) kind: Kind,
-    pub(super) last_sent: Instant,
-    pub(super) scheduled: bool,
-    pub(super) changed: Arc<Notify>,
-}
-
-impl OutStream {
-    pub(super) fn has_work(&self) -> bool {
-        self.queue.len() > 0 || self.finished
-    }
-
-    pub(super) fn level(&self) -> usize {
-        let last = match self.kind {
-            Kind::Background => return BACKGROUND,
-            Kind::Page => PAGE_LEVELS - 1,
-            Kind::Ordinary => LEVELS.len(),
-        };
-        let level = LEVELS.iter().position(|limit| self.recent < *limit);
-        level.map_or(last, |level| level.min(last))
-    }
-}
-
 pub(super) struct State {
     pub(super) lanes: Lanes,
     pub(super) streams: Slots<OutStream>,
@@ -119,6 +55,7 @@ pub(super) struct State {
     pub(super) control: VecDeque<Frame>,
     /// Items that no open carrier holds any more.
     pub(super) lost: VecDeque<Key>,
+    pub(super) behind: Behind,
     /// Items waiting for their second carrier.
     pub(super) eager: VecDeque<Key>,
     /// Streams with something to send, by how much they sent lately.
@@ -277,6 +214,8 @@ impl State {
                 }
             }
         }
+        // Several carriers may be lost together, and the other end needs the oldest item first.
+        self.lost.make_contiguous().sort_unstable();
         gone.wake.notify_one();
         let reports = &mut self.networks.get_mut(gone.network).reports;
         reports.lose_lane(lane, &self.lanes, Instant::now());
@@ -496,6 +435,9 @@ impl State {
             if link.holds_back(now) && link.in_call() || self.yields(lane, now, level) {
                 return None;
             }
+            if let Some(id) = self.left_behind(lane, level < PAGE_LEVELS) {
+                return Some(id);
+            }
             let choice = self.view(here, now).choose(level >= PAGE_LEVELS, || {
                 let ahead = self.ready[..=level].iter().flatten();
                 let streams = ahead.filter_map(|key| self.streams.get(*key));
@@ -701,6 +643,34 @@ impl State {
                 })
             })
             .min()
+    }
+
+    /// Takes the oldest item from before the link was gone, for `lane` to repeat. If `urgent`, only
+    /// what a page waits for.
+    fn left_behind(&mut self, lane: u32, urgent: bool) -> Option<Key> {
+        if self.behind.is_outdated() {
+            let item = |id| {
+                self.items
+                    .get(id)
+                    .map(|i| (&i.lanes[..], self.is_urgent(i)))
+            };
+            self.behind = Behind::collect(&self.lanes, item);
+        }
+        for of_pages in [true, false].into_iter().take(if urgent { 1 } else { 2 }) {
+            while let Some(id) = self.behind.queue(of_pages).front().copied() {
+                let wanted = self.is_wanted(id);
+                let on = self.items.get(id).filter(|_| wanted).map(|i| &i.lanes[..]);
+                let turn = on.map_or(Turn::Nobody, |on| turn(&self.lanes, lane, on));
+                if matches!(turn, Turn::NewerCarrier) {
+                    break;
+                }
+                self.behind.queue(of_pages).pop_front();
+                if matches!(turn, Turn::ThisCarrier) {
+                    return Some(id);
+                }
+            }
+        }
+        None
     }
 
     /// The oldest item that is only on silent carriers.
