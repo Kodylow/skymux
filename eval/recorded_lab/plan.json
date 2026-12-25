@@ -28,8 +28,8 @@
  "sites_each": 4,
  "systems": [
   "plain",
-  "skymux/far",
-  "skymux/aside"
+  "direct",
+  "skymux/ext"
  ],
  "workers": 2,
  "budget": 2400,
@@ -50,13 +50,13 @@
  "links": [
   {
    "files": [
-    "wifi-mobile-train"
+    "plane-geo"
    ],
    "mbps": [
-    8,
-    9999
+    0,
+    99
    ],
-   "n": 30
+   "n": 26
   },
   {
    "files": [
@@ -64,9 +64,9 @@
    ],
    "mbps": [
     0,
-    8
+    9999
    ],
-   "n": 10
+   "n": 16
   },
   {
    "files": [
@@ -80,14 +80,11 @@
   }
  ],
  "detour": {
-  "far": 25,
-  "aside": 25
+  "ext": 25
  },
  "env": {},
  "carriers": {},
  "exe": {},
- "args": {
-  "far": "--always-relay"
- },
- "from": 1
+ "args": {},
+ "from": 2
 }
