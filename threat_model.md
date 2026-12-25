@@ -433,6 +433,8 @@ the relay does what it would do:
 
 A website can make the relay ask other sites for up to 30 pictures and 32 stylesheets per page, as
 with every Express page. The limits bound how often.
+All pages together unpack 48 pictures at once, and one person's 16. Three people whose pictures arrive
+very slowly can hold all of them, and other people's pictures then come several seconds later.
 
 #### Answers
 
@@ -615,7 +617,8 @@ Unauthenticated callers share the relay's connection cap, but only get what conn
 free. When a new connection finds none left, the oldest one that has not signed in ends, whether it
 is silent or a visitor reading a page. A small machine takes at most one connection for each 128 KiB
 of its memory. At most 512 requests over 16 KiB are read or answered at once. The oldest one that is
-still arriving ends when another needs its place.
+still arriving ends when another needs its place. With pages for visitors turned on, someone can hold
+places with large requests for slow pages, and other requests over 16 KiB then fail.
 When a device disappears, its streams stay open for 15 minutes so that it can continue them. After the
 first minute the relay keeps at most 4,096 streams, or a quarter of the files it may open if that is
 less, and 256 MiB of their data, over all devices. A person gets at most a quarter of both. Everyone
@@ -629,13 +632,16 @@ Each session keeps at most about 64 MiB of unacknowledged data and the same numb
 carrier as while connected.
 The data of all sessions, uploads that a website does not take included, may use a quarter of the
 memory that the machine, container or service has, and at most 1 GiB. A person's downloads together
-may hold as much of it as is still free, and so may their uploads. So one person gets two thirds at
-most, and always 4 MiB of each, however much the others hold. Over that, their downloads wait, and
-the upload that holds the most ends. Everyone behind a sister relay's session counts as one person.
-One person also has at most 2,048 connections to websites, and as many as are still free of 32,768,
-or of one for each 128 KiB of a smaller machine, but always 128. The memory still runs out when
-several hundred people do this together. Everyone with the operator's token is exempt from the last,
-and counts by session.
+may hold as much of it as is still free, and so may their uploads. So one person gets three quarters
+at most, and always 4 MiB of each, however much the others hold. Over that, their downloads wait,
+and the upload that holds the most ends. Everyone behind a sister relay's session counts as one
+person. One person also has at most 2,048 connections to websites, and as many as are still free of
+32,768, or of one for each 128 KiB of a smaller machine, but always 128. The memory still runs out
+when several hundred people do this together. Everyone with the operator's token is exempt from the
+last, and counts by session. Someone with a pass moves 20 GB in 24 hours at full speed, over all of
+their devices, and 2 Mbps after that, because whoever runs the relay pays for traffic. The relay
+counts this in memory, so a restart starts a new day. Pages opened in Express are not counted, and
+have limits of their own.
 
 ## Known Gaps
 

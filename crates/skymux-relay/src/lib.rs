@@ -31,6 +31,7 @@ mod sealed;
 mod session;
 mod sisters;
 mod stream;
+mod traffic;
 mod trusted_proxy;
 mod visitors;
 #[cfg(target_os = "linux")]
