@@ -461,7 +461,8 @@ pub(crate) enum Cmd {
     /// Start a relay for your devices
     ///
     /// With a token, serves WebSockets over plain HTTP; put an HTTPS proxy or host in front.
-    /// With certificates, serves TLS itself. Either way it can't read your traffic.
+    /// With certificates, serves TLS itself. It can't read encrypted traffic, except pages opened in
+    /// Express.
     Relay(RelayArgs),
 
     /// Get a 6-digit code to connect a device

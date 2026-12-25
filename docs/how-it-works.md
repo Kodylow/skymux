@@ -79,7 +79,7 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 - Website encryption runs from your browser to the site. The relay passes the encrypted data along and does not decrypt it.
 - With relays in several places, the ones that are asked to reach a site see its name too. All of them share their keys, so run all of them yourself.
 - The relay does see each site's name and port, the timing and the amount of data. With default settings it does not log them.
-- By default it connects only to port 443 on public addresses. It refuses private networks, loopback and cloud metadata addresses. `--allow-all-ports` lifts the port limit, lets the relay remember site addresses for 60 seconds, and logs addresses. Use it only on a relay you run yourself.
+- By default it connects only to port 443 on public addresses. It refuses private networks, loopback and cloud metadata addresses. `--allow-all-ports` lifts the port limit, lets the relay remember site addresses for 60 seconds, and logs addresses. On other ports, such as 80, the relay can read what apps send without encryption. Use it only on a relay you run yourself.
 
 **Express pages are the exception**: pages you open or save that way, on a computer, or if you turn it on in the Android app, also [some that they link to](#load-the-next-pages-while-you-read) and, if you turn on packing, pages SkyMux picks by the rules you allow. See below.
 
