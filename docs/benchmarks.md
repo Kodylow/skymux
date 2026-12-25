@@ -298,7 +298,7 @@ $L score runs.jsonl --wrong
 
 ## Several relays
 
-With one far relay, SkyMux makes good connections slower. With [relays in several places](../deploy/README.md#several-places), it keeps up with a direct connection, and is faster to far websites.
+These were measured before SkyMux opened [sites closer than the relay](how-it-works.md#sites-closer-than-the-relay) directly, which changes the results for near websites. With one far relay, SkyMux made good connections slower. With [relays in several places](../deploy/README.md#several-places), it keeps up with a direct connection, and is faster to far websites.
 
 Seconds until a page of 75 files, 2.5 MB together, has finished loading in Chrome, on simulated links. Medians of 5 or 6 runs, first visit:
 

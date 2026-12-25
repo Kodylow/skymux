@@ -71,6 +71,7 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientLi
             accel_listen,
             control_listen: Some(shared(&args.control_listen)),
             direct_sites: args.without_relay.clone(),
+            always_relay: args.always_relay,
             saved_pages: saved::pages(),
             learning: saved::learning(),
             express_loader,
@@ -136,6 +137,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn sites_see_this_device_unless_it_always_uses_the_relay() {
+        assert!(!build(&[]).unwrap().0.always_relay);
+        assert!(build(&["--always-relay"]).unwrap().0.always_relay);
     }
 
     #[test]

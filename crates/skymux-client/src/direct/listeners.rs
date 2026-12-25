@@ -149,7 +149,7 @@ impl DirectAccelerator {
         }
     }
 
-    fn count_sent(&self, bytes: usize) {
+    pub(crate) fn count_sent(&self, bytes: usize) {
         self.bytes_tx.fetch_add(bytes as u64, Ordering::Relaxed);
         self.sent();
     }

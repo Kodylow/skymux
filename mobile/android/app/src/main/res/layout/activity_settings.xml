@@ -18,6 +18,22 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:title="@string/direct_sites" />
+
+        <dev.skymux.screens.RowView
+            android:id="@+id/always_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/always_boost"
+            android:summary="@string/always_boost_text">
+
+            <Switch
+                android:id="@+id/always_switch"
+                style="@style/SwitchSmall"
+                android:contentDescription="@string/always_boost"
+                android:saveEnabled="false"
+                android:textOff="@string/turn_off"
+                android:textOn="@string/turn_on" />
+        </dev.skymux.screens.RowView>
     </LinearLayout>
 
     <TextView

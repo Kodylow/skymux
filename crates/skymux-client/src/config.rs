@@ -50,6 +50,9 @@ pub struct ClientListenConfig {
     /// Sites that someone chose to open without the relay, with their subdomains. They see this
     /// device's own address.
     pub direct_sites: Vec<String>,
+    /// Use the relay for sites that are closer without it too. Otherwise those see this device's own
+    /// address, and the network can see their names.
+    pub always_relay: bool,
     /// Where pages saved for the flight are kept. `None` turns saving off.
     pub saved_pages: Option<SavedPages>,
     /// How SkyMux gets better by comparing settings, which takes a relay.
@@ -113,6 +116,7 @@ impl Default for ClientListenConfig {
             control_listen: Some("127.0.0.1:19840".to_string()),
             http_falls_back: false,
             direct_sites: Vec::new(),
+            always_relay: false,
             saved_pages: None,
             learning: LearningConfig::default(),
             express_loader: ExpressLoader::default(),

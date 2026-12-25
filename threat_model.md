@@ -177,6 +177,26 @@ The relay sees each destination host and port, when it was opened and how much w
 sent. With `--allow-edge-tls` and an Edge listener it also sees those requests in
 clear text. That mode is off by default.
 
+By default the client opens sites that are closer than the relay directly (`nearer.rs` and `race.rs` in
+the client), so SkyMux doesn't hide a device's address from sites or its destinations from the network.
+Someone who needs that uses `--always-relay`, or the same setting on Android. There, the fallback for a
+relay that is down still connects directly.
+
+- **What the network learns.** Nearness is found out by trying, so with a relay up to 150 ms away the
+  network sees the lookup of, and a connection to, nearly every site on port 443, and a site that then
+  goes through the relay may have seen the device's address in the connection that lost. That is what
+  both see without SkyMux. With `--always-relay` nothing is looked up or tried for this.
+- **What a network can do with it.** It can answer a lookup wrongly or accept connections itself, and so
+  draw any site to the direct way. Website encryption is untouched, so it can block or delay but not read
+  or change. If the site refuses, stays silent for a second or sends a TLS alert before it answers, the
+  connection moves to the relay. A forged certificate is turned down by the app, which shows its
+  warning. The client notices that the app hung up during the handshake and uses the relay next time.
+- **Nothing is sent twice that a site acts on.** Only the TLS greeting goes out both ways, or again
+  after a refusal. Early data and anything that isn't TLS goes one way.
+- **Private addresses.** `direct/destination.rs` applies, and is stricter here: a name that leads to a
+  private address is never opened directly by this path, so a network can't use it to point an app at
+  a device beside it.
+
 A client that was asked to use a second network joins it to the same session, so the relay learns
 the device's address on both, and that they belong together. The client ties those connections to
 that network and never uses it unasked. It counts what it carries and stops at the limit it was given.

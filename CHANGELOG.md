@@ -7,6 +7,18 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ## [Unreleased]
 
+### Changed
+
+- **Sites closer to you than the relay now open directly.** On ordinary Wi-Fi a relay in another region
+  could only make them slower. SkyMux tries both ways at once when you first open a site, so far sites
+  lose hardly any time. A connection that the Wi-Fi blocks moves to the relay. With a relay more than 150 ms
+  away, as on most satellite Wi-Fi, nothing changes.
+  **This shows more to others:** those sites see your own internet address instead of the relay's, and
+  the Wi-Fi's owner can see which sites you open, as without SkyMux. To send everything through the
+  relay, start with `skymux connect --always-relay` or turn on **Use Boost for nearby sites too** in
+  Android's settings. The Mac and iPhone apps have no such setting yet.
+  [How it works](docs/how-it-works.md#sites-closer-than-the-relay).
+
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and
