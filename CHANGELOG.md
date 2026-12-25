@@ -284,6 +284,8 @@ downloads are not faster there.
   apps stop reconnecting, and a paused download can continue.
 - If the relay loses its database connection, it recovers within seconds instead of about 16
   minutes, and `skymux connect` keeps trying instead of saying your pass was rejected.
+- When the database takes seconds for each answer, people with a pass still get in. The relay asks about
+  everyone who waits at once, instead of one after the other.
 - Express pages show their text within about 1.5 seconds when one of the site's stylesheets is slow
   or never answers, instead of after 5 to 15 seconds.
 - Pictures on an Express page no longer wait for ones that never load, and saved pages keep the
