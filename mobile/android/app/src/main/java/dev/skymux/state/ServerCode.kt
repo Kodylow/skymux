@@ -65,12 +65,15 @@ internal sealed interface ServerCode {
 }
 
 internal object PassCode {
-    // The same rule the server applies, so no code it would accept is turned away here.
-    private val FORMAT = Regex("SKYMUX-[0-9A-Z-]{9,57}")
-    private val SPACES = Regex("""\s+""")
+    private val FORMAT = Regex("SKYMUX([0-9A-F]{32})")
+    private val BETWEEN = Regex("""[\s-]+""")
 
-    /** The code in its stored form, or null when it can't be one. */
-    fun parse(raw: String): String? = raw.replace(SPACES, "").uppercase(Locale.US).takeIf(FORMAT::matches)
+    /** The code in its stored form, or null when it can't be one. No code has an O, so that is a 0. */
+    fun parse(raw: String): String? {
+        val code = raw.replace(BETWEEN, "").uppercase(Locale.US).replace('O', '0')
+        val digits = FORMAT.matchEntire(code)?.groupValues?.get(1) ?: return null
+        return "SKYMUX-" + digits.chunked(4).joinToString("-")
+    }
 }
 
 /** A `skymux://` link. Any web page can open one, so it only ever fills in a form. */

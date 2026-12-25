@@ -22,6 +22,10 @@ const PORT: u16 = 443;
 /// How long the outcome of a test counts.
 const KNOWN_FOR: Duration = Duration::from_secs(300);
 const MAX_KNOWN: usize = 1024;
+/// So many tests in a row that the relay won say that no site is near here, so new sites aren't
+/// tested for as long as an outcome counts. Each test makes a page wait a little, and tells a site
+/// this device's own address.
+const ENOUGH_LOST: u32 = 6;
 
 /// `host` as it is compared and remembered. Apps may write the same name in different ways.
 pub(crate) fn same_name(host: &str) -> String {
@@ -34,6 +38,23 @@ struct Known {
     place: u64,
     /// Whether each site is near, and until when that counts.
     sites: HashMap<String, (bool, Instant)>,
+    /// How many tests the relay won, until the first one that it lost.
+    lost: Lost,
+}
+
+#[derive(Clone, Copy)]
+enum Lost {
+    /// Some site is near, so others may be.
+    NotAll,
+    InARow(u32),
+    /// No new site is tested until then.
+    Enough(Instant),
+}
+
+impl Default for Lost {
+    fn default() -> Self {
+        Self::InARow(0)
+    }
 }
 
 /// What the tests on this network showed.
@@ -98,6 +119,13 @@ impl Nearer {
                 ..Known::default()
             };
         }
+        if let Lost::Enough(until) = known.lost {
+            if until <= Instant::now() {
+                known.lost = Lost::default();
+            } else if !known.sites.contains_key(&host) {
+                return None;
+            }
+        }
         let site = known.sites.get(&host);
         let was_near = site.and_then(|(near, until)| (*until > Instant::now()).then_some(*near));
         (was_near != Some(false)).then(|| Trial {
@@ -122,6 +150,12 @@ impl Nearer {
                 known.sites.clear();
             }
         }
+        known.lost = match known.lost {
+            _ if is_near => Lost::NotAll,
+            Lost::InARow(lost) if lost + 1 >= ENOUGH_LOST => Lost::Enough(now + KNOWN_FOR),
+            Lost::InARow(lost) => Lost::InARow(lost + 1),
+            other => other,
+        };
         let outcome = (is_near, now + KNOWN_FOR);
         known.sites.insert(trial.host.clone(), outcome);
     }
@@ -151,6 +185,31 @@ mod tests {
         assert!(nearer.look(0, "example.com").is_some());
     }
 
+    /// How many new sites are tested if the relay wins every time.
+    fn tested(nearer: &Nearer, name: &str) -> usize {
+        (0..100)
+            .filter_map(|n| nearer.look(0, &format!("{n}.{name}")))
+            .map(|trial| nearer.note(&trial, false))
+            .count()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_tested_for_a_while_where_no_site_is_near() {
+        let nearer = Nearer::new();
+        assert_eq!(tested(&nearer, "first"), ENOUGH_LOST as usize);
+        assert!(nearer.look(1, "example.com").is_some(), "another network");
+
+        let nearer = Nearer::new();
+        assert_eq!(tested(&nearer, "first"), ENOUGH_LOST as usize);
+        tokio::time::advance(KNOWN_FOR).await;
+        assert_eq!(tested(&nearer, "later"), ENOUGH_LOST as usize);
+
+        let nearer = Nearer::new();
+        let near = nearer.look(0, "near.example").unwrap();
+        nearer.note(&near, true);
+        assert_eq!(tested(&nearer, "far"), 100, "some sites are near here");
+    }
+
     #[test]
     fn another_network_or_relay_starts_over() {
         let nearer = Nearer::new();
@@ -168,6 +227,7 @@ mod tests {
     #[test]
     fn what_is_remembered_has_a_limit() {
         let nearer = Nearer::new();
+        nearer.note(&nearer.look(0, "near.example").unwrap(), true);
         for n in 0..=MAX_KNOWN {
             let trial = nearer.look(0, &format!("{n}.example")).unwrap();
             nearer.note(&trial, false);

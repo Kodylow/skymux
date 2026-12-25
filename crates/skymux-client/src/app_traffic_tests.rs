@@ -2,6 +2,7 @@ use super::*;
 use crate::proxy::express::LocalPages;
 use crate::proxy::http::handle_http;
 use skymux_core::PoolConfig;
+use skymux_relay::{run_ws_relay, NoApp, RelayConfig};
 use std::net::SocketAddr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket};
@@ -66,6 +67,103 @@ fn relay_at(address: SocketAddr) -> Arc<CarrierPool> {
         relay_addr_file: None,
     })
     .unwrap()
+}
+
+/// Stands in front of a relay, as a hosting service does: while the relay is away it still
+/// accepts connections, and closes them after a moment.
+async fn front_of(relay: SocketAddr, away: tokio::sync::watch::Receiver<bool>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut device, _)) = listener.accept().await {
+            let mut away = away.clone();
+            tokio::spawn(async move {
+                if *away.borrow() {
+                    return tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+                let mut relay = TcpStream::connect(relay).await.unwrap();
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut device, &mut relay) => {}
+                    _ = away.wait_for(|away| *away) => {}
+                }
+            });
+        }
+    });
+    address
+}
+
+#[tokio::test]
+async fn an_open_site_is_let_go_when_the_relay_goes_away() {
+    let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = relay.local_addr().unwrap();
+    drop(relay);
+    let config = RelayConfig {
+        listen_addr: relay_addr.to_string(),
+        egress_policy: EgressPolicy {
+            allow_loopback: true,
+            allow_private: false,
+            allowed_ports: None,
+        },
+        ..RelayConfig::default()
+    };
+    let token = TOKEN.to_string();
+    tokio::spawn(run_ws_relay(config, token, Arc::new(NoApp)));
+    let (go_away, away) = tokio::sync::watch::channel(false);
+    let pool = relay_at(front_of(relay_addr, away).await);
+    tokio::time::timeout(Duration::from_secs(5), pool.connected())
+        .await
+        .unwrap();
+
+    // A site that keeps connections and answers every request.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let site = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut app, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut request = [0; 1024];
+                while let Ok(1..) = app.read(&mut request).await {
+                    let _ = app.write_all(b"page").await;
+                }
+            });
+        }
+    });
+    let direct = Arc::new(DirectAccelerator::new().allow_loopback());
+    let traffic = Arc::new(AppTraffic::new(Some(pool.clone()), direct).relay_any_port());
+    let open = async || {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let app = TcpStream::connect(listener.local_addr().unwrap());
+        let (app, accepted) = tokio::join!(app, listener.accept());
+        tokio::spawn(
+            traffic
+                .clone()
+                .carry(accepted.unwrap().0, "127.0.0.1", site.port()),
+        );
+        app.unwrap()
+    };
+    let ask = async |app: &mut TcpStream| {
+        let mut page = [0; 4];
+        app.write_all(b"GET").await.unwrap();
+        app.read(&mut page).await.unwrap_or(0)
+    };
+    let (mut asking, mut quiet) = (open().await, open().await);
+    assert_eq!(ask(&mut asking).await, 4);
+    assert_eq!(ask(&mut quiet).await, 4);
+
+    go_away.send(true).unwrap();
+    let told = tokio::time::timeout(Duration::from_secs(10), ask(&mut asking)).await;
+    assert_eq!(told, Ok(0), "the app still waits for the relay");
+    assert_eq!(
+        ask(&mut open().await).await,
+        4,
+        "asking again goes directly"
+    );
+    // Nobody waits for this one, so it continues when the relay is back.
+    go_away.send(false).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), pool.connected())
+        .await
+        .unwrap();
+    let answered = tokio::time::timeout(Duration::from_secs(20), ask(&mut quiet)).await;
+    assert_eq!(answered, Ok(4));
 }
 
 #[tokio::test]

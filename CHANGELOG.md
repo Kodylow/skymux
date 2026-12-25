@@ -317,6 +317,9 @@ downloads are not faster there.
   doesn't need the lookup.
 - On computers, SkyMux notices by itself when you change network or wake the computer.
 - After a long sleep, the first page no longer fails and has to be loaded again.
+- **Sites you have open keep working when the relay goes down.** On Android they hung until the relay was
+  back, for up to 15 minutes, while new sites opened directly. Now a page that waits 10 seconds for a
+  relay that is gone is asked for again directly. Downloads still wait for the relay.
 - A site whose first address is down opens through its next one.
 - On Android, SkyMux now notices at once when the phone moves between Wi-Fi and mobile data. While it was
   on, Android told it only about its own VPN, so it had to find out from connections that stopped working.
@@ -324,6 +327,9 @@ downloads are not faster there.
   restarted, while it said "On with Boost".
 - **A lost name lookup costs a website 0.7 seconds instead of 5.** The relay asks again sooner.
 - One device whose name lookups get no answer can no longer hold up everyone else's on a relay.
+- `deploy/install.sh` adds the command `skymux` to the server, so `skymux pair` works there as the apps
+  say. When it can't get a certificate, it shows the whole error, and afterwards it says which port to
+  open if a device can't connect.
 - A relay ran out of connections at 32 devices, and its own website stopped answering. It now has
   room for about 2,000 devices. On Linux it raises its own limit on open files, and takes fewer devices
   where the system allows fewer than 32,768.
@@ -336,12 +342,15 @@ downloads are not faster there.
 - Turning on Boost, or changing networks, could now and then freeze everything that goes through the
   server until SkyMux was turned off and on. The app still said "On with Boost".
 - On some older websites, the first swipe or turn of the mouse wheel on an Express page did nothing.
+- The website says that SkyMux is free on the Mac too, tells you to install the app before you open it
+  with a new pass, and scrolls to messages such as "Checkout canceled" that were out of sight.
 - Express pages of sites whose style sheet loads Google Fonts before other style sheets could lose
   those other styles.
 - Without Boost, SkyMux took slow satellite Wi-Fi for fast on planes whose equipment answers in place
   of websites. It now goes by how long websites take, so the apps suggest Boost and Words first
   turns on.
 - Words first works from the first page after you turn SkyMux on.
+- The Android and Mac apps say what is wrong with a mistyped or incomplete pass code.
 - The app and the relay could keep a processor busy for up to 0.3 s when a connection went quiet in the
   middle of a transfer.
 

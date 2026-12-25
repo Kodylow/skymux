@@ -8,7 +8,7 @@ use crate::pac::SIGN_IN_HOSTS;
 use crate::proxy::{HttpClient, OneRequest, PlainRequest, Route};
 use crate::race::{ask_directly, dial_sooner, Answer, Opened, Race, Won};
 use anyhow::{anyhow, Result};
-use skymux_core::{CallFlow, CarrierPool, MuxStream};
+use skymux_core::{CallFlow, CarrierPool, MuxStream, StreamWatch};
 use skymux_net::EgressPolicy;
 use skymux_proto::calls::is_call_port;
 use std::collections::HashSet;
@@ -27,6 +27,9 @@ use tokio::sync::oneshot;
 const RELAY_WAIT: Duration = Duration::from_secs(2);
 /// The same, once a wait has been in vain, so that a dead relay delays only the first connections.
 const RELAY_RETRY_WAIT: Duration = Duration::from_millis(50);
+/// How long an app may wait for an answer from a relay that is away, before it is told to ask again.
+/// Most gaps are shorter, and the relay continues after those.
+const LEFT_WAITING: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// The only port a relay allows by default. It refuses others, and an app would see that as the
 /// site being down, so they go directly.
 const RELAY_PORT: u16 = 443;
@@ -374,15 +377,41 @@ impl AppTraffic {
         let pool = self.relay.clone().ok_or_else(|| anyhow!("no relay"))?;
         let used = Arc::new(Used::default());
         let app = Watched::new(app, &used);
+        let watch = stream.watch();
         let result = tokio::select! {
-            result = pool.tunnel(app, early, stream, host, port) => result,
+            result = pool.clone().tunnel(app, early, stream, host, port) => result,
             // Browsers keep connections, so without this the choice would seem to do nothing.
             () = self.chosen.until(host, true) => return Err(anyhow!("now goes directly")),
+            // Browsers also keep using a connection that nobody answers. When it closes, they ask
+            // again on a new one.
+            () = self.works_directly_instead(&pool, watch, host, port) => {
+                return Err(anyhow!("the relay is away"));
+            }
         };
         if self.falls_back && !used.replied.load(Ordering::Relaxed) {
             self.check_if_on_board(host).await;
         }
         result
+    }
+
+    /// Returns once an app has waited in vain for the relay while the site can be reached directly.
+    /// Without an internet connection it can't, and then the relay is still the best hope.
+    async fn works_directly_instead(
+        &self,
+        pool: &CarrierPool,
+        stream: StreamWatch,
+        host: &str,
+        port: u16,
+    ) {
+        if !self.falls_back {
+            return std::future::pending().await;
+        }
+        loop {
+            pool.left_waiting(&stream, LEFT_WAITING).await;
+            if self.direct.dial(host, port).await.is_ok() {
+                return;
+            }
+        }
     }
 
     fn goes_direct(&self, host: &str) -> bool {

@@ -6,7 +6,9 @@ You need a Linux server with a public IP address, and ports 80 and 443 open to t
 curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.sh | sudo sh
 ```
 
-It ends with a pairing code. Scan the square with your phone, or type the code into SkyMux.
+It ends with a pairing code. [Install SkyMux](https://skymux.replit.app) on your phone or Mac, then scan the square with the phone's camera. To type the code instead, choose **Get Boost** in the app, then **Use your own server**.
+
+If the app can't reach the server, check that TCP ports 80 and 443 are open in your cloud provider's firewall, and that the relay runs: `sudo docker start skymux-relay`.
 
 You don't need a domain name. If you have one that points to the server, add it at the end:
 
@@ -74,12 +76,12 @@ It prints a command for the new server and a key that the command asks for. Whoe
 
 | To | Run |
 | --- | --- |
-| Pair another device | `sudo docker exec skymux-relay pair` |
+| Pair another device | `skymux pair` |
 | Add a server in another place | `sudo docker exec skymux-relay add-location` |
 | Upgrade | The install command again. Paired devices stay paired, and if the new version doesn't come up, the old one is put back. |
 | See what's wrong | `sudo docker logs skymux-relay` |
 | Unpair every device | `sudo docker exec skymux-relay new-key --unpair`. With several relays, [join the others again](#several-places). |
-| Remove it | `sudo docker rm -f skymux-relay && sudo docker volume rm skymux-relay` |
+| Remove it | `sudo docker rm -f skymux-relay && sudo docker volume rm skymux-relay && sudo rm -f /usr/local/bin/skymux` |
 
 The relay's secret and its certificates are in the Docker volume `skymux-relay`. Keep that volume and you keep your pairings.
 
