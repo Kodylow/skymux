@@ -22,9 +22,10 @@ const MAX_FIRST: usize = 16 * 1024;
 /// How long a site may take to answer the start of encryption. By then a lost packet was sent again
 /// several times, so some filter on the way probably dropped it.
 const ANSWER_WAIT: Duration = Duration::from_secs(1);
-/// The part of the relay's time in which a direct connection has to open. The relay makes up for a small
-/// detour in other ways.
-const SHARE: f64 = 0.8;
+/// The part of the relay's time in which a direct connection has to open. The relay makes up for a
+/// detour in other ways: with 0.8, sites on Starlink planes, trains and 4G opened directly, and their pages
+/// showed text a tenth later.
+const SHARE: f64 = 0.6;
 /// The same for finding out the address.
 const LOOK_UP_SHARE: f64 = 2.0;
 /// How long a direct connection waits to see whether the relay was just as quick.
