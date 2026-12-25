@@ -135,6 +135,8 @@ pub(super) async fn build(
         }
         sink.push(style);
     }
+    // Pictures can take long, and the page needs no more styles.
+    drop(stylesheets);
     if let Some(key) = req.picture_key {
         return Ok(Some(PictureQueue {
             slots,
