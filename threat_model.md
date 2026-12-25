@@ -179,8 +179,8 @@ clear text. That mode is off by default.
 
 By default the client opens sites that are closer than the relay directly (`nearer.rs` and `race.rs` in
 the client), so SkyMux doesn't hide a device's address from sites or its destinations from the network.
-Someone who needs that uses `--always-relay`, or the same setting on Android. There, the fallback for a
-relay that is down still connects directly.
+Someone who needs that uses `--always-relay`, or the same setting in the Android, Mac and iPhone
+apps. On Android and iPhone, the fallback for a relay that is down still connects directly.
 
 - **What the network learns.** Nearness is found out by trying, so with a relay up to 150 ms away the
   network sees the lookup of, and a connection to, nearly every site on port 443, and a site that then

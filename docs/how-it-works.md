@@ -56,7 +56,7 @@ A relay in another region can only make a nearby site slower. So SkyMux opens su
 
 **What this shows to others.** These sites see your own internet address instead of the relay's. The Wi-Fi's owner, and whoever answers its address lookups, can see which sites you open. Because SkyMux has to try a site to find out how near it is, that covers most sites you open while the relay is within 150 ms, also those that then go through the relay. Those sites can see your address too, from the connection that SkyMux tried and dropped. Without SkyMux they all see the same. Encryption stays as it is.
 
-**To turn it off,** so that secure sites see the relay's address and the Wi-Fi sees only the relay, start with `skymux connect --always-relay`, or turn on **Use Boost for nearby sites too** in Android's settings. On Android, sites still open directly while the relay can't be reached. The Mac and iPhone apps have no such setting yet.
+**To turn it off,** so that secure sites see the relay's address and the Wi-Fi sees only the relay, start with `skymux connect --always-relay`, or turn on **Use Boost for nearby sites too** in the app's settings, under Advanced on Mac and iPhone. On Android and iPhone, sites still open directly while the relay can't be reached.
 
 ### Sites that turn the relay away
 
