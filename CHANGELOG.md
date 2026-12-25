@@ -336,6 +336,7 @@ downloads are not faster there.
   of websites. It now goes by how long websites take, so the apps suggest Boost and Words first
   turns on.
 - Words first works from the first page after you turn SkyMux on.
+- The Android and Mac apps say what is wrong with a mistyped or incomplete pass code.
 - The app and the relay could keep a processor busy for up to 0.3 s when a connection went quiet in the
   middle of a transfer.
 

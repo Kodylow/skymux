@@ -240,7 +240,7 @@ struct GetBoostPage: View {
                 }
             }
             SetupProblem(model: model)
-            Text("A Flight Pass lasts 24 hours. No account. No email.")
+            Text("A Flight Pass lasts 24 hours. No account needed.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Button("I have a pass code") { model.page = .passCode }.buttonStyle(TextButtonStyle())
