@@ -37,8 +37,13 @@ downloads are not faster there.
   `GET /debug/proxy` suggests the value.
 - **Commands were renamed:** `client` is now `connect`, `relay-ws` is `relay`, and `pair-code` is
   `pair`. The old names are gone.
-- `deploy/flight-day-setup.sh` is gone. Use `deploy/install.sh` for a relay and
-  `deploy/share-from-laptop.sh` to share a laptop's connection.
+- `deploy/flight-day-setup.sh` is gone. Use `deploy/install.sh` for a relay.
+- SkyMux listens only on the device it runs on. The dashboard is now a small status page, and sharing
+  a computer's SkyMux with other devices is gone, along with its passwords, tokens and certificates.
+- The speed check is gone. Fix slow internet compares pages with and without SkyMux, and finds the cause.
+- `skymux doctor` is now part of `skymux fix`. `skymux fix --setup-only` checks just that part.
+- Edge mode is gone, with `--accel-listen`. `--allow-edge-tls` is now `--allow-all-ports`, because it
+  only lifts the port limit, remembers site addresses for a minute and logs addresses.
 - Relays no longer connect to port 25, which is for sending mail between servers.
 - The Android download no longer installs on Chromebooks or emulators with Intel or AMD chips.
 - Building from source needs Rust 1.88 or newer, and 1.91 for the phone library.
@@ -66,16 +71,6 @@ downloads are not faster there.
   form, and waits for Wi-Fi unless you allow mobile data. It needs Boost, and the server can read these
   pages.
 - Saved pages on Android open without turning SkyMux on.
-- **Get ready to fly, on Android.** Type your flight or airline and SkyMux says what Wi-Fi to expect,
-  with a link to the source. The same screen tests SkyMux on your phone, packs pages to read offline
-  and shows whether your pass is still good. It knows 37 airlines, and says so when it doesn't know
-  yours.
-- **See how your flight went.** After landing, the Android app shows a recap: about how much less you
-  waited, how many pages and screens opened, how much data arrived and which rough patches SkyMux got
-  through. You can share it as a picture, which never names a site and shows the flight only if you
-  turn that on. The recap stays on your phone. To estimate the time saved, SkyMux asks a well-known
-  site for an answer with and without itself every 10 minutes while Boost and the screen are on. When
-  there is no honest number, it says so instead.
 - **A two-minute test for your phone.** In the Android app, Settings > Phone test checks that your
   browser, calls and other apps work through SkyMux, and that it copes with moving between Wi-Fi and
   mobile data and with waking up. It ends in a report that you can copy.
@@ -138,13 +133,8 @@ downloads are not faster there.
   `skymux share on` does the same in a terminal. It shares how the two compared and roughly how fast
   the network is, never sites, pages or places. What `skymux fix` finds slow, and whether a fix helped,
   counts too. See [How SkyMux learns from everyday use](docs/learning.md).
-- **Send saved pages to a device nearby.** Pass pages from your laptop to your phone, or to the person
-  next to you, with AirDrop, Quick Share or a cable, without using the plane's Wi-Fi again. SkyMux
-  checks each page with the server when it is opened, so nobody can slip in a changed one.
 - When an Express page can't load, "Load it later" fetches it as soon as there is a connection.
 - Switch back to the Boost server you used before, on Android and Mac, without a new code.
-- After a trip, Android and Mac show how long SkyMux was on and how many stuck connections it
-  replaced. This stays on your device.
 - The Mac app says so when you join plane Wi-Fi, and turns SkyMux on with one click. It asks five
   airline pages whether you are on a flight. You can turn this off in Settings.
 - The Mac app opens your saved pages without Boost and without internet.
@@ -156,14 +146,8 @@ downloads are not faster there.
 - That search box also works on sites that build their own with scripts, such as GitHub, MDN and the
   BBC, and the answer waits for its results.
 - Express opens sites whose program is one very large file, such as Bluesky.
-- On iPhone, save Express pages for the flight, open them without internet, switch back to an earlier
-  server, and see a line about the last trip.
-- Sealed Express has an image for AWS Nitro Enclaves that anyone can rebuild to the same hashes, a
-  bridge that connects it to the internet, and a trial on real hardware that removes itself. See
-  [deploy/enclave](deploy/enclave/README.md).
-- Phones and computers use sealed Express by themselves when the relay has it and this version of
-  SkyMux knows its image. No image is listed yet, so nothing changes until one has run on real
-  hardware.
+- On iPhone, save Express pages for the flight, open them without internet, and switch back to an
+  earlier server.
 - **Your own relay can carry calls from Android phones and repair their sound.** Voice packets travel
   twice while packets are getting lost. On a simulated satellite link that loses 6% of packets, a
   voice call lost 5% of its sound before, and now none. It needs an open UDP port: add `--calls` to
@@ -171,15 +155,6 @@ downloads are not faster there.
   network lets the call through by itself too, so an airline's block stays in force. A call
   through a meeting server goes on after a gap of up to about 15 seconds.
   See [Calls and video on bad Wi-Fi](docs/calls.md).
-- One person can no longer use up all of a sealed service: a relay gives each pass and
-  each paired device at most six connections.
-- Ask a question at `http://127.0.0.1:8080/ask`, and an AI model searches the web on the ground (test
-  version). Only the answer crosses the satellite, and it waits for you if the connection drops. Off
-  until whoever runs the relay gives it a key for Anthropic's API, and pays for the questions. See
-  [Answers](docs/answers.md).
-- Express can play videos as small copies that fit a link of 0.36 Mbps, where a page names its video
-  file (test version). Off until whoever runs the relay gives it an encoder. See
-  [Videos](docs/how-it-works.md#videos).
 - The Chrome and Edge extension has a button that opens the page you are on in Express.
 - The browser extension shows a screen of a web app right away when you open it again on a slow
   connection: a copy with its age on it, until the app has the real one. See
@@ -247,7 +222,7 @@ downloads are not faster there.
   guesses you will see them, and what your browser asks for moves to the front. Before, small
   previews of all pictures came first, even of those in closed menus. On 23 real sites over simulated
   links, the first screen was complete about 8% sooner on satellite links and 31% sooner on a fast
-  one, with a little less data. Saved pages and sealed Express work as before.
+  one, with a little less data. Saved pages work as before.
 - **Pages load much faster during an upload.** An upload also delays the reports about what has
   arrived, and SkyMux took that for a full link and slowed the page down. On two simulated satellite
   links, a heavy page during an upload now finishes in less than half of the time it took before.
@@ -298,6 +273,8 @@ downloads are not faster there.
   reconnect.
 - If the relay loses its database connection, it recovers within seconds instead of about 16
   minutes, and `skymux connect` keeps trying instead of saying your pass was rejected.
+- When the database takes seconds for each answer, people with a pass still get in. The relay asks about
+  everyone who waits at once, instead of one after the other.
 - Express pages show their text within about 1.5 seconds when one of the site's stylesheets is slow
   or never answers, instead of after 5 to 15 seconds.
 - A few people who open Express pages full of large pictures can no longer fill a relay's memory.
@@ -313,6 +290,8 @@ downloads are not faster there.
   connection.
 - One person can no longer fill a relay's memory with downloads that they don't take or uploads that a
   website doesn't take. Two passes were enough to end a relay with 4 GB, for everyone.
+- A pass moves 20 GB in 24 hours at full speed, and 2 Mbps after that. Nothing limited what one pass
+  could cost the relay's operator. Devices paired with your own relay have no such limit.
 - In rare cases a page or connection never got its first data and hung, when the relay answered faster
   than the device had noted what it asked for. This needed a busy device and a relay close by.
 - **A plain `http://` site can no longer get, or answer, a request meant for another.** This could
@@ -383,10 +362,8 @@ load. Relays can also send small copies of pages, and pages can be saved before 
   loads only what changed. This works on computers and Android.
 - Pages that are blank without scripts open too, when the relay has a browser to run them
   (`--express-browser`).
-- A test version of sealed Express loads pages in a part of a server that its owner cannot look into.
-  It has not run on real hardware yet. See [docs/sealed-express.md](docs/sealed-express.md).
 - "Open in Express" is in Android's share menu, Safari's share sheet on iPhone, the Mac's menu and
-  Services, and the dashboard.
+  Services, and SkyMux's own page on a computer.
 
 **Read ahead**
 
@@ -410,8 +387,7 @@ load. Relays can also send small copies of pages, and pages can be saved before 
   back. `skymux forget` removes the saved relay.
 - `skymux connect --whole-mac` sends all of a Mac's traffic through SkyMux and puts the Mac's own
   proxy settings back when SkyMux stops.
-- Direct Mode has the same dashboard, speed check, problem report and Wi-Fi sharing as a relay
-  connection.
+- Direct Mode has the same problem report as a relay connection.
 
 **Relays**
 
@@ -426,10 +402,9 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 
 **Everywhere**
 
-- The apps, the dashboard and the website are rebuilt around one switch and one sentence about what
+- The apps and the website are rebuilt around one switch and one sentence about what
   is happening. On means a real page got through. If the plane's Wi-Fi needs a sign-in, SkyMux says
   so.
-- The speed check shows both times, and says so when SkyMux isn't helping.
 - Downloads, uploads and pages use all relay connections at once, so a lost packet on one no longer
   slows the others. Pages go ahead of large files.
 - A page you open while something downloads over a slow link starts sooner. On a simulated 2.5 Mbps
@@ -453,7 +428,6 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 
 **Computers and scripts**
 
-- `skymux doctor` needs no options, and gives a fix for each problem it finds.
 - `skymux keygen` moves old certificates aside instead of overwriting them.
 - The status that apps and scripts read has the same fields in both modes, plus `mode`.
 - The simulator, benchmarks and security checks are no longer in the `skymux` command. Build
@@ -461,8 +435,7 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 
 **Relays and passes**
 
-- `/` shows the website, and the demo dashboard moved to `/flight-deck`. Unknown addresses show a
-  "page not found" page instead of a success message.
+- `/` shows the website. Unknown addresses show a "page not found" page instead of a success message.
 - The website loads with less data and sends the apps itself, so a download starts sooner on slow
   Wi-Fi.
 - A 24-hour pass starts when the payment is confirmed, not when checkout opens. Buying a second pass
@@ -494,8 +467,6 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 
 ### Security
 
-- The optional page cache (`--accel-listen`) could give one person's copy of a page to another. It now
-  skips anything that may be personal.
 - One expired pass, or one person sending junk, can no longer lock out everyone on the same Wi-Fi.
 - A website could use Direct Mode to reach services on your own device. It can't any more.
 - Problem reports leave out pass codes, addresses, relay names and your flight.

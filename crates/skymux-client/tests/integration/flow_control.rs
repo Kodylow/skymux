@@ -29,7 +29,6 @@ async fn upload_and_download_on_one_stream_do_not_deadlock() {
     let config = ClientListenConfig {
         socks_listen: free_addr().await.to_string(),
         http_listen: http_addr.to_string(),
-        accel_listen: None,
         control_listen: None,
         ..ClientListenConfig::default()
     };
@@ -80,7 +79,7 @@ async fn relay_on_another_version_is_reported_clearly() {
     let mut magic = [0; 4];
     io.read_exact(&mut magic).await.unwrap();
     assert_eq!(&magic, PROTO_MAGIC);
-    let reply = Frame::new(FrameType::WrongVersion, 0, Bytes::from_static(b"SKM9"));
+    let reply = Frame::new(FrameType::WrongVersion, 0, Bytes::from_static(b"SKMZ"));
     write_frame(&mut io, &reply).await.unwrap();
     io.flush().await.unwrap();
 
@@ -95,7 +94,7 @@ async fn relay_on_another_version_is_reported_clearly() {
     };
     let detail = tokio::time::timeout(Duration::from_secs(5), reported).await;
     let detail = detail.expect("the mismatch must be reported");
-    assert!(detail.contains("SKM9"), "{detail}");
+    assert!(detail.contains("SKMZ"), "{detail}");
     assert!(detail.contains("same Skymux version"), "{detail}");
     let _ = std::fs::remove_dir_all(pki);
 }

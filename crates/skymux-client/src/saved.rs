@@ -15,8 +15,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Most pages that someone can ask for. Those that SkyMux packs by itself have their own limit.
 const MAX_PAGES: usize = 100;
-/// Most unchecked pages from other devices, so that nobody else can use up the reader's own places.
-const MAX_UNCHECKED: usize = 50;
 /// Longest first line of a file: an address and a title.
 const MAX_INFO_BYTES: u64 = 64 * 1024;
 const MAX_TITLE_CHARS: usize = 200;
@@ -28,26 +26,6 @@ const EXTENSION: &str = "page";
 /// A page that did not open and was kept is news. After this it is only in the way.
 const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const MAX_KEPT: usize = 50;
-
-/// What a page may take up in memory, checked while it is unpacked.
-struct Limits {
-    bytes: usize,
-    pieces: usize,
-}
-
-/// For pages that the relay sent, which has limits of its own.
-const OWN: Limits = Limits {
-    bytes: MAX_PAGE_BYTES * 2,
-    pieces: usize::MAX,
-};
-/// For pages that anyone could have written. An iPhone ends the part of the app that reads them when
-/// it takes about 50 MB. The relay cuts text into pieces of about 2 KB.
-const UNCHECKED: Limits = Limits {
-    bytes: 8 * 1024 * 1024,
-    pieces: 5000,
-};
-/// A sender could ask for a larger window, which zstd keeps in memory.
-const MAX_WINDOW_LOG: u32 = 23;
 
 /// Why a page is on this device, the strongest reason first. A page that someone asked for stays until they remove it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
@@ -93,9 +71,6 @@ pub struct SavedPage {
     pub kind: PageKind,
     /// When the page was last known to be current, in seconds since 1970.
     pub saved_at: u64,
-    /// The copy came from another device, and the relay has not confirmed what is in it.
-    #[serde(default)]
-    pub is_unchecked: bool,
     /// Space it takes on this device.
     #[serde(skip_deserializing)]
     pub bytes: u64,
@@ -107,8 +82,6 @@ pub struct PageCopy {
     pub html: String,
     /// As in [`SavedPage`].
     pub saved_at: u64,
-    /// As in [`SavedPage`]. Whoever sent it could have written anything.
-    pub is_unchecked: bool,
 }
 
 impl SavedPage {
@@ -195,16 +168,9 @@ impl SavedPages {
     }
 
     pub(crate) fn is_full(&self) -> bool {
-        let is_own = |page: &&SavedPage| page.kind.is_asked_for() && !page.is_unchecked;
+        let is_own = |page: &&SavedPage| page.kind.is_asked_for();
         self.list()
             .is_ok_and(|pages| pages.iter().filter(is_own).count() >= MAX_PAGES)
-    }
-
-    /// How many more pages from other devices fit.
-    pub(crate) fn room_for_unchecked(&self) -> io::Result<usize> {
-        let pages = self.list()?;
-        let unchecked = pages.iter().filter(|page| page.is_unchecked).count();
-        Ok(MAX_UNCHECKED.saturating_sub(unchecked))
     }
 
     /// Remove the oldest kept pages when there are too many, and all that are too old.
@@ -228,23 +194,13 @@ impl SavedPages {
         Some(PageCopy {
             html: String::from_utf8_lossy(&html).into_owned(),
             saved_at: info.saved_at,
-            is_unchecked: info.is_unchecked,
         })
     }
 
     /// `None` when the page is not saved or its file is damaged.
     pub(crate) fn load(&self, url: &str) -> Option<(SavedPage, Vec<StoredPiece>)> {
         let (info, file) = open(&self.path(url)).ok()?;
-        let limits = if info.is_unchecked { &UNCHECKED } else { &OWN };
-        Some((info, unpack(file, limits)?))
-    }
-
-    /// The page as it is on disk. `None` when it is not saved.
-    pub(crate) fn load_packed(&self, url: &str) -> Option<(SavedPage, Vec<u8>)> {
-        let (info, mut file) = open(&self.path(url)).ok()?;
-        let mut packed = Vec::new();
-        file.read_to_end(&mut packed).ok()?;
-        Some((info, packed))
+        Some((info, unpack(file)?))
     }
 
     /// Save the page as current from now on, replacing an earlier copy.
@@ -267,42 +223,10 @@ impl SavedPages {
                 title: title(pieces).unwrap_or_else(|| url.to_string()),
                 kind,
                 saved_at: now(),
-                is_unchecked: false,
                 bytes: 0,
             },
             &zstd::encode_all(&unpacked[..], 0)?,
         )
-    }
-
-    /// Save a copy that another device sent, which it says was current at `saved_at`. Returns
-    /// whether `packed` is a page.
-    pub(crate) fn store_unchecked(
-        &self,
-        url: &str,
-        saved_at: u64,
-        packed: &[u8],
-    ) -> io::Result<bool> {
-        let pieces = unpack(packed, &UNCHECKED);
-        // The relay always leaves one place for the client's bar.
-        let has_one_bar =
-            |pieces: &Vec<_>| pieces.iter().filter(|p| Option::is_none(p)).count() == 1;
-        let Some(pieces) = pieces.filter(has_one_bar) else {
-            return Ok(false);
-        };
-        let title = title(&pieces).unwrap_or_else(|| url.to_string());
-        drop(pieces);
-        self.write(
-            SavedPage {
-                url: url.to_string(),
-                title,
-                kind: PageKind::Picked,
-                saved_at: saved_at.min(now()),
-                is_unchecked: true,
-                bytes: 0,
-            },
-            packed,
-        )?;
-        Ok(true)
     }
 
     fn write(&self, info: SavedPage, packed: &[u8]) -> io::Result<()> {
@@ -332,9 +256,8 @@ impl SavedPages {
 }
 
 /// The pieces of a page as it is on disk. `None` when it is damaged or too large.
-fn unpack(packed: impl BufRead, limits: &Limits) -> Option<Vec<StoredPiece>> {
+fn unpack(packed: impl BufRead) -> Option<Vec<StoredPiece>> {
     let mut page = zstd::stream::read::Decoder::with_buffer(packed).ok()?;
-    page.window_log_max(MAX_WINDOW_LOG).ok()?;
     let mut reader = PieceReader::default();
     let mut pieces = Vec::new();
     let mut size = 0;
@@ -354,7 +277,7 @@ fn unpack(packed: impl BufRead, limits: &Limits) -> Option<Vec<StoredPiece>> {
                 Piece::Known(_) | Piece::EndOf(_) => return None,
             });
         }
-        if size > limits.bytes || pieces.len() > limits.pieces {
+        if size > MAX_PAGE_BYTES * 2 {
             return None;
         }
     }

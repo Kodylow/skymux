@@ -44,10 +44,10 @@ async function show(site, running) {
   $("data").textContent = size(today.bytes);
 }
 
-/** Express needs a server, and a proxy that asks for no password. */
+/** Express needs a server. */
 function offerExpress(page, skymux) {
-  const { http_port: port, proxy_auth_enabled: locked } = skymux?.lan_share ?? {};
-  if (!page || skymux?.mode !== "relay" || !(skymux.healthy_carriers > 0) || !Number.isInteger(port) || locked) return;
+  const port = skymux?.http_port;
+  if (!page || skymux?.mode !== "relay" || !(skymux.healthy_carriers > 0) || !Number.isInteger(port)) return;
   $("express").hidden = false;
   $("open-express").addEventListener("click", async () => {
     await chrome.tabs.update(page.id, { url: `http://127.0.0.1:${port}/page?url=${encodeURIComponent(page.url)}` });

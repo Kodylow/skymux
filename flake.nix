@@ -44,7 +44,7 @@
         };
 
       # Explicit Rust source filter so docs/eval/mobile edits never invalidate Crane builds.
-      # Includes embedded assets (flight_deck.html) and C-FFI headers (skymux.h).
+      # Includes embedded assets (status.html) and C-FFI headers (skymux.h).
       source = pkgs: builtins.path {
         path = ./.;
         name = "skymux-rust-source";
@@ -90,15 +90,8 @@
           fmt = craneLib.cargoFmt {
             inherit (common) pname version src;
           };
-          # The program alone, for an image that devices know by its hash.
-          sealed-express = craneLib.buildPackage (common // {
-            pname = "skymux-sealed-express";
-            cargoArtifacts = native-deps;
-            cargoExtraArgs = "--locked --package skymux";
-            doCheck = false;
-          });
         in {
-          inherit native-deps skymux clippy fmt sealed-express;
+          inherit native-deps skymux clippy fmt;
         };
     in {
       packages = each (pkgs:
@@ -106,11 +99,6 @@
         in {
           default = r.skymux;
           skymux = r.skymux;
-        } // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
-          inherit (r) sealed-express;
-          sealed-express-image = pkgs.callPackage ./deploy/enclave/image.nix {
-            skymux = r.sealed-express;
-          };
         });
 
       checks = each (pkgs:

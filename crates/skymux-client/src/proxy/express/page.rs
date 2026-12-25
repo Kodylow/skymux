@@ -23,15 +23,6 @@ pub(super) fn page_head(host: &str) -> String {
     )
 }
 
-/// For a copy that anyone could have written. Its forms go nowhere, because one could ask for a
-/// password.
-pub(super) fn unchecked_head() -> String {
-    head(
-        "img-src data:; form-action 'none'",
-        "allow-top-navigation-by-user-activation",
-    )
-}
-
 fn head(sources: &str, sandbox: &str) -> String {
     format!(
         "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\n\
@@ -98,9 +89,6 @@ pub(super) fn live_bar(url: &Url, can_save: bool) -> String {
 }
 
 pub(super) fn saved_bar(url: &Url, info: &SavedPage) -> String {
-    if info.is_unchecked {
-        return bar(url, "From another device. Nobody has checked it.", "");
-    }
     let age = describe_age(info.age());
     bar(url, &format!("Saved {age}, without your sign-in."), "")
 }

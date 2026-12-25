@@ -4,12 +4,11 @@ use std::time::Duration;
 use crate::tuning::Changes;
 use anyhow::{anyhow, Context, Result};
 use bytes::{Buf, BufMut, Bytes, BytesMut};
-use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Names the protocol version. Change it with any incompatible change to the wire format.
-pub const PROTO_MAGIC: &[u8; 4] = b"SKM9";
+pub const PROTO_MAGIC: &[u8; 4] = b"SKMA";
 /// Frame type (1 byte), stream id (4), payload length (4) and stream offset (8).
 pub const HEADER_LEN: usize = 17;
 pub const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
@@ -45,9 +44,6 @@ pub enum FrameType {
     Ping = 6,
     Pong = 7,
     WindowUpdate = 8,
-    EdgeReq = 9,
-    EdgeResp = 10,
-    EdgeRespZstd = 11,
     /// The relay speaks another protocol version, which the payload names. It then hangs up.
     WrongVersion = 12,
     /// Joins the carrier to the device's session, so that it shares the streams of the other
@@ -91,9 +87,6 @@ impl FrameType {
             6 => Ok(Self::Ping),
             7 => Ok(Self::Pong),
             8 => Ok(Self::WindowUpdate),
-            9 => Ok(Self::EdgeReq),
-            10 => Ok(Self::EdgeResp),
-            11 => Ok(Self::EdgeRespZstd),
             12 => Ok(Self::WrongVersion),
             13 => Ok(Self::Join),
             14 => Ok(Self::Ack),
@@ -110,15 +103,6 @@ impl FrameType {
             other => Err(anyhow!("unknown frame type: {other}")),
         }
     }
-}
-
-/// 1-RTT Ground-Side Accelerated HTTP/HTTPS Edge Request (sent in a single satellite flight).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EdgeRequest {
-    pub method: String,
-    pub url: String,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
 }
 
 /// Which of the device's networks a carrier runs over. Their speeds have nothing to do with each
@@ -601,16 +585,7 @@ mod tests {
         let frames = vec![
             Frame::open(7, "api.example.com", 443, Purpose::Ordinary),
             Frame::data(7, 1 << 40, Bytes::from_static(b"hello satellite")),
-            Frame::new(
-                FrameType::EdgeReq,
-                9,
-                Bytes::from_static(b"{\"method\":\"GET\"}"),
-            ),
-            Frame::new(
-                FrameType::EdgeRespZstd,
-                9,
-                Bytes::from_static(b"\x28\xb5\x2f\xfd"),
-            ),
+            Frame::new(FrameType::Note, 0, Bytes::from_static(b"\x28\xb5\x2f\xfd")),
             Frame::ping(1, 123456),
             Frame::fin(7, 99),
         ];

@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use skymux_client::doctor::{
     examine, judge, treat, Counters, Device, Exam, Report, Stage, Treatment, Verdict,
 };
-use skymux_client::wifi_hop::RadioInfo;
+use skymux_client::radio_info::RadioInfo;
 use skymux_client::{share_checkup, LearningConfig};
 use skymux_core::CarrierPool;
 use std::net::{IpAddr, Ipv4Addr};

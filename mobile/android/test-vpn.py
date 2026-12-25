@@ -518,10 +518,25 @@ def it_waits_for_the_airlines_sign_in(_):
     wait_for("On", 60, lambda: (title() or "").startswith("On"))
 
 
-def it_works_with_private_dns(_):
-    try:
+def choose_private_dns():
+    """Sets a provider that the Wi-Fi reaches by itself, or nothing here says anything about SkyMux."""
+    for _ in range(5):
         shell("settings put global private_dns_specifier dns.google; settings put global private_dns_mode hostname")
         time.sleep(5)
+        # Android checks each network by itself, and the Wi-Fi around SkyMux.
+        wifi = shell("dumpsys connectivity | grep NetworkAgentInfo | grep 'WIFI CONNECTED'")
+        if "IS_VALIDATED" in wifi and "PrivateDnsBroken" not in wifi:
+            return
+        # After a failure Android waits longer and longer. Choosing again makes it look at once.
+        print("    The Wi-Fi does not reach the provider without SkyMux either, so choose it again")
+        shell("settings put global private_dns_mode opportunistic")
+        time.sleep(5)
+    raise AssertionError("the Wi-Fi never reached the private DNS provider, even without SkyMux")
+
+
+def it_works_with_private_dns(_):
+    try:
+        choose_private_dns()
         wait_for("an app that ignores the proxy", 30, loads)
         wait_for("an app that uses the proxy", 30, lambda: loads(proxy=True))
         # A new network, so that Android has to find the provider again.

@@ -28,12 +28,6 @@ public struct SkyMuxHomeView: View {
                 VStack(spacing: 24) {
                     mainSwitch
                     stateText
-                    if let summary = model.lastTripSummary {
-                        Text(summary)
-                            .font(.subheadline)
-                            .foregroundColor(SkyColor.inkMuted)
-                            .multilineTextAlignment(.center)
-                    }
                     stateAction
                 }
                 .padding(.vertical, 32)
@@ -52,12 +46,6 @@ public struct SkyMuxHomeView: View {
                     }
                     if model.savedPages.contains(where: { !$0.isPacked }) {
                         SkyMuxSavedPagesRow(model: model)
-                    }
-                    if let message = model.sentPagesMessage {
-                        Text(message)
-                            .font(.subheadline)
-                            .foregroundColor(SkyColor.inkMuted)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if model.offersPacking {
                         SkyMuxPackRow(model: model, isOpen: $isShowingPacking)
@@ -102,7 +90,6 @@ public struct SkyMuxHomeView: View {
     }
 
     private func poll() async {
-        model.addReceivedPages()
         model.loadSavedPages()
         model.loadPackList()
         while isPolling && !Task.isCancelled {
@@ -291,13 +278,8 @@ private struct SkyMuxSavedPagesRow: View {
         DisclosureGroup(isExpanded: $isOpen) {
             VStack(alignment: .leading, spacing: 12) {
                 SkyMuxSavedPageList(model: model, pages: model.savedPages.filter { !$0.isPacked })
-                Button("Send all to another device") { model.sendPages() }
-                    .buttonStyle(SkyMuxButtonStyle(isMain: false))
             }
             .padding(.top, 12)
-            .sheet(isPresented: Binding(get: { model.fileToSend != nil }, set: { if !$0 { model.fileToSend = nil } })) {
-                if let file = model.fileToSend { SkyMuxSendPagesSheet(file: file) }
-            }
         } label: {
             SkyMuxRowLabel(icon: "bookmark", title: "Saved pages", subtitle: "Open without internet")
                 .foregroundColor(SkyColor.ink)

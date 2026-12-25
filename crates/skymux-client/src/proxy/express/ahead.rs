@@ -10,7 +10,7 @@ use super::page::{AheadPages, EarlyText, KnownPieces, OnText, Output, PageWriter
 use super::receive::{receive_page, ExpressRoute};
 use super::recent::RecentPages;
 use super::save::{on_disk, read_page_address, GIVE_UP};
-use crate::lan_share::is_on_iphone_hotspot;
+use crate::hotspot::is_on_iphone_hotspot;
 use crate::pack_list::{Browser, PackList};
 use crate::saved::{SavedPages, StoredPiece};
 use skymux_proto::express::{read_picture_piece, MAX_AHEAD, MAX_KNOWN_PIECES};
@@ -134,10 +134,7 @@ impl NextPages {
     pub(super) fn load_after(&self, turn: Turn, reader: Reader, address: String) -> OnText {
         let (on_text, text) = oneshot::channel();
         let mut state = lock(&self.0);
-        // The sizes of what follows a page would tell whoever counts bytes on the way to a sealed
-        // server more about it.
-        let may_load = !reader.route.is_sealed();
-        if may_load && !state.is_off && state.turn == turn.0 {
+        if !state.is_off && state.turn == turn.0 {
             let pages = Arc::downgrade(&self.0);
             state
                 .loading

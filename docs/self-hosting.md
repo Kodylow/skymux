@@ -105,7 +105,7 @@ The code gives the device your relay's token. To remove a device later, change t
 ./target/release/skymux connect 482-917 --relay https://relay.example.com
 ```
 
-If something doesn't work, run `skymux doctor` on that computer.
+If something doesn't work, run `skymux fix` on that computer.
 
 ## Use certificates instead of a token
 
@@ -122,7 +122,7 @@ Copy only `ca.crt`, `client.crt` and `client.key` to the laptop. Anyone with `ca
 
 ```bash
 # On the laptop: check the connection, then start
-./target/release/skymux doctor --relay relay.example.com:443 \
+./target/release/skymux fix --setup-only --relay relay.example.com:443 \
   --server-name relay.example.com \
   --ca-cert ./pki/ca.crt --cert ./pki/client.crt --key ./pki/client.key
 
@@ -150,18 +150,6 @@ The Mac app does this for you. From the terminal, `--whole-mac` sends all of the
 
 It changes the network you are using when SkyMux connects. If you switch between Wi-Fi and Ethernet, run it again.
 
-## Share one connection with other devices
-
-A laptop can share SkyMux with phones on the same Wi-Fi. Nothing is installed on the phone.
-
-```bash
-SKYMUX_BIN=./target/release/skymux deploy/share-from-laptop.sh
-```
-
-It prints the proxy address, username and password to enter in the phone's Wi-Fi settings. Press Ctrl-C to stop sharing, then remove the proxy from the phone.
-
-**The username and password cross the Wi-Fi unencrypted.** Someone else on the network could read them and use your connection. Websites stay encrypted. Share only on a network you trust, such as your own hotspot, not open cabin Wi-Fi.
-
 ## Settings
 
 Run `skymux relay --help` for every option.
@@ -169,20 +157,15 @@ Run `skymux relay --help` for every option.
 | Option | Default | Notes |
 | --- | --- | --- |
 | `--max-connections` | 16384 | Each phone or computer uses 8. Never more than half of the open files the system allows, or one for each 128 KB of memory |
-| `--allow-edge-tls` | off | [Lets the relay read Edge requests](how-it-works.md#what-the-relay-can-see) |
+| `--allow-all-ports` | off | [Lets devices reach every port, and logs addresses](how-it-works.md#what-the-relay-can-see) |
 | `--express-pages` | off | [Loads Express pages](how-it-works.md#express-pages). The relay can read those pages, and only those. On computers they include up to 12 that each page links to. Also `SKYMUX_EXPRESS_PAGES=true` |
 | `--visitor-pages-per-day` | 0 (off) | [Lets anyone read pages on the relay's website](#reading-without-skymux), up to this many a day. Also `SKYMUX_VISITOR_PAGES_PER_DAY` |
 | `--express-browser` | none | [Runs the scripts of pages that need them](#pages-that-need-scripts). Also `SKYMUX_EXPRESS_BROWSER` |
-| `--express-video-encoder` | none | [Plays videos in Express](#videos-in-express). Also `SKYMUX_EXPRESS_VIDEO_ENCODER`. Test version |
 | `--calls-listen` | none | UDP address to [carry calls](calls.md) on, such as `0.0.0.0:8446`. Open that port in the firewall. Also `SKYMUX_CALLS_LISTEN` |
 | `--sister-key-file` | none | File with a key that relays in several places share, made like the token. Never give it to a device. Also `SKYMUX_SISTER_KEY_FILE` |
 | `--also-listen` | none | More addresses to listen on, such as `0.0.0.0:8443`, for networks that block or break the usual port. Also `SKYMUX_ALSO_LISTEN` |
 | `--public-ports` | none | Every port that devices can reach this relay on, such as `443,8443`. The relay names them to devices that connect with a token over HTTPS. Devices on plain `ws://` ignore them. With certificates or plain `ws://`, give `connect` `--relay-ports` instead. Also `SKYMUX_PUBLIC_PORTS` |
 | `--sisters` | none | Addresses of [relays in other places](../deploy/README.md#several-places) that have the same token and the same key, such as `wss://eu.example.com/mux`. Needs `--sister-key-file`. One is enough, because it names the others. This relay's own address goes in `--public-address`. Also `SKYMUX_SISTERS` |
-| `--answers-key-file` | none | File with a key for Anthropic's API, so that [an AI model answers questions](answers.md). You pay for each one. Also `SKYMUX_ANSWERS_KEY_FILE`, or the key itself in `SKYMUX_ANSWERS_KEY`. Test version |
-| `--answers-model` | `claude-opus-5-6` | [The model that answers](answers.md#what-it-costs). Also `SKYMUX_ANSWERS_MODEL` |
-| `--answers-per-day` | 30 | Most questions in a day, for everyone together. Also `SKYMUX_ANSWERS_PER_DAY` |
-| `--sealed-express` | none | Address of a [sealed Express service](sealed-express.md), whose pages the relay can't read. Test version |
 | `--allow-private` | off | Lets clients reach the server's private network. Leave it off |
 
 ### Reading without SkyMux
@@ -200,17 +183,6 @@ any browser can open `/read` on the relay's website, type an address or a search
 - **What they don't get:** pages that need scripts, videos and sign-ins. Those open directly.
 - **Who can read what:** the relay can read the address, the search and the page. Each page says so. Searches go to DuckDuckGo from your relay. Your proxy or hosting company may log the addresses, because they are part of the request.
 - Websites see your relay's address, so complaints about what visitors open come to you.
-
-### Videos in Express
-
-Give the relay ffmpeg 6.1 or later, with `libsvtav1` and `libopus`, and Express pages can play their videos as [small copies](how-it-works.md#videos):
-
-```bash
-sudo apt install ffmpeg
-skymux relay --express-pages --express-video-encoder /usr/bin/ffmpeg
-```
-
-Each viewer keeps about 0.7 of a core busy and takes 180 MB of memory while a video plays. Each person can play one at a time. On a server with 4 cores and 2 GB of memory, up to 3 people can watch at once, because videos and pages that need scripts share one place per core and per 512 MB, and videos leave one free. So it needs at least 2 cores and 1 GB. The relay loads each video at full size, which counts toward your server's incoming traffic. It needs Linux 6.2 or later, and checks ffmpeg when it starts. You re-encode other people's videos for your viewers, so check that you may.
 
 ### Pages that need scripts
 

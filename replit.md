@@ -1,23 +1,19 @@
 # Running SkyMux on Replit
 
-## Try the demo
+## Try it
 
-Click **Run**. The first run installs Rust, so it takes longer. When it is ready, Preview shows the SkyMux website on port 5000, with the dashboard at `/flight-deck`.
-
-The demo sends traffic over a simulated 600 ms satellite link and freezes a connection now and then, so you can watch SkyMux recover. It does not speed up your own browsing.
+Click **Run**. The first run installs Rust, so it takes longer. When it is ready, Preview shows the SkyMux website on port 5000. Your devices can't connect until you set a token, as below.
 
 ## Host a relay
 
 1. In **Tools > Secrets**, set `SKYMUX_AUTH_TOKEN` to the output of `openssl rand -hex 32`.
-2. Publish the project on a Reserved VM. With the token set, a published project starts as a relay.
+2. Publish the project on a Reserved VM.
 3. Open `https://your-app.replit.app/health`. The reply contains `"ok":true`.
 4. [Connect your devices](docs/self-hosting.md#connect-your-devices) using that address.
 
 People can open pages [in Express](docs/how-it-works.md#express-pages) through this relay, one page at a time, and the relay can read those pages. On a computer it also loads the text of up to 12 that each one links to, unless the reader turns that off, and can read those too. To leave that out, set `SKYMUX_EXPRESS_PAGES` to `false` in **Tools > Secrets**.
 
 People who have no SkyMux can [read pages on the website](docs/self-hosting.md#reading-without-skymux), at `/read`, if you set `SKYMUX_VISITOR_PAGES_PER_DAY` to a number such as `2000` in **Tools > Secrets**. You pay for the traffic, about 0.3 MB a page. It is off until then. Also set `SKYMUX_TRUSTED_PROXIES` ([Tell your users apart](#tell-your-users-apart)), or all visitors together get the share of one address: a quarter of the number.
-
-To run a relay in the workspace instead, also set `SKYMUX_MODE` to `relay-ws`.
 
 To publish the privacy policy at `/privacy`, set `SKYMUX_SUPPORT_EMAIL` in **Tools > Secrets** to a contact address. Until then the page returns 404 and the website does not link to it. The address also appears on the pricing page, with a promise to refund a Flight Pass within 7 days.
 
@@ -64,18 +60,6 @@ Replit's HTTPS front end sits between your users and the relay, so the relay see
    `limits_apply_to` must be your own public address, the first entry you saw in `x_forwarded_for` in step 2. If it is `203.0.113.99`, remove the setting, because visitors could make up addresses to avoid the limits. Ignore the suggestion in this reply, because the made-up address throws it off.
 
 The page needs the relay's main token and describes only the request you send, never a visitor's.
-
-## Modes
-
-Set `SKYMUX_MODE` to choose one.
-
-| Mode | What it runs |
-| --- | --- |
-| `geo-demo` (default) | Relay, client and simulated satellite link |
-| `demo` | Local relay and client, with no added delay |
-| `relay-ws` | A real relay. Needs `SKYMUX_AUTH_TOKEN` |
-
-In the demo modes only port 5000 is public, and it offers the website and a limited dashboard, not the proxy. Certificates are created in `.cache/` for each run and removed on a normal exit.
 
 ## Check your changes
 
