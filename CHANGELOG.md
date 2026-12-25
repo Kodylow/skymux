@@ -282,6 +282,8 @@ downloads are not faster there.
 
 - On Android, apps' connections are no longer cut after a quiet minute, so messages arrive, chat
   apps stop reconnecting, and a paused download can continue.
+- On Replit, a relay that crashed or ran out of memory starts again by itself. Everyone's devices then
+  reconnect.
 - If the relay loses its database connection, it recovers within seconds instead of about 16
   minutes, and `skymux connect` keeps trying instead of saying your pass was rejected.
 - Express pages show their text within about 1.5 seconds when one of the site's stylesheets is slow
