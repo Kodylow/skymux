@@ -18,9 +18,9 @@ import sys
 import threading
 import time
 import traceback
-import xml.etree.ElementTree as ElementTree
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from xml.etree import ElementTree
 
 APP = "dev.skymux"
 PAGE = "https://www.google.com/generate_204"
@@ -43,9 +43,7 @@ def say(text):
 
 
 def adb(*args, timeout=60):
-    done = subprocess.run(
-        ["adb", *args], capture_output=True, timeout=timeout, check=False
-    )
+    done = subprocess.run(["adb", *args], capture_output=True, timeout=timeout, check=False)
     return (done.stdout + done.stderr).decode(errors="replace")
 
 
@@ -71,9 +69,7 @@ def wait_for(what, seconds, check):
 def nodes():
     shell(f"rm -f {SCREEN_FILE}; uiautomator dump {SCREEN_FILE}")
     try:
-        return list(
-            ElementTree.fromstring(adb("exec-out", "cat", SCREEN_FILE)).iter("node")
-        )
+        return list(ElementTree.fromstring(adb("exec-out", "cat", SCREEN_FILE)).iter("node"))
     except ElementTree.ParseError:
         return []  # The screen was moving.
 
@@ -156,9 +152,7 @@ def time_until_online(what, change, seconds=90):
     steady = 0
     while steady < 5:
         now = time.monotonic()
-        assert now - started < seconds, (
-            f"no steady pages {seconds} s after {what}: {tries[-5:]}"
-        )
+        assert now - started < seconds, f"no steady pages {seconds} s after {what}: {tries[-5:]}"
         answer = load(seconds=3)
         done = time.monotonic()
         tries.append([round(done - started, 2), *answer])
@@ -192,9 +186,7 @@ def pages_load_without_skymux():
     turn_off()
     answers = [load() for _ in range(10)]
     say(f"    raw: {answers}")
-    assert all(answer[0] == "204" for answer in answers), (
-        "the phone itself is not online"
-    )
+    assert all(answer[0] == "204" for answer in answers), "the phone itself is not online"
 
 
 def it_turns_on():
@@ -207,9 +199,7 @@ def it_turns_on():
 def wifi_to_mobile_data_and_back():
     if not re.search(
         r"mobile|MOBILE|cellular",
-        shell(
-            "dumpsys telephony.registry | grep -m1 -i mDataConnectionState=2; cmd phone data 2>&1"
-        ),
+        shell("dumpsys telephony.registry | grep -m1 -i mDataConnectionState=2; cmd phone data 2>&1"),
     ):
         say("    no sign of mobile data; without a SIM card this check fails")
     for on in (False, True):
@@ -217,9 +207,7 @@ def wifi_to_mobile_data_and_back():
         shell("input keyevent HOME")
         for _ in range(3):
             name = "with SkyMux" if on else "without SkyMux"
-            time_until_online(
-                f"Wi-Fi to mobile data {name}", lambda: shell("svc wifi disable")
-            )
+            time_until_online(f"Wi-Fi to mobile data {name}", lambda: shell("svc wifi disable"))
             time.sleep(5)
             time_until_online(f"back to Wi-Fi {name}", lambda: shell("svc wifi enable"))
             time.sleep(15)
@@ -242,9 +230,7 @@ def a_dropped_connection():
 def asleep_for_ten_minutes():
     turn_on()
     # Android sleeps deeply only on battery, so it is told that the cable is gone.
-    shell(
-        "dumpsys battery unplug; svc power stayon false; input keyevent HOME; input keyevent SLEEP"
-    )
+    shell("dumpsys battery unplug; svc power stayon false; input keyevent HOME; input keyevent SLEEP")
     try:
         time.sleep(5)
         say("    " + shell("dumpsys deviceidle force-idle deep").strip())
@@ -252,9 +238,7 @@ def asleep_for_ten_minutes():
         shell("dumpsys deviceidle unforce; input keyevent WAKEUP; wm dismiss-keyguard")
         time_until_online("after ten minutes asleep", lambda: None)
     finally:
-        shell(
-            "dumpsys deviceidle unforce; dumpsys battery reset; svc power stayon usb; input keyevent WAKEUP"
-        )
+        shell("dumpsys deviceidle unforce; dumpsys battery reset; svc power stayon usb; input keyevent WAKEUP")
     assert vpn_is_up(), "SkyMux is off after sleeping"
 
 
@@ -265,9 +249,7 @@ class SignInPage:
         portal = self
         self.signed_in = False
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-            probe.connect(
-                ("192.0.2.1", 9)
-            )  # Sends nothing. It only finds this computer's own address.
+            probe.connect(("192.0.2.1", 9))  # Sends nothing. It only finds this computer's own address.
             self.home = f"http://{probe.getsockname()[0]}:{PORTAL_PORT}"
 
         class Page(BaseHTTPRequestHandler):
@@ -291,10 +273,7 @@ class SignInPage:
             def log_message(self, form, *args):
                 say(f"    sign-in page: {form % args}")
 
-        self.before = {
-            name: shell(f"settings get global {name}").strip()
-            for name in PORTAL_SETTINGS
-        }
+        self.before = {name: shell(f"settings get global {name}").strip() for name in PORTAL_SETTINGS}
         self.server = ThreadingHTTPServer(("0.0.0.0", PORTAL_PORT), Page)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         for name in PORTAL_SETTINGS:
@@ -303,11 +282,7 @@ class SignInPage:
 
     def __exit__(self, *_):
         for name, value in self.before.items():
-            shell(
-                f"settings delete global {name}"
-                if value == "null"
-                else f"settings put global {name} '{value}'"
-            )
+            shell(f"settings delete global {name}" if value == "null" else f"settings put global {name} '{value}'")
         self.server.shutdown()
         self.server.server_close()
 
@@ -325,9 +300,7 @@ def a_sign_in_page():
             shell("svc wifi enable")
             wait_for("SkyMux steps aside", 90, lambda: not vpn_is_up())
             open_app()
-            wait_for(
-                "it asks to sign in", 30, lambda: title().startswith("Sign in to the")
-            )
+            wait_for("it asks to sign in", 30, lambda: title().startswith("Sign in to the"))
             shell("input keyevent HOME")
             page.signed_in = True
             wait_for("SkyMux is back on after the sign-in", 180, vpn_is_up)
@@ -375,9 +348,7 @@ def run_checks(apk):
     )
     installed = adb("install", "-r", apk, timeout=180)
     say(installed.strip())
-    assert "Success" in installed, (
-        "The app was not installed. If an older SkyMux is on the phone, remove it first."
-    )
+    assert "Success" in installed, "The app was not installed. If an older SkyMux is on the phone, remove it first."
     shell(f"svc power stayon usb; pm grant {APP} android.permission.POST_NOTIFICATIONS")
     adb("logcat", "-G", "16M")
     try:
@@ -387,9 +358,7 @@ def run_checks(apk):
             try:
                 check()
                 RESULTS.append(("ok", name))
-            except (
-                Exception
-            ) as problem:  # The later checks still say something, so carry on.
+            except Exception as problem:  # The later checks still say something, so carry on.
                 say(traceback.format_exc())
                 RESULTS.append(("FAILED", f"{name}: {problem}"))
                 (LOG / f"screen-{name.replace(' ', '-')}.png").write_bytes(
@@ -404,9 +373,7 @@ def run_checks(apk):
             )
             adb("logcat", "-c")
     finally:
-        shell(
-            "svc wifi enable; svc data enable; svc power stayon false; dumpsys battery reset"
-        )
+        shell("svc wifi enable; svc data enable; svc power stayon false; dumpsys battery reset")
         shell(f"rm -f {SCREEN_FILE}")
     say("")
     for result, name in RESULTS:
@@ -443,13 +410,9 @@ def start_battery():
     script = LOG / "battery.sh"
     script.write_text(ON_THE_PHONE, encoding="utf-8", newline="\n")
     adb("push", str(script), BATTERY_SCRIPT)
-    shell(
-        "dumpsys battery reset; svc power stayon false; dumpsys batterystats --reset; input keyevent HOME"
-    )
+    shell("dumpsys battery reset; svc power stayon false; dumpsys batterystats --reset; input keyevent HOME")
     shell(f"nohup setsid sh {BATTERY_SCRIPT} >/dev/null 2>&1 &")
-    wait_for(
-        "the first line of the log", 60, lambda: ",on,1," in shell(f"cat {BATTERY_LOG}")
-    )
+    wait_for("the first line of the log", 60, lambda: ",on,1," in shell(f"cat {BATTERY_LOG}"))
     shell("input keyevent SLEEP")
     say(f"Unplug the phone now and leave it alone for {2 * HOURS_EACH} hours.")
 
@@ -457,11 +420,7 @@ def start_battery():
 def collect_battery():
     for name in (BATTERY_LOG, f"{BATTERY_LOG}.stats"):
         adb("pull", name, str(LOG / Path(name).name))
-    rows = [
-        line.split(",")
-        for line in (LOG / Path(BATTERY_LOG).name).read_text().splitlines()[1:]
-        if "," in line
-    ]
+    rows = [line.split(",") for line in (LOG / Path(BATTERY_LOG).name).read_text().splitlines()[1:] if "," in line]
     for half in ("on", "off"):
         part = [row for row in rows if row[1] == half]
         if len(part) < 2:
@@ -481,12 +440,8 @@ def main():
         sys.exit(__doc__)
     LOG = Path(sys.argv[-1])
     LOG.mkdir(parents=True, exist_ok=True)
-    attached = [
-        line for line in adb("devices").splitlines() if line.endswith("\tdevice")
-    ]
-    assert len(attached) == 1, (
-        f"Connect one phone and allow USB debugging. Seen now:\n{adb('devices')}"
-    )
+    attached = [line for line in adb("devices").splitlines() if line.endswith("\tdevice")]
+    assert len(attached) == 1, f"Connect one phone and allow USB debugging. Seen now:\n{adb('devices')}"
     if sys.argv[1] == "checks":
         run_checks(sys.argv[2])
         sys.exit(any(result == "FAILED" for result, _ in RESULTS))
