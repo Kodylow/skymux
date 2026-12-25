@@ -55,7 +55,8 @@ const PICTURE_MARK: u8 = 0xff;
 const PICTURE_NAME: usize = 8;
 
 /// The content of a piece that brings the picture with this name: its type, a line break and the
-/// picture, or nothing if it could not be loaded. Only pieces like this follow the first one.
+/// picture, or nothing if it could not be loaded. Pieces like this follow all of the HTML: the text,
+/// and then a style if some of the stylesheets came late.
 pub fn picture_piece(name: u64, picture: &[u8]) -> Vec<u8> {
     [&[PICTURE_MARK], &name.to_le_bytes()[..], picture].concat()
 }

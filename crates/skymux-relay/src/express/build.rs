@@ -6,10 +6,10 @@ use super::loader::{Loader, Response};
 use super::pictures::PictureQueue;
 use super::pieces::{Compressor, Known};
 use super::sink::PageSink;
-use super::{browser, css, described, images};
+use super::styles::{self, Stylesheets};
+use super::{browser, described, images};
 use crate::edge::OriginFetcher;
 use anyhow::anyhow;
-use bytes::Bytes;
 use futures_util::StreamExt;
 use skymux_proto::express::{picture_address, picture_name, ExpressReply, ExpressRequest};
 use std::collections::VecDeque;
@@ -19,15 +19,11 @@ use tracing::debug;
 use url::Url;
 
 const ACCEPT: &str = "text/html,application/xhtml+xml,image/webp,*/*;q=0.8";
-const MAX_STYLESHEETS: usize = 16;
-/// Imports stand at the start of a stylesheet.
-const IMPORT_SCAN_BYTES: usize = 8 * 1024;
 const PARALLEL_FETCHES: usize = 8;
 /// Wait for another preview before sending a full image, which on a slow link would delay it.
 const PREVIEW_WAIT: Duration = Duration::from_millis(300);
 /// Room for a picture that is not here yet. Its own shape replaces this once it is.
 const UNLOADED_CSS: &str = "img{aspect-ratio:auto 3/2}";
-const MAX_CSS_BYTES: usize = 1024 * 1024;
 const RENDERED_TYPE: &str = "text/html; charset=utf-8";
 /// How long scripts may take to add results to an answer that may already have them.
 const DOUBTFUL_ANSWER_TIME: Duration = Duration::from_secs(4);
@@ -87,21 +83,30 @@ pub(super) async fn build(
             .map(|slot| picture_name(&key, slot.number()))
             .collect();
     }
-    let stylesheets = std::mem::take(&mut page.parts.stylesheets);
+    let urls = std::mem::take(&mut page.parts.stylesheets);
+    let mut stylesheets = Stylesheets::new(&loader, urls);
     let description = page.missing_description();
     let search = async { described::load(loader.clone(), description?).await };
-    let (stylesheets, search) = tokio::join!(load_stylesheets(&loader, stylesheets), search);
+    let styles = async {
+        if req.is_for_later {
+            stylesheets.load().await;
+        } else {
+            stylesheets.load_soon().await;
+        }
+    };
+    let ((), search) = tokio::join!(styles, search);
     page.add_search(search);
-    let text_known = known.clone();
+    let (text_known, sheets) = (known.clone(), stylesheets.in_order());
     let compressed = loader.cpu.run(move || {
-        add_styles(&mut page, &stylesheets);
+        page.add_css(&styles::rules(&page, &sheets));
+        page.finish_forms();
         let mut out = Compressor::new()?;
         let mut pieces = Vec::new();
         text_known.write_page(&page.html, &mut pieces);
         let text = out.add(&pieces)?;
-        std::io::Result::Ok((out, text))
+        std::io::Result::Ok((page, out, text))
     });
-    let Some(Ok((mut out, text))) = compressed.await else {
+    let Some(Ok((page, mut out, text))) = compressed.await else {
         return Err(failed("The SkyMux server could not prepare this page."));
     };
     // Scripts can make a page far larger than anything the relay would load.
@@ -110,6 +115,26 @@ pub(super) async fn build(
     }
     sink.push(text);
     sink.text_done();
+    if stylesheets.load_late().await {
+        let (style_known, sheets) = (known.clone(), stylesheets.in_order());
+        let compressed = loader.cpu.run(move || {
+            let style = html::style_element(&styles::rules(&page, &sheets));
+            let mut pieces = Vec::new();
+            style_known.write_text(style.as_bytes(), &mut pieces);
+            let style = out.add(&pieces)?;
+            std::io::Result::Ok((out, style))
+        });
+        let style;
+        match compressed.await {
+            Some(Ok(compressed)) => (out, style) = compressed,
+            _ => return Ok(None),
+        }
+        if !sink.has_room(style.len()) {
+            // Full. What is there is a readable page.
+            return Ok(None);
+        }
+        sink.push(style);
+    }
     if let Some(key) = req.picture_key {
         return Ok(Some(PictureQueue {
             slots,
@@ -233,57 +258,4 @@ pub(super) async fn readable_page(
         }
         _ => (!plain.needs_scripts()).then_some(plain),
     }
-}
-
-/// In order, because later rules win over earlier ones.
-async fn load_stylesheets(loader: &Loader, urls: Vec<Url>) -> Vec<Bytes> {
-    let sheets = load_all(loader, urls).await;
-    let imports = sheets.iter().map(|(url, body)| {
-        let start = String::from_utf8_lossy(&body[..body.len().min(IMPORT_SCAN_BYTES)]);
-        let imports = css::imports(&start);
-        imports.iter().filter_map(|i| url.join(i).ok()).collect()
-    });
-    let imports: Vec<Vec<Url>> = imports.collect();
-    let mut imported = load_all(loader, imports.concat()).await;
-    let mut ordered = Vec::new();
-    for ((_, body), imports) in sheets.into_iter().zip(imports) {
-        // An imported stylesheet counts as standing before the one that asks for it.
-        for url in imports {
-            if let Some(at) = imported.iter().position(|(loaded, _)| *loaded == url) {
-                ordered.push(imported.remove(at).1);
-            }
-        }
-        ordered.push(body);
-    }
-    ordered
-}
-
-async fn load_all(loader: &Loader, urls: Vec<Url>) -> Vec<(Url, Bytes)> {
-    let loads = urls.into_iter().take(MAX_STYLESHEETS).map(|url| {
-        let load = loader.clone().load_part(url.clone(), MAX_CSS_BYTES);
-        async move { Some((url, load.await?.body)) }
-    });
-    futures_util::stream::iter(loads)
-        .buffered(PARALLEL_FETCHES)
-        .filter_map(std::future::ready)
-        .collect()
-        .await
-}
-
-fn add_styles(page: &mut Page, stylesheets: &[Bytes]) {
-    let inline = page.parts.inline_css.as_bytes();
-    let mut css = String::new();
-    let sheets = stylesheets.iter().map(|s| &s[..]).chain([inline]);
-    let sheets: Vec<_> = sheets.map(String::from_utf8_lossy).collect();
-    for sheet in &sheets {
-        if css.len() + sheet.len() <= MAX_CSS_BYTES {
-            css::prune(sheet, &page.parts.names, &mut css);
-        }
-    }
-    for sheet in &sheets {
-        css::add_keyframes(sheet, &mut css);
-    }
-    let css = css::drop_unused_variables(css, &String::from_utf8_lossy(&page.html));
-    page.add_css(&css);
-    page.finish_forms();
 }

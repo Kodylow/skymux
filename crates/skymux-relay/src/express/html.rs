@@ -153,12 +153,16 @@ impl Page {
 
     /// Put `css` at the end of the head.
     pub(super) fn add_css(&mut self, css: &str) {
-        // A stylesheet must not be able to close the element it is put in.
-        let css = css.replace("</", "<\\/");
-        let style = format!("<style>{css}\nimg{{max-width:100%;height:auto}}{REVEAL_CSS}</style>");
         let at = find(&self.html, b"</head").unwrap_or(0);
-        self.html.splice(at..at, style.into_bytes());
+        self.html.splice(at..at, style_element(css).into_bytes());
     }
+}
+
+/// The site's own `css` with what every page gets.
+pub(super) fn style_element(css: &str) -> String {
+    // A stylesheet must not be able to close the element it is put in.
+    let css = css.replace("</", "<\\/");
+    format!("<style>{css}\nimg{{max-width:100%;height:auto}}{REVEAL_CSS}</style>")
 }
 
 fn replace_ignoring_case(text: &str, from: &str, to: &str) -> String {

@@ -224,7 +224,9 @@ may load from, which a browser must mark as an image. Each picture's address hol
 relay makes with a random key, new each time the client starts, so a website
 cannot find out which pictures the client holds.
 
-The relay loads the pictures that a page lists as soon as it sends the page, and nothing else: a
+The relay loads the pictures that a page lists after it sends the page, and nothing else but
+stylesheets of the page that the site had not sent by then. It asks for those in an order and at
+times that the reader has no part in. A
 request from the browser only changes the order in which they are sent. A picture that failed, or that no page is
 bringing, is never loaded again for that page. Otherwise a site could hide a missing picture behind
 a style for `:hover` or a filled-in field, and learn when the reader moves the pointer or types.

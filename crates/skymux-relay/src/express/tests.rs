@@ -342,3 +342,88 @@ async fn a_page_gets_the_search_that_its_site_describes() {
     let action = format!("name=\"url\" value=\"{url}find\"");
     assert!(html.contains(&action), "{html}");
 }
+
+#[tokio::test]
+async fn text_does_not_wait_long_for_a_late_stylesheet() {
+    let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", site.local_addr().unwrap());
+    // Each page's late files come only once the test lets them.
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let held = release.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = site.accept().await {
+            let held = held.clone();
+            tokio::spawn(async move {
+                let mut head = [0; 1024];
+                let n = sock.read(&mut head).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&head[..n]);
+                let (kind, body) = match head.split(' ').nth(1).unwrap_or("") {
+                    "/" => (
+                        "text/html",
+                        "<head><link rel=stylesheet href=/late.css><link rel=stylesheet href=/soon.css>\
+                         <style>p{c:own}</style></head><body><p>Hello",
+                    ),
+                    "/late.css" => ("text/css", "@import 'import.css';p{b:late}"),
+                    "/import.css" => ("text/css", "p{a:import}"),
+                    _ => ("text/css", "p{b:soon}"),
+                };
+                if body.contains("late}") {
+                    held.acquire().await.unwrap().forget();
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all((head + body).as_bytes()).await;
+            });
+        }
+    });
+    let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
+    let all = ["p{a:import}", "p{b:late}", "p{b:soon}", "p{c:own}"].concat();
+    // Pictures apart, pictures inside the page, and a page to save.
+    let modes = [(Some([3; 16]), false), (None, false), (None, true)];
+    for (sid, (picture_key, is_for_later)) in (1..).step_by(2).zip(modes) {
+        let request = ExpressRequest {
+            page_id: [220 + sid as u8; 16],
+            offset: 0,
+            url: url.clone(),
+            user_agent: String::new(),
+            accept_language: String::new(),
+            is_for_later,
+            known: Vec::new(),
+            picture_key,
+            wanted_picture: None,
+            plays_video: false,
+        };
+        let payload = serde_json::to_vec(&request).unwrap();
+        carrier.send(&Frame::express(sid, payload.into())).await;
+        let mut document = Vec::new();
+        if is_for_later {
+            let early = carrier.next(Duration::from_secs(2)).await;
+            assert!(early.is_none(), "a page to save came without its styles");
+        } else {
+            let frame = carrier.next(Duration::from_secs(4)).await;
+            document.extend_from_slice(&frame.expect("no text without the stylesheet").payload);
+            let mut start = zstd::stream::write::Decoder::new(Vec::new()).unwrap();
+            std::io::Write::write_all(&mut start, &document[1..]).unwrap();
+            std::io::Write::flush(&mut start).unwrap();
+            let start = String::from_utf8_lossy(start.get_ref()).into_owned();
+            assert!(start.contains("<p>Hello") && start.contains("p{b:soon}p{c:own}"));
+            assert!(!start.contains("late"), "{start}");
+        }
+        release.add_permits(1);
+        loop {
+            let frame = carrier.next(Duration::from_secs(15)).await.unwrap();
+            if frame.frame_type == FrameType::Fin {
+                break;
+            }
+            document.extend_from_slice(&frame.payload);
+        }
+        assert_eq!(document.remove(0), DOCUMENT);
+        let html = unpack(&document);
+        let last = html.rsplit("<style>").next().unwrap();
+        assert!(last.starts_with(&all), "{html}");
+        let styles = html.matches("<style>").count();
+        assert_eq!(styles, if is_for_later { 1 } else { 2 }, "{html}");
+    }
+}

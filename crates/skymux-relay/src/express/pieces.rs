@@ -50,7 +50,8 @@ impl Known {
         self.write_text(after, out);
     }
 
-    fn write_text(&self, mut text: &[u8], out: &mut Vec<u8>) {
+    /// Append `text` to `out` in pieces that another page of the site may share.
+    pub(super) fn write_text(&self, mut text: &[u8], out: &mut Vec<u8>) {
         while !text.is_empty() {
             let (piece, rest) = text.split_at(cut(text));
             self.write(piece, out);

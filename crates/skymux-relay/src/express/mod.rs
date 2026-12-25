@@ -2,7 +2,8 @@
 //! one self-contained document across the satellite. The wire format is in `skymux_proto::express`.
 //!
 //! The text, layout and image slots go first, then the images, so reading can start after a single
-//! round trip. Scripts, frames, web fonts and unused CSS are left out.
+//! round trip. Scripts, frames, web fonts and unused CSS are left out. The text doesn't wait long for
+//! stylesheets: what comes late follows it as another style.
 //!
 //! Each page is built once into memory by a task of its own, and streams read from there. A client
 //! whose stream broke off reads on from where it was.
@@ -27,6 +28,7 @@ mod player;
 mod reply;
 mod sink;
 mod sources;
+mod styles;
 #[cfg(test)]
 mod tests;
 mod text_length;
