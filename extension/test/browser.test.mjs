@@ -448,7 +448,8 @@ describe("in Chromium", { concurrency: 3 }, () => {
     assert.equal(await browser.evaluate("made"), made, "nothing of the app runs in the copy");
     await real(browser, "Inbox");
     const asked = browser.requests.map(({ path }) => path).filter((path) => path.startsWith("/mail"));
-    assert.deepEqual(asked, ["/mail/inbox", "/mail.css", "/mail.js", "/mail-data/inbox", "/mail-data/5", "/mail-data/inbox"], "no request more than without");
+    // The page asks for its style and its script side by side, so either can arrive first.
+    assert.deepEqual([asked[0], ...asked.slice(1, 3).sort(), ...asked.slice(3)], ["/mail/inbox", "/mail.css", "/mail.js", "/mail-data/inbox", "/mail-data/5", "/mail-data/inbox"], "no request more than without");
   });
 
   test("shows no copy after something was deleted, and none of a screen that was changed", async (browser) => {

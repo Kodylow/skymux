@@ -1,5 +1,6 @@
 // Read the text in simulator screenshots and fail if a state doesn't show its own words.
 // Built and run by simulator-screenshots.sh, with either a folder to report on or one screenshot.
+// Reading one takes three seconds, so the text is kept beside it, as <scene>-<look>.txt.
 import Foundation
 import Vision
 
@@ -40,6 +41,20 @@ func readText(in image: URL) throws -> String {
     return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
 }
 
+/// The kept text if it is newer than the screenshot, otherwise what the screenshot says now.
+func text(in image: URL) throws -> String {
+    func changed(_ file: URL) -> Date? {
+        try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+    }
+    let kept = image.deletingPathExtension().appendingPathExtension("txt")
+    if let read = changed(kept), let taken = changed(image), read >= taken {
+        return try String(contentsOf: kept, encoding: .utf8)
+    }
+    let text = try readText(in: image)
+    try text.write(to: kept, atomically: true, encoding: .utf8)
+    return text
+}
+
 /// The words that a screenshot named `<scene>-<look>.png` should show but doesn't.
 func missingPhrases(scene: String, look: String, text: String) -> [String] {
     let phrases = expected[scene] ?? []
@@ -57,8 +72,7 @@ if target.pathExtension == "png" {
     let name = target.deletingPathExtension().lastPathComponent
     let look = looks.first { name.hasSuffix("-\($0)") }!
     let scene = String(name.dropLast(look.count + 1))
-    let text = try readText(in: target)
-    exit(missingPhrases(scene: scene, look: look, text: text).isEmpty ? 0 : 1)
+    exit(missingPhrases(scene: scene, look: look, text: try text(in: target)).isEmpty ? 0 : 1)
 }
 
 var problems: [String] = []
@@ -69,9 +83,9 @@ for scene in expected.keys.sorted() {
             if required.contains(look) { problems.append("\(scene)-\(look): no screenshot") }
             continue
         }
-        let text = try readText(in: image)
-        print("\(scene)-\(look): \(text)")
-        for phrase in missingPhrases(scene: scene, look: look, text: text) {
+        let said = try text(in: image)
+        print("\(scene)-\(look): \(said)")
+        for phrase in missingPhrases(scene: scene, look: look, text: said) {
             problems.append("\(scene)-\(look): missing \"\(phrase)\"")
         }
     }

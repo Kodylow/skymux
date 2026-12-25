@@ -42,6 +42,6 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           cache-key: ios
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+          targets: aarch64-apple-ios
       - run: brew install xcodegen
       - run: ./mobile/ios/build-app.sh check
