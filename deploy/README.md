@@ -6,7 +6,7 @@ You need a Linux server with a public IP address, and ports 80 and 443 open to t
 curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.sh | sudo sh
 ```
 
-It ends with a pairing code. [Install SkyMux](https://skymux.replit.app) on your phone or Mac, then scan the square or type the code into the app.
+It ends with a pairing code. [Install SkyMux](https://skymux.replit.app) on your phone or Mac, then scan the square with the phone's camera. To type the code instead, choose **Get Boost** in the app, then **Use your own server**.
 
 If the app can't reach the server, check that TCP ports 80 and 443 are open in your cloud provider's firewall, and that the relay runs: `sudo docker start skymux-relay`.
 
