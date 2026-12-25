@@ -153,6 +153,14 @@ impl Session {
             && (!self.has_carriers() || self.outbox.is_overdue(self.away_after))
     }
 
+    /// Counts what moved between a device and a website, and waits if that was more than its person may
+    /// have at full speed.
+    pub(crate) async fn pace(&self, bytes: usize) {
+        if let Some(traffic) = &self.person.traffic {
+            traffic.pace(bytes).await;
+        }
+    }
+
     fn has_carriers(&self) -> bool {
         self.lock().carriers != [0; 2]
     }

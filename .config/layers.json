@@ -68,6 +68,7 @@
         "places",
         "origin",
         "owner",
+        "traffic",
         "people",
         "cores",
         "dns",

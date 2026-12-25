@@ -3,6 +3,7 @@
 
 use crate::machine::memory_of_machine;
 use crate::owner::Owner;
+use crate::traffic::{AllTraffic, Traffic};
 use skymux_proto::budget::{Budget, Part};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -30,6 +31,8 @@ pub(crate) struct Person {
     /// has to end, and must not because of downloads.
     pub(crate) uploads: Option<Arc<Part>>,
     pub(crate) streams: Option<Arc<Part>>,
+    /// Only for passes.
+    pub(crate) traffic: Option<Arc<Traffic>>,
 }
 
 struct Known {
@@ -42,6 +45,7 @@ pub(crate) struct People {
     memory: Arc<Budget>,
     streams: Arc<Budget>,
     known: Mutex<HashMap<String, Known>>,
+    traffic: AllTraffic,
 }
 
 impl Default for People {
@@ -67,6 +71,7 @@ impl People {
             memory,
             streams,
             known: Mutex::default(),
+            traffic: AllTraffic::default(),
         }
     }
 
@@ -80,10 +85,14 @@ impl People {
                 memory: Some(self.memory.part()),
                 uploads: Some(self.memory.part()),
                 streams: None,
+                traffic: None,
             };
         }
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         let key = name.clone().unwrap_or_default();
+        // Everyone else has the operator's own token or a device that the operator paired.
+        let has_pass = matches!(owner, Owner::Pass(_));
+        let traffic = has_pass.then(|| self.traffic.of(&key));
         let found = known.get(&key);
         let found = found.and_then(|k| {
             Some((
@@ -109,6 +118,7 @@ impl People {
             memory: Some(memory),
             uploads: Some(uploads),
             streams: Some(streams),
+            traffic,
         }
     }
 }

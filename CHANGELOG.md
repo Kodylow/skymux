@@ -284,6 +284,8 @@ downloads are not faster there.
   reconnect.
 - If the relay loses its database connection, it recovers within seconds instead of about 16
   minutes, and `skymux connect` keeps trying instead of saying your pass was rejected.
+- When the database takes seconds for each answer, people with a pass still get in. The relay asks about
+  everyone who waits at once, instead of one after the other.
 - Express pages show their text within about 1.5 seconds when one of the site's stylesheets is slow
   or never answers, instead of after 5 to 15 seconds.
 - A few people who open Express pages full of large pictures can no longer fill a relay's memory.
@@ -299,6 +301,8 @@ downloads are not faster there.
   connection.
 - One person can no longer fill a relay's memory with downloads that they don't take or uploads that a
   website doesn't take. Two passes were enough to end a relay with 4 GB, for everyone.
+- A pass moves 20 GB in 24 hours at full speed, and 2 Mbps after that. Nothing limited what one pass
+  could cost the relay's operator. Devices paired with your own relay have no such limit.
 - In rare cases a page or connection never got its first data and hung, when the relay answered faster
   than the device had noted what it asked for. This needed a busy device and a relay close by.
 - **A plain `http://` site can no longer get, or answer, a request meant for another.** This could

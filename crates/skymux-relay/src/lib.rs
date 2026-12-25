@@ -26,6 +26,7 @@ mod savings;
 mod session;
 mod sisters;
 mod stream;
+mod traffic;
 mod trusted_proxy;
 mod visitors;
 mod ws_http;
