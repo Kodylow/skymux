@@ -23,9 +23,10 @@ use tracing::warn;
 
 const MIN_READ_LEN: usize = 16 * 1024;
 
-/// Encrypted records at least this long hold a request. A browser also confirms what it received, or
-/// gives up on something, in records of 30 to 47 bytes.
-const REQUEST_LEN: usize = 56;
+/// Encrypted records at least this long hold a request. Chrome's shortest have 55 bytes, because it
+/// doesn't repeat what it sent before. It confirms what it received, or gives up on something, in
+/// records of 30 and 31.
+const REQUEST_LEN: usize = 48;
 
 /// Whether what a device sends on a connection looks like a new request, going by lengths alone. Its
 /// answer then goes ahead of what is left of the page before.
@@ -261,7 +262,7 @@ mod tests {
     fn requests_are_told_from_the_small_talk_of_a_browser() {
         assert!(!asks_for_more(&[]));
         assert!(!asks_for_more(&record(30).repeat(10)));
-        assert!(asks_for_more(&[record(30), record(90)].concat()));
+        assert!(asks_for_more(&[record(31), record(55)].concat()));
         assert!(asks_for_more(
             b"GET /story HTTP/1.1\r\nHost: news.example\r\nAccept: text/html\r\n\r\n"
         ));
