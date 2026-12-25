@@ -24,27 +24,32 @@ impl<A> Default for Together<A> {
 
 impl<A: Clone> Together<A> {
     /// `query` answers for all of the keys it gets, unless someone else's query does.
-    pub(super) async fn ask<F>(
-        &self,
-        key: String,
-        query: impl FnOnce(Vec<String>) -> F,
-    ) -> Result<A>
+    pub(super) async fn ask<F>(&self, key: String, query: impl Fn(Vec<String>) -> F) -> Result<A>
     where
         F: Future<Output = Result<HashMap<String, A>>>,
     {
-        let (tell, mut answer) = oneshot::channel();
-        self.waiting().push((key, tell));
-        let _turn = tokio::select! {
-            biased;
-            answer = &mut answer => return answer?,
-            turn = self.turn.lock() => turn,
-        };
-        let asked = std::mem::take(&mut *self.waiting());
-        if !asked.is_empty() {
-            let answers = query(asked.iter().map(|(key, _)| key.clone()).collect()).await;
-            tell_all(asked, answers);
+        loop {
+            let (tell, mut answer) = oneshot::channel();
+            self.waiting().push((key.clone(), tell));
+            let turn = tokio::select! {
+                biased;
+                answer = &mut answer => match answer {
+                    Ok(answer) => return answer,
+                    // Whoever asked for everyone has left.
+                    Err(_) => continue,
+                },
+                turn = self.turn.lock() => turn,
+            };
+            let asked = std::mem::take(&mut *self.waiting());
+            if !asked.is_empty() {
+                let answers = query(asked.iter().map(|(key, _)| key.clone()).collect()).await;
+                tell_all(asked, answers);
+            }
+            drop(turn);
+            if let Ok(answer) = answer.await {
+                return answer;
+            }
         }
-        answer.await?
     }
 
     fn waiting(&self) -> std::sync::MutexGuard<'_, Vec<(String, oneshot::Sender<Result<A>>)>> {
@@ -109,5 +114,27 @@ mod tests {
         assert!(tokio::time::timeout(SLOW, stuck).await.is_err());
         let works = |keys: Vec<String>| async { Ok(keys.into_iter().map(|k| (k, 7)).collect()) };
         assert_eq!(together.ask("a".to_string(), works).await.unwrap(), 7);
+    }
+
+    /// Someone's query is dropped halfway. The other one it was for did nothing wrong.
+    #[tokio::test(start_paused = true)]
+    async fn one_who_leaves_fails_nobody_else() {
+        let together = Together::<u8>::default();
+        let works = |keys: Vec<String>| async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Ok(keys.into_iter().map(|k| (k, 7)).collect())
+        };
+        let first = together.ask("first".to_string(), works);
+        let leader = tokio::time::timeout(Duration::from_millis(1500), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            together.ask("stranger".to_string(), works).await
+        });
+        let victim = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            together.ask("victim".to_string(), works).await
+        };
+        let (first, leader, victim) = tokio::join!(first, leader, victim);
+        assert!(first.is_ok() && leader.is_err());
+        assert_eq!(victim.unwrap(), 7);
     }
 }
