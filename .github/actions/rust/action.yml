@@ -18,26 +18,59 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Install Rust
+    - name: Name the cache
+      id: cache
       shell: bash
       env:
         TOOLCHAIN: ${{ inputs.toolchain }}
-        COMPONENTS: ${{ inputs.components }}
-        TARGETS: ${{ inputs.targets }}
+        KEY: ${{ inputs.cache-key }}
       run: |
         set -euo pipefail
         if [ -f rust-toolchain.toml ]; then
           TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
         fi
+        # Flags for the compiler are part of what Cargo compares, so they are part of the name.
+        flags="$(env | grep -E '^(CARGO_|RUSTFLAGS=)' | sort | cksum | cut -d' ' -f1)"
+        echo "toolchain=$TOOLCHAIN" >> "$GITHUB_OUTPUT"
+        echo "prefix=rust-$KEY-$RUNNER_OS-$RUNNER_ARCH-$TOOLCHAIN-$flags-" >> "$GITHUB_OUTPUT"
+        {
+          echo "paths<<END"
+          echo "~/.rustup/toolchains/$TOOLCHAIN-*"
+          printf '~/.cargo/%s\n' bin .crates.toml .crates2.json registry/index registry/cache git/db
+          echo target
+          echo END
+        } >> "$GITHUB_OUTPUT"
+
+    # The toolchain and the compiled dependencies in one download. Pull requests read the cache that
+    # main wrote. If every pull request saved its own, they would push main's copy out of the
+    # repository's shared cache allowance.
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.event_name == 'pull_request'
+      with:
+        path: ${{ steps.cache.outputs.paths }}
+        key: ${{ steps.cache.outputs.prefix }}${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+        restore-keys: ${{ steps.cache.outputs.prefix }}
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.event_name != 'pull_request'
+      with:
+        path: ${{ steps.cache.outputs.paths }}
+        key: ${{ steps.cache.outputs.prefix }}${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+        restore-keys: ${{ steps.cache.outputs.prefix }}
+    # After the cache, because what runs last in a job is the other way around.
+    - uses: ./.github/actions/rust/shrink
+      if: github.event_name != 'pull_request'
+
+    # Downloads only what the cache didn't bring.
+    - name: Install Rust
+      shell: bash
+      env:
+        TOOLCHAIN: ${{ steps.cache.outputs.toolchain }}
+        COMPONENTS: ${{ inputs.components }}
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        set -euo pipefail
         rustup set auto-self-update disable
         rustup toolchain install "$TOOLCHAIN" --profile minimal \
           ${COMPONENTS:+--component "$COMPONENTS"} ${TARGETS:+--target "$TARGETS"}
         rustup default "$TOOLCHAIN"
         rustc -Vv
-
-    # Pull requests read the cache that main wrote. If every pull request saved its own,
-    # they would push main's copy out of the repository's shared cache allowance.
-    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      with:
-        shared-key: ${{ inputs.cache-key }}
-        save-if: ${{ github.event_name != 'pull_request' }}
