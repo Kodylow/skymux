@@ -55,7 +55,7 @@ def screen():
 
 
 def find(name):
-    return next((n for n in screen() if name in (n.get("resource-id").removeprefix(f"{APP}:id/"), n.get("text"))), None)
+    return next((n.attrib for n in screen() if name in (n.get("resource-id").removeprefix(f"{APP}:id/"), n.get("text"))), None)
 
 
 def shows(text):
@@ -63,7 +63,13 @@ def shows(text):
 
 
 def tap(name, seconds=20):
-    bounds = wait_for(f"button {name}", seconds, lambda: find(name)).get("bounds")
+    def at_rest():
+        before = find(name)
+        time.sleep(0.1)
+        after = find(name)
+        return after if before and after and before["bounds"] == after["bounds"] else None
+
+    bounds = wait_for(f"button {name}", seconds, at_rest)["bounds"]
     left, top, right, bottom = map(int, re.findall(r"\d+", bounds))
     shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
 
@@ -215,6 +221,7 @@ def main():
             turn_on_boost(link)
             tap("main_switch")
             wait_for("Off", 20, lambda: title() == "Off")
+            failed = False
             for check, args in (
                 (a_page_waits_for_wifi_and_opens_from_its_notification, ()),
                 (a_search_loads_over_mobile_data_with_a_yes, ()),
@@ -222,7 +229,13 @@ def main():
                 (it_works_while_skymux_is_on, (link,)),
             ):
                 print(check.__name__.replace("_", " "), flush=True)
-                check(*args)
+                try:
+                    check(*args)
+                except AssertionError as error:  # The others say more about what is wrong.
+                    print(f"FAILED: {error}", flush=True)
+                    failed = True
+            if failed:
+                sys.exit(1)
         finally:
             relay.kill()
             networks("wifi", "data")
