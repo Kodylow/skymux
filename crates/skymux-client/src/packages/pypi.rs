@@ -20,6 +20,8 @@ const FILES_HOST: &str = "https://files.pythonhosted.org/";
 const LIST_TYPE: &str = "application/vnd.pypi.simple.v1+json";
 /// The longest lists have tens of thousands of files.
 const MAX_LIST_BYTES: usize = 64 * 1024 * 1024;
+/// Long lists take many times their size in memory while they are read.
+const UNPACKED_AT_ONCE: usize = 4;
 /// Lists are kept packed, so that the next install only asks whether they changed.
 const MAX_KEPT_LISTS_BYTES: usize = 32 * 1024 * 1024;
 /// Larger files don't gain from being asked for ahead, and would fill the memory.
@@ -84,6 +86,7 @@ pub(super) struct Pypi {
     /// Files that pip kept from an earlier install without SkyMux, under their own address.
     kept: Mutex<HashSet<String>>,
     room: Arc<Semaphore>,
+    unpacking: Semaphore,
 }
 
 /// What the helper asks for once it knows what pip will install.
@@ -138,6 +141,7 @@ impl Pypi {
             ahead: Mutex::default(),
             kept: Mutex::default(),
             room: Arc::new(Semaphore::new(ROOM)),
+            unpacking: Semaphore::new(UNPACKED_AT_ONCE),
         }
     }
 
@@ -183,9 +187,14 @@ impl Pypi {
         if list.status != 200 {
             return answer_with(writer, &format!("{} From the index", list.status), b"{}").await;
         }
-        let encoding = list.is_packed.then_some("gzip");
-        let json = String::from_utf8(unpack(encoding, list.body.clone(), MAX_LIST_BYTES)?)?;
-        let json = with_local_files(&json, header(headers, "host").unwrap_or_default());
+        let host = header(headers, "host").unwrap_or_default().to_string();
+        let _turn = self.unpacking.acquire().await?;
+        let json = tokio::task::spawn_blocking(move || {
+            let encoding = list.is_packed.then_some("gzip");
+            let json = String::from_utf8(unpack(encoding, list.body.clone(), MAX_LIST_BYTES)?)?;
+            anyhow::Ok(with_local_files(&json, &host))
+        });
+        let json = json.await??;
         let head = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: {LIST_TYPE}\r\nContent-Length: {}\r\n\
              Cache-Control: no-store\r\nConnection: close\r\n\r\n",
