@@ -15,7 +15,9 @@ use crate::pack_list::Browser;
 use crate::packing::{keep_packed, Packer};
 use crate::probe::ProbeError;
 use crate::proxy::edge::handle_accel_edge;
-use crate::proxy::express::{save_page, ExpressRoute, LocalPages, RecentPages, SaveError};
+use crate::proxy::express::{
+    save_page, ExpressRoute, LocalPages, NextPages, RecentPages, SaveError,
+};
 use crate::proxy::http::handle_http;
 use crate::proxy::socks5::handle_socks5;
 use crate::proxy::{accept_loop, Route};
@@ -121,6 +123,7 @@ impl Engine {
             }),
             saved: cfg.saved_pages,
             recent: RecentPages::default(),
+            next: NextPages::default(),
             pictures: Arc::default(),
             videos: Arc::default(),
             list_changed: Arc::new(Notify::new()),

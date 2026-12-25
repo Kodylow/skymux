@@ -358,6 +358,10 @@ pub(super) fn looks_different(old: &[StoredPiece], new: &[StoredPiece]) -> bool 
     new_images.any(|image| !old.contains(image)) || visible_text(old) != visible_text(new)
 }
 
+pub(super) fn redirect(to: &Url) -> String {
+    format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

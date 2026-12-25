@@ -70,6 +70,10 @@ downloads are not faster there.
 - **Faster website lookup on Android and Mac**, in Settings. Without Boost, SkyMux then asks Cloudflare for
   website addresses, for networks that are slow at it. It is off by default.
 - `skymux connect --fast-names` looks websites up at Cloudflare, for networks that are slow at it.
+- **Load the next pages while you read.** Express can load the pages you are likely to open next, so a
+  tap shows one at once. On recordings of real plane Wi-Fi, 47 of 84 news stories did, and the rest took
+  as long as before. On computers, off until you turn it on, and it uses about twice the data. See
+  [How SkyMux works](docs/how-it-works.md#load-the-next-pages-while-you-read).
 - **Put your relay in several places.** Devices use the nearest one, and change by themselves when you
   travel, also in the middle of a flight. A website far away is reached through the relay close to it.
   `sudo docker exec skymux-relay add-location` prints what to run on the new server. See
